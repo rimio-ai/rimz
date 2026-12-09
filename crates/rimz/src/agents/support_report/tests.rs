@@ -2791,3 +2791,1254 @@ fn claude_pre_tool_progress_without_activity_advance_leaves_s17_untested() {
         "LastActivityOffsetMs must not match with fewer than two inputs before the checkpoint"
     );
 }
+
+fn live_figures_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
+    let claude_hook = |offset_ms: u32, event: &str, payload: serde_json::Value| {
+        json!({
+            "kind": "input",
+            "offset_ms": offset_ms,
+            "channel": {
+                "type": "hook",
+                "event": event,
+                "payload": payload,
+            }
+        })
+    };
+    let claude_statusline = |offset_ms: u32, payload: serde_json::Value| {
+        json!({
+            "kind": "input",
+            "offset_ms": offset_ms,
+            "channel": {
+                "type": "statusline",
+                "payload": payload,
+            }
+        })
+    };
+    vec![
+        // Context fill, reported window, latest token split, elapsed times, and native statusline
+        // cost while Running on Claude.
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "context_fill",
+            expected_observed: &[
+                "live_figures.context_fill",
+                "live_figures.context_window_size",
+                "live_figures.latest_fresh_input",
+                "live_figures.latest_output_tokens",
+                "live_figures.latest_cache_read",
+                "live_figures.latest_cache_write",
+                "live_figures.session_elapsed_times",
+                "live_figures.live_session_cost",
+            ],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002001",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Measure live figures."
+                })),
+                claude_statusline(1000, json!({
+                    "cwd": "/workspace/sample",
+                    "session_id": "00000000-0000-4000-8000-000000002001",
+                    "version": "2.1.300",
+                    "cost": {
+                        "total_cost_usd": 0.0425,
+                        "total_duration_ms": 4200,
+                        "total_api_duration_ms": 1800
+                    },
+                    "context_window": {
+                        "total_input_tokens": 16000,
+                        "total_output_tokens": 1200,
+                        "context_window_size": 200000,
+                        "used_percentage": 8,
+                        "remaining_percentage": 92,
+                        "current_usage": {
+                            "input_tokens": 9000,
+                            "output_tokens": 1200,
+                            "cache_creation_input_tokens": 5000,
+                            "cache_read_input_tokens": 2000
+                        }
+                    }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "context_fill_pct": 8,
+                    "reported_context_window": {
+                        "size": 200000,
+                        "capacity": 200000
+                    },
+                    "latest_fresh_input_tokens": 9000,
+                    "latest_output_tokens": 1200,
+                    "latest_cache_read_tokens": 2000,
+                    "latest_cache_write_tokens": 5000,
+                    "session_elapsed": {
+                        "total_duration_ms": 4200,
+                        "total_api_duration_ms": 1800
+                    },
+                    "cost_usd_micros": 42500
+                }
+            ]),
+        },
+        // Context fill, reported window, compaction-point scale, latest token split, session
+        // totals/cache hit, and pinned-book rollout pricing while Running on Codex.
+        WitnessFixtureCase {
+            adapter: "codex",
+            version: "0.163.0",
+            scenario: "context_fill",
+            expected_observed: &[
+                "live_figures.context_fill",
+                "live_figures.context_window_size",
+                "live_figures.compaction_point_scale",
+                "live_figures.latest_fresh_input",
+                "live_figures.latest_output_tokens",
+                "live_figures.latest_cache_read",
+                "live_figures.session_token_totals",
+                "live_figures.session_cache_hit",
+                "live_figures.live_session_cost",
+            ],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "session_file",
+                        "path": "sessions/2026/10/15/rollout-2026-10-15T12-00-00-019a0000-0000-7000-8000-000000002002.jsonl",
+                        "rows": [{
+                            "timestamp": "2026-10-15T12:00:00.000Z",
+                            "ordinal": 0,
+                            "type": "session_meta",
+                            "payload": {
+                                "session_id": "019a0000-0000-7000-8000-000000002002",
+                                "id": "019a0000-0000-7000-8000-000000002002",
+                                "timestamp": "2026-10-15T12:00:00.000Z",
+                                "cwd": "/workspace/sample",
+                                "originator": "codex_cli_rs",
+                                "cli_version": "0.163.0",
+                                "source": "cli",
+                                "model_provider": "openai",
+                                "base_instructions": { "text": "You are a coding assistant." },
+                                "history_mode": "paginated"
+                            }
+                        }]
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "UserPromptSubmit",
+                        "payload": {
+                            "session_id": "019a0000-0000-7000-8000-000000002002",
+                            "turn_id": "turn-2002",
+                            "transcript_path": "{{provider_home}}/sessions/2026/10/15/rollout-2026-10-15T12-00-00-019a0000-0000-7000-8000-000000002002.jsonl",
+                            "cwd": "/workspace/sample",
+                            "hook_event_name": "UserPromptSubmit",
+                            "model": "gpt-5.5-codex",
+                            "permission_mode": "default",
+                            "prompt": "Measure live figures."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 2000,
+                    "channel": {
+                        "type": "session_file",
+                        "path": "sessions/2026/10/15/rollout-2026-10-15T12-00-00-019a0000-0000-7000-8000-000000002002.jsonl",
+                        "rows": [{
+                            "timestamp": "2026-10-15T12:00:02.000Z",
+                            "ordinal": 1,
+                            "type": "event_msg",
+                            "payload": {
+                                "type": "token_count",
+                                "info": {
+                                    "total_token_usage": {
+                                        "input_tokens": 20000,
+                                        "cached_input_tokens": 5000,
+                                        "cache_write_input_tokens": 0,
+                                        "output_tokens": 1000,
+                                        "reasoning_output_tokens": 200,
+                                        "total_tokens": 21000
+                                    },
+                                    "last_token_usage": {
+                                        "input_tokens": 20000,
+                                        "cached_input_tokens": 5000,
+                                        "cache_write_input_tokens": 0,
+                                        "output_tokens": 1000,
+                                        "reasoning_output_tokens": 200,
+                                        "total_tokens": 21000
+                                    },
+                                    "model_context_window": 200000
+                                },
+                                "rate_limits": null
+                            }
+                        }]
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "context_fill_pct": 10,
+                    "reported_context_window": {
+                        "size": 200000,
+                        "capacity": 210526
+                    },
+                    "compaction_scale": {
+                        "compact_at": 189473,
+                        "percent": 10,
+                        "precise_percent_bps": 1056,
+                        "window_percent": 10,
+                        "window_precise_percent_bps": 1000
+                    },
+                    "latest_fresh_input_tokens": 15000,
+                    "latest_output_tokens": 1000,
+                    "latest_cache_read_tokens": 5000,
+                    "session_usage": {
+                        "input_tokens": 15000,
+                        "output_tokens": 1000,
+                        "cache_creation_input_tokens": 0,
+                        "cache_read_input_tokens": 5000
+                    },
+                    "session_cache_hit_pct": 25,
+                    "cost_usd_micros": 29375
+                }
+            ]),
+        },
+        // Context fill, reported window, session totals/cache hit, elapsed times, and pinned-book
+        // statusline context_cost on Copilot.
+        WitnessFixtureCase {
+            adapter: "copilot",
+            version: "0.0.420",
+            scenario: "context_fill",
+            expected_observed: &[
+                "live_figures.context_fill",
+                "live_figures.context_window_size",
+                "live_figures.session_token_totals",
+                "live_figures.session_cache_hit",
+                "live_figures.session_elapsed_times",
+                "live_figures.live_session_cost",
+            ],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "userPromptSubmitted",
+                        "payload": {
+                            "sessionId": "copilot-2003",
+                            "cwd": "/workspace/sample",
+                            "prompt": "Measure statusline cost."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "statusline",
+                        "payload": {
+                            "session_id": "copilot-2003",
+                            "model": { "id": "claude-sonnet-4-6" },
+                            "context_window": {
+                                "context_window_size": 200000,
+                                "current_context_tokens": 20000,
+                                "total_input_tokens": 20000,
+                                "total_output_tokens": 1000,
+                                "total_cache_write_tokens": 2000,
+                                "total_cache_read_tokens": 8000
+                            },
+                            "cost": {
+                                "total_duration_ms": 3000,
+                                "total_api_duration_ms": 1200
+                            }
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "context_fill_pct": 10,
+                    "reported_context_window": {
+                        "size": 200000,
+                        "capacity": 200000
+                    },
+                    "session_usage": {
+                        "input_tokens": 10000,
+                        "output_tokens": 1000,
+                        "cache_creation_input_tokens": 2000,
+                        "cache_read_input_tokens": 8000
+                    },
+                    "session_cache_hit_pct": 40,
+                    "session_elapsed": {
+                        "total_duration_ms": 3000,
+                        "total_api_duration_ms": 1200
+                    },
+                    "cost_usd_micros": 54900
+                }
+            ]),
+        },
+        // PostCompactionEstimate on Claude manual_compact.
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "manual_compact",
+            expected_observed: &["live_figures.post_compaction_estimate"],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000002004.jsonl",
+                        "rows": [{
+                            "type": "assistant",
+                            "message": {
+                                "model": "claude-sonnet-4-6",
+                                "usage": { "input_tokens": 120000, "output_tokens": 400 }
+                            }
+                        }]
+                    }
+                },
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002004",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000002004.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Compact context."
+                })),
+                claude_hook(500, "PreCompact", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002004",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000002004.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreCompact",
+                    "trigger": "manual"
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000002004.jsonl",
+                        "rows": [{
+                            "subtype": "compact_boundary",
+                            "compactMetadata": { "postTokens": 14786 }
+                        }]
+                    }
+                },
+                claude_hook(1000, "PostCompact", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002004",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000002004.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostCompact",
+                    "trigger": "manual"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "compacting": false,
+                    "compaction_count": 1,
+                    "post_compaction_estimate": {
+                        "compacted_unmeasured": true,
+                        "total_tokens": 14786,
+                        "estimated_percent_bps": 148
+                    }
+                }
+            ]),
+        },
+        // SessionLinesChanged on Claude tool_progress (added and removed).
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "tool_progress",
+            expected_observed: &["live_figures.session_lines_changed"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002005",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Edit README."
+                })),
+                claude_hook(500, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002005",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Edit",
+                    "tool_input": { "file_path": "/workspace/sample/README.md" }
+                })),
+                claude_statusline(1000, json!({
+                    "cwd": "/workspace/sample",
+                    "session_id": "00000000-0000-4000-8000-000000002005",
+                    "cost": {
+                        "total_lines_added": 12,
+                        "total_lines_removed": 3
+                    }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "session_lines_changed": {
+                        "total_lines_added": 12,
+                        "total_lines_removed": 3
+                    }
+                }
+            ]),
+        },
+        // SessionLinesChanged on Copilot tool_progress (addition-only edit).
+        WitnessFixtureCase {
+            adapter: "copilot",
+            version: "0.0.420",
+            scenario: "tool_progress",
+            expected_observed: &["live_figures.session_lines_changed"],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "userPromptSubmitted",
+                        "payload": {
+                            "sessionId": "copilot-2006",
+                            "cwd": "/workspace/sample",
+                            "prompt": "Create helper file."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "statusline",
+                        "payload": {
+                            "session_id": "copilot-2006",
+                            "cost": {
+                                "total_lines_added": 7,
+                                "total_lines_removed": 0
+                            }
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "session_lines_changed": {
+                        "total_lines_added": 7,
+                        "total_lines_removed": 0
+                    }
+                }
+            ]),
+        },
+        // DefaultWindowFill on Claude before any window is reported.
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "default_window_fill",
+            expected_observed: &["live_figures.default_window_fill"],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000002007.jsonl",
+                        "rows": [{
+                            "type": "assistant",
+                            "message": {
+                                "usage": { "input_tokens": 100000, "output_tokens": 500 }
+                            }
+                        }]
+                    }
+                },
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002007",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000002007.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Derive fill from default window."
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "context_fill_pct": 50,
+                    "default_context_window": 200000
+                }
+            ]),
+        },
+    ]
+}
+
+#[test]
+fn live_figures_witness_kinds_observe_through_fixture_replay() {
+    let dir = TempDir::new().unwrap();
+    let cases = live_figures_witness_fixture_cases();
+    for case in &cases {
+        write_fixture_sample(
+            dir.path(),
+            case.adapter,
+            case.version,
+            case.scenario,
+            case.steps.clone(),
+        );
+    }
+
+    let loaded = corpus_from(dir.path()).expect("live-figures witness fixture corpus loads");
+    let report = build_report(&loaded).expect("live-figures witness fixture corpus replays");
+
+    for case in &cases {
+        let version = find_adapter(&report, case.adapter)
+            .versions
+            .iter()
+            .find(|entry| entry.version == case.version)
+            .unwrap_or_else(|| panic!("missing version {} {}", case.adapter, case.version));
+        let scenario = version
+            .scenarios
+            .iter()
+            .find(|entry| entry.scenario == case.scenario)
+            .unwrap_or_else(|| panic!("missing scenario {}", case.scenario));
+        assert!(
+            scenario.unmet.is_empty(),
+            "fixture `{} {} {}` had unmet checkpoints: {:#?}",
+            case.adapter,
+            case.version,
+            case.scenario,
+            scenario.unmet
+        );
+        for &element_id in case.expected_observed {
+            assert!(
+                matches!(
+                    find_outcome(&report, case.adapter, case.version, element_id),
+                    ElementOutcome::Observed { scenario, .. } if *scenario == case.scenario
+                ),
+                "expected `{element_id}` to be observed via `{}` on {} {}, got {:?}",
+                case.scenario,
+                case.adapter,
+                case.version,
+                find_outcome(&report, case.adapter, case.version, element_id)
+            );
+        }
+    }
+}
+
+#[test]
+fn live_figures_negative_witness_cases_leave_elements_untested() {
+    // 1. Baseline zero/non-differing/split-checkpoint values match projection cleanly yet leave
+    //    their respective LiveFigures elements Untested.
+    let dir = TempDir::new().unwrap();
+    // Codex: 100%-clamped compaction scale equals Window, zero cache write, and uncached session
+    // 0% cache hit.
+    write_fixture_sample(
+        dir.path(),
+        "codex",
+        "0.163.0",
+        "context_fill",
+        json!([
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "session_file",
+                    "path": "sessions/2026/10/15/rollout-2026-10-15T12-00-00-019a0000-0000-7000-8000-000000002101.jsonl",
+                    "rows": [{
+                        "timestamp": "2026-10-15T12:00:00.000Z",
+                        "ordinal": 0,
+                        "type": "session_meta",
+                        "payload": {
+                            "session_id": "019a0000-0000-7000-8000-000000002101",
+                            "id": "019a0000-0000-7000-8000-000000002101",
+                            "timestamp": "2026-10-15T12:00:00.000Z",
+                            "cwd": "/workspace/sample",
+                            "originator": "codex_cli_rs",
+                            "cli_version": "0.163.0",
+                            "source": "cli",
+                            "model_provider": "openai",
+                            "base_instructions": { "text": "You are a coding assistant." },
+                            "history_mode": "paginated"
+                        }
+                    }]
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "hook",
+                    "event": "UserPromptSubmit",
+                    "payload": {
+                        "session_id": "019a0000-0000-7000-8000-000000002101",
+                        "turn_id": "turn-2101",
+                        "transcript_path": "{{provider_home}}/sessions/2026/10/15/rollout-2026-10-15T12-00-00-019a0000-0000-7000-8000-000000002101.jsonl",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "UserPromptSubmit",
+                        "model": "gpt-5.5-codex",
+                        "permission_mode": "default",
+                        "prompt": "Clamped and uncached."
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 1000,
+                "channel": {
+                    "type": "session_file",
+                    "path": "sessions/2026/10/15/rollout-2026-10-15T12-00-00-019a0000-0000-7000-8000-000000002101.jsonl",
+                    "rows": [{
+                        "timestamp": "2026-10-15T12:00:01.000Z",
+                        "ordinal": 1,
+                        "type": "event_msg",
+                        "payload": {
+                            "type": "token_count",
+                            "info": {
+                                "total_token_usage": {
+                                    "input_tokens": 200000,
+                                    "cached_input_tokens": 0,
+                                    "cache_write_input_tokens": 0,
+                                    "output_tokens": 0,
+                                    "reasoning_output_tokens": 0,
+                                    "total_tokens": 200000
+                                },
+                                "last_token_usage": {
+                                    "input_tokens": 200000,
+                                    "cached_input_tokens": 0,
+                                    "cache_write_input_tokens": 0,
+                                    "output_tokens": 0,
+                                    "reasoning_output_tokens": 0,
+                                    "total_tokens": 200000
+                                },
+                                "model_context_window": 200000
+                            },
+                            "rate_limits": null
+                        }
+                    }]
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "status": "running",
+                "compaction_scale": {
+                    "compact_at": 189473,
+                    "percent": 100,
+                    "precise_percent_bps": 10000,
+                    "window_percent": 100,
+                    "window_precise_percent_bps": 10000
+                },
+                "latest_output_tokens": 0,
+                "latest_cache_read_tokens": 0,
+                "latest_cache_write_tokens": 0,
+                "session_cache_hit_pct": 0
+            }
+        ]),
+    );
+    // Claude context_fill: zero api duration, cost only after Stop, and zero fresh input.
+    write_fixture_sample(
+        dir.path(),
+        "claude",
+        "2.1.300",
+        "context_fill",
+        json!([
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "hook",
+                    "event": "UserPromptSubmit",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000002102",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "UserPromptSubmit",
+                        "prompt": "Check negative witnesses."
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "status": "running"
+            },
+            {
+                "kind": "input",
+                "offset_ms": 500,
+                "channel": {
+                    "type": "hook",
+                    "event": "Stop",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000002102",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "Stop",
+                        "stop_hook_active": false,
+                        "last_assistant_message": "Done."
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 1000,
+                "channel": {
+                    "type": "statusline",
+                    "payload": {
+                        "cwd": "/workspace/sample",
+                        "session_id": "00000000-0000-4000-8000-000000002102",
+                        "cost": {
+                            "total_cost_usd": 0.05,
+                            "total_duration_ms": 4000,
+                            "total_api_duration_ms": 0
+                        },
+                        "context_window": {
+                            "context_window_size": 200000,
+                            "used_percentage": 2,
+                            "current_usage": {
+                                "input_tokens": 0,
+                                "output_tokens": 100,
+                                "cache_creation_input_tokens": 0,
+                                "cache_read_input_tokens": 4000
+                            }
+                        }
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "status": "success",
+                "latest_fresh_input_tokens": 0,
+                "session_elapsed": {
+                    "total_duration_ms": 4000,
+                    "total_api_duration_ms": 0
+                },
+                "cost_usd_micros": 50000
+            }
+        ]),
+    );
+    // Claude tool_progress: baseline 0/0 lines changed.
+    write_fixture_sample(
+        dir.path(),
+        "claude",
+        "2.1.300",
+        "tool_progress",
+        json!([
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "hook",
+                    "event": "UserPromptSubmit",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000002103",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "UserPromptSubmit",
+                        "prompt": "Read file without edits."
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 500,
+                "channel": {
+                    "type": "statusline",
+                    "payload": {
+                        "cwd": "/workspace/sample",
+                        "session_id": "00000000-0000-4000-8000-000000002103",
+                        "cost": {
+                            "total_lines_added": 0,
+                            "total_lines_removed": 0
+                        }
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "status": "running",
+                "session_lines_changed": {
+                    "total_lines_added": 0,
+                    "total_lines_removed": 0
+                }
+            }
+        ]),
+    );
+    // Copilot context_fill: zero session usage and zero cost while running.
+    write_fixture_sample(
+        dir.path(),
+        "copilot",
+        "0.0.420",
+        "context_fill",
+        json!([
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "hook",
+                    "event": "userPromptSubmitted",
+                    "payload": {
+                        "sessionId": "copilot-2104",
+                        "cwd": "/workspace/sample",
+                        "prompt": "Fresh session."
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 500,
+                "channel": {
+                    "type": "statusline",
+                    "payload": {
+                        "session_id": "copilot-2104",
+                        "context_window": {
+                            "total_input_tokens": 0,
+                            "total_output_tokens": 0,
+                            "total_cache_write_tokens": 0,
+                            "total_cache_read_tokens": 0
+                        }
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "status": "running",
+                "session_usage": {
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "cache_creation_input_tokens": 0,
+                    "cache_read_input_tokens": 0
+                }
+            }
+        ]),
+    );
+
+    let loaded = corpus_from(dir.path()).expect("negative baseline corpus loads");
+    let report = build_report(&loaded).expect("negative baseline corpus replays");
+
+    for (adapter, version, scenario_name) in [
+        ("codex", "0.163.0", "context_fill"),
+        ("claude", "2.1.300", "context_fill"),
+        ("claude", "2.1.300", "tool_progress"),
+        ("copilot", "0.0.420", "context_fill"),
+    ] {
+        let scenario = find_adapter(&report, adapter)
+            .versions
+            .iter()
+            .find(|entry| entry.version == version)
+            .unwrap()
+            .scenarios
+            .iter()
+            .find(|entry| entry.scenario == scenario_name)
+            .unwrap();
+        assert!(
+            scenario.unmet.is_empty(),
+            "baseline negative fixture `{adapter} {version} {scenario_name}` should replay cleanly: {:#?}",
+            scenario.unmet
+        );
+    }
+
+    for (adapter, version, element_id) in [
+        ("codex", "0.163.0", "live_figures.compaction_point_scale"),
+        ("codex", "0.163.0", "live_figures.latest_output_tokens"),
+        ("codex", "0.163.0", "live_figures.latest_cache_read"),
+        ("codex", "0.163.0", "live_figures.latest_cache_write"),
+        ("codex", "0.163.0", "live_figures.session_cache_hit"),
+        ("claude", "2.1.300", "live_figures.latest_fresh_input"),
+        ("claude", "2.1.300", "live_figures.session_elapsed_times"),
+        ("claude", "2.1.300", "live_figures.live_session_cost"),
+        ("claude", "2.1.300", "live_figures.session_lines_changed"),
+        ("copilot", "0.0.420", "live_figures.session_token_totals"),
+        ("copilot", "0.0.420", "live_figures.live_session_cost"),
+    ] {
+        assert_eq!(
+            *find_outcome(&report, adapter, version, element_id),
+            ElementOutcome::Untested,
+            "baseline negative fixture must leave `{element_id}` untested on {adapter} {version}"
+        );
+    }
+
+    // 2. Fallback / contradiction guards: reported context window cannot be met by descriptor
+    //    fallback, post-compaction estimate requires a boundary estimate, and default-window fill
+    //    cannot be met once a window is reported (either via statusline or via lifecycle `[1m]`).
+    let guard_dir = TempDir::new().unwrap();
+    // ReportedContextWindow negative: Claude with descriptor fallback only (no statusline window).
+    write_fixture_sample(
+        guard_dir.path(),
+        "claude",
+        "2.1.300",
+        "context_fill",
+        json!([
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "hook",
+                    "event": "UserPromptSubmit",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000002105",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "UserPromptSubmit",
+                        "prompt": "No statusline window."
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "reported_context_window": {
+                    "size": 200000,
+                    "capacity": 200000
+                }
+            }
+        ]),
+    );
+    // PostCompactionEstimate negative: Claude manual_compact without a postTokens compact_boundary.
+    write_fixture_sample(
+        guard_dir.path(),
+        "claude",
+        "2.1.300",
+        "manual_compact",
+        json!([
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "hook",
+                    "event": "UserPromptSubmit",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000002106",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "UserPromptSubmit",
+                        "prompt": "Compact without boundary estimate."
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 500,
+                "channel": {
+                    "type": "hook",
+                    "event": "PreCompact",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000002106",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "PreCompact",
+                        "trigger": "manual"
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 1000,
+                "channel": {
+                    "type": "hook",
+                    "event": "PostCompact",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000002106",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "PostCompact",
+                        "trigger": "manual"
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "post_compaction_estimate": {
+                    "compacted_unmeasured": true,
+                    "total_tokens": 14786,
+                    "estimated_percent_bps": 739
+                }
+            }
+        ]),
+    );
+    // DefaultWindowFill negative: statusline reported 200k window matching default.
+    write_fixture_sample(
+        guard_dir.path(),
+        "claude",
+        "2.1.300",
+        "default_window_fill",
+        json!([
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "hook",
+                    "event": "UserPromptSubmit",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000002107",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "UserPromptSubmit",
+                        "prompt": "Statusline reports 200k window."
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 500,
+                "channel": {
+                    "type": "statusline",
+                    "payload": {
+                        "cwd": "/workspace/sample",
+                        "session_id": "00000000-0000-4000-8000-000000002107",
+                        "context_window": {
+                            "context_window_size": 200000,
+                            "used_percentage": 50
+                        }
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "context_fill_pct": 50,
+                "default_context_window": 200000
+            }
+        ]),
+    );
+    // DefaultWindowFill negative: lifecycle `[1m]` reported 1M window, no statusline.
+    write_fixture_sample(
+        guard_dir.path(),
+        "claude",
+        "2.1.301",
+        "default_window_fill",
+        json!([
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "transcript",
+                    "path": "projects/sample/00000000-0000-4000-8000-000000002108.jsonl",
+                    "rows": [{
+                        "type": "assistant",
+                        "message": {
+                            "model": "claude-opus-4-8[1m]",
+                            "usage": { "input_tokens": 100000, "output_tokens": 500 }
+                        }
+                    }]
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "hook",
+                    "event": "UserPromptSubmit",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000002108",
+                        "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000002108.jsonl",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "UserPromptSubmit",
+                        "prompt": "Lifecycle reports 1M window."
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "context_fill_pct": 10,
+                "default_context_window": 1000000
+            }
+        ]),
+    );
+    // DefaultWindowFill negative: lifecycle price-book `max_input_tokens: 1_000_000` via
+    // `attach_model_context_window`, no statusline.
+    write_fixture_sample(
+        guard_dir.path(),
+        "claude",
+        "2.1.302",
+        "default_window_fill",
+        json!([
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "transcript",
+                    "path": "projects/sample/00000000-0000-4000-8000-000000002109.jsonl",
+                    "rows": [{
+                        "type": "assistant",
+                        "message": {
+                            "model": "claude-sonnet-4-6",
+                            "usage": { "input_tokens": 100000, "output_tokens": 500 }
+                        }
+                    }]
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "hook",
+                    "event": "UserPromptSubmit",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000002109",
+                        "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000002109.jsonl",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "UserPromptSubmit",
+                        "prompt": "Price book reports 1M window."
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "context_fill_pct": 10,
+                "default_context_window": 1000000
+            }
+        ]),
+    );
+
+    let guard_loaded = corpus_from(guard_dir.path()).expect("guard negative corpus loads");
+    let guard_report = build_report(&guard_loaded).expect("guard negative corpus replays");
+
+    for (version, scenario_name, element_id) in [
+        (
+            "2.1.300",
+            "context_fill",
+            "live_figures.context_window_size",
+        ),
+        (
+            "2.1.300",
+            "manual_compact",
+            "live_figures.post_compaction_estimate",
+        ),
+        (
+            "2.1.300",
+            "default_window_fill",
+            "live_figures.default_window_fill",
+        ),
+        (
+            "2.1.301",
+            "default_window_fill",
+            "live_figures.default_window_fill",
+        ),
+        (
+            "2.1.302",
+            "default_window_fill",
+            "live_figures.default_window_fill",
+        ),
+    ] {
+        let scenario = find_adapter(&guard_report, "claude")
+            .versions
+            .iter()
+            .find(|entry| entry.version == version)
+            .unwrap()
+            .scenarios
+            .iter()
+            .find(|entry| entry.scenario == scenario_name)
+            .unwrap();
+        assert_eq!(
+            scenario.unmet.len(),
+            1,
+            "guard fixture `claude {version} {scenario_name}` must reject unmet assertion"
+        );
+        assert_eq!(
+            *find_outcome(&guard_report, "claude", version, element_id),
+            ElementOutcome::Untested,
+            "guard fixture must leave `{element_id}` untested on claude {version}"
+        );
+    }
+}
+
+#[test]
+fn lagging_compaction_retires_stale_sidecar_occupancy_in_replay() {
+    let dir = TempDir::new().unwrap();
+    write_fixture_sample(
+        dir.path(),
+        "antigravity",
+        "1.5.25",
+        "manual_compact",
+        json!([
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "hook",
+                    "event": "PreInvocation",
+                    "payload": {
+                        "conversationId": "00000000-0000-4000-8000-000000002201",
+                        "workspacePaths": ["/workspace/sample"],
+                        "modelName": "gemini-4-neon-low",
+                        "lastUserInput": "Do work before compact.",
+                        "hookEventName": "PreInvocation",
+                        "cwd": "/workspace/sample",
+                        "invocationNum": 0,
+                        "initialNumSteps": 1
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 500,
+                "channel": {
+                    "type": "statusline",
+                    "payload": {
+                        "cwd": "/workspace/sample",
+                        "session_id": "00000000-0000-4000-8000-000000002201",
+                        "conversation_id": "00000000-0000-4000-8000-000000002201",
+                        "version": "1.5.25",
+                        "context_window": {
+                            "total_input_tokens": 14383,
+                            "total_output_tokens": 14,
+                            "context_window_size": 1048576,
+                            "used_percentage": 1.3716697692871094
+                        },
+                        "agent_state": "working"
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "status": "running",
+                "context_fill_pct": 1
+            },
+            {
+                "kind": "input",
+                "offset_ms": 1000,
+                "channel": {
+                    "type": "hook",
+                    "event": "PreInvocation",
+                    "payload": {
+                        "conversationId": "00000000-0000-4000-8000-000000002201",
+                        "workspacePaths": ["/workspace/sample"],
+                        "modelName": "gemini-4-neon-low",
+                        "lastUserInput": "/compact",
+                        "hookEventName": "PreInvocation",
+                        "cwd": "/workspace/sample",
+                        "invocationNum": 0
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 2000,
+                "channel": {
+                    "type": "hook",
+                    "event": "Stop",
+                    "payload": {
+                        "conversationId": "00000000-0000-4000-8000-000000002201",
+                        "workspacePaths": ["/workspace/sample"],
+                        "modelName": "gemini-4-neon-low",
+                        "lastUserInput": "/compact",
+                        "hookEventName": "Stop",
+                        "cwd": "/workspace/sample",
+                        "terminationReason": "TERMINAL_CUSTOM_HOOK",
+                        "error": "",
+                        "fullyIdle": true,
+                        "continuationActive": false
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "status": "idle",
+                "compacting": false,
+                "compaction_count": 1,
+                "context_fill_pct": 1
+            }
+        ]),
+    );
+
+    let loaded = corpus_from(dir.path()).expect("lagging compaction fixture loads");
+    let replayed =
+        super::replay_sample(&loaded[0].sample).expect("lagging compaction fixture replays");
+    assert_eq!(
+        replayed.unmet.len(),
+        1,
+        "stale pre-compaction sidecar occupancy (1%) must be retired at CompactionEnded, making checkpoint 1 unmet"
+    );
+    assert_eq!(replayed.unmet[0].checkpoint, 1);
+    assert_eq!(replayed.unmet[0].projected.status, Some(AgentStatus::Idle));
+    assert_eq!(replayed.unmet[0].projected.compaction_count, Some(1));
+    assert_eq!(
+        replayed.unmet[0].projected.context_fill_pct, None,
+        "retired lagging sidecar must clear projected context_fill_pct until a new post-compaction reading arrives"
+    );
+}

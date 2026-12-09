@@ -513,6 +513,44 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
         fast: Some(true),
         last_activity_offset_ms: Some(1000),
         registered_at_offset_ms: Some(0),
+        reported_context_window: Some(samples::CheckpointReportedContextWindow {
+            size: 200_000,
+            capacity: 200_000,
+        }),
+        compaction_scale: Some(samples::CheckpointCompactionScale {
+            compact_at: 189_473,
+            percent: 10,
+            precise_percent_bps: Some(1056),
+            window_percent: 10,
+            window_precise_percent_bps: Some(1000),
+        }),
+        post_compaction_estimate: Some(samples::CheckpointPostCompactionEstimate {
+            compacted_unmeasured: true,
+            total_tokens: 14_786,
+            estimated_percent_bps: 739,
+        }),
+        latest_fresh_input_tokens: Some(9_000),
+        latest_output_tokens: Some(1_200),
+        latest_cache_read_tokens: Some(2_000),
+        latest_cache_write_tokens: Some(5_000),
+        session_usage: Some(samples::CheckpointSessionUsage {
+            input_tokens: Some(15_000),
+            output_tokens: Some(1_000),
+            cache_creation_input_tokens: Some(0),
+            cache_read_input_tokens: Some(5_000),
+            thinking_tokens: None,
+        }),
+        session_cache_hit_pct: Some(25),
+        session_elapsed: Some(samples::CheckpointSessionElapsed {
+            total_duration_ms: 4_200,
+            total_api_duration_ms: 1_800,
+        }),
+        session_lines_changed: Some(samples::CheckpointSessionLinesChanged {
+            total_lines_added: 12,
+            total_lines_removed: 3,
+        }),
+        cost_usd_micros: Some(42_500),
+        default_context_window: Some(200_000),
     };
     let matching_witnesses = [
         CheckWitness::Status(AgentStatus::Running),
@@ -537,6 +575,19 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
         CheckWitness::Fast(true),
         CheckWitness::LastActivityOffsetMs,
         CheckWitness::RegisteredAtOffsetMs,
+        CheckWitness::ReportedContextWindow,
+        CheckWitness::CompactionScale,
+        CheckWitness::PostCompactionEstimate,
+        CheckWitness::LatestFreshInputTokens,
+        CheckWitness::LatestOutputTokens,
+        CheckWitness::LatestCacheReadTokens,
+        CheckWitness::LatestCacheWriteTokens,
+        CheckWitness::SessionUsage,
+        CheckWitness::SessionCacheHitPct,
+        CheckWitness::SessionElapsed,
+        CheckWitness::SessionLinesChanged,
+        CheckWitness::RunningSessionCost,
+        CheckWitness::DefaultWindowFill,
     ];
     for witness in matching_witnesses {
         assert!(
@@ -566,7 +617,7 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
         );
     }
 
-    let constrained_negatives: [(CheckWitness, Checkpoint, Option<u32>); 9] = [
+    let constrained_negatives: [(CheckWitness, Checkpoint, Option<u32>); 29] = [
         (
             CheckWitness::AgentRowCount(1),
             Checkpoint {
@@ -642,6 +693,218 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
             },
             Some(1000),
         ),
+        (
+            CheckWitness::ReportedContextWindow,
+            Checkpoint {
+                reported_context_window: Some(samples::CheckpointReportedContextWindow {
+                    size: 0,
+                    capacity: 200_000,
+                }),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::ReportedContextWindow,
+            Checkpoint {
+                reported_context_window: Some(samples::CheckpointReportedContextWindow {
+                    size: 200_000,
+                    capacity: 0,
+                }),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::CompactionScale,
+            Checkpoint {
+                compaction_scale: Some(samples::CheckpointCompactionScale {
+                    compact_at: 0,
+                    percent: 20,
+                    precise_percent_bps: Some(2000),
+                    window_percent: 10,
+                    window_precise_percent_bps: Some(1000),
+                }),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::CompactionScale,
+            Checkpoint {
+                compaction_scale: Some(samples::CheckpointCompactionScale {
+                    compact_at: 189_473,
+                    percent: 100,
+                    precise_percent_bps: Some(10_000),
+                    window_percent: 100,
+                    window_precise_percent_bps: Some(10_000),
+                }),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::CompactionScale,
+            Checkpoint {
+                compaction_scale: Some(samples::CheckpointCompactionScale {
+                    compact_at: 189_473,
+                    percent: 0,
+                    precise_percent_bps: Some(0),
+                    window_percent: 0,
+                    window_precise_percent_bps: Some(0),
+                }),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::PostCompactionEstimate,
+            Checkpoint {
+                post_compaction_estimate: Some(samples::CheckpointPostCompactionEstimate {
+                    compacted_unmeasured: false,
+                    total_tokens: 14_786,
+                    estimated_percent_bps: 739,
+                }),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::PostCompactionEstimate,
+            Checkpoint {
+                post_compaction_estimate: Some(samples::CheckpointPostCompactionEstimate {
+                    compacted_unmeasured: true,
+                    total_tokens: 0,
+                    estimated_percent_bps: 739,
+                }),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::PostCompactionEstimate,
+            Checkpoint {
+                post_compaction_estimate: Some(samples::CheckpointPostCompactionEstimate {
+                    compacted_unmeasured: true,
+                    total_tokens: 14_786,
+                    estimated_percent_bps: 0,
+                }),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::LatestFreshInputTokens,
+            Checkpoint {
+                latest_fresh_input_tokens: Some(0),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::LatestOutputTokens,
+            Checkpoint {
+                latest_output_tokens: Some(0),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::LatestCacheReadTokens,
+            Checkpoint {
+                latest_cache_read_tokens: Some(0),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::LatestCacheWriteTokens,
+            Checkpoint {
+                latest_cache_write_tokens: Some(0),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::SessionUsage,
+            Checkpoint {
+                session_usage: Some(samples::CheckpointSessionUsage {
+                    input_tokens: Some(0),
+                    output_tokens: Some(0),
+                    cache_creation_input_tokens: Some(0),
+                    cache_read_input_tokens: Some(0),
+                    thinking_tokens: None,
+                }),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::SessionCacheHitPct,
+            Checkpoint {
+                session_cache_hit_pct: Some(0),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::SessionElapsed,
+            Checkpoint {
+                session_elapsed: Some(samples::CheckpointSessionElapsed {
+                    total_duration_ms: 4_200,
+                    total_api_duration_ms: 0,
+                }),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::SessionLinesChanged,
+            Checkpoint {
+                session_lines_changed: Some(samples::CheckpointSessionLinesChanged {
+                    total_lines_added: 0,
+                    total_lines_removed: 0,
+                }),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::RunningSessionCost,
+            Checkpoint {
+                status: Some(AgentStatus::Success),
+                cost_usd_micros: Some(42_500),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::RunningSessionCost,
+            Checkpoint {
+                status: Some(AgentStatus::Running),
+                cost_usd_micros: Some(0),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::DefaultWindowFill,
+            Checkpoint {
+                default_context_window: Some(200_000),
+                context_fill_pct: None,
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::DefaultWindowFill,
+            Checkpoint {
+                default_context_window: Some(0),
+                context_fill_pct: Some(50),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
     ];
     for (witness, checkpoint, prior_input_offset_ms) in constrained_negatives {
         assert!(
@@ -649,8 +912,90 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
             "non-proving checkpoint {checkpoint:?} with prior {prior_input_offset_ms:?} must not match {witness:?}"
         );
     }
-    assert_eq!(
-        serde_json::to_value(CheckWitness::AgentRowCount(1)).unwrap(),
-        json!({ "agent_row_count": 1 })
+    assert!(
+        CheckWitness::SessionLinesChanged.matches(
+            &Checkpoint {
+                session_lines_changed: Some(samples::CheckpointSessionLinesChanged {
+                    total_lines_added: 5,
+                    total_lines_removed: 0,
+                }),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        "addition-only edit must satisfy SessionLinesChanged"
     );
+    assert!(
+        CheckWitness::CompactionScale.matches(
+            &Checkpoint {
+                compaction_scale: Some(samples::CheckpointCompactionScale {
+                    compact_at: 180_000,
+                    percent: 55,
+                    precise_percent_bps: None,
+                    window_percent: 50,
+                    window_precise_percent_bps: None,
+                }),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        "percentage-only compaction scaling must satisfy CompactionScale"
+    );
+    for (witness, expected_json) in [
+        (
+            CheckWitness::AgentRowCount(1),
+            json!({ "agent_row_count": 1 }),
+        ),
+        (
+            CheckWitness::ReportedContextWindow,
+            json!({ "reported_context_window": true }),
+        ),
+        (
+            CheckWitness::CompactionScale,
+            json!({ "compaction_scale": true }),
+        ),
+        (
+            CheckWitness::PostCompactionEstimate,
+            json!({ "post_compaction_estimate": true }),
+        ),
+        (
+            CheckWitness::LatestFreshInputTokens,
+            json!({ "latest_fresh_input_tokens": true }),
+        ),
+        (
+            CheckWitness::LatestOutputTokens,
+            json!({ "latest_output_tokens": true }),
+        ),
+        (
+            CheckWitness::LatestCacheReadTokens,
+            json!({ "latest_cache_read_tokens": true }),
+        ),
+        (
+            CheckWitness::LatestCacheWriteTokens,
+            json!({ "latest_cache_write_tokens": true }),
+        ),
+        (CheckWitness::SessionUsage, json!({ "session_usage": true })),
+        (
+            CheckWitness::SessionCacheHitPct,
+            json!({ "session_cache_hit_pct": true }),
+        ),
+        (
+            CheckWitness::SessionElapsed,
+            json!({ "session_elapsed": true }),
+        ),
+        (
+            CheckWitness::SessionLinesChanged,
+            json!({ "session_lines_changed": true }),
+        ),
+        (
+            CheckWitness::RunningSessionCost,
+            json!({ "running_session_cost": true }),
+        ),
+        (
+            CheckWitness::DefaultWindowFill,
+            json!({ "default_window_fill": true }),
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(witness).unwrap(), expected_json);
+    }
 }

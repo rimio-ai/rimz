@@ -254,6 +254,97 @@ fn rejects_invalid_steps_and_dangling_joins() {
         "unexpected zero-fill error: {err}"
     );
 
+    for (label, checkpoint_json, expected_substr) in [
+        (
+            "context_fill_pct > 100",
+            json!({ "kind": "checkpoint", "context_fill_pct": 101 }),
+            "`context_fill_pct` must be <= 100",
+        ),
+        (
+            "compaction_scale.percent > 100",
+            json!({
+                "kind": "checkpoint",
+                "compaction_scale": {
+                    "compact_at": 180000,
+                    "percent": 101,
+                    "window_percent": 50
+                }
+            }),
+            "`compaction_scale.percent` must be <= 100",
+        ),
+        (
+            "compaction_scale.window_percent > 100",
+            json!({
+                "kind": "checkpoint",
+                "compaction_scale": {
+                    "compact_at": 180000,
+                    "percent": 50,
+                    "window_percent": 101
+                }
+            }),
+            "`compaction_scale.window_percent` must be <= 100",
+        ),
+        (
+            "compaction_scale.precise_percent_bps > 10000",
+            json!({
+                "kind": "checkpoint",
+                "compaction_scale": {
+                    "compact_at": 180000,
+                    "percent": 50,
+                    "precise_percent_bps": 10001,
+                    "window_percent": 40
+                }
+            }),
+            "`compaction_scale.precise_percent_bps` must be <= 10000",
+        ),
+        (
+            "compaction_scale.window_precise_percent_bps > 10000",
+            json!({
+                "kind": "checkpoint",
+                "compaction_scale": {
+                    "compact_at": 180000,
+                    "percent": 50,
+                    "window_percent": 40,
+                    "window_precise_percent_bps": 10001
+                }
+            }),
+            "`compaction_scale.window_precise_percent_bps` must be <= 10000",
+        ),
+        (
+            "post_compaction_estimate.estimated_percent_bps > 10000",
+            json!({
+                "kind": "checkpoint",
+                "post_compaction_estimate": {
+                    "compacted_unmeasured": true,
+                    "total_tokens": 1000,
+                    "estimated_percent_bps": 10001
+                }
+            }),
+            "`post_compaction_estimate.estimated_percent_bps` must be <= 10000",
+        ),
+        (
+            "session_cache_hit_pct > 100",
+            json!({ "kind": "checkpoint", "session_cache_hit_pct": 101 }),
+            "`session_cache_hit_pct` must be <= 100",
+        ),
+        (
+            "unknown field in nested live-figures struct",
+            json!({
+                "kind": "checkpoint",
+                "reported_context_window": { "size": 200000, "capacity": 200000, "extra": 1 }
+            }),
+            "unknown field `extra`",
+        ),
+    ] {
+        let mut doc = valid_sample_json();
+        doc["steps"][1] = checkpoint_json;
+        let err = parse_value(&doc).expect_err(&format!("{label} must fail"));
+        assert!(
+            err.contains(expected_substr),
+            "unexpected error for {label}: {err}"
+        );
+    }
+
     let mut dangling_join = valid_sample_json();
     dangling_join["steps"][0]["channel"]["payload"]["transcript_path"] =
         json!(format!("{PROVIDER_HOME_TOKEN}/sessions/missing.jsonl"));
