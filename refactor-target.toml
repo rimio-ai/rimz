@@ -1127,12 +1127,7 @@ reason = "The ledger decoder serves spending readers and binary/integration regr
 
 [[verdict]]
 kind = "item"
-key = "harness::soft_compact::ReminderVerdict"
-reason = "The host pass and the integration suite share one three-way reminder verdict (due, not due, or withheld by the fill guard)."
-
-[[verdict]]
-kind = "item"
-key = "mux::tmux::WidthMemo"
+key = "mux::tmux::WidthMemo::new"
 reason = "The sidebar plane single-flights tmux geometry for its attachments; live tests inject a private server."
 
 [[verdict]]
@@ -1462,6 +1457,11 @@ reason = "Pass 13, 27c: idle compaction's preflight pair with refuse_repeat; sta
 
 [[verdict]]
 kind = "item"
+key = "cli::address::message_target"
+reason = "Uses the canonical live renderer when a peer exists, but preserves a readable durable address after the agent leaves the snapshot (pass 14)."
+
+[[verdict]]
+kind = "item"
 key = "cli::message::dispatch::map_dispatch_err"
 reason = "Pass 13: translates one typed failure stage into flag grammar or remediation; merging them erases the stages or pulls exit wording into the domain."
 
@@ -1472,7 +1472,7 @@ reason = "Pass 13: translates one typed failure stage into flag grammar or remed
 
 [[verdict]]
 kind = "item"
-key = "agents::spending::SpendingWalker"
+key = "agents::spending::SpendingWalker::walk_local"
 reason = "Public with new, walk, WalkRequest, SilentWalk, WalkStats, HeadlineSpec, SpendScope and the cache records for benches/hotpath.rs, performance/spending_incremental.rs and seed_perf_workspace.rs; walk_local is reached only by tests (spending's own, sidebar/refresh/live_spend/tests.rs, store/round_trip.rs and performance/spending_incremental.rs); cold/warm/incremental derive from cache stamps, generation and memo, not mode flags (pass 13)."
 
 [[verdict]]
@@ -1592,7 +1592,7 @@ reason = "Root constructor: for_workspace routes the renderer's Some(instance_id
 
 [[verdict]]
 kind = "item"
-key = "diag::log_path"
+key = "diag::DiagSink::log_path"
 reason = "The sanctioned test reach to the primary log across the lib, bin and integration crates; its literal is pinned to diag.rs by the invariant (pass 16)."
 
 [[verdict]]
@@ -1964,6 +1964,11 @@ reason = "The performance tier constructs the producer memo directly. Its five f
 kind = "item"
 key = "web::preflight"
 reason = "The six delegating entries (preflight, inspect_session, tokens, gate_authorization, serve_tunnel_relay, unshare_session) are web's public domain facade over the ttyd and gate interiors; collapsing them would publish those interiors instead (pass 23c)."
+
+[[verdict]]
+kind = "item"
+key = "web::token_credential"
+reason = "The CLI reads a named browser token through the web facade without exposing token-store internals."
 
 [[verdict]]
 kind = "item"
