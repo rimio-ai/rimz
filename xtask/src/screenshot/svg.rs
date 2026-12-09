@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use anyhow::{Result, bail};
 
-use super::ansi::{Cell, parse_ansi};
+use super::ansi::{Cell, Grid};
 use super::glyphs::{CellPaint, is_geometric, write_geometric_glyph};
 use super::palette::{DEFAULT_BG, Rgb};
 
@@ -53,8 +53,15 @@ impl std::fmt::Display for DimFillOpacity {
 
 /// Render ANSI terminal bytes into a standalone SVG document and its pixel size.
 /// The returned SVG carries no XML prologue so a contact sheet can nest it verbatim.
+#[cfg(test)]
 pub(super) fn render_ansi_to_svg(ansi: &[u8]) -> Result<RenderedSvg> {
-    let grid = parse_ansi(ansi);
+    let grid = super::ansi::parse_ansi(ansi);
+    render_grid_to_svg(&grid)
+}
+
+/// Render an already-parsed ANSI [`Grid`] into a standalone SVG document and its pixel size.
+/// The returned SVG carries no XML prologue so a contact sheet can nest it verbatim.
+pub(super) fn render_grid_to_svg(grid: &Grid) -> Result<RenderedSvg> {
     if grid.cols == 0 || grid.rows.is_empty() {
         bail!("screenshot capture is empty");
     }

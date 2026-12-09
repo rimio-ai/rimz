@@ -40,6 +40,16 @@ pub(super) struct Grid {
     pub(super) rows: Vec<Vec<Cell>>,
 }
 
+impl Grid {
+    /// Whether any visible parsed cell contains `target` (escape sequences already stripped).
+    pub(super) fn contains_char(&self, target: char) -> bool {
+        self.rows
+            .iter()
+            .flat_map(|row| row.iter())
+            .any(|cell| cell.text.chars().any(|ch| ch == target))
+    }
+}
+
 /// Byte length of the escape sequence `rest` starts with (`rest[0]` is ESC), so no
 /// escape byte counts as a column: CSI up to its final byte; OSC, DCS, SOS, PM, and
 /// APC strings (an OSC 8 hyperlink among them) up to BEL or ST; any other escape up to

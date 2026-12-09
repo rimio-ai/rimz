@@ -28,31 +28,21 @@ fn cascadia_font_family_requires_the_requested_face() {
 #[test]
 fn screenshot_prerequisites_and_bootstrap_match_doc() {
     let mut probed_tools = Vec::new();
-    let mut probed_glyphs = Vec::new();
     check_prerequisites_with(
         |tool, flag| {
             probed_tools.push((tool.to_owned(), flag.to_owned()));
             Ok(true)
         },
         || Ok(true),
-        |glyph| {
-            probed_glyphs.push(glyph);
-            Ok(true)
-        },
     )
-    .expect("prerequisites succeed when rsvg-convert, Cascadia, and symbol fonts exist");
+    .expect("entry prerequisites succeed when rsvg-convert and Cascadia exist");
     assert_eq!(
         probed_tools,
         vec![("rsvg-convert".to_owned(), "--version".to_owned())],
         "non-clip subcommands must probe rsvg-convert alone"
     );
-    assert_eq!(
-        probed_glyphs,
-        vec!['\u{2442}', '\u{29c9}'],
-        "symbol probe must check U+2442 and U+29C9 individually"
-    );
 
-    let missing_rsvg = check_prerequisites_with(|_, _| Ok(false), || Ok(true), |_| Ok(true))
+    let missing_rsvg = check_prerequisites_with(|_, _| Ok(false), || Ok(true))
         .unwrap_err()
         .to_string();
     assert!(
@@ -60,38 +50,13 @@ fn screenshot_prerequisites_and_bootstrap_match_doc() {
         "unexpected missing rsvg-convert message: {missing_rsvg}"
     );
 
-    let missing_font = check_prerequisites_with(|_, _| Ok(true), || Ok(false), |_| Ok(true))
+    let missing_font = check_prerequisites_with(|_, _| Ok(true), || Ok(false))
         .unwrap_err()
         .to_string();
     assert!(
         missing_font.contains("Cascadia Code NF is not installed"),
         "unexpected missing font message: {missing_font}"
     );
-
-    for (case, missing_glyph) in [
-        ("missing-branch-glyph", Some('\u{2442}')),
-        ("missing-subagents-glyph", Some('\u{29c9}')),
-        ("missing-both-glyphs", None),
-    ] {
-        let err = check_prerequisites_with(
-            |_, _| Ok(true),
-            || Ok(true),
-            |glyph| Ok(missing_glyph.is_some_and(|missing| glyph != missing)),
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(
-            err.contains('⑂')
-                && err.contains("U+2442")
-                && err.contains('⧉')
-                && err.contains("U+29C9")
-                && err.contains("Install screenshot prerequisites:")
-                && err.contains("fonts-noto-core")
-                && !err.contains("rsvg-convert is not installed")
-                && !err.contains("Cascadia Code NF is not installed"),
-            "{case}: missing symbol font error must name both glyphs and print bootstrap: {err}"
-        );
-    }
 
     // Verify the printed bootstrap commands match the doc's Bootstrap sh block verbatim.
     let doc_path =
@@ -135,6 +100,105 @@ fn screenshot_prerequisites_and_bootstrap_match_doc() {
 }
 
 #[test]
+fn symbol_glyph_prerequisite_is_scoped_to_parsed_cells() {
+    // Palette frame glyphs (plus U+2442/U+29C9 hidden inside an OSC 8 URL) never probe
+    // Noto symbol coverage and pass even when those fonts are absent.
+    let palette_ansi = concat!(
+        "\x1b]8;;https://example.test/\u{2442}/\u{29c9}\x1b\\",
+        "▶ ↑ ↓ ⏎ ⌫ ✗ ⚠ › … │ ─ ┬ ┴ ↳ █ ·",
+        "\x1b]8;;\x1b\\\n",
+    );
+    let palette_grid = ansi::parse_ansi(palette_ansi.as_bytes());
+    let mut probed = Vec::new();
+    check_grid_symbol_glyphs_with(&palette_grid, |glyph| {
+        probed.push(glyph);
+        Ok(false)
+    })
+    .expect("palette frame without sidebar symbol glyphs must pass without Noto fonts");
+    assert!(
+        probed.is_empty(),
+        "palette frame must not probe sidebar symbol fonts: {probed:?}"
+    );
+
+    // Sidebar frame with U+2442 alone probes only U+2442 and fails when absent.
+    let branch_grid = ansi::parse_ansi("⑂ main\n".as_bytes());
+    let mut branch_probed = Vec::new();
+    let err = check_grid_symbol_glyphs_with(&branch_grid, |glyph| {
+        branch_probed.push(glyph);
+        Ok(false)
+    })
+    .expect_err("sidebar frame with U+2442 must fail when its font is missing")
+    .to_string();
+    assert_eq!(branch_probed, vec!['\u{2442}']);
+    assert!(
+        err.contains('⑂')
+            && err.contains("U+2442")
+            && !err.contains("U+29C9")
+            && err.contains("Install screenshot prerequisites:")
+            && err.contains("fonts-noto-core")
+            && !err.contains("rsvg-convert is not installed")
+            && !err.contains("Cascadia Code NF is not installed"),
+        "missing branch glyph error mismatch: {err}"
+    );
+    check_grid_symbol_glyphs_with(&branch_grid, |_| Ok(true))
+        .expect("branch frame passes when glyph font exists");
+
+    // Sidebar frame with U+29C9 alone probes only U+29C9 and fails when absent.
+    let subagent_grid = ansi::parse_ansi("⧉ 2 subagents\n".as_bytes());
+    let mut subagent_probed = Vec::new();
+    let err = check_grid_symbol_glyphs_with(&subagent_grid, |glyph| {
+        subagent_probed.push(glyph);
+        Ok(false)
+    })
+    .expect_err("sidebar frame with U+29C9 must fail when its font is missing")
+    .to_string();
+    assert_eq!(subagent_probed, vec!['\u{29c9}']);
+    assert!(
+        err.contains('⧉')
+            && err.contains("U+29C9")
+            && !err.contains("U+2442")
+            && err.contains("Install screenshot prerequisites:")
+            && err.contains("fonts-noto-core"),
+        "missing subagents glyph error mismatch: {err}"
+    );
+
+    // Sidebar frame with both glyphs probes both and reports whichever are missing.
+    let both_grid = ansi::parse_ansi("⑂ main  ⧉ 2\n".as_bytes());
+    let mut both_probed = Vec::new();
+    check_grid_symbol_glyphs_with(&both_grid, |glyph| {
+        both_probed.push(glyph);
+        Ok(true)
+    })
+    .expect("sidebar frame passes when both glyph fonts exist");
+    assert_eq!(both_probed, vec!['\u{2442}', '\u{29c9}']);
+
+    let err = check_grid_symbol_glyphs_with(&both_grid, |_| Ok(false))
+        .expect_err("sidebar frame with both glyphs must fail when both fonts are missing")
+        .to_string();
+    assert!(
+        err.contains('⑂')
+            && err.contains("U+2442")
+            && err.contains('⧉')
+            && err.contains("U+29C9")
+            && err.contains("fonts-noto-core"),
+        "missing both glyphs error mismatch: {err}"
+    );
+
+    // Cache probes each distinct required glyph at most once across multiple frames.
+    let mut cache = GlyphPrerequisiteCache::default();
+    let mut cached_probes = Vec::new();
+    for grid in [&palette_grid, &branch_grid, &both_grid, &branch_grid] {
+        cache
+            .ensure_for_grid_with(grid, |glyph| {
+                cached_probes.push(glyph);
+                Ok(true)
+            })
+            .expect("cached glyph checks pass when fonts exist");
+    }
+    assert_eq!(cached_probes, vec!['\u{2442}', '\u{29c9}']);
+}
+
+#[test]
 fn ffmpeg_prerequisite_is_required_by_clip_alone() {
     let mut clip_probed = Vec::new();
     check_clip_prerequisites_with(
@@ -143,9 +207,8 @@ fn ffmpeg_prerequisite_is_required_by_clip_alone() {
             Ok(true)
         },
         || Ok(true),
-        |_| Ok(true),
     )
-    .expect("clip prerequisites succeed when rsvg-convert, fonts, and ffmpeg exist");
+    .expect("clip prerequisites succeed when rsvg-convert, Cascadia, and ffmpeg exist");
     assert_eq!(
         clip_probed,
         vec![
@@ -155,10 +218,9 @@ fn ffmpeg_prerequisite_is_required_by_clip_alone() {
         "clip must probe rsvg-convert and ffmpeg only"
     );
 
-    let missing_ffmpeg =
-        check_clip_prerequisites_with(|tool, _| Ok(tool != "ffmpeg"), || Ok(true), |_| Ok(true))
-            .expect_err("clip must fail when ffmpeg is missing")
-            .to_string();
+    let missing_ffmpeg = check_clip_prerequisites_with(|tool, _| Ok(tool != "ffmpeg"), || Ok(true))
+        .expect_err("clip must fail when ffmpeg is missing")
+        .to_string();
     assert!(
         missing_ffmpeg.contains("ffmpeg is not installed")
             && missing_ffmpeg.contains("sudo apt-get install -y ffmpeg"),
