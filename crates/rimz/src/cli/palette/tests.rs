@@ -455,15 +455,24 @@ fn paneless_reopenable_child_lists_with_resume_action_and_no_pane_verbs() {
     let entries = state.entries();
     assert_eq!(entries.len(), 1);
     let action = entries[0].action.as_ref().expect("reopen action");
-    assert_eq!(action.args, vec!["agents", "resume", "3"]);
+    assert_eq!(action.args, vec!["agents", "resume", "@3"]);
     assert!(matches!(action.effect, Effect::Act));
+    assert_eq!(state.footer(), "$ rimz agents resume @3");
+    assert!(
+        crate::cli::Cli::try_parse_from(
+            std::iter::once("rimz").chain(action.args.iter().map(String::as_str)),
+        )
+        .is_ok(),
+        "resume argv must parse through clap: {:?}",
+        action.args
+    );
 
     let verbs: Vec<String> = command_entries(Some(&result[1]), "room")
         .into_iter()
         .filter_map(|e| e.action.map(|a| a.command_line()))
         .collect();
     assert!(
-        verbs.iter().any(|v| v == "rimz agents resume 3"),
+        verbs.iter().any(|v| v == "rimz agents resume @3"),
         "expected reopen verb, got: {verbs:?}"
     );
     for forbidden in [

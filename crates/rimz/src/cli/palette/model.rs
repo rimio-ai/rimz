@@ -377,7 +377,7 @@ pub(super) fn command_entries(target: Option<&Candidate>, session: &str) -> Vec<
             ));
         } else {
             entries.push(command(
-                vec!["agents".into(), "resume".into(), target.id.clone()],
+                vec!["agents".into(), "resume".into(), format!("@{}", target.id)],
                 Effect::Act,
             ));
             if target.agent {
@@ -473,7 +473,7 @@ fn card_entry(card: &Candidate) -> Entry {
             }
         } else {
             Action {
-                args: vec!["agents".into(), "resume".into(), card.id.clone()],
+                args: vec!["agents".into(), "resume".into(), format!("@{}", card.id)],
                 effect: Effect::Act,
             }
         }),
