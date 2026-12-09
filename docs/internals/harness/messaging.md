@@ -302,7 +302,7 @@ On the rollup-only path the receipt does not prove the pane is still live. `mess
 
 Fan-out delivers each target in turn, one message interval apart, and prefixes each delivery with the addressed handle (`@all,`) so receivers read it as a group message, even when caller exclusion leaves one peer. A member whose attempt is skipped does not stop the rest, and the summary names sent and skipped agents with their message ids.
 
-An address that matches nothing, after the durable fallback, writes a terminal `message.errored` bounce carrying the raw address, so `message list --all` shows the failed hand-off.
+An address that matches nothing, after the durable fallback, writes a terminal `message.errored` bounce through `crates/rimz/src/launcher/message_recovery.rs::recover_recipient_miss` carrying the resolved target address (`@<session>` for `@me`, otherwise the target as given), so `message list --all` shows the failed hand-off.
 
 ## Delivery
 

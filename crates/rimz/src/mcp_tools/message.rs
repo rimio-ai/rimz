@@ -1,6 +1,6 @@
 //! `message`: the job of `rimz message <address> <text>`, through the one dispatch the command
-//! goes through, and on an address that names no live agent the resume of the caller's ended
-//! child the command makes.
+//! goes through, and on an address that names no live agent the shared recipient-miss recovery
+//! the command uses.
 
 use serde::Serialize;
 
@@ -8,8 +8,8 @@ use super::Tools;
 use super::notices::CollectedNotices;
 use super::room::Room;
 use crate::address::{LaneSelector, TargetErr};
-use crate::launcher::child_resume::{ResumeChildOutcome, resume_child};
 use crate::launcher::context::{current_channel, resolve_caller, resolve_me, sender_for};
+use crate::launcher::message_recovery::{RecoveryOutcome, recover_recipient_miss};
 use crate::mcp::catalog::{MessageArgs, MessageMode};
 use crate::mcp::{Answer, Failure};
 use crate::message::dispatch::{
@@ -91,61 +91,27 @@ pub(super) fn send(tools: &Tools, args: &MessageArgs) -> Result<Answer, Failure>
     let mut notices = CollectedNotices::default();
     let result = match crate::message::dispatch::dispatch(workspace, store, request()) {
         Ok(result) => result,
-        Err(DispatchErr::Recipient(
-            err @ (TargetErr::NoMatch { .. }
-            | TargetErr::NoMatchInChannel { .. }
-            | TargetErr::PaneUnbound { .. }),
-        )) => {
-            let resumed = resume_child(
-                workspace,
-                store,
-                &to,
-                None,
-                &channel.address_context(),
-                request(),
-                &mut notices,
-            );
-            match resumed {
-                Ok(ResumeChildOutcome::Dispatched(result)) => result,
-                Ok(ResumeChildOutcome::AlreadyBound) => {
-                    match crate::message::dispatch::dispatch(workspace, store, request()) {
-                        Ok(result) => result,
-                        Err(err @ DispatchErr::Recipient(_)) => {
-                            record_bounce(
-                                &room,
-                                args,
-                                &sender,
-                                channel.as_deref(),
-                                "receiver not found",
-                            )?;
-                            return Err(dispatch_failure(&room, &lane, err));
-                        }
-                        Err(err) => return Err(dispatch_failure(&room, &lane, err)),
-                    }
+        Err(DispatchErr::Recipient(err)) => {
+            match recover_recipient_miss(workspace, store, err, request, &mut notices)
+                .map_err(|err| Failure::from(anyhow::Error::new(err)))?
+            {
+                RecoveryOutcome::Dispatched(result) => *result,
+                RecoveryOutcome::NotRecoverable(err) => {
+                    return Err(dispatch_failure(&room, &lane, DispatchErr::Recipient(err)));
                 }
-                Ok(ResumeChildOutcome::DispatchFailed(err)) => {
-                    return Err(dispatch_failure(&room, &lane, err));
+                RecoveryOutcome::Bounced {
+                    err,
+                    resume_error: None,
+                } => return Err(no_receiver(&room, &lane, &err)),
+                RecoveryOutcome::Bounced {
+                    err,
+                    resume_error: Some(reason),
+                } => return Err(Failure::new(format!("{reason}: {err}"))),
+                RecoveryOutcome::LimitRefused(reason) => return Err(Failure::new(reason)),
+                RecoveryOutcome::DispatchFailed(err) => {
+                    return Err(dispatch_failure(&room, &lane, *err));
                 }
-                Ok(ResumeChildOutcome::DeliveryFailed(err)) => return Err(err.into()),
-                Ok(ResumeChildOutcome::LimitRefusal(reason)) => {
-                    record_bounce(&room, args, &sender, channel.as_deref(), &reason)?;
-                    return Err(Failure::new(reason));
-                }
-                Ok(ResumeChildOutcome::NotApplicable) => {
-                    record_bounce(
-                        &room,
-                        args,
-                        &sender,
-                        channel.as_deref(),
-                        "receiver not found",
-                    )?;
-                    return Err(no_receiver(&room, &lane, &err));
-                }
-                Err(resume) => {
-                    let reason = format!("{resume:#}");
-                    record_bounce(&room, args, &sender, channel.as_deref(), &reason)?;
-                    return Err(Failure::new(format!("{reason}: {err}")));
-                }
+                RecoveryOutcome::DeliveryFailed(err) => return Err(err.into()),
             }
         }
         Err(err) => return Err(dispatch_failure(&room, &lane, err)),
@@ -300,29 +266,6 @@ fn interrupt_warning(label: &str, confirmation: InterruptConfirmation) -> Option
     confirmation
         .warning(label)
         .map(|warning| format!("{label}: {warning}"))
-}
-
-/// A send that matched no agent, recorded as the command records it, so the room's account of
-/// bounced messages holds both.
-fn record_bounce(
-    room: &Room,
-    args: &MessageArgs,
-    sender: &MessageSender,
-    channel: Option<&crate::ids::LaneName>,
-    reason: &str,
-) -> Result<(), Failure> {
-    let trunk = crate::ids::LaneName::trunk();
-    room.store
-        .record_unresolved_message(crate::store::writer::UnresolvedMessage {
-            workspace_id: room.workspace.workspace_id.clone(),
-            session_name: &room.workspace.session_name,
-            address: &args.to,
-            channel: channel.or(Some(&trunk)),
-            sender,
-            text_len: args.text.trim().len(),
-            reason,
-        })
-        .map_err(|err| Failure::from(anyhow::Error::new(err)))
 }
 
 /// The most live agents a refusal names; a room can hold hundreds, and the rest are a

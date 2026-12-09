@@ -10,6 +10,7 @@ mod execute;
 mod history;
 mod layout_launch;
 pub mod lsp_admission;
+pub mod message_recovery;
 pub mod molt;
 pub mod placement;
 mod reconcile;
