@@ -749,8 +749,9 @@ mod tests {
 
         // Protocol-1 plugins: `costbot` (emits `context`) supplements upward only;
         // `silentbot` (omits `context`, identical spend probe) skips completely.
+        // Read the request first so the probe cannot exit while the caller is writing it.
         let probe_cmd = serde_json::to_string(
-            r#"printf '{"entries":[{"thread_id":"sess-1","timestamp":"2026-07-13T23:23:10Z","model":"m","input_tokens":10,"output_tokens":5,"cost_usd":1.25}]}\n'"#,
+            r#"IFS= read -r request && printf '{"entries":[{"thread_id":"sess-1","timestamp":"2026-07-13T23:23:10Z","model":"m","input_tokens":10,"output_tokens":5,"cost_usd":1.25}]}\n'"#,
         )
         .unwrap();
         let cost_manifest = format!(
