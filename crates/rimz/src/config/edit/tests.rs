@@ -4788,3 +4788,52 @@ model = \"neon\"
         .expect("palette.pins array");
     assert_eq!(pins.len(), 2, "{got:?}");
 }
+
+#[test]
+fn notifications_parent_key_set_and_unset_are_refused_without_writing_and_get_still_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let editor = ConfigEditor::new(MachineConfigFiles::from_paths(
+        &path,
+        dir.path().join("agents-home"),
+    ));
+    let original = "\
+[notifications]
+enabled = true
+
+[[notifications.handler]]
+name = \"ntfy\"
+command = \"ntfy publish rimz\"
+";
+    std::fs::write(&path, original).unwrap();
+    let expected = format!(
+        "config key `notifications` contains the array of tables `notifications.handler`; edit {}",
+        path.display()
+    );
+
+    for (verb, result) in [
+        ("set", editor.set("notifications", "{ handler = [] }")),
+        ("unset", editor.unset("notifications")),
+    ] {
+        let err = result.expect_err(&format!("{verb} notifications must refuse"));
+        assert!(
+            matches!(&err, ConfigEditErr::InvalidKey(msg) if msg == &expected),
+            "{verb} notifications: expected InvalidKey({expected:?}), got {err:?}"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            original.as_bytes(),
+            "{verb} notifications must leave config.toml byte-identical"
+        );
+    }
+
+    let got = editor
+        .get(Some("notifications"))
+        .expect("get notifications must succeed");
+    let handlers = got
+        .as_table()
+        .and_then(|table| table.get("handler"))
+        .and_then(toml::Value::as_array)
+        .expect("notifications.handler array");
+    assert_eq!(handlers.len(), 1, "{got:?}");
+}

@@ -2002,9 +2002,15 @@ fn validate_unset_key(files: &MachineConfigFiles, path: &[String]) -> Result<()>
 
 fn reject_reserved_set_key(path: &[String], core_path: &Path) -> Result<()> {
     let joined = path.join(".");
-    if matches!(path, [root] if root == "palette") {
+    if let [root] = path
+        && let Some(array) = match root.as_str() {
+            "notifications" => Some("handler"),
+            "palette" => Some("pins"),
+            _ => None,
+        }
+    {
         return Err(ConfigEditErr::InvalidKey(format!(
-            "config key `palette` contains the array of tables `palette.pins`; edit {}",
+            "config key `{root}` contains the array of tables `{root}.{array}`; edit {}",
             core_path.display()
         )));
     }
