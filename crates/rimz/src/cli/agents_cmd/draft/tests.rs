@@ -46,6 +46,8 @@ fn words_are_quoted_only_where_a_shell_would_change_them() {
         ("#auth", "'#auth'"),
         ("~user", "'~user'"),
         ("=ls", "'=ls'"),
+        ("a==ls", "'a==ls'"),
+        ("a=b=ls", "a=b=ls"),
         ("opus[1m]", "'opus[1m]'"),
         ("a]b", "'a]b'"),
         ("hello world", "'hello world'"),
