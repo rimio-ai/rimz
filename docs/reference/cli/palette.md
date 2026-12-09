@@ -66,7 +66,7 @@ The launch leaves the palette view and runs in its terminal, so the launch's own
 
 ### Repeat the last launch
 
-Each palette launch that exits 0 is recorded for the room. A failed launch keeps the previous record, and a shell `rimz agents launch` records nothing. `rimz palette --repeat` runs the recorded command again exactly, place and prompt included, without opening the palette view. It prints `$ <command>`, then runs it in the terminal as the `+` mode does. On failure it prints the error, waits for a key, and exits 1. With no readable record it exits 1 with `no palette launch to repeat in this room; start one with rimz palette --mode new`. With `--popup`, that refusal comes before any popup opens. The record lives in the room's runtime state, so room reset, teardown, and reboot discard it.
+Each palette launch that exits 0 is recorded for the room's repeat cache. A failed launch keeps the previous record, and a shell `rimz agents launch` does not update this room repeat cache. `rimz palette --repeat` runs the recorded command again exactly, place and prompt included, without opening the palette view. It prints `$ <command>`, then runs it in the terminal as the `+` mode does. On failure it prints the error, waits for a key, and exits 1. With no readable record it exits 1 with `no palette launch to repeat in this room; start one with rimz palette --mode new`. With `--popup`, that refusal comes before any popup opens. The record lives in the room's runtime state, so room reset, teardown, and reboot discard it.
 
 ## Commands
 
