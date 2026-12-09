@@ -711,6 +711,7 @@ fn ended_wait_sidecar_lands_before_published_projection_drops_observation() {
         published,
         &rig.state,
         &rig.runtime,
+        None,
     );
     let consumer =
         crate::sidebar::enrich::project_local(consumer_ws, Some(&rig.retained.frame), None);

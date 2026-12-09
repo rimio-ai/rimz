@@ -106,7 +106,9 @@ pub fn auto_detect_backend(explicit: Option<MuxName>) -> Result<MuxName> {
     select_backend(
         None,
         None,
-        crate::config::MachineConfig::load_lenient().mux.default,
+        crate::config::MachineConfig::load_settings_lenient()
+            .mux
+            .default,
         is_installed(MuxName::Zellij),
         is_installed(MuxName::Tmux),
     )

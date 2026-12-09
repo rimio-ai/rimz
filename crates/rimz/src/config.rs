@@ -771,6 +771,34 @@ impl MachineConfig {
         Self::load_lenient_with_memo(files.core_path(), files.agents_home())
     }
 
+    /// Load per-machine `config.toml` and `theme.toml` leniently without scanning Markdown
+    /// definitions, packs, workflows, or `loop.toml`.
+    pub fn load_settings_lenient() -> Arc<Self> {
+        let files = MachineConfigFiles::machine();
+        Self::load_settings_lenient_from(
+            files.core_path(),
+            &files.path(MachineConfigFileKind::Theme),
+        )
+    }
+
+    fn sanitize_notifications_lenient(&mut self, core_path: &Path) {
+        if let Err(err) = validate_notifications_config(&self.notifications, core_path) {
+            tracing::warn!(
+                error = %err,
+                "per-machine notifications config invalid; using built-in defaults",
+            );
+            self.notifications = NotificationsPrefs::default();
+        }
+    }
+
+    fn load_settings_lenient_from(core_path: &Path, theme_path: &Path) -> Arc<Self> {
+        let core = (*read_core_lenient(core_path)).clone();
+        let theme = ThemeConfig::load_lenient_from(theme_path);
+        let mut config = Self::assemble(core, theme, LoopConfig::default());
+        config.sanitize_notifications_lenient(core_path);
+        Arc::new(config)
+    }
+
     /// Load machine files and Markdown definitions from explicit roots for tests and tooling.
     fn load_from(config_path: &Path, agents_home: &Path) -> Result<Self> {
         Self::load_from_with_agent_spec_sources(
@@ -845,13 +873,7 @@ impl MachineConfig {
         notices.add_unknown_keys(&loop_path, loop_.unknown_keys);
         notices.add_loop_warnings(&loop_path, &loop_.value);
         let mut config = Self::assemble(core.value, theme.value, loop_.value);
-        if let Err(err) = validate_notifications_config(&config.notifications, files.core_path()) {
-            tracing::warn!(
-                error = %err,
-                "per-machine notifications config invalid; using built-in defaults",
-            );
-            config.notifications = NotificationsPrefs::default();
-        }
+        config.sanitize_notifications_lenient(files.core_path());
         config.load_definitions(agents_home, config_path, env, &mut notices);
         notices.add_key_bindings(&config);
         config.notices = notices;
@@ -1423,7 +1445,7 @@ pub(crate) fn resolve_time_zone(name: Option<&str>) -> jiff::tz::TimeZone {
         .unwrap_or_else(jiff::tz::TimeZone::system)
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default)]
 struct CoreConfig {
     throttle: ThrottleConfig,

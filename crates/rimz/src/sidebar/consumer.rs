@@ -3,6 +3,9 @@
 //! The host's retained-input fold shares the enrichment core, not publication reads. Neither fold
 //! probes mux, git, or providers or writes durable store truth.
 
+use std::sync::Arc;
+
+use crate::config::MachineConfig;
 use crate::ids::PaneId;
 use crate::store::snapshot::SidebarSnapshot;
 use crate::{RuntimePaths, StatePaths, Store};
@@ -44,6 +47,23 @@ impl PublishedSnapshotReader {
             self.exclude.as_ref(),
         )
     }
+
+    /// Read the published snapshot using a caller-supplied [`MachineConfig`], skipping the
+    /// default full lenient load inside enrichment.
+    pub fn read_with_config(
+        &mut self,
+        state: &StatePaths,
+        config: Arc<MachineConfig>,
+    ) -> crate::store::snapshot::Result<SidebarSnapshot> {
+        read_published_snapshot_with_config(
+            &mut self.cursor,
+            state,
+            &self.runtime,
+            &self.session,
+            self.exclude.as_ref(),
+            Some(config),
+        )
+    }
 }
 
 /// Read the event-fresh store rollup through a warm incremental cursor.
@@ -66,7 +86,19 @@ pub(super) fn read_published_snapshot(
     session: &str,
     exclude: Option<&PaneId>,
 ) -> crate::store::snapshot::Result<SidebarSnapshot> {
-    let (workspace, frame) = read_published_workspace_snapshot(cursor, state, runtime, session)?;
+    read_published_snapshot_with_config(cursor, state, runtime, session, exclude, None)
+}
+
+fn read_published_snapshot_with_config(
+    cursor: &mut RollupCursor,
+    state: &StatePaths,
+    runtime: &RuntimePaths,
+    session: &str,
+    exclude: Option<&PaneId>,
+    config: Option<Arc<MachineConfig>>,
+) -> crate::store::snapshot::Result<SidebarSnapshot> {
+    let (workspace, frame) =
+        read_published_workspace_snapshot(cursor, state, runtime, session, config)?;
     Ok(project_local(workspace, frame.as_deref(), exclude))
 }
 
@@ -83,6 +115,7 @@ fn read_published_workspace_snapshot(
     state: &StatePaths,
     runtime: &RuntimePaths,
     session: &str,
+    config: Option<Arc<MachineConfig>>,
 ) -> crate::store::snapshot::Result<(
     WorkspaceSnapshot,
     Option<std::sync::Arc<super::frame::PaneFrame>>,
@@ -94,7 +127,14 @@ fn read_published_workspace_snapshot(
         .map(|frame| base.card_admitted_live_panes(frame.to_pane_refs(), None))
         .unwrap_or_default();
     let agent_projection = super::agent_projection::read_published(runtime, session, &panes);
-    let workspace = fold_workspace(base, cache.as_deref(), agent_projection, state, runtime);
+    let workspace = fold_workspace(
+        base,
+        cache.as_deref(),
+        agent_projection,
+        state,
+        runtime,
+        config,
+    );
     Ok((workspace, cache))
 }
 
@@ -104,6 +144,7 @@ pub(crate) fn fold_workspace(
     agent_projection: super::agent_projection::AgentProjection,
     state: &StatePaths,
     runtime: &RuntimePaths,
+    config: Option<Arc<MachineConfig>>,
 ) -> WorkspaceSnapshot {
     let store = Store::open_existing(state.clone(), runtime.clone());
     enrich_workspace(
@@ -115,7 +156,7 @@ pub(crate) fn fold_workspace(
         FoldOpts {
             producing: false,
             fresh_roots: None,
-            config: None,
+            config,
             lanes: None,
             agent_projection,
         },

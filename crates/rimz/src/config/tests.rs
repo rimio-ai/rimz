@@ -4298,3 +4298,38 @@ fn hibernate_unload_after_defaults_and_validates_range_and_off() {
         assert!(config.schedule().is_err(), "{bad}");
     }
 }
+
+#[test]
+fn load_settings_lenient_reads_core_and_theme_without_definitions() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let core = dir.path().join("config.toml");
+    let theme = dir.path().join("theme.toml");
+    let agents = dir.path().join("agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    std::fs::write(&core, "timezone = \"UTC\"\n\n[mux]\ndefault = \"tmux\"\n").unwrap();
+    std::fs::write(&theme, "[theme]\nmode = \"truecolor\"\n").unwrap();
+    std::fs::write(
+        agents.join("sample.md"),
+        "---\ndescription: Sample\nharness: claude\n---\nPrompt.\n",
+    )
+    .unwrap();
+
+    #[cfg(feature = "testkit")]
+    let before = crate::testkit::WORK_COUNTERS
+        .machine_config_loads
+        .load(std::sync::atomic::Ordering::Relaxed);
+
+    let loaded = MachineConfig::load_settings_lenient_from(&core, &theme);
+
+    #[cfg(feature = "testkit")]
+    assert_eq!(
+        crate::testkit::WORK_COUNTERS
+            .machine_config_loads
+            .load(std::sync::atomic::Ordering::Relaxed),
+        before
+    );
+    assert_eq!(loaded.mux.default, Some(crate::ids::MuxName::Tmux));
+    assert_eq!(loaded.timezone.as_deref(), Some("UTC"));
+    assert_eq!(loaded.theme.mode, ThemeMode::Truecolor);
+    assert!(loaded.agents.profiles.0.is_empty());
+}
