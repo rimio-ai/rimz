@@ -1123,6 +1123,31 @@ fn context_join_withholds_the_window_a_compaction_retired() {
 }
 
 #[test]
+fn context_join_split_sum_saturates_past_u64_max() {
+    // The join sums the split before it checks the kind, and release builds check overflow: a
+    // Claude `rimz_mod` reading saturates its scalar but keeps the raw split, so a split summing
+    // past `u64::MAX` must neither panic nor match the stamp.
+    let reading = AgentContext {
+        tokens: Some(crate::agents::AgentTokenUsage {
+            current_context_tokens: Some(1),
+            current_usage: Some(crate::agents::AgentCurrentUsage {
+                input_tokens: Some(u64::MAX),
+                cache_read_input_tokens: Some(1),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..AgentContext::new("claude", Timestamp::from_second(1_000).unwrap())
+    };
+    let mut agent = test_agent(AgentStatus::Idle, 1_000);
+    agent.kind = AgentKind::new_unchecked("claude");
+    agent.retired_context_tokens = Some(5);
+    agent.attach_context(Some(reading.clone()));
+    assert_eq!(agent.context, Some(reading));
+    assert_eq!(agent.context_used_tokens(), Some(1));
+}
+
+#[test]
 fn activity_description_prefers_rich_context_then_fallbacks() {
     let mut agent = test_agent(AgentStatus::Running, 1_000);
     agent.prompt = Some("latest prompt".to_owned());
