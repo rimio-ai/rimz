@@ -2,7 +2,7 @@
 
 With `[room] style = "rimz"`, RimZ binds a room keymap in the multiplexer: normal-mode chords that work from any pane and across every mode RimZ manages (tmux copy mode and Zellij scroll and search modes included), a prefix layer, and sticky modes. `[keys] keymap` picks one of four bundled keymaps, `rimz`, `tmux`, `zellij` or `vim`, and `[keys.bind.<mode>]` tables override single keys on top of it. The [configuration guide](../guide/configuration.md#room-keymap) shows the settings; this page lists the vocabulary, the modes, and every bundled table. `rimz keys` prints the resolved keymap for your machine.
 
-The in-pane `[keys.sidebar]` keys are separate and stay the same under every keymap ([sidebar keys](../guide/configuration.md#sidebar-keys)).
+The in-pane `[keys.sidebar]` keys are separate and stay the same under every keymap ([sidebar keys](../guide/configuration.md#sidebar-keys)). Keys inside the palette popup are fixed and documented in the [palette reference](./cli/palette.md#keys-and-navigation).
 
 ## Choosing a keymap
 
