@@ -277,8 +277,8 @@ impl Store {
                 }
                 // Read before the fold.
                 let (stale, replaced) = session_place(agents, row, intent.observation);
-                let transition =
-                    lifecycle_transition(agents, &intent.agent_kind, intent.observation);
+                let (transition, append_primary) =
+                    primary_lifecycle_decision(agents, &intent.agent_kind, intent.observation);
                 // Only hook-first roots take the room default; launched rows and children keep their account.
                 let creates_row = |agent_id: &AgentSessionId| {
                     agents.find(&intent.agent_kind, agent_id).is_none()
@@ -308,13 +308,6 @@ impl Store {
                 } else {
                     None
                 };
-                let append_primary = append_lifecycle_event(
-                    &intent.observation.signal,
-                    transition,
-                    intent.observation.parent_agent_id.is_some()
-                        || intent.observation.background_scripts.is_some()
-                        || intent.observation.background_shells.is_some(),
-                );
                 let primary_event_id = if append_primary {
                     let mut observation = event::observation_for_event(intent.observation);
                     let mode = crate::store::message::transition_mode(intent.observation);
@@ -495,6 +488,24 @@ fn claim_rotation(paths: &StatePaths, rotation_threshold: u64, pending_bytes: u6
     let log_bytes = std::fs::metadata(&paths.events_log).map_or(0, |metadata| metadata.len());
     log_bytes.saturating_add(pending_bytes) >= rotation_threshold
         && debounce::claim(&stamp, AUTO_ROTATE_DEBOUNCE)
+}
+
+/// Compute the lifecycle transition for `observation` against `agents` and whether the store
+/// writer appends its primary event to the event log.
+pub(crate) fn primary_lifecycle_decision(
+    agents: &AgentRollup,
+    kind: &AgentKind,
+    observation: &AgentLifecycleObservation,
+) -> (Option<Transition>, bool) {
+    let transition = lifecycle_transition(agents, kind, observation);
+    let append_primary = append_lifecycle_event(
+        &observation.signal,
+        transition,
+        observation.parent_agent_id.is_some()
+            || observation.background_scripts.is_some()
+            || observation.background_shells.is_some(),
+    );
+    (transition, append_primary)
 }
 
 fn lifecycle_transition(

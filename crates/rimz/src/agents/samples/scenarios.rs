@@ -73,9 +73,14 @@ pub(crate) const SCENARIOS: &[ScenarioSpec] = &[
         expected_native_events: "First turn opener plus interrupt signal (Interrupt hook, provider rest, or interrupted transcript marker), then second turn opener plus denial or refusal failure with error text.",
     },
     ScenarioSpec {
+        slug: "pre_tool_progress",
+        provider_action: "Start a turn that invokes a non-editing tool (read/search/shell) and end the capture after the tool's start signal and before the tool completes.",
+        expected_native_events: "Turn opener followed by a non-editing pre-tool signal (PreToolUse, tool_start, or pre-completion transcript tool_call record) with no completion hook or result yet, checkpointed after the start signal asserting running status and advanced last_activity.",
+    },
+    ScenarioSpec {
         slug: "tool_progress",
         provider_action: "Run a turn that executes a non-editing tool (read/search/shell) before a file-editing tool (edit/write/patch) that modifies tracked file lines, then let the turn finish.",
-        expected_native_events: "Turn opener, non-editing PreToolUse and PostToolUse hooks (advancing activity in reasoning phase and incrementing tool_calls), editing PostToolUse advancing phase to acting, statusline lines-changed counts when reported, and transcript rows recording named tools alongside readable user/assistant messages.",
+        expected_native_events: "Turn opener, non-editing PostToolUse hook (advancing activity in reasoning phase and incrementing tool_calls), editing PostToolUse advancing phase to acting, statusline lines-changed counts when reported, and transcript rows recording named tools alongside readable user/assistant messages.",
     },
     ScenarioSpec {
         slug: "tool_loop",

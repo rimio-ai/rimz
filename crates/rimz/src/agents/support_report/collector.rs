@@ -215,6 +215,7 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                                     agent,
                                     &workspace_id,
                                     &paths,
+                                    &mut cursor,
                                     &event_name,
                                     obs,
                                     step_time,
@@ -294,6 +295,7 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                                 agent,
                                 &workspace_id,
                                 &paths,
+                                &mut cursor,
                                 &event_name,
                                 obs,
                                 step_time,
@@ -480,11 +482,21 @@ fn append_lifecycle_observation(
     agent: &AgentDefinition,
     workspace_id: &WorkspaceId,
     paths: &StatePaths,
+    cursor: &mut RollupCursor,
     event_name: &str,
     mut obs: AgentLifecycleObservation,
     step_time: Timestamp,
 ) -> Result<(), String> {
     obs.pane_id.get_or_insert_with(synthetic_pane_id);
+    let (_, rollup, _) = cursor
+        .fold(paths)
+        .map_err(|err| format!("folding event log: {err}"))?;
+    let kind_id = agent.spec().kind_id();
+    let (_, append_primary) =
+        crate::store::writer::primary_lifecycle_decision(&rollup, &kind_id, &obs);
+    if !append_primary {
+        return Ok(());
+    }
     let mut envelope = EventEnvelope::agent_lifecycle(
         workspace_id.clone(),
         SYNTHETIC_SESSION_NAME,
@@ -521,6 +533,7 @@ fn apply_provider_rest(
         agent,
         workspace_id,
         paths,
+        cursor,
         decoded.event_name(),
         obs,
         step_time,
