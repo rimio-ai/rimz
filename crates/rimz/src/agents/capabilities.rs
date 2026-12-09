@@ -590,8 +590,9 @@ pub trait InstallationCapability: CoreCapability {
     }
 
     /// Write or merge the adapter's hook config under the home `login_env` resolves. Defaults to
-    /// the adapter's `hook_install` coverage reason, or an explicit "not implemented" error when
-    /// none is declared.
+    /// the adapter's `Capabilities::hook_install` unavailability reason
+    /// ([`super::AgentSpec::hook_install_failure_detail`]), or an explicit "not implemented" error
+    /// when none is declared.
     fn install_hooks(
         &self,
         login_env: &BTreeMap<String, String>,
@@ -631,8 +632,9 @@ pub trait InstallationCapability: CoreCapability {
     }
 
     /// Remove the adapter's hook entries from the config under the home `login_env` resolves.
-    /// Defaults to the adapter's `hook_install` coverage reason, or an explicit "not implemented"
-    /// error when none is declared.
+    /// Defaults to the adapter's `Capabilities::hook_install` unavailability reason
+    /// ([`super::AgentSpec::hook_install_failure_detail`]), or an explicit "not implemented" error
+    /// when none is declared.
     fn uninstall_hooks(&self, login_env: &BTreeMap<String, String>) -> Result<HookUninstallReport> {
         if let Some(integration) = self.managed_integration() {
             return integration.uninstall(login_env);
