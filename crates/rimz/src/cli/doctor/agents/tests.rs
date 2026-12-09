@@ -810,3 +810,36 @@ fn collect_trust_carries_unread_project_keys_whatever_the_trust_state() {
         ]
     );
 }
+
+#[test]
+fn collect_trust_keeps_repo_workflow_definition_errors_structured_and_separate() {
+    let dir = tempfile::tempdir().unwrap();
+    let broken_rel = ".rimz/workflows/ship/agents/broken.md";
+    let broken = dir.path().join(broken_rel);
+    std::fs::create_dir_all(broken.parent().unwrap()).unwrap();
+    std::fs::write(dir.path().join(".rimz/workflows/ship/workflow.js"), "").unwrap();
+    std::fs::write(
+        &broken,
+        "---\ndescription: Broken\nextends: nonexistent_parent\n---\nBroken.\n",
+    )
+    .unwrap();
+    rimz::trust::grant(dir.path()).unwrap();
+    let ws = rimz::WorkspaceResolver::resolve(dir.path(), None).unwrap();
+    let Probe::Ready(trust) = collect_trust(&ws) else {
+        panic!("expected Ready trust probe");
+    };
+    assert!(
+        trust.definition_errors.is_empty(),
+        "workflow errors must not join config definition_errors: {:?}",
+        trust.definition_errors
+    );
+    assert_eq!(trust.workflow_definition_errors.len(), 1);
+    assert_eq!(trust.workflow_definition_errors[0].path, broken_rel);
+    assert!(
+        trust.workflow_definition_errors[0]
+            .message
+            .contains("nonexistent_parent"),
+        "{:?}",
+        trust.workflow_definition_errors
+    );
+}

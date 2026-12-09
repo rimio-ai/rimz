@@ -7120,3 +7120,875 @@ fn project_toml_profiles_refuse_env_as_unknown_key() {
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
+
+#[test]
+fn repo_workflow_embedded_definitions_load_in_workflow_only_project_and_override_and_drop_machine_rows()
+ {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    let write = |root: &Path, rel: &str, content: &str| {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    };
+    // Shared machine definitions + trait + home workflows (`ship` to be overridden, `other` kept).
+    write(
+        home.path(),
+        "agents/claude.md",
+        "---\ndescription: Claude base\ntools: [Read, Skill]\n---\nClaude base.\n",
+    );
+    write(
+        home.path(),
+        "agents/codex.md",
+        "---\ndescription: Codex base\ntools: [Read, Skill]\n---\nCodex base.\n",
+    );
+    write(
+        home.path(),
+        "agents/pi.md",
+        "---\ndescription: Pi base\n---\nPi base.\n",
+    );
+    write(
+        home.path(),
+        "agents/reviewer.md",
+        "---\ndescription: Shared reviewer\nharness: claude\neffort: low\n---\nShared reviewer.\n",
+    );
+    write(
+        home.path(),
+        "subagents/shared_sub.md",
+        "---\ndescription: Shared subagent\nharness: claude\n---\nShared sub.\n",
+    );
+    write(home.path(), "traits/house.md", "House trait line.\n");
+    write(home.path(), "workflows/ship/workflow.js", "");
+    write(
+        home.path(),
+        "workflows/ship/agents/triager.md",
+        "---\ndescription: Home triager\nharness: codex\n---\nHome triager.\n",
+    );
+    write(
+        home.path(),
+        "workflows/ship/agents/home_only.md",
+        "---\ndescription: Home only\nharness: codex\n---\nHome only.\n",
+    );
+    write(
+        home.path(),
+        "workflows/ship/subagents/home_sub.md",
+        "---\ndescription: Home sub\nharness: codex\n---\nHome sub.\n",
+    );
+    write(
+        home.path(),
+        "workflows/ship/agents/home_broken.md",
+        "---\ndescription: Home broken\nextends: nosuch\n---\nHome broken.\n",
+    );
+    write(home.path(), "workflows/other/workflow.js", "");
+    write(
+        home.path(),
+        "workflows/other/agents/keeper.md",
+        "---\ndescription: Other keeper\nharness: claude\n---\nOther keeper.\n",
+    );
+
+    // Workflow-only project (no `.rimz/config.toml`) overriding `ship` and adding `only_repo`.
+    write(project.path(), ".rimz/workflows/ship/workflow.js", "");
+    write(
+        project.path(),
+        ".rimz/workflows/ship/agents/base.md",
+        "---\ndescription: Repo ship base\nharness: claude\neffort: low\n---\nRepo base.\n",
+    );
+    write(
+        project.path(),
+        ".rimz/workflows/ship/agents/triager.md",
+        "---\ndescription: Repo triager\nextends: base\neffort: high\ntraits: [house]\nsubagents: [repo_sub, shared_sub]\n---\nRepo triager.\n${traits}\n",
+    );
+    write(
+        project.path(),
+        ".rimz/workflows/ship/subagents/repo_sub.md",
+        "---\ndescription: Repo subagent\nharness: pi\n---\nRepo sub.\n",
+    );
+    write(project.path(), ".rimz/workflows/only_repo/workflow.js", "");
+    write(
+        project.path(),
+        ".rimz/workflows/only_repo/agents/worker.md",
+        "---\ndescription: Repo worker\nharness: pi\n---\nRepo worker.\n",
+    );
+
+    let (machine, base_sources) = MachineConfig::load_from_with_agent_spec_sources(
+        &home.path().join("config.toml"),
+        home.path(),
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    let commands = CommandsConfig::default();
+
+    // 1. Untrusted (held): machine rows stay intact and no repo rows load.
+    let untrusted = load_with_roots(&machine, project.path(), home.path()).unwrap();
+    assert_eq!(untrusted.profiles.0["ship~triager"].agent, "codex");
+    assert!(untrusted.profiles.0.contains_key("ship~home_only"));
+    assert!(untrusted.subagent_profiles.0.contains_key("ship~home_sub"));
+    assert!(untrusted.has_definition_failure("ship~home_broken"));
+    assert!(untrusted.profiles.0.contains_key("other~keeper"));
+    assert!(!untrusted.profiles.0.contains_key("only_repo~worker"));
+    assert!(!untrusted.subagent_profiles.0.contains_key("ship~repo_sub"));
+    assert!(untrusted.project_definition_errors().is_empty());
+    assert!(untrusted.repo_workflow_definition_errors().is_empty());
+    assert!(untrusted.workflow_embedded_failures("ship").is_empty());
+
+    // 2. Trusted (workflow-only repo with no `.rimz/config.toml`): repo rows load, and every
+    //    machine `ship~*` row (including names the repo lacks and failures) is dropped.
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let trusted = load_with_roots(&machine, project.path(), home.path()).unwrap();
+    assert!(
+        trusted.project_definition_errors().is_empty(),
+        "{:?}",
+        trusted.project_definition_errors()
+    );
+    assert!(
+        trusted.repo_workflow_definition_errors().is_empty(),
+        "{:?}",
+        trusted.repo_workflow_definition_errors()
+    );
+    assert!(trusted.workflow_embedded_failures("ship").is_empty());
+    assert!(trusted.workflow_embedded_failures("other").is_empty());
+    let triager = &trusted.profiles.0["ship~triager"];
+    assert_eq!(triager.agent, "claude");
+    assert_eq!(triager.effort.as_deref(), Some("high"));
+    assert_eq!(
+        triager.subagents.as_deref(),
+        Some(&["ship~repo_sub".to_owned(), "shared_sub".to_owned()][..])
+    );
+    assert_eq!(
+        triager.definition.as_ref().unwrap().path(),
+        project
+            .path()
+            .join(".rimz/workflows/ship/agents/triager.md")
+    );
+    assert_eq!(trusted.subagent_profiles.0["ship~repo_sub"].agent, "pi");
+    assert_eq!(trusted.profiles.0["only_repo~worker"].agent, "pi");
+    assert!(!trusted.profiles.0.contains_key("ship~home_only"));
+    assert!(!trusted.subagent_profiles.0.contains_key("ship~home_sub"));
+    assert!(!trusted.has_definition_failure("ship~home_broken"));
+    assert_eq!(trusted.definition_failure_for("ship~home_broken"), None);
+    assert_eq!(
+        crate::config::qualify_embedded_profile("home_only", "ship", &trusted, &commands),
+        "home_only"
+    );
+    assert_eq!(
+        crate::config::qualify_embedded_profile("home_broken", "ship", &trusted, &commands),
+        "home_broken"
+    );
+    assert_eq!(
+        crate::config::qualify_embedded_profile("triager", "ship", &trusted, &commands),
+        "ship~triager"
+    );
+    assert!(trusted.profiles.0.contains_key("other~keeper"));
+
+    // Overlay sources drop overridden home rows and point repo rows at repo files.
+    let mut sources = base_sources.clone();
+    trusted.overlay_profile_sources(&mut sources);
+    assert!(
+        sources
+            .profile(ProfileScope::Agents, "ship~home_only")
+            .is_none()
+    );
+    assert!(
+        sources
+            .profile(ProfileScope::Subagents, "ship~home_sub")
+            .is_none()
+    );
+    assert_eq!(
+        sources.profile(ProfileScope::Agents, "ship~triager"),
+        Some(
+            project
+                .path()
+                .join(".rimz/workflows/ship/agents/triager.md")
+                .as_path()
+        )
+    );
+    assert_eq!(
+        sources.profile_origin(ProfileScope::Agents, "ship~triager"),
+        Some(&DefinitionOrigin::Workflow {
+            workflow: "ship".to_owned(),
+            inherits: None,
+        })
+    );
+    assert_eq!(
+        sources.profile(ProfileScope::Subagents, "ship~repo_sub"),
+        Some(
+            project
+                .path()
+                .join(".rimz/workflows/ship/subagents/repo_sub.md")
+                .as_path()
+        )
+    );
+
+    // 3. Stale (held again after edit): reverts to machine rows.
+    write(
+        project.path(),
+        ".rimz/workflows/ship/agents/triager.md",
+        "---\ndescription: Edited repo triager\nharness: pi\n---\nEdited.\n",
+    );
+    let stale = load_with_roots(&machine, project.path(), home.path()).unwrap();
+    assert_eq!(stale.profiles.0["ship~triager"].agent, "codex");
+    assert!(stale.profiles.0.contains_key("ship~home_only"));
+    assert!(stale.subagent_profiles.0.contains_key("ship~home_sub"));
+    assert!(stale.has_definition_failure("ship~home_broken"));
+    assert!(!stale.profiles.0.contains_key("only_repo~worker"));
+    assert!(!stale.subagent_profiles.0.contains_key("ship~repo_sub"));
+}
+
+#[test]
+fn broken_repo_workflow_embedded_definition_surfaces_project_error_and_fails_its_launch() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    let write = |root: &Path, rel: &str, content: &str| {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    };
+    write(
+        home.path(),
+        "agents/claude.md",
+        "---\ndescription: Claude base\ntools: [Read, Skill]\n---\nClaude base.\n",
+    );
+    write(project.path(), ".rimz/workflows/ship/workflow.js", "");
+    write(
+        project.path(),
+        ".rimz/workflows/ship/agents/good.md",
+        "---\ndescription: Good\nharness: claude\n---\nGood.\n",
+    );
+    write(
+        project.path(),
+        ".rimz/workflows/ship/agents/broken.md",
+        "---\ndescription: Broken\nextends: nonexistent_parent\n---\nBroken.\n",
+    );
+    write(
+        project.path(),
+        ".rimz/workflows/ship/agents/env_bad.md",
+        "---\ndescription: Env bad\nharness: claude\nenv: { SECRET: '1' }\n---\nEnv bad.\n",
+    );
+    write(
+        project.path(),
+        ".rimz/workflows/ship/agents/dup.md",
+        "---\ndescription: Dup agent\nharness: claude\n---\nDup agent.\n",
+    );
+    write(
+        project.path(),
+        ".rimz/workflows/ship/subagents/dup.md",
+        "---\ndescription: Dup subagent\nharness: claude\n---\nDup subagent.\n",
+    );
+    write(
+        project.path(),
+        ".rimz/workflows/ship/subagents/broken_sub.md",
+        "---\ndescription: Broken sub\nextends: nosuch_sub\n---\nBroken sub.\n",
+    );
+    write(
+        project.path(),
+        ".rimz/workflows/ship/agents/uses_broken_sub.md",
+        "---\ndescription: Uses broken sub\nharness: claude\nsubagents: [broken_sub]\n---\nUses broken sub.\n",
+    );
+
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    let launch = load_with_roots(&machine, project.path(), home.path()).unwrap();
+
+    // Isolated per-definition failure: no set-wide failure and good rows keep loading.
+    assert!(launch.block_set_failure().is_ok());
+    assert!(launch.profiles.0.contains_key("ship~good"));
+    for absent in [
+        "ship~broken",
+        "ship~env_bad",
+        "ship~dup",
+        "ship~uses_broken_sub",
+    ] {
+        assert!(!launch.profiles.0.contains_key(absent), "{absent}");
+    }
+    assert!(!launch.subagent_profiles.0.contains_key("ship~dup"));
+    assert!(!launch.subagent_profiles.0.contains_key("ship~broken_sub"));
+
+    let broken_path = project.path().join(".rimz/workflows/ship/agents/broken.md");
+    let broken_sub_path = project
+        .path()
+        .join(".rimz/workflows/ship/subagents/broken_sub.md");
+    let uses_broken_sub_path = project
+        .path()
+        .join(".rimz/workflows/ship/agents/uses_broken_sub.md");
+    assert!(
+        launch.project_definition_errors().is_empty(),
+        "workflow errors must stay separate from .rimz/config.toml errors: {:?}",
+        launch.project_definition_errors()
+    );
+    let errors = launch.repo_workflow_definition_errors();
+    assert!(
+        errors.iter().any(|err| err.path == broken_path
+            && err
+                .message
+                .contains("follows unknown profile 'nonexistent_parent'")),
+        "{errors:?}"
+    );
+    assert!(
+        errors
+            .iter()
+            .all(|err| err.cause != crate::config::definitions::DefinitionCause::PackProblem),
+        "{errors:?}"
+    );
+
+    let ship_failures = launch.workflow_embedded_failures("ship");
+    assert!(
+        ship_failures
+            .iter()
+            .any(|err| err.contains(&broken_path.display().to_string())
+                && err.contains("follows unknown profile 'nonexistent_parent'")),
+        "{ship_failures:?}"
+    );
+    assert!(
+        ship_failures.iter().any(
+            |err| err.contains(&uses_broken_sub_path.display().to_string())
+                && err.contains("\ncaused by: ")
+                && err.contains(&broken_sub_path.display().to_string())
+        ),
+        "{ship_failures:?}"
+    );
+    assert_eq!(
+        ship_failures
+            .iter()
+            .filter(|err| err.contains("dup"))
+            .count(),
+        1,
+        "duplicate agents/subagents name must appear once: {ship_failures:?}"
+    );
+    assert!(launch.workflow_embedded_failures("other").is_empty());
+
+    // Launching the broken embedded definition fails with its repo file detail; good and shared
+    // succeed.
+    let err = crate::harness::plan::resolve_launch(
+        &launch,
+        ProfileScope::Agents,
+        &CommandsConfig::default(),
+        Some("ship~broken"),
+        &crate::config::Selection::new(&machine.tiers),
+        crate::harness::plan::EmbeddedAdmission::Workflow("ship"),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "{}: follows unknown profile 'nonexistent_parent'",
+            broken_path.display()
+        )
+    );
+
+    let chain_err = crate::harness::plan::resolve_launch(
+        &launch,
+        ProfileScope::Agents,
+        &CommandsConfig::default(),
+        Some("ship~uses_broken_sub"),
+        &crate::config::Selection::new(&machine.tiers),
+        crate::harness::plan::EmbeddedAdmission::Workflow("ship"),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        chain_err.contains(&uses_broken_sub_path.display().to_string())
+            && chain_err.contains(&broken_sub_path.display().to_string()),
+        "{chain_err}"
+    );
+
+    crate::harness::plan::resolve_launch(
+        &launch,
+        ProfileScope::Agents,
+        &CommandsConfig::default(),
+        Some("ship~good"),
+        &crate::config::Selection::new(&machine.tiers),
+        crate::harness::plan::EmbeddedAdmission::Workflow("ship"),
+    )
+    .expect("healthy sibling embedded definition must resolve");
+
+    crate::harness::plan::resolve_launch(
+        &launch,
+        ProfileScope::Agents,
+        &CommandsConfig::default(),
+        Some("claude"),
+        &crate::config::Selection::new(&machine.tiers),
+        crate::harness::plan::EmbeddedAdmission::None,
+    )
+    .expect("unrelated shared launch must resolve");
+}
+
+#[test]
+fn repo_workflow_embedded_definitions_obey_repo_profile_rules() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    let write = |root: &Path, rel: &str, content: &str| {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    };
+    write(
+        home.path(),
+        "agents/claude.md",
+        "---\ndescription: Claude base\ntools: [Read, Skill]\n---\nClaude base.\n",
+    );
+    write(
+        home.path(),
+        "agents/reviewer.md",
+        "---\ndescription: Shared reviewer\nharness: claude\n---\nShared reviewer.\n",
+    );
+    write(
+        home.path(),
+        "subagents/shared_sub.md",
+        "---\ndescription: Shared subagent\nharness: claude\n---\nShared sub.\n",
+    );
+    // Home workflow embedded definitions keep isolation, auto-approve, and machine extends.
+    write(home.path(), "workflows/home_wf/workflow.js", "");
+    write(
+        home.path(),
+        "workflows/home_wf/agents/home_iso.md",
+        "---\ndescription: Home agent\nextends: reviewer\nisolation: host\nmode: auto-approve\n---\nHome agent.\n",
+    );
+    write(
+        home.path(),
+        "workflows/home_wf/subagents/home_sub.md",
+        "---\ndescription: Home sub\nextends: shared_sub\nisolation: host\nmode: auto-approve\n---\nHome sub.\n",
+    );
+
+    // Project TOML defines repo profiles that repo workflow definitions may extend.
+    write(
+        project.path(),
+        ".rimz/config.toml",
+        r#"
+[profiles.repo_base]
+description = "Repo base"
+harness = "claude"
+effort = "low"
+
+[subagents.profiles.repo_sub_base]
+description = "Repo sub base"
+harness = "claude"
+"#,
+    );
+    write(project.path(), ".rimz/workflows/ship/workflow.js", "");
+    // Accepted repository workflow definitions.
+    write(
+        project.path(),
+        ".rimz/workflows/ship/agents/base.md",
+        "---\ndescription: Workflow base\nharness: claude\neffort: low\nallowed-tools: [Read]\nsubagents: [shared_sub]\n---\nBase.\n",
+    );
+    write(
+        project.path(),
+        ".rimz/workflows/ship/agents/child_same_wf.md",
+        "---\ndescription: Same-workflow child\nextends: base\neffort: high\n---\nChild.\n",
+    );
+    write(
+        project.path(),
+        ".rimz/workflows/ship/agents/child_repo_toml.md",
+        "---\ndescription: Repo TOML child\nextends: repo_base\n---\nRepo TOML child.\n",
+    );
+    write(
+        project.path(),
+        ".rimz/workflows/ship/agents/mode_auto.md",
+        "---\ndescription: Auto mode\nharness: claude\nmode: auto\n---\nAuto.\n",
+    );
+    write(
+        project.path(),
+        ".rimz/workflows/ship/subagents/sub_same_wf.md",
+        "---\ndescription: Sub from same-workflow agent\nextends: base\n---\nSub same wf.\n",
+    );
+    write(
+        project.path(),
+        ".rimz/workflows/ship/subagents/sub_repo_toml.md",
+        "---\ndescription: Sub from repo TOML\nextends: repo_sub_base\n---\nSub repo toml.\n",
+    );
+    // Refused agents: isolation (host & scoped), auto-approve, machine extends (bare, own-name,
+    // pack).
+    write(
+        project.path(),
+        ".rimz/workflows/ship/agents/bad_iso.md",
+        "---\ndescription: Bad iso host\nharness: claude\nisolation: host\n---\nBad.\n",
+    );
+    write(
+        project.path(),
+        ".rimz/workflows/ship/agents/bad_iso_scoped.md",
+        "---\ndescription: Bad iso scoped\nharness: claude\nisolation: scoped\n---\nBad.\n",
+    );
+    write(
+        project.path(),
+        ".rimz/workflows/ship/agents/bad_auto.md",
+        "---\ndescription: Bad auto-approve\nharness: claude\nmode: auto-approve\n---\nBad.\n",
+    );
+    write(
+        project.path(),
+        ".rimz/workflows/ship/agents/bad_ext_machine.md",
+        "---\ndescription: Bad extends machine\nextends: reviewer\n---\nBad.\n",
+    );
+    write(
+        project.path(),
+        ".rimz/workflows/ship/agents/reviewer.md",
+        "---\ndescription: Own-name extends machine\nextends: reviewer\n---\nBad.\n",
+    );
+    write(
+        project.path(),
+        ".rimz/workflows/ship/agents/bad_ext_pack.md",
+        "---\ndescription: Bad extends pack\nextends: acme:reviewer\n---\nBad.\n",
+    );
+    write(
+        project.path(),
+        ".rimz/workflows/ship/agents/child_of_bad_ext.md",
+        "---\ndescription: Child of refused extends\nextends: bad_ext_machine\n---\nChild.\n",
+    );
+    // Refused subagents: isolation, auto-approve, machine extends (subagent, agent, pack).
+    write(
+        project.path(),
+        ".rimz/workflows/ship/subagents/bad_sub_iso.md",
+        "---\ndescription: Bad sub iso\nharness: claude\nisolation: host\n---\nBad.\n",
+    );
+    write(
+        project.path(),
+        ".rimz/workflows/ship/subagents/bad_sub_auto.md",
+        "---\ndescription: Bad sub auto\nharness: claude\nmode: auto-approve\n---\nBad.\n",
+    );
+    write(
+        project.path(),
+        ".rimz/workflows/ship/subagents/bad_sub_ext_sub.md",
+        "---\ndescription: Bad sub extends machine sub\nextends: shared_sub\n---\nBad.\n",
+    );
+    write(
+        project.path(),
+        ".rimz/workflows/ship/subagents/bad_sub_ext_agent.md",
+        "---\ndescription: Bad sub extends machine agent\nextends: reviewer\n---\nBad.\n",
+    );
+    write(
+        project.path(),
+        ".rimz/workflows/ship/subagents/bad_sub_ext_pack.md",
+        "---\ndescription: Bad sub extends pack\nextends: acme:shared_sub\n---\nBad.\n",
+    );
+
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    let launch = load_with_roots(&machine, project.path(), home.path()).unwrap();
+
+    // Home workflow embedded definitions keep all powers.
+    let home_iso = &launch.profiles.0["home_wf~home_iso"];
+    assert_eq!(home_iso.isolation, Some(crate::config::Isolation::Host));
+    assert_eq!(
+        home_iso.mode,
+        Some(crate::agents::PermissionMode::AutoApprove)
+    );
+    let home_sub = &launch.subagent_profiles.0["home_wf~home_sub"];
+    assert_eq!(home_sub.isolation, Some(crate::config::Isolation::Host));
+    assert_eq!(
+        home_sub.mode,
+        Some(crate::agents::PermissionMode::AutoApprove)
+    );
+
+    // Accepted repository workflow definitions load.
+    let base = &launch.profiles.0["ship~base"];
+    assert_eq!(
+        base.allowed_tools
+            .as_deref()
+            .map(|rules| rules.iter().map(ToString::to_string).collect::<Vec<_>>()),
+        Some(vec!["Read".to_owned()])
+    );
+    assert_eq!(
+        base.subagents.as_deref(),
+        Some(&["shared_sub".to_owned()][..])
+    );
+    assert_eq!(launch.profiles.0["ship~child_same_wf"].agent, "claude");
+    assert_eq!(
+        launch.profiles.0["ship~child_same_wf"].effort.as_deref(),
+        Some("high")
+    );
+    assert_eq!(launch.profiles.0["ship~child_repo_toml"].agent, "claude");
+    assert_eq!(
+        launch.profiles.0["ship~child_repo_toml"].effort.as_deref(),
+        Some("low")
+    );
+    assert_eq!(
+        launch.profiles.0["ship~mode_auto"].mode,
+        Some(crate::agents::PermissionMode::Auto)
+    );
+    assert_eq!(
+        launch.subagent_profiles.0["ship~sub_same_wf"].agent,
+        "claude"
+    );
+    assert_eq!(
+        launch.subagent_profiles.0["ship~sub_repo_toml"].agent,
+        "claude"
+    );
+
+    // Refused agents and subagents are excluded and fail launch naming file and rule.
+    let failures = launch.workflow_embedded_failures("ship");
+    let refused_agents = [
+        ("ship~bad_iso", "agents/bad_iso.md", "isolation"),
+        (
+            "ship~bad_iso_scoped",
+            "agents/bad_iso_scoped.md",
+            "isolation",
+        ),
+        ("ship~bad_auto", "agents/bad_auto.md", "auto-approve"),
+        (
+            "ship~bad_ext_machine",
+            "agents/bad_ext_machine.md",
+            "machine profile",
+        ),
+        ("ship~reviewer", "agents/reviewer.md", "machine profile"),
+        (
+            "ship~bad_ext_pack",
+            "agents/bad_ext_pack.md",
+            "machine profile",
+        ),
+    ];
+    for (key, rel, rule) in refused_agents {
+        assert!(
+            !launch.profiles.0.contains_key(key),
+            "{key} should be refused"
+        );
+        let file = project.path().join(".rimz/workflows/ship").join(rel);
+        let err = crate::harness::plan::resolve_launch(
+            &launch,
+            ProfileScope::Agents,
+            &CommandsConfig::default(),
+            Some(key),
+            &crate::config::Selection::new(&machine.tiers),
+            crate::harness::plan::EmbeddedAdmission::Workflow("ship"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains(&file.display().to_string()) && err.contains(rule),
+            "{key}: expected path + {rule:?}, got: {err}"
+        );
+        assert!(
+            failures
+                .iter()
+                .any(|line| line.contains(&file.display().to_string()) && line.contains(rule)),
+            "{key}: missing from workflow_embedded_failures: {failures:#?}"
+        );
+    }
+
+    let refused_subagents = [
+        ("ship~bad_sub_iso", "subagents/bad_sub_iso.md", "isolation"),
+        (
+            "ship~bad_sub_auto",
+            "subagents/bad_sub_auto.md",
+            "auto-approve",
+        ),
+        (
+            "ship~bad_sub_ext_sub",
+            "subagents/bad_sub_ext_sub.md",
+            "machine profile",
+        ),
+        (
+            "ship~bad_sub_ext_agent",
+            "subagents/bad_sub_ext_agent.md",
+            "machine profile",
+        ),
+        (
+            "ship~bad_sub_ext_pack",
+            "subagents/bad_sub_ext_pack.md",
+            "machine profile",
+        ),
+    ];
+    for (key, rel, rule) in refused_subagents {
+        assert!(
+            !launch.subagent_profiles.0.contains_key(key),
+            "{key} should be refused"
+        );
+        let file = project.path().join(".rimz/workflows/ship").join(rel);
+        let err = crate::harness::plan::resolve_launch(
+            &launch,
+            ProfileScope::Subagents,
+            &CommandsConfig::default(),
+            Some(key),
+            &crate::config::Selection::new(&machine.tiers),
+            crate::harness::plan::EmbeddedAdmission::Workflow("ship"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains(&file.display().to_string()) && err.contains(rule),
+            "{key}: expected path + {rule:?}, got: {err}"
+        );
+        assert!(
+            failures
+                .iter()
+                .any(|line| line.contains(&file.display().to_string()) && line.contains(rule)),
+            "{key}: missing from workflow_embedded_failures: {failures:#?}"
+        );
+    }
+
+    // A same-workflow child extending a row refused for machine extends chains its cause.
+    assert!(!launch.profiles.0.contains_key("ship~child_of_bad_ext"));
+    let child_err = crate::harness::plan::resolve_launch(
+        &launch,
+        ProfileScope::Agents,
+        &CommandsConfig::default(),
+        Some("ship~child_of_bad_ext"),
+        &crate::config::Selection::new(&machine.tiers),
+        crate::harness::plan::EmbeddedAdmission::Workflow("ship"),
+    )
+    .unwrap_err()
+    .to_string();
+    let bad_ext_file = project
+        .path()
+        .join(".rimz/workflows/ship/agents/bad_ext_machine.md");
+    assert!(
+        child_err.contains("caused by:") && child_err.contains(&bad_ext_file.display().to_string()),
+        "{child_err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn repo_workflow_embedded_loader_refuses_symlinks_escaping_folder_and_allows_in_folder_links() {
+    use std::os::unix::fs::symlink;
+
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    let outside = tempdir().unwrap();
+    let write = |root: &Path, rel: &str, content: &str| {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    };
+    write(
+        home.path(),
+        "agents/claude.md",
+        "---\ndescription: Claude base\ntools: [Read, Skill]\n---\nClaude base.\n",
+    );
+    write(
+        outside.path(),
+        "outside.md",
+        "---\nname: spoofed\ndescription: Outside v1\nharness: claude\n---\nOutside v1.\n",
+    );
+    write(
+        outside.path(),
+        "outside_sub.md",
+        "---\ndescription: Outside sub v1\nharness: claude\n---\nOutside sub v1.\n",
+    );
+    write(
+        outside.path(),
+        "outside_tree/sneaky.md",
+        "---\ndescription: Sneaky v1\nharness: claude\n---\nSneaky v1.\n",
+    );
+
+    write(project.path(), ".rimz/workflows/ship/workflow.js", "");
+    write(
+        project.path(),
+        ".rimz/workflows/ship/shared_def.md",
+        "---\ndescription: In-folder target\nharness: claude\n---\nIn-folder target.\n",
+    );
+    let ship_agents = project.path().join(".rimz/workflows/ship/agents");
+    let ship_subagents = project.path().join(".rimz/workflows/ship/subagents");
+    std::fs::create_dir_all(&ship_agents).unwrap();
+    std::fs::create_dir_all(&ship_subagents).unwrap();
+    let worker_link = ship_agents.join("worker.md");
+    let helper_link = ship_subagents.join("helper.md");
+    let in_folder_link = ship_agents.join("in_folder.md");
+    symlink(outside.path().join("outside.md"), &worker_link).unwrap();
+    symlink(outside.path().join("outside_sub.md"), &helper_link).unwrap();
+    symlink("../shared_def.md", &in_folder_link).unwrap();
+
+    write(project.path(), ".rimz/workflows/dir_escape/workflow.js", "");
+    let escaped_agents_dir = project.path().join(".rimz/workflows/dir_escape/agents");
+    symlink(outside.path().join("outside_tree"), &escaped_agents_dir).unwrap();
+
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+
+    // Edit every outside target after granting trust: trust stays Trusted because the hash only
+    // recorded the refused link target strings, not the unhashed outside bytes.
+    write(
+        outside.path(),
+        "outside.md",
+        "---\nname: spoofed\ndescription: Outside v2 edited\nharness: claude\n---\nOutside v2.\n",
+    );
+    write(
+        outside.path(),
+        "outside_sub.md",
+        "---\ndescription: Outside sub v2 edited\nharness: claude\n---\nOutside sub v2.\n",
+    );
+    write(
+        outside.path(),
+        "outside_tree/sneaky.md",
+        "---\ndescription: Sneaky v2 edited\nharness: claude\n---\nSneaky v2.\n",
+    );
+    let report = crate::trust::status_with_roots(project.path(), home.path()).unwrap();
+    assert_eq!(report.state, TrustState::Trusted);
+
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    let launch = load_with_roots(&machine, project.path(), home.path()).unwrap();
+
+    // Escaping links are refused without reading their outside bytes (no `ship~spoofed`).
+    assert!(!launch.profiles.0.contains_key("ship~worker"));
+    assert!(!launch.profiles.0.contains_key("ship~spoofed"));
+    assert!(!launch.subagent_profiles.0.contains_key("ship~helper"));
+    assert!(!launch.profiles.0.contains_key("dir_escape~sneaky"));
+    // In-folder symlink loads because its target bytes are hashed.
+    assert!(launch.profiles.0.contains_key("ship~in_folder"));
+
+    let worker_err = crate::harness::plan::resolve_launch(
+        &launch,
+        ProfileScope::Agents,
+        &CommandsConfig::default(),
+        Some("ship~worker"),
+        &crate::config::Selection::new(&machine.tiers),
+        crate::harness::plan::EmbeddedAdmission::Workflow("ship"),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        worker_err.contains(&worker_link.display().to_string())
+            && worker_err.contains("links outside"),
+        "{worker_err}"
+    );
+
+    let helper_err = crate::harness::plan::resolve_launch(
+        &launch,
+        ProfileScope::Subagents,
+        &CommandsConfig::default(),
+        Some("ship~helper"),
+        &crate::config::Selection::new(&machine.tiers),
+        crate::harness::plan::EmbeddedAdmission::Workflow("ship"),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        helper_err.contains(&helper_link.display().to_string())
+            && helper_err.contains("links outside"),
+        "{helper_err}"
+    );
+
+    let ship_failures = launch.workflow_embedded_failures("ship");
+    assert!(
+        ship_failures
+            .iter()
+            .any(|line| line.contains(&worker_link.display().to_string())
+                && line.contains("links outside")),
+        "{ship_failures:#?}"
+    );
+    assert!(
+        ship_failures
+            .iter()
+            .any(|line| line.contains(&helper_link.display().to_string())
+                && line.contains("links outside")),
+        "{ship_failures:#?}"
+    );
+
+    let dir_failures = launch.workflow_embedded_failures("dir_escape");
+    assert!(
+        dir_failures.iter().any(
+            |line| line.contains(&escaped_agents_dir.display().to_string())
+                && line.contains("links outside")
+        ),
+        "{dir_failures:#?}"
+    );
+
+    // Editing the in-folder symlink target makes trust Stale, proving hash and loader agree.
+    write(
+        project.path(),
+        ".rimz/workflows/ship/shared_def.md",
+        "---\ndescription: In-folder target v2\nharness: claude\n---\nEdited.\n",
+    );
+    let after_edit = crate::trust::status_with_roots(project.path(), home.path()).unwrap();
+    assert_eq!(after_edit.state, TrustState::Stale);
+}

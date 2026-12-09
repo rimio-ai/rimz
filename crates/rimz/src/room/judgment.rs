@@ -88,6 +88,12 @@ fn judge_with_config_root(
                     .to_owned();
                 warn(project_config.clone(), message);
             }
+            for error in effective.repo_workflow_definition_errors() {
+                warn(
+                    crate::packs::one_line(&error.path.display().to_string()),
+                    crate::packs::one_line(&error.message),
+                );
+            }
         }
         Err(error) => {
             let text = error.to_string();

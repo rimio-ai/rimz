@@ -910,12 +910,20 @@ pub(super) struct BuildWriter {
 }
 
 #[derive(Debug, Serialize)]
+pub(super) struct WorkflowDefinitionError {
+    pub(super) path: String,
+    pub(super) message: String,
+}
+
+#[derive(Debug, Serialize)]
 pub(super) struct Trust {
     pub(super) state: TrustState,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) granted_at: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) definition_errors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) workflow_definition_errors: Vec<WorkflowDefinitionError>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) unread_keys: Vec<rimz::config::ProjectKeyNotice>,
 }

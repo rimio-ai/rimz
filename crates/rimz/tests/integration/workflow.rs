@@ -2846,6 +2846,207 @@ fn catalog_reports_trusted_repo_overrides_and_held_rows_without_reading_held_scr
 }
 
 #[test]
+fn repo_workflow_embedded_definitions_validate_start_by_name_refuse_by_path_and_fail_broken_launch()
+{
+    let env = room();
+    // Home `ship` has a broken embedded definition that a trusted repo `ship` will override.
+    install(&env, "ship", "return { source: 'home' }");
+    let home_broken = env.rimz_home().join("workflows/ship/agents/home_broken.md");
+    fs::create_dir_all(home_broken.parent().unwrap()).unwrap();
+    fs::write(
+        &home_broken,
+        "---\ndescription: Home broken\nextends: nonexistent_home\n---\nHome broken.\n",
+    )
+    .unwrap();
+
+    // Workflow-only repo (no `.rimz/config.toml`) with `ship` carrying embedded definitions.
+    let repo_ship = env.project_root.join(".rimz/workflows/ship");
+    install_repo_workflow(
+        &env.project_root,
+        "ship",
+        &workflow_script("ship", "Repo ship", None, "return { source: 'repo' }"),
+    );
+    fs::create_dir_all(repo_ship.join("agents")).unwrap();
+    fs::write(
+        repo_ship.join("agents/triager.md"),
+        "---\ndescription: Repo triager\nharness: claude\n---\nRepo triager.\n",
+    )
+    .unwrap();
+    let repo_broken = repo_ship.join("agents/broken.md");
+    fs::write(
+        &repo_broken,
+        "---\ndescription: Repo broken\nextends: nonexistent_parent\n---\nRepo broken.\n",
+    )
+    .unwrap();
+
+    // 1. Untrusted (held): `validate ship` resolves the home copy and reports the home error, not
+    //    the held repo copy's error.
+    let held_val = command(&env, &["workflow", "validate", "ship"]);
+    let held_said = text(&held_val);
+    assert!(
+        !held_val.status.success()
+            && held_said.contains(&home_broken.display().to_string())
+            && !held_said.contains(&repo_broken.display().to_string()),
+        "{held_said}"
+    );
+
+    // 2. Trusted: `validate ship` resolves the repo copy and reports the repo error (and not the
+    //    overridden home error or healthy `triager.md`).
+    let grant = command(&env, &["trust", "grant"]);
+    assert!(grant.status.success(), "{}", text(&grant));
+    let repo_val = command(&env, &["workflow", "validate", "ship"]);
+    let repo_said = text(&repo_val);
+    assert!(
+        !repo_val.status.success()
+            && repo_said.contains(&format!(
+                "{}: follows unknown profile 'nonexistent_parent'",
+                repo_broken.display()
+            ))
+            && !repo_said.contains("triager.md")
+            && !repo_said.contains(&home_broken.display().to_string()),
+        "{repo_said}"
+    );
+
+    // 3. Starting or validating the repo workflow folder by path is still refused.
+    let by_path_val = command(
+        &env,
+        &["workflow", "validate", &repo_ship.to_string_lossy()],
+    );
+    let by_path_said = text(&by_path_val);
+    assert!(
+        !by_path_val.status.success()
+            && by_path_said.contains("holds embedded definition tree `agents/`"),
+        "{by_path_said}"
+    );
+    let by_path_run = command(&env, &["workflow", "run", &repo_ship.to_string_lossy()]);
+    let by_path_run_said = text(&by_path_run);
+    assert!(
+        !by_path_run.status.success()
+            && by_path_run_said.contains("holds embedded definition tree `agents/`"),
+        "{by_path_run_said}"
+    );
+
+    // 4. A run of the trusted repo workflow that launches `broken` fails its step with the repo
+    //    embedded definition error.
+    install_repo_workflow(
+        &env.project_root,
+        "ship_launch",
+        &workflow_script(
+            "ship_launch",
+            "Launches broken embedded profile",
+            None,
+            "await agent({ profile: 'broken', prompt: 'hi' })\nreturn 1",
+        ),
+    );
+    let launch_broken = env
+        .project_root
+        .join(".rimz/workflows/ship_launch/agents/broken.md");
+    fs::create_dir_all(launch_broken.parent().unwrap()).unwrap();
+    fs::write(
+        &launch_broken,
+        "---\ndescription: Broken launch\nextends: nonexistent_parent\n---\nBroken.\n",
+    )
+    .unwrap();
+    // Unsafe folder name and unreadable tree under `.rimz/workflows/` also fail `validate`.
+    install_repo_workflow(
+        &env.project_root,
+        "pr.land",
+        &workflow_script("pr.land", "Unsafe name", None, "return 1"),
+    );
+    let unsafe_file = env
+        .project_root
+        .join(".rimz/workflows/pr.land/agents/triager.md");
+    fs::create_dir_all(unsafe_file.parent().unwrap()).unwrap();
+    fs::write(
+        &unsafe_file,
+        "---\ndescription: Unsafe\nharness: claude\n---\nUnsafe.\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    let locked_agents = {
+        install_repo_workflow(
+            &env.project_root,
+            "locked",
+            &workflow_script("locked", "Unreadable tree", None, "return 1"),
+        );
+        let dir = env.project_root.join(".rimz/workflows/locked/agents");
+        std::os::unix::fs::symlink("agents", &dir).unwrap();
+        dir
+    };
+
+    // Remove `broken.md` from `ship` and re-grant so `ship` is clean while `ship_launch`,
+    // `pr.land`, and `locked` stay broken.
+    fs::remove_file(&repo_broken).unwrap();
+    let regrant = command(&env, &["trust", "grant"]);
+    assert!(regrant.status.success(), "{}", text(&regrant));
+
+    // `ship` validates cleanly (ignoring overridden home error and sibling repo errors), stays out
+    // of `agents profiles`, is inspectable via `agents explain`, and starts by name!
+    let clean_val = command(&env, &["workflow", "validate", "ship"]);
+    assert!(
+        clean_val.status.success() && text(&clean_val).contains("ship: Repo ship"),
+        "{}",
+        text(&clean_val)
+    );
+    let profiles = command(&env, &["agents", "profiles", "--json"]);
+    assert!(profiles.status.success(), "{}", text(&profiles));
+    assert!(
+        !String::from_utf8_lossy(&profiles.stdout).contains("ship~"),
+        "{}",
+        text(&profiles)
+    );
+    let explain = command(&env, &["agents", "explain", "ship~triager"]);
+    assert!(
+        explain.status.success() && text(&explain).contains("ship~triager"),
+        "{}",
+        text(&explain)
+    );
+    let id = start(&env, "ship");
+    let (code, waited) = wait(&env, &id, "60s");
+    assert_eq!(code, Some(0), "{waited}");
+    assert_eq!(
+        show(&env, &id)["record"]["ended"]["ending"],
+        json!({"state": "done", "result": {"source": "repo"}})
+    );
+
+    // Unsafe folder name and unreadable tree fail `validate`.
+    let unsafe_val = command(&env, &["workflow", "validate", "pr.land"]);
+    let unsafe_said = text(&unsafe_val);
+    assert!(
+        !unsafe_val.status.success()
+            && unsafe_said.contains(&unsafe_file.display().to_string())
+            && unsafe_said.contains("rename"),
+        "{unsafe_said}"
+    );
+    #[cfg(unix)]
+    {
+        let locked_val = command(&env, &["workflow", "validate", "locked"]);
+        let locked_said = text(&locked_val);
+        assert!(
+            !locked_val.status.success()
+                && locked_said.contains(&locked_agents.display().to_string()),
+            "{locked_said}"
+        );
+    }
+
+    // Running `ship_launch` fails the agent step with the broken repo embedded definition error.
+    let fail_id = start(&env, "ship_launch");
+    let (code, waited) = wait(&env, &fail_id, "60s");
+    assert_eq!(code, Some(1), "{waited}");
+    let shown = show(&env, &fail_id);
+    let reason = shown["record"]["ended"]["ending"]["reason"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        reason.contains(&format!(
+            "{}: follows unknown profile 'nonexistent_parent'",
+            launch_broken.display()
+        )),
+        "{shown:#}"
+    );
+}
+
+#[test]
 fn repo_workflow_relative_child_call_reads_sealed_copy_and_checks_trust_when_leaving_folder() {
     let env = room();
     let sentinel = env.project_root.join(".rimz-test-go");
@@ -3093,5 +3294,137 @@ fn repo_workflow_relative_child_call_reads_sealed_copy_and_checks_trust_when_lea
         show(&env, &home_id)["record"]["ended"]["ending"]["result"],
         "home-v2",
         "home workflow keeps its existing relative-call behavior"
+    );
+}
+
+#[test]
+fn repo_workflow_embedded_definitions_refuse_isolation_auto_approve_and_machine_extends() {
+    let env = room();
+    let shared_reviewer = env.rimz_home().join("agents/reviewer.md");
+    fs::create_dir_all(shared_reviewer.parent().unwrap()).unwrap();
+    fs::write(
+        &shared_reviewer,
+        "---\ndescription: Shared reviewer\nharness: claude\n---\nShared reviewer.\n",
+    )
+    .unwrap();
+
+    install_repo_workflow(
+        &env.project_root,
+        "ship",
+        &workflow_script(
+            "ship",
+            "Repo ship with disallowed embedded definitions",
+            None,
+            "return await agent({ profile: 'bad_iso', prompt: 'hi', timeout: '1m' })",
+        ),
+    );
+    let agents_dir = env.project_root.join(".rimz/workflows/ship/agents");
+    fs::create_dir_all(&agents_dir).unwrap();
+    let bad_iso = agents_dir.join("bad_iso.md");
+    let bad_auto = agents_dir.join("bad_auto.md");
+    let bad_ext = agents_dir.join("bad_ext.md");
+    fs::write(
+        &bad_iso,
+        "---\ndescription: Bad iso\nharness: claude\nisolation: host\n---\nBad iso.\n",
+    )
+    .unwrap();
+    fs::write(
+        &bad_auto,
+        "---\ndescription: Bad auto\nharness: claude\nmode: auto-approve\n---\nBad auto.\n",
+    )
+    .unwrap();
+    fs::write(
+        &bad_ext,
+        "---\ndescription: Bad ext\nextends: reviewer\n---\nBad ext.\n",
+    )
+    .unwrap();
+
+    let grant = command(&env, &["trust", "grant"]);
+    assert!(grant.status.success(), "{}", text(&grant));
+
+    let val = command(&env, &["workflow", "validate", "ship"]);
+    let val_out = text(&val);
+    assert!(
+        !val.status.success()
+            && val_out.contains(&bad_iso.display().to_string())
+            && val_out.contains("isolation")
+            && val_out.contains(&bad_auto.display().to_string())
+            && val_out.contains("auto-approve")
+            && val_out.contains(&bad_ext.display().to_string())
+            && val_out.contains("machine profile"),
+        "validate must report all three B1 refusals: {val_out}"
+    );
+
+    let run_id = start(&env, "ship");
+    let (code, waited) = wait(&env, &run_id, "60s");
+    assert_eq!(code, Some(1), "{waited}");
+    let shown = show(&env, &run_id);
+    let reason = shown["record"]["ended"]["ending"]["reason"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        reason.contains(&bad_iso.display().to_string()) && reason.contains("isolation"),
+        "launch selecting refused embedded definition must fail with its file and rule: {shown:#}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn repo_workflow_embedded_escaping_symlink_refused_at_validate_and_load_after_target_edit() {
+    let env = room();
+    let outside = tempfile::tempdir().unwrap();
+    let outside_file = outside.path().join("outside.md");
+    fs::write(
+        &outside_file,
+        "---\ndescription: Outside v1\nharness: claude\n---\nOutside v1.\n",
+    )
+    .unwrap();
+
+    install_repo_workflow(
+        &env.project_root,
+        "ship",
+        &workflow_script(
+            "ship",
+            "Repo ship with escaping agent link",
+            None,
+            "return 1",
+        ),
+    );
+    let agents_dir = env.project_root.join(".rimz/workflows/ship/agents");
+    fs::create_dir_all(&agents_dir).unwrap();
+    let worker_link = agents_dir.join("worker.md");
+    std::os::unix::fs::symlink(&outside_file, &worker_link).unwrap();
+
+    let grant = command(&env, &["trust", "grant"]);
+    assert!(grant.status.success(), "{}", text(&grant));
+
+    // Edit the outside target after the grant: trust stays `trusted`, and load / validate / explain
+    // must refuse the row naming the link rather than reading unhashed bytes.
+    fs::write(
+        &outside_file,
+        "---\ndescription: Outside v2 edited\nharness: claude\n---\nOutside v2.\n",
+    )
+    .unwrap();
+    let status = command(&env, &["trust", "status", "--json"]);
+    assert!(status.status.success(), "{}", text(&status));
+    let status_json: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status_json["state"], "trusted", "{status_json:#}");
+
+    let val = command(&env, &["workflow", "validate", "ship"]);
+    let val_out = text(&val);
+    assert!(
+        !val.status.success()
+            && val_out.contains(&worker_link.display().to_string())
+            && val_out.contains("links outside"),
+        "validate must report the escaping link refusal: {val_out}"
+    );
+
+    let explain = command(&env, &["agents", "explain", "ship~worker"]);
+    let explain_out = text(&explain);
+    assert!(
+        !explain.status.success()
+            && explain_out.contains(&worker_link.display().to_string())
+            && explain_out.contains("links outside"),
+        "loading ship~worker through effective tables must refuse the escaping link: {explain_out}"
     );
 }

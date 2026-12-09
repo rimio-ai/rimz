@@ -1496,6 +1496,9 @@ pub(crate) fn report_project_definition_errors(
     for error in effective.project_definition_errors() {
         writeln!(err, "rimz: {error}")?;
     }
+    for error in effective.repo_workflow_definition_errors() {
+        writeln!(err, "rimz: {error}")?;
+    }
     Ok(())
 }
 

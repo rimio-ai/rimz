@@ -4423,6 +4423,7 @@ fn trust_section_renders_failed_project_definition_rows_as_warnings() {
         definition_errors: vec![
             "/repo/.rimz/config.toml: [profiles.broken]: missing `description`".to_owned(),
         ],
+        workflow_definition_errors: Vec::new(),
         unread_keys: Vec::new(),
     });
     let mut tally = Tally::default();
@@ -4430,6 +4431,98 @@ fn trust_section_renders_failed_project_definition_rows_as_warnings() {
     assert!(text.contains("[profiles.broken]"), "{text}");
     assert_eq!(tally.warns.len(), 1, "{text}");
     assert_eq!(tally.warns[0].subject, ".rimz/config.toml");
+}
+
+#[test]
+fn trust_section_renders_workflow_definition_errors_against_their_own_files() {
+    use super::super::model::WorkflowDefinitionError;
+
+    // 1. One workflow error (no `.rimz/config.toml` blame).
+    let single = Probe::Ready(Trust {
+        state: TrustState::Trusted,
+        granted_at: Some("2026-01-01T00:00:00Z".to_owned()),
+        definition_errors: Vec::new(),
+        workflow_definition_errors: vec![WorkflowDefinitionError {
+            path: ".rimz/workflows/ship/agents/broken.md".to_owned(),
+            message: "follows unknown profile 'nonexistent_parent'".to_owned(),
+        }],
+        unread_keys: Vec::new(),
+    });
+    let mut tally = Tally::default();
+    let text = strip(|w| {
+        render_trust(w, &single, &mut tally)?;
+        render_tally(w, &tally)
+    });
+    assert!(
+        text.contains(
+            "! .rimz/workflows/ship/agents/broken.md: follows unknown profile 'nonexistent_parent'"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "fix: repair .rimz/workflows/ship/agents/broken.md; launches selecting affected \
+             definitions are refused until it is fixed"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains(".rimz/config.toml"), "{text}");
+    assert_eq!(tally.warns.len(), 1);
+    assert_eq!(
+        tally.warns[0].subject,
+        ".rimz/workflows/ship/agents/broken.md"
+    );
+
+    // 2. Two errors in one file fold under that file; a second file and a config error each keep
+    //    their own subject and fix.
+    let multi = Probe::Ready(Trust {
+        state: TrustState::Trusted,
+        granted_at: Some("2026-01-01T00:00:00Z".to_owned()),
+        definition_errors: vec![
+            "/repo/.rimz/config.toml: [profiles.bad]: missing `description`".to_owned(),
+        ],
+        workflow_definition_errors: vec![
+            WorkflowDefinitionError {
+                path: ".rimz/workflows/ship/agents/a.md".to_owned(),
+                message: "first problem".to_owned(),
+            },
+            WorkflowDefinitionError {
+                path: ".rimz/workflows/ship/agents/a.md".to_owned(),
+                message: "second problem".to_owned(),
+            },
+            WorkflowDefinitionError {
+                path: ".rimz/workflows/ship/agents/b.md".to_owned(),
+                message: "other problem".to_owned(),
+            },
+        ],
+        unread_keys: Vec::new(),
+    });
+    let mut tally = Tally::default();
+    let text = strip(|w| {
+        render_trust(w, &multi, &mut tally)?;
+        render_tally(w, &tally)
+    });
+    assert_eq!(tally.warns.len(), 4);
+    assert_eq!(tally.warns[0].subject, ".rimz/config.toml");
+    assert_eq!(tally.warns[1].subject, ".rimz/workflows/ship/agents/a.md");
+    assert_eq!(tally.warns[2].subject, ".rimz/workflows/ship/agents/a.md");
+    assert_eq!(tally.warns[3].subject, ".rimz/workflows/ship/agents/b.md");
+    assert!(
+        text.contains("! TRUST: 2 findings: .rimz/workflows/ship/agents/a.md"),
+        "{text}"
+    );
+    assert!(
+        text.contains("fix: repair .rimz/workflows/ship/agents/a.md;"),
+        "{text}"
+    );
+    assert!(
+        text.contains("fix: repair .rimz/workflows/ship/agents/b.md;"),
+        "{text}"
+    );
+    assert!(
+        text.contains("fix: repair the reported row in .rimz/config.toml;"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -4445,6 +4538,7 @@ fn trust_section_renders_each_unread_project_key_with_its_own_fix() {
         state: TrustState::Untrusted,
         granted_at: None,
         definition_errors: Vec::new(),
+        workflow_definition_errors: Vec::new(),
         unread_keys: rimz::config::project_key_notices(dir.path()),
     });
     let mut tally = Tally::default();
