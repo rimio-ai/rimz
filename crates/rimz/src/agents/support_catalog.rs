@@ -619,7 +619,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         "Projected row activity (SidebarRow::last_activity) and running state update from a pre-tool signal before the tool completes.",
     )
     .with_check(
-        "tool_progress",
+        "pre_tool_progress",
         &[
             CheckWitness::Status(AgentStatus::Running),
             CheckWitness::LastActivityOffsetMs,

@@ -228,7 +228,7 @@
       "kind": "observation",
       "predicate": "Projected row activity (SidebarRow::last_activity) and running state update from a pre-tool signal before the tool completes.",
       "check": {
-        "scenario": "tool_progress",
+        "scenario": "pre_tool_progress",
         "witnesses": [
           {
             "status": "running"

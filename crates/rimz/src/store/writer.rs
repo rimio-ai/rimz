@@ -30,6 +30,8 @@ mod queue;
 mod reap;
 mod reset;
 
+#[cfg(test)]
+pub(crate) use lifecycle::primary_lifecycle_decision;
 pub use lifecycle::{
     AgentLifecycleIntent, AgentLifecycleReceipt, DEFAULT_EVENT_LOG_ROTATE_BYTES, SideConversation,
 };

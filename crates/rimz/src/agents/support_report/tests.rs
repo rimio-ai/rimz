@@ -1777,13 +1777,14 @@ fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
-        // S17 + S18 + S20 + S62 + S63: LastActivityOffsetMs + ToolCalls + Phase(Reasoning/Acting)
+        // S18 + S20 + S62 + S63: Claude plain PreToolUse is dropped by the store writer (so
+        // last_activity stays at 0); PostToolUse advances activity, ToolCalls, and
+        // Phase(Reasoning/Acting).
         WitnessFixtureCase {
             adapter: "claude",
             version: "2.1.300",
             scenario: "tool_progress",
             expected_observed: &[
-                "state.pre_tool_activity",
                 "state.tool_call_counted",
                 "state.tool_effect_phase",
                 "state.editing_phase",
@@ -1807,7 +1808,7 @@ fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                     "kind": "checkpoint",
                     "status": "running",
                     "phase": "reasoning",
-                    "last_activity_offset_ms": 500
+                    "last_activity_offset_ms": 0
                 },
                 claude_hook(1000, "PostToolUse", json!({
                     "session_id": "00000000-0000-4000-8000-000000001006",
@@ -1835,6 +1836,50 @@ fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                     "status": "running",
                     "phase": "acting",
                     "tool_calls": { "Edit": 1, "Read": 1 }
+                }
+            ]),
+        },
+        // S17: DeepSeek tool_start carries .progress(), moving last_activity before tool_end even
+        // while the store writer drops plain observed ToolUsed.
+        WitnessFixtureCase {
+            adapter: "deepseek",
+            version: "0.2.2",
+            scenario: "pre_tool_progress",
+            expected_observed: &["state.pre_tool_activity"],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "turn_start",
+                        "payload": {
+                            "session_id": "deepseek-1006",
+                            "cwd": "/workspace/sample",
+                            "turn": 1,
+                            "prompt": "Read README."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "tool_start",
+                        "payload": {
+                            "session_id": "deepseek-1006",
+                            "cwd": "/workspace/sample",
+                            "tool_name": "read_file",
+                            "call_id": "call-1"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "phase": "reasoning",
+                    "last_activity_offset_ms": 500
                 }
             ]),
         },
@@ -2440,11 +2485,15 @@ fn offset_witnesses_are_stable_under_clock_shift() {
         .filter(|case| {
             matches!(
                 case.scenario,
-                "tool_progress" | "compact_rotation" | "no_request_alert" | "usage_limit_pause"
+                "pre_tool_progress"
+                    | "tool_progress"
+                    | "compact_rotation"
+                    | "no_request_alert"
+                    | "usage_limit_pause"
             )
         })
         .collect();
-    assert_eq!(cases.len(), 4);
+    assert_eq!(cases.len(), 5);
 
     let render_for_year = |year: u16| {
         let dir = TempDir::new().unwrap();
@@ -2599,4 +2648,146 @@ fn hook_turn_error_clock_normalization_shifts_refill_at_by_same_delta() {
     normalize_hook_turn_error(&mut payload_marker, wall_before, wall_after, unrelated_step);
     assert_eq!(payload_marker.at, marker.at);
     assert_eq!(payload_marker.refill_at, marker.refill_at);
+}
+
+#[test]
+fn claude_pre_tool_progress_without_activity_advance_leaves_s17_untested() {
+    let dir = TempDir::new().unwrap();
+    write_fixture_sample(
+        dir.path(),
+        "claude",
+        "2.1.300",
+        "pre_tool_progress",
+        json!([
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "hook",
+                    "event": "UserPromptSubmit",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000001095",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "UserPromptSubmit",
+                        "prompt": "Read README."
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 500,
+                "channel": {
+                    "type": "hook",
+                    "event": "PreToolUse",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000001095",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "PreToolUse",
+                        "tool_name": "Read",
+                        "tool_input": { "file_path": "/workspace/sample/README.md" }
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "status": "running",
+                "phase": "reasoning",
+                "last_activity_offset_ms": 0
+            }
+        ]),
+    );
+    // Pairing with a full `tool_progress` sample at the same version proves S63 still observes
+    // from `PostToolUse` while S17 stays untested.
+    let tool_progress = state_witness_fixture_cases()
+        .into_iter()
+        .find(|case| case.adapter == "claude" && case.scenario == "tool_progress")
+        .expect("claude tool_progress fixture present");
+    write_fixture_sample(
+        dir.path(),
+        tool_progress.adapter,
+        tool_progress.version,
+        tool_progress.scenario,
+        tool_progress.steps,
+    );
+    // A single-input `pre_tool_progress` capture has fewer than two inputs before the checkpoint,
+    // so `LastActivityOffsetMs` must not match even when `last_activity_offset_ms` is nonzero.
+    write_fixture_sample(
+        dir.path(),
+        "deepseek",
+        "0.2.2",
+        "pre_tool_progress",
+        json!([
+            {
+                "kind": "input",
+                "offset_ms": 500,
+                "channel": {
+                    "type": "hook",
+                    "event": "turn_start",
+                    "payload": {
+                        "session_id": "deepseek-1095",
+                        "cwd": "/workspace/sample",
+                        "turn": 1,
+                        "prompt": "Read README."
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "status": "running",
+                "last_activity_offset_ms": 500
+            }
+        ]),
+    );
+
+    let loaded = corpus_from(dir.path()).expect("pre_tool_progress negative corpus loads");
+    let report = build_report(&loaded).expect("pre_tool_progress negative corpus replays");
+
+    let claude_version = find_adapter(&report, "claude")
+        .versions
+        .iter()
+        .find(|entry| entry.version == "2.1.300")
+        .expect("claude 2.1.300 present");
+    for scenario in &claude_version.scenarios {
+        assert!(
+            scenario.unmet.is_empty(),
+            "claude `{}` had unmet checkpoints: {:#?}",
+            scenario.scenario,
+            scenario.unmet
+        );
+    }
+    assert_eq!(
+        *find_outcome(&report, "claude", "2.1.300", "state.pre_tool_activity"),
+        ElementOutcome::Untested,
+        "Claude plain PreToolUse leaves last_activity at prompt time so S17 must stay untested"
+    );
+    assert!(
+        matches!(
+            find_outcome(&report, "claude", "2.1.300", "state.non_edit_progress"),
+            ElementOutcome::Observed {
+                scenario: "tool_progress",
+                ..
+            }
+        ),
+        "S63 must still observe from Claude PostToolUse in tool_progress"
+    );
+
+    let deepseek_pre_tool = find_adapter(&report, "deepseek")
+        .versions
+        .iter()
+        .find(|entry| entry.version == "0.2.2")
+        .expect("deepseek 0.2.2 present")
+        .scenarios
+        .iter()
+        .find(|entry| entry.scenario == "pre_tool_progress")
+        .expect("deepseek pre_tool_progress present");
+    assert!(
+        deepseek_pre_tool.unmet.is_empty(),
+        "single-input deepseek fixture had unmet checkpoints: {:#?}",
+        deepseek_pre_tool.unmet
+    );
+    assert_eq!(
+        *find_outcome(&report, "deepseek", "0.2.2", "state.pre_tool_activity"),
+        ElementOutcome::Untested,
+        "LastActivityOffsetMs must not match with fewer than two inputs before the checkpoint"
+    );
 }
