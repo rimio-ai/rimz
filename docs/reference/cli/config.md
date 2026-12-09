@@ -165,7 +165,7 @@ These keys follow the general rule, and `set` checks their format:
 | A retired `[resume]` redeem key (`resume.auto_redeem`, `resume.auto_redeem_min_gain`, `resume.spend_order`), for `get` and `unset` too | `` config key `KEY` is retired; set `NEW` under `[harness.auto_redeem]`, or under a provider's subtable such as `[harness.auto_redeem.codex]` `` |
 | A `tiers.display` key whose model name contains a dot, such as `tiers.display.deepseek-v4.1-flash`, for `get` and `unset` too | `` config key `KEY` splits the model name `MODEL` at its dots; write `"MODEL" = "<tier>"` under `[tiers.display]` in ~/.rimz/config.toml instead `` |
 | A whole table, such as `theme.display`, `accounts.use`, or `loop.tasks.<name>`, and any key under `keys.bind` | `` unknown config key `KEY` ``. Set one field inside the table, or edit it in the file. |
-| `palette` | `` config key `palette` contains the array of tables `palette.pins`; edit <path to config.toml> `` |
+| `notifications`, `palette` | `` config key `KEY` contains the array of tables `TABLE`; edit <path to config.toml> ``, where `TABLE` is `notifications.handler` or `palette.pins` |
 | `notifications.handler`, `palette.pins`, and their fields | `` config key `KEY` is an array of tables; edit <path to config.toml> `` |
 | A key with an empty segment | `config keys use non-empty dotted segments` |
 | A value of the wrong type or format | `` invalid value VALUE for `KEY`: ... ``, or a key-specific message such as `harness.idle_compact must be off or a positive token floor in digits or k, such as 100k or 1000k` |
