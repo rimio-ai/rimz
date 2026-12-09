@@ -109,6 +109,7 @@ Three gates apply trust at launch.
 | `[accounts]` | live account defaults for unpinned providers | resolution refuses each inheriting kind with the grant fix. Pinned kinds ignore the project. |
 | `[tasks]` | overlaid on machine loop tasks and state instances, then gated by machine-local enablement | the project task is filtered out, and a same-named machine task keeps running |
 | `[lsp.servers]` | overlaid on machine servers, whole entries by name | warns and stays inert, and same-named machine entries stay in effect |
+| `.rimz/workflows/<name>/` | resolves by name ahead of home and pack copies at the room's or resolved workspace's `project_root` (in `launcher::workflow_start`, `WorkflowRoom::installed`, `rimz workflow catalog`, `validate`, `try`, bookings, and `Fire::hand_started_run`) | held: name lookup falls back to a same-named home or pack copy (warning on `rimz workflow run`, `rimz workflow validate`, and the MCP `workflow` tool), or refuses with `trust::blocked_fix` when none exists; `workflow catalog` marks `repo_held` without reading the script |
 | `[[agents]]` `launch_command`, `[[hooks]]`, top-level `[env]` | hashed, not consumed | hashed, not consumed |
 
 The last row is hashed ahead of use, so consuming those fields at launch will need no new grant.

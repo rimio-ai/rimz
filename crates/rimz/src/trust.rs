@@ -173,13 +173,6 @@ pub struct SurfaceSummary {
 }
 
 /// Trust state and claiming repository workflow folders (`name -> dir`) at a project root.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Task 2 workflow name lookup reads the repo layer through this entry point"
-    )
-)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RepoWorkflows {
     pub(crate) state: TrustState,
@@ -187,13 +180,6 @@ pub(crate) struct RepoWorkflows {
 }
 
 /// Evaluate project trust and list claiming repository workflow folders at `project_root`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Task 2 workflow name lookup reads the repo layer through this entry point"
-    )
-)]
 pub(crate) fn repo_workflows(project_root: &Path) -> Result<RepoWorkflows> {
     repo_workflows_with_roots(project_root, &rimz_home())
 }

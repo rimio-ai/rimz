@@ -40,8 +40,8 @@ pub(super) struct WorkflowArgs {
 enum Command {
     /// Start a workflow's run in the current checkout or a RimZ-owned worktree.
     Run {
-        /// Workflow name, from `~/.rimz/workflows/` or an installed pack, or a directory or
-        /// script file.
+        /// Workflow name, from `.rimz/workflows/`, `~/.rimz/workflows/`, or an installed pack, or
+        /// a directory or script file.
         #[arg(value_name = "NAME|DIR")]
         target: PathBuf,
         /// Run in this RimZ-owned worktree instead of the current checkout, created from the
@@ -234,7 +234,7 @@ pub(super) fn run(args: WorkflowArgs, globals: &super::GlobalFlags) -> Result<()
             Ok(())
         }
         Command::List { all, json } => list(all, json),
-        Command::Catalog { json } => catalog(json),
+        Command::Catalog { json } => catalog(json, globals),
         Command::Show {
             id,
             step,
@@ -268,14 +268,15 @@ pub(super) fn run(args: WorkflowArgs, globals: &super::GlobalFlags) -> Result<()
             )?;
             Ok(())
         }
-        Command::Validate { target } => validate(&target),
+        Command::Validate { target } => validate(&target, globals),
         Command::Try {
             path,
             args,
             answers,
         } => {
             let args = parse_args(args.as_deref())?;
-            replay::run(&path, args.as_ref(), answers.as_deref())
+            let project_root = resolve_project_root(globals)?;
+            replay::run(&path, args.as_ref(), answers.as_deref(), &project_root)
         }
         Command::Types => Ok(std::io::stdout()
             .lock()
@@ -405,7 +406,7 @@ pub(super) fn check_loop_launch(
         );
     };
     let args = parse_args(args.as_deref())?;
-    workflow_start::check_installed_args(name, args.as_ref())?;
+    workflow_start::check_installed_args(name, args.as_ref(), place.project_root)?;
     if worktree.is_some() && place.each_worktree {
         bail!("-w in the tail places the run, and --each-worktree places each fire");
     }
@@ -475,8 +476,18 @@ fn list(all: bool, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn catalog(json: bool) -> Result<()> {
-    let entries = workflow_start::catalog()?;
+/// Resolve the project root for roomless workflow verbs (`catalog`, `validate`, `try`), honoring
+/// an active room pin when invoked inside a room pane so they match `rimz workflow run`.
+fn resolve_project_root(globals: &super::GlobalFlags) -> Result<PathBuf> {
+    let workspace =
+        rimz::workspace::WorkspaceResolver::resolve_participant(".", globals.root.clone())
+            .context("resolving current workspace")?;
+    Ok(workspace.project_root)
+}
+
+fn catalog(json: bool, globals: &super::GlobalFlags) -> Result<()> {
+    let project_root = resolve_project_root(globals)?;
+    let entries = workflow_start::catalog(&project_root)?;
     if json {
         return render::json_pretty(&entries);
     }
@@ -484,7 +495,7 @@ fn catalog(json: bool) -> Result<()> {
         let dir = paths::workflows_dir_under(&paths::agents_home());
         return render::finish(writeln!(
             render::out(),
-            "No workflows installed. Add {}/<name>/workflow.js or install a pack with `rimz packs install crew`.",
+            "No workflows installed. Add .rimz/workflows/<name>/workflow.js, {}/<name>/workflow.js, or install a pack with `rimz packs install crew`.",
             dir.display()
         ));
     }
@@ -496,19 +507,51 @@ fn render_catalog(entries: &[CatalogEntry], w: &mut impl Write) -> std::io::Resu
         if index > 0 {
             writeln!(w)?;
         }
-        let (origin_label, origin_style) = match &entry.origin {
+        let (base_label, base_style) = match &entry.origin {
+            CatalogOrigin::Repo {
+                overrides_home,
+                overrides,
+            } => {
+                let mut overridden = Vec::new();
+                if *overrides_home {
+                    overridden.push("home");
+                }
+                overridden.extend(overrides.iter().map(rimz::packs::PackName::as_str));
+                let label = if overridden.is_empty() {
+                    "repo".to_owned()
+                } else {
+                    format!("repo, overrides {}", overridden.join(", "))
+                };
+                (label, palette::muted())
+            }
             CatalogOrigin::Home { overrides } if overrides.is_empty() => {
-                ("[home]".to_owned(), palette::muted())
+                ("home".to_owned(), palette::muted())
             }
             CatalogOrigin::Home { overrides } => (
-                format!("[home, overrides {}]", join_pack_names(overrides)),
+                format!("home, overrides {}", join_pack_names(overrides)),
                 palette::muted(),
             ),
-            CatalogOrigin::Pack { pack } => (format!("[pack: {pack}]"), palette::muted()),
+            CatalogOrigin::Pack { pack } => (format!("pack: {pack}"), palette::muted()),
             CatalogOrigin::Conflict { packs } => (
-                format!("[conflict: {}]", join_pack_names(packs)),
+                format!("conflict: {}", join_pack_names(packs)),
                 palette::alarm(),
             ),
+        };
+        let (origin_label, origin_style) = match entry.repo_held {
+            Some(state) => {
+                let held_tag = if matches!(entry.origin, CatalogOrigin::Repo { .. }) {
+                    format!("held: {}", state.as_str())
+                } else {
+                    format!("repo held: {}", state.as_str())
+                };
+                let style = if matches!(entry.origin, CatalogOrigin::Conflict { .. }) {
+                    palette::alarm()
+                } else {
+                    render::status::trust(state)
+                };
+                (format!("[{base_label}, {held_tag}]"), style)
+            }
+            None => (format!("[{base_label}]"), base_style),
         };
         writeln!(
             w,
@@ -774,9 +817,13 @@ fn report(readings: &[Reading], json: bool, stop: i32) -> Result<()> {
 }
 
 /// The script a target names: an installed name's, a directory's `workflow.js`, or a file.
-fn script_of(origin: &Origin, target: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
+fn script_of(
+    origin: &Origin,
+    target: &Path,
+    project_root: &Path,
+) -> Result<(PathBuf, Option<PathBuf>)> {
     let dir = match origin {
-        Origin::Name(name) => workflow_start::installed_dir(name)?
+        Origin::Name(name) => workflow_start::installed_dir(name, project_root)?
             .ok_or_else(|| anyhow!("{}", workflow_start::not_deployed(target)))?,
         Origin::Path(path) if path.is_dir() => path.clone(),
         Origin::Path(path) => return Ok((path.clone(), None)),
@@ -789,9 +836,13 @@ fn script_of(origin: &Origin, target: &Path) -> Result<(PathBuf, Option<PathBuf>
 /// any static relative helper imports resolved inside the folder); an installed workflow's
 /// embedded definitions load (and an unsafe folder name holds none), and a directory named by
 /// path holds none.
-fn validate(target: &Path) -> Result<()> {
-    let origin = workflow_start::resolve_target(target)?;
-    let (script, dir) = script_of(&origin, target)?;
+fn validate(target: &Path, globals: &super::GlobalFlags) -> Result<()> {
+    let project_root = resolve_project_root(globals)?;
+    let (origin, held_warning) = workflow_start::resolve_target(target, &project_root)?;
+    if let Some(warning) = held_warning.as_deref() {
+        writeln!(render::err(), "{warning}")?;
+    }
+    let (script, dir) = script_of(&origin, target, &project_root)?;
     if let (Origin::Path(_), Some(dir)) = (&origin, &dir) {
         workflow_start::refuse_embedded_trees(dir, None)?;
     }

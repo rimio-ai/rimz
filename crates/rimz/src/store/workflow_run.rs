@@ -1078,7 +1078,9 @@ pub enum Event {
 }
 
 /// What a sealed copy is: the script's file name, the directory a relative path it names is read
-/// against, whether its origin was a directory, or the sentence that refused it.
+/// against, whether its origin was a directory, the sealed key under the generation directory and
+/// relative path inside that sealed root when the copy sits in a sealed repository workflow
+/// folder, or the sentence that refused it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sealed {
     pub name: String,
@@ -1086,6 +1088,10 @@ pub struct Sealed {
     pub origin_dir: Option<PathBuf>,
     #[serde(default)]
     pub directory: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed_rel: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
 }

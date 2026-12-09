@@ -1768,7 +1768,7 @@ fn pack_workflows_resolve_by_name_behind_home_copies_exclusions_and_conflicts() 
     assert_eq!(
         String::from_utf8_lossy(&none.stderr).trim(),
         format!(
-            "error: ship: no workflow of that name in {} or an installed pack",
+            "error: ship: no workflow of that name in .rimz/workflows/, {}, or an installed pack",
             env.agents_home().join("workflows").display()
         )
     );

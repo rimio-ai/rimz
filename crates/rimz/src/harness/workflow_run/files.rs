@@ -40,23 +40,29 @@ pub(super) fn seal_root(
     room: &dyn Room,
 ) -> Result<()> {
     let dir = at.join("root");
-    let (from, origin_dir, directory) = match origin {
-        Origin::Script(text) => (Some(Source::Text(text.clone())), None, false),
+    let (from, origin_dir, directory, from_repo) = match origin {
+        Origin::Script(text) => (Some(Source::Text(text.clone())), None, false, false),
         Origin::Name(name) => {
-            let found = room
+            let (found, from_repo) = room
                 .installed(name)
+                .map_err(anyhow::Error::msg)?
                 .ok_or_else(|| anyhow!("no installed workflow is named `{name}`"))?;
             crate::packs::refuse_embedded_trees(&found, Some(name)).map_err(anyhow::Error::msg)?;
-            (Some(Source::Dir(found.clone())), Some(found), true)
+            (
+                Some(Source::Dir(found.clone())),
+                Some(found),
+                true,
+                from_repo,
+            )
         }
         Origin::Path(path) => {
             let path = checkout.join(path);
             if path.is_dir() {
                 crate::packs::refuse_embedded_trees(&path, None).map_err(anyhow::Error::msg)?;
-                (Some(Source::Dir(path.clone())), Some(path), true)
+                (Some(Source::Dir(path.clone())), Some(path), true, false)
             } else if path.is_file() {
                 let parent = path.parent().map(Path::to_path_buf);
-                (Some(Source::File(path)), parent, false)
+                (Some(Source::File(path)), parent, false, false)
             } else {
                 return Err(anyhow!(
                     "{} is no workflow file or directory",
@@ -65,10 +71,14 @@ pub(super) fn seal_root(
             }
         }
     };
+    let sealed_root = from_repo.then(|| "root".to_owned());
+    let sealed_rel = from_repo.then(PathBuf::new);
     let outcome = Sealed {
         name: "workflow.js".to_owned(),
         origin_dir,
         directory,
+        sealed_root,
+        sealed_rel,
         refusal: None,
     };
     seal(&dir, &outcome, from.as_ref())?;
@@ -195,12 +205,92 @@ pub(super) fn reader(
     (Rc::new(reader), broken)
 }
 
+/// A directory or file on disk that a script is read from.
+enum PathSource {
+    /// A workflow directory, which holds a `workflow.js`.
+    Dir(PathBuf),
+    File(PathBuf),
+}
+
 /// What a script is read from.
 enum Source {
     /// A workflow directory, which holds a `workflow.js`.
     Dir(PathBuf),
     File(PathBuf),
     Text(String),
+}
+
+impl From<PathSource> for Source {
+    fn from(source: PathSource) -> Self {
+        match source {
+            PathSource::Dir(path) => Self::Dir(path),
+            PathSource::File(path) => Self::File(path),
+        }
+    }
+}
+
+fn classify_source(read_path: &Path, display_path: &Path) -> Result<PathSource, String> {
+    if read_path.is_dir() {
+        if crate::disk::paths::workflow_spec_file(read_path).is_file() {
+            crate::packs::require_script(read_path)?;
+        }
+        Ok(PathSource::Dir(read_path.to_path_buf()))
+    } else if read_path.is_file() {
+        Ok(PathSource::File(read_path.to_path_buf()))
+    } else {
+        Err(format!(
+            "{} is no workflow file or directory",
+            display_path.display()
+        ))
+    }
+}
+
+/// Fold `.` and `..` lexically without touching the filesystem.
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Resolve relative path `raw` against relative directory `rel_dir` inside a sealed root,
+/// returning `Some(rel)` only when it stays within the root (lexically, never popping past it),
+/// and `None` when `raw` is absolute or walks above the root.
+fn resolve_within_rel(rel_dir: &Path, raw: &str) -> Option<PathBuf> {
+    let raw_path = Path::new(raw);
+    if raw_path.is_absolute() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for component in rel_dir.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(part) => parts.push(part.to_os_string()),
+            _ => return None,
+        }
+    }
+    for component in raw_path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                parts.pop()?;
+            }
+            std::path::Component::Normal(part) => parts.push(part.to_os_string()),
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => return None,
+        }
+    }
+    let mut resolved = PathBuf::new();
+    for part in parts {
+        resolved.push(part);
+    }
+    Some(resolved)
 }
 
 /// Where the `workflow` call `calling` leads, read as a run reads it: its own text, the
@@ -210,12 +300,12 @@ enum Source {
 fn callee(
     calling: &Calling<'_>,
     calling_dir: Option<&Path>,
-    installed: &dyn Fn(&str) -> Option<PathBuf>,
+    installed: &dyn Fn(&str) -> Result<Option<PathBuf>, String>,
 ) -> Result<Source, String> {
     let path = match calling.target {
         WorkflowTarget::Script(text) => return Ok(Source::Text(text.to_owned())),
         WorkflowTarget::Name(name) => {
-            installed(name).ok_or_else(|| format!("no installed workflow is named `{name}`"))?
+            installed(name)?.ok_or_else(|| format!("no installed workflow is named `{name}`"))?
         }
         WorkflowTarget::Path(raw) => match calling_dir {
             _ if Path::new(raw).is_absolute() => PathBuf::from(raw),
@@ -227,19 +317,7 @@ fn callee(
             }
         },
     };
-    if path.is_dir() {
-        if crate::disk::paths::workflow_spec_file(&path).is_file() {
-            crate::packs::require_script(&path)?;
-        }
-        Ok(Source::Dir(path))
-    } else if path.is_file() {
-        Ok(Source::File(path))
-    } else {
-        Err(format!(
-            "{} is no workflow file or directory",
-            path.display()
-        ))
-    }
+    classify_source(&path, &path).map(Source::from)
 }
 
 /// The script the `workflow` call `calling` names, read in place where a run reads the copy it
@@ -248,7 +326,7 @@ fn callee(
 pub(crate) fn read_called(
     calling: &Calling<'_>,
     calling_dir: Option<&Path>,
-    installed: &dyn Fn(&str) -> Option<PathBuf>,
+    installed: &dyn Fn(&str) -> Result<Option<PathBuf>, String>,
 ) -> Result<(Called, Option<PathBuf>), String> {
     let installed_name = match calling.target {
         WorkflowTarget::Name(name) => Some(name),
@@ -282,6 +360,124 @@ pub(crate) fn read_called(
     Ok((called, origin))
 }
 
+/// Build the `Sealed` outcome and `Source` for a directory or file read at `read_path`, carrying
+/// `origin_path` as its human-readable origin and optional sealed-root coordinates for
+/// repository-copy relative resolution.
+fn seal_path_source(
+    read_path: &Path,
+    origin_path: &Path,
+    installed_name: Option<&str>,
+    inherited: Option<(&str, &Path)>,
+    own_key: Option<String>,
+) -> Result<(Sealed, Source), String> {
+    match classify_source(read_path, origin_path)? {
+        PathSource::Dir(path) => {
+            crate::packs::refuse_embedded_trees(&path, installed_name)?;
+            let (sealed_root, sealed_rel) = match inherited {
+                Some((root_key, rel)) => (Some(root_key.to_owned()), Some(rel.to_path_buf())),
+                None => match own_key {
+                    Some(key) => (Some(key), Some(PathBuf::new())),
+                    None => (None, None),
+                },
+            };
+            Ok((
+                Sealed {
+                    name: "workflow.js".to_owned(),
+                    origin_dir: Some(origin_path.to_path_buf()),
+                    directory: true,
+                    sealed_root,
+                    sealed_rel,
+                    refusal: None,
+                },
+                Source::Dir(path),
+            ))
+        }
+        PathSource::File(path) => {
+            let (sealed_root, sealed_rel) = match inherited {
+                Some((root_key, rel)) => (
+                    Some(root_key.to_owned()),
+                    Some(rel.parent().unwrap_or(Path::new("")).to_path_buf()),
+                ),
+                None => (None, None),
+            };
+            Ok((
+                Sealed {
+                    name: "workflow.js".to_owned(),
+                    origin_dir: origin_path.parent().map(Path::to_path_buf),
+                    directory: false,
+                    sealed_root,
+                    sealed_rel,
+                    refusal: None,
+                },
+                Source::File(path),
+            ))
+        }
+    }
+}
+
+fn resolve_call(
+    at: &Path,
+    room: &dyn Room,
+    calling: &Calling<'_>,
+    parent_sealed: Option<&Sealed>,
+) -> Result<(Sealed, Source), String> {
+    let calling_dir = parent_sealed.and_then(|sealed| sealed.origin_dir.as_deref());
+    match calling.target {
+        WorkflowTarget::Script(text) => Ok((
+            Sealed {
+                name: "workflow.js".to_owned(),
+                origin_dir: None,
+                directory: false,
+                sealed_root: None,
+                sealed_rel: None,
+                refusal: None,
+            },
+            Source::Text(text.to_owned()),
+        )),
+        WorkflowTarget::Name(name) => {
+            let (path, from_repo) = room
+                .installed(name)?
+                .ok_or_else(|| format!("no installed workflow is named `{name}`"))?;
+            let own_key = from_repo.then(|| calling.number.to_string());
+            seal_path_source(&path, &path, Some(name), None, own_key)
+        }
+        WorkflowTarget::Path(raw) => {
+            let live_path = if Path::new(raw).is_absolute() {
+                PathBuf::from(raw)
+            } else if let Some(base) = calling_dir {
+                base.join(raw)
+            } else {
+                return Err(format!(
+                    "`{raw}` is a relative path, and the script that calls it has no directory to read it against"
+                ));
+            };
+            let Some((root_key, rel_dir)) = parent_sealed.and_then(|parent| {
+                Some((
+                    parent.sealed_root.as_deref()?,
+                    parent.sealed_rel.as_deref()?,
+                ))
+            }) else {
+                return seal_path_source(&live_path, &live_path, None, None, None);
+            };
+            if let Some(new_rel) = resolve_within_rel(rel_dir, raw) {
+                let target = store::copy_dir(&at.join(root_key)).join(&new_rel);
+                let live_origin = normalize_lexical(&live_path);
+                seal_path_source(
+                    &target,
+                    &live_origin,
+                    None,
+                    Some((root_key, &new_rel)),
+                    None,
+                )
+            } else {
+                let child_in_repo = room.check_repo_path(&live_path)?;
+                let own_key = child_in_repo.then(|| calling.number.to_string());
+                seal_path_source(&live_path, &live_path, None, None, own_key)
+            }
+        }
+    }
+}
+
 /// Read the script `calling` names and publish its copy, or its refusal, at `dir`. When
 /// `check_base` is given, it must name an existing directory or the call is refused.
 fn seal_call(
@@ -295,6 +491,8 @@ fn seal_call(
         name: "workflow.js".to_owned(),
         origin_dir: None,
         directory: false,
+        sealed_root: None,
+        sealed_rel: None,
         refusal: Some(refusal),
     };
     if let Some(base) = check_base
@@ -309,50 +507,12 @@ fn seal_call(
             None,
         )?);
     }
-    let calling_dir = match calling.parent {
+    let parent_sealed = match calling.parent {
         Some(parent) => store::sealed(&at.join(parent.to_string()))?,
         None => store::sealed(&at.join("root"))?,
-    }
-    .and_then(|sealed| sealed.origin_dir);
-    let (outcome, from) = match callee(calling, calling_dir.as_deref(), &|name| {
-        room.installed(name)
-    }) {
-        Ok(Source::Text(text)) => (
-            Sealed {
-                name: "workflow.js".to_owned(),
-                origin_dir: None,
-                directory: false,
-                refusal: None,
-            },
-            Some(Source::Text(text)),
-        ),
-        Ok(Source::Dir(path)) => {
-            let installed_name = match calling.target {
-                WorkflowTarget::Name(name) => Some(name),
-                WorkflowTarget::Path(_) | WorkflowTarget::Script(_) => None,
-            };
-            match crate::packs::refuse_embedded_trees(&path, installed_name) {
-                Ok(()) => (
-                    Sealed {
-                        name: "workflow.js".to_owned(),
-                        origin_dir: Some(path.clone()),
-                        directory: true,
-                        refusal: None,
-                    },
-                    Some(Source::Dir(path)),
-                ),
-                Err(refusal) => (refused(refusal), None),
-            }
-        }
-        Ok(Source::File(path)) => (
-            Sealed {
-                name: "workflow.js".to_owned(),
-                origin_dir: path.parent().map(Path::to_path_buf),
-                directory: false,
-                refusal: None,
-            },
-            Some(Source::File(path)),
-        ),
+    };
+    let (outcome, from) = match resolve_call(at, room, calling, parent_sealed.as_ref()) {
+        Ok((outcome, source)) => (outcome, Some(source)),
         Err(refusal) => (refused(refusal), None),
     };
     // A link out of the workflow, or a source gone or closed to the run, is the call's refusal;

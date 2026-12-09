@@ -16,7 +16,12 @@ use serde_json::{Value, json};
 
 use super::render;
 
-pub(super) fn run(path: &Path, args: Option<&Value>, answers: Option<&Path>) -> Result<()> {
+pub(super) fn run(
+    path: &Path,
+    args: Option<&Value>,
+    answers: Option<&Path>,
+    project_root: &Path,
+) -> Result<()> {
     let (script, dir) = if path.is_dir() {
         (
             rimz::launcher::workflow_start::require_script(path)?,
@@ -45,6 +50,7 @@ pub(super) fn run(path: &Path, args: Option<&Value>, answers: Option<&Path>) -> 
     let name = script
         .file_name()
         .map_or_else(|| "workflow.js".into(), |name| name.to_string_lossy());
+    let project_root = project_root.to_path_buf();
     let replay = workflow_script::replay(&Pass {
         name: &name,
         text: &text,
@@ -57,8 +63,11 @@ pub(super) fn run(path: &Path, args: Option<&Value>, answers: Option<&Path>) -> 
                 None => base.clone(),
                 Some(parent) => origins.borrow().get(&parent).cloned().flatten(),
             };
-            let (called, origin) =
-                rimz::launcher::workflow_start::read_called(calling, calling_dir.as_deref())?;
+            let (called, origin) = rimz::launcher::workflow_start::read_called(
+                calling,
+                calling_dir.as_deref(),
+                &project_root,
+            )?;
             origins.borrow_mut().insert(calling.number, origin);
             Ok(called)
         })),

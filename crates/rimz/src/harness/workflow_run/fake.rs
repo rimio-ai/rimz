@@ -41,6 +41,7 @@ struct Crash {
 }
 
 type Hook = Box<dyn FnMut() -> bool>;
+type RepoPathCheck = Box<dyn Fn(&Path) -> Result<bool, String>>;
 
 /// When a hook runs: at a call before its effect, or after.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -73,7 +74,9 @@ struct Inner {
     booking_owners: Vec<(String, Option<String>)>,
     booking_dirs: Vec<(String, PathBuf)>,
     booking_refusal: Option<String>,
-    installed: BTreeMap<String, PathBuf>,
+    installed: BTreeMap<String, (PathBuf, bool)>,
+    repo_path_check: Option<RepoPathCheck>,
+    repo_path_checks: Vec<PathBuf>,
     crash: Option<Crash>,
     calls: BTreeMap<&'static str, usize>,
     all_calls: usize,
@@ -115,6 +118,8 @@ impl Fake {
                 booking_dirs: Vec::new(),
                 booking_refusal: None,
                 installed: BTreeMap::new(),
+                repo_path_check: None,
+                repo_path_checks: Vec::new(),
                 crash: None,
                 calls: BTreeMap::new(),
                 all_calls: 0,
@@ -447,7 +452,22 @@ impl Fake {
         self.inner
             .borrow_mut()
             .installed
-            .insert(name.to_owned(), dir.to_path_buf());
+            .insert(name.to_owned(), (dir.to_path_buf(), false));
+    }
+
+    pub fn install_repo(&self, name: &str, dir: &Path) {
+        self.inner
+            .borrow_mut()
+            .installed
+            .insert(name.to_owned(), (dir.to_path_buf(), true));
+    }
+
+    pub fn set_repo_path_check(&self, check: impl Fn(&Path) -> Result<bool, String> + 'static) {
+        self.inner.borrow_mut().repo_path_check = Some(Box::new(check));
+    }
+
+    pub fn repo_path_checks(&self) -> Vec<PathBuf> {
+        self.inner.borrow().repo_path_checks.clone()
     }
 
     pub fn stopped(&self) -> Vec<String> {
@@ -799,7 +819,16 @@ impl Room for Fake {
         answer
     }
 
-    fn installed(&self, name: &str) -> Option<PathBuf> {
-        self.inner.borrow().installed.get(name).cloned()
+    fn installed(&self, name: &str) -> Result<Option<(PathBuf, bool)>, String> {
+        Ok(self.inner.borrow().installed.get(name).cloned())
+    }
+
+    fn check_repo_path(&self, path: &Path) -> Result<bool, String> {
+        let mut inner = self.inner.borrow_mut();
+        inner.repo_path_checks.push(path.to_path_buf());
+        match inner.repo_path_check.as_deref() {
+            Some(check) => check(path),
+            None => Ok(false),
+        }
     }
 }

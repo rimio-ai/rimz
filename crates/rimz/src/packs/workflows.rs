@@ -1,11 +1,13 @@
-//! Installed workflows by name: the home's `workflows/<name>/`, then each installed pack's
-//! `workflows/<name>/` that holds a `workflow.js`, or a `workflow.toml` the lookup names to
-//! refuse. Names resolve through [`resolve_claims`], so a home directory wins by name, an
+//! Machine-installed workflows by name: the home's `workflows/<name>/`, then each installed
+//! pack's `workflows/<name>/` that holds a `workflow.js`, or a `workflow.toml` the lookup names
+//! to refuse. Names resolve through [`resolve_claims`], so a home directory wins by name, an
 //! excluded pack workflow resolves nowhere, and two packs claiming one name conflict until one is
-//! excluded or the home claims it. A pack workflow's directory is spelled through the pack's stable
-//! entry link, never its commit's checkout, so a run started after the pack's next update reads
-//! that update. A name lookup reads no script; only [`InstalledWorkflows::into_pack_items`] has
-//! one checked, for the pack inventory.
+//! excluded or the home claims it. Repository workflows under `<project_root>/.rimz/workflows/`
+//! sit above this machine set in `launcher::workflow_start` (through `trust::repo_workflows`) so
+//! pack item fates and the pack inventory stay machine-scoped. A pack workflow's directory is
+//! spelled through the pack's stable entry link, never its commit's checkout, so a run started
+//! after the pack's next update reads that update. A name lookup reads no script; only
+//! [`InstalledWorkflows::into_pack_items`] has one checked, for the pack inventory.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -240,7 +242,8 @@ pub(crate) fn refuse_embedded_trees(
     } else {
         let workflows = crate::disk::paths::workflows_dir_under(&crate::disk::paths::agents_home());
         Err(format!(
-            "{} holds {trees}; install this folder under {} or in a pack and start it by name",
+            "{} holds {trees}; install this folder under .rimz/workflows/, {}, or in a pack and \
+             start it by name",
             dir.display(),
             workflows.display()
         ))

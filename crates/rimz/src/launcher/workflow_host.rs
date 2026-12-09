@@ -896,8 +896,15 @@ impl Room for WorkflowRoom {
         )
     }
 
-    fn installed(&self, name: &str) -> Option<PathBuf> {
-        super::workflow_start::installed(name).ok().flatten()
+    fn installed(&self, name: &str) -> std::result::Result<Option<(PathBuf, bool)>, String> {
+        let project_root = self.project_root().map_err(|error| format!("{error:#}"))?;
+        super::workflow_start::installed_with_origin(name, &project_root)
+            .map_err(|error| format!("{error:#}"))
+    }
+
+    fn check_repo_path(&self, path: &Path) -> std::result::Result<bool, String> {
+        let project_root = self.project_root().map_err(|error| format!("{error:#}"))?;
+        super::workflow_start::check_repo_path(path, &project_root)
     }
 
     fn env(&self, record: &Record) -> Vec<(String, String)> {

@@ -569,7 +569,9 @@ fn launch(
                 kinds: Vec::new(),
             })
         }
-        ScheduleTarget::Workflow(run) => workflow_launch(tools, args.worktree.as_deref(), run),
+        ScheduleTarget::Workflow(run) => {
+            workflow_launch(tools, root, args.worktree.as_deref(), run)
+        }
         ScheduleTarget::Shell(shell) => Ok(Launch {
             kind: LaunchKind::Shell,
             target: String::new(),
@@ -603,11 +605,12 @@ fn host_dir(tools: &Tools, cwd: &Path) -> Result<PathBuf, Failure> {
 }
 fn workflow_launch(
     tools: &Tools,
+    project_root: &Path,
     worktree: Option<&str>,
     run: &BookedWorkflow,
 ) -> Result<Launch, Failure> {
     let name = run.name.as_str();
-    workflow_start::check_installed_args(name, run.args.as_ref())?;
+    workflow_start::check_installed_args(name, run.args.as_ref(), project_root)?;
     if let Some(timeout) = &run.timeout {
         crate::harness::duration::duration(timeout)
             .map_err(|err| Failure::new(format!("invalid arguments.timeout `{timeout}`: {err}")))?;

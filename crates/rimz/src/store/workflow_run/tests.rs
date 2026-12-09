@@ -205,6 +205,8 @@ fn a_link_that_leaves_the_directory_refuses_the_copy() {
         name: "workflow.js".to_owned(),
         origin_dir: Some(origin.clone()),
         directory: true,
+        sealed_root: None,
+        sealed_rel: None,
         refusal: None,
     };
     let at = dir.path().join("files/1/root");
@@ -234,6 +236,8 @@ fn a_link_inside_the_directory_is_copied_as_its_target() {
         name: "workflow.js".to_owned(),
         origin_dir: Some(origin.clone()),
         directory: true,
+        sealed_root: None,
+        sealed_rel: None,
         refusal: None,
     };
     let at = dir.path().join("files/1/root");

@@ -333,8 +333,8 @@ fn embedded_definitions_stay_out_of_listings_and_validate_reports_a_broken_one()
     assert!(
         !by_path.status.success()
             && said.contains(&format!(
-                "{} holds embedded definition tree `agents/`; install this folder under {} or in a \
-                 pack and start it by name",
+                "{} holds embedded definition tree `agents/`; install this folder under \
+                 .rimz/workflows/, {}, or in a pack and start it by name",
                 local.display(),
                 env.rimz_home().join("workflows").display()
             )),
@@ -1736,7 +1736,7 @@ fn catalog_lists_home_workflows_multiline_args_errors_empty_and_json() {
     insta::assert_snapshot!(
         String::from_utf8_lossy(&empty.stdout)
             .replace(&env.agents_home().display().to_string(), "<home>"),
-        @"No workflows installed. Add <home>/workflows/<name>/workflow.js or install a pack with `rimz packs install crew`."
+        @"No workflows installed. Add .rimz/workflows/<name>/workflow.js, <home>/workflows/<name>/workflow.js, or install a pack with `rimz packs install crew`."
     );
     let empty_json = command(&env, &["workflow", "catalog", "--json"]);
     assert!(empty_json.status.success(), "{}", text(&empty_json));
@@ -2044,5 +2044,1054 @@ fn hand_started_workflow_team_seat_step_does_not_readd_to_live_team() {
     assert!(
         !trace.contains("new-pane") && !trace.contains("new-tab"),
         "refused workflow step must not open a mux pane or tab:\n{trace}"
+    );
+}
+
+fn install_repo_workflow(root: &Path, name: &str, script: &str) {
+    let dir = root.join(".rimz/workflows").join(name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("workflow.js"), script).unwrap();
+}
+
+fn workflow_script(name: &str, description: &str, args: Option<&str>, body: &str) -> String {
+    let args_line = args
+        .map(|schema| format!("  args: {schema},\n"))
+        .unwrap_or_default();
+    format!(
+        "export const meta = {{\n  name: '{name}',\n  description: '{description}',\n{args_line}}}\n\
+         export default async function () {{\n{body}\n}}\n"
+    )
+}
+
+fn install_workflow_pack(env: &Env, packs: &[(&str, &[(&str, &str)])]) {
+    let source = env.home_root.join("pack-source");
+    fs::create_dir_all(&source).unwrap();
+    let mut manifest = String::new();
+    for (pack, workflows) in packs {
+        manifest.push_str(&format!(
+            "[[pack]]\nname = '{pack}'\ndescription = '{pack}'\npath = '{pack}'\n"
+        ));
+        for (name, script) in *workflows {
+            let dir = source.join(pack).join("workflows").join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("workflow.js"), script).unwrap();
+        }
+    }
+    fs::write(source.join("rimz-packs.toml"), manifest).unwrap();
+    let installed = command(env, &["packs", "install", &source.to_string_lossy()]);
+    assert!(installed.status.success(), "{}", text(&installed));
+}
+
+#[test]
+fn repo_workflows_precedence_trust_hold_fallback_and_worktree_root() {
+    let env = room();
+    install_workflow_pack(
+        &env,
+        &[(
+            "crew",
+            &[
+                (
+                    "ship",
+                    &workflow_script("ship-pack", "Pack ship", None, "return 'pack-ship'"),
+                ),
+                (
+                    "pack-only",
+                    &workflow_script("pack-only", "Pack only", None, "return 'pack-only'"),
+                ),
+            ],
+        )],
+    );
+    install(&env, "ship", "return 'home-ship'");
+    install_repo_workflow(
+        &env.project_root,
+        "ship",
+        &workflow_script("ship-repo", "Repo ship", None, "return 'repo-ship'"),
+    );
+    install_repo_workflow(
+        &env.project_root,
+        "pack-only",
+        &workflow_script(
+            "pack-only-repo",
+            "Repo pack-only",
+            None,
+            "return 'repo-pack-only'",
+        ),
+    );
+    install_repo_workflow(
+        &env.project_root,
+        "repo-only",
+        &workflow_script(
+            "repo-only",
+            "Repo only",
+            Some("'{ tag: string }'"),
+            "return { source: 'repo-only', tag: args.tag }",
+        ),
+    );
+
+    // Untrusted: repo copy is held; home fallback runs with a notice, pack fallback runs with a
+    // notice, and repo-only refuses with the hold, trust state, and blocked_fix.
+    let home_fallback = command(&env, &["workflow", "run", "ship"]);
+    let fallback_stderr = String::from_utf8_lossy(&home_fallback.stderr);
+    assert!(
+        fallback_stderr.contains("repository workflow `ship` is held")
+            && fallback_stderr.contains("untrusted")
+            && fallback_stderr.contains("home copy")
+            && fallback_stderr.contains("rimz trust grant"),
+        "expected untrusted home fallback notice on stderr: {fallback_stderr}"
+    );
+    let id = receipt_id(&home_fallback);
+    let (code, waited) = wait(&env, &id, "60s");
+    assert_eq!(code, Some(0), "{waited}");
+    assert_eq!(
+        show(&env, &id)["record"]["ended"]["ending"],
+        json!({ "state": "done", "result": "home-ship" })
+    );
+
+    let validate_home = command(&env, &["workflow", "validate", "ship"]);
+    assert!(validate_home.status.success(), "{}", text(&validate_home));
+    assert_eq!(
+        String::from_utf8_lossy(&validate_home.stdout),
+        "ship: a fixture\n"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&validate_home.stderr),
+        "warning: repository workflow `ship` is held (project trust is untrusted); \
+         using the home copy instead (`rimz trust` to review, `rimz trust grant` to approve)\n"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&validate_home.stderr),
+        fallback_stderr,
+        "validate must emit the same untrusted home fallback warning as start"
+    );
+
+    let pack_fallback = command(&env, &["workflow", "run", "pack-only"]);
+    let pack_stderr = String::from_utf8_lossy(&pack_fallback.stderr);
+    assert!(
+        pack_stderr.contains("repository workflow `pack-only` is held")
+            && pack_stderr.contains("untrusted")
+            && pack_stderr.contains("pack `crew`"),
+        "expected untrusted pack fallback notice on stderr: {pack_stderr}"
+    );
+    let id = receipt_id(&pack_fallback);
+    let (code, waited) = wait(&env, &id, "60s");
+    assert_eq!(code, Some(0), "{waited}");
+    assert_eq!(
+        show(&env, &id)["record"]["ended"]["ending"],
+        json!({ "state": "done", "result": "pack-only" })
+    );
+
+    let validate_pack = command(&env, &["workflow", "validate", "pack-only"]);
+    assert!(validate_pack.status.success(), "{}", text(&validate_pack));
+    assert_eq!(
+        String::from_utf8_lossy(&validate_pack.stdout),
+        "pack-only: Pack only\n"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&validate_pack.stderr),
+        "warning: repository workflow `pack-only` is held (project trust is untrusted); \
+         using the copy from pack `crew` instead (`rimz trust` to review, `rimz trust grant` to approve)\n"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&validate_pack.stderr),
+        pack_stderr,
+        "validate must emit the same untrusted pack fallback warning as start"
+    );
+
+    let before_refusals = homes(&env);
+    let refused_run = command(
+        &env,
+        &["workflow", "run", "repo-only", "--args", r#"{"tag":"v1"}"#],
+    );
+    assert_eq!(refused_run.status.code(), Some(1), "{}", text(&refused_run));
+    let refused_stderr = String::from_utf8_lossy(&refused_run.stderr);
+    assert!(
+        refused_stderr.contains("repo-only")
+            && refused_stderr.contains("held")
+            && refused_stderr.contains("untrusted")
+            && refused_stderr
+                .contains(rimz::trust::blocked_fix(rimz::trust::TrustState::Untrusted)),
+        "expected held refusal with untrusted blocked_fix: {refused_stderr}"
+    );
+    assert_eq!(homes(&env), before_refusals, "held refusal leaves no home");
+
+    let refused_validate = command(&env, &["workflow", "validate", "repo-only"]);
+    assert_eq!(
+        refused_validate.status.code(),
+        Some(1),
+        "{}",
+        text(&refused_validate)
+    );
+    assert!(
+        String::from_utf8_lossy(&refused_validate.stderr)
+            .contains(rimz::trust::blocked_fix(rimz::trust::TrustState::Untrusted)),
+        "{}",
+        text(&refused_validate)
+    );
+
+    let refused_loop = command(
+        &env,
+        &[
+            "loop",
+            "add",
+            "check-repo",
+            "--cron",
+            "0 * * * *",
+            "--workflow",
+            "repo-only",
+            "--",
+            "--args",
+            r#"{"tag":"v1"}"#,
+        ],
+    );
+    assert_eq!(
+        refused_loop.status.code(),
+        Some(1),
+        "{}",
+        text(&refused_loop)
+    );
+    assert!(
+        String::from_utf8_lossy(&refused_loop.stderr).contains("held"),
+        "{}",
+        text(&refused_loop)
+    );
+
+    // Grant trust: repo copy wins over home and pack with no warning; repo-only validates, runs,
+    // replays through `workflow try`, and books through `loop add --workflow`.
+    let grant = command(&env, &["trust", "grant"]);
+    assert!(grant.status.success(), "{}", text(&grant));
+
+    let repo_wins_home = command(&env, &["workflow", "run", "ship"]);
+    assert!(
+        repo_wins_home.stderr.is_empty(),
+        "trusted repo start must emit no hold warning: {}",
+        String::from_utf8_lossy(&repo_wins_home.stderr)
+    );
+    let id = receipt_id(&repo_wins_home);
+    let (code, waited) = wait(&env, &id, "60s");
+    assert_eq!(code, Some(0), "{waited}");
+    assert_eq!(
+        show(&env, &id)["record"]["ended"]["ending"],
+        json!({ "state": "done", "result": "repo-ship" })
+    );
+
+    let repo_wins_pack = command(&env, &["workflow", "run", "pack-only"]);
+    assert!(
+        repo_wins_pack.stderr.is_empty(),
+        "{}",
+        text(&repo_wins_pack)
+    );
+    let id = receipt_id(&repo_wins_pack);
+    let (code, waited) = wait(&env, &id, "60s");
+    assert_eq!(code, Some(0), "{waited}");
+    assert_eq!(
+        show(&env, &id)["record"]["ended"]["ending"],
+        json!({ "state": "done", "result": "repo-pack-only" })
+    );
+
+    let validate_trusted = command(&env, &["workflow", "validate", "ship"]);
+    assert!(
+        validate_trusted.status.success(),
+        "{}",
+        text(&validate_trusted)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&validate_trusted.stdout),
+        "ship-repo: Repo ship\n"
+    );
+    assert!(
+        validate_trusted.stderr.is_empty(),
+        "trusted repo validate must emit no hold warning: {}",
+        String::from_utf8_lossy(&validate_trusted.stderr)
+    );
+
+    let validated = command(&env, &["workflow", "validate", "repo-only"]);
+    assert!(validated.status.success(), "{}", text(&validated));
+    assert_eq!(
+        String::from_utf8_lossy(&validated.stdout).trim(),
+        "repo-only: Repo only"
+    );
+    assert!(
+        validated.stderr.is_empty(),
+        "trusted repo validate must emit no hold warning: {}",
+        String::from_utf8_lossy(&validated.stderr)
+    );
+
+    let caller_script = env.project_root.join("caller.js");
+    fs::write(
+        &caller_script,
+        workflow_script(
+            "caller",
+            "Calls repo-only",
+            None,
+            "return await workflow({ name: 'repo-only', args: { tag: 'try' } })",
+        ),
+    )
+    .unwrap();
+    let tried = command(&env, &["workflow", "try", &caller_script.to_string_lossy()]);
+    assert!(tried.status.success(), "{}", text(&tried));
+    assert!(
+        String::from_utf8_lossy(&tried.stdout)
+            .contains(r#"returns {"source":"repo-only","tag":"try"}"#),
+        "{}",
+        text(&tried)
+    );
+
+    let booked = command(
+        &env,
+        &[
+            "loop",
+            "add",
+            "check-repo",
+            "--cron",
+            "0 * * * *",
+            "--workflow",
+            "repo-only",
+            "--",
+            "--args",
+            r#"{"tag":"v1"}"#,
+        ],
+    );
+    assert!(booked.status.success(), "{}", text(&booked));
+
+    // Edit a repo workflow file -> project goes stale: home fallback runs with a stale warning,
+    // and repo-only refuses with the stale blocked_fix.
+    install_repo_workflow(
+        &env.project_root,
+        "repo-only",
+        &workflow_script(
+            "repo-only",
+            "Repo only edited",
+            Some("'{ tag: string }'"),
+            "return { source: 'repo-only-v2', tag: args.tag }",
+        ),
+    );
+    let stale_fallback = command(&env, &["workflow", "run", "ship"]);
+    let stale_stderr = String::from_utf8_lossy(&stale_fallback.stderr);
+    assert!(
+        stale_stderr.contains("repository workflow `ship` is held")
+            && stale_stderr.contains("stale")
+            && stale_stderr.contains("home copy"),
+        "expected stale home fallback notice: {stale_stderr}"
+    );
+    let id = receipt_id(&stale_fallback);
+    let (code, waited) = wait(&env, &id, "60s");
+    assert_eq!(code, Some(0), "{waited}");
+    assert_eq!(
+        show(&env, &id)["record"]["ended"]["ending"],
+        json!({ "state": "done", "result": "home-ship" })
+    );
+
+    let validate_stale = command(&env, &["workflow", "validate", "ship"]);
+    assert!(validate_stale.status.success(), "{}", text(&validate_stale));
+    assert_eq!(
+        String::from_utf8_lossy(&validate_stale.stdout),
+        "ship: a fixture\n"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&validate_stale.stderr),
+        "warning: repository workflow `ship` is held (project trust is stale); \
+         using the home copy instead (`rimz trust` to review, `rimz trust grant` to approve)\n"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&validate_stale.stderr),
+        stale_stderr,
+        "validate must emit the same stale home fallback warning as start"
+    );
+
+    let stale_refused = command(
+        &env,
+        &["workflow", "run", "repo-only", "--args", r#"{"tag":"v1"}"#],
+    );
+    assert_eq!(
+        stale_refused.status.code(),
+        Some(1),
+        "{}",
+        text(&stale_refused)
+    );
+    let stale_refused_stderr = String::from_utf8_lossy(&stale_refused.stderr);
+    assert!(
+        stale_refused_stderr.contains("held")
+            && stale_refused_stderr.contains("stale")
+            && rimz::trust::blocked_fix(rimz::trust::TrustState::Stale)
+                .lines()
+                .all(|line| stale_refused_stderr.contains(line)),
+        "expected stale held refusal: {stale_refused_stderr}"
+    );
+
+    // Linked git worktree: name lookups always read the main checkout's `.rimz/workflows/`,
+    // never the worktree's; a worktree edit runs by path from a person's shell.
+    let git_env = Env::new();
+    let repo = git_env.project_root.clone();
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .expect("git init");
+    assert!(init.success(), "git init failed");
+    let commit = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.email=rimz@example.invalid",
+            "-c",
+            "user.name=RimZ",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "initial",
+        ])
+        .current_dir(&repo)
+        .status()
+        .expect("git commit");
+    assert!(commit.success(), "git commit failed");
+    let linked = git_env.home_root.join("linked-wt");
+    let add_wt = std::process::Command::new("git")
+        .args(["worktree", "add", "-q", "-b", "feat"])
+        .arg(&linked)
+        .current_dir(&repo)
+        .status()
+        .expect("git worktree add");
+    assert!(add_wt.success(), "git worktree add failed");
+
+    git_env.record(&repo);
+    install_repo_workflow(
+        &repo,
+        "wtflow",
+        &workflow_script("wtflow", "Main checkout copy", None, "return 'from-main'"),
+    );
+    let grant_git = command(&git_env, &["trust", "grant"]);
+    assert!(grant_git.status.success(), "{}", text(&grant_git));
+
+    // Edit wtflow and add wt-only inside the linked worktree only.
+    install_repo_workflow(
+        &linked,
+        "wtflow",
+        &workflow_script("wtflow", "Worktree copy", None, "return 'from-worktree'"),
+    );
+    install_repo_workflow(
+        &linked,
+        "wt-only",
+        &workflow_script("wt-only", "Worktree only", None, "return 'wt-only'"),
+    );
+
+    let wt_run = git_env
+        .rimz()
+        .current_dir(&linked)
+        .args(["workflow", "run", "wtflow"])
+        .output()
+        .unwrap();
+    let wt_id = receipt_id(&wt_run);
+    let (code, waited) = wait(&git_env, &wt_id, "60s");
+    assert_eq!(code, Some(0), "{waited}");
+    assert_eq!(
+        show(&git_env, &wt_id)["record"]["ended"]["ending"],
+        json!({ "state": "done", "result": "from-main" }),
+        "worktree name lookup must read main checkout"
+    );
+
+    let wt_catalog = git_env
+        .rimz()
+        .current_dir(&linked)
+        .args(["workflow", "catalog", "--json"])
+        .output()
+        .unwrap();
+    assert!(wt_catalog.status.success(), "{}", text(&wt_catalog));
+    let wt_rows: Value = serde_json::from_slice(&wt_catalog.stdout).unwrap();
+    assert_eq!(
+        wt_rows,
+        json!([{
+            "name": "wtflow",
+            "origin": "repo",
+            "description": "Main checkout copy",
+        }]),
+        "worktree catalog must read main checkout only: {wt_rows:#}"
+    );
+
+    let wt_only_refused = git_env
+        .rimz()
+        .current_dir(&linked)
+        .args(["workflow", "run", "wt-only"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        wt_only_refused.status.code(),
+        Some(1),
+        "{}",
+        text(&wt_only_refused)
+    );
+    assert!(
+        String::from_utf8_lossy(&wt_only_refused.stderr).contains(".rimz/workflows/"),
+        "{}",
+        text(&wt_only_refused)
+    );
+
+    // By path from a person's shell runs the worktree's own edit.
+    let wt_by_path = git_env
+        .rimz()
+        .current_dir(&linked)
+        .args(["workflow", "run", "./.rimz/workflows/wtflow"])
+        .output()
+        .unwrap();
+    let wt_path_id = receipt_id(&wt_by_path);
+    let (code, waited) = wait(&git_env, &wt_path_id, "60s");
+    assert_eq!(code, Some(0), "{waited}");
+    assert_eq!(
+        show(&git_env, &wt_path_id)["record"]["ended"]["ending"],
+        json!({ "state": "done", "result": "from-worktree" })
+    );
+}
+
+#[test]
+fn repo_workflow_resume_after_stale_falls_back_to_home_or_refuses_when_held_alone() {
+    let env = room();
+    // Home copy succeeds immediately.
+    install(&env, "resumable", "return 'from-home'");
+    // Repo copy fails on initial run; after editing it (turning project stale), resume falls back
+    // to the home copy.
+    install_repo_workflow(
+        &env.project_root,
+        "resumable",
+        &workflow_script(
+            "resumable",
+            "Repo copy",
+            None,
+            "throw new Error('fail once')",
+        ),
+    );
+    // Repo-only copy with no home/pack fallback: fails on initial run, then after project turns
+    // stale, resume refuses with the held refusal.
+    install_repo_workflow(
+        &env.project_root,
+        "repo-only-resume",
+        &workflow_script(
+            "repo-only-resume",
+            "Repo only",
+            None,
+            "throw new Error('fail once')",
+        ),
+    );
+
+    let grant = command(&env, &["trust", "grant"]);
+    assert!(grant.status.success(), "{}", text(&grant));
+
+    let id_with_fallback = start(&env, "resumable");
+    let (code, waited) = wait(&env, &id_with_fallback, "60s");
+    assert_eq!(code, Some(1), "{waited}");
+    assert_eq!(show(&env, &id_with_fallback)["run"]["state"], "failed");
+
+    let id_alone = start(&env, "repo-only-resume");
+    let (code, waited) = wait(&env, &id_alone, "60s");
+    assert_eq!(code, Some(1), "{waited}");
+    assert_eq!(show(&env, &id_alone)["run"]["state"], "failed");
+
+    // Edit a repo workflow file -> project becomes stale.
+    install_repo_workflow(
+        &env.project_root,
+        "resumable",
+        &workflow_script(
+            "resumable",
+            "Repo copy edited",
+            None,
+            "return 'from-repo-v2'",
+        ),
+    );
+
+    let resumed = command(&env, &["workflow", "resume", &id_with_fallback]);
+    assert!(resumed.status.success(), "{}", text(&resumed));
+    let (code, waited) = wait(&env, &id_with_fallback, "60s");
+    assert_eq!(code, Some(0), "{waited}");
+    assert_eq!(
+        show(&env, &id_with_fallback)["record"]["ended"]["ending"],
+        json!({ "state": "done", "result": "from-home" }),
+        "resuming after stale must fall back to the home copy"
+    );
+
+    let refused = command(&env, &["workflow", "resume", &id_alone]);
+    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("repo-only-resume")
+            && stderr.contains("held")
+            && stderr.contains("stale")
+            && rimz::trust::blocked_fix(rimz::trust::TrustState::Stale)
+                .lines()
+                .all(|line| stderr.contains(line)),
+        "resuming a held-alone repo workflow after stale must refuse with the fix: {stderr}"
+    );
+}
+
+#[test]
+fn catalog_reports_trusted_repo_overrides_and_held_rows_without_reading_held_scripts() {
+    let env = Env::new();
+    install_workflow_pack(
+        &env,
+        &[
+            (
+                "crew",
+                &[
+                    (
+                        "ship",
+                        &workflow_script("ship", "Pack ship", None, "return 1"),
+                    ),
+                    (
+                        "review",
+                        &workflow_script(
+                            "review",
+                            "Pack review",
+                            Some("'{ pr: integer }'"),
+                            "return 1",
+                        ),
+                    ),
+                    (
+                        "both",
+                        &workflow_script("both", "Crew both", None, "return 1"),
+                    ),
+                ],
+            ),
+            (
+                "tools",
+                &[(
+                    "both",
+                    &workflow_script("both", "Tools both", None, "return 1"),
+                )],
+            ),
+        ],
+    );
+    let workflows = env.agents_home().join("workflows");
+    fs::create_dir_all(workflows.join("ship")).unwrap();
+    fs::write(
+        workflows.join("ship/workflow.js"),
+        workflow_script(
+            "ship",
+            "Home ship",
+            Some("'{ target: string }'"),
+            "return 1",
+        ),
+    )
+    .unwrap();
+
+    // Put broken/unparseable scripts in the untrusted repo copies to prove catalog never reads a
+    // held repo workflow's script.
+    for name in ["both", "deploy", "review", "ship"] {
+        install_repo_workflow(&env.project_root, name, "not valid meta at all (\n");
+    }
+
+    // 1. Untrusted: held rows with fallbacks keep the fallback row + `repo_held: "untrusted"`;
+    //    held-only row gets `origin: "repo"`, `repo_held: "untrusted"`, and the fix error.
+    let untrusted_json = command(&env, &["workflow", "catalog", "--json"]);
+    assert!(untrusted_json.status.success(), "{}", text(&untrusted_json));
+    let rows: Value = serde_json::from_slice(&untrusted_json.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 4, "{rows:#}");
+    assert_eq!(rows[0]["name"], "both");
+    assert_eq!(rows[0]["origin"], "conflict");
+    assert_eq!(rows[0]["packs"], json!(["crew", "tools"]));
+    assert_eq!(rows[0]["repo_held"], "untrusted");
+    assert!(rows[0]["error"].as_str().unwrap().contains("pack conflict"));
+
+    assert_eq!(
+        rows[1],
+        json!({
+            "name": "deploy",
+            "origin": "repo",
+            "repo_held": "untrusted",
+            "error": "repository workflow is held (project trust is untrusted); review the project config with `rimz trust`, then approve with `rimz trust grant`",
+        })
+    );
+    assert_eq!(
+        rows[2],
+        json!({
+            "name": "review",
+            "origin": "pack",
+            "pack": "crew",
+            "repo_held": "untrusted",
+            "description": "Pack review",
+            "args": "{ pr: integer }",
+        })
+    );
+    assert_eq!(
+        rows[3],
+        json!({
+            "name": "ship",
+            "origin": "home",
+            "overrides": ["crew"],
+            "repo_held": "untrusted",
+            "description": "Home ship",
+            "args": "{ target: string }",
+        })
+    );
+
+    let untrusted_text = command(&env, &["workflow", "catalog"]);
+    assert!(untrusted_text.status.success(), "{}", text(&untrusted_text));
+    let untrusted_out = String::from_utf8_lossy(&untrusted_text.stdout);
+    assert!(
+        untrusted_out.contains("both [conflict: crew, tools, repo held: untrusted]")
+            && untrusted_out.contains("deploy [repo, held: untrusted]")
+            && untrusted_out.contains("review [pack: crew, repo held: untrusted]")
+            && untrusted_out.contains("ship [home, overrides crew, repo held: untrusted]"),
+        "{untrusted_out}"
+    );
+
+    // 2. Trusted: replace with valid scripts and grant trust.
+    install_repo_workflow(
+        &env.project_root,
+        "deploy",
+        &workflow_script(
+            "deploy",
+            "Repo deploy",
+            Some("'{ env: string }'"),
+            "return 1",
+        ),
+    );
+    install_repo_workflow(
+        &env.project_root,
+        "ship",
+        &workflow_script("ship", "Repo ship", None, "return 1"),
+    );
+    install_repo_workflow(
+        &env.project_root,
+        "review",
+        &workflow_script("review", "Repo review", None, "return 1"),
+    );
+    install_repo_workflow(
+        &env.project_root,
+        "both",
+        &workflow_script("both", "Repo resolves conflict", None, "return 1"),
+    );
+    let grant = command(&env, &["trust", "grant"]);
+    assert!(grant.status.success(), "{}", text(&grant));
+
+    let trusted_json = command(&env, &["workflow", "catalog", "--json"]);
+    assert!(trusted_json.status.success(), "{}", text(&trusted_json));
+    let rows: Value = serde_json::from_slice(&trusted_json.stdout).unwrap();
+    assert_eq!(
+        rows,
+        json!([
+            {
+                "name": "both",
+                "origin": "repo",
+                "overrides": ["crew", "tools"],
+                "description": "Repo resolves conflict",
+            },
+            {
+                "name": "deploy",
+                "origin": "repo",
+                "description": "Repo deploy",
+                "args": "{ env: string }",
+            },
+            {
+                "name": "review",
+                "origin": "repo",
+                "overrides": ["crew"],
+                "description": "Repo review",
+            },
+            {
+                "name": "ship",
+                "origin": "repo",
+                "overrides_home": true,
+                "overrides": ["crew"],
+                "description": "Repo ship",
+            },
+        ]),
+        "{rows:#}"
+    );
+
+    let trusted_text = command(&env, &["workflow", "catalog"]);
+    assert!(trusted_text.status.success(), "{}", text(&trusted_text));
+    let trusted_out = String::from_utf8_lossy(&trusted_text.stdout);
+    insta::assert_snapshot!(trusted_out, @r"
+    both [repo, overrides crew, tools]
+      Repo resolves conflict
+      args: no args declared
+
+    deploy [repo]
+      Repo deploy
+      args: { env: string }
+
+    review [repo, overrides crew]
+      Repo review
+      args: no args declared
+
+    ship [repo, overrides home, crew]
+      Repo ship
+      args: no args declared
+    ");
+
+    // 3. Stale: corrupt a repo workflow file -> held again with `repo_held: "stale"`, still never
+    //    reading the repo script.
+    install_repo_workflow(&env.project_root, "deploy", "corrupt after grant (\n");
+    let stale_json = command(&env, &["workflow", "catalog", "--json"]);
+    assert!(stale_json.status.success(), "{}", text(&stale_json));
+    let rows: Value = serde_json::from_slice(&stale_json.stdout).unwrap();
+    assert_eq!(
+        rows[1],
+        json!({
+            "name": "deploy",
+            "origin": "repo",
+            "repo_held": "stale",
+            "error": "repository workflow is held (project trust is stale); the executable surface changed since your last grant; review the change with `rimz trust`, then approve with `rimz trust grant`",
+        }),
+        "{rows:#}"
+    );
+    assert_eq!(rows[3]["origin"], "home");
+    assert_eq!(rows[3]["repo_held"], "stale");
+    assert_eq!(rows[3]["description"], "Home ship");
+
+    let stale_text = command(&env, &["workflow", "catalog"]);
+    assert!(stale_text.status.success(), "{}", text(&stale_text));
+    let stale_out = String::from_utf8_lossy(&stale_text.stdout);
+    assert!(
+        stale_out.contains("deploy [repo, held: stale]")
+            && stale_out.contains("ship [home, overrides crew, repo held: stale]"),
+        "{stale_out}"
+    );
+}
+
+#[test]
+fn repo_workflow_relative_child_call_reads_sealed_copy_and_checks_trust_when_leaving_folder() {
+    let env = room();
+    let sentinel = env.project_root.join(".rimz-test-go");
+    let started = env.project_root.join(".rimz-test-started");
+
+    // 1. Repository workflow `ship` pauses on a shell step waiting for `sentinel`, then makes:
+    //    - `./land` (which reads `file('./note.txt')` and calls `../sub/nested.js` and
+    //      `../sub/sibling`)
+    //    - `./added` (added to the live folder only while paused)
+    //    - `../other` (leaves `ship`'s folder into sibling `.rimz/workflows/other/`)
+    let repo_ship = env.project_root.join(".rimz/workflows/ship");
+    install_repo_workflow(
+        &env.project_root,
+        "ship",
+        &workflow_script(
+            "ship",
+            "Repo ship with relative child calls",
+            None,
+            &format!(
+                "await shell({{ command: 'touch {} && until [ -f {} ]; do sleep 0.05; done', timeout: '1m' }})\n\
+                 const land = await workflow({{ path: './land' }})\n\
+                 let added = null\n\
+                 try {{ await workflow({{ path: './added' }}) }} catch (e) {{ added = [e.cause, e.reason] }}\n\
+                 let other = null\n\
+                 try {{ await workflow({{ path: '../other' }}) }} catch (e) {{ other = [e.cause, e.reason] }}\n\
+                 return {{ land, added, other }}",
+                started.display(),
+                sentinel.display(),
+            ),
+        ),
+    );
+    fs::create_dir_all(repo_ship.join("land")).unwrap();
+    fs::write(repo_ship.join("land/note.txt"), "note-v1").unwrap();
+    fs::write(
+        repo_ship.join("land/workflow.js"),
+        workflow_script(
+            "land",
+            "Child land",
+            None,
+            "const nested = await workflow({ path: '../sub/nested.js' })\n\
+             const sibling = await workflow({ path: '../sub/sibling' })\n\
+             return { land: 'v1', note: file('./note.txt'), nested, sibling }",
+        ),
+    )
+    .unwrap();
+    fs::create_dir_all(repo_ship.join("sub/sibling")).unwrap();
+    fs::write(
+        repo_ship.join("sub/nested.js"),
+        workflow_script("nested", "Nested file", None, "return 'nested-v1'"),
+    )
+    .unwrap();
+    fs::write(
+        repo_ship.join("sub/sibling/workflow.js"),
+        workflow_script("sibling", "Sibling dir", None, "return 'sibling-v1'"),
+    )
+    .unwrap();
+    install_repo_workflow(
+        &env.project_root,
+        "other",
+        &workflow_script("other", "Other repo workflow", None, "return 'other-v1'"),
+    );
+
+    // Also install an unclaimed folder under `.rimz/workflows/` (no `workflow.js` /
+    // `workflow.toml`) and a trusted-path checker workflow.
+    let unclaimed = env.project_root.join(".rimz/workflows/unclaimed");
+    fs::create_dir_all(&unclaimed).unwrap();
+    fs::write(
+        unclaimed.join("evil.js"),
+        workflow_script("evil", "Unclaimed helper", None, "return 'evil'"),
+    )
+    .unwrap();
+    install_repo_workflow(
+        &env.project_root,
+        "cross",
+        &workflow_script(
+            "cross",
+            "Calls sibling trusted folder and unclaimed file",
+            None,
+            "const other = await workflow({ path: '../other' })\n\
+             let unclaimed = null\n\
+             try { await workflow({ path: '../unclaimed/evil.js' }) } catch (e) { unclaimed = [e.cause, e.reason] }\n\
+             return { other, unclaimed }",
+        ),
+    );
+
+    let grant = command(&env, &["trust", "grant"]);
+    assert!(grant.status.success(), "{}", text(&grant));
+
+    let id = start(&env, "ship");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while !started.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "ship shell step never started: {:#}",
+            show(&env, &id)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+
+    // Mutate every child file and add a new child folder while `ship` waits, making trust `stale`.
+    fs::write(repo_ship.join("land/note.txt"), "note-v2").unwrap();
+    fs::write(
+        repo_ship.join("land/workflow.js"),
+        workflow_script("land", "Edited land", None, "return { land: 'v2-edited' }"),
+    )
+    .unwrap();
+    fs::write(
+        repo_ship.join("sub/nested.js"),
+        workflow_script("nested", "Edited nested", None, "return 'nested-v2'"),
+    )
+    .unwrap();
+    fs::write(
+        repo_ship.join("sub/sibling/workflow.js"),
+        workflow_script("sibling", "Edited sibling", None, "return 'sibling-v2'"),
+    )
+    .unwrap();
+    fs::create_dir_all(repo_ship.join("added")).unwrap();
+    fs::write(
+        repo_ship.join("added/workflow.js"),
+        workflow_script(
+            "added",
+            "Added after grant",
+            None,
+            "return 'added-untrusted'",
+        ),
+    )
+    .unwrap();
+    install_repo_workflow(
+        &env.project_root,
+        "other",
+        &workflow_script("other", "Edited other", None, "return 'other-v2'"),
+    );
+
+    // Unblock the shell step so the next pass meets the relative child calls while project is
+    // stale.
+    fs::write(&sentinel, "go").unwrap();
+    let (code, waited) = wait(&env, &id, "60s");
+    assert_eq!(code, Some(0), "{waited}");
+    let shown = show(&env, &id);
+    let result = &shown["record"]["ended"]["ending"]["result"];
+    assert_eq!(
+        result["land"],
+        json!({
+            "land": "v1",
+            "note": "note-v1",
+            "nested": "nested-v1",
+            "sibling": "sibling-v1",
+        }),
+        "relative calls inside a repo workflow folder must read the sealed root copy, never live edits: {result:#}"
+    );
+    assert_eq!(result["added"][0], "invalid", "{result:#}");
+    assert!(
+        result["added"][1]
+            .as_str()
+            .unwrap_or_default()
+            .contains("is no workflow file or directory"),
+        "a child added after seal must not be visible inside the sealed repo folder: {result:#}"
+    );
+    assert_eq!(result["other"][0], "invalid", "{result:#}");
+    let other_reason = result["other"][1].as_str().unwrap_or_default();
+    assert!(
+        other_reason.contains("other")
+            && other_reason.contains("held")
+            && other_reason.contains("stale")
+            && rimz::trust::blocked_fix(rimz::trust::TrustState::Stale)
+                .lines()
+                .all(|line| other_reason.contains(line)),
+        "leaving the repo folder into .rimz/workflows/ while stale must refuse with the held fix: {other_reason}"
+    );
+
+    // 2. While still `stale`, a by-path hand start keeps its behavior (reads live `./land` and
+    //    `../other`).
+    let by_path_id = start(&env, &repo_ship.to_string_lossy());
+    let (code, waited) = wait(&env, &by_path_id, "60s");
+    assert_eq!(code, Some(0), "{waited}");
+    let by_path_result = &show(&env, &by_path_id)["record"]["ended"]["ending"]["result"];
+    assert_eq!(
+        by_path_result["land"],
+        json!({ "land": "v2-edited" }),
+        "by-path hand start must keep reading live relative calls: {by_path_result:#}"
+    );
+    assert_eq!(
+        by_path_result["other"],
+        Value::Null,
+        "by-path hand start must keep calling ../other without trust refusal: {by_path_result:#}"
+    );
+
+    // 3. Re-grant trust: leaving `cross` into trusted sibling `../other` succeeds, while leaving
+    //    into unhashed `../unclaimed/evil.js` under `.rimz/workflows/` is refused.
+    let regrant = command(&env, &["trust", "grant"]);
+    assert!(regrant.status.success(), "{}", text(&regrant));
+    let cross_id = start(&env, "cross");
+    let (code, waited) = wait(&env, &cross_id, "60s");
+    assert_eq!(code, Some(0), "{waited}");
+    let cross_result = &show(&env, &cross_id)["record"]["ended"]["ending"]["result"];
+    assert_eq!(cross_result["other"], "other-v2", "{cross_result:#}");
+    assert_eq!(cross_result["unclaimed"][0], "invalid", "{cross_result:#}");
+    assert!(
+        cross_result["unclaimed"][1]
+            .as_str()
+            .unwrap_or_default()
+            .contains("outside any trusted repository workflow folder"),
+        "{cross_result:#}"
+    );
+
+    // 4. Control: a home workflow keeps its live relative-call behavior after pausing.
+    let home_sentinel = env.project_root.join(".rimz-home-go");
+    let home_started = env.project_root.join(".rimz-home-started");
+    install(
+        &env,
+        "home_ship",
+        &format!(
+            "await shell({{ command: 'touch {} && until [ -f {} ]; do sleep 0.05; done', timeout: '1m' }})\n\
+             return await workflow({{ path: './land' }})",
+            home_started.display(),
+            home_sentinel.display(),
+        ),
+    );
+    let home_land = env.rimz_home().join("workflows/home_ship/land");
+    fs::create_dir_all(&home_land).unwrap();
+    fs::write(
+        home_land.join("workflow.js"),
+        workflow_script("land", "Home land v1", None, "return 'home-v1'"),
+    )
+    .unwrap();
+    let home_id = start(&env, "home_ship");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while !home_started.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "home_ship shell step never started: {:#}",
+            show(&env, &home_id)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    fs::write(
+        home_land.join("workflow.js"),
+        workflow_script("land", "Home land v2", None, "return 'home-v2'"),
+    )
+    .unwrap();
+    fs::write(&home_sentinel, "go").unwrap();
+    let (code, waited) = wait(&env, &home_id, "60s");
+    assert_eq!(code, Some(0), "{waited}");
+    assert_eq!(
+        show(&env, &home_id)["record"]["ended"]["ending"]["result"],
+        "home-v2",
+        "home workflow keeps its existing relative-call behavior"
     );
 }
