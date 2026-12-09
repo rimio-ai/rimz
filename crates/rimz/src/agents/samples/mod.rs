@@ -149,6 +149,19 @@ impl Sample {
     pub(crate) fn step_timestamp(&self, offset_ms: u32) -> Timestamp {
         self.clock_epoch + SignedDuration::from_millis(i64::from(offset_ms))
     }
+
+    /// Payload of the statusline input step at `offset_ms`, or `None` when no statusline push
+    /// fires there.
+    #[cfg(test)]
+    pub(crate) fn statusline_at(&self, offset_ms: u32) -> Option<&Value> {
+        self.steps.iter().find_map(|step| match step {
+            Step::Input(InputStep {
+                offset_ms: at,
+                channel: ChannelInput::Statusline { payload },
+            }) if *at == offset_ms => Some(payload),
+            _ => None,
+        })
+    }
 }
 
 /// Root directory holding the checked-in sample corpus.

@@ -1319,23 +1319,9 @@ fn antigravity_split_sum_stamp_retires_percent_derived_sidecar_reading() {
     )
     .expect("checked-in agy 1.5.25 context_fill sample loads");
     let statusline_at = |offset_ms: u32| {
-        sample
-            .steps
-            .iter()
-            .find_map(|step| match step {
-                crate::agents::samples::Step::Input(input) if input.offset_ms == offset_ms => {
-                    match &input.channel {
-                        crate::agents::samples::ChannelInput::Statusline { payload } => {
-                            Some(payload)
-                        }
-                        _ => None,
-                    }
-                }
-                _ => None,
-            })
-            .unwrap_or_else(|| {
-                panic!("agy 1.5.25 context_fill sample has statusline push at offset {offset_ms}")
-            })
+        sample.statusline_at(offset_ms).unwrap_or_else(|| {
+            panic!("agy 1.5.25 context_fill sample has statusline push at offset {offset_ms}")
+        })
     };
     let stale_payload = statusline_at(4334);
     let later_payload = statusline_at(23005);
