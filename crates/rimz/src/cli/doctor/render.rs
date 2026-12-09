@@ -3070,6 +3070,7 @@ fn render_trust(w: &mut impl Write, trust: &Probe<Trust>, tally: &mut Tally) -> 
     kv.render(w)?;
     if let Probe::Ready(Trust {
         definition_errors,
+        workflow_definition_errors,
         unread_keys,
         ..
     }) = trust
@@ -3083,6 +3084,15 @@ fn render_trust(w: &mut impl Write, trust: &Probe<Trust>, tally: &mut Tally) -> 
                 fix,
                 ".rimz/config.toml".to_owned(),
             );
+            writeln!(w, "    {}", paint(style, &format!("{glyph} {detail}")))?;
+        }
+        for error in workflow_definition_errors {
+            let detail = format!("{}: {}", error.path, error.message);
+            let fix = format!(
+                "repair {}; launches selecting affected definitions are refused until it is fixed",
+                error.path
+            );
+            tally.record_subject(Severity::Warning, detail.clone(), fix, error.path.clone());
             writeln!(w, "    {}", paint(style, &format!("{glyph} {detail}")))?;
         }
         for notice in unread_keys {

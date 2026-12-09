@@ -4627,3 +4627,77 @@ fn doctor_reports_mixed_build_writers() {
         "human report names mixed builds and remedy:\n{stdout}"
     );
 }
+
+#[test]
+fn doctor_reports_broken_repo_workflow_embedded_definition_against_its_own_file() {
+    let env = Env::new();
+    let broken_rel = ".rimz/workflows/ship/agents/broken.md";
+    let broken_path = env.project_root.join(broken_rel);
+    std::fs::create_dir_all(broken_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        env.project_root.join(".rimz/workflows/ship/workflow.js"),
+        "",
+    )
+    .unwrap();
+    std::fs::write(
+        &broken_path,
+        "---\ndescription: Broken\nextends: nonexistent_parent\n---\nBroken.\n",
+    )
+    .unwrap();
+    env.rimz().args(["trust", "grant"]).assert().success();
+
+    let report = doctor_json(
+        &env.rimz()
+            .args(["doctor", "--json"])
+            .output()
+            .expect("spawn doctor --json"),
+    );
+    let trust = &report["trust"]["ready"];
+    assert_eq!(trust["state"], "trusted", "{report:#}");
+    assert!(
+        trust.get("definition_errors").is_none(),
+        "workflow-only repo must not populate config definition_errors: {trust:#}"
+    );
+    let wf_errors = trust["workflow_definition_errors"]
+        .as_array()
+        .expect("workflow_definition_errors array");
+    assert_eq!(wf_errors.len(), 1, "{trust:#}");
+    assert_eq!(wf_errors[0]["path"], broken_rel, "{trust:#}");
+    assert!(
+        wf_errors[0]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("nonexistent_parent"),
+        "{trust:#}"
+    );
+
+    let output = env
+        .rimz()
+        .args(["--color", "never", "doctor"])
+        .output()
+        .expect("spawn doctor");
+    assert!(
+        output.status.success(),
+        "doctor failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("utf8");
+    assert!(
+        !stdout.contains('\x1b'),
+        "color never must emit no ANSI:\n{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "! {broken_rel}: follows unknown profile 'nonexistent_parent'"
+        )),
+        "TRUST section must print the workflow file warning:\n{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("fix: repair {broken_rel};")),
+        "closing tally must offer a fix naming the workflow file:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains(".rimz/config.toml"),
+        "doctor must not blame .rimz/config.toml for a workflow-only repository:\n{stdout}"
+    );
+}

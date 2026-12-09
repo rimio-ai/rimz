@@ -21,7 +21,8 @@ pub use agent::DefinitionSource;
 pub use contest::NativeWin;
 pub(crate) use contest::launch_warning;
 pub(in crate::config) use project::{
-    ProjectProfileMeta, ProjectProfilesInput, resolve_project_profiles,
+    ProjectProfileMeta, ProjectProfilesInput, RepoWorkflowsInput, resolve_project_profiles,
+    resolve_repo_workflows,
 };
 pub use traits::ConsensusPieces;
 
@@ -477,7 +478,7 @@ pub(super) struct TomlExtras {
     pub args: Option<String>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Definition {
     path: PathBuf,
     pack: Option<PackName>,
@@ -487,8 +488,8 @@ struct Definition {
     extras: TomlExtras,
 }
 
-#[derive(Default)]
-struct Namespace {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::config) struct Namespace {
     definitions: BTreeMap<String, Definition>,
     failed: BTreeSet<String>,
     problems: BTreeMap<String, DefinitionErr>,
@@ -704,12 +705,18 @@ struct LoadContext {
     subagents: Option<Arc<SubagentCheck>>,
 }
 
-/// Both namespace load contexts retained on [`super::MachineConfig`] after a machine load, so
-/// project rows and later bare-name sources build without rereading disk.
+/// Both namespace load contexts and the set of machine (home and pack) profile names retained on
+/// [`super::MachineConfig`] after a machine load, so project rows, repository workflow embedded
+/// definitions, and later bare-name sources build without rereading machine disk.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadContexts {
     agents: Arc<LoadContext>,
     subagents: Arc<LoadContext>,
+    /// Every non-embedded, non-runtime profile name claimed in the machine agents or subagents
+    /// namespaces (loaded, failed, or with a pack problem), so repository workflow definitions
+    /// recognize and refuse `extends:` targeting machine profiles.
+    machine_profiles: Arc<BTreeSet<String>>,
+    traits: Arc<BTreeMap<String, ClaimResolution>>,
 }
 
 /// The inputs every resolver and seat loader in one [`load`] shares.
@@ -1017,6 +1024,261 @@ fn check_definition_name(
     Ok(())
 }
 
+/// Whether an embedded workflow folder belongs to the machine (home or pack) or a repository.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum EmbeddedScope {
+    Machine,
+    Repo,
+}
+
+/// Target namespaces and claim table for loading one workflow folder's embedded definitions.
+struct EmbeddedFolderTarget<'a> {
+    validate_teams: &'a TeamsConfig,
+    agents: &'a mut Namespace,
+    subagents: &'a mut Namespace,
+    names: &'a mut BTreeMap<String, PathBuf>,
+}
+
+/// Failure reported by [`load_embedded_workflow_folder`].
+enum EmbeddedLoadError {
+    Tree(DefinitionErr),
+    File {
+        namespace: &'static str,
+        key: String,
+        path: PathBuf,
+        previous: Option<PathBuf>,
+        error: DefinitionErr,
+    },
+}
+
+/// Check a candidate file under a repository workflow's `agents/` or `subagents/` before reading
+/// any bytes: a symlink is admitted only when its canonical target stays inside `root` and is a
+/// regular file, matching `trust::hash_workflow_tree` and `store::workflow_run::copy_tree`.
+fn check_repo_embedded_file(path: &Path, root: &Path) -> Result<(), DefinitionErr> {
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|error| DefinitionErr::new(path, error.to_string()))?;
+    if !meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    let target = path
+        .canonicalize()
+        .map_err(|error| DefinitionErr::new(path, error.to_string()))?;
+    if !target.starts_with(root) {
+        return Err(DefinitionErr::new(
+            path,
+            "links outside the workflow's directory; keep embedded definitions inside the \
+             workflow folder",
+        ));
+    }
+    let target_meta =
+        std::fs::metadata(&target).map_err(|error| DefinitionErr::new(path, error.to_string()))?;
+    if !target_meta.is_file() {
+        return Err(DefinitionErr::new(
+            path,
+            "links to a non-regular file; repository workflow definitions must be regular files \
+             inside the workflow folder",
+        ));
+    }
+    Ok(())
+}
+
+/// Load one workflow folder's embedded `agents/` and `subagents/` Markdown definitions into
+/// `target`, reporting directory and per-file errors through `on_error`.
+fn load_embedded_workflow_folder(
+    workflow: &str,
+    dir: &Path,
+    scope: EmbeddedScope,
+    tree_cause: &DefinitionCause,
+    target: &mut EmbeddedFolderTarget<'_>,
+    read_text: &impl Fn(&Path) -> TextRead,
+    mut on_error: impl FnMut(EmbeddedLoadError),
+) {
+    let repo_root = if scope == EmbeddedScope::Repo {
+        match dir.canonicalize() {
+            Ok(root) => Some(root),
+            Err(error) => {
+                on_error(EmbeddedLoadError::Tree(
+                    DefinitionErr::new(dir, error.to_string()).with_cause(tree_cause.clone()),
+                ));
+                return;
+            }
+        }
+    } else {
+        None
+    };
+    let bad_workflow = !is_safe_name(workflow);
+    for (namespace, tree) in [
+        ("agents", &mut *target.agents),
+        ("subagents", &mut *target.subagents),
+    ] {
+        let tree_dir = dir.join(namespace);
+        if let Some(root) = repo_root.as_deref()
+            && std::fs::symlink_metadata(&tree_dir).is_ok_and(|meta| meta.file_type().is_symlink())
+        {
+            match tree_dir.canonicalize() {
+                Ok(target) if target.starts_with(root) => {}
+                Ok(_) => {
+                    on_error(EmbeddedLoadError::Tree(
+                        DefinitionErr::new(
+                            &tree_dir,
+                            "links outside the workflow's directory; keep embedded definitions \
+                             inside the workflow folder",
+                        )
+                        .with_cause(tree_cause.clone()),
+                    ));
+                    continue;
+                }
+                Err(error) => {
+                    on_error(EmbeddedLoadError::Tree(
+                        DefinitionErr::new(&tree_dir, error.to_string())
+                            .with_cause(tree_cause.clone()),
+                    ));
+                    continue;
+                }
+            }
+        }
+        match std::fs::metadata(&tree_dir) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                on_error(EmbeddedLoadError::Tree(
+                    DefinitionErr::new(&tree_dir, error.to_string()).with_cause(tree_cause.clone()),
+                ));
+                continue;
+            }
+        }
+        let paths = match files(dir, namespace) {
+            Ok(paths) => paths,
+            Err(error) => {
+                on_error(EmbeddedLoadError::Tree(
+                    error.with_cause(tree_cause.clone()),
+                ));
+                continue;
+            }
+        };
+        for path in paths {
+            let stem = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or_default()
+                .to_owned();
+            // Check repository symlink confinement before reading any bytes so an escaping link
+            // is never read and cannot spoof frontmatter `name:`.
+            if let Some(root) = repo_root.as_deref()
+                && let Err(error) = check_repo_embedded_file(&path, root)
+            {
+                let stored_key = format!("{workflow}~{stem}");
+                tree.failed.insert(stored_key.clone());
+                on_error(EmbeddedLoadError::File {
+                    namespace,
+                    key: stored_key,
+                    path,
+                    previous: None,
+                    error,
+                });
+                continue;
+            }
+            #[derive(serde::Deserialize)]
+            struct FrontmatterName {
+                name: Option<String>,
+            }
+            let bare_name = read_text(&path)
+                .ok()
+                .and_then(|text| {
+                    let (yaml, _) = frontmatter::split(&path, &text).ok()?;
+                    frontmatter::from_yaml::<FrontmatterName>(yaml).ok()?.name
+                })
+                .unwrap_or(stem);
+            let stored_key = format!("{workflow}~{bare_name}");
+            let mut previous_path = None;
+            let result = (|| {
+                if bad_workflow {
+                    return Err(DefinitionErr::new(
+                        &path,
+                        format!(
+                            "workflow folder name {workflow:?} cannot hold embedded definitions; \
+                             rename the workflow directory to use only ASCII letters, digits, \
+                             `_`, and `-`"
+                        ),
+                    ));
+                }
+                check_definition_name(&path, &bare_name, target.validate_teams)?;
+                if let Some(previous) = target.names.get(&stored_key) {
+                    previous_path = Some(previous.clone());
+                    return Err(DefinitionErr::new(
+                        &path,
+                        format!(
+                            "definition '{bare_name}' in workflow '{workflow}' is declared by \
+                             both {} and {}",
+                            previous.display(),
+                            path.display()
+                        ),
+                    ));
+                }
+                target.names.insert(stored_key.clone(), path.clone());
+                let text = read_text(&path)
+                    .map_err(|error| DefinitionErr::new(&path, error.to_string()))?;
+                let (yaml, body) = frontmatter::split(&path, &text)?;
+                refuse_non_home_env(&path, yaml, "workflow-embedded")?;
+                let fm: AgentFrontmatter = frontmatter::parse(&path, yaml)?;
+                fm.check_plus()
+                    .map_err(|message| DefinitionErr::new(&path, message))?;
+                frontmatter::description(
+                    &path,
+                    fm.description.as_deref(),
+                    frontmatter::KeySyntax::Yaml,
+                )?;
+                refuse_embedded_frontmatter(&path, &fm)?;
+                if scope == EmbeddedScope::Repo {
+                    if fm.isolation.is_some() {
+                        return Err(DefinitionErr::new(
+                            &path,
+                            format!(
+                                "sets `isolation`, which repository workflow definitions may not \
+                                 set; declare it in ~/.rimz/{namespace}/<name>.md or pass \
+                                 --isolation"
+                            ),
+                        ));
+                    }
+                    if fm.mode == Some(crate::agents::PermissionMode::AutoApprove) {
+                        return Err(DefinitionErr::new(
+                            &path,
+                            format!(
+                                "sets mode `auto-approve`, which repository workflow definitions \
+                                 may not set; declare it in ~/.rimz/{namespace}/<name>.md or pass \
+                                 --auto-approve"
+                            ),
+                        ));
+                    }
+                }
+                tree.definitions.insert(
+                    stored_key.clone(),
+                    Definition {
+                        path: path.clone(),
+                        pack: None,
+                        workflow: Some(workflow.to_owned()),
+                        body: body.trim().to_owned(),
+                        frontmatter: fm,
+                        extras: TomlExtras::default(),
+                    },
+                );
+                Ok(())
+            })();
+            if let Err(error) = result {
+                tree.failed.insert(stored_key.clone());
+                on_error(EmbeddedLoadError::File {
+                    namespace,
+                    key: stored_key,
+                    path,
+                    previous: previous_path,
+                    error,
+                });
+            }
+        }
+    }
+}
+
 fn load_embedded_workflows(
     agents_home: &Path,
     packs: &ResolvedPacks,
@@ -1038,116 +1300,44 @@ fn load_embedded_workflows(
         }
     };
     let validate_teams = super::AgentsConfig::default().teams;
+    let read_text = |path: &Path| catalog.read_text(path);
+    let mut target = EmbeddedFolderTarget {
+        validate_teams: &validate_teams,
+        agents,
+        subagents,
+        names,
+    };
     for (workflow, dir) in workflows.active() {
         let cause = if dir.starts_with(&workflows_dir) {
             DefinitionCause::WorkflowProblem
         } else {
             DefinitionCause::PackProblem
         };
-        let bad_workflow = !is_safe_name(workflow);
-        for (namespace, tree) in [("agents", &mut *agents), ("subagents", &mut *subagents)] {
-            let tree_dir = dir.join(namespace);
-            match std::fs::metadata(&tree_dir) {
-                Ok(meta) if meta.is_dir() => {}
-                Ok(_) => continue,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => {
-                    loaded.errors.push(
-                        DefinitionErr::new(&tree_dir, error.to_string()).with_cause(cause.clone()),
-                    );
-                    continue;
-                }
-            }
-            let paths = match files(dir, namespace) {
-                Ok(paths) => paths,
-                Err(error) => {
-                    loaded.errors.push(error.with_cause(cause.clone()));
-                    continue;
-                }
-            };
-            for path in paths {
-                let stem = path
-                    .file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .unwrap_or_default()
-                    .to_owned();
-                #[derive(serde::Deserialize)]
-                struct FrontmatterName {
-                    name: Option<String>,
-                }
-                let bare_name = catalog
-                    .read_text(&path)
-                    .ok()
-                    .and_then(|text| {
-                        let (yaml, _) = frontmatter::split(&path, &text).ok()?;
-                        frontmatter::from_yaml::<FrontmatterName>(yaml).ok()?.name
-                    })
-                    .unwrap_or(stem);
-                let stored_key = format!("{workflow}~{bare_name}");
-                let result = (|| {
-                    if bad_workflow {
-                        return Err(DefinitionErr::new(
-                            &path,
-                            format!(
-                                "workflow folder name {workflow:?} cannot hold embedded \
-                                 definitions; rename the workflow directory to use only ASCII \
-                                 letters, digits, `_`, and `-`"
-                            ),
-                        ));
+        load_embedded_workflow_folder(
+            workflow,
+            dir,
+            EmbeddedScope::Machine,
+            &cause,
+            &mut target,
+            &read_text,
+            |err| match err {
+                EmbeddedLoadError::Tree(error) => loaded.errors.push(error),
+                EmbeddedLoadError::File {
+                    key,
+                    path,
+                    previous,
+                    error,
+                    ..
+                } => {
+                    let entry = loaded.failed.entry(key).or_default();
+                    if let Some(previous) = previous {
+                        entry.insert(previous);
                     }
-                    check_definition_name(&path, &bare_name, &validate_teams)?;
-                    if let Some(previous) = names.get(&stored_key) {
-                        tree.failed.insert(stored_key.clone());
-                        loaded
-                            .failed
-                            .entry(stored_key.clone())
-                            .or_default()
-                            .insert(previous.clone());
-                        return Err(DefinitionErr::new(
-                            &path,
-                            format!(
-                                "definition '{bare_name}' in workflow '{workflow}' is declared \
-                                 by both {} and {}",
-                                previous.display(),
-                                path.display()
-                            ),
-                        ));
-                    }
-                    names.insert(stored_key.clone(), path.clone());
-                    let text = catalog
-                        .read_text(&path)
-                        .map_err(|error| DefinitionErr::new(&path, error.to_string()))?;
-                    let (yaml, body) = frontmatter::split(&path, &text)?;
-                    refuse_non_home_env(&path, yaml, "workflow-embedded")?;
-                    let fm: AgentFrontmatter = frontmatter::parse(&path, yaml)?;
-                    fm.check_plus()
-                        .map_err(|message| DefinitionErr::new(&path, message))?;
-                    frontmatter::description(
-                        &path,
-                        fm.description.as_deref(),
-                        frontmatter::KeySyntax::Yaml,
-                    )?;
-                    refuse_embedded_frontmatter(&path, &fm)?;
-                    tree.definitions.insert(
-                        stored_key.clone(),
-                        Definition {
-                            path: path.clone(),
-                            pack: None,
-                            workflow: Some(workflow.to_owned()),
-                            body: body.trim().to_owned(),
-                            frontmatter: fm,
-                            extras: TomlExtras::default(),
-                        },
-                    );
-                    Ok(())
-                })();
-                if let Err(error) = result {
-                    tree.failed.insert(stored_key.clone());
-                    loaded.failed.entry(stored_key).or_default().insert(path);
+                    entry.insert(path);
                     loaded.errors.push(error);
                 }
-            }
-        }
+            },
+        );
     }
 }
 
@@ -1578,9 +1768,22 @@ fn load_resolved(
             agents_home,
         ))),
     });
+    let machine_profiles: BTreeSet<String> = [&agents, &subagents]
+        .into_iter()
+        .flat_map(|ns| {
+            ns.definitions
+                .keys()
+                .chain(ns.failed.iter())
+                .chain(ns.problems.keys())
+        })
+        .filter(|name| !name.contains('~') && crate::agents::find_runtime(name).is_none())
+        .cloned()
+        .collect();
     loaded.contexts = Some(LoadContexts {
         agents: Arc::clone(&agents_ctx),
         subagents: Arc::clone(&subagents_ctx),
+        machine_profiles: Arc::new(machine_profiles),
+        traits: Arc::new(sources.claims["traits"].clone()),
     });
     let agents_scope = LoadScope {
         context: &agents_ctx,

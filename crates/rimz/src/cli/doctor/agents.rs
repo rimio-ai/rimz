@@ -1182,19 +1182,39 @@ pub(super) fn collect_plugins() -> Vec<PluginRow> {
 pub(super) fn collect_trust(ws: &rimz::ResolvedWorkspace) -> Probe<Trust> {
     match trust::status(&ws.project_root) {
         Ok(report) => {
-            let definition_errors = if report.state == trust::TrustState::Trusted {
-                let machine = rimz::config::MachineConfig::load_lenient();
-                match rimz::config::effective::load(&machine, &ws.project_root) {
-                    Ok(effective) => effective.project_definition_errors().to_vec(),
-                    Err(error) => vec![error.to_string()],
-                }
-            } else {
-                Vec::new()
-            };
+            let (definition_errors, workflow_definition_errors) =
+                if report.state == trust::TrustState::Trusted {
+                    let machine = rimz::config::MachineConfig::load_lenient();
+                    match rimz::config::effective::load(&machine, &ws.project_root) {
+                        Ok(effective) => (
+                            effective.project_definition_errors().to_vec(),
+                            effective
+                                .repo_workflow_definition_errors()
+                                .iter()
+                                .map(|error| {
+                                    let display = error
+                                        .path
+                                        .strip_prefix(&ws.project_root)
+                                        .unwrap_or(&error.path)
+                                        .display()
+                                        .to_string();
+                                    super::model::WorkflowDefinitionError {
+                                        path: rimz::packs::one_line(&display),
+                                        message: rimz::packs::one_line(&error.message),
+                                    }
+                                })
+                                .collect(),
+                        ),
+                        Err(error) => (vec![error.to_string()], Vec::new()),
+                    }
+                } else {
+                    (Vec::new(), Vec::new())
+                };
             Probe::Ready(Trust {
                 state: report.state,
                 granted_at: report.granted_at.map(|at| at.to_string()),
                 definition_errors,
+                workflow_definition_errors,
                 unread_keys: rimz::config::project_key_notices(&ws.project_root),
             })
         }

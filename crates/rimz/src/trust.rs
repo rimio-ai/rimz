@@ -174,17 +174,19 @@ pub struct SurfaceSummary {
 
 /// Trust state and claiming repository workflow folders (`name -> dir`) at a project root.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RepoWorkflows {
-    pub(crate) state: TrustState,
-    pub(crate) folders: BTreeMap<String, PathBuf>,
+pub struct RepoWorkflows {
+    pub state: TrustState,
+    pub folders: BTreeMap<String, PathBuf>,
 }
 
 /// Evaluate project trust and list claiming repository workflow folders at `project_root`.
-pub(crate) fn repo_workflows(project_root: &Path) -> Result<RepoWorkflows> {
+pub fn repo_workflows(project_root: &Path) -> Result<RepoWorkflows> {
     repo_workflows_with_roots(project_root, &rimz_home())
 }
 
-fn repo_workflows_with_roots(
+/// Evaluate project trust and list claiming repository workflow folders at `project_root` against
+/// an explicit RimZ config root.
+pub(crate) fn repo_workflows_with_roots(
     project_root: &Path,
     config_root: &Path,
 ) -> Result<RepoWorkflows> {

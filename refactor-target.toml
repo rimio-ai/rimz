@@ -218,7 +218,7 @@ upward-dependencies = [
     "harness::workflow_script",
     "store::message",
 ]
-surface-budget = 391
+surface-budget = 392
 
 [[module]]
 path = "crates/rimz/src/daemon_content.rs"
@@ -409,7 +409,7 @@ surface-budget = 27
 [[module]]
 path = "crates/rimz/src/trust.rs"
 upward-dependencies = ["agents"]
-surface-budget = 41
+surface-budget = 42
 
 [[module]]
 path = "crates/rimz/src/tui.rs"
@@ -4504,6 +4504,11 @@ reason = "Workflow lookup receives the trust state and claiming repository workf
 kind = "item"
 key = "trust::repo_workflows"
 reason = "Workflow lookup shares trust's single listing of claiming repository workflow folders so hash and resolution never drift."
+
+[[verdict]]
+kind = "item"
+key = "trust::repo_workflows_with_roots"
+reason = "Effective room config evaluates project trust and claiming repository workflow folders once against explicit test and runtime roots."
 
 [[verdict]]
 kind = "item"

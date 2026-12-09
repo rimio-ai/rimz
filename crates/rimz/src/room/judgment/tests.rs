@@ -836,3 +836,94 @@ fn judgment_warns_on_failed_project_definition_rows() {
         judgment.skipped
     );
 }
+
+#[test]
+fn judgment_attributes_broken_repo_workflow_embedded_definition_to_workflow_file() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let broken_path = project.path().join(".rimz/workflows/ship/agents/broken.md");
+    std::fs::create_dir_all(broken_path.parent().unwrap()).unwrap();
+    std::fs::write(project.path().join(".rimz/workflows/ship/workflow.js"), "").unwrap();
+    std::fs::write(
+        &broken_path,
+        "---\ndescription: Broken\nextends: nonexistent_parent\n---\nBroken.\n",
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    let workspace = crate::WorkspaceResolver::resolve(project.path(), None).unwrap();
+    let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
+    let judgment = judge_with_config_root(
+        &machine,
+        &workspace,
+        home.path(),
+        MuxName::Tmux,
+        &admission,
+        false,
+        None,
+    )
+    .unwrap();
+    let broken_setting = broken_path.display().to_string();
+    let project_config = project
+        .path()
+        .join(".rimz/config.toml")
+        .display()
+        .to_string();
+    assert!(
+        judgment.skipped.iter().any(|entry| {
+            entry.setting == broken_setting
+                && entry.message.contains("nonexistent_parent")
+                && !entry.message.starts_with(&broken_setting)
+        }),
+        "{:?}",
+        judgment.skipped
+    );
+    assert!(
+        judgment
+            .skipped
+            .iter()
+            .all(|entry| entry.setting != project_config),
+        "{:?}",
+        judgment.skipped
+    );
+}
+
+#[test]
+fn judgment_attributes_broken_repo_workflow_definition_when_path_contains_colon_space() {
+    let home = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let project = parent.path().join("my: project");
+    let broken_path = project.join(".rimz/workflows/ship/agents/broken.md");
+    std::fs::create_dir_all(broken_path.parent().unwrap()).unwrap();
+    std::fs::write(project.join(".rimz/workflows/ship/workflow.js"), "").unwrap();
+    std::fs::write(
+        &broken_path,
+        "---\ndescription: Broken\nextends: nonexistent_parent\n---\nBroken.\n",
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(&project, home.path()).unwrap();
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    let workspace = crate::WorkspaceResolver::resolve(&project, None).unwrap();
+    let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
+    let judgment = judge_with_config_root(
+        &machine,
+        &workspace,
+        home.path(),
+        MuxName::Tmux,
+        &admission,
+        false,
+        None,
+    )
+    .unwrap();
+    let broken_setting = broken_path.display().to_string();
+    assert!(
+        judgment.skipped.iter().any(|entry| {
+            entry.setting == broken_setting
+                && entry.message == "follows unknown profile 'nonexistent_parent'"
+        }),
+        "path containing `: ` must not split into a truncated setting: {:?}",
+        judgment.skipped
+    );
+}

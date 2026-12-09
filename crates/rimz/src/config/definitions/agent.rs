@@ -702,6 +702,80 @@ pub(super) fn resolve_project_namespace(
     (profiles, resolver.row_errors, foreign_errors)
 }
 
+/// One resolved workflow-embedded profile together with its declaring file and provenance.
+pub(in crate::config) struct EmbeddedResolved {
+    pub path: PathBuf,
+    pub origin: super::DefinitionOrigin,
+    pub profile: Profile,
+}
+
+/// Resolves every workflow-embedded (`<workflow>~<name>`) definition in `resolver`'s tree against
+/// parents available in its trees, returning loaded rows with provenance, per-name errors, and
+/// foreign-namespace errors for embedded keys only.
+pub(super) fn resolve_embedded_namespace(
+    mut resolver: Resolver<'_>,
+) -> (
+    BTreeMap<String, EmbeddedResolved>,
+    BTreeMap<String, DefinitionErr>,
+    BTreeMap<String, DefinitionErr>,
+) {
+    resolver.collect_row_errors = true;
+    let names: Vec<String> = resolver
+        .tree
+        .definitions
+        .keys()
+        .filter(|name| name.contains('~'))
+        .cloned()
+        .collect();
+    for name in names {
+        resolver.resolve(&name);
+    }
+    let tree = resolver.tree;
+    let profiles = resolver
+        .resolved
+        .into_iter()
+        .filter(|(name, _)| name.contains('~'))
+        .filter_map(|(name, resolved)| {
+            let resolved = resolved?;
+            let definition = &tree.definitions[&name];
+            let origin = match definition.workflow.as_deref() {
+                Some(workflow) => super::DefinitionOrigin::for_workflow(
+                    workflow,
+                    definition.frontmatter.extends.as_deref(),
+                ),
+                None => super::DefinitionOrigin::new(
+                    definition.pack.as_ref(),
+                    definition.frontmatter.extends.as_deref(),
+                ),
+            };
+            Some((
+                name,
+                EmbeddedResolved {
+                    path: definition.path.clone(),
+                    origin,
+                    profile: resolved.profile,
+                },
+            ))
+        })
+        .collect();
+    let row_errors = resolver
+        .row_errors
+        .into_iter()
+        .filter(|(name, _)| name.contains('~'))
+        .collect();
+    let foreign_errors = resolver
+        .foreign_resolver
+        .map(|foreign| {
+            foreign
+                .row_errors
+                .into_iter()
+                .filter(|(name, _)| name.contains('~'))
+                .collect()
+        })
+        .unwrap_or_default();
+    (profiles, row_errors, foreign_errors)
+}
+
 impl<'a> Resolver<'a> {
     pub(super) fn new(
         scope: LoadScope<'a>,
@@ -715,6 +789,7 @@ impl<'a> Resolver<'a> {
             foreign,
             skip_subagents: false,
             is_project: false,
+            collect_row_errors: false,
             foreign_resolver: None,
             seat: None,
             seat_ancestors: Vec::new(),
@@ -729,6 +804,7 @@ impl<'a> Resolver<'a> {
 
     pub(super) fn with_project(mut self) -> Self {
         self.is_project = true;
+        self.collect_row_errors = true;
         self
     }
 
@@ -853,6 +929,8 @@ pub(super) struct Resolver<'a> {
     skip_subagents: bool,
     /// Whether this tree holds project TOML rows sharing `.rimz/config.toml`.
     is_project: bool,
+    /// Record per-name resolution errors in `row_errors` (project TOML and repo workflow loads).
+    collect_row_errors: bool,
     foreign_resolver: Option<Box<Resolver<'a>>>,
     seat: Option<SeatInfo>,
     seat_ancestors: Vec<String>,
@@ -898,7 +976,7 @@ impl Resolver<'_> {
                 &self.tree.definitions[name].path,
                 format!("follows itself through `extends` ({})", trail.join(" -> ")),
             );
-            if self.is_project {
+            if self.collect_row_errors {
                 self.row_errors
                     .entry(name.to_owned())
                     .or_insert_with(|| error.clone());
@@ -912,7 +990,7 @@ impl Resolver<'_> {
         let resolved = match result {
             Ok(resolved) => Some(resolved),
             Err(error) => {
-                if self.is_project {
+                if self.collect_row_errors {
                     self.row_errors.entry(name.to_owned()).or_insert(error);
                 } else if !self
                     .errors
@@ -933,11 +1011,13 @@ impl Resolver<'_> {
         let tree = self.foreign;
         let foreign = self.tree;
         let is_project = self.is_project;
+        let collect_row_errors = self.collect_row_errors;
         self.foreign_resolver
             .get_or_insert_with(|| {
                 let mut resolver = Resolver::new(scope, "agents", [tree, foreign]);
                 resolver.skip_subagents = true;
                 resolver.is_project = is_project;
+                resolver.collect_row_errors = collect_row_errors;
                 Box::new(resolver)
             })
             .resolve(name)
