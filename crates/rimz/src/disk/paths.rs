@@ -5,8 +5,8 @@
 //! (`agents/ subagents/ teams/ traits/ skills/`, relocated by
 //! `$RIMZ_AGENTS_HOME`), trust grants under `trust/`, workspace state under
 //! `ws/<name>/`, provider homes and shared spending history under `accounts/`,
-//! and the machine-wide `logs/`, `loops/`, `web/`, `builds/`, and `cache/`
-//! dirs (provider caches under `cache/providers/`). Runtime paths stay on
+//! and the machine-wide `logs/`, `loops/`, `launch-history/`, `web/`, `builds/`,
+//! and `cache/` dirs (provider caches under `cache/providers/`). Runtime paths stay on
 //! tmpfs under `$XDG_RUNTIME_DIR/rimz/ws/<name>/`, falling back to
 //! `/tmp/rimz-<uid>/rimz/ws/<name>/` at mode `0700` per
 //! `docs/internals/store.md`; shared election locks live under
@@ -1976,6 +1976,26 @@ pub fn logs_dir() -> PathBuf {
 /// Loop arming and strike overlays with their locks.
 pub fn loops_dir() -> PathBuf {
     rimz_home().join("loops")
+}
+
+/// Machine-wide launch history directory under an explicit home.
+pub fn launch_history_dir_under(home: &Path) -> PathBuf {
+    home.join("launch-history")
+}
+
+/// Machine-wide launch combination record, `<home>/launch-history/combinations.json`.
+pub fn launch_history_path() -> PathBuf {
+    launch_history_path_under(&rimz_home())
+}
+
+/// Machine-wide launch combination record under an explicit home.
+pub fn launch_history_path_under(home: &Path) -> PathBuf {
+    launch_history_dir_under(home).join("combinations.json")
+}
+
+/// Lock guarding read-modify-write updates to [`launch_history_path_under`].
+pub fn launch_history_lock_under(home: &Path) -> PathBuf {
+    launch_history_dir_under(home).join("combinations.lock")
 }
 
 /// The output logs of loop fires' launch children, one `<fire id>.log` each.
