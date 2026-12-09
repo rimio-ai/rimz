@@ -14,16 +14,19 @@ pub(super) fn add(args: AddArgs) -> Result<()> {
     validate_add_args(&args)?;
     let workspace = resolve_add_workspace(&args)?;
     let project_root = workspace.project_root.clone();
-    let catalog = TaskCatalog::load(Some(&project_root))?;
-    let name = args.name.clone().unwrap_or_else(|| catalog.mint_name());
-    let mut entry = build_task_entry(&args, &name, &workspace)?;
-    let launch = check_launch(&args, &name, &workspace.project_root)?;
+    let mut entry = build_task_entry(&args, args.name.as_deref(), &workspace)?;
+    let launch = check_launch(&args, args.name.as_deref(), &workspace.project_root)?;
     if args.project
         && (launch.auto_approve || crate::cli::loop_launch::task_entry_uses_auto_approve(&entry))
     {
-        bail!(
-            "project task `{name}` sets `auto-approve`; declare it in a local profile or pass --auto-approve on a local task"
-        );
+        match &args.name {
+            Some(name) => bail!(
+                "project task `{name}` sets `auto-approve`; declare it in a local profile or pass --auto-approve on a local task"
+            ),
+            None => bail!(
+                "project task sets `auto-approve`; declare it in a local profile or pass --auto-approve on a local task"
+            ),
+        }
     }
     if launch.tail_names_worktree {
         entry.worktree = None;
@@ -40,41 +43,43 @@ pub(super) fn add(args: AddArgs) -> Result<()> {
     if let Some(login) = login.as_ref().filter(|_| window.account.is_some()) {
         login.preflight(&rimz::agents::ambient_env())?;
     }
-    if !args.when.is_empty() {
-        let scope = schedule::attention::when_scope(&entry);
-        let place = WhenPlace {
-            root: &project_root,
-            scope: (!entry.each_worktree).then_some(scope.as_path()),
+    let project_pre_state = args
+        .project
+        .then(|| trust::status(&project_root))
+        .transpose()?
+        .map(|report| report.state);
+    if !args.project {
+        entry.booked_by = booking_chain(&workspace);
+    }
+    let booked = schedule::book::book(
+        schedule::book::BookRequest {
+            project_root: &project_root,
+            target: if args.project {
+                schedule::book::BookTarget::Project
+            } else {
+                schedule::book::BookTarget::Machine
+            },
+            name: args.name.clone(),
+            entry,
+            when_field: "--when",
             sidebar_fresh: rimz::sidebar::fresh_sidebar_present,
-        };
-        let armed = read_when(&args.when, "--when", &place, || {
+            window_account: window.account.clone(),
+            require_booker: None,
+        },
+        |entry| {
             Ok(WindowAccount {
                 kind: provider,
                 login: login.as_ref().map(rimz::agents::ProviderLogin::key),
                 root: entry.resolved_root(),
                 runtime,
             })
-        })?;
-        entry.provider = armed.provider;
-    }
-    if entry.provider.is_some() {
-        entry.account.clone_from(&window.account);
-    }
-    // Compile once before writing, so validation and feedback share one shape.
-    let shape = schedule::TaskShape::compile(&name, &entry);
-    let parsed = shape.trigger().as_ref().map_err(Clone::clone)?;
-    let action = shape.action().map_err(Clone::clone)?;
-    let project_pre_state = args
-        .project
-        .then(|| trust::status(&project_root))
-        .transpose()?
-        .map(|report| report.state);
-    let mutation = if args.project {
-        catalog.replace_project(&name, &project_root, &entry)?
-    } else {
-        entry.booked_by = booking_chain(&workspace);
-        catalog.replace_machine(&name, &entry)?
-    };
+        },
+    )?;
+    let name = booked.name;
+    let entry = booked.entry;
+    let parsed = &booked.trigger;
+    let action = &booked.action;
+    let mutation = booked.mutation;
 
     let mut out = ui::out();
     writeln!(out, "added loop task `{name}`")?;
@@ -148,9 +153,9 @@ fn launch_kind(args: &AddArgs) -> (rimz::config::LaunchKind, Option<&str>) {
     .unwrap_or((LaunchKind::Shell, None))
 }
 
-/// The tail checked as the fire's launch will parse it, each refusal naming the task and the
-/// kind flag.
-fn check_launch(args: &AddArgs, name: &str, project_root: &Path) -> Result<LoopLaunch> {
+/// The tail checked as the fire's launch will parse it, each refusal naming the task (when
+/// explicit) and the kind flag.
+fn check_launch(args: &AddArgs, name: Option<&str>, project_root: &Path) -> Result<LoopLaunch> {
     let (kind, target) = launch_kind(args);
     let place = crate::cli::loop_launch::LoopLaunchPlace {
         project_root,
@@ -161,11 +166,15 @@ fn check_launch(args: &AddArgs, name: &str, project_root: &Path) -> Result<LoopL
         .and_then(|()| crate::cli::loop_launch::check(kind, target, &args.args, &place))
         .map_err(|err| {
             let line = crate::cli::render::error_line(&err);
+            let prefix = match name {
+                Some(name) => format!("loop task `{name}`"),
+                None => "loop task".to_owned(),
+            };
             match target {
                 Some(target) => {
-                    anyhow::anyhow!("loop task `{name}`: --{} `{target}`: {line}", kind.as_str())
+                    anyhow::anyhow!("{prefix}: --{} `{target}`: {line}", kind.as_str())
                 }
-                None => anyhow::anyhow!("loop task `{name}`: {line}"),
+                None => anyhow::anyhow!("{prefix}: {line}"),
             }
         })
 }
@@ -309,7 +318,7 @@ fn task_timeout(raw: Option<&str>) -> Result<String> {
 
 fn build_task_entry(
     args: &AddArgs,
-    name: &str,
+    name: Option<&str>,
     workspace: &rimz::ResolvedWorkspace,
 ) -> Result<TaskEntry> {
     let timing = resolve_add_timing(args, name)?;
@@ -344,7 +353,9 @@ fn build_task_entry(
         deadline: timing.deadline,
         ..TaskEntry::default()
     };
-    if args.once_per_checkout && schedule::TaskShape::compile(name, &entry).is_ephemeral() {
+    if args.once_per_checkout
+        && schedule::TaskShape::compile(name.unwrap_or("unnamed"), &entry).is_ephemeral()
+    {
         bail!(
             "--once-per-checkout cannot be used on a one-shot: its first fire removes the task, \
              so launch memory never acts; make it repeat with --cron, or --repeat beside --when"
@@ -492,14 +503,18 @@ fn scoped_tasks(args: ScopeArgs, globals: &GlobalFlags) -> Result<Vec<(String, L
         .collect()
 }
 
-fn resolve_add_timing(args: &AddArgs, name: &str) -> Result<AddTiming> {
+fn resolve_add_timing(args: &AddArgs, name: Option<&str>) -> Result<AddTiming> {
     let now = Timestamp::now().to_zoned_datetime(MachineConfig::load_lenient().time_zone());
     let mut timing = AddTiming {
         fire_at: None,
         deadline: None,
     };
     if let Some(at) = args.at.as_deref() {
-        timing.fire_at = Some(schedule::resolve_once_at(name, at, &now)?);
+        timing.fire_at = Some(match name {
+            Some(name) => schedule::resolve_once_at(name, at, &now)?,
+            None => schedule::resolve_once_at("", at, &now)
+                .map_err(|err| schedule::wait::at_refusal(err, "--at"))?,
+        });
     }
     Ok(timing)
 }

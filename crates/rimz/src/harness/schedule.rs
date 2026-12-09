@@ -26,6 +26,7 @@ pub mod arming;
 pub mod attention;
 pub mod backlog;
 mod backlog_store;
+pub mod book;
 pub mod catalog;
 mod config_edit;
 pub mod fanout;

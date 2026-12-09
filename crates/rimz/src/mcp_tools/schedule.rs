@@ -23,10 +23,9 @@ use crate::harness::block::{
     flag_refusal, nul_refusal,
 };
 use crate::harness::schedule::arm::task_label;
-use crate::harness::schedule::attention::when_scope;
-use crate::harness::schedule::catalog::TaskCatalog;
-use crate::harness::schedule::wait::{WhenPlace, WindowAccount, at_refusal, read_when};
-use crate::harness::schedule::{self, TaskShape, shell_task, timer_units};
+use crate::harness::schedule::book::{BookErr, BookRequest, BookTarget};
+use crate::harness::schedule::wait::{WindowAccount, at_refusal};
+use crate::harness::schedule::{self, shell_task, timer_units};
 use crate::harness::spec::Cell;
 use crate::launcher::LaunchOverrides;
 use crate::launcher::workflow_start;
@@ -290,34 +289,29 @@ fn book_as(
         }),
         root: root.clone(),
         repeat: args.repeat,
-        booked_by,
+        booked_by: booked_by.clone(),
         ..TaskEntry::default()
     };
     set_trigger(&mut entry, args, machine)?;
-    if let Some(clauses) = &entry.when {
-        let scope = when_scope(&entry);
-        let place = WhenPlace {
-            root: &root,
-            scope: Some(&scope),
+    schedule::book::book(
+        BookRequest {
+            project_root: &root,
+            target: BookTarget::Machine,
+            name: Some(args.name.clone()),
+            entry,
+            when_field: "`when`",
             sidebar_fresh: crate::sidebar::fresh_sidebar_present,
-        };
-        let armed = read_when(clauses, "`when`", &place, || {
-            window_account(&launch.kinds, &entry)
-        })?;
-        entry.provider = armed.provider;
-    }
-    let shape = TaskShape::compile(&args.name, &entry);
-    shape
-        .trigger()
-        .as_ref()
-        .map_err(|err| Failure::new(err.to_string()))?;
-    shape
-        .action()
-        .map_err(|err| Failure::new(err.to_string()))?;
-    let _held = TaskCatalog::lock_edits().map_err(anyhow::Error::from)?;
-    let catalog = TaskCatalog::load(Some(&root))?;
-    refuse_held_name(&catalog, &args.name, &entry.booked_by)?;
-    catalog.replace_machine(&args.name, &entry)?;
+            window_account: None,
+            require_booker: Some(&booked_by),
+        },
+        |entry| window_account(&launch.kinds, entry),
+    )
+    .map_err(|err| match err {
+        BookErr::Trigger(err) => Failure::new(err.to_string()),
+        BookErr::Action(err) => Failure::new(err.to_string()),
+        BookErr::NameHeld { .. } => Failure::new(err.to_string()),
+        other => Failure::from(anyhow::Error::from(other)),
+    })?;
     let mut warnings: Vec<String> = idle_warning(booking).into_iter().collect();
     warnings.extend(timer_warning());
     Ok(Start {
@@ -345,26 +339,6 @@ fn refuse_chain_limit(booker: &crate::agents::AgentState, max: u8) -> Result<(),
              the result to your caller",
         )),
     }
-}
-
-/// A name is replaced only by the agent that booked it, matched by launch id, which a molt to
-/// another provider keeps: a row with no booker, a project row, and a row loading skipped are
-/// all someone else's.
-fn refuse_held_name(
-    catalog: &TaskCatalog,
-    name: &str,
-    booked_by: &[LaunchedBy],
-) -> Result<(), Failure> {
-    let mine = catalog.visible().get(name).is_none_or(|task| {
-        let launch = |chain: &[LaunchedBy]| chain.first().map(|link| link.agent_id.clone());
-        launch(&task.entry().booked_by) == launch(booked_by)
-    });
-    if mine && !catalog.skipped_machine_row(name) {
-        return Ok(());
-    }
-    Err(Failure::new(format!(
-        "a schedule named `{name}` exists that you did not book; choose another name"
-    )))
 }
 
 fn launch(
