@@ -6365,7 +6365,12 @@ fn antigravity_shared_launch_binds_login_files_while_standalone_binds_the_direct
     let runtime = RuntimePaths::under(id.clone(), project.path()).unwrap();
     let state = StatePaths::under(id, project.path()).unwrap();
 
-    let compile_for = |login_name: &str, isolation: Isolation, bwrap: Option<&Path>| {
+    let compile_for = |login_name: Option<&str>,
+                       isolation: Isolation,
+                       bwrap: Option<&Path>,
+                       project_dir: &Path,
+                       runtime: &RuntimePaths,
+                       state: &StatePaths| {
         let mut req = request(
             "antigravity",
             ExecAction::Launch {
@@ -6373,14 +6378,14 @@ fn antigravity_shared_launch_binds_login_files_while_standalone_binds_the_direct
                 extra_args: Vec::new(),
             },
         );
-        req.identity.params.login = Some(login_name.parse().unwrap());
+        req.identity.params.login = login_name.map(|name| name.parse().unwrap());
         compile(LaunchPlanInputs {
             request: &req,
-            cwd: project.path(),
-            project_root: project.path(),
+            cwd: project_dir,
+            project_root: project_dir,
             rimz_bin: Path::new("/bin/rimz"),
-            runtime: &runtime,
-            state: &state,
+            runtime,
+            state,
             effective: None,
             machine: &machine,
             accounts: &machine.accounts,
@@ -6405,7 +6410,23 @@ fn antigravity_shared_launch_binds_login_files_while_standalone_binds_the_direct
 
     // Scoped shared launch with missing default_dir: compile is read-only,
     // binds token file only (never the account dir), pins LOGIN_HOME, unsets HOME_ENV.
-    let plan = compile_for("work", Isolation::Scoped, Some(Path::new("/usr/bin/bwrap"))).unwrap();
+    let plan = compile_for(
+        Some("work"),
+        Isolation::Scoped,
+        Some(Path::new("/usr/bin/bwrap")),
+        project.path(),
+        &runtime,
+        &state,
+    )
+    .unwrap();
+    assert!(plan.account_view.is_none());
+    let scoped_ssh_copy = plan
+        .sandbox
+        .as_ref()
+        .unwrap()
+        .copies
+        .iter()
+        .find(|copy| copy.source == Path::new("/etc/ssh/ssh_config"));
     assert!(!default_dir.exists(), "compile must stay read-only");
     let token_bind = (
         work.join("antigravity-oauth-token").display().to_string(),
@@ -6461,20 +6482,43 @@ fn antigravity_shared_launch_binds_login_files_while_standalone_binds_the_direct
     // installation_id is bound only when both sides hold one.
     std::fs::create_dir_all(&default_dir).unwrap();
     std::fs::write(work.join("installation_id"), "work-id").unwrap();
-    let only_acct =
-        compile_for("work", Isolation::Scoped, Some(Path::new("/usr/bin/bwrap"))).unwrap();
+    let only_acct = compile_for(
+        Some("work"),
+        Isolation::Scoped,
+        Some(Path::new("/usr/bin/bwrap")),
+        project.path(),
+        &runtime,
+        &state,
+    )
+    .unwrap();
     assert!(!binds_in(&only_acct.process().argv).contains(&id_bind));
 
     std::fs::write(default_dir.join("installation_id"), "default-id").unwrap();
-    let both = compile_for("work", Isolation::Scoped, Some(Path::new("/usr/bin/bwrap"))).unwrap();
+    let both = compile_for(
+        Some("work"),
+        Isolation::Scoped,
+        Some(Path::new("/usr/bin/bwrap")),
+        project.path(),
+        &runtime,
+        &state,
+    )
+    .unwrap();
     let both_binds = binds_in(&both.process().argv);
     assert!(both_binds.contains(&token_bind), "{both_binds:?}");
     assert!(both_binds.contains(&id_bind), "{both_binds:?}");
     assert!(!both_binds.contains(&dir_bind), "{both_binds:?}");
 
     // Standalone launch still binds the directory, never the individual login files.
-    let solo_plan =
-        compile_for("solo", Isolation::Scoped, Some(Path::new("/usr/bin/bwrap"))).unwrap();
+    let solo_plan = compile_for(
+        Some("solo"),
+        Isolation::Scoped,
+        Some(Path::new("/usr/bin/bwrap")),
+        project.path(),
+        &runtime,
+        &state,
+    )
+    .unwrap();
+    assert!(solo_plan.account_view.is_none());
     let solo_binds = binds_in(&solo_plan.process().argv);
     assert!(
         solo_binds.contains(&(
@@ -6494,25 +6538,151 @@ fn antigravity_shared_launch_binds_login_files_while_standalone_binds_the_direct
         "{solo_binds:?}"
     );
 
-    // Account-only branch (Host isolation, bwrap: None) binds login files for
-    // shared and the whole directory for standalone when bwrap is available.
-    if sandbox::preflight(Isolation::Scoped).is_ok() {
-        let host_shared = compile_for("work", Isolation::Host, None).unwrap();
-        let host_binds = binds_in(&host_shared.process().argv);
-        assert!(host_binds.contains(&token_bind), "{host_binds:?}");
-        assert!(host_binds.contains(&id_bind), "{host_binds:?}");
-        assert!(!host_binds.contains(&dir_bind), "{host_binds:?}");
+    // Account-only branch (Host and Sandbox isolation, bwrap: None) carries account_view
+    // beside sandbox: None, renders only the view's mounts with the SSH mirror last when
+    // the host config has a readable Include graph, and writes the planned copy in apply.
+    let mount_args = |argv: &[String]| -> Vec<String> {
+        let start = argv
+            .iter()
+            .position(|arg| arg == "--die-with-parent")
+            .expect("bwrap argv has --die-with-parent")
+            + 1;
+        let end = argv
+            .iter()
+            .position(|arg| arg == "--chdir")
+            .expect("bwrap argv has --chdir");
+        argv[start..end].to_vec()
+    };
+    if let Ok(Some(bwrap_path)) = sandbox::preflight(Isolation::Scoped) {
+        let mut results = Vec::new();
+        for isolation in [Isolation::Host, Isolation::Sandbox] {
+            for (login_name, shared) in [("work", true), ("solo", false)] {
+                let case_project = tempfile::tempdir().unwrap();
+                let case_id = crate::WorkspaceId::from_project_root(case_project.path());
+                let case_runtime =
+                    RuntimePaths::under(case_id.clone(), case_project.path()).unwrap();
+                let case_state = StatePaths::under(case_id, case_project.path()).unwrap();
+                let compiled = compile_for(
+                    Some(login_name),
+                    isolation,
+                    None,
+                    case_project.path(),
+                    &case_runtime,
+                    &case_state,
+                )
+                .unwrap();
 
-        let host_solo = compile_for("solo", Isolation::Host, None).unwrap();
-        let host_solo_binds = binds_in(&host_solo.process().argv);
-        assert!(
-            host_solo_binds.contains(&(
-                solo.display().to_string(),
-                default_dir.display().to_string()
-            )),
-            "{host_solo_binds:?}"
-        );
+                assert!(compiled.sandbox.is_none(), "{isolation} {login_name}");
+                assert_eq!(
+                    compiled.process().env[Isolation::ENV],
+                    isolation.to_string()
+                );
+                assert_eq!(
+                    compiled
+                        .process()
+                        .provider_argv
+                        .iter()
+                        .any(|arg| arg == "--sandbox"),
+                    isolation == Isolation::Sandbox,
+                    "{isolation} {login_name}: {:?}",
+                    compiled.process().provider_argv
+                );
+
+                let view = compiled
+                    .account_view
+                    .as_ref()
+                    .expect("named Antigravity launch at host/sandbox must carry account_view");
+                let expected_argv =
+                    sandbox::bwrap_argv(&bwrap_path, &view.plan, case_project.path(), &[]);
+                let actual_mounts = mount_args(&compiled.process().argv);
+                assert_eq!(
+                    actual_mounts,
+                    mount_args(&expected_argv),
+                    "{isolation} {login_name}: argv mounts must match account_view.plan"
+                );
+                let expected_account_mounts = if shared {
+                    vec![
+                        sandbox::Mount::Bind {
+                            source: work.join("antigravity-oauth-token"),
+                            target: default_dir.join("antigravity-oauth-token"),
+                        },
+                        sandbox::Mount::Bind {
+                            source: work.join("installation_id"),
+                            target: default_dir.join("installation_id"),
+                        },
+                    ]
+                } else {
+                    vec![sandbox::Mount::Bind {
+                        source: solo.clone(),
+                        target: default_dir.clone(),
+                    }]
+                };
+                assert!(
+                    view.plan.mounts.starts_with(&expected_account_mounts),
+                    "{isolation} {login_name}: {:?}",
+                    view.plan.mounts
+                );
+                assert!(
+                    !case_state.ssh_config_copies_dir.exists(),
+                    "{isolation} {login_name}: compile must not write ssh_config_copies_dir"
+                );
+
+                let has_copy = view.ssh_config_copy.is_some();
+                let applied_copy_exists = if let Some(copy) = &view.ssh_config_copy {
+                    let expected_target = Path::new("/etc/ssh/ssh_config").canonicalize().unwrap();
+                    let Some(sandbox::Mount::RoBind { source, target }) = view.plan.mounts.last()
+                    else {
+                        panic!(
+                            "{isolation} {login_name}: mirror must be last mount: {:?}",
+                            view.plan.mounts
+                        );
+                    };
+                    assert_eq!(view.plan.mounts.len(), expected_account_mounts.len() + 1);
+                    assert_eq!(source.parent(), Some(copy.target.as_path()));
+                    assert_eq!(target, &expected_target);
+                    assert_eq!(
+                        &actual_mounts[actual_mounts.len() - 3..],
+                        [
+                            "--ro-bind".to_owned(),
+                            source.display().to_string(),
+                            target.display().to_string(),
+                        ],
+                        "{isolation} {login_name}: mirror must be last mount before --chdir"
+                    );
+                    apply(&compiled).unwrap();
+                    copy.target.is_dir()
+                } else {
+                    assert_eq!(view.plan.mounts.len(), expected_account_mounts.len());
+                    apply(&compiled).unwrap();
+                    false
+                };
+                results.push((isolation, login_name, has_copy, applied_copy_exists));
+            }
+        }
+        let expected_mirror = scoped_ssh_copy.is_some();
+        let expected_results: Vec<_> = [Isolation::Host, Isolation::Sandbox]
+            .into_iter()
+            .flat_map(|isolation| {
+                [("work", isolation), ("solo", isolation)].into_iter().map(
+                    move |(login_name, iso)| (iso, login_name, expected_mirror, expected_mirror),
+                )
+            })
+            .collect();
+        assert_eq!(results, expected_results);
     }
+
+    // Default Antigravity launch at host carries neither sandbox nor account_view.
+    let default_host = compile_for(
+        None,
+        Isolation::Host,
+        None,
+        project.path(),
+        &runtime,
+        &state,
+    )
+    .unwrap();
+    assert!(default_host.sandbox.is_none());
+    assert!(default_host.account_view.is_none());
 }
 
 #[test]

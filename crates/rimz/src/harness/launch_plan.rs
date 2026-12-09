@@ -23,6 +23,8 @@ use super::prompt_compose::{
 
 /// The room's shared dir, at its host path in all isolation levels.
 const ENV_SHARED: &str = "RIMZ_SHARED";
+/// The host system SSH config mirrored into RimZ's launch bubblewrap views.
+const SYSTEM_SSH_CONFIG: &str = "/etc/ssh/ssh_config";
 
 pub struct LaunchPlanInputs<'a> {
     pub request: &'a ExecRequest,
@@ -65,6 +67,7 @@ pub struct LaunchPlan {
     agent_file_maintenance: Option<crate::agents::AgentFileMaintenance>,
     pub stage: AgentProcessStage,
     pub sandbox: Option<SandboxPlan>,
+    account_view: Option<sandbox::AccountView>,
     pub skill_links: Option<SkillLinkPlan>,
     /// The RimZ capabilities whose tools the launch's MCP server serves;
     /// empty when the launch is handed no server or switches it off.
@@ -1335,6 +1338,7 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
         .filter(|_| adapter.mounts_login_files(login.shares_history()))
         .map(|(target, account)| adapter.mounted_login_binds(account, target))
         .unwrap_or_default();
+    let system_ssh_config = Path::new(SYSTEM_SSH_CONFIG);
     let sandbox =
         if let (Some(bwrap), AgentProcessStage::Ready(process)) = (inputs.bwrap, &mut stage) {
             let empty_root = inputs.state.empty_dir_root();
@@ -1366,7 +1370,7 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
                 add_dirs: &request.identity.params.add_dirs,
                 tmp_dir: &unit,
                 skills_dir: &inputs.state.skills_dir,
-                ssh_config_file: Path::new("/etc/ssh/ssh_config"),
+                ssh_config_file: system_ssh_config,
                 ssh_config_copies_dir: &inputs.state.ssh_config_copies_dir,
                 provider_home,
                 provider_home_env_keys: &provider_home_env_keys,
@@ -1398,7 +1402,7 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
         } else {
             None
         };
-    if inputs.bwrap.is_none()
+    let account_view = if inputs.bwrap.is_none()
         && let (Some(target), Some(source), AgentProcessStage::Ready(process)) =
             (mounted_home, login.home(), &mut stage)
     {
@@ -1408,26 +1412,18 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
                 reason: error.required_mount_reason(),
             })?
             .expect("a scoped preflight answers with bwrap or an error");
-        let mounts = if mounted_login_files.is_empty() {
-            vec![sandbox::Mount::Bind {
-                source: source.to_path_buf(),
-                target,
-            }]
-        } else {
-            for (_, dest) in &mounted_login_files {
-                sandbox::check_file_bind_target(dest)?;
-            }
-            mounted_login_files
-                .iter()
-                .map(|(source, target)| sandbox::Mount::Bind {
-                    source: source.clone(),
-                    target: target.clone(),
-                })
-                .collect()
-        };
-        let view = sandbox::MountPlan { mounts };
-        process.argv = sandbox::bwrap_argv(&bwrap, &view, inputs.cwd, &process.argv);
-    }
+        let view = sandbox::plan_account_view(&sandbox::AccountViewInputs {
+            account_dir: source,
+            target: &target,
+            file_binds: &mounted_login_files,
+            ssh_config_file: system_ssh_config,
+            ssh_config_copies_dir: &inputs.state.ssh_config_copies_dir,
+        })?;
+        process.argv = sandbox::bwrap_argv(&bwrap, &view.plan, inputs.cwd, &process.argv);
+        Some(view)
+    } else {
+        None
+    };
     if cfg!(target_os = "linux")
         && inputs.hibernate
         && let AgentProcessStage::Ready(process) = &mut stage
@@ -1452,6 +1448,7 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
         agent_file_maintenance,
         stage,
         sandbox,
+        account_view,
         skill_links,
         mcp_capabilities,
         mcp_switched_off: reminders.mcp_switched_off.clone(),
@@ -1491,6 +1488,8 @@ pub fn apply(plan: &LaunchPlan) -> Result<Option<SkillLinkOutcome>, LaunchPlanEr
     plan.state.ensure_temp_unit(plan.temp_owner.as_deref())?;
     if let Some(sandbox) = &plan.sandbox {
         sandbox::apply(sandbox)?;
+    } else if let Some(view) = &plan.account_view {
+        sandbox::apply_account_view(view)?;
     }
     plan.skill_links
         .as_ref()

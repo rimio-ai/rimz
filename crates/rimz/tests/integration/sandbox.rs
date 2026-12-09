@@ -9,7 +9,9 @@ use rimz::agents::skills::SkillChain;
 use rimz::config::Isolation;
 use rimz::harness::launch::ExecRequest;
 use rimz::ids::AgentKind;
-use rimz::sandbox::{Mount, SandboxErr, SandboxInputs, SandboxPlan, SkillInputs, SkipReason};
+use rimz::sandbox::{
+    AccountViewInputs, Mount, SandboxErr, SandboxInputs, SandboxPlan, SkillInputs, SkipReason,
+};
 
 use crate::common::{
     CommandTimeoutExt, Env, exec_args, path_with_front, write_env_dump_shim, write_fake_login_shell,
@@ -1329,6 +1331,96 @@ fn ssh_config_plan(env: &Env, source: &Path) -> SandboxPlan {
     .unwrap()
 }
 
+struct AccountViewFixture {
+    env: Env,
+    copies_dir: PathBuf,
+    default_dir: PathBuf,
+    solo_dir: PathBuf,
+    work_dir: PathBuf,
+    file_binds: Vec<(PathBuf, PathBuf)>,
+    ssh_root: PathBuf,
+}
+
+impl AccountViewFixture {
+    fn new() -> Self {
+        let env = Env::new();
+        let copies_dir = env.store().paths().ssh_config_copies_dir.clone();
+        let default_dir = env.home_root.join(".gemini/antigravity-cli");
+        let solo_dir = env.home_root.join("accounts/solo");
+        let work_dir = env.home_root.join("accounts/work");
+        std::fs::create_dir_all(&solo_dir).unwrap();
+        std::fs::create_dir_all(&work_dir).unwrap();
+        let token_src = work_dir.join("antigravity-oauth-token");
+        let id_src = work_dir.join("installation_id");
+        std::fs::write(&token_src, "work-token").unwrap();
+        std::fs::write(&id_src, "work-id").unwrap();
+        let file_binds = vec![
+            (token_src, default_dir.join("antigravity-oauth-token")),
+            (id_src, default_dir.join("installation_id")),
+        ];
+
+        let include_dir = env.home_root.join("account-ssh.d");
+        std::fs::create_dir(&include_dir).unwrap();
+        std::fs::write(
+            include_dir.join("10-host.conf"),
+            "Host example.invalid\n  User alice\n",
+        )
+        .unwrap();
+        let ssh_root = env.home_root.join("account-ssh_config");
+        std::fs::write(&ssh_root, "Include account-ssh.d/*.conf\n").unwrap();
+
+        Self {
+            env,
+            copies_dir,
+            default_dir,
+            solo_dir,
+            work_dir,
+            file_binds,
+            ssh_root,
+        }
+    }
+
+    fn plan(
+        &self,
+        account_dir: &Path,
+        file_binds: &[(PathBuf, PathBuf)],
+        ssh_config_file: &Path,
+    ) -> Result<rimz::sandbox::AccountView, SandboxErr> {
+        rimz::sandbox::plan_account_view(&AccountViewInputs {
+            account_dir,
+            target: &self.default_dir,
+            file_binds,
+            ssh_config_file,
+            ssh_config_copies_dir: &self.copies_dir,
+        })
+    }
+
+    fn plan_shared(
+        &self,
+        ssh_config_file: &Path,
+    ) -> Result<rimz::sandbox::AccountView, SandboxErr> {
+        self.plan(&self.work_dir, &self.file_binds, ssh_config_file)
+    }
+
+    fn plan_standalone(
+        &self,
+        account_dir: &Path,
+        ssh_config_file: &Path,
+    ) -> Result<rimz::sandbox::AccountView, SandboxErr> {
+        self.plan(account_dir, &[], ssh_config_file)
+    }
+
+    fn file_bind_mounts(&self) -> Vec<Mount> {
+        self.file_binds
+            .iter()
+            .map(|(source, target)| Mount::Bind {
+                source: source.clone(),
+                target: target.clone(),
+            })
+            .collect()
+    }
+}
+
 #[test]
 fn sandbox_ssh_config_captures_regular_targets_without_writes() {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -1689,6 +1781,248 @@ fn sandbox_ssh_config_accepts_nested_root_owned_include_in_inactive_host() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn account_view_appends_ssh_config_mirror_and_applies_only_the_copy() {
+    let fixture = AccountViewFixture::new();
+    let canonical_ssh_root = fixture.ssh_root.canonicalize().unwrap();
+
+    let shared = fixture.plan_shared(&fixture.ssh_root).unwrap();
+    let standalone = fixture
+        .plan_standalone(&fixture.solo_dir, &fixture.ssh_root)
+        .unwrap();
+
+    assert!(
+        !fixture.copies_dir.exists(),
+        "plan_account_view must not write copies dir"
+    );
+    assert!(
+        !fixture.default_dir.exists(),
+        "plan_account_view must not create mounted target dir"
+    );
+
+    let shared_copy = shared
+        .ssh_config_copy
+        .as_ref()
+        .expect("shared account view must plan the SSH mirror");
+    assert_eq!(shared_copy.source, fixture.ssh_root);
+    assert_eq!(
+        shared_copy.target.parent(),
+        Some(fixture.copies_dir.as_path())
+    );
+    let Some(Mount::RoBind {
+        source: mirror_src,
+        target: mirror_dst,
+    }) = shared.plan.mounts.last()
+    else {
+        panic!(
+            "shared view must end in RoBind mirror: {:?}",
+            shared.plan.mounts
+        );
+    };
+    assert_eq!(mirror_src.parent(), Some(shared_copy.target.as_path()));
+    assert_eq!(mirror_dst, &canonical_ssh_root);
+
+    let mut expected_shared = fixture.file_bind_mounts();
+    expected_shared.push(Mount::RoBind {
+        source: mirror_src.clone(),
+        target: canonical_ssh_root.clone(),
+    });
+    assert_eq!(shared.plan.mounts, expected_shared);
+
+    let standalone_copy = standalone
+        .ssh_config_copy
+        .as_ref()
+        .expect("standalone account view must plan the SSH mirror");
+    assert_eq!(standalone_copy.target, shared_copy.target);
+    assert_eq!(
+        standalone.plan.mounts,
+        vec![
+            Mount::Bind {
+                source: fixture.solo_dir.clone(),
+                target: fixture.default_dir.clone(),
+            },
+            Mount::RoBind {
+                source: mirror_src.clone(),
+                target: canonical_ssh_root,
+            },
+        ]
+    );
+
+    rimz::sandbox::apply_account_view(&shared).unwrap();
+    assert!(shared_copy.target.is_dir());
+    assert!(mirror_src.is_file());
+    assert!(
+        !fixture.default_dir.exists(),
+        "apply_account_view must write only the copy, never login-file placeholders or target dirs"
+    );
+}
+
+#[test]
+fn account_view_refuses_bad_targets_paths_and_blocked_copy() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = AccountViewFixture::new();
+
+    // Copy write failure propagates SandboxErr::Io naming the blocked target (root-safe via file).
+    let blocked_view = fixture
+        .plan_standalone(&fixture.solo_dir, &fixture.ssh_root)
+        .unwrap();
+    let blocked_target = blocked_view
+        .ssh_config_copy
+        .as_ref()
+        .unwrap()
+        .target
+        .clone();
+    std::fs::create_dir_all(&fixture.copies_dir).unwrap();
+    std::fs::write(&blocked_target, "not-a-dir").unwrap();
+    let apply_err = rimz::sandbox::apply_account_view(&blocked_view)
+        .expect_err("file blocking copy target must fail apply_account_view");
+    let SandboxErr::Io { path, source } = &apply_err else {
+        panic!(
+            "expected SandboxErr::Io at {}, got {apply_err:?}",
+            blocked_target.display()
+        );
+    };
+    assert_eq!(path, &blocked_target);
+    assert_eq!(
+        source.kind(),
+        std::io::ErrorKind::NotADirectory,
+        "{apply_err}"
+    );
+
+    // Login-file destinations that are symlinks or directories are refused.
+    let token_dst = &fixture.file_binds[0].1;
+    std::fs::create_dir_all(&fixture.default_dir).unwrap();
+    let elsewhere = fixture.env.home_root.join("elsewhere-token");
+    std::fs::write(&elsewhere, "{}").unwrap();
+    symlink(&elsewhere, token_dst).unwrap();
+    let symlink_err = fixture
+        .plan_shared(&fixture.ssh_root)
+        .err()
+        .expect("symlink login-file destination must be refused");
+    assert_eq!(
+        symlink_err.to_string(),
+        format!(
+            "scoped view cannot access {}: mounted login file destination is a symlink, not a regular file; replace or remove it; fix the path before launching",
+            token_dst.display()
+        )
+    );
+    std::fs::remove_file(token_dst).unwrap();
+
+    std::fs::create_dir(token_dst).unwrap();
+    let dir_err = fixture
+        .plan_shared(&fixture.ssh_root)
+        .err()
+        .expect("directory login-file destination must be refused");
+    assert_eq!(
+        dir_err.to_string(),
+        format!(
+            "scoped view cannot access {}: mounted login file destination is not a regular file; replace or remove it; fix the path before launching",
+            token_dst.display()
+        )
+    );
+    std::fs::remove_dir(token_dst).unwrap();
+
+    let relative_err = fixture
+        .plan_standalone(Path::new("relative/account"), &fixture.ssh_root)
+        .err()
+        .expect("relative account_dir must fail validation");
+    assert_eq!(
+        relative_err.to_string(),
+        "scoped view requires an absolute UTF-8 path, got \"relative/account\"; use an absolute UTF-8 path"
+    );
+}
+
+#[test]
+fn account_view_without_ssh_includes_keeps_account_binds_alone() {
+    let fixture = AccountViewFixture::new();
+    let plain_ssh = fixture.env.home_root.join("plain-ssh_config");
+    std::fs::write(&plain_ssh, "Host *\n  Port 22\n").unwrap();
+    let expected_mounts = fixture.file_bind_mounts();
+
+    for source in [plain_ssh, fixture.env.home_root.join("missing-ssh_config")] {
+        let view = fixture.plan_shared(&source).unwrap();
+        assert!(view.ssh_config_copy.is_none(), "{}", source.display());
+        assert_eq!(view.plan.mounts, expected_mounts);
+        rimz::sandbox::apply_account_view(&view).unwrap();
+        assert!(
+            !fixture.copies_dir.exists(),
+            "apply_account_view with no copy must leave copies dir absent"
+        );
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn account_view_ssh_config_accepts_root_owned_host_includes() {
+    use std::os::unix::fs::MetadataExt;
+
+    if !ssh_config_available() {
+        return;
+    }
+    let uid = nix::unistd::getuid().as_raw();
+    let has_foreign_include = std::fs::read_dir("/etc/ssh/ssh_config.d")
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .any(|entry| {
+            // The Include glob skips dot-files, as ssh's does.
+            !entry.file_name().to_string_lossy().starts_with('.')
+                && entry.path().extension().is_some_and(|ext| ext == "conf")
+                && std::fs::metadata(entry.path())
+                    .is_ok_and(|metadata| metadata.is_file() && metadata.uid() != uid)
+        });
+    if !has_foreign_include {
+        crate::common::skip("no system SSH include owned by another uid");
+        return;
+    }
+
+    let fixture = AccountViewFixture::new();
+    let fixture_root = fixture.env.home_root.join("host-include-ssh_config");
+    std::fs::write(&fixture_root, "Include /etc/ssh/ssh_config.d/*.conf\n").unwrap();
+    std::fs::create_dir_all(&fixture.default_dir).unwrap();
+    for (_, dest) in &fixture.file_binds {
+        std::fs::write(dest, "default").unwrap();
+    }
+
+    let view = fixture.plan_shared(&fixture_root).unwrap();
+    assert!(
+        view.ssh_config_copy.is_some(),
+        "a foreign-owned include must give the view a mirror: {:?}",
+        view.plan.mounts
+    );
+    rimz::sandbox::apply_account_view(&view).unwrap();
+
+    let canonical_source = fixture_root.canonicalize().unwrap();
+    let command = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        "ssh -G -F \"$1\" rimz-account-view-ssh.invalid >/dev/null && cat \"$2\"".into(),
+        "account-view-ssh".into(),
+        canonical_source.display().to_string(),
+        fixture.file_binds[0].1.display().to_string(),
+    ];
+    let argv = rimz::sandbox::bwrap_argv(
+        &rimz::sandbox::preflight(Isolation::Scoped)
+            .unwrap()
+            .unwrap(),
+        &view.plan,
+        &fixture.env.project_root,
+        &command,
+    );
+    let output = std::process::Command::new(&argv[0])
+        .args(&argv[1..])
+        .bounded_output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "ssh -G inside account view failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "work-token");
 }
 
 #[test]
