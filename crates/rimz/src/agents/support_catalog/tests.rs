@@ -44,9 +44,9 @@ fn validate_element_classification(
             "observation `{id}` cannot carry both `check` and `not_replay_provable`"
         ));
     }
-    if obs.area == Area::State && obs.check.is_none() && obs.not_replay_provable.is_none() {
+    if obs.check.is_none() && obs.not_replay_provable.is_none() {
         return Err(format!(
-            "State observation `{id}` must carry `with_check` or `not_replay_provable`"
+            "observation `{id}` must carry a check or `not_replay_provable`"
         ));
     }
     if let Some(check) = obs.check {
@@ -297,6 +297,18 @@ fn catalog_integrity_holds() {
 fn with_scenario_is_allowed_only_outside_state_and_never_paired_with_not_replay_provable() {
     let registered: BTreeSet<&str> = samples::SCENARIOS.iter().map(|spec| spec.slug).collect();
 
+    let unclassified_non_state = ObservationElement::new(
+        "live_figures.unclassified",
+        "T0",
+        Area::LiveFigures,
+        "Non-state element missing both check and not_replay_provable.",
+    );
+    assert!(
+        validate_element_classification(&unclassified_non_state, &registered)
+            .unwrap_err()
+            .contains("must carry a check or `not_replay_provable`")
+    );
+
     let non_state = ObservationElement::new(
         "live_figures.pending_witness",
         "T1",
@@ -417,9 +429,9 @@ fn catalog_serialization_matches_report_contract() {
         .iter()
         .find(|element| element.id == "asks.auto_review_settles")
         .expect("asks.auto_review_settles present");
-    let unchecked_except = CatalogElement::Observation(auto_review);
+    let scenario_except = CatalogElement::Observation(auto_review);
     assert_eq!(
-        serde_json::to_value(unchecked_except).unwrap(),
+        serde_json::to_value(scenario_except).unwrap(),
         json!({
             "id": "asks.auto_review_settles",
             "row": "A11",
@@ -427,7 +439,31 @@ fn catalog_serialization_matches_report_contract() {
             "applicability": {"except": ["claude", "antigravity"]},
             "kind": "observation",
             "predicate": auto_review.predicate,
-            "check": null,
+            "check": {
+                "scenario": "auto_review_permission",
+                "witnesses": []
+            },
+            "not_replay_provable": null
+        })
+    );
+
+    let folder_trust = *OBSERVATION_ELEMENTS
+        .iter()
+        .find(|element| element.id == "asks.untrusted_folder_guidance")
+        .expect("asks.untrusted_folder_guidance present");
+    assert_eq!(
+        serde_json::to_value(CatalogElement::Observation(folder_trust)).unwrap(),
+        json!({
+            "id": "asks.untrusted_folder_guidance",
+            "row": "A65",
+            "area": "asks",
+            "applicability": "always",
+            "kind": "observation",
+            "predicate": folder_trust.predicate,
+            "check": {
+                "scenario": "untrusted_folder",
+                "witnesses": []
+            },
             "not_replay_provable": null
         })
     );
