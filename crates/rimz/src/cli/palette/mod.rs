@@ -2,6 +2,7 @@
 
 mod launch;
 mod model;
+mod score;
 mod ui;
 
 #[cfg(test)]
