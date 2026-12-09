@@ -1074,8 +1074,7 @@ fn stale_verdict_keys_are_judged_crate_wide_whatever_the_scope() {
         ("src/outside/c.rs", caller("c")),
         (
             "src/outside/cmd.rs",
-            "fn run_private() -> usize { 1 }\nfn forward(value: usize) -> usize { target(value) }\nfn target(value: usize) -> usize { value }\n"
-                .to_owned(),
+            "fn run_private() -> usize { 1 }\n".to_owned(),
         ),
         ("src/inside/mod.rs", "pub fn quiet() {}\n".to_owned()),
     ];
@@ -1646,7 +1645,7 @@ fn ambiguous_verdict_keys_are_reported_beside_stale_ones() {
         ("src/lib.rs", "mod store;\n"),
         (
             "src/store.rs",
-            "pub struct Left;\npub struct Right;\nimpl Left {\n    /// Opens.\n    pub fn open() {}\n    /// Forwards.\n    fn forward(value: usize) -> usize {\n        target(value)\n    }\n}\nimpl Right {\n    pub fn open() {}\n    fn forward(value: usize) -> usize {\n        target(value)\n    }\n}\nfn relay(value: usize) -> usize {\n    target(value)\n}\nfn target(value: usize) -> usize {\n    value\n}\n",
+            "pub struct Left;\npub struct Right;\nimpl Left {\n    /// Opens.\n    pub fn open() {}\n}\nimpl Right {\n    pub fn open() {}\n}\n",
         ),
     ] {
         let path = root.path().join(path);
@@ -1703,7 +1702,7 @@ fn ambiguous_verdict_keys_are_reported_beside_stale_ones() {
     );
     assert!(
         report.footer.ambiguous_verdict_keys[0].starts_with(
-            "item:store::open — ambiguous: 2 visible items named open: src/store.rs:5 (owner Left), src/store.rs:12 (owner Right)"
+            "item:store::open — ambiguous: 2 visible items named open: src/store.rs:5 (owner Left), src/store.rs:8 (owner Right)"
         ),
         "{:?}",
         report.footer.ambiguous_verdict_keys
