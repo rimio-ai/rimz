@@ -1,0 +1,12 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]
+ > █                         26
+ FOR @level-kernel · claude
+  pane focus
+▶ agents restart
+  agents stop                  ↓
+ @level-kernel · closes the pal…
+ $ rimz agents r…vel-kernel#main

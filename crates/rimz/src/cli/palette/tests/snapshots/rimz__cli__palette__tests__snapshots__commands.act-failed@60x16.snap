@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]                    rimz-7552
+ > █                                                     26
+ FOR @level-kernel · claude
+  pane focus
+  agents restart
+  agents stop
+▶ agents compact
+  agents show
+  agents logs -n 40
+  pane capture
+ ROOM
+  agents list
+  asks
+  teams list                                               ↓
+ ✗ exit status: 1: agent pane did not accept compact
+ $ rimz agents compact @level-kernel#main             ⏎ run

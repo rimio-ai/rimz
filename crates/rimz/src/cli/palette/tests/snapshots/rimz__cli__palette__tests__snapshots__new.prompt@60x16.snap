@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                     rimz-7552
+ + brainstormer › engine-dedup › prompt: … against the CLI█
+ PROMPT
+  make the palette footer show the exact launch command,
+  then check it against the CLI
+
+
+
+
+
+
+
+
+
+ brainstormer · opus · high · engine-dedup
+ $ rimz agents launch brainsto…hen check it against the CLI'

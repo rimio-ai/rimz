@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands                                                             rimz-7552
+ █                                                                                               16
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+  @ux-palette-r1  claude  palette UX round 1      running │ @level-kernel · claude
+▶ @level-kernel   claude  palette overhaul        running │ running
+  @sure-vista     codex   m2 anchors              success │ ───────────────────────────────────────
+  @even-glyph     codex   m1 anchors              success │ palette overhaul
+  @early-flare    claude  palette pop-up brief    success │ ───────────────────────────────────────
+  @simple-trace   codex   palette launch feasibi… success │   where   #main · branch main
+  @prompt-mirror  claude  palette capture + late… success │
+  @novel-cobalt   codex   palette find/commands … success │
+  @tidy-valley    claude  cli engine debt         running │
+  @witty-lens     claude  adapter model facts     running │
+  @open-river     claude  stage the file split       idle │
+  @deft-forge     codex   ralph schema               idle │
+  @hardy-badge    codex   ralph usable               idle │
+  @round-brook    codex   ralph coverage             idle │
+  @bold-sprout    codex   emit flake repro        success │
+  sh                                                 idle │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz pane focus @level-kernel#main                                     ⏎ go to pane  esc for j/k

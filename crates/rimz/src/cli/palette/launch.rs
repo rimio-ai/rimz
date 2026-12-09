@@ -199,14 +199,6 @@ impl LaunchFlow {
             Step::Prompt => &mut self.prompt,
         }
     }
-
-    pub(super) fn field_text(&self) -> &str {
-        match self.step {
-            Step::Where => &self.filter,
-            Step::Name => &self.name,
-            Step::Prompt => &self.prompt,
-        }
-    }
 }
 
 /// The checkouts the where step lists, current first and the new tree last.

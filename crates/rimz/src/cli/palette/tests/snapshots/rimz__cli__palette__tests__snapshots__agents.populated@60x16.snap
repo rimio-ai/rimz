@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands                     rimz-7552
+ █                                                       16
+  @ux-palette-r1  claude  palette UX round 1        running
+▶ @level-kernel   claude  palette overhaul          running
+  @sure-vista     codex   m2 anchors                success
+  @even-glyph     codex   m1 anchors                success
+  @early-flare    claude  palette pop-up brief      success
+  @simple-trace   codex   palette launch feasibili… success
+  @prompt-mirror  claude  palette capture + latency success
+  @novel-cobalt   codex   palette find/commands fe… success
+  @tidy-valley    claude  cli engine debt           running
+  @witty-lens     claude  adapter model facts       running
+  @open-river     claude  stage the file split         idle
+  @deft-forge     codex   ralph schema                 idle↓
+ #main · branch main · running
+ $ rimz pane focus @level-kernel#main          ⏎ go to pane

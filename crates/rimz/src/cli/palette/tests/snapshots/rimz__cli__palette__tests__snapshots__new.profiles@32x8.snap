@@ -1,0 +1,12 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands
+ + █                         39
+  antigravity     antigravity  ↑
+  architect       claude · opu…
+  astra           codex · astr…
+▶ brainstormer    claude · opu…↓
+ Talks a fuzzy problem, hunch, …
+ $ rimz agents l…ch brainstormer
