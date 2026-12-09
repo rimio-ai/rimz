@@ -5644,6 +5644,7 @@ version = "0.4.3"
 dependencies = [
  "anyhow",
  "hex",
+ "nix 0.31.3",
  "proc-macro2",
  "protobuf",
  "rustix 1.1.6",
@@ -5659,6 +5660,7 @@ dependencies = [
  "unicode-segmentation",
  "unicode-width 0.2.3",
  "ureq",
+ "vt100",
 ]
 
 [[package]]

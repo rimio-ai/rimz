@@ -14,6 +14,12 @@ What a probe or live check you build by hand needs so that it measures the thing
 - The sandbox replaces HOME, every persistent XDG root, `TMUX_TMPDIR`, the Zellij runtime and config roots, and `TMPDIR`. It tears down both private mux servers when the command exits. It drives both multiplexers from inside a scoped agent pane.
 - A bare `rimz start` outside `cargo xtask sandbox` is a real product invocation, and it addresses the user's normal multiplexer server.
 
+## Palette latency probe
+
+- `cargo xtask palette-latency` measures `rimz palette` spawn-to-first-frame latency on a PTY across `cards`, `commands`, and `new` in a fresh isolated sandbox room (by default 40 synthetic profiles, 8 synthetic skills, 31 live tmux cards, 100x30 PTY, 10 runs per mode) and prints median and p90 milliseconds beside host load average.
+- Pass `--bin <path>` repeatedly to compare a baseline binary and a branch build (`cargo build --release -p rimz --bin rimz --locked`) sequentially against the same seeded room, `--seed-from <dir>` to copy an existing RimZ home's definitions instead of synthetic profiles, `--runs N` / `--mode <name>` to narrow a run, and `--json` for raw per-run samples.
+- The probe replies `ESC[1;1R` when a binary emits `ESC[6n]` and prints the total `ESC[6n]` count, so older binaries that query cursor position can be timed alongside newer ones that emit zero queries.
+
 ## Multiplexers
 
 - A hand-built Zellij probe runs under `env -u ZELLIJ_SOCKET_DIR -u ZELLIJ -u ZELLIJ_SESSION_NAME -u ZELLIJ_SESSION_ID` with its own socket base (`XDG_RUNTIME_DIR` on Linux, `TMPDIR` on macOS) and cache root (`XDG_CACHE_HOME` on Linux, `HOME` on macOS), shared across server birth and every client. An inherited `ZELLIJ_SOCKET_DIR` addresses the user's live sessions, and on Zellij 0.46+ the server and every client must agree on the socket base, the cache root (holding `contract_version_1/session_index*.sqlite`), and whether `ZELLIJ_SOCKET_DIR` is set or unset (`ZELLIJ_SOCKET_DIR` switches the index filename to `session_index-<hash>.sqlite` even when pointing at the default base, so a mismatch prevents name lookups; [upstream session index](../externals/mux-adapter/zellij-reference.md#session-ids-and-the-session-index-046)).

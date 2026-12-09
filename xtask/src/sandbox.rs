@@ -172,7 +172,7 @@ impl HostSandbox {
         crate::files::write_atomically(&self.root.join(KEEP_MARKER), report.as_bytes())
     }
 
-    fn new() -> Result<Self> {
+    pub(crate) fn new() -> Result<Self> {
         let root: TempDir = tempfile::Builder::new()
             .prefix(SANDBOX_PREFIX)
             .tempdir_in("/tmp")
@@ -261,6 +261,14 @@ impl HostSandbox {
     fn apply_to(&self, command: &mut Command, scrub_session: bool) {
         command.envs(self.toolchain.iter().map(|(key, value)| (key, value)));
         apply_env(command, &self.env, scrub_session);
+    }
+
+    pub(crate) fn root_path(&self) -> &Path {
+        &self.root
+    }
+
+    pub(crate) fn env_map(&self) -> &BTreeMap<&'static str, PathBuf> {
+        &self.env
     }
 
     #[cfg(test)]

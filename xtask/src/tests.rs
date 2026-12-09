@@ -131,6 +131,31 @@ fn screenshot_subcommand_help_reaches_the_task_parser() {
 }
 
 #[test]
+fn palette_latency_forwards_probe_arguments() {
+    let argv = args(&[
+        "palette-latency",
+        "--bin",
+        "target/release/rimz",
+        "--runs",
+        "5",
+        "--mode",
+        "cards",
+    ]);
+
+    assert_eq!(
+        parse_args(&argv).unwrap(),
+        Action::Run {
+            task: "palette-latency",
+            args: &argv[1..],
+        },
+    );
+    assert_eq!(
+        parse_args(&args(&["palette-latency", "--help"])).unwrap(),
+        Action::Help(Some("palette-latency")),
+    );
+}
+
+#[test]
 fn atlas_accepts_verbs_and_verb_help() {
     for argv in [
         args(&["atlas", "rank"]),

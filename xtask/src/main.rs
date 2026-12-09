@@ -14,6 +14,7 @@ mod gates;
 mod hooks;
 mod invariants;
 mod loop_tests;
+mod palette_latency;
 mod pricing;
 mod prune;
 mod runner;
@@ -223,6 +224,11 @@ const TASKS: &[TaskInfo] = &[
         runs: "list, live, pane <id>, scenario <file.scn> [--at TIME], frames <dir>, sheet <dir>, or clip <dir>",
     },
     TaskInfo {
+        name: "palette-latency",
+        summary: "Measure palette spawn-to-first-frame latency on an isolated seeded PTY room.",
+        runs: "cargo xtask palette-latency [--bin <path>]... [--runs N] [--mode cards|commands|new]... [--profiles N] [--cards N] [--seed-from <dir>] [--cols C] [--rows R] [--pause-ms MS] [--json]",
+    },
+    TaskInfo {
         name: "gate",
         summary: "Run the fast pre-PR gate stack; --check verifies formatting instead of applying it, --keep-going runs every step and reports all failures.",
         runs: "fmt (fix, or check-only under --check), invariants, conform, docs-links, loop-tests, all-feature + install-host lint, doc, test (nextest -P gate)",
@@ -264,6 +270,9 @@ fn should_reenter_own_session(in_session: bool, action: &Action<'_>) -> bool {
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     if sandbox::run_reaper_mode(&args)? {
+        return Ok(());
+    }
+    if palette_latency::run_pty_exec_mode(&args)? {
         return Ok(());
     }
     stress::run_hog_mode(&args);
@@ -356,6 +365,7 @@ fn task_accepts_args(task: &str) -> bool {
             | "atlas"
             | "pricing-refresh"
             | "screenshot"
+            | "palette-latency"
             | "gate"
     )
 }
@@ -448,6 +458,7 @@ fn dispatch(task: &str, args: &[String], root: &Path) -> Result<()> {
         "theme-refresh" => theme::theme_refresh(root),
         "support-report" => gates::support_report(root),
         "screenshot" => screenshot::screenshot(root, args),
+        "palette-latency" => palette_latency::run(root, args),
         "ci" => gates::ci(root),
         other => bail!("unknown xtask `{other}`"),
     }
