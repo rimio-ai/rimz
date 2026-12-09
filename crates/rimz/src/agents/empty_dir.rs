@@ -1,4 +1,13 @@
 //! Trust-gated, room-owned working directories for projectless agents.
+//!
+//! Settled fail-fast boundary: a profile's `empty-dir` is enrichment. A fresh eligible launch
+//! grants an undecided account's folder trust only when its grantable key is the resolved empty
+//! root, with a stderr line and an assist record. Saved-untrusted, non-grantable, wider-key, and
+//! exact-key (per-folder) accounts fall back to the caller's directory with a notice and a
+//! `rimz doctor` row; a failed automatic write falls back with its file and error, while a dirty
+//! empty root refuses the launch. An explicit subagent `--empty-dir` and the undecided
+//! explicit-cwd fallback instead require that placement and refuse when it is unusable; neither
+//! trusts the target or any added directory.
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::DirBuilderExt;

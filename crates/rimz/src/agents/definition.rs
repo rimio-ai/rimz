@@ -557,6 +557,14 @@ impl LaunchSpec {
     }
 
     /// Omit unsupported tuning settings, leaving model rendering strict.
+    ///
+    /// Settled fail-fast boundary: tuning settings a provider cannot express (sandbox, effort,
+    /// auto-compact where neither the provider nor RimZ enforces a ceiling, fast, and code mode),
+    /// and tool lists it cannot apply, warn and launch without that setting (OMP ignores tool
+    /// lists silently). Refusals remain for an adapter's own limits (an effort outside Hermes's or
+    /// Antigravity's level list, or a model on Droid; Antigravity instead warns and launches `max`
+    /// at the model's highest level), for settings that define or limit the agent (a system prompt
+    /// or `--max-turns`), and for invalid auto-compact counts and relative effort in definitions.
     pub(crate) fn normalize_preset(
         self,
         mut preset: LaunchPreset,

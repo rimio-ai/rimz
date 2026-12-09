@@ -34,6 +34,11 @@ use crate::ids::AgentSessionId;
 /// tail read when the stat and fold are current and no permission needs proof.
 /// When the stat is unchanged and only an unpriced live fold needs repricing under
 /// a new price book, skips the tail scan and patches only `cost` and `spend_fold`.
+///
+/// Any condition that lets a refresh past the unchanged-stat gate must return `None`
+/// when its read finds nothing new (every `Some` stamps `observed_at` and wakes the
+/// sidebar) and build from `LocalContextPatch::default()` without rescanning an
+/// unchanged tail, leaving untouched fields `Keep`.
 pub fn refresh_transcript_context(ctx: &LocalContextRefreshCtx<'_>) -> Option<LocalContextRefresh> {
     let mut path = ctx.current_transcript_path.map(PathBuf::from);
     let mut stat = path.as_deref().and_then(TranscriptStat::from_path);

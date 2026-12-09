@@ -11,6 +11,11 @@
 //! the whole log for spend. Spend parsers are read-only and sidebar-safe — no
 //! store writes, run-wake, or broker imports (CI grep).
 //!
+//! Before identifying a transcript or spend file by its file name alone, read
+//! every adapter's `SpendingSource` globs: Kimi (`wire.jsonl`), Copilot
+//! (`events.jsonl`), Antigravity (`transcript_full.jsonl`), and Grok's spend
+//! file (`usage.json`) reuse fixed names across sessions.
+//!
 //! [`AgentDefinition::spending_sources`]: super::AgentDefinition::spending_sources
 
 use std::fs;
