@@ -79,6 +79,8 @@ pub struct TierConfig {
     pub routing: Routing,
     #[serde(flatten)]
     rows: BTreeMap<ModelTier, Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    display: BTreeMap<String, ModelTier>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -102,6 +104,7 @@ impl Default for TierConfig {
             .into_iter()
             .map(|(tier, models)| (tier, models.into_iter().map(str::to_owned).collect()))
             .collect(),
+            display: BTreeMap::new(),
         }
     }
 }
@@ -113,6 +116,28 @@ impl<'de> Deserialize<'de> for TierConfig {
         for (key, value) in rows {
             if key == "routing" {
                 table.routing = value.try_into().map_err(serde::de::Error::custom)?;
+                continue;
+            }
+            if key == "display" {
+                let Some(entries) = value.as_table() else {
+                    return Err(serde::de::Error::custom(
+                        "tiers.display must be a table of model names to tiers",
+                    ));
+                };
+                for (model, tier_value) in entries {
+                    if model.trim().is_empty() {
+                        return Err(serde::de::Error::custom(
+                            "tiers.display has an empty model name; remove it or name a model",
+                        ));
+                    }
+                    let Some(tier_str) = tier_value.as_str() else {
+                        return Err(serde::de::Error::custom(format!(
+                            "tiers.display.{model} must be a tier name (intern, junior, senior, principal)"
+                        )));
+                    };
+                    let tier: ModelTier = tier_str.parse().map_err(serde::de::Error::custom)?;
+                    table.display.insert(model.clone(), tier);
+                }
                 continue;
             }
             let tier: ModelTier = key
@@ -155,8 +180,14 @@ impl<'de> Deserialize<'de> for TierConfig {
 }
 
 fn unknown_key(key: &str, config_key: bool) -> String {
-    let names =
-        &["intern", "junior", "senior", "principal", "routing"][..if config_key { 5 } else { 4 }];
+    let names = &[
+        "intern",
+        "junior",
+        "senior",
+        "principal",
+        "routing",
+        "display",
+    ][..if config_key { 6 } else { 4 }];
     let nearest = names
         .iter()
         .min_by_key(|name| {
@@ -186,6 +217,10 @@ fn unknown_key(key: &str, config_key: bool) -> String {
 pub struct TierError(pub(super) String);
 
 impl TierConfig {
+    pub fn display(&self) -> &BTreeMap<String, ModelTier> {
+        &self.display
+    }
+
     pub fn tier_for_model(&self, kind: &str, model: &str) -> Option<ModelTier> {
         self.rows.iter().find_map(|(tier, row)| {
             row.iter()
@@ -299,353 +334,4 @@ impl TierConfig {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tier_lists_accept_models_without_a_native_owner() {
-        let parsed =
-            toml::from_str::<TierConfig>("junior = ['deepseek-v4.1-flash', 'sol', 'sonnet']");
-        assert!(parsed.is_ok(), "unowned models must load: {parsed:?}");
-        let table = parsed.unwrap();
-        let actual = ["opencode", "pi", "claude", "codex"].map(|family| {
-            let pick = table
-                .walk(
-                    ModelTier::Junior,
-                    &TierPreference {
-                        family: Some(family.into()),
-                        model: None,
-                    },
-                    None,
-                    |_| None,
-                    |_, _| None::<()>,
-                )
-                .unwrap();
-            (pick.kind, pick.model)
-        });
-        assert_eq!(
-            actual,
-            [
-                ("opencode".into(), "deepseek-v4.1-flash".into()),
-                ("pi".into(), "deepseek-v4.1-flash".into()),
-                ("claude".into(), "sonnet".into()),
-                ("codex".into(), "sol".into()),
-            ]
-        );
-    }
-
-    #[test]
-    fn engine_pick_ignores_the_model_owners_exhaustion() {
-        let table = TierConfig::default();
-        let pick = table
-            .walk(
-                ModelTier::Senior,
-                &TierPreference {
-                    family: Some("opencode".into()),
-                    model: None,
-                },
-                None,
-                |_| None,
-                |kind, _| (kind == "claude").then_some("exhausted"),
-            )
-            .unwrap();
-        assert_eq!(
-            (pick.kind.as_str(), pick.model.as_str()),
-            ("opencode", "opus")
-        );
-    }
-
-    #[test]
-    fn model_clients_keep_the_engine_and_judge_its_availability() {
-        let table = TierConfig {
-            routing: Routing::Fallback,
-            rows: BTreeMap::from([(
-                ModelTier::Junior,
-                ["sol", "sonnet"].map(str::to_owned).to_vec(),
-            )]),
-        };
-        let actual: Vec<_> = [
-            (Some("opencode"), None),
-            (Some("pi"), None),
-            (Some("claude"), None),
-            (Some("codex"), None),
-            (None, None),
-            (Some("opencode"), Some("sonnet")),
-        ]
-        .map(|(family, model)| {
-            let mut checked = Vec::new();
-            let pick = table.walk(
-                ModelTier::Junior,
-                &TierPreference {
-                    family: family.map(str::to_owned),
-                    model: model.map(str::to_owned),
-                },
-                None,
-                |_| None,
-                |kind, model| {
-                    checked.push((kind.to_owned(), model.to_owned()));
-                    (kind == "claude").then_some("Claude is exhausted")
-                },
-            );
-            pick.map(|pick| (pick.kind, pick.model, checked))
-                .map_err(|error| error.to_string())
-        })
-        .into();
-        let expected = [
-            ("opencode", "sol", vec![("opencode", "sol")]),
-            ("pi", "sol", vec![("pi", "sol")]),
-            ("codex", "sol", vec![("claude", "sonnet"), ("codex", "sol")]),
-            ("codex", "sol", vec![("codex", "sol")]),
-            ("codex", "sol", vec![("codex", "sol")]),
-            ("opencode", "sonnet", vec![("opencode", "sonnet")]),
-        ]
-        .map(|(kind, model, checked)| {
-            Ok((
-                kind.to_owned(),
-                model.to_owned(),
-                checked
-                    .into_iter()
-                    .map(|(kind, model)| (kind.to_owned(), model.to_owned()))
-                    .collect(),
-            ))
-        });
-        assert_eq!(actual, expected);
-    }
-
-    #[test]
-    fn walk_records_only_unbuildable_entries_ahead_of_the_pick() {
-        for (routing, spent) in [
-            (Routing::Fallback, false),
-            (Routing::Fallback, true),
-            (Routing::Off, true),
-        ] {
-            let table = TierConfig {
-                routing,
-                ..Default::default()
-            };
-            let pick = table
-                .walk(
-                    ModelTier::Senior,
-                    &TierPreference::default(),
-                    None,
-                    |kind| (kind == "claude").then_some("drop the user-only skill"),
-                    |_, _| spent.then_some("spent"),
-                )
-                .unwrap();
-            assert_eq!(pick.model, "astra");
-            assert_eq!(
-                pick.unbuildable,
-                vec![agents::TierUnbuildable {
-                    model: "opus".into(),
-                    error: "drop the user-only skill".into(),
-                }]
-            );
-            assert!(pick.skipped.is_empty());
-            let pick = table
-                .walk(
-                    ModelTier::Senior,
-                    &TierPreference {
-                        family: Some("codex".into()),
-                        ..Default::default()
-                    },
-                    None,
-                    |kind| (kind == "claude").then_some("drop the user-only skill"),
-                    |_, _| spent.then_some("spent"),
-                )
-                .unwrap();
-            assert_eq!(pick.model, "astra");
-            assert!(
-                pick.unbuildable.is_empty(),
-                "later exclusions are not moves: {pick:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn exact_preference_leaves_the_remaining_entries_in_list_order() {
-        let table: TierConfig =
-            toml::from_str("junior = []\nsenior = ['astra', 'opus', 'sonnet']").unwrap();
-        let preference = TierPreference {
-            model: Some("opus".to_owned()),
-            family: Some("claude".to_owned()),
-        };
-        let pick = table
-            .walk(
-                ModelTier::Senior,
-                &preference,
-                None,
-                |_| None,
-                |_, model| (model == "opus").then_some("spent"),
-            )
-            .unwrap();
-        assert_eq!(pick.model, "astra");
-    }
-
-    #[test]
-    fn ordered_walk_uses_preference_eligibility_and_availability() {
-        let table = TierConfig::default();
-        for (tier, model, family, expected) in [
-            (ModelTier::Senior, None, None, "opus"),
-            (ModelTier::Senior, None, Some("codex"), "astra"),
-            (ModelTier::Principal, None, Some("codex"), "fable"),
-            (ModelTier::Junior, Some("sonnet"), Some("claude"), "sonnet"),
-        ] {
-            let preference = TierPreference {
-                model: model.map(str::to_owned),
-                family: family.map(str::to_owned),
-            };
-            let pick = table.walk(tier, &preference, None, |_| None, |_, _| None::<()>);
-            assert!(pick.is_ok(), "walk must choose {expected}: {pick:?}");
-            assert_eq!(pick.unwrap().model, expected);
-        }
-        let preference = TierPreference::default();
-        let pick = table
-            .walk(
-                ModelTier::Senior,
-                &preference,
-                None,
-                |kind| (kind != "codex").then_some("cannot build Claude"),
-                |_, _| None::<()>,
-            )
-            .unwrap();
-        assert_eq!(pick.model, "astra");
-        assert_eq!(pick.used_tier, None);
-        assert!(pick.skipped.is_empty());
-        let pick = table
-            .walk(
-                ModelTier::Senior,
-                &preference,
-                None,
-                |_| None,
-                |_, model| (model != "fable").then_some("spent"),
-            )
-            .unwrap();
-        assert_eq!(pick.model, "fable");
-        assert_eq!(pick.used_tier, Some(ModelTier::Principal));
-        assert_eq!(pick.skipped.len(), 2);
-        let pick = table
-            .walk(
-                ModelTier::Senior,
-                &preference,
-                None,
-                |_| None,
-                |_, _| Some("spent"),
-            )
-            .unwrap();
-        assert_eq!(pick.model, "opus");
-        assert!(pick.skipped.is_empty());
-        assert!(
-            table
-                .walk(
-                    ModelTier::Senior,
-                    &preference,
-                    None,
-                    |_| Some("cannot build"),
-                    |_, _| None::<()>
-                )
-                .is_err()
-        );
-        let mut off = table;
-        off.routing = Routing::Off;
-        let pick = off
-            .walk(
-                ModelTier::Senior,
-                &preference,
-                None,
-                |_| None,
-                |_, _| Some("spent"),
-            )
-            .unwrap();
-        assert_eq!(pick.model, "opus");
-        assert!(pick.skipped.is_empty());
-    }
-
-    #[test]
-    fn tier_list_errors_name_the_setting_and_fix() {
-        for (source, expected) in [
-            (
-                "[senior]\nclaude = {model = 'opus'}",
-                vec!["senior", "senior = [\"opus\", \"astra\"]", "effort:"],
-            ),
-            (
-                "principle = ['fable']",
-                vec![
-                    "principle",
-                    "principal",
-                    "intern",
-                    "junior",
-                    "senior",
-                    "routing",
-                ],
-            ),
-            ("routing = 'smart'", vec!["fallback", "off"]),
-            ("senior = ['']", vec!["senior", "empty", "model"]),
-            ("junior = ['opus']", vec!["junior", "senior"]),
-        ] {
-            let result = toml::from_str::<TierConfig>(source);
-            assert!(result.is_err(), "must refuse {source}");
-            let message = result.unwrap_err().to_string();
-            for fragment in expected {
-                assert!(
-                    message.contains(fragment),
-                    "{source}: expected {fragment:?} in {message}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn ordered_tier_lists_replace_only_written_tiers() {
-        let parsed = toml::from_str::<TierConfig>(
-            "senior = ['astra', 'opus']\nprincipal = []\nrouting = 'off'",
-        );
-        assert!(parsed.is_ok(), "ordered tier lists must load: {parsed:?}");
-        let table = toml::Value::try_from(parsed.unwrap()).unwrap();
-        assert_eq!(table["senior"][0].as_str(), Some("astra"));
-        assert_eq!(table["senior"][1].as_str(), Some("opus"));
-        assert_eq!(table["principal"].as_array().unwrap().len(), 0);
-        assert_eq!(table["junior"][0].as_str(), Some("sol"));
-        assert_eq!(table["intern"][0].as_str(), Some("luna"));
-        assert_eq!(table["routing"].as_str(), Some("off"));
-    }
-
-    #[test]
-    fn tier_walk_replaces_rows_and_never_descends() {
-        let walk = |table: &TierConfig, tier, family: &str| {
-            table.walk(
-                tier,
-                &TierPreference {
-                    model: None,
-                    family: Some(family.to_owned()),
-                },
-                None,
-                |_| None,
-                |_, _| None::<()>,
-            )
-        };
-        let table: TierConfig =
-            toml::from_str("senior = ['claude-future']\nprincipal = []").unwrap();
-        let preferred = walk(&table, ModelTier::Senior, "claude").unwrap();
-        assert_eq!(
-            (&*preferred.kind, &*preferred.model),
-            ("claude", "claude-future")
-        );
-        assert!(preferred.used_tier.is_none());
-        let fallback = walk(&table, ModelTier::Senior, "codex").unwrap();
-        assert_eq!(fallback.kind, "claude");
-        assert!(fallback.used_tier.is_none());
-        assert_eq!(
-            walk(&table, ModelTier::Junior, "codex").unwrap().model,
-            "sol"
-        );
-        assert!(walk(&table, ModelTier::Principal, "claude").is_err());
-        let table: TierConfig =
-            toml::from_str("intern = []\njunior = []\nsenior = []\nprincipal = ['astra']").unwrap();
-        let up = walk(&table, ModelTier::Intern, "claude").unwrap();
-        assert_eq!((up.kind.as_str(), up.model.as_str()), ("codex", "astra"));
-        assert!(up.used_tier.is_some());
-        let empty: TierConfig =
-            toml::from_str("intern = []\njunior = []\nsenior = []\nprincipal = []").unwrap();
-        assert!(walk(&empty, ModelTier::Intern, "codex").is_err());
-    }
-}
+mod tests;

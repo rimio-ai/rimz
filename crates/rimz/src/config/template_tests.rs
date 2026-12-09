@@ -217,6 +217,37 @@ fn template_lists_capacity_override_examples() {
 }
 
 #[test]
+fn template_lists_tier_display_examples() {
+    let template = Kind::Core.template();
+    for line in [
+        "## [tiers.display]",
+        "## argon = \"principal\"",
+        "## \"deepseek-v4.1-flash\" = \"junior\"",
+    ] {
+        assert!(template.contains(line), "template must list {line}");
+    }
+    let snippet: String = template
+        .lines()
+        .skip_while(|line| *line != "## [tiers.display]")
+        .take(3)
+        .map(|line| line.strip_prefix("## ").unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, snippet).unwrap();
+    let loaded = MachineConfig::load_from(&path, &dir.path().join("agents")).unwrap();
+    assert_eq!(
+        loaded.tiers.display().get("argon"),
+        Some(&tiers::ModelTier::Principal)
+    );
+    assert_eq!(
+        loaded.tiers.display().get("deepseek-v4.1-flash"),
+        Some(&tiers::ModelTier::Junior)
+    );
+}
+
+#[test]
 fn template_lists_every_animation_role() {
     let sections = template_optional_sections(Kind::Theme.template());
     let listed: Vec<&str> = sections
