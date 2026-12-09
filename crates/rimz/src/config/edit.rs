@@ -1885,6 +1885,9 @@ fn parse_key(key: &str) -> Result<Vec<String>> {
     Ok(segments)
 }
 
+/// Validate a key for `rimz config set`. Any key that `set` or `unset` refuses gets a test in
+/// `crates/rimz/src/config/edit/tests.rs` that names its parent table key for both verbs: a test
+/// of the named key alone passes while the parent path skips the rule.
 fn validate_set_key(files: &MachineConfigFiles, path: &[String]) -> Result<()> {
     if let [root, table, rest @ ..] = path {
         let tree = match (root.as_str(), table.as_str()) {
@@ -2232,6 +2235,10 @@ fn parse_edit_value(raw: &str) -> Value {
         .unwrap_or_else(|_| Value::from(raw.to_owned()))
 }
 
+/// Parse a raw `rimz config set` value. A new config key stored as a string that a user can type
+/// as a bare number (a byte size, a duration, a budget) joins the always-string list here and
+/// gets its own branch in `validate_set_value`, pinned beside the `gc.tmp_floor_min` cases in
+/// `crates/rimz/src/config/edit/tests.rs`; otherwise `rimz config set <key> 1024` is refused.
 fn parse_set_value(path: &[String], raw: &str) -> Value {
     if matches!(path, [root, profiles, _, field] if matches!(root.as_str(), "agents" | "subagents") && profiles == "profiles" && field == "auto-compact")
         || matches!(path, [root, child, _] if root == "accounts" && child == "use")
