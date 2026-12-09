@@ -18573,3 +18573,165 @@ fn live_team_readd_joins_present_members_lane_over_caller_lane() {
          caller's `#other` lane"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn agents_launch_records_shell_and_palette_history_and_skips_agent_callers() {
+    let env = Env::new();
+    assert!(init_launch_repo(&env.project_root));
+    env.install_agent_hooks("claude");
+    crate::common::trust_claude_project(&env, &env.project_root);
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n",
+    )
+    .unwrap();
+    let workspace = env.resolve_workspace(&env.project_root);
+    env.store().record_workspace(&workspace).unwrap();
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Worker\nharness: claude\ntools: []",
+        "",
+    );
+    let bin = env.home_root.join("fake-claude-bin");
+    crate::common::write_path_shim(&bin, "claude", "exit 0");
+
+    // Seed a live agent caller in the room for the agent-caller exclusion check.
+    let caller_obs = AgentLifecycleObservation {
+        agent_name: Some("caller".to_owned()),
+        pane_id: Some(rimz::ids::PaneId::parse("zellij:terminal_3").unwrap()),
+        runtime_owner: Some(rimz::pane::RuntimeOwner::new(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            "caller-sess",
+            env.agent_owner_pid(),
+            None,
+        )),
+        worktree_path: Some(env.project_root.display().to_string()),
+        ..AgentLifecycleObservation::new(Some("caller-sess".into()), LifecycleSignal::Registered)
+    };
+    env.store()
+        .append_event(&EventEnvelope::agent_lifecycle(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            "claude",
+            "SessionStart",
+            &caller_obs,
+        ))
+        .unwrap();
+
+    let history_path = rimz::disk::paths::launch_history_path_under(&env.rimz_home());
+    assert!(!history_path.exists());
+
+    let run_launch = |extra_env: &[(&str, &str)], log_name: &str| {
+        let mut command = env.rimz();
+        command
+            .current_dir(&env.project_root)
+            .args(["--mux", "zellij", "agents", "worker"])
+            .env("PATH", path_with_front(&bin))
+            .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+            .env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.1")
+            .env("RIMZ_TEST_ZELLIJ_LOG", env.home_root.join(log_name))
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{} [Created 1s ago]\n", workspace.session_name),
+            );
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
+        let out = command.bounded_output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "{log_name}: launch failed\nstdout={stdout}\nstderr={stderr}"
+        );
+    };
+    let starting_launches = || {
+        env.store()
+            .read_events()
+            .unwrap()
+            .into_iter()
+            .filter(|event| {
+                matches!(
+                    event.kind(),
+                    EventKind::AgentLaunch(payload) if payload.state == AgentLaunchState::Starting
+                )
+            })
+            .count()
+    };
+    let read_history = || -> serde_json::Value {
+        let raw = std::fs::read_to_string(&history_path).unwrap_or_else(|err| {
+            panic!("reading {}: {err}", history_path.display());
+        });
+        serde_json::from_str(&raw).unwrap_or_else(|err| panic!("decoding {raw}: {err}"))
+    };
+
+    // 1. Plain shell `rimz agents worker` opens and records one shell hit.
+    run_launch(&[], "shell-launch.log");
+    assert_eq!(starting_launches(), 1);
+    let after_shell = read_history();
+    assert_eq!(after_shell["version"], 1, "{after_shell}");
+    assert_eq!(
+        after_shell["combinations"].as_array().map(Vec::len),
+        Some(1),
+        "{after_shell}"
+    );
+    assert_eq!(
+        after_shell["combinations"][0]["key"]["profile"], "worker",
+        "{after_shell}"
+    );
+    assert_eq!(after_shell["combinations"][0]["count"], 1, "{after_shell}");
+    assert_eq!(
+        after_shell["combinations"][0]["by_origin"],
+        serde_json::json!({ "palette": 0, "shell": 1 }),
+        "{after_shell}"
+    );
+
+    // 2. Same launch with `RIMZ_PALETTE_LAUNCH=1` records a palette hit.
+    run_launch(
+        &[(rimz::launch_history::PALETTE_LAUNCH_ENV, "1")],
+        "palette-launch.log",
+    );
+    assert_eq!(starting_launches(), 2);
+    let after_palette = read_history();
+    assert_eq!(
+        after_palette["combinations"].as_array().map(Vec::len),
+        Some(1),
+        "{after_palette}"
+    );
+    assert_eq!(
+        after_palette["combinations"][0]["count"], 2,
+        "{after_palette}"
+    );
+    assert_eq!(
+        after_palette["combinations"][0]["by_origin"],
+        serde_json::json!({ "palette": 1, "shell": 1 }),
+        "{after_palette}"
+    );
+
+    // 3. Same launch from an agent caller's environment opens cleanly and records nothing.
+    run_launch(
+        &[
+            ("RIMZ_AGENT_ID", "caller-sess"),
+            ("RIMZ_AGENT_KIND", "claude"),
+        ],
+        "agent-caller-launch.log",
+    );
+    assert_eq!(
+        starting_launches(),
+        3,
+        "agent-caller launch must actually open"
+    );
+    let after_agent = read_history();
+    assert_eq!(
+        after_agent["combinations"][0]["count"], 2,
+        "agent-caller launch must not increment count: {after_agent}"
+    );
+    assert_eq!(
+        after_agent["combinations"][0]["by_origin"],
+        serde_json::json!({ "palette": 1, "shell": 1 }),
+        "agent-caller launch must not increment origin counts: {after_agent}"
+    );
+}
