@@ -141,25 +141,7 @@ pub(super) fn run(args: ExplainArgs, globals: &GlobalFlags) -> Result<()> {
         )?;
         warnings.extend(finalized.warnings.iter().map(ToString::to_string));
         let resolved = finalized.resolved;
-        let count = resolved.layout.agent_cells().count();
-        let cell_count: usize = resolved
-            .layout
-            .columns
-            .iter()
-            .map(|column| column.rows.len())
-            .sum();
-        if count != 1 || cell_count != 1 {
-            bail!(
-                "explain describes one agent; `{}` is a {}-cell layout — name a profile or <team>.<role>",
-                args.target,
-                cell_count
-            );
-        }
-        let cell = resolved
-            .layout
-            .agent_cells()
-            .next()
-            .expect("one agent cell was required");
+        let cell = single_agent_cell(&resolved.layout, &args.target, "explain describes")?;
         let projection = store
             .as_ref()
             .map(|store| store.runtime_projection(rimz::RuntimeScope::Audit))
@@ -854,6 +836,25 @@ fn mcp_arguments(argv: &[String]) -> Vec<(&str, &str)> {
         }
     }
     arguments
+}
+
+/// Require that a resolved layout holds exactly one cell and that cell is an agent cell.
+pub(super) fn single_agent_cell<'a>(
+    layout: &'a rimz::harness::spec::LayoutSpec,
+    target: &str,
+    action: &str,
+) -> Result<&'a rimz::harness::spec::AgentCell> {
+    let count = layout.agent_cells().count();
+    let cell_count: usize = layout.columns.iter().map(|column| column.rows.len()).sum();
+    if count != 1 || cell_count != 1 {
+        bail!(
+            "{action} one agent; `{target}` is a {cell_count}-cell layout — name a profile or <team>.<role>"
+        );
+    }
+    Ok(layout
+        .agent_cells()
+        .next()
+        .expect("count == 1 guaranteed one agent cell"))
 }
 
 fn validate_target_overrides(args: &ExplainArgs) -> Result<()> {

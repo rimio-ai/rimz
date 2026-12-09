@@ -11,7 +11,7 @@ use clap::Parser;
 use rimz::config::LaunchKind;
 use rimz::harness::schedule::TaskLaunch;
 
-use super::{Cli, ColorWhen, Subcmd};
+use super::{Cli, Subcmd};
 
 /// Where a task's fires launch, as the launching command's check needs it.
 pub(super) struct LoopLaunchPlace<'a> {
@@ -140,17 +140,7 @@ fn check_parsed(launch: &TaskLaunch, place: &LoopLaunchPlace<'_>) -> Result<Loop
 /// A launch's tail sets none of the root's global flags: the fire runs in its own checkout,
 /// with the room's own backend.
 fn refuse_global_flags(cli: &Cli) -> Result<()> {
-    let global = &cli.global;
-    let set = [
-        (global.mux.is_some(), "--mux"),
-        (global.zellij, "--zellij"),
-        (global.tmux, "--tmux"),
-        (global.root.is_some(), "--root"),
-        (global.color != ColorWhen::Auto, "--color"),
-    ]
-    .into_iter()
-    .find_map(|(set, flag)| set.then_some(flag));
-    if let Some(flag) = set {
+    if let Some(flag) = cli.global.first_set_flag() {
         bail!("the tail sets the global flag {flag}; a fire launches in its own checkout's room");
     }
     Ok(())
