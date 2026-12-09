@@ -276,8 +276,9 @@ impl AnswerActions {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn supports_any(&self) -> bool {
+    /// Whether the adapter answers at least one ask kind from the shell.
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn supports_any(&self) -> bool {
         self.permission.is_some() || self.plan_approval.is_some() || self.question.is_some()
     }
 

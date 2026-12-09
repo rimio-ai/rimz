@@ -2857,7 +2857,7 @@ impl AgentState {
     /// Whether this kind reports durable turn starts through a native hook.
     pub(crate) fn has_native_turn_started(&self) -> bool {
         super::spec_by_kind(self.kind.as_str())
-            .is_some_and(|spec| spec.lifecycle_hooks.turn_started.is_native())
+            .is_some_and(|spec| spec.capabilities.native_signals.turn_started)
     }
 
     /// Minimal test fixture with stable identity fields and empty enrichment.

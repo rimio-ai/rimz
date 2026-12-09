@@ -1789,6 +1789,7 @@ pub enum HookCoverage {
 }
 
 impl HookCoverage {
+    #[cfg(test)]
     pub const fn is_native(self) -> bool {
         matches!(self, Self::Native { .. })
     }
@@ -2057,12 +2058,24 @@ impl HookContextReply {
     }
 }
 
-/// Operational policy that cannot be derived from integration coverage.
+/// Static operational policy and runtime capability facts declared by each adapter.
 ///
 /// A new field also takes a row in the capabilities table of `docs/internals/agents/adapter.md`
 /// and a place in the derived spec table of `docs/internals/agents/plugin.md`.
 #[derive(Clone, Copy, Debug)]
 pub struct Capabilities {
+    /// Whether the adapter reports session start and turn boundaries so RimZ
+    /// can track turns across hooks, timers, and workflow runs.
+    pub turn_lifecycle: TurnLifecycleReadiness,
+    /// Which runtime-read lifecycle signals arrive from a native provider event
+    /// rather than a derived source or not at all.
+    pub native_signals: NativeLifecycleSignals,
+    /// RimZ observes the agent's compactions (natively or derived), so soft
+    /// compaction can track whether a reminder led to a compaction.
+    pub observes_compaction: bool,
+    /// RimZ reads the agent's live context fill (from hooks, statuslines,
+    /// transcripts, or plugin context declarations).
+    pub reads_live_context: bool,
     /// The reply shape when the agent accepts additive model context in a
     /// native hook reply; `None` when it has no such channel.
     pub hook_context: Option<HookContextReply>,
@@ -2121,6 +2134,42 @@ pub struct Capabilities {
     /// Whether the provider records each turn's model request as it starts, which the
     /// sidebar reads to tell a turn that reached the model from one held in the pane.
     pub request_start_record: RequestStartRecord,
+}
+
+/// Whether an adapter reports session start and turn boundaries so RimZ can
+/// track turns across hooks, timers, and workflow runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnLifecycleReadiness {
+    /// The adapter reports session start and every turn boundary.
+    Ready,
+    /// Required lifecycle reporting is missing; `reason` is the user-facing
+    /// gap shown in preflight refusals and plugin capability views.
+    Unavailable { reason: &'static str },
+}
+
+impl TurnLifecycleReadiness {
+    /// Whether the adapter reports session start and turn boundaries.
+    pub const fn is_ready(self) -> bool {
+        matches!(self, Self::Ready)
+    }
+}
+
+/// Which runtime-read lifecycle signals arrive from a native provider event.
+///
+/// Covers only the five signals runtime policy reads; display checklists keep
+/// their own full lifecycle-hook annotations on [`AgentSpec::lifecycle_hooks`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NativeLifecycleSignals {
+    /// A native provider hook reports each turn start.
+    pub turn_started: bool,
+    /// A native provider hook reports each turn end.
+    pub turn_ended: bool,
+    /// A native provider hook reports tool use.
+    pub tool_used: bool,
+    /// A native provider hook reports blocking user prompts.
+    pub awaiting_input: bool,
+    /// A native provider hook reports compaction completion.
+    pub compaction_ended: bool,
 }
 
 /// A provider's own record of a turn's model request starting, read from its local

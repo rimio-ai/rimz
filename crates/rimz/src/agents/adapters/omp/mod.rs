@@ -363,6 +363,16 @@ static OMP_DESCRIPTOR: AgentSpec = AgentSpec {
         blocking: &[("ask", AskKind::Question)],
     },
     capabilities: definition::Capabilities {
+        turn_lifecycle: definition::TurnLifecycleReadiness::Ready,
+        native_signals: definition::NativeLifecycleSignals {
+            turn_started: true,
+            turn_ended: true,
+            tool_used: true,
+            awaiting_input: true,
+            compaction_ended: true,
+        },
+        observes_compaction: true,
+        reads_live_context: true,
         hook_context: None,
         prompt_context: false,
         native_ask_ui: true,

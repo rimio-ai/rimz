@@ -33,8 +33,9 @@ use serde_json::json;
 
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    HookContextReply, HookCoverage, LifecycleAnnotations, LocalSessionDiscovery, PlanLabel,
-    RemoteControlCapability, RequestStartRecord, ThreadKey, ToolClassification, UserCoverage,
+    HookContextReply, HookCoverage, LifecycleAnnotations, LocalSessionDiscovery,
+    NativeLifecycleSignals, PlanLabel, RemoteControlCapability, RequestStartRecord, ThreadKey,
+    ToolClassification, TurnLifecycleReadiness, UserCoverage,
 };
 use super::hook_types::{HookEventSpec, decode_catalog_hook};
 use super::lifecycle::{LifecycleSignal, ToolEffect};
@@ -75,6 +76,16 @@ static COPILOT_DESCRIPTOR: AgentSpec = AgentSpec {
         blocking: &[("ask_user", AskKind::Question)],
     },
     capabilities: Capabilities {
+        turn_lifecycle: TurnLifecycleReadiness::Ready,
+        native_signals: NativeLifecycleSignals {
+            turn_started: true,
+            turn_ended: true,
+            tool_used: true,
+            awaiting_input: true,
+            compaction_ended: false,
+        },
+        observes_compaction: true,
+        reads_live_context: true,
         hook_context: Some(HookContextReply::TopLevel {
             event: "postToolUse",
             key: "additionalContext",

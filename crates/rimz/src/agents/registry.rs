@@ -24,7 +24,7 @@ use super::adapters::opencode::OpencodeAdapter;
 use super::adapters::pi::PiAdapter;
 use super::adapters::qoder::QoderAdapter;
 use super::adapters::qwen::QwenAdapter;
-use super::definition::{AgentDefinition, AgentSpec, ConcernCoverage, IntegrationConcern};
+use super::definition::{AgentDefinition, AgentSpec};
 use super::{AgentErr, AgentState, Result};
 use crate::config::HarnessConfig;
 use crate::ids::AgentSessionId;
@@ -417,7 +417,7 @@ pub fn auto_compact_enforcer(definition: &AgentDefinition) -> Option<AutoCompact
     .then_some(AutoCompactEnforcer::Rimz)
 }
 
-/// Derive reminder participation from the adapter's declared compact recipe and coverage.
+/// Derive reminder participation from the adapter's declared compact recipe and capabilities.
 pub fn soft_compact_skip(definition: &AgentDefinition) -> Option<SoftCompactSkip> {
     if !definition
         .plan_compact(super::CompactRequest::Plain)
@@ -425,19 +425,14 @@ pub fn soft_compact_skip(definition: &AgentDefinition) -> Option<SoftCompactSkip
     {
         return Some(SoftCompactSkip::NoCompactCommand);
     }
-    if matches!(
-        definition.concern_coverage(IntegrationConcern::Compaction),
-        ConcernCoverage::Unsupported { .. }
-    ) {
+    let caps = &definition.spec().capabilities;
+    if !caps.observes_compaction {
         return Some(SoftCompactSkip::NoCompactionSignal);
     }
-    if matches!(
-        definition.concern_coverage(IntegrationConcern::ContextUsage),
-        ConcernCoverage::Unsupported { .. }
-    ) {
+    if !caps.reads_live_context {
         return Some(SoftCompactSkip::NoLiveContextReading);
     }
-    if !definition.spec().lifecycle_hooks.turn_started.is_native() {
+    if !caps.native_signals.turn_started {
         return Some(SoftCompactSkip::NoTurnStartHook);
     }
     None

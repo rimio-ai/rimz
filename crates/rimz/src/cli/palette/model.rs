@@ -162,7 +162,7 @@ impl<'a> Roster<'a> {
                 definition
                     .plan_compact(CompactRequest::Plain)
                     .is_available()
-                    && definition.spec().lifecycle_hooks.turn_started.is_native()
+                    && definition.spec().capabilities.native_signals.turn_started
             }),
         }
     }

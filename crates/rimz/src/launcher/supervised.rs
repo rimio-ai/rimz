@@ -989,7 +989,7 @@ fn preflight_agent(
     let definition = adapter.spec();
     let kind = definition.kind;
     let login_env = login.env(&crate::agents::ambient_env());
-    match preflight_hooks(adapter, &login_env, TurnLifecycleNeed::Wired) {
+    match preflight_hooks(adapter, &login_env, TurnLifecycleNeed::Required) {
         Ok(()) => {}
         Err(HookPreflightErr::TurnLifecycleUnsupported { reason }) => bail!(
             "`rimz agents -p` cannot supervise {kind}: a verified executable turn-lifecycle signal is required; {}",

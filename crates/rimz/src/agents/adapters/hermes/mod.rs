@@ -8,8 +8,9 @@ use super::*;
 use crate::agents::capabilities::*;
 use crate::agents::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    HookCoverage, LifecycleAnnotations, LocalSessionDiscovery, PlanLabel, RemoteControlCapability,
-    RequestStartRecord, ThreadKey, ToolClassification, UserCoverage,
+    HookCoverage, LifecycleAnnotations, LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel,
+    RemoteControlCapability, RequestStartRecord, ThreadKey, ToolClassification,
+    TurnLifecycleReadiness, UserCoverage,
 };
 use crate::agents::hook_types::{HookEventSpec, SessionSource, decode_catalog_hook};
 use crate::ids::AgentSessionId;
@@ -41,6 +42,16 @@ static HERMES_SPEC: AgentSpec = AgentSpec {
         blocking: &[],
     },
     capabilities: Capabilities {
+        turn_lifecycle: TurnLifecycleReadiness::Ready,
+        native_signals: NativeLifecycleSignals {
+            turn_started: true,
+            turn_ended: true,
+            tool_used: true,
+            awaiting_input: false,
+            compaction_ended: false,
+        },
+        observes_compaction: false,
+        reads_live_context: true,
         hook_context: None,
         prompt_context: false,
         native_ask_ui: true,

@@ -662,30 +662,18 @@ fn preflight_hooks_turn_lifecycle_pins_plugin_fixtures() {
             Err(HookPreflightErr::TurnLifecycleUnsupported { reason }) => Err(reason),
             Err(other) => panic!("unexpected preflight error for {need:?}: {other:?}"),
         };
-    let needs = [
-        TurnLifecycleNeed::None,
-        TurnLifecycleNeed::NotUnsupported,
-        TurnLifecycleNeed::Wired,
-    ];
+    let needs = [TurnLifecycleNeed::None, TurnLifecycleNeed::Required];
     for need in needs {
         assert_eq!(check(&full, need), Ok(()), "full {need:?}");
     }
     assert_eq!(check(&minimal, TurnLifecycleNeed::None), Ok(()));
     assert_eq!(
-        check(&minimal, TurnLifecycleNeed::NotUnsupported),
-        Err(minimal_reason.clone())
-    );
-    assert_eq!(
-        check(&minimal, TurnLifecycleNeed::Wired),
+        check(&minimal, TurnLifecycleNeed::Required),
         Err(minimal_reason)
     );
     assert_eq!(check(&start_only, TurnLifecycleNeed::None), Ok(()));
     assert_eq!(
-        check(&start_only, TurnLifecycleNeed::NotUnsupported),
-        Err(start_only_reason.clone())
-    );
-    assert_eq!(
-        check(&start_only, TurnLifecycleNeed::Wired),
+        check(&start_only, TurnLifecycleNeed::Required),
         Err(start_only_reason)
     );
 }

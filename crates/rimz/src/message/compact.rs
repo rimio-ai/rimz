@@ -223,7 +223,7 @@ pub fn compact_agent(
         .plan_compact(crate::agents::CompactRequest::Plain)
         .recipe()
         .with_context(|| format!("{} has no native compaction command", agent.kind))?;
-    if !definition.spec().lifecycle_hooks.turn_started.is_native() {
+    if !definition.spec().capabilities.native_signals.turn_started {
         bail!(
             "{} reports no durable turn starts, so RimZ cannot guarantee a compaction never follows a compaction; compact it in its own pane",
             agent.kind

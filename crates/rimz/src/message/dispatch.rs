@@ -14,7 +14,7 @@ use jiff::Timestamp;
 
 use crate::Store;
 use crate::address::{AddressContext, TargetErr};
-use crate::agents::{AgentState, AgentStatus, HookCoverage};
+use crate::agents::{AgentState, AgentStatus};
 use crate::config::effective::SmartCompactSeat;
 use crate::config::{HarnessConfig, MachineConfig, ProfilesConfig, TeamsConfig};
 use crate::harness::auto_continue::CardStatus;
@@ -1181,10 +1181,9 @@ impl DispatchState<'_> {
     }
 }
 
-/// Moves each target whose kind lacks a native `turn_start` hook (`HookCoverage::Derived` or
-/// `HookCoverage::Absent`) out of `targets` and into `missed`, and returns the last refusal: no
-/// hook acknowledges the pane write, so the record would stay unconfirmed and be typed again on
-/// every retry.
+/// Moves each target whose kind lacks a native `turn_started` signal out of `targets` and into
+/// `missed`, and returns the last refusal: no hook acknowledges the pane write, so the record
+/// would stay unconfirmed and be typed again on every retry.
 fn drop_unacknowledged_targets(
     targets: &mut Vec<ResolvedTarget>,
     snapshot: &SidebarSnapshot,
@@ -1200,13 +1199,11 @@ fn drop_unacknowledged_targets(
         let Some(spec) = kind.and_then(|kind| crate::agents::spec_by_kind(kind.as_str())) else {
             return true;
         };
-        let err = match spec.lifecycle_hooks.turn_started {
-            HookCoverage::Native { .. } => return true,
-            HookCoverage::Derived { .. } | HookCoverage::Absent { .. } => {
-                DispatchErr::NoTurnStartEvent {
-                    kind: spec.kind_id(),
-                }
-            }
+        if spec.capabilities.native_signals.turn_started {
+            return true;
+        }
+        let err = DispatchErr::NoTurnStartEvent {
+            kind: spec.kind_id(),
         };
         missed.push((target.label(snapshot), err.to_string()));
         refusal = Some(err);
@@ -1715,7 +1712,7 @@ fn preflight_queue_hooks(agent: &AgentState, login_env: &BTreeMap<String, String
     match crate::agents::preflight_hooks(
         adapter,
         login_env,
-        crate::agents::TurnLifecycleNeed::NotUnsupported,
+        crate::agents::TurnLifecycleNeed::Required,
     ) {
         Ok(()) => Ok(()),
         Err(crate::agents::HookPreflightErr::HooksMissing) => Err(DispatchErr::HooksMissing {

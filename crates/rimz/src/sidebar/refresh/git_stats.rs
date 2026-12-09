@@ -347,7 +347,7 @@ pub(super) fn hot_worktree_paths(snapshot: &SidebarSnapshot) -> BTreeMap<String,
         };
         let tool_hooked = agents.all(|row| {
             crate::agents::spec_by_kind(&row.name)
-                .is_some_and(|spec| spec.lifecycle_hooks.tool_used.is_native())
+                .is_some_and(|spec| spec.capabilities.native_signals.tool_used)
         });
         let activity = paths.entry(path).or_insert(HotWorktree {
             latest_activity_ms: 0,
