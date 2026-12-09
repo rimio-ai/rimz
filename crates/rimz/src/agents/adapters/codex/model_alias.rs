@@ -331,10 +331,22 @@ pub(super) fn resolve(
     })
 }
 
-pub(super) fn known_model(paths: &RuntimePaths, login: &LoginKey, id: &str) -> Option<bool> {
+#[cfg(test)]
+fn known_model(paths: &RuntimePaths, login: &LoginKey, id: &str) -> Option<bool> {
+    use crate::agents::capabilities::LaunchCapability as _;
+    super::CodexAdapter.known_catalog_model(paths, login, id)
+}
+
+pub(super) fn cached_catalog(
+    paths: &RuntimePaths,
+    login: &LoginKey,
+) -> Option<crate::agents::capabilities::CachedModelCatalog> {
     CatalogCache::read(&paths.shared_model_catalog_path(login))
         .filter(|cache| cache.fetched_at != 0)
-        .map(|cache| cache.catalog.iter().any(|entry| entry.id == id))
+        .map(|cache| crate::agents::capabilities::CachedModelCatalog {
+            entries: cache.catalog,
+            targets: cache.targets,
+        })
 }
 
 #[cfg(test)]

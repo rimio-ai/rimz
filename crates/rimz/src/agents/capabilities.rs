@@ -904,10 +904,21 @@ pub trait LaunchCapability: CoreCapability {
     /// Cache-only membership check. An absent catalog is not evidence of absence.
     fn known_catalog_model(
         &self,
+        paths: &crate::RuntimePaths,
+        login: &crate::ids::LoginKey,
+        id: &str,
+    ) -> Option<bool> {
+        self.cached_model_catalog(paths, login)
+            .map(|cached| cached.entries.iter().any(|entry| entry.id == id))
+    }
+
+    /// Cache-only read of the account's persisted model catalog and alias targets.
+    /// Performs no network call, process spawn, or lock.
+    fn cached_model_catalog(
+        &self,
         _paths: &crate::RuntimePaths,
         _login: &crate::ids::LoginKey,
-        _id: &str,
-    ) -> Option<bool> {
+    ) -> Option<CachedModelCatalog> {
         None
     }
 
@@ -1255,13 +1266,20 @@ pub struct ModelAliasRequest<'a> {
     pub paths: &'a crate::RuntimePaths,
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModelCatalogEntry {
     pub id: String,
     pub hidden: bool,
     pub upgrade: Option<String>,
     #[serde(rename = "supportedReasoningEfforts")]
     pub efforts: Vec<String>,
+}
+
+/// Persisted account-scoped model catalog snapshot read without network, process spawn, or lock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CachedModelCatalog {
+    pub entries: Vec<ModelCatalogEntry>,
+    pub targets: BTreeMap<String, String>,
 }
 
 #[derive(Debug, thiserror::Error)]

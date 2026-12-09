@@ -626,6 +626,39 @@ impl LaunchSpec {
             })
     }
 
+    /// Model-specific effort ceiling from the catalog entry's `max_effort` or a matching
+    /// `foreign_prefixes` rule, if any.
+    pub(super) fn effort_ceiling(self, model: Option<&str>) -> Option<&'static str> {
+        let model = model?;
+        self.definitions
+            .models
+            .iter()
+            .find(|entry| entry.name == model || entry.id == model)
+            .and_then(|entry| entry.max_effort)
+            .or_else(|| {
+                self.definitions
+                    .foreign_prefixes
+                    .iter()
+                    .find(|(prefix, _)| model.starts_with(prefix))
+                    .map(|(_, ceiling)| *ceiling)
+            })
+    }
+
+    /// What `max` effort launches as when the kind's checked effort list lacks `max`:
+    /// the catalog entry's ceiling, else its foreign prefix's, else the list's highest level.
+    pub(super) fn max_effort_runs_as(self, model: Option<&str>) -> Option<&'static str> {
+        let Some(StaticPresetMatcher::ValueFlag { values, .. }) =
+            self.static_preset_matcher(PresetField::Effort)
+        else {
+            return None;
+        };
+        if values.contains(&"max") {
+            return None;
+        }
+        self.effort_ceiling(model)
+            .or_else(|| values.last().copied())
+    }
+
     /// Launch `max` effort at `model`'s highest level when the kind's effort list lacks
     /// `max`: the catalog entry's ceiling, else its foreign prefix's, else the list's highest
     /// level.
@@ -634,31 +667,10 @@ impl LaunchSpec {
         preset: &mut LaunchPreset,
         model: Option<&str>,
     ) -> Option<SkippedPresetField> {
-        let Some(StaticPresetMatcher::ValueFlag { values, .. }) =
-            self.static_preset_matcher(PresetField::Effort)
-        else {
-            return None;
-        };
-        if preset.effort.as_deref() != Some("max") || values.contains(&"max") {
+        if preset.effort.as_deref() != Some("max") {
             return None;
         }
-        let level = model
-            .and_then(|model| {
-                self.definitions
-                    .models
-                    .iter()
-                    .find(|entry| entry.name == model || entry.id == model)
-            })
-            .and_then(|entry| entry.max_effort)
-            .or_else(|| {
-                let model = model?;
-                self.definitions
-                    .foreign_prefixes
-                    .iter()
-                    .find(|(prefix, _)| model.starts_with(prefix))
-                    .map(|(_, ceiling)| *ceiling)
-            })
-            .or_else(|| values.last().copied())?;
+        let level = self.max_effort_runs_as(model)?;
         let value = preset.effort.replace(level.to_owned())?;
         Some(SkippedPresetField::EffortLowered { value, level })
     }
@@ -825,6 +837,10 @@ pub(super) struct DefinitionModel {
     pub max_effort: Option<&'static str>,
     /// Whether an effort may launch with this model; when false, any effort is skipped.
     pub takes_effort: bool,
+    /// Built-in display tier for the model catalog when the model is not in a `[tiers]` row.
+    /// Models in `TierConfig::default()` rows leave this `None` and fall back to their default
+    /// row.
+    pub display_tier: Option<crate::config::tiers::ModelTier>,
 }
 
 /// Renders a tools list, plus provider tool names to append, each once.

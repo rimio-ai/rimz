@@ -522,6 +522,7 @@ const fn definition_model(
         effort,
         max_effort: None,
         takes_effort: true,
+        display_tier: None,
     }
 }
 
