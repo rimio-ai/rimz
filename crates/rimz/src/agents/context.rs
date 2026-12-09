@@ -1154,20 +1154,26 @@ pub struct AgentTokenUsage {
 }
 
 impl AgentTokenUsage {
+    /// Input-side token sum (`input + cache_creation + cache_read`) of
+    /// [`Self::current_usage`], or `None` when no per-call breakdown is
+    /// present.
+    pub(in crate::agents) fn current_usage_input_tokens(&self) -> Option<u64> {
+        let usage = self.current_usage.as_ref()?;
+        Some(
+            usage.input_tokens.unwrap_or(0)
+                + usage.cache_creation_input_tokens.unwrap_or(0)
+                + usage.cache_read_input_tokens.unwrap_or(0),
+        )
+    }
+
     /// Tokens currently occupying the context window — the provider-reported
     /// scalar when available, else the latest API response's
     /// `input + cache_creation + cache_read`. This is the numerator
     /// [`AgentTokenUsage::used_percentage`] scales (output joins the window only
     /// next turn). `None` before the first measurement clears the breakdown.
     pub(crate) fn used_tokens(&self) -> Option<u64> {
-        self.current_context_tokens.or_else(|| {
-            let usage = self.current_usage.as_ref()?;
-            Some(
-                usage.input_tokens.unwrap_or(0)
-                    + usage.cache_creation_input_tokens.unwrap_or(0)
-                    + usage.cache_read_input_tokens.unwrap_or(0),
-            )
-        })
+        self.current_context_tokens
+            .or_else(|| self.current_usage_input_tokens())
     }
 }
 

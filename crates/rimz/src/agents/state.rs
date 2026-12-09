@@ -2041,10 +2041,14 @@ pub struct AgentState {
     /// old message events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_compact_command_tokens: Option<u64>,
-    /// Lifecycle-rail occupancy the latest completed compaction retired. A
-    /// later reading with this occupancy is the pre-compaction measurement read
-    /// again, so the fold and the sidecar join withhold it; the next completed
-    /// compaction that retires a known reading replaces it.
+    /// Occupancy the latest completed compaction retired (from carried
+    /// lifecycle usage, else the close event's store-stamped
+    /// `retired_context_tokens`). A later reading with this occupancy is the
+    /// pre-compaction measurement read again, so the fold and the sidecar join
+    /// withhold it (on a kind declaring `Capabilities::context_lags_compaction`,
+    /// the sidecar join also withholds a reading whose `current_usage` input
+    /// sum equals it); the next completed compaction that retires a known
+    /// reading replaces it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retired_context_tokens: Option<u64>,
     /// A compaction retired the carried usage and only compaction ends have
@@ -3958,21 +3962,26 @@ impl AgentState {
     }
 
     /// Join a stored context sidecar onto this row; every sidecar attach goes
-    /// through here. A sidecar whose occupancy is the reading the latest
-    /// completed compaction retired was measured before the close, so the
-    /// attached copy drops its current-window fields and keeps the window
-    /// size and session counters. While awaiting a real post-compaction
-    /// reading, it also withholds bare percentages and zero token readings.
-    /// The sidecar file and fold-owned measurement flag are not rewritten.
+    /// through here. A sidecar whose occupancy (`used_tokens()`) is the reading
+    /// the latest completed compaction retired (or, on a kind declaring
+    /// `Capabilities::context_lags_compaction`, whose `current_usage` input sum
+    /// matches it) was measured before the close, so the attached copy drops
+    /// its current-window fields and keeps the window size and session
+    /// counters. While awaiting a real post-compaction reading, it also
+    /// withholds bare percentages and zero token readings. The sidecar file and
+    /// fold-owned measurement flag are not rewritten.
     pub(crate) fn attach_context(&mut self, context: Option<AgentContext>) {
         self.context = context;
         let Some(tokens) = self.context.as_mut().and_then(|c| c.tokens.as_mut()) else {
             return;
         };
         let used = tokens.used_tokens();
-        if (self.retired_context_tokens.is_some() && used == self.retired_context_tokens)
-            || (self.compacted_unmeasured && used.is_none_or(|used| used == 0))
-        {
+        let retired = self.retired_context_tokens.is_some()
+            && (used == self.retired_context_tokens
+                || (tokens.current_usage_input_tokens() == self.retired_context_tokens
+                    && super::spec_by_kind(self.kind.as_str())
+                        .is_some_and(|spec| spec.capabilities.context_lags_compaction)));
+        if retired || (self.compacted_unmeasured && used.is_none_or(|used| used == 0)) {
             tokens.used_percentage = None;
             tokens.remaining_percentage = None;
             tokens.current_context_tokens = None;

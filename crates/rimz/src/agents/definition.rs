@@ -2098,7 +2098,8 @@ pub struct Capabilities {
     /// The provider's context sidecar keeps its pre-compaction occupancy
     /// reading across a compaction until a later turn updates it, so the store
     /// stamps that reading onto a usage-retiring close event for the fold to
-    /// retire.
+    /// retire, and `AgentState::attach_context` also withholds a sidecar whose
+    /// `current_usage` input sum matches that retired value.
     pub context_lags_compaction: bool,
     /// Lifecycle hook events report context fill during the turn, so the
     /// smart-compaction reminder's repeat guard requires a fold-observed
