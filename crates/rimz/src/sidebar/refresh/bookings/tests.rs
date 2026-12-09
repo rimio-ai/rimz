@@ -57,13 +57,27 @@ fn launching(words: &[&str], root: &Path) -> TaskEntry {
 }
 
 fn reading() -> TaskReading {
+    let now = Timestamp::UNIX_EPOCH.to_zoned_datetime(jiff::tz::TimeZone::UTC);
     TaskReading {
+        id: None,
+        run_dir: PathBuf::new(),
+        timing: crate::harness::schedule::TaskTiming::evaluate(
+            &crate::harness::schedule::parse_trigger("t", &TaskEntry::default()),
+            TaskSource::Config,
+            None,
+            None,
+            &now,
+        ),
+        resets: BTreeMap::new(),
         attention: None,
         fired: false,
         blocking: None,
         unmet: Vec::new(),
         launch: None,
-        next_fire: None,
+        in_progress: None,
+        strikes: 0,
+        watcher_pid: None,
+        watcher_lost: false,
     }
 }
 
