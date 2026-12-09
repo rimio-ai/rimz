@@ -12,6 +12,8 @@ use crate::cli::palette::Mode;
 use crate::cli::palette::launch::{Place, PlaceOption, Step};
 use crate::cli::palette::model::{CommandGroup, Effect, Entry, PaletteState};
 
+const NO_PANE_DETAIL: &str = "no pane · Enter reopens it in its parent's subagent zone";
+
 struct PaneCursor {
     x: u16,
     y: u16,
@@ -66,27 +68,12 @@ impl PaneCursor {
         if !self.has_space() {
             return;
         }
-        let mut segments = vec![StyledSeg {
-            text: primary,
-            style: theme.title(),
-            match_style: None,
-            indices: &[],
-        }];
+        let mut segments = vec![StyledSeg::plain(primary, theme.title())];
         if let Some((sec_text, sec_style)) = secondary
             && !sec_text.is_empty()
         {
-            segments.push(StyledSeg {
-                text: " · ",
-                style: theme.muted(),
-                match_style: None,
-                indices: &[],
-            });
-            segments.push(StyledSeg {
-                text: sec_text,
-                style: sec_style,
-                match_style: None,
-                indices: &[],
-            });
+            segments.push(StyledSeg::plain(" · ", theme.muted()));
+            segments.push(StyledSeg::plain(sec_text, sec_style));
         }
         put_styled_segments(buf, self.x, self.y, self.inner_w, &segments, theme.muted());
         self.y += 1;
@@ -235,12 +222,7 @@ fn render_agent_details(
     cur.title(buf, &card.label, kind_sec, theme);
     cur.text_line(buf, &card.status, theme.body());
     if card.pane.is_none() {
-        cur.wrapped(
-            buf,
-            "no pane · Enter reopens it in its parent's subagent zone",
-            theme.muted(),
-            None,
-        );
+        cur.wrapped(buf, NO_PANE_DETAIL, theme.muted(), None);
     }
     if !card.description.is_empty() {
         cur.rule(buf, theme);
@@ -295,38 +277,13 @@ fn render_worktree_details(
     }
     cur.rule(buf, theme);
     for (idx, card) in cards.into_iter().enumerate() {
-        let mut segments = vec![StyledSeg {
-            text: &card.label,
-            style: theme.body(),
-            match_style: None,
-            indices: &[],
-        }];
+        let mut segments = vec![StyledSeg::plain(&card.label, theme.body())];
         if !card.kind.is_empty() {
-            segments.push(StyledSeg {
-                text: " · ",
-                style: theme.muted(),
-                match_style: None,
-                indices: &[],
-            });
-            segments.push(StyledSeg {
-                text: &card.kind,
-                style: theme.brand(&card.kind, false),
-                match_style: None,
-                indices: &[],
-            });
+            segments.push(StyledSeg::plain(" · ", theme.muted()));
+            segments.push(StyledSeg::plain(&card.kind, theme.brand(&card.kind, false)));
         }
-        segments.push(StyledSeg {
-            text: " · ",
-            style: theme.muted(),
-            match_style: None,
-            indices: &[],
-        });
-        segments.push(StyledSeg {
-            text: &card.status,
-            style: theme.muted(),
-            match_style: None,
-            indices: &[],
-        });
+        segments.push(StyledSeg::plain(" · ", theme.muted()));
+        segments.push(StyledSeg::plain(&card.status, theme.muted()));
         cur.kv_segments(buf, false, (idx == 0).then_some("cards"), &segments, theme);
     }
 }
@@ -349,25 +306,13 @@ fn render_command_details(
     if entry.group == Some(CommandGroup::Target)
         && let Some(target) = state.target()
     {
-        let mut segments = vec![StyledSeg {
-            text: &target.label,
-            style: theme.body(),
-            match_style: None,
-            indices: &[],
-        }];
+        let mut segments = vec![StyledSeg::plain(&target.label, theme.body())];
         if !target.kind.is_empty() {
-            segments.push(StyledSeg {
-                text: " · ",
-                style: theme.muted(),
-                match_style: None,
-                indices: &[],
-            });
-            segments.push(StyledSeg {
-                text: &target.kind,
-                style: theme.brand(&target.kind, false),
-                match_style: None,
-                indices: &[],
-            });
+            segments.push(StyledSeg::plain(" · ", theme.muted()));
+            segments.push(StyledSeg::plain(
+                &target.kind,
+                theme.brand(&target.kind, false),
+            ));
         }
         cur.kv_segments(buf, false, Some("target"), &segments, theme);
         cur.kv_continuation(buf, &target.status, theme.body());
@@ -521,24 +466,9 @@ fn render_place_option_kv(
         return;
     }
     let segments = [
-        StyledSeg {
-            text: &option.label,
-            style: theme.body(),
-            match_style: None,
-            indices: &[],
-        },
-        StyledSeg {
-            text: "  ",
-            style: theme.muted(),
-            match_style: None,
-            indices: &[],
-        },
-        StyledSeg {
-            text: &option.detail,
-            style: theme.muted(),
-            match_style: None,
-            indices: &[],
-        },
+        StyledSeg::plain(&option.label, theme.body()),
+        StyledSeg::plain("  ", theme.muted()),
+        StyledSeg::plain(&option.detail, theme.muted()),
     ];
     cur.kv_segments(buf, active, Some("where"), &segments, theme);
 }
@@ -576,7 +506,7 @@ fn strip_text(state: &PaletteState, entries: &[Entry]) -> Option<String> {
             let entry = entries.get(state.selected)?;
             let card = state.card_by_id(&entry.id)?;
             if card.pane.is_none() {
-                return Some("no pane · Enter reopens it in its parent's subagent zone".to_owned());
+                return Some(NO_PANE_DETAIL.to_owned());
             }
             let mut parts = Vec::new();
             if card.kind.is_empty() {
@@ -649,7 +579,7 @@ fn strip_text(state: &PaletteState, entries: &[Entry]) -> Option<String> {
             }
             let place_label = match flow.step {
                 Step::Where => entries.get(state.selected).map(|entry| {
-                    if entry.id == "where:new" {
+                    if entry.id == Place::New.id() {
                         "new worktree".to_owned()
                     } else {
                         entry.label.clone()

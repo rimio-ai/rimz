@@ -5,7 +5,7 @@ use ratatui::layout::Rect;
 use unicode_width::UnicodeWidthStr;
 
 use super::{
-    PaletteTheme, StyledSeg, fill_row, put_char, put_highlighted, put_str, put_styled_segments,
+    PaletteTheme, StyledSeg, put_char, put_highlighted, put_str, put_styled_segments,
     put_truncated, wrap_lines,
 };
 use crate::cli::palette::Mode;
@@ -112,26 +112,21 @@ pub(super) fn render_list(
     }
 
     let content_w = usize::from(area.width).saturating_sub(3);
-    let (total_rows, selected_row, first_is_header) = {
-        let rows = build_rows(state, entries, content_w);
-        (
-            rows.len(),
-            rows.iter().position(|row| row.is_selected(state.selected)),
-            matches!(rows.first(), Some(ListRow::Header { .. })),
-        )
-    };
-    state.clamp_scroll(total_rows, selected_row, viewport_h);
+    let rows = build_rows(state, entries, content_w);
+    let total_rows = rows.len();
+    let selected_row = rows.iter().position(|row| row.is_selected(state.selected));
+    let first_is_header = matches!(rows.first(), Some(ListRow::Header { .. }));
+    let mut scroll =
+        PaletteState::clamped_scroll(state.scroll, total_rows, selected_row, viewport_h);
     if state.selected == 0
         && selected_row == Some(1)
         && first_is_header
         && viewport_h > 1
-        && state.scroll == 1
+        && scroll == 1
     {
-        state.scroll = 0;
+        scroll = 0;
     }
 
-    let rows = build_rows(state, entries, content_w);
-    let scroll = state.scroll;
     let has_above = scroll > 0;
     let has_below = scroll + viewport_h < total_rows;
     let gutter_x = area.right() - 1;
@@ -157,6 +152,8 @@ pub(super) fn render_list(
             put_char(buf, gutter_x, y, ch, style);
         }
     }
+    drop(rows);
+    state.scroll = scroll;
 }
 
 fn build_rows<'a>(
@@ -323,6 +320,13 @@ fn command_group_header(group: CommandGroup, target: Option<&Candidate>) -> Stri
     }
 }
 
+fn indices_for(highlight: Option<&MatchHighlight>, field: MatchField) -> &[usize] {
+    match highlight {
+        Some(hl) if hl.field == field => hl.indices.as_slice(),
+        _ => &[],
+    }
+}
+
 fn render_row(
     buf: &mut Buffer,
     area: Rect,
@@ -332,7 +336,7 @@ fn render_row(
     theme: &PaletteTheme,
 ) {
     if selected {
-        fill_row(buf, area.x, y, area.width, theme.selection_bg());
+        buf.set_style(Rect::new(area.x, y, area.width, 1), theme.selection_bg());
         put_char(buf, area.x, y, '▶', theme.selection_primary());
     }
     let content_x = area.x + 2;
@@ -373,10 +377,7 @@ fn render_row(
             put_truncated(buf, content_x, y, content_w, label, primary_style);
         }
         ListRow::Command { entry, .. } => {
-            let indices = match entry.highlight.as_ref() {
-                Some(hl) if hl.field == MatchField::Command => hl.indices.as_slice(),
-                _ => &[],
-            };
+            let indices = indices_for(entry.highlight.as_ref(), MatchField::Command);
             put_highlighted(
                 buf,
                 content_x,
@@ -491,12 +492,10 @@ fn render_agent_row(
     } else {
         (card.label.clone(), 0usize)
     };
-    let label_indices: Vec<usize> = match highlight {
-        Some(hl) if hl.field == MatchField::Card(CardField::Label) => {
-            hl.indices.iter().map(|&idx| idx + label_shift).collect()
-        }
-        _ => Vec::new(),
-    };
+    let label_indices: Vec<usize> = indices_for(highlight, MatchField::Card(CardField::Label))
+        .iter()
+        .map(|&idx| idx + label_shift)
+        .collect();
     put_highlighted(
         buf,
         content_x,
@@ -511,10 +510,7 @@ fn render_agent_row(
     if kind_w > 0 && !card.kind.is_empty() {
         let kind_x = content_x + handle_w as u16 + 1;
         let kind_style = theme.brand(&card.kind, selected);
-        let kind_indices = match highlight {
-            Some(hl) if hl.field == MatchField::Card(CardField::Kind) => hl.indices.as_slice(),
-            _ => &[],
-        };
+        let kind_indices = indices_for(highlight, MatchField::Card(CardField::Kind));
         put_highlighted(
             buf,
             kind_x,
@@ -597,10 +593,10 @@ fn render_worktree_row(
     let rem = content_w.saturating_sub(count_w + 1);
     let (name_w, meta_w) = if rem >= 25 { (20, rem - 21) } else { (rem, 0) };
 
-    let name_indices = match entry.highlight.as_ref() {
-        Some(hl) if hl.field == MatchField::Worktree(WorktreeField::Label) => hl.indices.as_slice(),
-        _ => &[],
-    };
+    let name_indices = indices_for(
+        entry.highlight.as_ref(),
+        MatchField::Worktree(WorktreeField::Label),
+    );
     put_highlighted(
         buf,
         content_x,
@@ -666,10 +662,7 @@ fn render_profile_row(
     } else {
         (content_w, 0)
     };
-    let name_indices = match highlight {
-        Some(hl) if hl.field == MatchField::Profile(ProfileField::Name) => hl.indices.as_slice(),
-        _ => &[],
-    };
+    let name_indices = indices_for(highlight, MatchField::Profile(ProfileField::Name));
     put_highlighted(
         buf,
         content_x,
@@ -702,49 +695,31 @@ fn render_profile_row(
         return;
     }
 
-    let model_indices = match highlight {
-        Some(hl) if hl.field == MatchField::Profile(ProfileField::Model) => hl.indices.as_slice(),
-        _ => &[],
-    };
+    let model_indices = indices_for(highlight, MatchField::Profile(ProfileField::Model));
     let kind_style = profile
         .brand_key()
         .map_or(muted_style, |key| theme.brand(key, selected));
     let mut segments: Vec<StyledSeg<'_>> = Vec::with_capacity(5);
     let push_sep = |segments: &mut Vec<StyledSeg<'_>>| {
         if !segments.is_empty() {
-            segments.push(StyledSeg {
-                text: " · ",
-                style: muted_style,
-                match_style: None,
-                indices: &[],
-            });
+            segments.push(StyledSeg::plain(" · ", muted_style));
         }
     };
     if !profile.kind.is_empty() {
-        segments.push(StyledSeg {
-            text: &profile.kind,
-            style: kind_style,
-            match_style: None,
-            indices: &[],
-        });
+        segments.push(StyledSeg::plain(&profile.kind, kind_style));
     }
     if !profile.model.is_empty() {
         push_sep(&mut segments);
-        segments.push(StyledSeg {
-            text: &profile.model,
-            style: muted_style,
-            match_style: Some(match_style),
-            indices: model_indices,
-        });
+        segments.push(StyledSeg::highlighted(
+            &profile.model,
+            muted_style,
+            match_style,
+            model_indices,
+        ));
     }
     if !profile.effort.is_empty() {
         push_sep(&mut segments);
-        segments.push(StyledSeg {
-            text: &profile.effort,
-            style: muted_style,
-            match_style: None,
-            indices: &[],
-        });
+        segments.push(StyledSeg::plain(&profile.effort, muted_style));
     }
     put_styled_segments(buf, sec_x, y, sec_w, &segments, muted_style);
 }
@@ -768,10 +743,10 @@ fn render_where_row(
     } else {
         (content_w, 0)
     };
-    let label_indices = match entry.highlight.as_ref() {
-        Some(hl) if hl.field == MatchField::Where(WhereField::Label) => hl.indices.as_slice(),
-        _ => &[],
-    };
+    let label_indices = indices_for(
+        entry.highlight.as_ref(),
+        MatchField::Where(WhereField::Label),
+    );
     put_highlighted(
         buf,
         content_x,
