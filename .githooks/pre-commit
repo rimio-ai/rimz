@@ -40,7 +40,7 @@ fi
 # end of `cargo xtask gate`.
 if ! cargo xtask atlas conform --ratchet; then
 	echo >&2
-	echo "pre-commit: \`cargo xtask atlas conform --ratchet\` failed — paste the rule it printed into refactor-target.toml with a comment naming why, and commit again." >&2
+	echo "pre-commit: \`cargo xtask atlas conform --ratchet\` failed — paste the rule it printed into refactor-target.toml (no comment on surface-budget; add a short reason on a new dependency admission), and commit again." >&2
 	exit 1
 fi
 
