@@ -216,18 +216,11 @@ fn inspect_item_and_verdicts_report_name_collisions() {
         layers: Vec::new(),
         modules: Vec::new(),
         strangler: Vec::new(),
-        verdicts: vec![
-            Verdict {
-                kind: VerdictKind::Item,
-                key: "store::open".to_owned(),
-                reason: "collision probe".to_owned(),
-            },
-            Verdict {
-                kind: VerdictKind::PassThrough,
-                key: "store::forward".to_owned(),
-                reason: "known pass-through".to_owned(),
-            },
-        ],
+        verdicts: vec![Verdict {
+            kind: VerdictKind::Item,
+            key: "store::open".to_owned(),
+            reason: "collision probe".to_owned(),
+        }],
     };
 
     let error = item_evidence(

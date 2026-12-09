@@ -684,38 +684,32 @@ fn stale_module_verdicts(target: &Target, module: &str, facts: &Facts) -> Verdic
     diagnostics
 }
 
-/// How the item and pass-through verdicts under one module resolve: the
-/// ones whose key names nothing, and the ones whose key names several
-/// definitions, with the candidates spelled out.
+/// How the item verdicts under one module resolve: the ones whose key names
+/// nothing, and the ones whose key names several definitions, with the
+/// candidates spelled out.
 pub(super) struct ItemVerdictCheck<'a> {
     pub(super) stale: Vec<&'a Verdict>,
     pub(super) ambiguous: Vec<(&'a Verdict, String)>,
 }
 
-/// Resolves every item and pass-through verdict keyed at or under `module`
-/// (every one when `module` is the crate root, `""`) against the whole
-/// source set, through `modules::definitions_for_key`, the one resolver
-/// item keys share: a visible item, else a production function (a binary
-/// module records its decisions on private functions), else a private
-/// non-function item, in any key spelling. A key naming several definitions
-/// is ambiguous. A pass-through key resolves the same way and must name one
-/// definition that `detect::passthroughs` finds forwarding. Syntax-only, so
-/// `survey` shares it without an index.
+/// Resolves every item verdict keyed at or under `module` (every one when
+/// `module` is the crate root, `""`) against the whole source set, through
+/// `modules::definitions_for_key`, the one resolver item keys share: a
+/// visible item, else a production function (a binary module records its
+/// decisions on private functions), else a private non-function item, in
+/// any key spelling. A key naming several definitions is ambiguous.
+/// Syntax-only, so `survey` shares it without an index.
 pub(super) fn check_item_verdicts<'a>(
     target: &'a Target,
     module: &str,
     facts: &Facts,
 ) -> ItemVerdictCheck<'a> {
-    let forwarding = detect::passthroughs(facts, Path::new("."))
-        .into_iter()
-        .map(|row| (row.path, row.line))
-        .collect::<BTreeSet<_>>();
     let mut check = ItemVerdictCheck {
         stale: Vec::new(),
         ambiguous: Vec::new(),
     };
     for verdict in target.verdicts.iter().filter(|verdict| {
-        matches!(verdict.kind, VerdictKind::Item | VerdictKind::PassThrough)
+        verdict.kind == VerdictKind::Item
             && (module.is_empty()
                 || verdict.key == module
                 || verdict.key.starts_with(&format!("{module}::")))
@@ -723,16 +717,7 @@ pub(super) fn check_item_verdicts<'a>(
         let definitions = modules::definitions_for_key(&facts.syntax.files, &verdict.key);
         match definitions.as_slice() {
             [] => check.stale.push(verdict),
-            [definition] => {
-                let forwards = || {
-                    definition.function().is_some_and(|function| {
-                        forwarding.contains(&(definition.file.path.clone(), function.line))
-                    })
-                };
-                if verdict.kind == VerdictKind::PassThrough && !forwards() {
-                    check.stale.push(verdict);
-                }
-            }
+            [_] => {}
             definitions => check.ambiguous.push((
                 verdict,
                 ambiguity(

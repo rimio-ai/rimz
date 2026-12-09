@@ -5586,16 +5586,6 @@ key = "tui::TerminalModeGuard::into_captured_logs"
 reason = "The CLI relay replays captured logs only after returning to the main screen and restoring termios."
 
 [[verdict]]
-kind = "pass-through"
-key = "cli::remote::supervisor::LinkSupervisor::drop"
-reason = "Pass 29d: LinkSupervisor releases the held screen before fields drop the SSH master; explicit teardown order belongs here, not in field ordering."
-
-[[verdict]]
-kind = "pass-through"
-key = "cli::remote::tty::drop"
-reason = "Pass 29d: TtyGuard::restore is also called after each terminal session in supervise_remote; Drop shares that restoration on every exit."
-
-[[verdict]]
 kind = "item"
 key = "cli::remote::supervisor::supervise_remote"
 reason = "Pass 29d: cx 0.8 (cyclomatic/cognitive/SLOC 25/15/157), solely the SLOC term. Ordered probe teardown, tty restoration and handoff release precede distinct pinned exit and recovery narrations; extracting phases would move rather than remove decisions."
@@ -5719,16 +5709,6 @@ reason = "The adapter's trust and drift checks share Codex's normalized hash wit
 kind = "item"
 key = "agents::adapters::codex::model_alias::resolve"
 reason = "A sequential alias ladder, not a table or a fold; no shared shape reduces it (pass 31c)."
-
-[[verdict]]
-kind = "pass-through"
-key = "agents::adapters::codex::app_server::transport::WsTransport::notify_frame"
-reason = "JsonRpcTransport member forwarding to the WebSocket send; the seam is the trait (pass 31c)."
-
-[[verdict]]
-kind = "pass-through"
-key = "agents::adapters::codex::app_server::transport::FramedTransport::drop"
-reason = "Drop for FramedTransport stops the child app-server (stop_child) on every exit path; RAII teardown belongs here (pass 31c)."
 
 [[verdict]]
 kind = "item"
@@ -5889,26 +5869,6 @@ reason = "Pass 10: one predicate supports distinct decisions: doctor displays a 
 kind = "item"
 key = "mux::zellij::converge_presence_plugin_for"
 reason = "Pass 10: explicit unconditional convergence stays public for the live integration tests that drive the reload protocol against real sessions."
-
-[[verdict]]
-kind = "pass-through"
-key = "mux::zellij::backend::attach_readonly_command"
-reason = "Pass 10: MuxBackend member forwards to the Zellij implementation; the seam is the trait."
-
-[[verdict]]
-kind = "pass-through"
-key = "mux::zellij::backend::kill_session"
-reason = "Pass 10: MuxBackend member forwards to the Zellij implementation; the seam is the trait."
-
-[[verdict]]
-kind = "pass-through"
-key = "mux::zellij::backend::session_liveness"
-reason = "Pass 10: MuxBackend member forwards to the Zellij implementation; the seam is the trait."
-
-[[verdict]]
-kind = "pass-through"
-key = "mux::zellij::backend::close_pane"
-reason = "Pass 10: MuxBackend member forwards to the Zellij implementation; the seam is the trait."
 
 [[verdict]]
 kind = "item"
@@ -6306,12 +6266,7 @@ key = "sidebar::refresh::consumer_spending_caches"
 reason = "Consumer policy over the shared exact reader: a sole surviving publication is the room's current one (6e2a0f7f6); the engine and budget keep their own selection rules (pass 13)."
 
 [[verdict]]
-kind = "pass-through"
-key = "agents::spending::default"
-reason = "Delegates to new because clippy new_without_default runs under -D warnings and the invariant grep keys on SpendingWalker::new (pass 13)."
-
-[[verdict]]
-kind = "pass-through"
+kind = "item"
 key = "address::agent_in_lane"
 reason = "Public lane-membership face of the private Candidate trait; exposing the trait would widen the interface for its CLI and harness callers (pass 14)."
 
@@ -6339,16 +6294,6 @@ reason = "Carried by public DeliveryTrigger, Trigger and TaskTimingState; integr
 kind = "item"
 key = "harness::schedule::run_log::LoopRunRecord::new"
 reason = "Integration fixtures construct LoopRunRecord history rows from the separate test crate (pass 14)."
-
-[[verdict]]
-kind = "pass-through"
-key = "store::snapshot::fold::new"
-reason = "RollupCursor::new has frozen callers in sidebar, sidebar_pane and cli; removing the constructor would cross this pass boundary (pass 15a)."
-
-[[verdict]]
-kind = "pass-through"
-key = "store::snapshot::view::layout::partial_cmp"
-reason = "StartKey implements Ord; PartialOrd must delegate to the same ordering (pass 15a)."
 
 [[verdict]]
 kind = "item"
@@ -7366,7 +7311,7 @@ key = "agents::adapters::copilot::payloads::CopilotHookPayload"
 reason = "Stays pub(super), with NormalizedToolCall(s) and CopilotHookError: mod.rs names CopilotHookPayload to decode it, and normalized_tool_calls and selected return them to mod.rs, so private_interfaces refutes the private narrowing. Raw tool_name/tool_args/tool_calls are private so the normalized view is the one way in (pass 20c)."
 
 [[verdict]]
-kind = "pass-through"
+kind = "item"
 key = "agents::adapters::copilot::paths::validated_transcript_path"
 reason = "Five production callers (otel, subagent, spend, two in mod.rs) share the provider transcript-validation boundary; the _from twin takes injected roots for tests. Inlining duplicates the boundary (pass 20c)."
 
@@ -7451,7 +7396,7 @@ key = "agents::adapters::plugin::loaded"
 reason = "The plugin directory keeps a second public surface: discovery, conformance and diagnostics re-exported through the agents::plugins facade for the binary crate's register, check, doctor and hooks commands, which see only pub items. PluginAdapter itself is private; the registry reaches plugin definitions through loaded() (pass 21c)."
 
 [[verdict]]
-kind = "pass-through"
+kind = "item"
 key = "agents::adapters::opencode::transcript::sqlite_io"
 reason = "Private rusqlite-to-io error adapter used as map_err(sqlite_io) at seven sites in the same file; deleting it reintroduces io::Error::other at each (pass 21c)."
 
@@ -8421,11 +8366,6 @@ key = "sidebar_pane::supervise::Result"
 reason = "Return alias of pub supervise::run, which the CLI binary calls (pass 22a)."
 
 [[verdict]]
-kind = "pass-through"
-key = "sidebar_pane::pixel::tty::drop"
-reason = "Drop forwards to BarrierSource::restore, a trait method the pacer also calls directly (pass 22a)."
-
-[[verdict]]
 kind = "item"
 key = "agents::pricing::TokenSplit"
 reason = "Named by the pub CachedEntry::new in agents::spending::cache, so a narrower struct is a private-interface lint; its builders narrow to agents (pass 22c)."
@@ -9246,7 +9186,7 @@ key = "sandbox::bwrap_argv"
 reason = "Called by the separate integration crate at six sites (tests/integration/sandbox.rs:74,247,327,741,986,1549) (pass 23b)."
 
 [[verdict]]
-kind = "pass-through"
+kind = "item"
 key = "sandbox::rewrite::from"
 reason = "MaterializeErr::from is the `?` conversion from SandboxErr; inlining it rewrites every call site to map_err and is net-additive (pass 23b)."
 

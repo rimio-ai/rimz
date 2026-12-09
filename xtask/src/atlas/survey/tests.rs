@@ -1121,13 +1121,11 @@ fn stale_verdict_keys_are_judged_crate_wide_whatever_the_scope() {
     std::fs::write(
         root.path().join(TARGET_FILE),
         format!(
-            "version = 5\nlayers = []\n\n{}{}{}{}{}{}",
+            "version = 5\nlayers = []\n\n{}{}{}{}",
             verdict("guard", &outside[0].key),
             verdict("guard", "gone.phase==Phase::Ready"),
             verdict("item", "outside::cmd::run_private"),
             verdict("item", "outside::cmd::gone"),
-            verdict("pass-through", "outside::cmd::forward"),
-            verdict("pass-through", "outside::cmd::run_private"),
         ),
     )
     .unwrap();
@@ -1136,16 +1134,14 @@ fn stale_verdict_keys_are_judged_crate_wide_whatever_the_scope() {
 
     assert_eq!(
         report.footer.stale_verdict_keys,
-        [
-            "guard:gone.phase==Phase::Ready",
-            "item:outside::cmd::gone",
-            "pass-through:outside::cmd::run_private",
-        ]
+        ["guard:gone.phase==Phase::Ready", "item:outside::cmd::gone"]
     );
     let output = render_markdown(&report, 20, &OutputArgs::default());
-    assert!(output.contains(
-        "stale verdict keys: guard:gone.phase==Phase::Ready, item:outside::cmd::gone, pass-through:outside::cmd::run_private"
-    ));
+    assert!(
+        output.contains(
+            "stale verdict keys: guard:gone.phase==Phase::Ready, item:outside::cmd::gone"
+        )
+    );
     let json: serde_json::Value =
         serde_json::from_str(&render_json(&report, &OutputArgs::default()).unwrap()).unwrap();
     assert_eq!(
@@ -1153,7 +1149,7 @@ fn stale_verdict_keys_are_judged_crate_wide_whatever_the_scope() {
             .as_array()
             .unwrap()
             .len(),
-        3
+        2
     );
 }
 
@@ -1665,12 +1661,9 @@ fn ambiguous_verdict_keys_are_reported_beside_stale_ones() {
     std::fs::write(
         root.path().join(TARGET_FILE),
         format!(
-            "version = 5\nlayers = []\n\n{}{}{}{}{}",
+            "version = 5\nlayers = []\n\n{}{}",
             verdict("item", "store::open"),
             verdict("item", "store::Left::open"),
-            verdict("pass-through", "store::forward"),
-            verdict("pass-through", "store::Left::forward"),
-            verdict("pass-through", "store::relay"),
         ),
     )
     .unwrap();
@@ -1704,20 +1697,13 @@ fn ambiguous_verdict_keys_are_reported_beside_stale_ones() {
     );
     assert_eq!(
         report.footer.ambiguous_verdict_keys.len(),
-        2,
+        1,
         "{:?}",
         report.footer.ambiguous_verdict_keys
     );
     assert!(
         report.footer.ambiguous_verdict_keys[0].starts_with(
             "item:store::open — ambiguous: 2 visible items named open: src/store.rs:5 (owner Left), src/store.rs:12 (owner Right)"
-        ),
-        "{:?}",
-        report.footer.ambiguous_verdict_keys
-    );
-    assert!(
-        report.footer.ambiguous_verdict_keys[1].starts_with(
-            "pass-through:store::forward — ambiguous: 2 production functions named forward"
         ),
         "{:?}",
         report.footer.ambiguous_verdict_keys
@@ -1731,7 +1717,7 @@ fn ambiguous_verdict_keys_are_reported_beside_stale_ones() {
             .as_array()
             .unwrap()
             .len(),
-        2
+        1
     );
 
     let mut clean = report;
