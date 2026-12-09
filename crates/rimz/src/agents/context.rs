@@ -1160,9 +1160,11 @@ impl AgentTokenUsage {
     pub(in crate::agents) fn current_usage_input_tokens(&self) -> Option<u64> {
         let usage = self.current_usage.as_ref()?;
         Some(
-            usage.input_tokens.unwrap_or(0)
-                + usage.cache_creation_input_tokens.unwrap_or(0)
-                + usage.cache_read_input_tokens.unwrap_or(0),
+            usage
+                .input_tokens
+                .unwrap_or(0)
+                .saturating_add(usage.cache_creation_input_tokens.unwrap_or(0))
+                .saturating_add(usage.cache_read_input_tokens.unwrap_or(0)),
         )
     }
 
