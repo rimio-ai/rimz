@@ -1507,3 +1507,156 @@ fn image_permit_grant_is_minted_only_by_the_host_mint() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn support_report_is_confined_to_reporting() {
+    let root = temp_repo_root("support-report-confined");
+    let needles = [
+        concat!("crate::agents::support_", "levels()"),
+        concat!("crate::agents::support_", "levels::AdapterSupport"),
+        concat!("include_str!(\"support_", "report/report.json\")"),
+        concat!("crate::agents::support_", "report::build()"),
+    ];
+    let disallowed = [
+        "crates/rimz/src/harness/budget.rs",
+        "crates/rimz/src/cli/setup.rs",
+        "crates/rimz/src/agents/definition.rs",
+    ];
+    for relative in disallowed {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for snippet in needles {
+            std::fs::write(&path, format!("fn runtime() {{ {snippet}; }}\n")).unwrap();
+            let err =
+                ensure_support_report_confined_to_reporting(&root, std::slice::from_ref(&path))
+                    .expect_err(&format!("{relative} must reject {snippet}"));
+            assert!(err.to_string().contains("reporting code"), "{err}");
+        }
+        // A comment opener inside a string, raw string, or char literal hides nothing after it.
+        for prefix in [
+            "const GLOB: &str = \"**/*.jsonl\";\n",
+            "const URL: &str = \"https://example.invalid\"; ",
+            "const RAW: &str = r#\"a \"/* b\"#;\n",
+            "const QUOTE: char = '\"'; const OPEN: &str = \"/*\";\n",
+        ] {
+            let snippet = needles[0];
+            std::fs::write(&path, format!("{prefix}fn runtime() {{ {snippet}; }}\n")).unwrap();
+            let err =
+                ensure_support_report_confined_to_reporting(&root, std::slice::from_ref(&path))
+                    .expect_err(&format!("{relative} must reject {snippet} after {prefix}"));
+            assert!(err.to_string().contains("reporting code"), "{err}");
+        }
+        for type_name in [
+            "AdapterSupport",
+            "AreaProgress",
+            "MissingElement",
+            "MissingOutcome",
+            "ProgressByArea",
+            "SupportLevel",
+        ] {
+            std::fs::write(
+                &path,
+                format!("fn runtime(grade: &crate::agents::{type_name}) {{}}\n"),
+            )
+            .unwrap();
+            let err =
+                ensure_support_report_confined_to_reporting(&root, std::slice::from_ref(&path))
+                    .expect_err(&format!("{relative} must reject {type_name}"));
+            assert!(err.to_string().contains("reporting code"), "{err}");
+        }
+        // Comments and inline `mod tests` are exempt.
+        std::fs::write(
+            &path,
+            concat!(
+                "//! Replayed into `support_",
+                "report/report.json` for `support_",
+                "levels`.\n",
+                "/* outer /* nested support_",
+                "levels */ still support_",
+                "report */\n",
+                "const QUOTE: char = '\"'; // support_",
+                "levels after a quote char\n",
+                "fn life<'a>(text: &'a str) -> &'a str { text } // it's support_",
+                "levels\n",
+                "fn runtime() {}\n",
+                "#[cfg(test)]\n",
+                "mod tests {\n",
+                "    fn fixture() { let _ = crate::agents::support_",
+                "levels(); }\n",
+                "}\n",
+            ),
+        )
+        .unwrap();
+        ensure_support_report_confined_to_reporting(&root, std::slice::from_ref(&path)).unwrap();
+    }
+
+    // Admitted reporting files and test files pass.
+    for relative in [
+        "crates/rimz/src/agents/support_levels.rs",
+        "crates/rimz/src/agents/support_report/mod.rs",
+        "crates/rimz/src/cli/coverage.rs",
+        "crates/rimz/src/cli/coverage/tests.rs",
+        "crates/rimz/src/agents/tests/support_check.rs",
+        "crates/rimz/src/cli/accounts/report_tests.rs",
+    ] {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            concat!(
+                "const RAW: &str = include_str!(\"support_",
+                "report/report.json\");\n",
+                "fn report() { let _ = crate::agents::support_",
+                "levels(); }\n",
+            ),
+        )
+        .unwrap();
+        ensure_support_report_confined_to_reporting(&root, std::slice::from_ref(&path)).unwrap();
+    }
+
+    // `agents/mod.rs` admits only its module declarations and `pub use` re-export,
+    // never runtime references.
+    let agents_mod = root.join("crates/rimz/src/agents/mod.rs");
+    std::fs::create_dir_all(agents_mod.parent().unwrap()).unwrap();
+    let allowed_agents_mod = concat!(
+        "mod support_",
+        "levels;\n",
+        "#[cfg(test)]\n",
+        "mod support_",
+        "report;\n",
+        "pub use support_",
+        "levels::{\n",
+        "    AdapterSupport, SupportLevel,\n",
+        "    support_",
+        "levels,\n",
+        "};\n",
+        "pub fn preflight_hooks() {}\n",
+    );
+    std::fs::write(&agents_mod, allowed_agents_mod).unwrap();
+    ensure_support_report_confined_to_reporting(&root, std::slice::from_ref(&agents_mod)).unwrap();
+
+    for bad_tail in [
+        concat!(
+            "pub fn preflight_hooks() { let _ = support_",
+            "levels(); }\n"
+        ),
+        concat!(
+            "pub fn preflight_hooks() { let _ = include_str!(\"support_",
+            "report/report.json\"); }\n"
+        ),
+        concat!(
+            "pub use support_",
+            "levels::support_",
+            "levels; fn sneaky() { let _ = support_",
+            "levels(); }\n"
+        ),
+    ] {
+        std::fs::write(&agents_mod, format!("{allowed_agents_mod}{bad_tail}")).unwrap();
+        let err =
+            ensure_support_report_confined_to_reporting(&root, std::slice::from_ref(&agents_mod))
+                .expect_err(&format!("agents/mod.rs must reject {bad_tail}"));
+        assert!(err.to_string().contains("reporting code"), "{err}");
+    }
+
+    std::fs::remove_dir_all(root).unwrap();
+}

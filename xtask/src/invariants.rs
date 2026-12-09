@@ -51,6 +51,7 @@ pub(crate) fn invariants(root: &Path) -> Result<()> {
     ensure_spend_parser_boundaries(root, &files)?;
     ensure_spending_walker_ownership(root, &files)?;
     ensure_agents_do_not_depend_on_sidebar(root, &files)?;
+    ensure_support_report_confined_to_reporting(root, &files)?;
     ensure_sidebar_library_boundaries(root, &files)?;
     ensure_plan_owns_resume_argv(root, &files)?;
     ensure_sidebar_enrich_projection_only(root, &files)?;
@@ -540,46 +541,128 @@ fn ensure_agents_do_not_depend_on_sidebar(root: &Path, files: &[PathBuf]) -> Res
     Ok(())
 }
 
+/// `source` with its comments removed and every line break kept, so line numbers hold. String,
+/// raw string, and char literals stay whole: a `//` or `/*` inside one opens no comment.
 fn code_without_comments(source: &str) -> String {
+    let bytes = source.as_bytes();
     let mut code = String::with_capacity(source.len());
-    let mut block_comment = false;
-    for line in source.lines() {
-        let mut rest = line;
-        loop {
-            if block_comment {
-                let Some((_, after)) = rest.split_once("*/") else {
-                    break;
-                };
-                block_comment = false;
-                rest = after;
+    let mut kept = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        let comment_end = match (bytes[at], bytes.get(at + 1)) {
+            (b'/', Some(b'/')) => source[at..].find('\n').map_or(bytes.len(), |eol| at + eol),
+            (b'/', Some(b'*')) => block_comment_end(bytes, at),
+            (b'"', _) => {
+                at = string_end(bytes, at);
                 continue;
             }
-            let line_comment = rest.find("//");
-            let block_start = rest.find("/*");
-            match (line_comment, block_start) {
-                (Some(line_at), Some(block_at)) if block_at < line_at => {
-                    code.push_str(&rest[..block_at]);
-                    rest = &rest[block_at + 2..];
-                    block_comment = true;
-                }
-                (Some(line_at), _) => {
-                    code.push_str(&rest[..line_at]);
-                    break;
-                }
-                (None, Some(block_at)) => {
-                    code.push_str(&rest[..block_at]);
-                    rest = &rest[block_at + 2..];
-                    block_comment = true;
-                }
-                (None, None) => {
-                    code.push_str(rest);
-                    break;
+            (b'r', _) => {
+                at = raw_string_end(bytes, at).unwrap_or(at + 1);
+                continue;
+            }
+            (b'\'', _) => {
+                at = char_literal_end(source, at);
+                continue;
+            }
+            _ => {
+                at += 1;
+                continue;
+            }
+        };
+        code.push_str(&source[kept..at]);
+        code.extend(source[at..comment_end].matches('\n'));
+        at = comment_end;
+        kept = comment_end;
+    }
+    code.push_str(&source[kept..]);
+    code
+}
+
+/// The end of the block comment opening at `start`. Block comments nest.
+fn block_comment_end(bytes: &[u8], start: usize) -> usize {
+    let mut depth = 0_usize;
+    let mut at = start;
+    while at < bytes.len() {
+        match (bytes[at], bytes.get(at + 1)) {
+            (b'/', Some(b'*')) => {
+                depth += 1;
+                at += 2;
+            }
+            (b'*', Some(b'/')) => {
+                depth -= 1;
+                at += 2;
+                if depth == 0 {
+                    return at;
                 }
             }
+            _ => at += 1,
         }
-        code.push('\n');
     }
-    code
+    bytes.len()
+}
+
+/// The end of the string literal whose opening quote is at `start`.
+fn string_end(bytes: &[u8], start: usize) -> usize {
+    let mut at = start + 1;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => at += 2,
+            b'"' => return at + 1,
+            _ => at += 1,
+        }
+    }
+    bytes.len()
+}
+
+/// The end of the raw string literal whose `r` is at `start`, when one starts there.
+fn raw_string_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let before = &bytes[..start];
+    let starts_token = match before {
+        [] => true,
+        [.., b'b' | b'c'] => before.len() == 1 || !is_ident(before[before.len() - 2]),
+        [.., last] => !is_ident(*last),
+    };
+    if !starts_token {
+        return None;
+    }
+    let hashes = bytes[start + 1..]
+        .iter()
+        .take_while(|byte| **byte == b'#')
+        .count();
+    let body = start + 1 + hashes;
+    if bytes.get(body) != Some(&b'"') {
+        return None;
+    }
+    let mut at = body + 1;
+    while at < bytes.len() {
+        let closing = bytes[at + 1..]
+            .iter()
+            .take_while(|byte| **byte == b'#')
+            .count();
+        if bytes[at] == b'"' && closing >= hashes {
+            return Some(at + 1 + hashes);
+        }
+        at += 1;
+    }
+    Some(bytes.len())
+}
+
+/// The end of the char literal whose opening quote is at `start`, or of the quote alone when it
+/// opens a lifetime or a label.
+fn char_literal_end(source: &str, start: usize) -> usize {
+    let rest = &source[start + 1..];
+    if rest.starts_with('\\') {
+        return rest
+            .char_indices()
+            .skip(2)
+            .find(|(_, ch)| *ch == '\'')
+            .map_or(source.len(), |(quote, _)| start + 1 + quote + 1);
+    }
+    match rest.chars().next() {
+        Some(ch) if rest[ch.len_utf8()..].starts_with('\'') => start + 1 + ch.len_utf8() + 1,
+        _ => start + 1,
+    }
 }
 
 fn ensure_normalized_agent_process_decisions(root: &Path, files: &[PathBuf]) -> Result<()> {
@@ -1225,6 +1308,95 @@ fn ensure_no_match(
         return Ok(());
     }
     bail!("{message}\n{}", violations.join("\n"));
+}
+
+/// Only reporting code reads the embedded built-in support report or its
+/// summary accessor, or names a support-level type (`cli/coverage.rs`, the
+/// summary module itself, and the test-only report builder, plus the module
+/// declarations and `pub use` re-export in `agents/mod.rs`). Production runtime
+/// code reads typed facts on `Capabilities` / `AgentDefinition` instead.
+fn ensure_support_report_confined_to_reporting(root: &Path, files: &[PathBuf]) -> Result<()> {
+    let source_root = root.join("crates/rimz/src");
+    let support_levels_file = root.join("crates/rimz/src/agents/support_levels.rs");
+    let support_report_dir = root.join("crates/rimz/src/agents/support_report");
+    let coverage_cli = root.join("crates/rimz/src/cli/coverage.rs");
+    let agents_mod = root.join("crates/rimz/src/agents/mod.rs");
+    let needles = [
+        concat!("support_", "levels"),
+        concat!("support_", "report"),
+        "AdapterSupport",
+        "AreaProgress",
+        "MissingElement",
+        "MissingOutcome",
+        "ProgressByArea",
+        "SupportLevel",
+    ];
+    let mod_support_levels = concat!("mod support_", "levels;");
+    let mod_support_report = concat!("mod support_", "report;");
+    let pub_use_prefix = concat!("pub use support_", "levels::");
+    let mut violations = Vec::new();
+    for path in files {
+        if path.extension().and_then(OsStr::to_str) != Some("rs")
+            || !path.starts_with(&source_root)
+            || path == &support_levels_file
+            || path.starts_with(&support_report_dir)
+            || path == &coverage_cli
+            || is_test_source_path(root, path)
+        {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(path) else {
+            continue;
+        };
+        let inline_tests = inline_tests_lines(&text);
+        let stripped = code_without_comments(&text);
+        let is_agents_mod = path == &agents_mod;
+        let mut in_reexport = false;
+        for (idx, line) in stripped.lines().enumerate() {
+            let line_number = idx + 1;
+            if inline_tests
+                .as_ref()
+                .is_some_and(|range| range.contains(&line_number))
+            {
+                continue;
+            }
+            let trimmed = line.trim();
+            if is_agents_mod {
+                if in_reexport {
+                    let allowed_tail = !trimmed.contains('(')
+                        && trimmed.find(';').is_none_or(|pos| pos + 1 == trimmed.len());
+                    if trimmed.ends_with(';') {
+                        in_reexport = false;
+                    }
+                    if allowed_tail {
+                        continue;
+                    }
+                } else if trimmed == mod_support_levels || trimmed == mod_support_report {
+                    continue;
+                } else if trimmed.starts_with(pub_use_prefix)
+                    && !trimmed.contains('(')
+                    && trimmed.find(';').is_none_or(|pos| pos + 1 == trimmed.len())
+                {
+                    if !trimmed.ends_with(';') {
+                        in_reexport = true;
+                    }
+                    continue;
+                }
+            }
+            if needles.iter().any(|needle| line.contains(needle)) {
+                violations.push(format!("{}:{}: {}", path.display(), line_number, trimmed));
+            }
+        }
+    }
+    if violations.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "built-in support levels and the embedded support report stay confined to reporting code \
+         (see crates/rimz/src/agents/AGENTS.md); production runtime decisions must read typed \
+         Capabilities facts instead\n{}",
+        violations.join("\n")
+    );
 }
 
 /// Only the host's mint grants a sidebar image permit, so every pixel slot take and
