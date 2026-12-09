@@ -3,6 +3,10 @@
 //! Drives each adapter's own hook, statusline, local-context, and local-session decoders over
 //! isolated temporary provider homes and a temporary event log folded with [`RollupCursor::fold`],
 //! then projects cards through [`SidebarSnapshot`] at sample time.
+//!
+//! Reachable code: `cli/` is binary-only, so report values the CLI builds must come from a
+//! library projection; and `cargo xtask invariants` rejects `crate::sidebar` here despite
+//! `#[cfg(test)]` (only `tests.rs`, `*_tests.rs`, and `tests/` paths are exempt).
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -19,15 +23,20 @@ use crate::agents::context::record::AgentContextRecord;
 use crate::agents::context::{AgentContext, AgentTurnError, TurnSettleOutcome};
 use crate::agents::definition::{AgentDefinition, LocalSessionDiscovery};
 use crate::agents::lifecycle::{AskKind, LifecycleSignal, TurnPhase};
+use crate::agents::pricing;
 use crate::agents::registry::definition_by_kind;
 use crate::agents::samples::{
-    ChannelInput, Checkpoint, CheckpointToolRepeat, Provenance, Sample, Step, resolve_provider_home,
+    ChannelInput, Checkpoint, CheckpointCompactionScale, CheckpointPostCompactionEstimate,
+    CheckpointReportedContextWindow, CheckpointSessionElapsed, CheckpointSessionLinesChanged,
+    CheckpointSessionUsage, CheckpointToolRepeat, Provenance, Sample, Step, replay_prices_path,
+    resolve_provider_home,
 };
-use crate::agents::state::AgentStatus;
+use crate::agents::state::{AgentState, AgentStatus};
 use crate::agents::{
     AgentHookClass, AgentLifecycleObservation, ContextObservation, HookOutput,
     LocalContextRefreshCtx, LocalSessionObservation, PROVIDER_REST_EVENT, RefreshTrigger,
 };
+use crate::config::ContextMeterScale;
 use crate::disk::paths::{RuntimePaths, StatePaths};
 use crate::ids::{AgentKind, AgentSessionId, MuxName, PaneId, WorkspaceId};
 use crate::pane::PaneRef;
@@ -63,6 +72,19 @@ pub(super) struct CheckpointProjected {
     pub(super) fast: Option<bool>,
     pub(super) last_activity_offset_ms: Option<i64>,
     pub(super) registered_at_offset_ms: Option<i64>,
+    pub(super) reported_context_window: Option<CheckpointReportedContextWindow>,
+    pub(super) compaction_scale: Option<CheckpointCompactionScale>,
+    pub(super) post_compaction_estimate: Option<CheckpointPostCompactionEstimate>,
+    pub(super) latest_fresh_input_tokens: Option<u64>,
+    pub(super) latest_output_tokens: Option<u64>,
+    pub(super) latest_cache_read_tokens: Option<u64>,
+    pub(super) latest_cache_write_tokens: Option<u64>,
+    pub(super) session_usage: Option<CheckpointSessionUsage>,
+    pub(super) session_cache_hit_pct: Option<u8>,
+    pub(super) session_elapsed: Option<CheckpointSessionElapsed>,
+    pub(super) session_lines_changed: Option<CheckpointSessionLinesChanged>,
+    pub(super) cost_usd_micros: Option<u64>,
+    pub(super) default_context_window: Option<u64>,
 }
 
 /// A sample checkpoint whose asserted fields did not match the projected card.
@@ -87,6 +109,39 @@ pub(super) fn admit_decoded_hook(native_ask_ui: bool, decoded: &HookOutput) -> b
     !(decoded.class() == AgentHookClass::AwaitingUser && !native_ask_ui)
 }
 
+/// Seed a fresh temporary SQLite price cache from the pinned replay price book and verify it
+/// opens as a live table rather than falling back to the build-embedded snapshot.
+pub(super) fn seed_replay_pricing_cache(cache_path: &Path) -> Result<(), String> {
+    let prices_path = replay_prices_path();
+    let raw = fs::read_to_string(&prices_path).map_err(|err| {
+        format!(
+            "reading replay price book `{}`: {err}",
+            prices_path.display()
+        )
+    })?;
+    let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|err| {
+        format!(
+            "parsing replay price book `{}`: {err}",
+            prices_path.display()
+        )
+    })?;
+    if !parsed.as_object().is_some_and(|map| !map.is_empty()) {
+        return Err(format!(
+            "replay price book `{}` must be a non-empty JSON object",
+            prices_path.display()
+        ));
+    }
+    pricing::testkit::seed_cache_at(cache_path, &raw);
+    let (_, fingerprint) = pricing::cached_book_with_fingerprint(cache_path);
+    if fingerprint.is_none() {
+        return Err(format!(
+            "seeded replay price cache `{}` fell back to embedded snapshot",
+            cache_path.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Replay one sample from a fresh provider home and temporary event log, evaluating every
 /// checkpoint against the projected card at sample time.
 pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
@@ -105,7 +160,8 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
     runtime_paths
         .ensure_dirs()
         .map_err(|err| format!("creating runtime dirs: {err}"))?;
-    let pricing_cache_path = state_root.path().join("pricing.json");
+    let pricing_cache_path = state_root.path().join("pricing.sqlite");
+    seed_replay_pricing_cache(&pricing_cache_path)?;
 
     let login_env = provider_login_env(agent, provider_home.path());
     let kind_id = agent.spec().kind_id();
@@ -143,6 +199,8 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                                 &workspace_id,
                                 &paths,
                                 &mut cursor,
+                                &context_records,
+                                &pricing_cache_path,
                                 &decoded,
                                 step_time,
                             )?;
@@ -216,6 +274,8 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                                     &workspace_id,
                                     &paths,
                                     &mut cursor,
+                                    &context_records,
+                                    &pricing_cache_path,
                                     &event_name,
                                     obs,
                                     step_time,
@@ -296,6 +356,8 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                                 &workspace_id,
                                 &paths,
                                 &mut cursor,
+                                &context_records,
+                                &pricing_cache_path,
                                 &event_name,
                                 obs,
                                 step_time,
@@ -305,6 +367,11 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                     ChannelInput::Statusline { payload } => {
                         let resolved = resolve_provider_home(payload, provider_home.path());
                         if let Some(mut obs) = agent.observe_context(agent.spec().kind, &resolved) {
+                            agent.attach_context_cost(
+                                &resolved,
+                                &|| pricing::cached_book(&pricing_cache_path),
+                                &mut obs.context,
+                            );
                             let provider_at_rest = obs.provider_at_rest;
                             normalize_context_observation(&mut obs, step_time);
                             record_context_observation(agent, obs, step_time, &mut context_records);
@@ -320,6 +387,8 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                                         &workspace_id,
                                         &paths,
                                         &mut cursor,
+                                        &context_records,
+                                        &pricing_cache_path,
                                         &decoded,
                                         step_time,
                                     )?;
@@ -339,23 +408,7 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                     .fold(&paths)
                     .map_err(|err| format!("folding event log: {err}"))?;
                 let panes = vec![synthetic_live_pane(agent, &sample.workspace)];
-                // The runtime projection of `store/snapshot/assemble.rs::finalize_snapshot`, at
-                // the checkpoint instant instead of the wall clock.
-                let projection = RuntimeProjection::runtime_from_refs(rollup.iter(), Vec::new());
-                let RuntimeProjection {
-                    ended,
-                    expelled,
-                    agents,
-                    ..
-                } = projection;
-                let mut snapshot = SidebarSnapshot::build_with_agents(
-                    workspace_id.clone(),
-                    agents,
-                    checkpoint_time,
-                );
-                snapshot.fenced_sessions = Arc::new(ended);
-                Arc::make_mut(&mut snapshot.fenced_sessions).extend(expelled);
-                snapshot.reap_stale_sessions();
+                let mut snapshot = runtime_snapshot(&workspace_id, rollup.iter(), checkpoint_time);
 
                 let local_observations = discover_local_sessions_by_mode(
                     agent,
@@ -428,6 +481,21 @@ fn project_checkpoint(
                 .is_some_and(|pane| pane.pane_id == *pane_id)
     });
     let card = row.and_then(SidebarRow::as_agent);
+    let compaction_meter = row.map(|row| row.context_meter(ContextMeterScale::Compaction));
+    let window_meter = row.map(|row| row.context_meter(ContextMeterScale::Window));
+    let call_split = card.and_then(AgentCard::call_split);
+    let tokens = card.and_then(|card| card.context.as_ref()?.tokens.as_ref());
+    let cost = card.and_then(|card| card.context.as_ref()?.cost.as_ref());
+    let agent_state = row.and_then(|row| {
+        snapshot
+            .agents
+            .iter()
+            .find(|state| state.kind.as_str() == row.name && state.agent_id.as_str() == row.id)
+    });
+    let agent_reported_window = tokens
+        .and_then(|tokens| tokens.context_window_size)
+        .is_some()
+        || agent_state.is_some_and(|state| state.usage.context_window.is_some());
     CheckpointProjected {
         status: card.map(|card| card.status),
         context_fill_pct: card.and_then(AgentCard::context_gauge_percent),
@@ -475,14 +543,80 @@ fn project_checkpoint(
         registered_at_offset_ms: card
             .and_then(|card| card.registered_at)
             .map(|ts| ts.as_millisecond() - clock_epoch.as_millisecond()),
+        reported_context_window: tokens
+            .and_then(|tokens| tokens.context_window_size)
+            .zip(compaction_meter.as_ref().and_then(|meter| meter.capacity))
+            .map(|(size, capacity)| CheckpointReportedContextWindow { size, capacity }),
+        compaction_scale: compaction_meter
+            .as_ref()
+            .zip(window_meter.as_ref())
+            .and_then(|(compaction, window)| {
+                Some(CheckpointCompactionScale {
+                    compact_at: compaction.compact_at?,
+                    percent: compaction.percent?,
+                    precise_percent_bps: compaction.precise_percent.and_then(percent_to_bps),
+                    window_percent: window.percent?,
+                    window_precise_percent_bps: window.precise_percent.and_then(percent_to_bps),
+                })
+            }),
+        post_compaction_estimate: card.and_then(|card| {
+            let total_tokens = card.usage.total_tokens?;
+            let estimated_percent_bps = compaction_meter
+                .as_ref()
+                .and_then(|meter| meter.estimated_percent)
+                .and_then(percent_to_bps)?;
+            Some(CheckpointPostCompactionEstimate {
+                compacted_unmeasured: card.compacted_unmeasured,
+                total_tokens,
+                estimated_percent_bps,
+            })
+        }),
+        latest_fresh_input_tokens: call_split.map(|split| split.fresh_input),
+        latest_output_tokens: call_split.map(|split| split.output),
+        latest_cache_read_tokens: call_split.map(|split| split.cache_read),
+        latest_cache_write_tokens: call_split.map(|split| split.cache_write),
+        session_usage: tokens
+            .and_then(|tokens| tokens.session_usage.as_ref())
+            .map(CheckpointSessionUsage::from),
+        session_cache_hit_pct: tokens
+            .and_then(|tokens| tokens.session_usage.as_ref())
+            .and_then(|usage| usage.cache_hit_percent()),
+        session_elapsed: cost.and_then(|cost| {
+            Some(CheckpointSessionElapsed {
+                total_duration_ms: cost.total_duration_ms?,
+                total_api_duration_ms: cost.total_api_duration_ms?,
+            })
+        }),
+        session_lines_changed: cost.and_then(|cost| {
+            Some(CheckpointSessionLinesChanged {
+                total_lines_added: cost.total_lines_added?,
+                total_lines_removed: cost.total_lines_removed?,
+            })
+        }),
+        cost_usd_micros: card.and_then(AgentCard::cost_usd).and_then(usd_to_micros),
+        default_context_window: (!agent_reported_window)
+            .then(|| card.and_then(|card| card.usage.context_window))
+            .flatten(),
     }
 }
 
+fn usd_to_micros(usd: f64) -> Option<u64> {
+    (usd.is_finite() && usd >= 0.0).then(|| (usd * 1_000_000.0).round() as u64)
+}
+
+fn percent_to_bps(percent: f64) -> Option<u16> {
+    (percent.is_finite() && (0.0..=100.0).contains(&percent))
+        .then(|| (percent * 100.0).round().clamp(0.0, 10_000.0) as u16)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn append_lifecycle_observation(
     agent: &AgentDefinition,
     workspace_id: &WorkspaceId,
     paths: &StatePaths,
     cursor: &mut RollupCursor,
+    context_records: &BTreeMap<(AgentKind, AgentSessionId), AgentContextRecord>,
+    pricing_cache_path: &Path,
     event_name: &str,
     mut obs: AgentLifecycleObservation,
     step_time: Timestamp,
@@ -492,10 +626,33 @@ fn append_lifecycle_observation(
         .fold(paths)
         .map_err(|err| format!("folding event log: {err}"))?;
     let kind_id = agent.spec().kind_id();
-    let (_, append_primary) =
+    agent.attach_model_context_window(
+        &mut obs,
+        || Some(runtime_snapshot(workspace_id, rollup.iter(), step_time).agents),
+        || pricing::cached_book(pricing_cache_path),
+    );
+    let row = obs
+        .agent_id
+        .as_ref()
+        .and_then(|agent_id| rollup.find(agent.spec().kind, agent_id));
+    let (transition, append_primary) =
         crate::store::writer::primary_lifecycle_decision(&rollup, &kind_id, &obs);
     if !append_primary {
         return Ok(());
+    }
+    if let Some(retired) = crate::store::writer::retired_context_tokens_for_compaction(
+        &kind_id,
+        row,
+        &obs,
+        transition,
+        |agent_id| {
+            context_records
+                .get(&(kind_id.clone(), agent_id.clone()))
+                .and_then(|record| record.context.tokens.as_ref())
+                .and_then(|tokens| tokens.used_tokens())
+        },
+    ) {
+        obs.retired_context_tokens = Some(retired);
     }
     let mut envelope = EventEnvelope::agent_lifecycle(
         workspace_id.clone(),
@@ -509,11 +666,35 @@ fn append_lifecycle_observation(
         .map_err(|err| format!("appending lifecycle event: {err}"))
 }
 
+/// The runtime projection of `store/snapshot/assemble.rs::finalize_snapshot`, evaluated at sample
+/// time `now` instead of the wall clock.
+fn runtime_snapshot<'a>(
+    workspace_id: &WorkspaceId,
+    agents: impl IntoIterator<Item = &'a AgentState>,
+    now: Timestamp,
+) -> SidebarSnapshot {
+    let projection = RuntimeProjection::runtime_from_refs(agents, Vec::new());
+    let RuntimeProjection {
+        ended,
+        expelled,
+        agents,
+        ..
+    } = projection;
+    let mut snapshot = SidebarSnapshot::build_with_agents(workspace_id.clone(), agents, now);
+    snapshot.fenced_sessions = Arc::new(ended);
+    Arc::make_mut(&mut snapshot.fenced_sessions).extend(expelled);
+    snapshot.reap_stale_sessions();
+    snapshot
+}
+
+#[allow(clippy::too_many_arguments)]
 fn apply_provider_rest(
     agent: &AgentDefinition,
     workspace_id: &WorkspaceId,
     paths: &StatePaths,
     cursor: &mut RollupCursor,
+    context_records: &BTreeMap<(AgentKind, AgentSessionId), AgentContextRecord>,
+    pricing_cache_path: &Path,
     decoded: &HookOutput,
     step_time: Timestamp,
 ) -> Result<(), String> {
@@ -534,6 +715,8 @@ fn apply_provider_rest(
         workspace_id,
         paths,
         cursor,
+        context_records,
+        pricing_cache_path,
         decoded.event_name(),
         obs,
         step_time,
@@ -848,4 +1031,43 @@ fn checkpoint_met(checkpoint: &Checkpoint, projected: &CheckpointProjected) -> b
         && checkpoint
             .registered_at_offset_ms
             .is_none_or(|expected| projected.registered_at_offset_ms == Some(expected))
+        && checkpoint
+            .reported_context_window
+            .is_none_or(|expected| projected.reported_context_window == Some(expected))
+        && checkpoint
+            .compaction_scale
+            .is_none_or(|expected| projected.compaction_scale == Some(expected))
+        && checkpoint
+            .post_compaction_estimate
+            .is_none_or(|expected| projected.post_compaction_estimate == Some(expected))
+        && checkpoint
+            .latest_fresh_input_tokens
+            .is_none_or(|expected| projected.latest_fresh_input_tokens == Some(expected))
+        && checkpoint
+            .latest_output_tokens
+            .is_none_or(|expected| projected.latest_output_tokens == Some(expected))
+        && checkpoint
+            .latest_cache_read_tokens
+            .is_none_or(|expected| projected.latest_cache_read_tokens == Some(expected))
+        && checkpoint
+            .latest_cache_write_tokens
+            .is_none_or(|expected| projected.latest_cache_write_tokens == Some(expected))
+        && checkpoint
+            .session_usage
+            .is_none_or(|expected| projected.session_usage == Some(expected))
+        && checkpoint
+            .session_cache_hit_pct
+            .is_none_or(|expected| projected.session_cache_hit_pct == Some(expected))
+        && checkpoint
+            .session_elapsed
+            .is_none_or(|expected| projected.session_elapsed == Some(expected))
+        && checkpoint
+            .session_lines_changed
+            .is_none_or(|expected| projected.session_lines_changed == Some(expected))
+        && checkpoint
+            .cost_usd_micros
+            .is_none_or(|expected| projected.cost_usd_micros == Some(expected))
+        && checkpoint
+            .default_context_window
+            .is_none_or(|expected| projected.default_context_window == Some(expected))
 }

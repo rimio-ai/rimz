@@ -54,7 +54,15 @@
     {
       "kind": "checkpoint",
       "status": "running",
-      "context_fill_pct": 8
+      "context_fill_pct": 8,
+      "reported_context_window": {
+        "size": 200000,
+        "capacity": 200000
+      },
+      "latest_fresh_input_tokens": 9000,
+      "latest_output_tokens": 1200,
+      "latest_cache_read_tokens": 2000,
+      "latest_cache_write_tokens": 5000
     }
   ]
 }

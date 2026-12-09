@@ -136,6 +136,37 @@ pub(super) enum CheckWitness {
     LastActivityOffsetMs,
     /// A checkpoint in the scenario asserts `registered_at_offset_ms`.
     RegisteredAtOffsetMs,
+    /// A checkpoint in the scenario asserts positive `reported_context_window` (`size` and
+    /// `capacity`), proving an adapter-reported window rather than descriptor fallback.
+    ReportedContextWindow,
+    /// A checkpoint in the scenario asserts `compaction_scale` with nonzero `compact_at`, positive
+    /// fill, and a compaction-scaled reading that differs from full-window scaling.
+    CompactionScale,
+    /// A checkpoint in the scenario asserts `post_compaction_estimate` while `compacted_unmeasured`
+    /// is true with positive token and basis-point estimates.
+    PostCompactionEstimate,
+    /// A checkpoint in the scenario asserts nonzero `latest_fresh_input_tokens`.
+    LatestFreshInputTokens,
+    /// A checkpoint in the scenario asserts nonzero `latest_output_tokens`.
+    LatestOutputTokens,
+    /// A checkpoint in the scenario asserts nonzero `latest_cache_read_tokens`.
+    LatestCacheReadTokens,
+    /// A checkpoint in the scenario asserts nonzero `latest_cache_write_tokens`.
+    LatestCacheWriteTokens,
+    /// A checkpoint in the scenario asserts non-zero `session_usage`.
+    SessionUsage,
+    /// A checkpoint in the scenario asserts `session_cache_hit_pct` in `1..=100`.
+    SessionCacheHitPct,
+    /// A checkpoint in the scenario asserts `session_elapsed` with both durations nonzero.
+    SessionElapsed,
+    /// A checkpoint in the scenario asserts `session_lines_changed` with at least one nonzero side.
+    SessionLinesChanged,
+    /// One checkpoint in the scenario asserts `status == Running` paired with nonzero
+    /// `cost_usd_micros`.
+    RunningSessionCost,
+    /// One checkpoint in the scenario asserts nonzero `default_context_window` paired with nonzero
+    /// `context_fill_pct` before the agent reports a window.
+    DefaultWindowFill,
 }
 
 impl CheckWitness {
@@ -182,6 +213,59 @@ impl CheckWitness {
                 .zip(prior_input_offset_ms)
                 .is_some_and(|(actual, prior)| actual > i64::from(prior)),
             Self::RegisteredAtOffsetMs => checkpoint.registered_at_offset_ms.is_some(),
+            Self::ReportedContextWindow => checkpoint
+                .reported_context_window
+                .is_some_and(|window| window.size > 0 && window.capacity > 0),
+            Self::CompactionScale => checkpoint.compaction_scale.is_some_and(|scale| {
+                scale.compact_at > 0
+                    && (scale.percent > 0 || scale.precise_percent_bps.is_some_and(|bps| bps > 0))
+                    && (scale.percent != scale.window_percent
+                        || scale
+                            .precise_percent_bps
+                            .zip(scale.window_precise_percent_bps)
+                            .is_some_and(|(compaction, window)| compaction != window))
+            }),
+            Self::PostCompactionEstimate => {
+                checkpoint.post_compaction_estimate.is_some_and(|est| {
+                    est.compacted_unmeasured
+                        && est.total_tokens > 0
+                        && est.estimated_percent_bps > 0
+                })
+            }
+            Self::LatestFreshInputTokens => checkpoint
+                .latest_fresh_input_tokens
+                .is_some_and(|tokens| tokens > 0),
+            Self::LatestOutputTokens => checkpoint
+                .latest_output_tokens
+                .is_some_and(|tokens| tokens > 0),
+            Self::LatestCacheReadTokens => checkpoint
+                .latest_cache_read_tokens
+                .is_some_and(|tokens| tokens > 0),
+            Self::LatestCacheWriteTokens => checkpoint
+                .latest_cache_write_tokens
+                .is_some_and(|tokens| tokens > 0),
+            Self::SessionUsage => checkpoint
+                .session_usage
+                .is_some_and(|usage| !usage.is_zero()),
+            Self::SessionCacheHitPct => checkpoint
+                .session_cache_hit_pct
+                .is_some_and(|pct| (1..=100).contains(&pct)),
+            Self::SessionElapsed => checkpoint
+                .session_elapsed
+                .is_some_and(|e| e.total_duration_ms > 0 && e.total_api_duration_ms > 0),
+            Self::SessionLinesChanged => checkpoint
+                .session_lines_changed
+                .is_some_and(|l| l.total_lines_added > 0 || l.total_lines_removed > 0),
+            Self::RunningSessionCost => {
+                checkpoint.status == Some(AgentStatus::Running)
+                    && checkpoint.cost_usd_micros.is_some_and(|micros| micros > 0)
+            }
+            Self::DefaultWindowFill => {
+                checkpoint
+                    .default_context_window
+                    .is_some_and(|window| window > 0)
+                    && checkpoint.context_fill_pct.is_some_and(|pct| pct > 0)
+            }
         }
     }
 }
@@ -215,6 +299,27 @@ impl Serialize for CheckWitness {
             Self::Fast(fast) => map.serialize_entry("fast", fast)?,
             Self::LastActivityOffsetMs => map.serialize_entry("last_activity_offset_ms", &true)?,
             Self::RegisteredAtOffsetMs => map.serialize_entry("registered_at_offset_ms", &true)?,
+            Self::ReportedContextWindow => map.serialize_entry("reported_context_window", &true)?,
+            Self::CompactionScale => map.serialize_entry("compaction_scale", &true)?,
+            Self::PostCompactionEstimate => {
+                map.serialize_entry("post_compaction_estimate", &true)?
+            }
+            Self::LatestFreshInputTokens => {
+                map.serialize_entry("latest_fresh_input_tokens", &true)?
+            }
+            Self::LatestOutputTokens => map.serialize_entry("latest_output_tokens", &true)?,
+            Self::LatestCacheReadTokens => {
+                map.serialize_entry("latest_cache_read_tokens", &true)?
+            }
+            Self::LatestCacheWriteTokens => {
+                map.serialize_entry("latest_cache_write_tokens", &true)?
+            }
+            Self::SessionUsage => map.serialize_entry("session_usage", &true)?,
+            Self::SessionCacheHitPct => map.serialize_entry("session_cache_hit_pct", &true)?,
+            Self::SessionElapsed => map.serialize_entry("session_elapsed", &true)?,
+            Self::SessionLinesChanged => map.serialize_entry("session_lines_changed", &true)?,
+            Self::RunningSessionCost => map.serialize_entry("running_session_cost", &true)?,
+            Self::DefaultWindowFill => map.serialize_entry("default_window_fill", &true)?,
         }
         map.end()
     }
@@ -923,63 +1028,63 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::LiveFigures,
         "Projected card context meter (AgentCard::context.tokens.context_window_size and SidebarRow::context_meter capacity) reports the model's window size.",
     )
-    .with_scenario("context_fill"),
+    .with_check("context_fill", &[CheckWitness::ReportedContextWindow]),
     ObservationElement::new(
         "live_figures.compaction_point_scale",
         "F3",
         Area::LiveFigures,
         "Projected card context meter (SidebarRow::context_meter under compaction scale) sets compact_at and scales percent to NativeCompaction::point.",
     )
-    .with_scenario("context_fill"),
+    .with_check("context_fill", &[CheckWitness::CompactionScale]),
     ObservationElement::new(
         "live_figures.post_compaction_estimate",
         "F4",
         Area::LiveFigures,
         "Projected card usage and context meter (AgentCard::usage.total_tokens and ContextMeterReading::estimated_percent) report a post-compaction estimate while compacted_unmeasured is true.",
     )
-    .with_scenario("manual_compact"),
+    .with_check("manual_compact", &[CheckWitness::PostCompactionEstimate]),
     ObservationElement::new(
         "live_figures.latest_fresh_input",
         "F6",
         Area::LiveFigures,
         "Projected card call split (AgentCard::call_split().fresh_input) reports the latest call's uncached input tokens.",
     )
-    .with_scenario("context_fill"),
+    .with_check("context_fill", &[CheckWitness::LatestFreshInputTokens]),
     ObservationElement::new(
         "live_figures.latest_output_tokens",
         "F7",
         Area::LiveFigures,
         "Projected card call split (AgentCard::call_split().output) reports the latest call's output tokens.",
     )
-    .with_scenario("context_fill"),
+    .with_check("context_fill", &[CheckWitness::LatestOutputTokens]),
     ObservationElement::new(
         "live_figures.latest_cache_read",
         "F8",
         Area::LiveFigures,
         "Projected card call split (AgentCard::call_split().cache_read) reports the latest call's cache-read tokens for the window bar.",
     )
-    .with_scenario("context_fill"),
+    .with_check("context_fill", &[CheckWitness::LatestCacheReadTokens]),
     ObservationElement::new(
         "live_figures.latest_cache_write",
         "F9",
         Area::LiveFigures,
         "Projected card call split (AgentCard::call_split().cache_write) reports the latest call's cache-write tokens.",
     )
-    .with_scenario("context_fill"),
+    .with_check("context_fill", &[CheckWitness::LatestCacheWriteTokens]),
     ObservationElement::new(
         "live_figures.session_token_totals",
         "F11",
         Area::LiveFigures,
         "Projected card context (AgentCard::context.tokens.session_usage) maintains cumulative session token totals.",
     )
-    .with_scenario("context_fill"),
+    .with_check("context_fill", &[CheckWitness::SessionUsage]),
     ObservationElement::new(
         "live_figures.session_cache_hit",
         "F12",
         Area::LiveFigures,
         "Projected card context (AgentCard::context.tokens.session_usage.cache_hit_percent) yields the session's cache-hit percentage.",
     )
-    .with_scenario("context_fill"),
+    .with_check("context_fill", &[CheckWitness::SessionCacheHitPct]),
     ObservationElement::new(
         "live_figures.prompt_cache_countdown",
         "F14",
@@ -993,28 +1098,28 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::LiveFigures,
         "Projected card session context (AgentCard::context.cost) carries total_duration_ms and total_api_duration_ms.",
     )
-    .with_scenario("context_fill"),
+    .with_check("context_fill", &[CheckWitness::SessionElapsed]),
     ObservationElement::new(
         "live_figures.session_lines_changed",
         "F18",
         Area::LiveFigures,
         "Projected card session context (AgentCard::context.cost) carries total_lines_added and total_lines_removed.",
     )
-    .with_scenario("tool_progress"),
+    .with_check("tool_progress", &[CheckWitness::SessionLinesChanged]),
     ObservationElement::new(
         "live_figures.live_session_cost",
         "F20",
         Area::LiveFigures,
         "Projected card cost (AgentCard::cost_usd) reports cumulative session dollars while the turn is still running.",
     )
-    .with_scenario("context_fill"),
+    .with_check("context_fill", &[CheckWitness::RunningSessionCost]),
     ObservationElement::new(
         "live_figures.default_window_fill",
         "C29",
         Area::LiveFigures,
         "Projected card context fill (AgentCard::context_gauge_percent and AgentCard::usage.context_window) resolves via AgentSpec::default_context_window before the agent reports a window.",
     )
-    .with_scenario("default_window_fill")
+    .with_check("default_window_fill", &[CheckWitness::DefaultWindowFill])
     .unsupported_if(ObservationUnsupportedReason::NoDefaultContextWindow),
     // History (14)
     ObservationElement::new(

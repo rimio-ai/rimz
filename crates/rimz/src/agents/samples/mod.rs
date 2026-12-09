@@ -61,6 +61,44 @@
 //! - `fast` (`bool`): `AgentCard::fast`.
 //! - `last_activity_offset_ms` (`i64`): `SidebarRow::last_activity - clock_epoch` in milliseconds.
 //! - `registered_at_offset_ms` (`i64`): `AgentCard::registered_at - clock_epoch` in milliseconds.
+//! - `reported_context_window` (`{ size, capacity }`): adapter-reported window size from
+//!   `AgentCard::context.tokens.context_window_size` paired with
+//!   `SidebarRow::context_meter(Compaction).capacity` (never projected from descriptor fallback).
+//! - `compaction_scale` (`{ compact_at, percent, precise_percent_bps?, window_percent,
+//!   window_precise_percent_bps? }`): `SidebarRow::context_meter(Compaction)` paired with
+//!   `SidebarRow::context_meter(Window)`, with basis-point precision (`percent * 100`, rounded).
+//! - `post_compaction_estimate` (`{ compacted_unmeasured, total_tokens, estimated_percent_bps }`):
+//!   `AgentCard::compacted_unmeasured`, `AgentCard::usage.total_tokens`, and
+//!   `SidebarRow::context_meter(Compaction).estimated_percent` in basis points.
+//! - `latest_fresh_input_tokens` (`u64`): `AgentCard::call_split().fresh_input`.
+//! - `latest_output_tokens` (`u64`): `AgentCard::call_split().output`.
+//! - `latest_cache_read_tokens` (`u64`): `AgentCard::call_split().cache_read`.
+//! - `latest_cache_write_tokens` (`u64`): `AgentCard::call_split().cache_write`.
+//! - `session_usage` (`{ input_tokens?, output_tokens?, cache_creation_input_tokens?,
+//!   cache_read_input_tokens?, thinking_tokens? }`): `AgentCard::context.tokens.session_usage`.
+//! - `session_cache_hit_pct` (`u8`, `0..=100`):
+//!   `AgentCard::context.tokens.session_usage.cache_hit_percent()`.
+//! - `session_elapsed` (`{ total_duration_ms, total_api_duration_ms }`): session and API elapsed
+//!   times from `AgentCard::context.cost`.
+//! - `session_lines_changed` (`{ total_lines_added, total_lines_removed }`): cumulative diff line
+//!   totals from `AgentCard::context.cost`.
+//! - `cost_usd_micros` (`u64`): `AgentCard::cost_usd()` scaled to micro-dollars (`usd * 1e6`,
+//!   rounded).
+//! - `default_context_window` (`u64`): descriptor fallback `AgentCard::usage.context_window`,
+//!   projected only when neither the sidecar nor lifecycle state reported a window.
+//!
+//! # Replay Pricing
+//!
+//! Sample replay seeds a fresh temporary SQLite price table from
+//! `crates/rimz/tests/support-report/prices.json` (LiteLLM-shaped JSON) before replaying steps so
+//! token-priced figures (`cost_usd_micros`, model window lookups, and transcript spend folds) stay
+//! deterministic across checkouts and never depend on the build-embedded price snapshot or host
+//! cache.
+//!
+//! A row exists in `prices.json` only when a corpus sample or a fixture replay test resolves it,
+//! and its rates and limits match the downloaded price data for that model verbatim. A model the
+//! downloaded price data does not carry stays unpriced and its dollar elements stay untested; a
+//! new capture copies the row its model resolves to and never writes one by hand.
 //!
 //! # Scenarios
 //!
@@ -97,6 +135,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::agents::context::AgentSessionUsage;
 use crate::agents::lifecycle::TurnPhase;
 use crate::agents::registry::BUILTINS;
 use crate::agents::state::AgentStatus;
@@ -173,6 +212,91 @@ pub(crate) struct CheckpointToolRepeat {
     pub count: u32,
 }
 
+/// Expected adapter-reported context window size paired with meter capacity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointReportedContextWindow {
+    pub size: u64,
+    pub capacity: u64,
+}
+
+/// Expected compaction-scaled context meter reading paired with the full-window reading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointCompactionScale {
+    pub compact_at: u64,
+    pub percent: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precise_percent_bps: Option<u16>,
+    pub window_percent: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_precise_percent_bps: Option<u16>,
+}
+
+/// Expected post-compaction estimate state before a post-compaction usage measurement arrives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointPostCompactionEstimate {
+    pub compacted_unmeasured: bool,
+    pub total_tokens: u64,
+    pub estimated_percent_bps: u16,
+}
+
+/// Expected cumulative session token totals asserted by a checkpoint.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointSessionUsage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_creation_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_tokens: Option<u64>,
+}
+
+impl CheckpointSessionUsage {
+    /// Whether every token counter is absent or zero.
+    pub(crate) fn is_zero(&self) -> bool {
+        self.input_tokens.unwrap_or(0) == 0
+            && self.output_tokens.unwrap_or(0) == 0
+            && self.cache_creation_input_tokens.unwrap_or(0) == 0
+            && self.cache_read_input_tokens.unwrap_or(0) == 0
+            && self.thinking_tokens.unwrap_or(0) == 0
+    }
+}
+
+impl From<&AgentSessionUsage> for CheckpointSessionUsage {
+    fn from(usage: &AgentSessionUsage) -> Self {
+        Self {
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cache_creation_input_tokens: usage.cache_creation_input_tokens,
+            cache_read_input_tokens: usage.cache_read_input_tokens,
+            thinking_tokens: usage.thinking_tokens,
+        }
+    }
+}
+
+/// Expected cumulative session and API elapsed durations in milliseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointSessionElapsed {
+    pub total_duration_ms: u64,
+    pub total_api_duration_ms: u64,
+}
+
+/// Expected cumulative session lines added and removed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointSessionLinesChanged {
+    pub total_lines_added: u64,
+    pub total_lines_removed: u64,
+}
+
 /// Expected projected card outcome after applying all preceding inputs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -223,6 +347,32 @@ pub(crate) struct Checkpoint {
     pub last_activity_offset_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registered_at_offset_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_context_window: Option<CheckpointReportedContextWindow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction_scale: Option<CheckpointCompactionScale>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_compaction_estimate: Option<CheckpointPostCompactionEstimate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_fresh_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_cache_read_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_cache_write_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_usage: Option<CheckpointSessionUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_cache_hit_pct: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_elapsed: Option<CheckpointSessionElapsed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_lines_changed: Option<CheckpointSessionLinesChanged>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd_micros: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_context_window: Option<u64>,
 }
 
 impl Checkpoint {
@@ -268,6 +418,11 @@ impl Sample {
 /// Root directory holding the checked-in sample corpus.
 pub(crate) fn corpus_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/samples")
+}
+
+/// Path to the pinned LiteLLM-shaped price book seeded into every sample replay.
+pub(crate) fn replay_prices_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support-report/prices.json")
 }
 
 /// Parse and validate one sample JSON document.
@@ -448,9 +603,59 @@ fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
                         "step {index}: checkpoint must assert at least one field"
                     )));
                 }
-                if checkpoint.context_fill_pct == Some(0) {
+                if let Some(pct) = checkpoint.context_fill_pct {
+                    if pct == 0 {
+                        return Err(SampleErr::Invalid(format!(
+                            "step {index}: checkpoint `context_fill_pct` must be nonzero (0% is reachable without a usage report)"
+                        )));
+                    }
+                    if pct > 100 {
+                        return Err(SampleErr::Invalid(format!(
+                            "step {index}: checkpoint `context_fill_pct` must be <= 100, got {pct}"
+                        )));
+                    }
+                }
+                if let Some(scale) = &checkpoint.compaction_scale {
+                    if scale.percent > 100 {
+                        return Err(SampleErr::Invalid(format!(
+                            "step {index}: checkpoint `compaction_scale.percent` must be <= 100, got {}",
+                            scale.percent
+                        )));
+                    }
+                    if scale.window_percent > 100 {
+                        return Err(SampleErr::Invalid(format!(
+                            "step {index}: checkpoint `compaction_scale.window_percent` must be <= 100, got {}",
+                            scale.window_percent
+                        )));
+                    }
+                    if let Some(bps) = scale.precise_percent_bps
+                        && bps > 10_000
+                    {
+                        return Err(SampleErr::Invalid(format!(
+                            "step {index}: checkpoint `compaction_scale.precise_percent_bps` must be <= 10000, got {bps}"
+                        )));
+                    }
+                    if let Some(bps) = scale.window_precise_percent_bps
+                        && bps > 10_000
+                    {
+                        return Err(SampleErr::Invalid(format!(
+                            "step {index}: checkpoint `compaction_scale.window_precise_percent_bps` must be <= 10000, got {bps}"
+                        )));
+                    }
+                }
+                if let Some(estimate) = &checkpoint.post_compaction_estimate
+                    && estimate.estimated_percent_bps > 10_000
+                {
                     return Err(SampleErr::Invalid(format!(
-                        "step {index}: checkpoint `context_fill_pct` must be nonzero (0% is reachable without a usage report)"
+                        "step {index}: checkpoint `post_compaction_estimate.estimated_percent_bps` must be <= 10000, got {}",
+                        estimate.estimated_percent_bps
+                    )));
+                }
+                if let Some(pct) = checkpoint.session_cache_hit_pct
+                    && pct > 100
+                {
+                    return Err(SampleErr::Invalid(format!(
+                        "step {index}: checkpoint `session_cache_hit_pct` must be <= 100, got {pct}"
                     )));
                 }
                 if let Some(row_id) = checkpoint.row_id.as_deref() {

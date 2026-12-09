@@ -114,7 +114,11 @@
     },
     {
       "kind": "checkpoint",
-      "status": "running"
+      "status": "running",
+      "reported_context_window": {
+        "size": 1048576,
+        "capacity": 1048576
+      }
     },
     {
       "kind": "input",
@@ -259,7 +263,18 @@
     {
       "kind": "checkpoint",
       "status": "success",
-      "context_fill_pct": 1
+      "context_fill_pct": 1,
+      "reported_context_window": {
+        "size": 1048576,
+        "capacity": 1048576
+      },
+      "session_usage": {
+        "input_tokens": 2052,
+        "output_tokens": 14,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 8075
+      },
+      "session_cache_hit_pct": 80
     },
     {
       "kind": "input",
@@ -374,7 +389,18 @@
     {
       "kind": "checkpoint",
       "status": "running",
-      "context_fill_pct": 1
+      "context_fill_pct": 1,
+      "reported_context_window": {
+        "size": 1048576,
+        "capacity": 1048576
+      },
+      "session_usage": {
+        "input_tokens": 2052,
+        "output_tokens": 14,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 8075
+      },
+      "session_cache_hit_pct": 80
     },
     {
       "kind": "input",
@@ -519,7 +545,18 @@
     {
       "kind": "checkpoint",
       "status": "success",
-      "context_fill_pct": 1
+      "context_fill_pct": 1,
+      "reported_context_window": {
+        "size": 1048576,
+        "capacity": 1048576
+      },
+      "session_usage": {
+        "input_tokens": 4194,
+        "output_tokens": 28,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 16153
+      },
+      "session_cache_hit_pct": 79
     }
   ]
 }
