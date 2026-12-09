@@ -201,6 +201,29 @@ impl AgentContextRecord {
         true
     }
 
+    /// Merge a provider-native turn-error marker into this sidecar record.
+    ///
+    /// Returns `false` when the stamped marker matches what is already stored.
+    pub(crate) fn merge_turn_error(
+        &mut self,
+        kind: &str,
+        mut marker: super::AgentTurnError,
+        observed_at: Timestamp,
+    ) -> bool {
+        marker.stamp_model(
+            self.context.turn_error.as_ref(),
+            self.context.model_id.as_deref(),
+        );
+        if self.context.turn_error.as_ref() == Some(&marker) {
+            return false;
+        }
+        self.context.source = kind.to_owned();
+        self.context.unstopped_rest_at = self.context.latest_unstopped_rest();
+        self.context.turn_error = Some(marker);
+        self.context.observed_at = observed_at;
+        true
+    }
+
     /// Date the best-effort windows of an incoming reading: a sidecar's first
     /// windows are floored at the owner process's start, and a window whose
     /// content is unchanged keeps the prior stamp.
