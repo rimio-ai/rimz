@@ -1,5 +1,12 @@
 //! Shared terminal-mode lifecycle for inline and pane-resident TUI surfaces.
 
+mod ansi;
+
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) use self::ansi::display_cells;
+pub use self::ansi::write_buffer_line_ansi;
+pub(crate) use self::ansi::write_row_ansi;
+
 use std::io;
 use std::io::Write;
 use std::panic::{self, PanicHookInfo};
