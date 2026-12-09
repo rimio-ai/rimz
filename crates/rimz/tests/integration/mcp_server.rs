@@ -1769,8 +1769,8 @@ fn mcp_agent_report_edge_cases_cover_unreportable_provider_team_seat_and_timeout
     .expect("the run the seat joined");
     assert_eq!(joined_run.report_to, rimz::store::run::ReportTo::Launcher);
     assert_eq!(joined_run.reader, team_run.reader);
-    // From outside the team, a one-seat launch names the seat it found absent, never the live
-    // leader, and prompts that seat once it is live.
+    // From outside the team, a one-seat launch starts a fresh seat when no live member holds that
+    // role, and prompts that seat once it is live.
     let to_helper = [
         "agents",
         "duo.helper",
@@ -1779,18 +1779,38 @@ fn mcp_agent_report_edge_cases_cover_unreportable_provider_team_seat_and_timeout
         "--prompt",
         "help",
     ];
-    let refused = room.cli(&to_helper);
-    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
-    assert_eq!(
-        String::from_utf8_lossy(&refused.stderr),
-        "error: duo#duo-optin is already running, but its helper seat is not live; message a \
-         live member: rimz message '@lead#duo-optin' help\n"
+    let helpers_before: std::collections::HashSet<_> = room
+        .agents()
+        .into_iter()
+        .filter(|agent| agent.role.as_deref() == Some("helper"))
+        .map(|agent| agent.agent_id)
+        .collect();
+    let readded = room.cli(&to_helper);
+    assert!(readded.status.success(), "{readded:?}");
+    let readded_stderr = String::from_utf8_lossy(&readded.stderr);
+    assert!(
+        readded_stderr.contains(
+            "duo#duo-optin is already running without its helper seat; starting a fresh one\n"
+        ),
+        "{readded_stderr}"
     );
     let helper = room
         .agents()
         .into_iter()
-        .find(|agent| agent.role.as_deref() == Some("helper"))
-        .expect("helper row");
+        .find(|agent| {
+            agent.role.as_deref() == Some("helper") && !helpers_before.contains(&agent.agent_id)
+        })
+        .expect("re-added helper row");
+    let helper_name = helper.name.as_deref().expect("re-added helper name");
+    let readded_stdout = String::from_utf8_lossy(&readded.stdout);
+    assert!(
+        readded_stdout.contains(&format!("  prompt    → @{helper_name}  \"help\"\n")),
+        "{readded_stdout}"
+    );
+    assert!(
+        !readded_stdout.contains("<- leader"),
+        "only the leader's seat is marked: {readded_stdout}"
+    );
     let mut live_helper = room.register(&helper, "terminal_6");
     let sent = room.cli(&to_helper);
     assert!(sent.status.success(), "{sent:?}");

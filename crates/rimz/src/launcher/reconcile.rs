@@ -8,6 +8,7 @@ use crate::store::message::DeliveryGate;
 pub(super) enum Reconciled {
     Absent,
     Continue,
+    ReaddSeat { lane: Option<crate::ids::Lane> },
     Done,
     PromptDispatched,
 }
@@ -28,6 +29,7 @@ pub(super) fn reconcile_cohort_launch(
     existing: bool,
     focus: LaunchFocus,
     task_step: bool,
+    allow_readd: bool,
     subagent_profile: bool,
     report: Option<bool>,
     call_asks: bool,
@@ -52,6 +54,25 @@ pub(super) fn reconcile_cohort_launch(
             members,
         } => {
             let running = already_running(name, &subject, team);
+            if allow_readd
+                && let Some(role) =
+                    readd_role(spec_display, team, cells, seat_index, leader.as_ref())
+            {
+                let cohort_lane = members
+                    .iter()
+                    .filter_map(|id| projection.agents.iter().find(|agent| &agent.agent_id == id))
+                    .filter(|agent| agent.lane.is_some())
+                    .max_by(|left, right| {
+                        left.last_activity
+                            .cmp(&right.last_activity)
+                            .then_with(|| left.agent_id.cmp(&right.agent_id))
+                    })
+                    .and_then(|agent| agent.lane.clone());
+                interaction.notice(Notice::Reconcile(&format!(
+                    "{running} without its {role} seat; starting a fresh one"
+                )))?;
+                return Ok(Reconciled::ReaddSeat { lane: cohort_lane });
+            }
             if call_asks {
                 bail!("{running}; {NO_FRESH_SEAT}");
             }
@@ -193,6 +214,29 @@ pub(super) fn cohort_worktree_path(
     crate::worktree::worktree_path(workspace.launch_repo_root(), config, name)
 }
 
+/// The requested team role when a one-role launch (`<team>.<role>`, or a bare role qualified in
+/// the lane) finds no present holder in a live cohort; `None` for whole-team launches, inline
+/// layouts, or a role already held by a present member.
+fn readd_role<'a>(
+    spec_display: &str,
+    team: Option<&str>,
+    cells: &'a [crate::harness::plan::CohortCell],
+    seat_index: Option<usize>,
+    holder: Option<&crate::ids::AgentSessionId>,
+) -> Option<&'a str> {
+    if team.is_none()
+        || crate::harness::plan::names_team(spec_display, team)
+        || seat_index != Some(0)
+        || holder.is_some()
+    {
+        return None;
+    }
+    let [cell] = cells else {
+        return None;
+    };
+    cell.role.as_deref()
+}
+
 fn already_running(name: &str, subject: &str, team: Option<&str>) -> String {
     match team {
         Some(team) => format!("{team}#{name} is already running"),
@@ -298,5 +342,81 @@ mod tests {
             path,
             PathBuf::from("/repos/current/../current-worktrees/cross-root")
         );
+    }
+
+    #[test]
+    fn readd_role_admits_only_unheld_single_role_team_launches() {
+        use crate::harness::plan::CohortCell;
+        use crate::ids::{AgentKind, AgentSessionId};
+
+        let cell = |role: Option<&str>| CohortCell {
+            kind: AgentKind::new_unchecked("claude"),
+            role: role.map(str::to_owned),
+            profile: None,
+        };
+        let one_role = [cell(Some("coder"))];
+        let two_roles = [cell(Some("lead")), cell(Some("coder"))];
+        let roleless = [cell(None)];
+        let held = AgentSessionId::from("live-coder");
+
+        let cases = [
+            (
+                "unheld team.role",
+                readd_role("forge.coder", Some("forge"), &one_role, Some(0), None),
+                Some("coder"),
+            ),
+            (
+                "held team.role",
+                readd_role(
+                    "forge.coder",
+                    Some("forge"),
+                    &one_role,
+                    Some(0),
+                    Some(&held),
+                ),
+                None,
+            ),
+            (
+                "whole-team two cells",
+                readd_role("forge", Some("forge"), &two_roles, Some(0), None),
+                None,
+            ),
+            (
+                "whole-team single cell",
+                readd_role("solo", Some("solo"), &one_role, Some(0), None),
+                None,
+            ),
+            (
+                "whole-team with lane suffix",
+                readd_role("solo#topic", Some("solo"), &one_role, Some(0), None),
+                None,
+            ),
+            (
+                "whole-team with surrounding whitespace",
+                readd_role(" solo ", Some("solo"), &one_role, Some(0), None),
+                None,
+            ),
+            (
+                "non-team cell",
+                readd_role("claude", None, &one_role, Some(0), None),
+                None,
+            ),
+            (
+                "roleless team cell",
+                readd_role("peer.first", Some("peer"), &roleless, Some(0), None),
+                None,
+            ),
+            (
+                "missing seat_index",
+                readd_role("forge.coder", Some("forge"), &one_role, None, None),
+                None,
+            ),
+        ];
+        let got: Vec<_> = cases.iter().map(|(label, got, _)| (*label, *got)).collect();
+        let expected: Vec<_> = cases
+            .iter()
+            .map(|(label, _, expected)| (*label, *expected))
+            .collect();
+        assert_eq!(got, expected);
     }
 }
