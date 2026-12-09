@@ -377,6 +377,79 @@ fn palette_resolves_the_named_room_before_opening_a_popup() {
     assert!(!stderr.contains("multiplexer command"), "{stderr}");
 }
 
+#[track_caller]
+fn run_palette_pty_until_footer(
+    label: &str,
+    command: CommandBuilder,
+    expected_footer: &str,
+    on_output: impl Fn(&[u8]),
+) -> Vec<u8> {
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 120,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut child = pair.slave.spawn_command(command).unwrap();
+    drop(pair.slave);
+    let mut reader = pair.master.try_clone_reader().unwrap();
+    let mut writer = pair.master.take_writer().unwrap();
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let reader_buf = Arc::clone(&captured);
+    let reader_thread = std::thread::spawn(move || {
+        let mut chunk = [0u8; 4096];
+        while let Ok(count) = reader.read(&mut chunk) {
+            if count == 0 {
+                break;
+            }
+            reader_buf
+                .lock()
+                .unwrap()
+                .extend_from_slice(&chunk[..count]);
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let output = captured.lock().unwrap().clone();
+        on_output(&output);
+        let mut parser = vt100::Parser::new(
+            NonZeroU16::new(24).unwrap(),
+            NonZeroU16::new(120).unwrap(),
+            0,
+        );
+        parser.process(&output);
+        let screen = parser.screen().contents();
+        if screen
+            .lines()
+            .next_back()
+            .is_some_and(|line| line.contains(expected_footer))
+        {
+            break;
+        }
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!(
+                "{label}: palette exited ({status:?}) before drawing frame; output: {output:?}, screen:\n{screen}"
+            );
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{label}: timed out waiting for first frame:\n{screen}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    writer.write_all(b"\x03").unwrap();
+    writer.flush().unwrap();
+    assert!(
+        child.wait().unwrap().success(),
+        "{label}: palette did not exit cleanly on Ctrl-c"
+    );
+    drop(writer);
+    drop(pair.master);
+    let _ = reader_thread.join();
+    Arc::try_unwrap(captured).unwrap().into_inner().unwrap()
+}
+
 #[test]
 fn palette_draws_without_cursor_position_query() {
     let env = Env::new();
@@ -387,13 +460,6 @@ fn palette_draws_without_cursor_position_query() {
         ("commands", "$ rimz agents list"),
         ("new", "esc close"),
     ] {
-        let pair = native_pty_system()
-            .openpty(PtySize {
-                rows: 24,
-                cols: 120,
-                ..Default::default()
-            })
-            .unwrap();
         let mut command = CommandBuilder::new(env.rimz_bin());
         env.pin_pty_command(&mut command);
         command.cwd(&env.home_root);
@@ -406,67 +472,19 @@ fn palette_draws_without_cursor_position_query() {
             "--mux",
             "tmux",
         ]);
-        let mut child = pair.slave.spawn_command(command).unwrap();
-        drop(pair.slave);
-        let mut reader = pair.master.try_clone_reader().unwrap();
-        let mut writer = pair.master.take_writer().unwrap();
-        let captured = Arc::new(Mutex::new(Vec::new()));
-        let reader_buf = Arc::clone(&captured);
-        let reader_thread = std::thread::spawn(move || {
-            let mut chunk = [0u8; 4096];
-            while let Ok(count) = reader.read(&mut chunk) {
-                if count == 0 {
-                    break;
-                }
-                reader_buf
-                    .lock()
-                    .unwrap()
-                    .extend_from_slice(&chunk[..count]);
-            }
-        });
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let output = captured.lock().unwrap().clone();
+        let assert_no_cpr = |output: &[u8]| {
             assert!(
                 !output.windows(4).any(|bytes| bytes == b"\x1b[6n"),
                 "mode {mode}: palette emitted ESC[6n] cursor-position query"
             );
-            let mut parser = vt100::Parser::new(
-                NonZeroU16::new(24).unwrap(),
-                NonZeroU16::new(120).unwrap(),
-                0,
-            );
-            parser.process(&output);
-            let screen = parser.screen().contents();
-            let footer = screen.lines().next_back().unwrap_or_default();
-            if footer.contains(expected_footer) {
-                break;
-            }
-            if let Some(status) = child.try_wait().unwrap() {
-                panic!(
-                    "mode {mode}: palette exited ({status:?}) before drawing frame; output: {output:?}, screen:\n{screen}"
-                );
-            }
-            assert!(
-                Instant::now() < deadline,
-                "mode {mode}: timed out waiting for first frame without query replies:\n{screen}"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        writer.write_all(b"\x03").unwrap();
-        writer.flush().unwrap();
-        assert!(
-            child.wait().unwrap().success(),
-            "mode {mode}: palette did not exit cleanly on Ctrl-c"
+        };
+        let output = run_palette_pty_until_footer(
+            &format!("mode {mode}"),
+            command,
+            expected_footer,
+            assert_no_cpr,
         );
-        drop(writer);
-        drop(pair.master);
-        let _ = reader_thread.join();
-        let output = captured.lock().unwrap();
-        assert!(
-            !output.windows(4).any(|bytes| bytes == b"\x1b[6n"),
-            "mode {mode}: palette emitted ESC[6n] cursor-position query"
-        );
+        assert_no_cpr(&output);
     }
 }
 
@@ -564,13 +582,6 @@ fn non_new_modes_and_popup_skip_definition_loads_and_unneeded_tput_probes() {
     for (label, cwd, args, expected_footer) in cases {
         std::fs::write(&loads, "").unwrap();
         std::fs::write(&tput_trace, "").unwrap();
-        let pair = native_pty_system()
-            .openpty(PtySize {
-                rows: 24,
-                cols: 120,
-                ..Default::default()
-            })
-            .unwrap();
         let mut command = CommandBuilder::new(env.rimz_bin());
         env.pin_pty_command(&mut command);
         command.cwd(cwd);
@@ -580,53 +591,7 @@ fn non_new_modes_and_popup_skip_definition_loads_and_unneeded_tput_probes() {
         command.env("RIMZ_TEST_MACHINE_CONFIG_LOAD_LOG", &loads);
         command.env("RIMZ_TEST_TPUT_TRACE", &tput_trace);
         command.args(args);
-        let mut child = pair.slave.spawn_command(command).unwrap();
-        drop(pair.slave);
-        let mut reader = pair.master.try_clone_reader().unwrap();
-        let mut writer = pair.master.take_writer().unwrap();
-        let captured = Arc::new(Mutex::new(Vec::new()));
-        let reader_buf = Arc::clone(&captured);
-        let reader_thread = std::thread::spawn(move || {
-            let mut chunk = [0u8; 4096];
-            while let Ok(count) = reader.read(&mut chunk) {
-                if count == 0 {
-                    break;
-                }
-                reader_buf
-                    .lock()
-                    .unwrap()
-                    .extend_from_slice(&chunk[..count]);
-            }
-        });
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let output = captured.lock().unwrap().clone();
-            let mut parser = vt100::Parser::new(
-                NonZeroU16::new(24).unwrap(),
-                NonZeroU16::new(120).unwrap(),
-                0,
-            );
-            parser.process(&output);
-            let screen = parser.screen().contents();
-            if screen
-                .lines()
-                .next_back()
-                .is_some_and(|line| line.contains(expected_footer))
-            {
-                break;
-            }
-            if let Some(status) = child.try_wait().unwrap() {
-                panic!("{label}: exited ({status:?}) before drawing frame:\n{screen}");
-            }
-            assert!(Instant::now() < deadline, "{label}: timed out:\n{screen}");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        writer.write_all(b"\x03").unwrap();
-        writer.flush().unwrap();
-        assert!(child.wait().unwrap().success(), "{label}: non-zero exit");
-        drop(writer);
-        drop(pair.master);
-        let _ = reader_thread.join();
+        run_palette_pty_until_footer(label, command, expected_footer, |_| {});
 
         assert_eq!(
             std::fs::read_to_string(&loads).unwrap(),
