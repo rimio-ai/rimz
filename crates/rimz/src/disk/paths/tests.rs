@@ -1577,3 +1577,20 @@ fn workflow_paths() {
         home.path().join("workflow.toml")
     );
 }
+
+#[test]
+fn launch_history_paths() {
+    let home = tempfile::tempdir().unwrap();
+    assert_eq!(
+        launch_history_dir_under(home.path()),
+        home.path().join("launch-history")
+    );
+    assert_eq!(
+        launch_history_path_under(home.path()),
+        home.path().join("launch-history/combinations.json")
+    );
+    assert_eq!(
+        launch_history_lock_under(home.path()),
+        home.path().join("launch-history/combinations.lock")
+    );
+}

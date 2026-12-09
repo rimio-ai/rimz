@@ -36,6 +36,7 @@ mod fs_watch;
 pub mod harness;
 pub mod ids;
 pub mod lane;
+pub mod launch_history;
 pub mod launcher;
 pub mod lsp;
 pub mod mcp;

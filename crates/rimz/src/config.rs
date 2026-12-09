@@ -756,6 +756,12 @@ impl MachineConfig {
             .map(|loop_| loop_.unwrap_or_default())
     }
 
+    /// Load only the `[palette]` section from an explicit core `config.toml` path,
+    /// sharing the core memo.
+    pub(crate) fn load_palette_from(path: &Path) -> PaletteConfig {
+        read_core_lenient(path).palette.clone()
+    }
+
     /// Load memoized per-machine config for a runtime entry point. Unlike [`Self::load`],
     /// broken core and loop TOML also degrade to built-in defaults with a warning. Both
     /// loaders recover an unreadable or malformed theme the same way and retain Markdown

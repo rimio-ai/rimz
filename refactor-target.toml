@@ -29,7 +29,7 @@ layers = [
     "theme",
 ],
     ["agents", "diag"],
-    ["store", "lsp"],
+    ["store", "lsp", "launch_history"],
     [
     "address",
     "message",
@@ -244,7 +244,7 @@ allowed-dependencies = [
     "sock",
     "utils",
 ]
-surface-budget = 358
+surface-budget = 362
 
 [[module]]
 path = "crates/rimz/src/packs"
@@ -269,7 +269,7 @@ surface-budget = 9
 
 [[module]]
 path = "crates/rimz/src/lib.rs"
-surface-budget = 75
+surface-budget = 76
 
 [[module]]
 path = "crates/rimz/src/launcher"
