@@ -17,7 +17,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use rimz::config::MachineConfig;
 use rimz::ids::{MuxClientId, MuxName, PaneId};
 use rimz::mux::{ClientFocusOptions, ClientView, PopupRequest};
@@ -28,8 +28,8 @@ use serde::{Deserialize, Serialize};
 
 use super::usage::UsageError;
 use super::{Ctx, GlobalFlags};
-use launch::LaunchSetup;
-use model::{Action, ChildOutcome, Effect, PaletteState, candidates};
+use launch::{LaunchDataState, LaunchSetup};
+use model::{Action, ChildOutcome, Effect, KeyOutcome, PaletteState, candidates};
 use ui::{PaletteTheme, render};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
@@ -329,14 +329,18 @@ fn run_terminal(
     let mut next_refresh = Instant::now();
     loop {
         if !launch_loaded && state.mode() == Mode::New {
-            state = state.with_launch(load_launch(ctx, mux, new_worktree));
+            state.set_launch_state(load_launch(ctx, mux, new_worktree));
             launch_loaded = true;
         }
         if Instant::now() >= next_refresh {
             refresh(&mut state, &mut reader, ctx);
             next_refresh = Instant::now() + REFRESH_INTERVAL;
         }
-        terminal.draw(|frame| render(frame, &state, &theme))?;
+        let mut page_size = 1usize;
+        terminal.draw(|frame| {
+            page_size = usize::from(frame.area().height.saturating_sub(4)).max(1);
+            render(frame, &state, &theme);
+        })?;
         if !event::poll(EVENT_POLL)? {
             continue;
         }
@@ -346,23 +350,10 @@ fn run_terminal(
         if key.kind == KeyEventKind::Release {
             continue;
         }
-        let control = key.modifiers.contains(KeyModifiers::CONTROL);
-        match key.code {
-            KeyCode::Esc => return Ok(()),
-            KeyCode::Char('c') if control => return Ok(()),
-            KeyCode::Up => state.move_selection(-1),
-            KeyCode::Down => state.move_selection(1),
-            KeyCode::Char('p') if control => state.move_selection(-1),
-            KeyCode::Char('n') if control => state.move_selection(1),
-            KeyCode::Backspace => state.backspace(),
-            KeyCode::Char(character)
-                if !key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-            {
-                state.type_char(character);
-            }
-            KeyCode::Enter if state.advance() => {
+        match state.handle_key(key.code, key.modifiers, page_size) {
+            KeyOutcome::Continue => {}
+            KeyOutcome::Close => return Ok(()),
+            KeyOutcome::Activate => {
                 let effect = state.selected_action().map(|action| action.effect);
                 let show = effect == Some(Effect::Show);
                 if show || effect == Some(Effect::Launch) {
@@ -376,7 +367,7 @@ fn run_terminal(
                 });
                 if show || (effect == Some(Effect::Launch) && state.notice.is_some()) {
                     if let Some(notice) = &state.notice {
-                        writeln!(super::render::err(), "{notice}")?;
+                        writeln!(super::render::err(), "{}", notice.text)?;
                     }
                     wait_for_key()?;
                 }
@@ -384,7 +375,6 @@ fn run_terminal(
                     return Ok(());
                 }
             }
-            _ => {}
         }
     }
 }
@@ -396,28 +386,24 @@ fn refresh(state: &mut PaletteState, reader: &mut PublishedSnapshotReader, ctx: 
     }
     match reader.read(ctx.store.paths()) {
         Ok(snapshot) => state.refresh(candidates(&snapshot), true),
-        Err(error) => state.notice = Some(format!("reading the room: {error}")),
+        Err(error) => state.set_read_error(format!("reading the room: {error}")),
     }
 }
 
 /// Reads the `+` mode's inputs the first time the palette enters it, so other modes open without
 /// loading definitions or listing worktrees.
-fn load_launch(ctx: &Ctx, mux: MuxName, new_worktree: bool) -> LaunchSetup {
-    let unavailable = rimz::room::require_live_mux(Some(mux), &ctx.workspace)
-        .err()
-        .map(|error| error.to_string());
+fn load_launch(ctx: &Ctx, mux: MuxName, new_worktree: bool) -> LaunchDataState {
+    if let Err(error) = rimz::room::require_live_mux(Some(mux), &ctx.workspace) {
+        return LaunchDataState::NoLiveRoom(error.to_string());
+    }
     match MachineConfig::load_with_agent_spec_sources() {
-        Ok((machine, sources)) => launch_setup(
+        Ok((machine, sources)) => LaunchDataState::Ready(launch_setup(
             &machine,
             &sources,
             &ctx.workspace.project_root,
-            unavailable,
             new_worktree,
-        ),
-        Err(error) => LaunchSetup {
-            unavailable: Some(format!("loading machine config: {error:#}")),
-            ..LaunchSetup::default()
-        },
+        )),
+        Err(error) => LaunchDataState::ConfigError(format!("loading machine config: {error:#}")),
     }
 }
 
@@ -427,7 +413,6 @@ fn launch_setup(
     machine: &MachineConfig,
     sources: &rimz::config::AgentSpecSources,
     project_root: &Path,
-    unavailable: Option<String>,
     new_worktree: bool,
 ) -> LaunchSetup {
     let reports = super::profile_report::available_profiles(
@@ -440,10 +425,23 @@ fn launch_setup(
         super::profile_report::partition_team_profiles(reports, &machine.agents.teams);
     let profiles = standalone
         .into_iter()
-        .map(|report| launch::Profile {
-            name: report.name,
-            model: report.model.unwrap_or_default(),
-            description: report.description.unwrap_or_default(),
+        .map(|report| {
+            let brand_kind = report.brand_kind().map(str::to_owned);
+            let kind = report.harness.unwrap_or_else(|| {
+                if report.source == "command" {
+                    "command".to_owned()
+                } else {
+                    String::new()
+                }
+            });
+            launch::Profile {
+                name: report.name,
+                kind,
+                brand_kind,
+                model: report.model.unwrap_or_default(),
+                effort: report.effort.unwrap_or_default(),
+                description: report.description.unwrap_or_default(),
+            }
         })
         .collect();
     let trees = rimz::worktree::discover_owned(project_root)
@@ -462,7 +460,6 @@ fn launch_setup(
         profiles,
         root: project_root.to_owned(),
         trees,
-        unavailable,
         new_worktree,
     }
 }

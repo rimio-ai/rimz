@@ -38,6 +38,12 @@ pub(crate) struct AgentProfileReport {
     pub(crate) path: Option<PathBuf>,
 }
 
+impl AgentProfileReport {
+    pub(super) fn brand_kind(&self) -> Option<&str> {
+        self.brand_kind.as_deref()
+    }
+}
+
 pub(crate) fn available_profiles(
     profiles: &rimz::config::ProfilesConfig,
     commands: &rimz::config::CommandsConfig,
