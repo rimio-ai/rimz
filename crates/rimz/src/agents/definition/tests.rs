@@ -819,3 +819,171 @@ fn descriptor_run_names_include_launchers_and_target_triples() {
     assert!(codex.runs_as("codex-aarch64-a"));
     assert!(!codex.runs_as("zsh"));
 }
+
+#[test]
+fn attach_context_cost_merges_price_without_clobbering_non_dollar_metrics() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let prices = Arc::new(crate::agents::PriceBook::from_litellm_json(
+        r#"{"claude-sonnet-4-6":{"input_cost_per_token":0.000003,"output_cost_per_token":0.000015,"cache_creation_input_token_cost":0.00000375,"cache_read_input_token_cost":0.0000003,"max_input_tokens":1000000}}"#,
+    ));
+    let loads = AtomicUsize::new(0);
+    let price_loader = || {
+        loads.fetch_add(1, Ordering::Relaxed);
+        Arc::clone(&prices)
+    };
+
+    let copilot = crate::agents::registry::definition_by_kind("copilot").unwrap();
+    let payload = json!({
+        "session_id": "copilot-session",
+        "model": {"id": "claude-sonnet-4-6"},
+        "context_window": {
+            "total_input_tokens": 20000,
+            "total_output_tokens": 1000,
+            "total_cache_write_tokens": 2000,
+            "total_cache_read_tokens": 8000
+        },
+        "cost": {"total_lines_added": 7, "total_lines_removed": 2}
+    });
+    let mut context = copilot
+        .observe_context("copilot", &payload)
+        .unwrap()
+        .context;
+    copilot.attach_context_cost(&payload, &price_loader, &mut context);
+    let cost = context.cost.expect("copilot cost attached");
+    assert!((cost.total_cost_usd.unwrap() - 0.0549).abs() < 1e-12);
+    assert_eq!(cost.coverage, crate::agents::CostCoverage::Session);
+    assert_eq!(cost.total_lines_added, Some(7));
+    assert_eq!(cost.total_lines_removed, Some(2));
+    assert_eq!(loads.load(Ordering::Relaxed), 1);
+
+    // Unpriced model leaves non-dollar metrics intact and adds no dollar total.
+    let unpriced = json!({
+        "session_id": "copilot-session",
+        "model": {"id": "unknown-model"},
+        "context_window": {"total_input_tokens": 100, "total_output_tokens": 10},
+        "cost": {"total_lines_added": 3}
+    });
+    let mut unpriced_ctx = copilot
+        .observe_context("copilot", &unpriced)
+        .unwrap()
+        .context;
+    copilot.attach_context_cost(&unpriced, &price_loader, &mut unpriced_ctx);
+    let unpriced_cost = unpriced_ctx.cost.expect("lines metric preserved");
+    assert_eq!(unpriced_cost.total_cost_usd, None);
+    assert_eq!(unpriced_cost.total_lines_added, Some(3));
+
+    // Adapter without token-priced statusline cost never invokes the lazy price loader.
+    let claude = crate::agents::registry::definition_by_kind("claude").unwrap();
+    let claude_payload = json!({
+        "session_id": "claude-session",
+        "model": {"id": "claude-sonnet-4-6"}
+    });
+    let mut claude_ctx = claude
+        .observe_context("claude", &claude_payload)
+        .unwrap()
+        .context;
+    let before = loads.load(Ordering::Relaxed);
+    claude.attach_context_cost(&claude_payload, &price_loader, &mut claude_ctx);
+    assert_eq!(loads.load(Ordering::Relaxed), before);
+}
+
+#[test]
+fn attach_model_context_window_seeds_once_and_respects_prior_and_unreadable_state() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let claude = crate::agents::registry::definition_by_kind("claude").unwrap();
+    let prices = Arc::new(crate::agents::PriceBook::from_litellm_json(
+        r#"{"claude-sonnet-4-6":{"input_cost_per_token":0.000003,"output_cost_per_token":0.000015,"cache_creation_input_token_cost":0.00000375,"cache_read_input_token_cost":0.0000003,"max_input_tokens":1000000}}"#,
+    ));
+    let session = crate::ids::AgentSessionId::from("sess-1");
+    let make_obs = |agent_id: Option<crate::ids::AgentSessionId>, model: Option<&str>| {
+        let mut obs = crate::agents::AgentLifecycleObservation::new(
+            agent_id,
+            crate::agents::LifecycleSignal::TurnStarted { turn_id: None },
+        );
+        obs.launch.model = model.map(str::to_owned);
+        obs
+    };
+
+    // Unseen session gets the model's price-book capacity.
+    let mut unseen = make_obs(Some(session.clone()), Some("claude-sonnet-4-6"));
+    claude.attach_model_context_window(
+        &mut unseen,
+        || Some(Arc::new(Vec::new())),
+        || Arc::clone(&prices),
+    );
+    assert_eq!(unseen.usage.context_window, Some(1_000_000));
+
+    // Known prior row with no established window still gets seeded.
+    let mut unset_prior =
+        crate::agents::AgentState::stub("claude", "sess-1", crate::agents::AgentStatus::Running);
+    unset_prior.usage.context_window = None;
+    let mut on_unset = make_obs(Some(session.clone()), Some("claude-sonnet-4-6"));
+    claude.attach_model_context_window(
+        &mut on_unset,
+        || Some(Arc::new(vec![unset_prior])),
+        || Arc::clone(&prices),
+    );
+    assert_eq!(on_unset.usage.context_window, Some(1_000_000));
+
+    // Known prior row with an established window keeps it and never loads prices.
+    let mut established_prior =
+        crate::agents::AgentState::stub("claude", "sess-1", crate::agents::AgentStatus::Running);
+    established_prior.usage.context_window = Some(200_000);
+    let price_calls = AtomicUsize::new(0);
+    let mut on_established = make_obs(Some(session.clone()), Some("claude-sonnet-4-6"));
+    claude.attach_model_context_window(
+        &mut on_established,
+        || Some(Arc::new(vec![established_prior])),
+        || {
+            price_calls.fetch_add(1, Ordering::Relaxed);
+            Arc::clone(&prices)
+        },
+    );
+    assert_eq!(on_established.usage.context_window, None);
+    assert_eq!(price_calls.load(Ordering::Relaxed), 0);
+
+    // Unreadable prior state fails safe and never loads prices.
+    let mut on_unreadable = make_obs(Some(session.clone()), Some("claude-sonnet-4-6"));
+    claude.attach_model_context_window(
+        &mut on_unreadable,
+        || None,
+        || {
+            price_calls.fetch_add(1, Ordering::Relaxed);
+            Arc::clone(&prices)
+        },
+    );
+    assert_eq!(on_unreadable.usage.context_window, None);
+    assert_eq!(price_calls.load(Ordering::Relaxed), 0);
+
+    // Missing session id, missing model, or already-set observation skips both callbacks.
+    let prior_calls = AtomicUsize::new(0);
+    for mut obs in [
+        make_obs(None, Some("claude-sonnet-4-6")),
+        make_obs(Some(session.clone()), None),
+        {
+            let mut already = make_obs(Some(session), Some("claude-sonnet-4-6"));
+            already.usage.context_window = Some(500_000);
+            already
+        },
+    ] {
+        let before_window = obs.usage.context_window;
+        claude.attach_model_context_window(
+            &mut obs,
+            || {
+                prior_calls.fetch_add(1, Ordering::Relaxed);
+                Some(Arc::new(Vec::new()))
+            },
+            || {
+                price_calls.fetch_add(1, Ordering::Relaxed);
+                Arc::clone(&prices)
+            },
+        );
+        assert_eq!(obs.usage.context_window, before_window);
+    }
+    assert_eq!(prior_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(price_calls.load(Ordering::Relaxed), 0);
+}

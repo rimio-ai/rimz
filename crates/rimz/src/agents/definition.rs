@@ -1487,6 +1487,58 @@ impl AgentDefinition {
             _ => None,
         }
     }
+
+    /// Price `payload` via `context_cost` and merge the dollar total and coverage onto `context`
+    /// without overwriting non-dollar cost metrics (elapsed times, lines changed).
+    pub fn attach_context_cost(
+        &self,
+        payload: &Value,
+        prices: &dyn Fn() -> std::sync::Arc<super::PriceBook>,
+        context: &mut super::AgentContext,
+    ) {
+        if let Some(cost) = self.context_cost(payload, prices) {
+            let merged = context.cost.get_or_insert_with(super::AgentCost::default);
+            merged.total_cost_usd = cost.total_cost_usd;
+            merged.coverage = cost.coverage;
+        }
+    }
+
+    /// Fill `observation.usage.context_window` from `context_window_for_model` when the
+    /// observation carries a model and no window of its own, and the prior runtime view confirms
+    /// the session has no established window yet.
+    ///
+    /// `prior_agents` is invoked only when the observation carries a model, a session id, and no
+    /// window yet. Returning `None` (unreadable prior state) leaves the observation untouched so a
+    /// later marker-less hook cannot overwrite an established window.
+    pub fn attach_model_context_window(
+        &self,
+        observation: &mut super::AgentLifecycleObservation,
+        prior_agents: impl FnOnce() -> Option<std::sync::Arc<Vec<super::AgentState>>>,
+        prices: impl FnOnce() -> std::sync::Arc<super::PriceBook>,
+    ) {
+        if observation.usage.context_window.is_some() {
+            return;
+        }
+        let Some(model) = observation.launch.model.as_deref() else {
+            return;
+        };
+        let Some(agent_id) = observation.agent_id.as_ref() else {
+            return;
+        };
+        let Some(agents) = prior_agents() else {
+            return;
+        };
+        let kind = self.spec().kind;
+        let unset = agents
+            .iter()
+            .find(|state| state.kind == kind && state.agent_id == *agent_id)
+            .is_none_or(|state| state.usage.context_window.is_none());
+        if !unset {
+            return;
+        }
+        let prices = prices();
+        observation.usage.context_window = self.context_window_for_model(model, &prices);
+    }
 }
 
 /// Every capability method reaches the adapter directly. The trait default in

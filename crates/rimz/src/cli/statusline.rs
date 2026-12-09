@@ -31,7 +31,6 @@
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
@@ -41,8 +40,7 @@ use tracing::warn;
 use super::GlobalFlags;
 use rimz::agents::context::{ContextObservation, SubagentObservation};
 use rimz::agents::{
-    AgentContext, AgentCost, AgentDefinition, PriceBook, SubagentContext, SubagentUsageCursor,
-    definition_by_kind, pricing,
+    AgentDefinition, SubagentContext, SubagentUsageCursor, definition_by_kind, pricing,
 };
 use rimz::store::subagent_context::SubagentReporter;
 use rimz::workspace::WorkspaceResolver;
@@ -213,7 +211,7 @@ pub(super) fn persist_observation(
 ) -> Result<()> {
     let runtime = store.runtime_paths();
     let prices = || pricing::cached_book(&runtime.shared_pricing_table_path());
-    attach_context_cost(agent, payload, &prices, &mut observation.context);
+    agent.attach_context_cost(payload, &prices, &mut observation.context);
     rimz::store::agent_context::write(
         runtime,
         agent.spec().kind,
@@ -317,19 +315,6 @@ fn store_for_root(project_root: &std::path::Path) -> Result<rimz::Store> {
         .ensure_dirs()
         .context("preparing runtime dirs")?;
     Ok(store)
-}
-
-fn attach_context_cost(
-    agent: &AgentDefinition,
-    payload: &Value,
-    prices: &dyn Fn() -> Arc<PriceBook>,
-    context: &mut AgentContext,
-) {
-    if let Some(cost) = agent.context_cost(payload, prices) {
-        let merged = context.cost.get_or_insert_with(AgentCost::default);
-        merged.total_cost_usd = cost.total_cost_usd;
-        merged.coverage = cost.coverage;
-    }
 }
 
 /// Parse a `subagentStatusLine` payload, harvest its `tasks`, and write one
@@ -448,8 +433,12 @@ fn forward_to_wrapped(command: &str, payload: &[u8]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::sync::Arc;
+
+    use rimz::agents::{AgentCost, PriceBook};
     use serde_json::json;
+
+    use super::*;
 
     #[test]
     fn context_persistence_loads_prices_only_for_pricing_payloads() {
@@ -519,7 +508,7 @@ mod tests {
         let copilot = rimz::agents::definition_by_kind("copilot").unwrap();
         let observe = |payload: &Value| {
             let mut context = copilot.observe_context("copilot", payload).unwrap().context;
-            attach_context_cost(copilot, payload, &|| Arc::new(prices.clone()), &mut context);
+            copilot.attach_context_cost(payload, &|| Arc::new(prices.clone()), &mut context);
             context.cost
         };
 
@@ -588,12 +577,9 @@ mod tests {
             .observe_context("qwen", &priced)
             .unwrap()
             .context;
-        attach_context_cost(
-            rimz::agents::definition_by_kind("qwen").unwrap(),
-            &priced,
-            &|| Arc::new(prices.clone()),
-            &mut context,
-        );
+        rimz::agents::definition_by_kind("qwen")
+            .unwrap()
+            .attach_context_cost(&priced, &|| Arc::new(prices.clone()), &mut context);
         let cost = context.cost.unwrap();
         assert!((cost.total_cost_usd.unwrap() - 0.000_104).abs() < 1e-15);
         assert_eq!(cost.coverage, rimz::agents::CostCoverage::Session);
@@ -612,12 +598,9 @@ mod tests {
             .observe_context("qwen", &unknown)
             .unwrap()
             .context;
-        attach_context_cost(
-            rimz::agents::definition_by_kind("qwen").unwrap(),
-            &unknown,
-            &|| Arc::new(prices.clone()),
-            &mut context,
-        );
+        rimz::agents::definition_by_kind("qwen")
+            .unwrap()
+            .attach_context_cost(&unknown, &|| Arc::new(prices.clone()), &mut context);
         let cost = context.cost.unwrap();
         assert_eq!(cost.total_cost_usd, None);
         assert_eq!(cost.total_lines_added, Some(7));

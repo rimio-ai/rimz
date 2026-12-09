@@ -41,14 +41,16 @@ pub(super) fn record_lifecycle_observation(
             answer.ask_id = find_id(&answer.native_key);
         }
     }
-    if observation.usage.context_window.is_none()
-        && let Some(model) = observation.launch.model.as_deref()
-        && context_window_is_unset(store, agent.spec().kind, observation.agent_id.as_ref())
-    {
-        let prices =
-            rimz::agents::pricing::cached_book(&store.runtime_paths().shared_pricing_table_path());
-        observation.usage.context_window = agent.context_window_for_model(model, &prices);
-    }
+    agent.attach_model_context_window(
+        &mut observation,
+        || {
+            store
+                .snapshot_with_context(|_, _| false)
+                .ok()
+                .map(|snapshot| snapshot.agents)
+        },
+        || rimz::agents::pricing::cached_book(&store.runtime_paths().shared_pricing_table_path()),
+    );
     attach_agent_owner(ingress_owner, &mut observation);
     attach_agent_pane(&mut observation);
     correlate_subagent_observation(
@@ -178,25 +180,10 @@ pub(super) fn record_provider_rest(
     .map(Some)
 }
 
-fn context_window_is_unset(
-    store: &Store,
-    kind: &str,
-    agent_id: Option<&rimz::ids::AgentSessionId>,
-) -> bool {
-    let Some(agent_id) = agent_id else {
-        return false;
-    };
-    let Ok(snapshot) = store.snapshot_with_context(|_, _| false) else {
-        return false;
-    };
-    find_agent(&snapshot.agents, kind, agent_id)
-        .is_none_or(|state| state.usage.context_window.is_none())
-}
-
 /// The rollup's view of a root session for the launch-identity seed: whether
 /// model and effort may still be seeded, and the model the row already shows.
 /// Without a session id or a readable snapshot nothing is seeded, as with
-/// `context_window_is_unset`.
+/// [`AgentDefinition::attach_model_context_window`].
 pub(in crate::cli::hooks) fn root_identity_rollup(
     store: &Store,
     kind: &str,
