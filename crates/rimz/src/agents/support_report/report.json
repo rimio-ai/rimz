@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "usable": [
     "state.turn_starts",
     "state.turn_ends",
@@ -18,7 +18,18 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "A projected card (SidebarRow with AgentCard::status idle and non-provisional SidebarRow::id) appears before the first prompt.",
-      "check": null
+      "check": {
+        "scenario": "session_startup",
+        "witnesses": [
+          {
+            "status": "idle"
+          },
+          {
+            "row_id": true
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.hand_started_session",
@@ -27,7 +38,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card (SidebarRow::id and SidebarRow::pane) binds a hand-started room-pane session to its provider session id.",
-      "check": null
+      "check": null,
+      "not_replay_provable": "needs_live_launch"
     },
     {
       "id": "state.resumed_session_attaches",
@@ -36,7 +48,21 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card (SidebarRow::id and SidebarRow::pane) attaches to the resumed provider session before a new prompt.",
-      "check": null
+      "check": {
+        "scenario": "resume_session",
+        "witnesses": [
+          {
+            "status": "idle"
+          },
+          {
+            "row_id": true
+          },
+          {
+            "pane_id": true
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.daemon_session_tracked",
@@ -45,7 +71,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "A session owned by a provider background server projects a live AgentCard in the snapshot without a local pane process.",
-      "check": null
+      "check": null,
+      "not_replay_provable": "needs_provider_server"
     },
     {
       "id": "state.turn_starts",
@@ -56,10 +83,13 @@
       "predicate": "Projected card status (AgentCard::status) becomes running when a prompt starts a turn.",
       "check": {
         "scenario": "turn_starts",
-        "witness": {
-          "status": "running"
-        }
-      }
+        "witnesses": [
+          {
+            "status": "running"
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.prompt_shown",
@@ -68,7 +98,21 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card prompt and activity text (AgentCard::first_prompt, AgentCard::prompt, and AgentCard::activity_description) reflect what the user typed.",
-      "check": null
+      "check": {
+        "scenario": "turn_starts",
+        "witnesses": [
+          {
+            "first_prompt": true
+          },
+          {
+            "prompt": true
+          },
+          {
+            "activity_description": true
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.mid_turn_description_updates",
@@ -77,7 +121,21 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card latest prompt (AgentCard::prompt, and AgentCard::activity_description when no earlier label pins it) updates when a message is taken in mid-turn.",
-      "check": null
+      "check": {
+        "scenario": "mid_turn_steer",
+        "witnesses": [
+          {
+            "status": "running"
+          },
+          {
+            "prompt": true
+          },
+          {
+            "activity_description": true
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.turn_ends",
@@ -88,10 +146,13 @@
       "predicate": "Projected card status (AgentCard::status) becomes success when a normal reply ends the turn.",
       "check": {
         "scenario": "turn_ends",
-        "witness": {
-          "status": "success"
-        }
-      }
+        "witnesses": [
+          {
+            "status": "success"
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.turn_error_label",
@@ -100,7 +161,21 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card status (AgentCard::status) leaves running and AgentCard::turn_error_label carries the provider error text.",
-      "check": null
+      "check": {
+        "scenario": "turn_error",
+        "witnesses": [
+          {
+            "status_in": [
+              "failed",
+              "paused"
+            ]
+          },
+          {
+            "turn_error_label": true
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.turn_limit_outcome",
@@ -109,7 +184,18 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card status (AgentCard::status) becomes failed or paused rather than success when a turn hits a turn or token limit.",
-      "check": null
+      "check": {
+        "scenario": "turn_limit",
+        "witnesses": [
+          {
+            "status_in": [
+              "failed",
+              "paused"
+            ]
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.denial_vs_interrupt",
@@ -118,7 +204,21 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card status (AgentCard::status) settles to idle on Escape interruption and to failed with AgentCard::turn_error_label on a provider denial or refusal.",
-      "check": null
+      "check": {
+        "scenario": "denial_vs_interrupt",
+        "witnesses": [
+          {
+            "status": "idle"
+          },
+          {
+            "status": "failed"
+          },
+          {
+            "turn_error_label": true
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.pre_tool_activity",
@@ -127,7 +227,18 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected row activity (SidebarRow::last_activity) and running state update from a pre-tool signal before the tool completes.",
-      "check": null
+      "check": {
+        "scenario": "tool_progress",
+        "witnesses": [
+          {
+            "status": "running"
+          },
+          {
+            "last_activity_offset_ms": true
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.tool_call_counted",
@@ -136,7 +247,15 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card tool tally (AgentCard::tool_calls) increments the completed tool's count under its reported name.",
-      "check": null
+      "check": {
+        "scenario": "tool_progress",
+        "witnesses": [
+          {
+            "tool_calls": true
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.tool_loop_warning",
@@ -145,7 +264,15 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card repeat tracker (AgentCard::tool_repeat) records consecutive identical tool calls for the loop warning.",
-      "check": null
+      "check": {
+        "scenario": "tool_loop",
+        "witnesses": [
+          {
+            "tool_repeat": true
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.tool_effect_phase",
@@ -154,7 +281,18 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card phase (AgentCard::phase) becomes acting on a file-editing tool and stays reasoning on non-editing tool progress.",
-      "check": null
+      "check": {
+        "scenario": "tool_progress",
+        "witnesses": [
+          {
+            "phase": "reasoning"
+          },
+          {
+            "phase": "acting"
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.manual_compact_starts",
@@ -163,7 +301,15 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card compaction flag (AgentCard::compacting) becomes true when manual compaction starts.",
-      "check": null
+      "check": {
+        "scenario": "manual_compact",
+        "witnesses": [
+          {
+            "compacting": true
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.compaction_finishes",
@@ -172,7 +318,18 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card compaction flag (AgentCard::compacting) clears and AgentCard::compaction_count increments when compaction finishes.",
-      "check": null
+      "check": {
+        "scenario": "manual_compact",
+        "witnesses": [
+          {
+            "compacting": false
+          },
+          {
+            "compaction_count": true
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.clean_session_exit",
@@ -181,7 +338,18 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Clean session exit removes the session's AgentCard from the projected live SidebarSnapshot rows.",
-      "check": null
+      "check": {
+        "scenario": "clean_exit",
+        "witnesses": [
+          {
+            "card_present": true
+          },
+          {
+            "card_present": false
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.closed_daemon_reaped",
@@ -190,7 +358,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "A server-backed session absent from DaemonSessionEvidence::loaded_session_ids is reaped so its AgentCard leaves the projected snapshot.",
-      "check": null
+      "check": null,
+      "not_replay_provable": "needs_provider_server"
     },
     {
       "id": "state.hookless_turn_error",
@@ -199,7 +368,21 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card status (AgentCard::status) becomes failed or paused with AgentCard::turn_error_label from context turn_error when no Stop hook arrived.",
-      "check": null
+      "check": {
+        "scenario": "hookless_turn_error",
+        "witnesses": [
+          {
+            "status_in": [
+              "failed",
+              "paused"
+            ]
+          },
+          {
+            "turn_error_label": true
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.no_request_alert",
@@ -208,7 +391,18 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card status (AgentCard::status) becomes waiting with a no-request AgentCard::turn_error_label when no recorded_request_at arrives after turn start.",
-      "check": null
+      "check": {
+        "scenario": "no_request_alert",
+        "witnesses": [
+          {
+            "status": "waiting"
+          },
+          {
+            "turn_error_label": true
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.follows_fresh_clear",
@@ -217,7 +411,18 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "The pane's projected card (SidebarRow::id) switches to the new SessionOrigin::Fresh session after /clear without duplicating the card.",
-      "check": null
+      "check": {
+        "scenario": "fresh_clear",
+        "witnesses": [
+          {
+            "row_id": true
+          },
+          {
+            "agent_row_count": 1
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.follows_same_pane_fork",
@@ -226,7 +431,15 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "The pane's projected card (SidebarRow::id) switches to the SessionOrigin::Forked session in the same pane.",
-      "check": null
+      "check": {
+        "scenario": "same_pane_fork",
+        "witnesses": [
+          {
+            "row_id": true
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.follows_compact_rotation",
@@ -239,7 +452,18 @@
       },
       "kind": "observation",
       "predicate": "The pane's projected card (SidebarRow::id) follows the compacted_from successor session while preserving card continuity (AgentCard::registered_at).",
-      "check": null
+      "check": {
+        "scenario": "compact_rotation",
+        "witnesses": [
+          {
+            "row_id": true
+          },
+          {
+            "registered_at_offset_ms": true
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.rewind_updates_card",
@@ -248,7 +472,21 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Rewinding a conversation updates the existing AgentCard for the same SidebarRow::id without creating a second card.",
-      "check": null
+      "check": {
+        "scenario": "conversation_rewind",
+        "witnesses": [
+          {
+            "row_id": true
+          },
+          {
+            "agent_row_count": 1
+          },
+          {
+            "prompt": true
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.model_live_switches",
@@ -257,7 +495,15 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card model (AgentCard::context.model_id and AgentCard::model) reflects the active model and updates on live model switches.",
-      "check": null
+      "check": {
+        "scenario": "model_switch",
+        "witnesses": [
+          {
+            "model": true
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.reasoning_effort",
@@ -266,7 +512,15 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card effort (AgentCard::context.effort and AgentCard::effort) reports the session's active reasoning effort.",
-      "check": null
+      "check": {
+        "scenario": "turn_ends",
+        "witnesses": [
+          {
+            "effort": true
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.thinking_label",
@@ -275,7 +529,15 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card context (AgentCard::context.thinking_enabled) reports true when thinking is enabled without a named effort level.",
-      "check": null
+      "check": {
+        "scenario": "thinking_mode",
+        "witnesses": [
+          {
+            "thinking_enabled": true
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.fast_mode_live",
@@ -284,7 +546,18 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card fast-mode flag (AgentCard::fast) follows live fast-mode toggles reported in AgentContext::fast.",
-      "check": null
+      "check": {
+        "scenario": "fast_mode_toggle",
+        "witnesses": [
+          {
+            "fast": true
+          },
+          {
+            "fast": false
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.session_title_description",
@@ -293,7 +566,15 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card activity text (AgentCard::activity_description) uses AgentContext::session_name when the session has a title.",
-      "check": null
+      "check": {
+        "scenario": "session_title",
+        "witnesses": [
+          {
+            "activity_description": true
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.usage_limit_pauses",
@@ -302,7 +583,18 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card status (AgentCard::status) becomes paused with AgentCard::turn_error_label rather than failed on a usage-limit error.",
-      "check": null
+      "check": {
+        "scenario": "usage_limit_pause",
+        "witnesses": [
+          {
+            "status": "paused"
+          },
+          {
+            "turn_error_label": true
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.overload_pauses",
@@ -311,7 +603,18 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card status (AgentCard::status) becomes paused with AgentCard::turn_error_label when the provider reports overload.",
-      "check": null
+      "check": {
+        "scenario": "overload_pause",
+        "witnesses": [
+          {
+            "status": "paused"
+          },
+          {
+            "turn_error_label": true
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.late_tool_ignored",
@@ -320,7 +623,15 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card status (AgentCard::status) remains settled when a late ToolUsed arrives carrying the ended turn's turn_id.",
-      "check": null
+      "check": {
+        "scenario": "late_tool_after_stop",
+        "witnesses": [
+          {
+            "status": "success"
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.editing_phase",
@@ -329,7 +640,15 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card phase (AgentCard::phase) advances to acting once the turn observes its first ToolEffect::Editing call.",
-      "check": null
+      "check": {
+        "scenario": "tool_progress",
+        "witnesses": [
+          {
+            "phase": "acting"
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.non_edit_progress",
@@ -338,7 +657,18 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Non-editing tool progress advances SidebarRow::last_activity while leaving AgentCard::phase at reasoning rather than acting.",
-      "check": null
+      "check": {
+        "scenario": "tool_progress",
+        "witnesses": [
+          {
+            "last_activity_offset_ms": true
+          },
+          {
+            "phase": "reasoning"
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.hookless_review_settles",
@@ -347,7 +677,15 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card status (AgentCard::status) settles to success from TurnSettleOutcome::Complete when a review finishes without a Stop hook.",
-      "check": null
+      "check": {
+        "scenario": "hookless_review",
+        "witnesses": [
+          {
+            "status": "success"
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.manual_compact_releases",
@@ -356,7 +694,18 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card status (AgentCard::status) settles to idle when a manual CompactionEnded (auto: Some(false)) finishes over a stale running or waiting state.",
-      "check": null
+      "check": {
+        "scenario": "manual_compact",
+        "witnesses": [
+          {
+            "compacting": false
+          },
+          {
+            "status": "idle"
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.safety_outage_pauses",
@@ -365,7 +714,18 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card status (AgentCard::status) becomes paused with an outage AgentCard::turn_error_label rather than failed on a safety-check outage.",
-      "check": null
+      "check": {
+        "scenario": "safety_outage_pause",
+        "witnesses": [
+          {
+            "status": "paused"
+          },
+          {
+            "turn_error_label": true
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "state.side_question_isolated",
@@ -374,7 +734,28 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "A SessionOrigin::SideConversation creates no SidebarRow and leaves the main pane's AgentCard status, id, and prompt unchanged.",
-      "check": null
+      "check": {
+        "scenario": "side_question",
+        "witnesses": [
+          {
+            "status_in": [
+              "idle",
+              "success",
+              "running"
+            ]
+          },
+          {
+            "row_id": true
+          },
+          {
+            "prompt": true
+          },
+          {
+            "agent_row_count": 1
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "live_figures.context_fill",
@@ -385,10 +766,13 @@
       "predicate": "Projected card context fill (AgentCard::context_gauge_percent) reports the context window percentage.",
       "check": {
         "scenario": "context_fill",
-        "witness": {
-          "context_fill_pct": true
-        }
-      }
+        "witnesses": [
+          {
+            "context_fill_pct": true
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "live_figures.context_window_size",
@@ -397,7 +781,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card context meter (AgentCard::context.tokens.context_window_size and SidebarRow::context_meter capacity) reports the model's window size.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "live_figures.compaction_point_scale",
@@ -406,7 +791,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card context meter (SidebarRow::context_meter under compaction scale) sets compact_at and scales percent to NativeCompaction::point.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "live_figures.post_compaction_estimate",
@@ -415,7 +801,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card usage and context meter (AgentCard::usage.total_tokens and ContextMeterReading::estimated_percent) report a post-compaction estimate while compacted_unmeasured is true.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "live_figures.latest_fresh_input",
@@ -424,7 +811,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card call split (AgentCard::call_split().fresh_input) reports the latest call's uncached input tokens.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "live_figures.latest_output_tokens",
@@ -433,7 +821,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card call split (AgentCard::call_split().output) reports the latest call's output tokens.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "live_figures.latest_cache_read",
@@ -442,7 +831,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card call split (AgentCard::call_split().cache_read) reports the latest call's cache-read tokens for the window bar.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "live_figures.latest_cache_write",
@@ -451,7 +841,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card call split (AgentCard::call_split().cache_write) reports the latest call's cache-write tokens.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "live_figures.session_token_totals",
@@ -460,7 +851,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card context (AgentCard::context.tokens.session_usage) maintains cumulative session token totals.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "live_figures.session_cache_hit",
@@ -469,7 +861,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card context (AgentCard::context.tokens.session_usage.cache_hit_percent) yields the session's cache-hit percentage.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "live_figures.prompt_cache_countdown",
@@ -478,7 +871,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card cache clock (AgentCard::cache) carries a finite ceiling_secs and last_request_at for the prompt-cache expiry countdown.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "live_figures.session_elapsed_times",
@@ -487,7 +881,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card session context (AgentCard::context.cost) carries total_duration_ms and total_api_duration_ms.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "live_figures.session_lines_changed",
@@ -496,7 +891,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card session context (AgentCard::context.cost) carries total_lines_added and total_lines_removed.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "live_figures.live_session_cost",
@@ -505,7 +901,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card cost (AgentCard::cost_usd) reports cumulative session dollars while the turn is still running.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "live_figures.default_window_fill",
@@ -514,7 +911,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card context fill (AgentCard::context_gauge_percent and AgentCard::usage.context_window) resolves via AgentSpec::default_context_window before the agent reports a window.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "history.details_effort_tokens",
@@ -523,7 +921,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Agent details (rimz agents show AgentReportEntry::stats) populate token totals from transcript EffortTokens without live session counters.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "history.replay_finds_transcript",
@@ -532,7 +931,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Replay (rimz agents history and SpendingCapability::session_transcript) resolves a previous conversation's transcript file on disk.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "history.replay_readable_messages",
@@ -541,7 +941,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Replay (rimz agents history via read_transcript_messages) emits readable TranscriptMessage turns rather than raw tool records.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "history.stats_outside_rimz",
@@ -550,7 +951,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "rimz stats totals include sessions discovered directly from SpendingCapability::spending_sources outside RimZ.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "history.spend_project_origin",
@@ -559,7 +961,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Workspace spend reports (WorkspaceSpendingCache via SpendParse::origin) attribute parsed session spend to its project or worktree.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "history.historical_input_output",
@@ -568,7 +971,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "rimz stats historical windows (SpendWindow and stats JSON input/output fields) aggregate CachedEntry::{input, output}.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "history.historical_cache_reads",
@@ -577,7 +981,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "rimz stats historical totals and cache-hit share (SpendWindow::cache_read and cache_hit_percent) include CachedEntry::cache_read.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "history.historical_cache_writes",
@@ -586,7 +991,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "rimz stats spend windows and rimz agents show (EffortTokens::cache_write) count CachedEntry::cache_write tokens and their priced cost.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "history.model_spend_dollars",
@@ -595,7 +1001,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "rimz stats model breakdown (ModelJson::{model, usd} and the Models panel) shows estimated historical dollars by model.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "history.fast_mode_pricing",
@@ -604,7 +1011,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "rimz stats historical spend (CachedEntry::cost_usd priced from fast/has_speed) reflects fast-tier pricing separately from standard requests.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "history.spend_dedup",
@@ -613,7 +1021,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "rimz stats totals deduplicate resumed, forked, or archived transcripts via CachedEntry::{message_id, request_id, dedup_key} without double-charging.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "history.subagent_historical_spend",
@@ -622,7 +1031,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "rimz stats totals and rimz agents show effort include subagent transcripts discovered through SpendingCapability::spending_sources.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "history.stats_tool_counts",
@@ -631,7 +1041,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "rimz stats JSON (SpendWindow::{tool_calls, tools} on windows, models, and providers) reports historical named tool counts from CachedEntry::tool_calls.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "history.model_tokens_per_sec",
@@ -640,7 +1051,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "rimz stats model and provider breakdowns (SpendWindow::tokens_per_sec and ModelJson::tokens_per_sec) show retrospective output tokens per second from CachedEntry::timing.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "account.provider_login_id",
@@ -649,7 +1061,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "rimz accounts (ProviderReport::account_id) displays the active provider login identifier.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "account.subscription_plan",
@@ -658,7 +1071,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected provider panel (SidebarProviderPanel::plan) and rimz accounts (ProviderReport::{plan, plan_label}) show the subscription plan tier and name.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "account.billing_mode",
@@ -667,7 +1081,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected provider panel (SidebarProviderPanel::metered) and rimz accounts (ProviderReport::metered) distinguish subscription metering from API-key billing.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "account.signed_out_status",
@@ -676,7 +1091,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "rimz accounts (ProviderReport::status) reports logged_out and SidebarProviderPanel::logged_in is false when the provider login is signed out.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "account.five_hour_window",
@@ -685,7 +1101,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts (ProviderReport::windows) expose the 5-hour RateLimitWindow usage and reset time.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "account.weekly_window",
@@ -694,7 +1111,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts (ProviderReport::windows) expose the weekly RateLimitWindow usage and reset time.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "account.other_duration_windows",
@@ -703,7 +1121,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts carry timed RateLimitWindow entries for monthly or other non-standard durations.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "account.model_sub_limit",
@@ -712,7 +1131,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts expose model-specific sub-limit windows carrying RateLimitWindow::scope.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "account.extra_credits",
@@ -721,7 +1141,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected provider panel (SidebarProviderPanel::extra_credits) and rimz accounts (ProviderReport::extra_credits) show paid extra usage or prepaid credits.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "account.gateway_spend_limit",
@@ -730,7 +1151,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts show a durationless scoped RateLimitWindow for gateway spend limits apart from quota.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "account.weekly_allowance_size",
@@ -739,7 +1161,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "rimz accounts (ProviderReport::capacity via resolve_plan_capacity) shows the plan's weekly allowance units and unit.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "account.lapsed_subscription",
@@ -748,7 +1171,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected provider panel (SidebarProviderPanel::entitlement) and rimz accounts (ProviderReport::entitlement) report Entitlement::Lapsed separately from signed-out status.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "account.credential_change_isolation",
@@ -757,7 +1181,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected provider panel (SidebarProviderPanel::account_key and SidebarProviderPanel::windows) excludes readings from a prior account_key or before the credential-change floor.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "asks.waiting_clears",
@@ -766,7 +1191,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card status (AgentCard::status) leaves waiting and AgentCard::open_ask becomes none once the native prompt is gone.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "asks.permission_waiting",
@@ -777,10 +1203,13 @@
       "predicate": "Projected card status (AgentCard::status) becomes waiting when a tool permission ask blocks the turn.",
       "check": {
         "scenario": "permission_waiting",
-        "witness": {
-          "status": "waiting"
-        }
-      }
+        "witnesses": [
+          {
+            "status": "waiting"
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "asks.shell_permission_listed",
@@ -789,7 +1218,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "A shell-command permission prompt appears in rimz asks (AskJsonView with kind permission) and sets AgentCard::status to waiting.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "asks.edit_permission_listed",
@@ -798,7 +1228,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "A file-edit permission prompt appears in rimz asks (AskJsonView with kind permission) and sets AgentCard::status to waiting.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "asks.network_permission_listed",
@@ -807,7 +1238,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "A network-access permission prompt appears in rimz asks (AskJsonView with kind permission) and sets AgentCard::status to waiting.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "asks.auto_review_settles",
@@ -821,7 +1253,8 @@
       },
       "kind": "observation",
       "predicate": "Matching AgentContext::permission_settle clears a pending auto-reviewed approval so AgentCard::status leaves waiting without ending the turn.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "asks.plan_approval_waiting",
@@ -830,7 +1263,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "A plan-approval prompt sets AgentCard::status to waiting and appears in rimz asks with kind plan_approval.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "asks.question_waiting",
@@ -841,10 +1275,13 @@
       "predicate": "Projected card status (AgentCard::status) becomes waiting when a user question blocks the turn.",
       "check": {
         "scenario": "question_waiting",
-        "witness": {
-          "status": "waiting"
-        }
-      }
+        "witnesses": [
+          {
+            "status": "waiting"
+          }
+        ]
+      },
+      "not_replay_provable": null
     },
     {
       "id": "asks.question_context_shown",
@@ -853,7 +1290,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "rimz asks show (OpenAskDetail::context and questions) presents the full question and preceding assistant message.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "asks.question_options_shown",
@@ -862,7 +1300,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "rimz asks show (AskQuestion::options) presents each option's label and description outside the pane.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "asks.multi_select_marked",
@@ -871,7 +1310,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "rimz asks show --json (AskQuestionJson::multi_select from AskQuestion::multi_select) marks a multi-select question.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "asks.extra_questions_count",
@@ -880,7 +1320,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card extra-question count (AgentCard::extra_questions) reports the additional questions when several are asked at once.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "asks.queued_questions_listed",
@@ -889,7 +1330,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card queued asks (AgentCard::queued_asks) and rimz asks (delivery async) list non-blocking questions while work continues.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "asks.plain_reply_not_ask",
@@ -898,7 +1340,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "A plain final reply settles AgentCard::status to success with AgentCard::open_ask none rather than opening a question.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "asks.unrelated_tool_keeps_ask",
@@ -907,7 +1350,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card status (AgentCard::status) stays waiting with AgentCard::open_ask intact when a tool with a different native_key completes.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "asks.pane_answers_recorded",
@@ -916,7 +1360,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Conversation history (rimz transcript reading TranscriptEntry::answers) records answers given to native prompts in the pane.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "asks.error_retires_ask",
@@ -925,7 +1370,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card status (AgentCard::status) leaves waiting for failed or paused and clears AgentCard::open_ask when a provider error ends the turn.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "asks.parked_keeps_ask",
@@ -934,7 +1380,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card status (AgentCard::status) stays waiting with AgentCard::open_ask intact when a turn parks on background work.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "asks.resume_clears_stale_ask",
@@ -943,7 +1390,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Resuming a session clears any prior native ask so AgentCard::status is idle and AgentCard::open_ask is none.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "asks.child_permission_attributed",
@@ -952,7 +1400,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "A child permission sets SidebarSubAgent::status to waiting on the child row and attaches AgentCard::delegated_wait to the parent card.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "asks.child_question_ask_id",
@@ -961,7 +1410,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "A child's open question is listed and resolvable in rimz asks by its own OpenAsk::id (AskJsonView::ask_id).",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "asks.untrusted_folder_guidance",
@@ -970,7 +1420,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Folder-trust inspection (rimz trust and launcher::trust::preflight from FolderTrust) reports undecided or restricted trust and where to answer.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "asks.hook_trust_consent",
@@ -984,7 +1435,8 @@
       },
       "kind": "observation",
       "predicate": "Untrusted hooks (BirthLoginErr::HooksUntrusted) surface in launcher::trust::preflight_hooks, rimz accounts, and rimz doctor with the consent prompt remedy.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "asks.detail_free_question_waits",
@@ -993,7 +1445,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card status (AgentCard::status) becomes waiting on a question AwaitingInput even when AgentCard::ask_detail is none.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "subagents.child_appears_at_start",
@@ -1002,7 +1455,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Starting a native child adds a SidebarSubAgent entry (provider_native: true) under the parent's AgentCard::sub_agents.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "subagents.child_settles_on_stop",
@@ -1011,7 +1465,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Stopping a native child moves its SidebarSubAgent::status out of running to success or failed.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "subagents.interrupted_child_stops",
@@ -1020,7 +1475,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "An interrupted native child leaves SidebarSubAgent::status running rather than staying active on the parent card.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "subagents.child_name_or_type",
@@ -1029,7 +1485,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Nested child row (SidebarSubAgent::name) shows the adapter-reported child name or type rather than a degraded id placeholder.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "subagents.child_task_description",
@@ -1038,7 +1495,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Nested child row (SidebarSubAgent::description) displays the brief or task description the child was asked to run.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "subagents.child_model",
@@ -1047,7 +1505,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Nested child row (SidebarSubAgent::model) displays the child's active model.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "subagents.child_effort",
@@ -1056,7 +1515,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Nested child row (SidebarSubAgent::effort) displays the child's reasoning effort.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "subagents.child_own_tokens",
@@ -1065,7 +1525,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Nested child row (SidebarSubAgent::tokens) reports the child's own window or run tokens separately from the parent card.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "subagents.child_lifecycle_states",
@@ -1074,7 +1535,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Nested child row (SidebarSubAgent::{status, phase, compacting}) reflects working, waiting, compacting, parked, and finished states.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "subagents.child_stop_outcome",
@@ -1083,7 +1545,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Nested child row (SidebarSubAgent::status) distinguishes failed from success according to SubagentStopped::errored.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "subagents.child_tool_credit",
@@ -1092,7 +1555,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Child tool events advance SidebarSubAgent::last_activity and phase on the child without adding to the parent's AgentCard::tool_calls.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "subagents.child_compacting_isolated",
@@ -1101,7 +1565,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Child compaction sets SidebarSubAgent::compacting to true on the child row while leaving the parent's AgentCard::compacting false.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "subagents.replayed_turn_deduped",
@@ -1110,7 +1575,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Spend aggregation (rimz stats and rimz agents show effort via CachedEntry::dedup_key) deduplicates replayed parent turns instead of billing them again as child work.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "subagents.child_dollar_cost",
@@ -1119,7 +1585,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Nested child row (SidebarSubAgent::cost_usd) reports the native child's own cumulative dollar cost.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "subagents.parent_parked_on_child",
@@ -1128,7 +1595,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Parent card projects AgentCard::status running with AgentCard::phase parked when TurnEnded parks on running background work.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "subagents.parked_parent_settles",
@@ -1137,7 +1605,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "A parked parent card leaves AgentCard::phase parked to resume active work or settle out of running when background work finishes.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "subagents.background_shells_listed",
@@ -1146,7 +1615,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card background shells (AgentCard::background_shells) list each running command with its label and started_at timestamp.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "subagents.background_shell_removed",
@@ -1155,7 +1625,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Exiting or killed background commands are removed from AgentCard::background_shells on Finished or authoritative Snapshot reports.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "subagents.background_script_shown",
@@ -1164,7 +1635,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Long-running code-mode scripts appear in AgentCard::shown_scripts and yield to AgentCard::open_ask when held by a script ask.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "subagents.heading_count_and_cost",
@@ -1173,7 +1645,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Parent card subagent list (AgentCard::sub_agents) supplies both the heading's child count and summed SidebarSubAgent::cost_usd.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "subagents.child_compaction_count",
@@ -1182,7 +1655,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Nested child row (SidebarSubAgent::compaction_count) increments on each completed child compaction while the child works.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "subagents.child_clears_parent_wait",
@@ -1191,7 +1665,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "A child ToolUsed carrying the parent open ask's native_key clears the parent's AgentCard::open_ask and moves AgentCard::status out of waiting.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "control.interrupt_confirmed",
@@ -1200,7 +1675,8 @@
       "applicability": "always",
       "kind": "observation",
       "predicate": "Projected card status (AgentCard::status) settles to idle when LifecycleSignal::TurnInterrupted or TurnSettleOutcome::Interrupted confirms an interrupt.",
-      "check": null
+      "check": null,
+      "not_replay_provable": null
     },
     {
       "id": "deliver.send_now",
@@ -1439,7 +1915,7 @@
       "missing": [],
       "progress": {
         "state": {
-          "supplied": 2,
+          "supplied": 3,
           "applicable": 39
         },
         "live_figures": {
@@ -1680,7 +2156,9 @@
               "provenance": "source-derived"
             },
             "state.prompt_shown": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "turn_starts",
+              "provenance": "source-derived"
             },
             "state.mid_turn_description_updates": {
               "state": "untested"
@@ -2069,7 +2547,7 @@
       "missing": [],
       "progress": {
         "state": {
-          "supplied": 2,
+          "supplied": 3,
           "applicable": 39
         },
         "live_figures": {
@@ -2314,7 +2792,9 @@
               "provenance": "source-derived"
             },
             "state.prompt_shown": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "turn_starts",
+              "provenance": "source-derived"
             },
             "state.mid_turn_description_updates": {
               "state": "untested"
@@ -3969,7 +4449,7 @@
       "missing": [],
       "progress": {
         "state": {
-          "supplied": 2,
+          "supplied": 4,
           "applicable": 38
         },
         "live_figures": {
@@ -4224,7 +4704,9 @@
               "provenance": "captured"
             },
             "state.prompt_shown": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "turn_starts",
+              "provenance": "captured"
             },
             "state.mid_turn_description_updates": {
               "state": "untested"
@@ -4292,7 +4774,9 @@
               "state": "untested"
             },
             "state.reasoning_effort": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "turn_ends",
+              "provenance": "captured"
             },
             "state.thinking_label": {
               "state": "untested"

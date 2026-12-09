@@ -8,64 +8,68 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use jiff::Timestamp;
 use serde::Serialize;
 use tempfile::TempDir;
 
+use crate::agent_activity::{self, ToolRun};
 use crate::agents::context::record::AgentContextRecord;
-use crate::agents::context::{AgentContext, TurnSettleOutcome};
+use crate::agents::context::{AgentContext, AgentTurnError, TurnSettleOutcome};
 use crate::agents::definition::{AgentDefinition, LocalSessionDiscovery};
-use crate::agents::lifecycle::AskKind;
+use crate::agents::lifecycle::{AskKind, LifecycleSignal, TurnPhase};
 use crate::agents::registry::definition_by_kind;
 use crate::agents::samples::{
-    ChannelInput, Checkpoint, Provenance, Sample, Step, resolve_provider_home,
+    ChannelInput, Checkpoint, CheckpointToolRepeat, Provenance, Sample, Step, resolve_provider_home,
 };
 use crate::agents::state::AgentStatus;
 use crate::agents::{
     AgentHookClass, AgentLifecycleObservation, ContextObservation, HookOutput,
     LocalContextRefreshCtx, LocalSessionObservation, PROVIDER_REST_EVENT, RefreshTrigger,
 };
-use crate::disk::paths::StatePaths;
+use crate::disk::paths::{RuntimePaths, StatePaths};
 use crate::ids::{AgentKind, AgentSessionId, MuxName, PaneId, WorkspaceId};
 use crate::pane::PaneRef;
 use crate::store::event::EventEnvelope;
 use crate::store::event_log;
+use crate::store::runtime::RuntimeProjection;
 use crate::store::snapshot::{AgentCard, RollupCursor, SidebarRow, SidebarSnapshot};
 
 const SYNTHETIC_SESSION_NAME: &str = "support-report-sample";
 const SYNTHETIC_PANE_RAW_ID: &str = "%1";
-
-/// Expected checkpoint fields asserted by a sample.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(super) struct CheckpointExpected {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) status: Option<AgentStatus>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) context_fill_pct: Option<u8>,
-}
-
-impl From<&Checkpoint> for CheckpointExpected {
-    fn from(checkpoint: &Checkpoint) -> Self {
-        Self {
-            status: checkpoint.status,
-            context_fill_pct: checkpoint.context_fill_pct,
-        }
-    }
-}
 
 /// Projected card values observed at one checkpoint.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(super) struct CheckpointProjected {
     pub(super) status: Option<AgentStatus>,
     pub(super) context_fill_pct: Option<u8>,
+    pub(super) card_present: bool,
+    pub(super) agent_row_count: usize,
+    pub(super) row_id: Option<String>,
+    pub(super) pane_id: Option<String>,
+    pub(super) first_prompt: Option<String>,
+    pub(super) prompt: Option<String>,
+    pub(super) activity_description: Option<String>,
+    pub(super) turn_error_label: Option<String>,
+    pub(super) phase: Option<TurnPhase>,
+    pub(super) tool_calls: Option<BTreeMap<String, u32>>,
+    pub(super) tool_repeat: Option<CheckpointToolRepeat>,
+    pub(super) compacting: Option<bool>,
+    pub(super) compaction_count: Option<u32>,
+    pub(super) model: Option<String>,
+    pub(super) effort: Option<String>,
+    pub(super) thinking_enabled: Option<bool>,
+    pub(super) fast: Option<bool>,
+    pub(super) last_activity_offset_ms: Option<i64>,
+    pub(super) registered_at_offset_ms: Option<i64>,
 }
 
 /// A sample checkpoint whose asserted fields did not match the projected card.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(super) struct UnmetCheckpoint {
     pub(super) checkpoint: usize,
-    pub(super) expected: CheckpointExpected,
+    pub(super) expected: Checkpoint,
     pub(super) projected: CheckpointProjected,
 }
 
@@ -96,6 +100,11 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
     paths
         .ensure_dirs()
         .map_err(|err| format!("creating state dirs: {err}"))?;
+    let runtime_paths = RuntimePaths::under(workspace_id.clone(), state_root.path())
+        .map_err(|err| format!("building runtime paths: {err}"))?;
+    runtime_paths
+        .ensure_dirs()
+        .map_err(|err| format!("creating runtime dirs: {err}"))?;
     let pricing_cache_path = state_root.path().join("pricing.json");
 
     let login_env = provider_login_env(agent, provider_home.path());
@@ -104,8 +113,7 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
     let mut cursor = RollupCursor::new();
     let mut context_records: BTreeMap<(AgentKind, AgentSessionId), AgentContextRecord> =
         BTreeMap::new();
-    let mut session_id: Option<AgentSessionId> = None;
-    let mut last_input_time: Option<Timestamp> = None;
+    let mut last_step_time: Option<Timestamp> = None;
     let mut checkpoint_index = 0usize;
     let mut unmet = Vec::new();
 
@@ -113,7 +121,7 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
         match step {
             Step::Input(input) => {
                 let step_time = sample.step_timestamp(input.offset_ms);
-                last_input_time = Some(step_time);
+                last_step_time = Some(step_time);
                 match &input.channel {
                     ChannelInput::Transcript { path, rows }
                     | ChannelInput::SessionFile { path, rows } => {
@@ -121,9 +129,11 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                     }
                     ChannelInput::Hook { event, payload } => {
                         let resolved = resolve_provider_home(payload, provider_home.path());
+                        let wall_before = Timestamp::now();
                         let mut decoded = agent
                             .decode_hook(event, &resolved, &login_env)
                             .map_err(|err| format!("decoding hook `{event}`: {err}"))?;
+                        let wall_after = Timestamp::now();
                         if !admit_decoded_hook(agent.spec().capabilities.native_ask_ui, &decoded) {
                             continue;
                         }
@@ -135,29 +145,158 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                                 &mut cursor,
                                 &decoded,
                                 step_time,
-                                &mut session_id,
                             )?;
                             continue;
                         }
-                        if let Some(mut obs) = decoded.take_observed_context() {
-                            normalize_context_observation(&mut obs, step_time);
-                            record_context_observation(
-                                agent,
-                                obs,
-                                step_time,
-                                &mut session_id,
-                                &mut context_records,
-                            );
+                        // The rest of this arm follows CLI hook ingress step for step
+                        // (`handle_lifecycle_frame` and `manage_agent_context` under
+                        // `cli/hooks/lifecycle/`). Replay appends envelopes without the store's
+                        // hook receipt, so the receipt-gated paths are not mirrored: cache-ping
+                        // edges, the side-conversation host touch, and stale or superseded reports.
+                        let event_name = decoded.event_name().to_owned();
+                        let ends_session = decoded.ends_session();
+                        let records_progress = decoded.records_progress();
+                        let hook_turn_error = decoded.turn_error().cloned();
+                        let (
+                            observed_agent_id,
+                            parent_agent_id,
+                            root_tool_used,
+                            tool_call,
+                            is_state_snapshot,
+                            subagent_stopped_parent,
+                        ) = match decoded.lifecycle() {
+                            Some(obs) => {
+                                let parent = obs.parent_agent_id.clone();
+                                let root_tool = parent.is_none()
+                                    && matches!(obs.signal, LifecycleSignal::ToolUsed { .. });
+                                let tool_call = agent.tool_call_signature(
+                                    &event_name,
+                                    &resolved,
+                                    Some(&obs.signal),
+                                );
+                                let subagent_stopped_parent = match obs.signal {
+                                    LifecycleSignal::SubagentStopped { .. } => parent.clone(),
+                                    _ => None,
+                                };
+                                (
+                                    obs.agent_id.clone(),
+                                    parent,
+                                    root_tool,
+                                    tool_call,
+                                    obs.is_state_snapshot(),
+                                    subagent_stopped_parent,
+                                )
+                            }
+                            None => (
+                                None,
+                                None,
+                                false,
+                                agent.tool_call_signature(&event_name, &resolved, None),
+                                false,
+                                None,
+                            ),
+                        };
+                        let decoded_context_agent_id = decoded.context_agent_id().cloned();
+                        let context_agent_id = observed_agent_id
+                            .or_else(|| decoded_context_agent_id.clone())
+                            .or_else(|| decoded.event_agent_id().cloned());
+                        if is_state_snapshot {
+                            if let Some(mut obs) = decoded.take_observed_context() {
+                                normalize_context_observation(&mut obs, step_time);
+                                record_context_observation(
+                                    agent,
+                                    obs,
+                                    step_time,
+                                    &mut context_records,
+                                );
+                            }
+                            if let Some(obs) = decoded.take_lifecycle() {
+                                append_lifecycle_observation(
+                                    agent,
+                                    &workspace_id,
+                                    &paths,
+                                    &event_name,
+                                    obs,
+                                    step_time,
+                                )?;
+                            }
+                            continue;
+                        }
+                        if let Some(agent_id) = context_agent_id.as_ref() {
+                            if ends_session {
+                                context_records.remove(&(kind_id.clone(), agent_id.clone()));
+                            }
+                            let tool_run =
+                                tool_call.as_ref().map_or(ToolRun::Reset, |(tool, digest)| {
+                                    ToolRun::Call { tool, digest }
+                                });
+                            if records_progress || parent_agent_id.is_some() {
+                                agent_activity::touch(
+                                    &runtime_paths,
+                                    agent.spec().kind,
+                                    agent_id.as_str(),
+                                    tool_run,
+                                    root_tool_used,
+                                    step_time,
+                                )
+                                .map_err(|err| format!("updating agent activity: {err}"))?;
+                            } else if root_tool_used {
+                                agent_activity::touch_tool_clock(
+                                    &runtime_paths,
+                                    agent.spec().kind,
+                                    agent_id.as_str(),
+                                    step_time,
+                                )
+                                .map_err(|err| format!("updating agent tool clock: {err}"))?;
+                            }
+                            if let Some(parent_id) = subagent_stopped_parent.as_ref() {
+                                agent_activity::touch(
+                                    &runtime_paths,
+                                    agent.spec().kind,
+                                    parent_id.as_str(),
+                                    ToolRun::Reset,
+                                    false,
+                                    step_time,
+                                )
+                                .map_err(|err| format!("updating parent agent activity: {err}"))?;
+                            }
+                        }
+                        if parent_agent_id.is_none() {
+                            if let Some(mut marker) = hook_turn_error
+                                && let Some(agent_id) = decoded_context_agent_id.as_ref()
+                            {
+                                normalize_hook_turn_error(
+                                    &mut marker,
+                                    wall_before,
+                                    wall_after,
+                                    step_time,
+                                );
+                                record_hook_turn_error(
+                                    agent,
+                                    agent_id,
+                                    marker,
+                                    step_time,
+                                    &mut context_records,
+                                );
+                            }
+                            if let Some(mut obs) = decoded.take_observed_context() {
+                                normalize_context_observation(&mut obs, step_time);
+                                record_context_observation(
+                                    agent,
+                                    obs,
+                                    step_time,
+                                    &mut context_records,
+                                );
+                            }
                         }
                         if let Some(obs) = decoded.take_lifecycle() {
                             append_lifecycle_observation(
                                 agent,
                                 &workspace_id,
                                 &paths,
-                                decoded.event_name(),
+                                &event_name,
                                 obs,
                                 step_time,
-                                &mut session_id,
                             )?;
                         }
                     }
@@ -166,13 +305,7 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                         if let Some(mut obs) = agent.observe_context(agent.spec().kind, &resolved) {
                             let provider_at_rest = obs.provider_at_rest;
                             normalize_context_observation(&mut obs, step_time);
-                            record_context_observation(
-                                agent,
-                                obs,
-                                step_time,
-                                &mut session_id,
-                                &mut context_records,
-                            );
+                            record_context_observation(agent, obs, step_time, &mut context_records);
                             if provider_at_rest {
                                 let decoded = agent
                                     .decode_hook(PROVIDER_REST_EVENT, &resolved, &login_env)
@@ -187,7 +320,6 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                                         &mut cursor,
                                         &decoded,
                                         step_time,
-                                        &mut session_id,
                                     )?;
                                 }
                             }
@@ -196,16 +328,32 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                 }
             }
             Step::Checkpoint(checkpoint) => {
-                let checkpoint_time = last_input_time.unwrap_or(sample.clock_epoch);
+                let checkpoint_time = checkpoint
+                    .offset_ms
+                    .map(|offset_ms| sample.step_timestamp(offset_ms))
+                    .unwrap_or_else(|| last_step_time.unwrap_or(sample.clock_epoch));
+                last_step_time = Some(checkpoint_time);
                 let (_, rollup, _) = cursor
                     .fold(&paths)
                     .map_err(|err| format!("folding event log: {err}"))?;
                 let panes = vec![synthetic_live_pane(agent, &sample.workspace)];
+                // The runtime projection of `store/snapshot/assemble.rs::finalize_snapshot`, at
+                // the checkpoint instant instead of the wall clock.
+                let projection = RuntimeProjection::runtime_from_refs(rollup.iter(), Vec::new());
+                let RuntimeProjection {
+                    ended,
+                    expelled,
+                    agents,
+                    ..
+                } = projection;
                 let mut snapshot = SidebarSnapshot::build_with_agents(
                     workspace_id.clone(),
-                    rollup.to_vec(),
+                    agents,
                     checkpoint_time,
                 );
+                snapshot.fenced_sessions = Arc::new(ended);
+                Arc::make_mut(&mut snapshot.fenced_sessions).extend(expelled);
+                snapshot.reap_stale_sessions();
 
                 let local_observations = discover_local_sessions_by_mode(
                     agent,
@@ -216,12 +364,6 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                     &login_env,
                     checkpoint_time,
                 );
-                if session_id.is_none()
-                    && let [only] = local_observations.as_slice()
-                    && only.kind == kind_id
-                {
-                    session_id = Some(only.session_id.clone());
-                }
                 snapshot = snapshot.with_local_sessions(&panes, local_observations);
 
                 refresh_local_context_for_agents(
@@ -233,24 +375,28 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                     checkpoint_time,
                     &mut context_records,
                 );
+                let activities: Vec<_> = snapshot
+                    .agents
+                    .iter()
+                    .filter_map(|state| {
+                        agent_activity::read_direct(
+                            &runtime_paths,
+                            state.kind.as_str(),
+                            state.agent_id.as_str(),
+                        )
+                    })
+                    .collect();
                 snapshot = snapshot
                     .with_agent_context(context_records.values().cloned().collect())
+                    .with_agent_activity(&activities)
                     .with_live_panes(panes, None);
 
-                let card = session_id.as_ref().and_then(|id| {
-                    snapshot
-                        .rows()
-                        .find(|row| row.id == id.as_str())
-                        .and_then(SidebarRow::as_agent)
-                });
-                let projected = CheckpointProjected {
-                    status: card.map(|card| card.status),
-                    context_fill_pct: card.and_then(AgentCard::context_gauge_percent),
-                };
+                let projected =
+                    project_checkpoint(&snapshot, &synthetic_pane_id(), sample.clock_epoch);
                 if !checkpoint_met(checkpoint, &projected) {
                     unmet.push(UnmetCheckpoint {
                         checkpoint: checkpoint_index,
-                        expected: CheckpointExpected::from(checkpoint),
+                        expected: checkpoint.as_ref().clone(),
                         projected,
                     });
                 }
@@ -266,6 +412,70 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
     })
 }
 
+fn project_checkpoint(
+    snapshot: &SidebarSnapshot,
+    pane_id: &PaneId,
+    clock_epoch: Timestamp,
+) -> CheckpointProjected {
+    let agent_row_count = snapshot.rows().filter(|row| row.is_agent()).count();
+    let row = snapshot.rows().find(|row| {
+        row.is_agent()
+            && row
+                .pane
+                .as_ref()
+                .is_some_and(|pane| pane.pane_id == *pane_id)
+    });
+    let card = row.and_then(SidebarRow::as_agent);
+    CheckpointProjected {
+        status: card.map(|card| card.status),
+        context_fill_pct: card.and_then(AgentCard::context_gauge_percent),
+        card_present: card.is_some(),
+        agent_row_count,
+        row_id: row.map(|row| row.id.clone()),
+        pane_id: row
+            .and_then(|row| row.pane.as_ref())
+            .map(|pane| pane.pane_id.to_string()),
+        first_prompt: card.and_then(|card| card.first_prompt.clone()),
+        prompt: card.and_then(|card| card.prompt.clone()),
+        activity_description: card.and_then(|card| card.activity_description().map(str::to_owned)),
+        turn_error_label: card.and_then(|card| card.turn_error_label.clone()),
+        phase: card.map(|card| card.phase),
+        tool_calls: card.map(|card| card.tool_calls.clone()),
+        tool_repeat: card
+            .and_then(|card| card.tool_repeat.as_ref())
+            .map(|repeat| CheckpointToolRepeat {
+                tool: repeat.tool.clone(),
+                count: repeat.count,
+            }),
+        compacting: card.map(|card| card.compacting),
+        compaction_count: card.map(|card| card.compaction_count),
+        model: card.and_then(|card| {
+            card.context
+                .as_ref()
+                .and_then(|context| context.model_id.as_deref())
+                .filter(|value| !value.is_empty())
+                .or(card.model.as_deref())
+                .map(str::to_owned)
+        }),
+        effort: card.and_then(|card| {
+            card.context
+                .as_ref()
+                .and_then(|context| context.effort.as_deref())
+                .filter(|value| !value.is_empty())
+                .or(card.effort.as_deref())
+                .map(str::to_owned)
+        }),
+        thinking_enabled: card
+            .and_then(|card| card.context.as_ref().and_then(|ctx| ctx.thinking_enabled)),
+        fast: card.map(|card| card.fast),
+        last_activity_offset_ms: row
+            .map(|row| row.last_activity.as_millisecond() - clock_epoch.as_millisecond()),
+        registered_at_offset_ms: card
+            .and_then(|card| card.registered_at)
+            .map(|ts| ts.as_millisecond() - clock_epoch.as_millisecond()),
+    }
+}
+
 fn append_lifecycle_observation(
     agent: &AgentDefinition,
     workspace_id: &WorkspaceId,
@@ -273,14 +483,8 @@ fn append_lifecycle_observation(
     event_name: &str,
     mut obs: AgentLifecycleObservation,
     step_time: Timestamp,
-    session_id: &mut Option<AgentSessionId>,
 ) -> Result<(), String> {
     obs.pane_id.get_or_insert_with(synthetic_pane_id);
-    if obs.parent_agent_id.is_none()
-        && let Some(id) = obs.agent_id.as_ref()
-    {
-        *session_id = Some(id.clone());
-    }
     let mut envelope = EventEnvelope::agent_lifecycle(
         workspace_id.clone(),
         SYNTHETIC_SESSION_NAME,
@@ -300,7 +504,6 @@ fn apply_provider_rest(
     cursor: &mut RollupCursor,
     decoded: &HookOutput,
     step_time: Timestamp,
-    session_id: &mut Option<AgentSessionId>,
 ) -> Result<(), String> {
     let Some(agent_id) = decoded.event_agent_id() else {
         return Ok(());
@@ -321,7 +524,6 @@ fn apply_provider_rest(
         decoded.event_name(),
         obs,
         step_time,
-        session_id,
     )
 }
 
@@ -389,6 +591,28 @@ fn append_jsonl_rows(
     Ok(())
 }
 
+/// Move a decoder-stamped hook turn-error marker from the wall clock onto the replay clock while
+/// preserving `refill_at`'s offset from `at` and leaving payload-sourced timestamps untouched.
+pub(super) fn normalize_hook_turn_error(
+    marker: &mut AgentTurnError,
+    wall_before: Timestamp,
+    wall_after: Timestamp,
+    step_time: Timestamp,
+) {
+    if marker.at >= wall_before && marker.at <= wall_after {
+        shift_turn_error_clock(marker, step_time);
+    }
+}
+
+fn shift_turn_error_clock(marker: &mut AgentTurnError, step_time: Timestamp) {
+    let prior_at = marker.at;
+    marker.at = step_time;
+    if let Some(refill_at) = marker.refill_at {
+        let offset = refill_at.duration_since(prior_at);
+        marker.refill_at = step_time.checked_add(offset).ok();
+    }
+}
+
 /// Neutralize wall-clock instants stamped by `observe_context` while leaving transcript-origin
 /// instants untouched.
 fn normalize_context_observation(obs: &mut ContextObservation, step_time: Timestamp) {
@@ -409,18 +633,34 @@ fn normalize_context_observation(obs: &mut ContextObservation, step_time: Timest
     if let Some(error) = &mut obs.context.turn_error
         && error.at == raw_observed_at
     {
-        error.at = step_time;
+        shift_turn_error_clock(error, step_time);
     }
+}
+
+fn record_hook_turn_error(
+    agent: &AgentDefinition,
+    agent_id: &AgentSessionId,
+    marker: AgentTurnError,
+    step_time: Timestamp,
+    context_records: &mut BTreeMap<(AgentKind, AgentSessionId), AgentContextRecord>,
+) {
+    let key = (agent.spec().kind_id(), agent_id.clone());
+    let record = context_records.entry(key).or_insert_with(|| {
+        AgentContextRecord::new(
+            agent.spec().kind,
+            agent_id.as_str(),
+            AgentContext::new(agent.spec().kind, step_time),
+        )
+    });
+    record.merge_turn_error(agent.spec().kind, marker, step_time);
 }
 
 fn record_context_observation(
     agent: &AgentDefinition,
     obs: ContextObservation,
     step_time: Timestamp,
-    session_id: &mut Option<AgentSessionId>,
     context_records: &mut BTreeMap<(AgentKind, AgentSessionId), AgentContextRecord>,
 ) {
-    session_id.get_or_insert_with(|| obs.agent_id.clone());
     let key = (agent.spec().kind_id(), obs.agent_id.clone());
     let record = context_records.entry(key).or_insert_with(|| {
         AgentContextRecord::new(
@@ -528,4 +768,71 @@ fn checkpoint_met(checkpoint: &Checkpoint, projected: &CheckpointProjected) -> b
         && checkpoint
             .context_fill_pct
             .is_none_or(|expected| projected.context_fill_pct == Some(expected))
+        && checkpoint
+            .card_present
+            .is_none_or(|expected| projected.card_present == expected)
+        && checkpoint
+            .agent_row_count
+            .is_none_or(|expected| projected.agent_row_count == expected)
+        && checkpoint
+            .row_id
+            .as_ref()
+            .is_none_or(|expected| projected.row_id.as_ref() == Some(expected))
+        && checkpoint
+            .pane_id
+            .as_ref()
+            .is_none_or(|expected| projected.pane_id.as_ref() == Some(expected))
+        && checkpoint
+            .first_prompt
+            .as_ref()
+            .is_none_or(|expected| projected.first_prompt.as_ref() == Some(expected))
+        && checkpoint
+            .prompt
+            .as_ref()
+            .is_none_or(|expected| projected.prompt.as_ref() == Some(expected))
+        && checkpoint
+            .activity_description
+            .as_ref()
+            .is_none_or(|expected| projected.activity_description.as_ref() == Some(expected))
+        && checkpoint
+            .turn_error_label
+            .as_ref()
+            .is_none_or(|expected| projected.turn_error_label.as_ref() == Some(expected))
+        && checkpoint
+            .phase
+            .is_none_or(|expected| projected.phase == Some(expected))
+        && checkpoint
+            .tool_calls
+            .as_ref()
+            .is_none_or(|expected| projected.tool_calls.as_ref() == Some(expected))
+        && checkpoint
+            .tool_repeat
+            .as_ref()
+            .is_none_or(|expected| projected.tool_repeat.as_ref() == Some(expected))
+        && checkpoint
+            .compacting
+            .is_none_or(|expected| projected.compacting == Some(expected))
+        && checkpoint
+            .compaction_count
+            .is_none_or(|expected| projected.compaction_count == Some(expected))
+        && checkpoint
+            .model
+            .as_ref()
+            .is_none_or(|expected| projected.model.as_ref() == Some(expected))
+        && checkpoint
+            .effort
+            .as_ref()
+            .is_none_or(|expected| projected.effort.as_ref() == Some(expected))
+        && checkpoint
+            .thinking_enabled
+            .is_none_or(|expected| projected.thinking_enabled == Some(expected))
+        && checkpoint
+            .fast
+            .is_none_or(|expected| projected.fast == Some(expected))
+        && checkpoint
+            .last_activity_offset_ms
+            .is_none_or(|expected| projected.last_activity_offset_ms == Some(expected))
+        && checkpoint
+            .registered_at_offset_ms
+            .is_none_or(|expected| projected.registered_at_offset_ms == Some(expected))
 }

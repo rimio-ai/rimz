@@ -158,7 +158,72 @@ fn rejects_invalid_steps_and_dangling_joins() {
     let err = parse_value(&empty_checkpoint).expect_err("empty checkpoint must fail");
     assert_eq!(
         err,
-        "invalid sample: step 1: checkpoint must assert status or context_fill_pct"
+        "invalid sample: step 1: checkpoint must assert at least one field"
+    );
+
+    let mut offset_only_checkpoint = valid_sample_json();
+    offset_only_checkpoint["steps"][1] = json!({ "kind": "checkpoint", "offset_ms": 1000 });
+    let err =
+        parse_value(&offset_only_checkpoint).expect_err("offset_ms alone is not an assertion");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: checkpoint must assert at least one field"
+    );
+
+    let mut backwards_checkpoint = valid_sample_json();
+    backwards_checkpoint["steps"][0]["offset_ms"] = json!(5000);
+    backwards_checkpoint["steps"][1] =
+        json!({ "kind": "checkpoint", "offset_ms": 2000, "status": "running" });
+    let err =
+        parse_value(&backwards_checkpoint).expect_err("backwards checkpoint offset_ms must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: offset_ms (2000) must be >= previous (5000)"
+    );
+
+    let mut provisional_row_id = valid_sample_json();
+    provisional_row_id["steps"][1] = json!({ "kind": "checkpoint", "row_id": "launch_abc" });
+    let err = parse_value(&provisional_row_id).expect_err("provisional row_id must fail");
+    assert!(
+        err.contains("non-provisional"),
+        "unexpected provisional row_id error: {err}"
+    );
+
+    for field in [
+        "row_id",
+        "pane_id",
+        "first_prompt",
+        "prompt",
+        "activity_description",
+        "turn_error_label",
+        "model",
+        "effort",
+    ] {
+        let mut blank = valid_sample_json();
+        blank["steps"][1] = json!({ "kind": "checkpoint", field: "   " });
+        let err = parse_value(&blank).expect_err(&format!("blank `{field}` must fail"));
+        assert_eq!(
+            err,
+            format!("invalid sample: step 1: checkpoint `{field}` must not be empty")
+        );
+    }
+
+    let mut bad_repeat_tool = valid_sample_json();
+    bad_repeat_tool["steps"][1] =
+        json!({ "kind": "checkpoint", "tool_repeat": { "tool": " ", "count": 2 } });
+    let err = parse_value(&bad_repeat_tool).expect_err("blank tool_repeat.tool must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: checkpoint `tool_repeat.tool` must not be empty"
+    );
+
+    let mut zero_repeat_count = valid_sample_json();
+    zero_repeat_count["steps"][1] =
+        json!({ "kind": "checkpoint", "tool_repeat": { "tool": "Read", "count": 0 } });
+    let err = parse_value(&zero_repeat_count).expect_err("zero tool_repeat.count must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: checkpoint `tool_repeat.count` must be nonzero"
     );
 
     let mut backwards_clock = valid_sample_json();

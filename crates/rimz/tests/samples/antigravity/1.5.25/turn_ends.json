@@ -262,7 +262,8 @@
     },
     {
       "kind": "checkpoint",
-      "status": "success"
+      "status": "success",
+      "effort": "low"
     }
   ]
 }
