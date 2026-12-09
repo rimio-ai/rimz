@@ -56,7 +56,7 @@ $ rimz config path
 
 ## Read a value
 
-`rimz config get` loads the effective config (the three files layered over built-in defaults, plus profiles and teams from `~/.rimz/`) and prints it. It reads strictly: a TOML error or an invalid value in `config.toml`, `theme.toml`, or `loop.toml` fails the command with that error instead of falling back to defaults. An unknown `scheme` or a malformed inline `[colors]` palette in `theme.toml` does not fail it: the value loads as written, and `rimz start` and `rimz doctor` report it. An invalid `[accounts.capacity.<kind>]` entry does not fail it either: the entry is ignored as if absent, and room entry and `rimz accounts` warn. A broken Markdown definition does not fail it either; `rimz agents validate` names it.
+`rimz config get` loads the effective config (the three files layered over built-in defaults, plus profiles and teams from `~/.rimz/`) and prints it. It reads strictly: a TOML error or an invalid value in `config.toml`, `theme.toml`, or `loop.toml` fails the command with that error instead of falling back to defaults. An unknown `scheme` or a malformed inline `[colors]` palette in `theme.toml` does not fail it: the value loads as written, and `rimz start` and `rimz doctor` report it. An invalid `[accounts.capacity.<kind>]` entry does not fail it either: the entry is ignored as if absent, and room entry and `rimz accounts` warn. An invalid `[[palette.pins]]` row does not fail it either: valid rows load in file order and each bad row is skipped while the rest of `config.toml` loads. A broken Markdown definition does not fail it either; `rimz agents validate` names it.
 
 | Form | Prints |
 | --- | --- |
@@ -165,7 +165,8 @@ These keys follow the general rule, and `set` checks their format:
 | A retired `[resume]` redeem key (`resume.auto_redeem`, `resume.auto_redeem_min_gain`, `resume.spend_order`), for `get` and `unset` too | `` config key `KEY` is retired; set `NEW` under `[harness.auto_redeem]`, or under a provider's subtable such as `[harness.auto_redeem.codex]` `` |
 | A `tiers.display` key whose model name contains a dot, such as `tiers.display.deepseek-v4.1-flash`, for `get` and `unset` too | `` config key `KEY` splits the model name `MODEL` at its dots; write `"MODEL" = "<tier>"` under `[tiers.display]` in ~/.rimz/config.toml instead `` |
 | A whole table, such as `theme.display`, `accounts.use`, or `loop.tasks.<name>`, and any key under `keys.bind` | `` unknown config key `KEY` ``. Set one field inside the table, or edit it in the file. |
-| `notifications.handler` and its fields | `` config key `KEY` is an array of tables; edit <path to config.toml> `` |
+| `palette` | `` config key `palette` contains the array of tables `palette.pins`; edit <path to config.toml> `` |
+| `notifications.handler`, `palette.pins`, and their fields | `` config key `KEY` is an array of tables; edit <path to config.toml> `` |
 | A key with an empty segment | `config keys use non-empty dotted segments` |
 | A value of the wrong type or format | `` invalid value VALUE for `KEY`: ... ``, or a key-specific message such as `harness.idle_compact must be off or a positive token floor in digits or k, such as 100k or 1000k` |
 | A key under a path segment that holds a plain value | `` `SEGMENT` is not a table `` |
