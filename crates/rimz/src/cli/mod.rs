@@ -824,6 +824,19 @@ pub struct GlobalFlags {
 }
 
 impl GlobalFlags {
+    /// Name of the first global flag set on the command line (`--color` counts when not `auto`).
+    fn first_set_flag(&self) -> Option<&'static str> {
+        [
+            (self.mux.is_some(), "--mux"),
+            (self.zellij, "--zellij"),
+            (self.tmux, "--tmux"),
+            (self.root.is_some(), "--root"),
+            (self.color != ColorWhen::Auto, "--color"),
+        ]
+        .into_iter()
+        .find_map(|(set, flag)| set.then_some(flag))
+    }
+
     /// Fold the `--zellij`/`--tmux` shorthands into `mux`. They are aliases for
     /// `--mux zellij`/`--mux tmux`; giving more than one backend selector fails
     /// fast at the CLI boundary.

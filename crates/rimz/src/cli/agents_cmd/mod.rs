@@ -10,6 +10,14 @@ mod call_timeout;
 mod ceiling_compact;
 mod check;
 mod compact;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the palette's launch form is the first caller and has not landed"
+    )
+)]
+pub(in crate::cli) mod draft;
 mod exec;
 mod explain;
 mod fork;

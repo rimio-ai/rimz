@@ -450,7 +450,7 @@ surface-budget = 33
 
 [[module]]
 path = "crates/rimz/src/cli/agents_cmd/mod.rs"
-surface-budget = 39
+surface-budget = 40
 
 [[module]]
 path = "crates/rimz/src/cli/agents_cmd/exec.rs"

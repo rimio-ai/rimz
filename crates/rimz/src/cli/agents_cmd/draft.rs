@@ -1,0 +1,1003 @@
+//! Typed launch draft for `rimz agents launch`: a query lexed as POSIX shell words (`$'…'`
+//! included), parsed through the real launch grammar, rendered back as one canonical command,
+//! and previewed as the single agent it resolves to. The palette's entry into the launch
+//! grammar (`cli/AGENTS.md`, "Command boundaries").
+
+use std::fmt::Write as _;
+use std::sync::OnceLock;
+
+use anyhow::Result;
+use clap::{ArgAction, CommandFactory, FromArgMatches};
+
+use super::{AgentLaunchArgs, AgentsSubcmd, explain, launch_resolve};
+use crate::cli::{Cli, Subcmd, try_parse_cli_matches_from};
+
+/// Clap argument ids [`LaunchDraft::argv`] renders in fixed slots. Every other argument given
+/// on the command line is carried in typed order by `extras`.
+const MODELED_ARG_IDS: &[&str] = &[
+    "spec",
+    "prompt",
+    "prompt_flag",
+    "model",
+    "tier",
+    "harness",
+    "effort",
+    "fast",
+    "no_fast",
+    "ask",
+    "auto_approve",
+    "yolo",
+    "worktree",
+    "from_trunk",
+    "cwd",
+    "name",
+    "new_tab",
+    "new_pane",
+    "bg",
+    "passthrough",
+];
+
+/// Parsed, palette-runnable `rimz agents launch` command, preserving absent vs explicit
+/// flags and unmodelled launch flags in typed order.
+#[derive(Debug, PartialEq)]
+pub(in crate::cli) struct LaunchDraft {
+    args: Box<AgentLaunchArgs>,
+    extras: Vec<ExtraFlag>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ExtraFlag {
+    flag: String,
+    values: Vec<String>,
+    require_equals: bool,
+}
+
+/// Outcome of parsing a launch query through the real `rimz agents launch` grammar.
+#[derive(Debug, PartialEq)]
+pub(in crate::cli) enum DraftParse {
+    Ready(LaunchDraft),
+    Pending(Pending),
+    Error(String),
+}
+
+/// An incomplete query that is not yet an error while typing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::cli) enum Pending {
+    /// The last token is a value-taking flag still waiting for its value, spelled as typed.
+    Value(String),
+    /// A single, double, or `$'…'` quote is still open.
+    Quote,
+}
+
+/// Already-loaded inputs for [`LaunchDraft::preview`].
+#[derive(Clone, Copy)]
+pub(in crate::cli) struct PreviewContext<'a> {
+    pub(in crate::cli) snapshot: Option<&'a rimz::store::snapshot::SidebarSnapshot>,
+    pub(in crate::cli) machine: &'a rimz::config::MachineConfig,
+    pub(in crate::cli) effective: &'a rimz::config::effective::LaunchAgents,
+    pub(in crate::cli) room: Option<(&'a rimz::RuntimePaths, &'a rimz::StatePaths)>,
+    pub(in crate::cli) lane: Option<&'a rimz::ids::LaneName>,
+}
+
+/// Single-seat resolution preview produced without sandbox preflight, plan compilation, or I/O
+/// writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::cli) struct ResolutionPreview {
+    pub(in crate::cli) provider: rimz::ids::AgentKind,
+    pub(in crate::cli) model: Option<String>,
+    pub(in crate::cli) tier: Option<rimz::agents::TierStamp>,
+    pub(in crate::cli) effort: Option<String>,
+    pub(in crate::cli) effort_source: Option<rimz::harness::spec::TuningSource>,
+    pub(in crate::cli) warnings: Vec<rimz::harness::plan::LaunchFinalizeWarning>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LexError {
+    UnclosedQuote,
+    TrailingBackslash,
+}
+
+impl LaunchDraft {
+    /// Parse a launch query (optionally prefixed with `rimz agents [launch]`) through the real
+    /// `rimz agents launch` clap grammar.
+    pub(in crate::cli) fn parse(query: &str) -> DraftParse {
+        let words = match lex(query) {
+            Ok(words) => words,
+            Err(LexError::UnclosedQuote) => return DraftParse::Pending(Pending::Quote),
+            Err(LexError::TrailingBackslash) => {
+                return DraftParse::Error("trailing backslash".to_owned());
+            }
+        };
+        let tail = strip_launch_prefix(&words);
+        let argv = ["rimz", "agents", "launch"]
+            .into_iter()
+            .chain(tail.iter().map(String::as_str));
+
+        let built = cli_command();
+        let launch_cmd = launch_subcommand(built);
+
+        let mut matches = match try_parse_cli_matches_from(built.clone(), argv) {
+            Ok(matches) => matches,
+            Err(err) => return classify_clap_error(err, built, launch_cmd, tail),
+        };
+
+        let extras = matches
+            .subcommand_matches("agents")
+            .and_then(|agents| agents.subcommand_matches("launch"))
+            .map(|launch| extract_unmodelled_flags(launch_cmd, launch))
+            .unwrap_or_default();
+
+        let cli = match Cli::from_arg_matches_mut(&mut matches) {
+            Ok(cli) => cli,
+            Err(err) => return classify_clap_error(err, built, launch_cmd, tail),
+        };
+
+        if let Some(flag) = cli.global.first_set_flag() {
+            return DraftParse::Error(format!(
+                "{flag} cannot run from the palette; run it in a shell"
+            ));
+        }
+
+        let Some(Subcmd::Agents(agents)) = cli.subcommand else {
+            return DraftParse::Error("query did not parse as a launch".to_owned());
+        };
+        let Some(AgentsSubcmd::Launch(args)) = agents.command else {
+            return DraftParse::Error("query did not parse as a launch".to_owned());
+        };
+
+        if let Some(refusal) = popup_refusal(&args) {
+            return DraftParse::Error(refusal.to_owned());
+        }
+
+        DraftParse::Ready(Self { args, extras })
+    }
+
+    /// Canonical argv starting at `agents`, unquoted. The order is fixed so the same draft
+    /// always reads the same: spec, `--model` or `--tier`, `--harness`, `--effort`, fast,
+    /// permission mode, where (`-w` then `--from-trunk`, or `--cwd`), `-n`, placement then
+    /// `--bg`, every other flag as typed, `--prompt` last among the flags so they stay readable
+    /// when the line is cut, then the `--` passthrough. A value starting with `-` takes the `=`
+    /// form so the grammar reads it back as a value.
+    pub(in crate::cli) fn argv(&self) -> Vec<String> {
+        let mut argv = vec![
+            "agents".to_owned(),
+            "launch".to_owned(),
+            self.spec().to_owned(),
+        ];
+
+        if let Some(model) = &self.args.overrides.model {
+            push_flag_value(&mut argv, "--model", model, false);
+        } else if let Some(tier) = self.args.overrides.tier {
+            argv.push("--tier".to_owned());
+            argv.push(tier.to_string());
+        }
+
+        // The typed value keeps no alias, so an alias renders as the runtime's own name.
+        if let Some(harness) = self.args.overrides.harness {
+            argv.push("--harness".to_owned());
+            argv.push(harness.name().to_owned());
+        }
+
+        if let Some(effort) = &self.args.overrides.effort {
+            push_flag_value(&mut argv, "--effort", effort, false);
+        }
+
+        match self.args.overrides.fast_override() {
+            Some(true) => argv.push("--fast".to_owned()),
+            Some(false) => argv.push("--no-fast".to_owned()),
+            None => {}
+        }
+
+        if self.args.overrides.ask {
+            argv.push("--ask".to_owned());
+        } else if self.args.overrides.auto_approve {
+            argv.push("--auto-approve".to_owned());
+        } else if self.args.overrides.yolo {
+            argv.push("--yolo".to_owned());
+        }
+
+        if let Some(worktree) = &self.args.cohort.worktree {
+            if worktree.is_empty() {
+                argv.push("-w".to_owned());
+            } else if worktree.starts_with('-') {
+                argv.push(format!("--worktree={worktree}"));
+            } else {
+                argv.push("-w".to_owned());
+                argv.push(worktree.clone());
+            }
+            if self.args.from_trunk {
+                argv.push("--from-trunk".to_owned());
+            }
+        } else if let Some(cwd) = &self.args.cwd {
+            push_flag_value(&mut argv, "--cwd", &cwd.to_string_lossy(), false);
+        }
+
+        if let Some(name) = &self.args.name {
+            if name.starts_with('-') {
+                argv.push(format!("--name={name}"));
+            } else {
+                argv.push("-n".to_owned());
+                argv.push(name.clone());
+            }
+        }
+
+        if self.args.cohort.new_tab {
+            argv.push("--new-tab".to_owned());
+        } else if self.args.new_pane {
+            argv.push("--new-pane".to_owned());
+        }
+        if self.args.cohort.bg {
+            argv.push("--bg".to_owned());
+        }
+
+        for extra in &self.extras {
+            match extra.values.as_slice() {
+                [] => argv.push(extra.flag.clone()),
+                [value] => push_flag_value(&mut argv, &extra.flag, value, extra.require_equals),
+                [first, rest @ ..] => {
+                    push_flag_value(&mut argv, &extra.flag, first, extra.require_equals);
+                    argv.extend(rest.iter().cloned());
+                }
+            }
+        }
+
+        if let Some(prompt) = self.args.prompt() {
+            push_flag_value(&mut argv, "--prompt", prompt, false);
+        }
+
+        if !self.args.overrides.passthrough.is_empty() {
+            argv.push("--".to_owned());
+            argv.extend(self.args.overrides.passthrough.iter().cloned());
+        }
+
+        argv
+    }
+
+    /// Copy-pasteable `rimz agents launch …` shell command line quoted for bash and zsh.
+    pub(in crate::cli) fn command_line(&self) -> String {
+        let mut line = String::from("rimz");
+        for arg in self.argv() {
+            line.push(' ');
+            line.push_str(&quote_word(&arg));
+        }
+        line
+    }
+
+    /// The one agent this draft resolves to, through the shared layout resolver with the inputs
+    /// the launch itself passes, so a refusal here is one the launch would raise.
+    pub(in crate::cli) fn preview(&self, ctx: &PreviewContext<'_>) -> Result<ResolutionPreview> {
+        let spec = self.spec();
+        let scope = if self.args.subagent_profile {
+            rimz::harness::plan::check_subagent_profile_spec(
+                ctx.effective,
+                &ctx.machine.agents.commands,
+                Some(spec),
+                rimz::harness::plan::EmbeddedAdmission::None,
+            )?;
+            rimz::config::effective::ProfileScope::Subagents
+        } else {
+            rimz::config::effective::ProfileScope::Agents
+        };
+        let channel_lane = self
+            .args
+            .cohort
+            .channel
+            .as_deref()
+            .map(rimz::ids::LaneName::dashed);
+        let lane = channel_lane
+            .as_ref()
+            .or(ctx.lane)
+            .filter(|_| !self.args.subagent_profile);
+
+        let finalized = launch_resolve::resolve_finalized_layout(
+            ctx.snapshot,
+            ctx.machine,
+            ctx.effective,
+            scope,
+            Some(spec),
+            self.args.prompt(),
+            &self.args.overrides,
+            self.args.cohort.budget,
+            self.args.max_turns,
+            lane,
+            self.args.name.is_some(),
+            ctx.room,
+            rimz::harness::plan::EmbeddedAdmission::None,
+        )?;
+        let cell =
+            explain::single_agent_cell(&finalized.resolved.layout, spec, "preview describes")?;
+        let effort = cell.launch.effort.clone();
+        // Match `ExplainReport::new`: a tuning source applies only while its value is planned.
+        let effort_source = cell.tuning.effort.clone().filter(|_| effort.is_some());
+
+        Ok(ResolutionPreview {
+            provider: cell.kind.clone(),
+            model: cell.launch.model.clone(),
+            tier: cell.launch.tier.as_deref().cloned(),
+            effort,
+            effort_source,
+            warnings: finalized.warnings,
+        })
+    }
+
+    fn spec(&self) -> &str {
+        self.args
+            .spec
+            .as_deref()
+            .expect("required launch-spec group guarantees a spec on every Ready draft")
+    }
+}
+
+fn cli_command() -> &'static clap::Command {
+    static CMD: OnceLock<clap::Command> = OnceLock::new();
+    CMD.get_or_init(|| {
+        let mut cmd = <Cli as CommandFactory>::command().color(clap::ColorChoice::Never);
+        cmd.build();
+        cmd
+    })
+}
+
+fn launch_subcommand(cli: &clap::Command) -> &clap::Command {
+    cli.find_subcommand("agents")
+        .and_then(|agents| agents.find_subcommand("launch"))
+        .expect("Cli defines `agents launch`")
+}
+
+fn strip_launch_prefix(words: &[String]) -> &[String] {
+    match words {
+        [first, second, third, rest @ ..]
+            if first == "rimz" && second == "agents" && third == "launch" =>
+        {
+            rest
+        }
+        [first, second, rest @ ..] if first == "rimz" && second == "agents" => rest,
+        other => other,
+    }
+}
+
+fn popup_refusal(args: &AgentLaunchArgs) -> Option<&'static str> {
+    if args.print {
+        return Some("-p starts a supervised run; run it in a shell");
+    }
+    if args.stay == Some(rimz::harness::block::Stay::TurnEnd) {
+        return Some("--stay false starts a supervised run; run it in a shell");
+    }
+    if args.stdin {
+        return Some("--stdin cannot run from the palette; run it in a shell");
+    }
+    if args.input_format.is_some() {
+        return Some("--input-format cannot run from the palette; run it in a shell");
+    }
+    if args.resume.is_some() {
+        return Some("--resume cannot run from the palette; run it in a shell");
+    }
+    if args.cohort.continue_cohort {
+        return Some("--continue cannot run from the palette; run it in a shell");
+    }
+    if args.keep {
+        return Some("--keep cannot run from the palette; run it in a shell");
+    }
+    if args.max_turns.is_some() {
+        return Some("--max-turns cannot run from the palette; run it in a shell");
+    }
+    None
+}
+
+fn push_flag_value(argv: &mut Vec<String>, flag: &str, value: &str, require_equals: bool) {
+    if require_equals || value.starts_with('-') {
+        argv.push(format!("{flag}={value}"));
+    } else {
+        argv.push(flag.to_owned());
+        argv.push(value.to_owned());
+    }
+}
+
+fn extract_unmodelled_flags(
+    launch_cmd: &clap::Command,
+    launch_matches: &clap::ArgMatches,
+) -> Vec<ExtraFlag> {
+    let mut entries: Vec<(usize, ExtraFlag)> = Vec::new();
+    for id in launch_matches.ids() {
+        if launch_matches.value_source(id.as_str()) != Some(clap::parser::ValueSource::CommandLine)
+        {
+            continue;
+        }
+        if MODELED_ARG_IDS.contains(&id.as_str()) {
+            continue;
+        }
+        let Some(arg) = launch_cmd.get_arguments().find(|arg| arg.get_id() == id) else {
+            continue;
+        };
+        let Some(flag) = arg
+            .get_long()
+            .map(|long| format!("--{long}"))
+            .or_else(|| arg.get_short().map(|short| format!("-{short}")))
+        else {
+            continue;
+        };
+
+        match arg.get_action() {
+            ArgAction::SetTrue | ArgAction::SetFalse => {
+                let index = launch_matches.index_of(id.as_str()).unwrap_or(usize::MAX);
+                entries.push((
+                    index,
+                    ExtraFlag {
+                        flag,
+                        values: Vec::new(),
+                        require_equals: false,
+                    },
+                ));
+            }
+            ArgAction::Count => {
+                let indices: Vec<usize> = launch_matches
+                    .indices_of(id.as_str())
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                for index in indices {
+                    entries.push((
+                        index,
+                        ExtraFlag {
+                            flag: flag.clone(),
+                            values: Vec::new(),
+                            require_equals: false,
+                        },
+                    ));
+                }
+            }
+            ArgAction::Set | ArgAction::Append => {
+                let Some(occurrences) = launch_matches.get_raw_occurrences(id.as_str()) else {
+                    continue;
+                };
+                let mut indices = launch_matches.indices_of(id.as_str()).into_iter().flatten();
+                let require_equals = arg.is_require_equals_set();
+                for occ in occurrences {
+                    let values: Vec<String> =
+                        occ.map(|raw| raw.to_string_lossy().into_owned()).collect();
+                    let first_index = indices.next().unwrap_or(usize::MAX);
+                    for _ in 1..values.len() {
+                        let _ = indices.next();
+                    }
+                    entries.push((
+                        first_index,
+                        ExtraFlag {
+                            flag: flag.clone(),
+                            values,
+                            require_equals,
+                        },
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    entries.sort_by_key(|(index, _)| *index);
+    entries.into_iter().map(|(_, extra)| extra).collect()
+}
+
+fn classify_clap_error(
+    err: clap::Error,
+    built: &clap::Command,
+    launch_cmd: &clap::Command,
+    tail: &[String],
+) -> DraftParse {
+    match classify_clap_error_raw(err, built, launch_cmd, tail) {
+        DraftParse::Error(message) => DraftParse::Error(escape_control_chars(&message)),
+        other => other,
+    }
+}
+
+fn classify_clap_error_raw(
+    err: clap::Error,
+    built: &clap::Command,
+    launch_cmd: &clap::Command,
+    tail: &[String],
+) -> DraftParse {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+
+    match err.kind() {
+        ErrorKind::DisplayHelp => {
+            let token = if tail.iter().any(|word| word == "-h") {
+                "-h"
+            } else {
+                "--help"
+            };
+            DraftParse::Error(format!("{token} is not a launch flag"))
+        }
+        ErrorKind::UnknownArgument => {
+            let Some(ContextValue::String(invalid_arg)) = err.get(ContextKind::InvalidArg) else {
+                return DraftParse::Error(flatten_clap_error(&err));
+            };
+            // Hidden retired flags (`--from-pr`, `--fresh`, `--detach`) carry replacement tips
+            // through `UnknownArgumentValueParser::suggest`; clap populates `InvalidArg` with the
+            // arg's display label, whereas an unknown flag carries the user's raw token.
+            let is_retired_hidden = launch_cmd
+                .get_arguments()
+                .any(|arg| arg.is_hide_set() && arg.to_string() == *invalid_arg);
+            if is_retired_hidden || !invalid_arg.starts_with('-') {
+                return DraftParse::Error(flatten_clap_error(&err));
+            }
+            let suggestion = match err.get(ContextKind::SuggestedArg) {
+                Some(ContextValue::String(suggested)) => Some(suggested.as_str()),
+                Some(ContextValue::Strings(suggested)) => suggested.first().map(String::as_str),
+                _ => None,
+            };
+            let msg = match suggestion {
+                Some(suggested) => {
+                    format!("{invalid_arg} is not a launch flag: did you mean {suggested}?")
+                }
+                None => format!("{invalid_arg} is not a launch flag"),
+            };
+            DraftParse::Error(msg)
+        }
+        ErrorKind::ArgumentConflict => {
+            let invalid = context_arg_label(err.get(ContextKind::InvalidArg));
+            let prior = context_arg_label(err.get(ContextKind::PriorArg));
+            match (invalid, prior) {
+                (Some(invalid), Some(prior)) if invalid != prior => {
+                    DraftParse::Error(format!("{invalid} and {prior} conflict: keep one"))
+                }
+                _ => DraftParse::Error(flatten_clap_error(&err)),
+            }
+        }
+        ErrorKind::InvalidValue => {
+            // A missing value reads as an empty one, with or without a list of valid values.
+            if let Some(flag) = missing_value_flag(&err) {
+                if let Some(typed) = trailing_flag_matching(built, launch_cmd, flag, tail) {
+                    return DraftParse::Pending(Pending::Value(typed.to_owned()));
+                }
+                return DraftParse::Error(format!("{flag} needs a value"));
+            }
+
+            let invalid_arg = match err.get(ContextKind::InvalidArg) {
+                Some(ContextValue::String(arg)) => Some(arg.as_str()),
+                _ => None,
+            };
+            let invalid_val = match err.get(ContextKind::InvalidValue) {
+                Some(ContextValue::String(val)) => Some(val.as_str()),
+                _ => None,
+            };
+            let valid_values = match err.get(ContextKind::ValidValue) {
+                Some(ContextValue::Strings(vals)) if !vals.is_empty() => Some(vals.as_slice()),
+                _ => None,
+            };
+
+            if let (Some(arg_label), Some(val), Some(valid)) =
+                (invalid_arg, invalid_val, valid_values)
+            {
+                let flag = strip_value_placeholder(arg_label);
+                return DraftParse::Error(format!(
+                    "{flag}: '{val}' is not one of {}",
+                    valid.join(", ")
+                ));
+            }
+
+            DraftParse::Error(flatten_clap_error(&err))
+        }
+        ErrorKind::ValueValidation => {
+            let invalid_arg = match err.get(ContextKind::InvalidArg) {
+                Some(ContextValue::String(arg)) => Some(strip_value_placeholder(arg)),
+                _ => None,
+            };
+            let invalid_val = match err.get(ContextKind::InvalidValue) {
+                Some(ContextValue::String(val)) => Some(val.as_str()),
+                _ => None,
+            };
+            let reason =
+                std::error::Error::source(&err).map(|src| collapse_whitespace(&src.to_string()));
+            if let Some(flag) = invalid_arg
+                && is_hidden_arg(launch_cmd, flag)
+            {
+                return DraftParse::Error(reason.unwrap_or_else(|| flatten_clap_error(&err)));
+            }
+            match (invalid_arg, invalid_val, reason) {
+                (Some(flag), Some(val), Some(reason)) if !reason.is_empty() => {
+                    DraftParse::Error(format!("{flag}: '{val}': {reason}"))
+                }
+                _ => DraftParse::Error(flatten_clap_error(&err)),
+            }
+        }
+        _ => DraftParse::Error(flatten_clap_error(&err)),
+    }
+}
+
+fn missing_value_flag(err: &clap::Error) -> Option<&str> {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    if err.kind() != ErrorKind::InvalidValue {
+        return None;
+    }
+    let Some(ContextValue::String(val)) = err.get(ContextKind::InvalidValue) else {
+        return None;
+    };
+    if !val.is_empty() {
+        return None;
+    }
+    match err.get(ContextKind::InvalidArg) {
+        Some(ContextValue::String(arg)) => Some(strip_value_placeholder(arg)),
+        _ => None,
+    }
+}
+
+fn escape_control_chars(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch.is_control() {
+            out.extend(ch.escape_default());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn find_arg_by_flag<'a>(cmd: &'a clap::Command, flag: &str) -> Option<&'a clap::Arg> {
+    if let Some(long) = flag.strip_prefix("--") {
+        cmd.get_arguments().find(|arg| arg.get_long() == Some(long))
+    } else if let Some(short) = flag.strip_prefix('-')
+        && short.chars().count() == 1
+    {
+        let ch = short.chars().next()?;
+        cmd.get_arguments().find(|arg| arg.get_short() == Some(ch))
+    } else {
+        None
+    }
+}
+
+fn is_hidden_arg(cmd: &clap::Command, flag: &str) -> bool {
+    find_arg_by_flag(cmd, flag).is_some_and(clap::Arg::is_hide_set)
+}
+
+/// Return the final token of `tail` as typed when it is the token missing a value for
+/// `canonical_flag`: it spells that flag (bare or with a trailing `=`), and re-parsing without it
+/// no longer fails with a missing value for the same flag.
+fn trailing_flag_matching<'a>(
+    built: &clap::Command,
+    launch_cmd: &clap::Command,
+    canonical_flag: &str,
+    tail: &'a [String],
+) -> Option<&'a str> {
+    let (last, prefix) = tail.split_last()?;
+    let expected = find_arg_by_flag(launch_cmd, canonical_flag)?;
+    let bare = last.strip_suffix('=').unwrap_or(last);
+    let actual = find_arg_by_flag(launch_cmd, bare)?;
+    if expected.get_id() != actual.get_id() {
+        return None;
+    }
+    let prefix_argv = ["rimz", "agents", "launch"]
+        .into_iter()
+        .chain(prefix.iter().map(String::as_str));
+    if let Err(err) = try_parse_cli_matches_from(built.clone(), prefix_argv)
+        && let Some(prefix_flag) = missing_value_flag(&err)
+        && find_arg_by_flag(launch_cmd, prefix_flag).map(clap::Arg::get_id)
+            == Some(expected.get_id())
+    {
+        return None;
+    }
+    Some(last.as_str())
+}
+
+/// The flag of a clap argument label such as `--model <MODEL>` or `--report[=<true|false>]`.
+fn strip_value_placeholder(label: &str) -> &str {
+    label
+        .split(|ch: char| ch.is_whitespace() || ch == '[' || ch == '=')
+        .next()
+        .unwrap_or(label)
+}
+
+fn context_arg_label(value: Option<&clap::error::ContextValue>) -> Option<String> {
+    use clap::error::ContextValue;
+    match value {
+        Some(ContextValue::String(text)) => Some(strip_value_placeholder(text).to_owned()),
+        Some(ContextValue::Strings(list)) if !list.is_empty() => Some(
+            list.iter()
+                .map(|item| strip_value_placeholder(item))
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+        _ => None,
+    }
+}
+
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn flatten_clap_error(err: &clap::Error) -> String {
+    let rendered = err.render().to_string();
+    let mut parts: Vec<String> = Vec::new();
+    let mut pending_colon = false;
+    for raw_line in rendered.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with("Usage:") || trimmed.starts_with("For more information") {
+            break;
+        }
+        let cleaned = trimmed
+            .strip_prefix("error: ")
+            .or_else(|| trimmed.strip_prefix("tip: "))
+            .unwrap_or(trimmed);
+        if pending_colon && let Some(prev) = parts.last_mut() {
+            prev.push(' ');
+            prev.push_str(cleaned);
+            pending_colon = false;
+        } else {
+            pending_colon = cleaned.ends_with(':');
+            parts.push(cleaned.to_owned());
+        }
+    }
+    if parts.is_empty() {
+        collapse_whitespace(&rendered)
+    } else {
+        parts.join("; ")
+    }
+}
+
+/// POSIX shell word lexer with `$'…'` ANSI-C quoting and literal word-leading `#`.
+fn lex(input: &str) -> std::result::Result<Vec<String>, LexError> {
+    enum State {
+        Unquoted,
+        SingleQuote,
+        DoubleQuote,
+        AnsiCQuote,
+    }
+
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut in_word = false;
+    let mut state = State::Unquoted;
+    let mut chars = input.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match state {
+            State::Unquoted => match ch {
+                ' ' | '\t' | '\n' | '\r' => {
+                    if in_word {
+                        words.push(std::mem::take(&mut current));
+                        in_word = false;
+                    }
+                }
+                '\'' => {
+                    in_word = true;
+                    state = State::SingleQuote;
+                }
+                '"' => {
+                    in_word = true;
+                    state = State::DoubleQuote;
+                }
+                '$' if chars.peek() == Some(&'\'') => {
+                    let _ = chars.next();
+                    in_word = true;
+                    state = State::AnsiCQuote;
+                }
+                '\\' => match chars.next() {
+                    Some('\n') => {}
+                    Some(escaped) => {
+                        in_word = true;
+                        current.push(escaped);
+                    }
+                    None => return Err(LexError::TrailingBackslash),
+                },
+                other => {
+                    in_word = true;
+                    current.push(other);
+                }
+            },
+            State::SingleQuote => {
+                if ch == '\'' {
+                    state = State::Unquoted;
+                } else {
+                    current.push(ch);
+                }
+            }
+            State::DoubleQuote => match ch {
+                '"' => state = State::Unquoted,
+                '\\' => match chars.next() {
+                    Some('\n') => {}
+                    Some(escaped @ ('"' | '\\' | '$' | '`')) => current.push(escaped),
+                    Some(other) => {
+                        current.push('\\');
+                        current.push(other);
+                    }
+                    None => return Err(LexError::UnclosedQuote),
+                },
+                other => current.push(other),
+            },
+            State::AnsiCQuote => match ch {
+                '\'' => state = State::Unquoted,
+                '\\' => match chars.next() {
+                    Some('\\') => current.push('\\'),
+                    Some('\'') => current.push('\''),
+                    Some('"') => current.push('"'),
+                    Some('?') => current.push('?'),
+                    Some('a') => current.push('\x07'),
+                    Some('b') => current.push('\x08'),
+                    Some('e' | 'E') => current.push('\x1b'),
+                    Some('f') => current.push('\x0c'),
+                    Some('n') => current.push('\n'),
+                    Some('r') => current.push('\r'),
+                    Some('t') => current.push('\t'),
+                    Some('v') => current.push('\x0b'),
+                    Some('x') => match take_radix_digits(&mut chars, 16, 2) {
+                        Some(byte) => current.push(char::from(byte as u8)),
+                        None => {
+                            current.push('\\');
+                            current.push('x');
+                        }
+                    },
+                    Some(d @ '0'..='7') => {
+                        let mut value = u32::from(d as u8 - b'0');
+                        for _ in 0..2 {
+                            let Some(&next @ '0'..='7') = chars.peek() else {
+                                break;
+                            };
+                            let _ = chars.next();
+                            value = value * 8 + u32::from(next as u8 - b'0');
+                        }
+                        current.push(char::from((value & 0xff) as u8));
+                    }
+                    Some(esc @ ('u' | 'U')) => {
+                        let max = if esc == 'u' { 4 } else { 8 };
+                        match take_radix_digits(&mut chars, 16, max) {
+                            Some(code) => {
+                                current.push(
+                                    char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER),
+                                );
+                            }
+                            None => {
+                                current.push('\\');
+                                current.push(esc);
+                            }
+                        }
+                    }
+                    Some('c') => match chars.peek().copied() {
+                        None => return Err(LexError::UnclosedQuote),
+                        Some('\'') => {
+                            current.push('\\');
+                            current.push('c');
+                        }
+                        Some(next) => {
+                            let _ = chars.next();
+                            if next == '\\' && chars.peek() == Some(&'\\') {
+                                let _ = chars.next();
+                            }
+                            let byte = if next == '?' {
+                                0x7f
+                            } else {
+                                ((next as u32) & 0x1f) as u8
+                            };
+                            current.push(char::from(byte));
+                        }
+                    },
+                    Some(other) => {
+                        current.push('\\');
+                        current.push(other);
+                    }
+                    None => return Err(LexError::UnclosedQuote),
+                },
+                other => current.push(other),
+            },
+        }
+    }
+
+    match state {
+        State::Unquoted => {
+            if in_word {
+                words.push(current);
+            }
+            Ok(words)
+        }
+        State::SingleQuote | State::DoubleQuote | State::AnsiCQuote => Err(LexError::UnclosedQuote),
+    }
+}
+
+fn take_radix_digits(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    radix: u32,
+    max: usize,
+) -> Option<u32> {
+    let mut value = 0u32;
+    let mut count = 0;
+    while count < max {
+        let Some(&ch) = chars.peek() else {
+            break;
+        };
+        let Some(digit) = ch.to_digit(radix) else {
+            break;
+        };
+        let _ = chars.next();
+        value = value * radix + digit;
+        count += 1;
+    }
+    (count > 0).then_some(value)
+}
+
+fn is_bare_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'_' | b'@' | b'%' | b'+' | b'=' | b':' | b',' | b'.' | b'/' | b'-'
+        )
+}
+
+/// `#` (comment) and `=` (zsh's `=command` path) are special only as a word's first character.
+/// `~` is never bare because bash expands it after `=` in assignment-shaped arguments and zsh's
+/// `MAGIC_EQUAL_SUBST` expands it after any `=`.
+fn is_bare_word(word: &str) -> bool {
+    let bytes = word.as_bytes();
+    let Some((&first, rest)) = bytes.split_first() else {
+        return false;
+    };
+    is_bare_byte(first)
+        && first != b'='
+        && rest.iter().all(|&byte| is_bare_byte(byte) || byte == b'#')
+}
+
+fn is_flag_prefix(prefix: &str) -> bool {
+    let Some(rest) = prefix
+        .strip_prefix("--")
+        .or_else(|| prefix.strip_prefix('-'))
+    else {
+        return false;
+    };
+    !rest.is_empty()
+        && rest.as_bytes()[0].is_ascii_alphanumeric()
+        && rest
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+/// Quote one argv word so the line pastes into bash and zsh: bare where no shell would change
+/// it, single-quoted otherwise, and `$'…'` when it holds an ASCII control character so the line
+/// stays one line and carries no raw control bytes.
+fn quote_word(word: &str) -> String {
+    if let Some((flag, value)) = word.split_once('=')
+        && is_flag_prefix(flag)
+    {
+        return format!("{flag}={}", quote_value(value));
+    }
+    quote_value(word)
+}
+
+fn quote_value(value: &str) -> String {
+    if value.is_empty() {
+        return "''".to_owned();
+    }
+    if is_bare_word(value) {
+        return value.to_owned();
+    }
+    if value.bytes().any(|byte| byte.is_ascii_control()) {
+        let mut out = String::with_capacity(value.len() + 3);
+        out.push_str("$'");
+        for ch in value.chars() {
+            match ch {
+                '\\' => out.push_str("\\\\"),
+                '\'' => out.push_str("\\'"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                ch if ch.is_ascii_control() => {
+                    let _ = write!(out, "\\x{:02x}", ch as u8);
+                }
+                other => out.push(other),
+            }
+        }
+        out.push('\'');
+        return out;
+    }
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('\'');
+    for ch in value.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+#[cfg(test)]
+mod tests;
