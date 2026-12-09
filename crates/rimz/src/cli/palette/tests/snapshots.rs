@@ -2,6 +2,7 @@
 //! and no-colour renders.
 
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
@@ -9,7 +10,8 @@ use rimz::config::ThemeConfig;
 use rimz::theme::Palette;
 
 use super::fixtures::{
-    FIXTURES, FixtureSize, PaletteFixture, buffer_text, render_fixture_buffer, render_state_buffer,
+    FIXTURES, FixtureSize, PaletteFixture, buffer_text, export_fixture_ansi_frames,
+    fixture_ansi_filename, render_fixture_buffer, render_state_buffer,
 };
 use crate::cli::render::tui_color;
 
@@ -237,5 +239,108 @@ fn height_threshold_drops_top_rule_below_20_and_keeps_split_at_80() {
     assert!(
         row_text(&buf_79, 18).contains("#main · branch main · running"),
         "79x20 shows strip on row h-2"
+    );
+}
+
+const PALETTE_FRAMES_DIR_ENV: &str = "PALETTE_FRAMES_DIR";
+
+fn resolve_export_dir(raw: PathBuf) -> PathBuf {
+    if raw.is_absolute() {
+        return raw;
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("workspace root two levels above crates/rimz")
+        .join(raw)
+}
+
+#[test]
+fn export_palette_fixture_ansi_frames() {
+    let explicit_dir = std::env::var_os(PALETTE_FRAMES_DIR_ENV)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .map(resolve_export_dir);
+    let temp = explicit_dir
+        .is_none()
+        .then(|| tempfile::tempdir().expect("tempdir for palette .ansi export"));
+    let target_dir = explicit_dir
+        .as_deref()
+        .unwrap_or_else(|| temp.as_ref().expect("tempdir").path());
+
+    let written = export_fixture_ansi_frames(target_dir).expect("export palette fixture .ansi");
+
+    let mut expected_names: Vec<String> = FIXTURES
+        .iter()
+        .flat_map(|item| {
+            item.sizes
+                .iter()
+                .map(|&size| fixture_ansi_filename(item, size))
+        })
+        .collect();
+    expected_names.sort();
+
+    let mut written_names: Vec<String> = written
+        .iter()
+        .map(|path| {
+            path.file_name()
+                .expect("exported file name")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    written_names.sort();
+    assert_eq!(written_names, expected_names);
+
+    if temp.is_some() {
+        let mut on_disk: Vec<String> = std::fs::read_dir(target_dir)
+            .expect("read export tempdir")
+            .map(|entry| {
+                entry
+                    .expect("dir entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        on_disk.sort();
+        assert_eq!(on_disk, expected_names);
+    }
+
+    for item in FIXTURES {
+        for &size in item.sizes {
+            let name = fixture_ansi_filename(item, size);
+            let path = target_dir.join(&name);
+            let content = std::fs::read_to_string(&path)
+                .unwrap_or_else(|err| panic!("reading {}: {err}", path.display()));
+            assert!(
+                content.ends_with("\x1b[0m\n"),
+                "{name} must end with a row SGR reset"
+            );
+            assert_eq!(
+                content.lines().count(),
+                usize::from(size.dimensions().1),
+                "{name} line count must match fixture height"
+            );
+            assert!(
+                content.contains("\x1b[0;") && content.contains("38;2;"),
+                "{name} must carry truecolor SGR foreground sequences"
+            );
+        }
+    }
+
+    let populated =
+        std::fs::read_to_string(target_dir.join("palette-agents.populated@100x30.ansi"))
+            .expect("read populated large frame");
+    assert!(
+        populated.contains("48;2;") && populated.contains("@level-kernel"),
+        "populated large frame must carry truecolor background and selected card"
+    );
+    let failed =
+        std::fs::read_to_string(target_dir.join("palette-commands.act-failed@100x30.ansi"))
+            .expect("read failed notice frame");
+    assert!(
+        failed.contains('✗'),
+        "failed command frame must carry failure notice glyph"
     );
 }

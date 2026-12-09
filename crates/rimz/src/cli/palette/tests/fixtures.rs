@@ -1,7 +1,7 @@
 //! Static palette fixtures and buffer rendering helpers shared between T1's insta snapshots and
 //! T3's `.ansi` frame export.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -268,6 +268,29 @@ pub(crate) fn buffer_text(buffer: &Buffer) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+pub(crate) fn fixture_ansi_filename(fixture: &PaletteFixture, size: FixtureSize) -> String {
+    format!("palette-{}@{}.ansi", fixture.name, size.label())
+}
+
+/// Export every fixture in [`FIXTURES`] across its pinned sizes using the default
+/// colour theme, writing `palette-<fixture>@<size>.ansi` into `dir` through
+/// [`rimz::tui::write_buffer_line_ansi`].
+pub(crate) fn export_fixture_ansi_frames(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    std::fs::create_dir_all(dir)?;
+    let mut written = Vec::new();
+    for item in FIXTURES {
+        for &size in item.sizes {
+            let buffer = render_fixture_buffer(item, size, false);
+            let mut ansi = Vec::new();
+            rimz::tui::write_buffer_line_ansi(&mut ansi, &buffer)?;
+            let path = dir.join(fixture_ansi_filename(item, size));
+            std::fs::write(&path, ansi)?;
+            written.push(path);
+        }
+    }
+    Ok(written)
 }
 
 fn pane(num: u32) -> PaneId {
