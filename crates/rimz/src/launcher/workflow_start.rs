@@ -791,7 +791,7 @@ pub fn host(state: &StatePaths, id: &WorkflowRunId, step: u64, attempt: u32) -> 
 }
 
 /// The first open agent or team step of `record` whose agent asks or awaits the user.
-pub fn waiting_on_user(store: &Store, record: &Record) -> Option<u64> {
+pub(super) fn waiting_on_user(store: &Store, record: &Record) -> Option<u64> {
     let snapshot = store.snapshot_cached().ok()?;
     let runs = crate::harness::run::list(store.paths()).ok()?;
     let agents = crate::store::workflow_run::StepAgents::new(&runs, &snapshot.agents);
