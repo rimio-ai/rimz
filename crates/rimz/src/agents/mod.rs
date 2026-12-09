@@ -39,6 +39,7 @@ mod managed_env_list;
 pub(crate) mod managed_json_hooks;
 mod managed_source;
 pub(crate) mod managed_statusline;
+mod model_catalog;
 pub mod model_display;
 mod model_refusal;
 #[cfg(test)]
@@ -161,6 +162,10 @@ pub use login::{
 };
 pub use managed_source::{
     CustomizationBudget, ManagedIntegration, ShippedMcpServer, ShippedMcpState,
+};
+pub use model_catalog::{
+    DisplayTierSource, EffortAuthority, ModelCatalog, ModelEffort, ModelEntry, ModelSource,
+    ShadowedDisplayTier,
 };
 pub use observation::{
     AgentLifecycleObservation, AgentUsageSummary, AnsweredQuestion, AskQueueEdit, Automation,

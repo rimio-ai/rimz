@@ -53,6 +53,7 @@ use super::{
 };
 #[cfg(test)]
 use crate::agents::PermissionMode;
+use crate::config::tiers::ModelTier;
 use session::{PromptEvidence, PromptRead};
 
 const HOOK_TIMEOUT_SECS: u64 = 5;
@@ -343,11 +344,11 @@ static ANTIGRAVITY_DESCRIPTOR: AgentSpec = AgentSpec {
 /// take no effort and no short name: agy 1.5.14 runs Gemini 4 Neon instead when `--effort`
 /// comes with one, so a launch of one never carries it.
 const MODELS: &[crate::agents::definition::DefinitionModel] = &[
-    gemini("hydrogen", "gemini-4-hydrogen", "xhigh"),
-    gemini("neon", "gemini-4-neon", "xhigh"),
-    gemini("carbon", "gemini-4-carbon", "high"),
-    gemini("argon", "gemini-4-argon", "high"),
-    gemini("flash", "gemini-3.8-flash", "high"),
+    gemini("hydrogen", "gemini-4-hydrogen", "xhigh", ModelTier::Junior),
+    gemini("neon", "gemini-4-neon", "xhigh", ModelTier::Senior),
+    gemini("carbon", "gemini-4-carbon", "high", ModelTier::Senior),
+    gemini("argon", "gemini-4-argon", "high", ModelTier::Senior),
+    gemini("flash", "gemini-3.8-flash", "high", ModelTier::Intern),
     orchestrator("gemini-pro-orchestrator-neon"),
     orchestrator("gemini-pro-orchestrator"),
     orchestrator("gemini-pro-orchestrator-argon"),
@@ -357,6 +358,7 @@ const fn gemini(
     name: &'static str,
     id: &'static str,
     max_effort: &'static str,
+    display_tier: ModelTier,
 ) -> crate::agents::definition::DefinitionModel {
     crate::agents::definition::DefinitionModel {
         name,
@@ -364,6 +366,7 @@ const fn gemini(
         effort: Some("high"),
         max_effort: Some(max_effort),
         takes_effort: true,
+        display_tier: Some(display_tier),
     }
 }
 
@@ -374,6 +377,7 @@ const fn orchestrator(id: &'static str) -> crate::agents::definition::Definition
         effort: None,
         max_effort: None,
         takes_effort: false,
+        display_tier: None,
     }
 }
 

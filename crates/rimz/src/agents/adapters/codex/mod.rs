@@ -669,6 +669,7 @@ const DEFINITIONS: crate::agents::definition::DefinitionSpec =
                 effort: None,
                 max_effort: None,
                 takes_effort: true,
+                display_tier: None,
             },
             crate::agents::definition::DefinitionModel {
                 name: "sol",
@@ -676,6 +677,7 @@ const DEFINITIONS: crate::agents::definition::DefinitionSpec =
                 effort: None,
                 max_effort: None,
                 takes_effort: true,
+                display_tier: None,
             },
             crate::agents::definition::DefinitionModel {
                 name: "luna",
@@ -683,6 +685,7 @@ const DEFINITIONS: crate::agents::definition::DefinitionSpec =
                 effort: None,
                 max_effort: None,
                 takes_effort: true,
+                display_tier: None,
             },
             crate::agents::definition::DefinitionModel {
                 name: "terra",
@@ -690,6 +693,7 @@ const DEFINITIONS: crate::agents::definition::DefinitionSpec =
                 effort: None,
                 max_effort: None,
                 takes_effort: true,
+                display_tier: Some(crate::config::tiers::ModelTier::Junior),
             },
         ],
         prefixes: &["gpt-"],
@@ -1336,13 +1340,12 @@ impl crate::agents::capabilities::LaunchCapability for CodexAdapter {
         model_alias::resolve(request, source)
     }
 
-    fn known_catalog_model(
+    fn cached_model_catalog(
         &self,
         paths: &crate::RuntimePaths,
         login: &crate::ids::LoginKey,
-        id: &str,
-    ) -> Option<bool> {
-        model_alias::known_model(paths, login, id)
+    ) -> Option<crate::agents::capabilities::CachedModelCatalog> {
+        model_alias::cached_catalog(paths, login)
     }
     fn config_home_env_keys(&self) -> &'static [&'static str] {
         &["CODEX_HOME"]
