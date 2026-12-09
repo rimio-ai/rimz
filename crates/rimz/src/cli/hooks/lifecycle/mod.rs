@@ -307,19 +307,7 @@ pub(super) fn handle_lifecycle_frame(
     let turn_ended = ends_turn(signal);
     let root_tool_used =
         parent_agent_id.is_none() && matches!(signal, Some(LifecycleSignal::ToolUsed { .. }));
-    let tool_call = match signal {
-        Some(LifecycleSignal::ToolUsed {
-            name: Some(name), ..
-        }) if !name.trim().is_empty()
-            && agent.sampled_hook_class(&event_name, payload).is_none() =>
-        {
-            agent
-                .spec()
-                .tool_signature(payload)
-                .map(|digest| (name.trim(), digest))
-        }
-        _ => None,
-    };
+    let tool_call = agent.tool_call_signature(&event_name, payload, signal);
     let tool_run = tool_call
         .as_ref()
         .map_or(rimz::agent_activity::ToolRun::Reset, |(tool, digest)| {

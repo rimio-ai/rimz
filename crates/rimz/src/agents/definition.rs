@@ -1465,6 +1465,28 @@ impl AgentDefinition {
         decoded.merge_reply_object([field]);
         true
     }
+
+    /// Compute the consecutive-repeat tool signature `(tool_name, digest)` for a completed tool
+    /// hook, skipping sampled high-rate hooks and tools whose payload carries no input key.
+    pub fn tool_call_signature<'a>(
+        &self,
+        event_name: &str,
+        payload: &Value,
+        signal: Option<&'a super::LifecycleSignal>,
+    ) -> Option<(&'a str, String)> {
+        match signal {
+            Some(super::LifecycleSignal::ToolUsed {
+                name: Some(name), ..
+            }) if !name.trim().is_empty()
+                && self.sampled_hook_class(event_name, payload).is_none() =>
+            {
+                self.spec()
+                    .tool_signature(payload)
+                    .map(|digest| (name.trim(), digest))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Every capability method reaches the adapter directly. The trait default in

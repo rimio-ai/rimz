@@ -254,22 +254,11 @@ pub fn merge_turn_error(
     runtime: &RuntimePaths,
     kind: &str,
     agent_id: &str,
-    mut marker: AgentTurnError,
+    marker: AgentTurnError,
 ) -> Result<bool, atomic::AtomicErr> {
     let observed_at = Timestamp::now();
     update_record(runtime, kind, agent_id, observed_at, |record, _| {
-        marker.stamp_model(
-            record.context.turn_error.as_ref(),
-            record.context.model_id.as_deref(),
-        );
-        if record.context.turn_error.as_ref() == Some(&marker) {
-            return false;
-        }
-        record.context.source = kind.to_owned();
-        record.context.unstopped_rest_at = record.context.latest_unstopped_rest();
-        record.context.turn_error = Some(marker);
-        record.context.observed_at = observed_at;
-        true
+        record.merge_turn_error(kind, marker, observed_at)
     })
 }
 
