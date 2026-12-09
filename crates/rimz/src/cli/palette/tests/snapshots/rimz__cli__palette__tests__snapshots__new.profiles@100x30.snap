@@ -5,7 +5,7 @@ expression: buffer_text(&buffer)
   Agents  [+ New]  > Commands                                                             rimz-7552
  + █                                                                                             39
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
- PROFILES                                             39  │ brainstormer · claude
+ PROFILES                                                 │ brainstormer · claude
   antigravity     antigravity                             │ Talks a fuzzy problem, hunch, or
   architect       claude · opus · xhigh                   │ direction through with the user,
   astra           codex · astra · high                    │ arguing its own view, until they can

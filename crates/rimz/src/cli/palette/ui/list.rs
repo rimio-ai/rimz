@@ -112,7 +112,18 @@ pub(super) fn render_list(
     }
 
     let content_w = usize::from(area.width).saturating_sub(3);
-    let rows = build_rows(state, entries, content_w);
+    let mut rows = build_rows(state, entries, content_w);
+    let header_count = rows
+        .iter()
+        .filter(|row| matches!(row, ListRow::Header { .. }))
+        .count();
+    if header_count < 2 {
+        for row in &mut rows {
+            if let ListRow::Header { count, .. } = row {
+                *count = None;
+            }
+        }
+    }
     let total_rows = rows.len();
     let selected_row = rows.iter().position(|row| row.is_selected(state.selected));
     let first_is_header = matches!(rows.first(), Some(ListRow::Header { .. }));
@@ -477,8 +488,11 @@ fn render_agent_row(
     match_style: ratatui::style::Style,
     theme: &PaletteTheme,
 ) {
-    let status_w = 7.min(content_w);
-    let rem = content_w.saturating_sub(status_w + 1);
+    // Leave one blank column between the right-aligned status word and the scroll gutter.
+    let row_w = content_w.saturating_sub(1);
+    let right_x = gutter_x.saturating_sub(1);
+    let status_w = 7.min(row_w);
+    let rem = row_w.saturating_sub(status_w + 1);
     let (handle_w, kind_w, desc_w) = if rem >= 28 {
         (15, 7, rem - 24)
     } else if rem >= 23 {
@@ -562,7 +576,7 @@ fn render_agent_row(
 
     if status_w > 0 {
         let sw = UnicodeWidthStr::width(card.status.as_str()).min(status_w);
-        let sx = gutter_x.saturating_sub(sw as u16);
+        let sx = right_x.saturating_sub(sw as u16);
         put_truncated(buf, sx, y, status_w, &card.status, muted_style);
     }
 }
@@ -584,13 +598,16 @@ fn render_worktree_row(
     muted_style: ratatui::style::Style,
     match_style: ratatui::style::Style,
 ) {
+    // Leave one blank column between the right-aligned card count and the scroll gutter.
+    let row_w = content_w.saturating_sub(1);
+    let right_x = gutter_x.saturating_sub(1);
     let count_text = if card_count == 1 {
         "1 card".to_owned()
     } else {
         format!("{card_count} cards")
     };
-    let count_w = UnicodeWidthStr::width(count_text.as_str()).min(content_w);
-    let rem = content_w.saturating_sub(count_w + 1);
+    let count_w = UnicodeWidthStr::width(count_text.as_str()).min(row_w);
+    let rem = row_w.saturating_sub(count_w + 1);
     let (name_w, meta_w) = if rem >= 25 { (20, rem - 21) } else { (rem, 0) };
 
     let name_indices = indices_for(
@@ -635,7 +652,7 @@ fn render_worktree_row(
     }
 
     if count_w > 0 {
-        let cx = gutter_x.saturating_sub(count_w as u16);
+        let cx = right_x.saturating_sub(count_w as u16);
         put_truncated(buf, cx, y, count_w, &count_text, muted_style);
     }
 }

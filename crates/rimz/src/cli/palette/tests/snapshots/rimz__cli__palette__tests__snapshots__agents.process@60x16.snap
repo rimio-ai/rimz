@@ -4,7 +4,7 @@ expression: buffer_text(&buffer)
 ---
  [Agents]  + New   > Commands                     rimz-7552
  sh█                                                      1
-▶ sh                                                   idle
+▶ sh                                                  idle
 
 
 
