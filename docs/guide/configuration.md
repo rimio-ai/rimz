@@ -56,7 +56,7 @@ You rarely open these by hand: `rimz config set` writes to them for you, and `ri
 
 | File | What it holds |
 | --- | --- |
-| `config.toml` | room behavior, accounts, notifications, agent launch preferences and commands, machine start limits, worktree defaults, attention timing, resume, compaction |
+| `config.toml` | room behavior, accounts, notifications, palette pins, agent launch preferences and commands, machine start limits, worktree defaults, attention timing, resume, compaction |
 | `theme.toml` | sidebar appearance: palette, slots, glyphs, animations, provider styling, pets ([theme.md](./theme.md)) |
 | `loop.toml` | recurring loop task definitions and scheduled command checks |
 
@@ -68,7 +68,7 @@ Two environment variables move the directory. `RIMZ_HOME` moves the whole home. 
 
 ### Where RimZ keeps its files
 
-Everything RimZ keeps for itself across a reboot lives under the home: the config files at the top, `ws/<name>/` for each project's room state, `accounts/<kind>/<name>/` for the provider homes RimZ placed, machine-wide `logs/`, `loops/`, `web/`, `builds/`, and `cache/`, and `mods/claude/`, the Claude mod every Claude account's settings list ([what install writes](../reference/cli/hooks-trust.md#what-install-writes)). What RimZ writes outside the home it writes into other programs' config: the reporting hooks `rimz hooks install` adds to each agent CLI, and the [skill links](#skills) a host launch makes in a provider's own skill directory.
+Everything RimZ keeps for itself across a reboot lives under the home: the config files at the top, `ws/<name>/` for each project's room state, `accounts/<kind>/<name>/` for the provider homes RimZ placed, machine-wide `logs/`, `loops/`, `launch-history/`, `web/`, `builds/`, and `cache/`, and `mods/claude/`, the Claude mod every Claude account's settings list ([what install writes](../reference/cli/hooks-trust.md#what-install-writes)). What RimZ writes outside the home it writes into other programs' config: the reporting hooks `rimz hooks install` adds to each agent CLI, and the [skill links](#skills) a host launch makes in a provider's own skill directory.
 
 Two of those are worth knowing by name. `cache/` holds downloaded assets, the presence plugin, and provider caches under `cache/providers/`, plus two non-rebuildable ledgers: account budget choices and park state, and auto-redeem stamps and rate memos. Deleting it loses those choices and memos and costs a cold provider dashboard and one full spending walk, but keeps recorded spend history. `accounts/` holds provider account homes with their credentials and transcripts, and `.history/` holds shared role, effort, closed-day spend, and quota records. A spend day whose transcripts are gone cannot be regenerated; no RimZ command removes this tree.
 
@@ -444,6 +444,33 @@ archive_after_secs = 86400
 Keep `archive_after_secs` above `inactive_after_secs`: a lower value is lifted to the first second after the inactive window.
 
 The stuck-stage `!` shows even when [`harness.stall_nudge`](#stalled-team-nudge) is `false`.
+
+### Palette pins
+
+Each `[[palette.pins]]` table stores a pinned launch combination (a profile plus optional launch flags) in file order. Because each pin only names a profile and launch flags, pins live in per-machine `config.toml` and stay outside the project trust hash.
+
+```toml
+[[palette.pins]]
+profile = "coder"
+
+[[palette.pins]]
+profile = "brainstormer"
+model = "neon"
+effort = "high"
+mode = "yolo"
+```
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `profile` | yes | Profile name as `rimz agents profiles` lists it. |
+| `model` | no | Explicit model override; mutually exclusive with `tier`. |
+| `tier` | no | Explicit model tier (`intern`, `junior`, `senior`, or `principal`); mutually exclusive with `model`. |
+| `harness` | no | Explicit harness, by any name or alias `--harness` accepts. An unknown harness skips the row. |
+| `effort` | no | Explicit effort override. |
+| `fast` | no | Explicit fast mode toggle (`true` or `false`). |
+| `mode` | no | Explicit permission mode (`ask`, `auto-approve`, or `yolo`). |
+
+Any omitted optional field follows the profile's own default. Edit `[[palette.pins]]` directly in `config.toml` to reorder entries by hand; `rimz config set` and `rimz config unset` refuse `palette` and `palette.pins` because `palette.pins` is an array of tables. A structurally invalid row (such as setting both `model` and `tier`, an empty `profile`, an unknown `harness`, or an invalid field) is skipped while valid rows and the rest of `config.toml` load.
 
 ### Room keymap
 
