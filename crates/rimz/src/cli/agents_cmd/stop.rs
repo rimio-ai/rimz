@@ -56,6 +56,23 @@ pub(super) fn normalize_stop(
     }
 }
 
+/// The `-w` name that maps back to `recorded` under `worktree`; `None` for the
+/// project root or any checkout whose path `-w <file_name>` does not reproduce.
+pub(super) fn worktree_name_for_path<'a>(
+    workspace: &rimz::ResolvedWorkspace,
+    worktree: &rimz::config::WorktreeConfig,
+    recorded: &'a str,
+) -> Option<&'a str> {
+    use rimz::utils::path::normalize_path_lexical;
+    let name = Path::new(recorded).file_name()?.to_str()?;
+    let path = normalize_path_lexical(Path::new(recorded));
+    let mapped =
+        rimz::worktree::worktree_path(workspace.launch_repo_root(), worktree, name).ok()?;
+    (path != normalize_path_lexical(&workspace.project_root)
+        && normalize_path_lexical(&mapped) == path)
+        .then_some(name)
+}
+
 /// The `-w` name that `agents <team>.<role> --continue` maps back to this seat's
 /// recorded worktree; `None` for a project-root seat or a worktree whose path
 /// that name does not reproduce.
@@ -63,19 +80,11 @@ pub(in crate::cli) fn resume_worktree_name<'a>(
     workspace: &rimz::ResolvedWorkspace,
     agent: &'a AgentState,
 ) -> Option<&'a str> {
-    use rimz::utils::path::normalize_path_lexical;
-    let recorded = agent.lane_path()?;
-    let name = Path::new(recorded).file_name()?.to_str()?;
-    let path = normalize_path_lexical(Path::new(recorded));
-    let mapped = rimz::worktree::worktree_path(
-        workspace.launch_repo_root(),
+    worktree_name_for_path(
+        workspace,
         &crate::cli::machine_config().agents.worktree,
-        name,
+        agent.lane_path()?,
     )
-    .ok()?;
-    (path != normalize_path_lexical(&workspace.project_root)
-        && normalize_path_lexical(&mapped) == path)
-        .then_some(name)
 }
 
 pub(in crate::cli) fn offers_resume(agent: &AgentState) -> bool {
@@ -85,27 +94,38 @@ pub(in crate::cli) fn offers_resume(agent: &AgentState) -> bool {
         && rimz::agents::registry::session_resumable(agent.kind.as_str(), &agent.agent_id)
 }
 
+pub(super) fn team_seat_command(
+    team: &str,
+    role: &str,
+    continue_session: bool,
+    worktree: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec!["agents".to_owned(), format!("{team}.{role}")];
+    if continue_session {
+        args.push("--continue".to_owned());
+    }
+    if let Some(worktree) = worktree {
+        args.extend(["-w".to_owned(), worktree.to_owned()]);
+        if !continue_session {
+            args.push("--existing".to_owned());
+        }
+    }
+    args
+}
+
 pub(in crate::cli) fn resume_command(
     reference: &str,
     team_role: Option<(&str, &str)>,
     worktree: Option<&str>,
 ) -> Vec<String> {
-    let Some((team, role)) = team_role else {
-        return vec![
+    match team_role {
+        Some((team, role)) => team_seat_command(team, role, true, worktree),
+        None => vec![
             "agents".to_owned(),
             "resume".to_owned(),
             reference.to_owned(),
-        ];
-    };
-    let mut args = vec![
-        "agents".to_owned(),
-        format!("{team}.{role}"),
-        "--continue".to_owned(),
-    ];
-    if let Some(worktree) = worktree {
-        args.extend(["-w".to_owned(), worktree.to_owned()]);
+        ],
     }
-    args
 }
 
 pub(super) fn stop_agent(
@@ -264,8 +284,9 @@ fn finish_single_stop(
             agent.team.as_deref().zip(agent.role.as_deref()),
             resume_worktree_name(workspace, agent),
         );
-        let command =
-            shlex::try_join(std::iter::once("rimz").chain(args.iter().map(String::as_str)))?;
+        let command = crate::cli::usage::shell_command(
+            std::iter::once("rimz").chain(args.iter().map(String::as_str)),
+        );
         receipt.push_str(&format!("; resume: {command}"));
     }
     writeln!(out, "{receipt}")?;

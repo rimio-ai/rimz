@@ -1059,8 +1059,14 @@ fn settle_after_exit(
                 // An unreadable cwd means the directory went away under the agent: hint a relaunch.
                 let resumable = std::env::current_dir().is_ok()
                     && exited_session_resumable(ended_session.as_ref());
+                let worktree = exit_hint_worktree_name(
+                    invocation.workspace,
+                    &crate::cli::machine_config().agents.worktree,
+                    request,
+                );
                 let hint = exit_hint(
                     request,
+                    worktree,
                     &status,
                     startup_failure,
                     resumable,
@@ -1417,8 +1423,30 @@ fn exited_session_resumable(ended: Option<&EndedSession>) -> bool {
     })
 }
 
+fn exit_hint_worktree_name<'a>(
+    workspace: &rimz::ResolvedWorkspace,
+    worktree: &rimz::config::WorktreeConfig,
+    request: &'a rimz::harness::launch::ExecRequest,
+) -> Option<&'a str> {
+    if let Some(lane) = request.identity.params.lane.as_ref() {
+        let name = super::stop::worktree_name_for_path(workspace, worktree, lane.path())?;
+        return lane
+            .name()
+            .is_none_or(|lane_name| lane_name.as_str() == name)
+            .then_some(name);
+    }
+    let recorded = request
+        .identity
+        .params
+        .checkout
+        .as_deref()
+        .or(request.worktree_path.as_deref().and_then(Path::to_str))?;
+    super::stop::worktree_name_for_path(workspace, worktree, recorded)
+}
+
 fn exit_hint(
     request: &rimz::harness::launch::ExecRequest,
+    worktree: Option<&str>,
     status: &ExitStatus,
     startup_failure: bool,
     resumable: bool,
@@ -1426,7 +1454,30 @@ fn exit_hint(
     session_id: Option<&AgentSessionId>,
 ) -> String {
     let kind = request.kind.as_str();
-    let relaunch = relaunch_command(request);
+    let team_role = request
+        .identity
+        .params
+        .team
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .zip(
+            request
+                .identity
+                .params
+                .role
+                .as_deref()
+                .filter(|value| !value.is_empty()),
+        );
+    let format_team_seat = |team: &str, role: &str, continue_session: bool| {
+        let args = super::stop::team_seat_command(team, role, continue_session, worktree);
+        crate::cli::usage::shell_command(
+            std::iter::once("rimz").chain(args.iter().map(String::as_str)),
+        )
+    };
+    let fresh = match team_role {
+        Some((team, role)) => format_team_seat(team, role, false),
+        None => relaunch_command(request),
+    };
     let relaunch_advice = match request
         .identity
         .params
@@ -1437,24 +1488,26 @@ fn exit_hint(
         Some((workflow, profile)) => {
             format!("profile `{profile}` launches only from workflow `{workflow}`")
         }
-        None => format!("relaunch with `{relaunch}`"),
+        None => format!("relaunch with `{fresh}`"),
     };
-    let resume = || {
-        if request.identity.params.team.is_some() && request.identity.params.role.is_some() {
-            format!("{relaunch} --continue")
-        } else {
+    let resume_advice = || match team_role {
+        Some((team, role)) => {
+            let resume = format_team_seat(team, role, true);
+            format!("resume with `{resume}`, or start fresh with `{fresh}`")
+        }
+        None => {
             // Resumability requires an ended provider session id.
             let name = ended_name
                 .or(request.identity.name.as_deref())
                 .or(session_id.map(AgentSessionId::as_str))
                 .expect("a resumable session has a provider session id");
-            format!("rimz agents resume @{name}")
+            format!("resume with `rimz agents resume @{name}`")
         }
     };
     if status.code() == Some(rimz::agents::capabilities::SESSION_STEP_REFUSED) {
         // A refused resume leaves its conversation intact.
         let rerun = if resumable {
-            format!("fix it, then resume with `{}`", resume())
+            format!("fix it, then {}", resume_advice())
         } else {
             relaunch_advice
         };
@@ -1462,8 +1515,10 @@ fn exit_hint(
     } else if startup_failure {
         format!("rimz: agent `{kind}` failed to start ({status}); {relaunch_advice}\r\n")
     } else if resumable {
-        let resume = resume();
-        format!("rimz: agent `{kind}` exited ({status}); resume with `{resume}`\r\n")
+        format!(
+            "rimz: agent `{kind}` exited ({status}); {}\r\n",
+            resume_advice()
+        )
     } else {
         format!("rimz: agent `{kind}` exited ({status}); {relaunch_advice}\r\n")
     }
