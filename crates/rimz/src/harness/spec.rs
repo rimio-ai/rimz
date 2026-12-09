@@ -3018,7 +3018,7 @@ fn virtual_base(
 
 /// The base of a `<base>-fast` cell word, before any check that it names a
 /// profile, kind, or permission-mode cell.
-pub(super) fn fast_suffix_base(raw: &str) -> Option<&str> {
+pub(crate) fn fast_suffix_base(raw: &str) -> Option<&str> {
     raw.strip_suffix("-fast").filter(|base| !base.is_empty())
 }
 
@@ -3079,7 +3079,7 @@ fn fast_suffix_cell(
     )?))
 }
 
-pub(super) fn virtual_agent_parts(raw: &str) -> Option<(&str, PermissionMode)> {
+pub(crate) fn virtual_agent_parts(raw: &str) -> Option<(&str, PermissionMode)> {
     for mode_name in PERMISSION_MODE_NAMES {
         let Some(kind) = raw
             .strip_suffix(mode_name)

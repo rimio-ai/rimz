@@ -104,6 +104,7 @@ impl Fixture {
                 soft_name: false,
                 throttle_turn: None,
                 fallback_assist: None,
+                history: None,
             },
         }
     }
@@ -917,4 +918,135 @@ fn a_subagents_timeout_is_its_runs_clock_and_any_other_its_launchs_deadline() {
             );
         }
     }
+}
+
+fn run_with_isolated_rimz_home(test_name: &str, guard_env: &str, body: impl FnOnce()) {
+    if std::env::var_os(guard_env).is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name, "--nocapture"])
+            .env("RIMZ_UNIT_TEST_RIMZ_HOME", home.path())
+            .env(guard_env, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "stdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    body();
+}
+
+#[test]
+fn open_fresh_records_history_once_on_interactive_and_supervised_branches_and_skips_retries() {
+    run_with_isolated_rimz_home(
+        "launcher::execute::tests::open_fresh_records_history_once_on_interactive_and_supervised_branches_and_skips_retries",
+        "RIMZ_TEST_HISTORY_OPEN_FRESH",
+        || {
+            let key = crate::config::CombinationKey::for_profile("brainstormer").unwrap();
+            let fixture = Fixture::new();
+            let mut fresh = fixture.fresh.clone();
+            fresh.name = Some("first".into());
+            fresh.history = Some((key.clone(), crate::launch_history::LaunchOrigin::Palette));
+            let backend = fake_backend::Backend::default();
+            let LaunchOutcome::Opened(_) =
+                open_fresh(fresh, None, &mut Unattended, &backend).unwrap()
+            else {
+                panic!("interactive launch did not open");
+            };
+
+            let mut supervised_fresh = fixture.fresh.clone();
+            supervised_fresh.name = Some("second".into());
+            supervised_fresh.history =
+                Some((key.clone(), crate::launch_history::LaunchOrigin::Shell));
+            let LaunchOutcome::Opened(opened) = open_fresh(
+                supervised_fresh,
+                Some(fixture.leader()),
+                &mut Unattended,
+                &backend,
+            )
+            .unwrap() else {
+                panic!("supervised launch did not open");
+            };
+            let run = opened.run.unwrap();
+            let prev = run.record.run_id.clone();
+            let retry = run.retry("try again".into(), prev);
+            let PreparedState::Ready(retry_fresh) = retry.state else {
+                panic!("expected ready retry");
+            };
+            assert!(
+                retry_fresh.history.is_none(),
+                "a supervised retry must not carry the first launch's history hit"
+            );
+            let LaunchOutcome::Opened(_) =
+                open_fresh(*retry_fresh, retry.leader_run, &mut Unattended, &backend).unwrap()
+            else {
+                panic!("retry launch did not open");
+            };
+
+            let view = crate::launch_history::view(jiff::Timestamp::now(), |_| true).unwrap();
+            assert_eq!(view.recents.len(), 1);
+            assert_eq!(view.recents[0].key, key);
+            assert_eq!(view.recents[0].stats.count, 2);
+            assert_eq!(
+                view.recents[0].stats.by_origin,
+                crate::launch_history::OriginCounts {
+                    palette: 1,
+                    shell: 1,
+                }
+            );
+        },
+    );
+}
+
+#[test]
+fn open_fresh_records_nothing_on_placement_or_bind_failure_and_ignores_history_write_errors() {
+    run_with_isolated_rimz_home(
+        "launcher::execute::tests::open_fresh_records_nothing_on_placement_or_bind_failure_and_ignores_history_write_errors",
+        "RIMZ_TEST_HISTORY_FAILURE_PATHS",
+        || {
+            let key = crate::config::CombinationKey::for_profile("brainstormer").unwrap();
+
+            // Placement failure records nothing on interactive or supervised branches.
+            let fixture = Fixture::new();
+            let mut fresh = fixture.fresh.clone();
+            fresh.name = Some("fail-one".into());
+            fresh.history = Some((key.clone(), crate::launch_history::LaunchOrigin::Shell));
+            let failing = fake_backend::Backend::default();
+            *failing.tab_error.lock().unwrap() = Some(crate::mux::MuxErr::Command {
+                program: "fake".into(),
+                args: "new-window".into(),
+                stderr: "mux down".into(),
+            });
+            assert!(open_fresh(fresh.clone(), None, &mut Unattended, &failing).is_err());
+
+            fresh.name = Some("fail-two".into());
+            *failing.tab_error.lock().unwrap() = Some(crate::mux::MuxErr::Command {
+                program: "fake".into(),
+                args: "new-window".into(),
+                stderr: "mux down".into(),
+            });
+            assert!(open_fresh(fresh, Some(fixture.leader()), &mut Unattended, &failing).is_err());
+
+            let view = crate::launch_history::view(jiff::Timestamp::now(), |_| true).unwrap();
+            assert!(view.recents.is_empty(), "failed opens must record nothing");
+
+            // Corrupt / newer combinations.json must never fail or block an opened launch.
+            let path = crate::disk::paths::launch_history_path();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, r#"{"version": 99, "combinations": []}"#).unwrap();
+
+            let mut fresh = fixture.fresh.clone();
+            fresh.name = Some("corrupt-ok".into());
+            fresh.history = Some((key, crate::launch_history::LaunchOrigin::Palette));
+            let ok_backend = fake_backend::Backend::default();
+            assert!(matches!(
+                open_fresh(fresh, None, &mut Unattended, &ok_backend),
+                Ok(LaunchOutcome::Opened(_))
+            ));
+        },
+    );
 }

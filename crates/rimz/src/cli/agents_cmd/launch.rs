@@ -13,6 +13,7 @@ pub(super) fn launch_layout(
     globals: &GlobalFlags,
     allow_in_place: bool,
     fire: Option<rimz::harness::loop_task::FireEnv>,
+    history_origin: Option<rimz::launch_history::LaunchOrigin>,
 ) -> Result<()> {
     if args.launch.cohort.continue_cohort {
         validate_resume_inputs(&args.launch)?;
@@ -144,6 +145,7 @@ pub(super) fn launch_layout(
             call.schema.is_some() || matches!(call.stay, rimz::harness::block::Stay::Rest(_))
         }),
         call,
+        history_origin,
     };
     let outcome =
         rimz::launcher::launch_layout(&room, layout, allow_in_place, &mut CliInteraction)?;

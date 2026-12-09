@@ -840,6 +840,23 @@ fn concurrent_records_serialize_under_lock_without_lost_updates() {
 }
 
 #[test]
+fn origin_from_env_value_recognizes_palette_marker_only_when_set_to_one() {
+    use std::ffi::OsStr;
+
+    assert_eq!(
+        origin_from_env_value(Some(OsStr::new("1"))),
+        LaunchOrigin::Palette
+    );
+    for raw in [None, Some(""), Some("0"), Some("true"), Some("palette")] {
+        assert_eq!(
+            origin_from_env_value(raw.map(OsStr::new)),
+            LaunchOrigin::Shell,
+            "{raw:?}"
+        );
+    }
+}
+
+#[test]
 fn alias_harness_pin_joins_canonical_record_stats_and_forget_removes_both() {
     let home = tempfile::tempdir().unwrap();
     let now = ts("2026-12-09T10:00:00Z");
