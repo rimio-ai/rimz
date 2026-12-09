@@ -375,12 +375,12 @@ Set `allow-routine-rimz = false` to remove the managed file at the next hook ins
 
 ### Model and effort
 
-`--model` and `--effort` on `rimz agents`, and the `model` and `effort` profile fields, render as below. OpenCode [picks a model and checks its effort variant](../internals/agents/adapter_opencode.md#model-selection) against the configured catalog before launching, and a missing model warns and launches without effort. Other model values pass through to the agent. Effort levels are whatever the agent's CLI accepts, except that Hermes and Antigravity check their level lists.
+`--model` and `--effort` on `rimz agents`, and the `model` and `effort` profile fields, render as below. OpenCode [picks a model and checks its effort variant](../internals/agents/adapter_opencode.md#model-selection) against the configured catalog before launching, and a missing model warns and launches without effort. Other model values pass through to the agent. Effort handling splits into three groups across built-in agents: checked at launch, passed through to the CLI, or unsupported.
 
 | Agent | Model | Effort |
 | --- | --- | --- |
 | Claude Code | `--model <model>` | `--effort <level>` |
-| Codex | `--model <model>` | `-c model_reasoning_effort=<level>` |
+| Codex | `--model <model>` | `-c model_reasoning_effort=<level>`; unpinned alias resolution reads per-model effort lists from the account catalog to pick a supporting release |
 | Pi | `--model <model>` | `--thinking <level>` |
 | OpenCode | session step, checked | session-step variant, checked against the chosen model |
 | Antigravity | `--model <model>`, a short name such as `hydrogen` as its Gemini ID | `--effort <level>`, and levels other than `low`, `medium`, `high`, and `xhigh` are refused, except that `max` launches at the model's highest level with a warning; an Orchestrator ID (`gemini-pro-orchestrator` and its `-neon` and `-argon` variants) launches without effort, with a warning when one was set |
@@ -398,6 +398,12 @@ Set `allow-routine-rimz = false` to remove the managed file at the next hook ins
 | MiniMax Code | `--model <provider/model[#variant]>` | skipped with a warning |
 | DeepSeek | refused | skipped with a warning |
 | Process plugin | declared by bundle | declared by bundle |
+
+Effort handling across built-in agents and plugins:
+
+- **Checked at launch.** Hermes refuses levels outside `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`. Antigravity refuses levels outside `low`, `medium`, `high`, and `xhigh`, and lowers `max` with a warning to the model's ceiling (`xhigh` for `neon`, `hydrogen`, and uncataloged `gemini-` IDs; `high` for `carbon`, `argon`, `flash`, and `claude-` IDs). OpenCode validates the requested level against the chosen model's live variants in its launch session step.
+- **Passed through to the CLI.** Claude Code, Codex, Pi, Copilot, Kiro, Qoder, Grok, OMP, Muse, and process plugins declaring `[launch].effort-flag` pass the effort level directly to their CLI without refusing unlisted values. On Codex, resolving an unpinned alias consults the account's model catalog to prefer a family release that supports the requested effort, warning if it falls back to an older release or if no release lists it, and still passes `-c model_reasoning_effort=<level>` through.
+- **None.** Droid, Amp, Qwen, Kimi, MiniMax Code, DeepSeek, Antigravity's Orchestrator IDs (`gemini-pro-orchestrator`, `gemini-pro-orchestrator-neon`, `gemini-pro-orchestrator-argon`), and process plugins without `[launch].effort-flag` take no effort setting and skip any configured effort with a warning.
 
 Amp has no model flag. Its `--mode` selects the agent mode, and RimZ passes the `model` value there. DeepSeek (`dsh-tui` 0.20.2) has no per-launch model or effort flag or env var: `~/.dsh-tui/model.json` and `~/.dsh-tui/effort.json` win over any config patch, follow `HOME` with no override, and `/model` and `/effort` persist globally there. Writing those files would change your hand-started sessions, so RimZ refuses `model` / `--model` and skips `effort` / `--effort` with a warning naming those files. The `--max-turns` cap for supervised runs is in [supervised runs](./cli/agents.md#supervised-runs--p).
 
