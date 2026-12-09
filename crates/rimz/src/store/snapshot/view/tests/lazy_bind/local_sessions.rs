@@ -1764,3 +1764,56 @@ fn pluginless_deepseek_row_still_projects_local_log_lifecycle() {
     assert_eq!(agent.status, AgentStatus::Running);
     assert_eq!(agent.phase, TurnPhase::Acting);
 }
+
+#[test]
+fn same_second_local_wait_keeps_hook_subsecond_floor_across_activity_join() {
+    let pane = pane("%1", "agy", "/repo/main");
+    let whole_second = ago(10);
+    let hook_instant = whole_second + std::time::Duration::from_millis(89);
+    let mut durable = agent("antigravity", "conversation-a", AgentStatus::Running, 0)
+        .worktree("/repo/main")
+        .in_pane("%1");
+    durable.last_activity = hook_instant;
+    durable.last_seen = hook_instant;
+    durable.turn_started_at = Some(hook_instant);
+
+    let mut local = observation("conversation-a", 20, Some(10), Some(20));
+    local.kind = AgentKind::new_unchecked("antigravity");
+    local.last_activity = whole_second;
+    let projected = lifecycle_state(&mut local);
+    projected.status = AgentStatus::Waiting;
+    projected.phase = TurnPhase::Idle;
+    projected.native_prompt_detail = Some("Which option?".to_owned());
+    projected.waiting_since = Some(whole_second);
+
+    let prior_touch = crate::agent_activity::AgentActivity {
+        kind: AgentKind::new_unchecked("antigravity"),
+        agent_id: "conversation-a".into(),
+        at: hook_instant,
+        tool_at: None,
+        repeat: None,
+    };
+    let waiting = room(vec![durable.clone()])
+        .with_local_sessions(std::slice::from_ref(&pane), vec![local.clone()])
+        .with_agent_activity(std::slice::from_ref(&prior_touch))
+        .with_live_panes(vec![pane.clone()], None);
+    assert_eq!(
+        row(&waiting, "conversation-a").status(),
+        Some(AgentStatus::Waiting),
+        "same-second PreInvocation heartbeat must not falsely answer the transcript wait"
+    );
+
+    let later_touch = crate::agent_activity::AgentActivity {
+        at: hook_instant + std::time::Duration::from_secs(1),
+        ..prior_touch
+    };
+    let answered = room(vec![durable])
+        .with_local_sessions(std::slice::from_ref(&pane), vec![local])
+        .with_agent_activity(&[later_touch])
+        .with_live_panes(vec![pane], None);
+    assert_eq!(
+        row(&answered, "conversation-a").status(),
+        Some(AgentStatus::Running),
+        "strictly newer hook activity still clears the transcript wait"
+    );
+}
