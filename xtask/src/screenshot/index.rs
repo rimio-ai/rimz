@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-use super::svg::{RenderedSvg, render_ansi_to_svg};
+use super::ansi::{Grid, parse_ansi};
+use super::svg::{RenderedSvg, render_grid_to_svg};
 
 /// One row of a `sidebar play --frames` `index.jsonl` file.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -249,10 +250,12 @@ pub(super) fn select_frames(
     Ok(selected)
 }
 
-/// Read every selected `.ansi` file and render it through the shared ANSI-to-SVG entry.
+/// Read every selected `.ansi` file, validate its parsed cells with `check_grid`, and render it
+/// through the shared grid-to-SVG entry.
 pub(super) fn load_rendered_frames(
     scenario_dir: &Path,
     selected: Vec<IndexRow>,
+    mut check_grid: impl FnMut(&Grid) -> Result<()>,
 ) -> Result<Vec<RenderedFrame>> {
     let index_path = scenario_dir.join("index.jsonl");
     let mut frames = Vec::with_capacity(selected.len());
@@ -272,7 +275,10 @@ pub(super) fn load_rendered_frames(
                 index_path.display()
             )
         })?;
-        let rendered = render_ansi_to_svg(&ansi_bytes)
+        let grid = parse_ansi(&ansi_bytes);
+        check_grid(&grid)
+            .with_context(|| format!("checking glyphs in ANSI frame {}", ansi_path.display()))?;
+        let rendered = render_grid_to_svg(&grid)
             .with_context(|| format!("rendering ANSI frame {}", ansi_path.display()))?;
         frames.push(RenderedFrame {
             t_ms: row.t_ms,
@@ -495,7 +501,7 @@ mod tests {
         fs::create_dir_all(&missing_dir).expect("mkdir missing-ansi");
         let missing_row = row(0, true, "open", Some("0000.ansi"));
         let selected = select_frames(&missing_dir, vec![missing_row], None, 1).expect("select");
-        let err = load_rendered_frames(&missing_dir, selected)
+        let err = load_rendered_frames(&missing_dir, selected, |_| Ok(()))
             .expect_err("missing .ansi file must fail")
             .to_string();
         assert!(

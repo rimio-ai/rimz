@@ -82,7 +82,8 @@ pub(crate) fn screenshot(root: &Path, args: &[String]) -> Result<()> {
             ensure_screenshot_prerequisites()?;
             let ansi = capture_pane_ansi(root, "sidebar", opts.lines)?;
             let output = screenshot_output_path(root, opts.output, "live")?;
-            write_screenshot_png(root, &ansi, &output)?;
+            let mut glyphs = GlyphPrerequisiteCache::default();
+            write_screenshot_png(root, &ansi, &output, &mut glyphs)?;
             print_screenshot_path(&output);
             Ok(())
         }
@@ -98,7 +99,8 @@ pub(crate) fn screenshot(root: &Path, args: &[String]) -> Result<()> {
                 opts.output,
                 &format!("pane-{}", sanitize_file_stem(pane_id)),
             )?;
-            write_screenshot_png(root, &ansi, &output)?;
+            let mut glyphs = GlyphPrerequisiteCache::default();
+            write_screenshot_png(root, &ansi, &output, &mut glyphs)?;
             print_screenshot_path(&output);
             Ok(())
         }
@@ -112,13 +114,14 @@ pub(crate) fn screenshot(root: &Path, args: &[String]) -> Result<()> {
                 .and_then(OsStr::to_str)
                 .unwrap_or("scenario");
             let output = screenshot_output_path(root, opts.output, label)?;
-            write_screenshot_png(root, &ansi, &output)?;
+            let mut glyphs = GlyphPrerequisiteCache::default();
+            write_screenshot_png(root, &ansi, &output, &mut glyphs)?;
             print_screenshot_path(&output);
             Ok(())
         }
         "frames" => {
             let [directory] = &args[1..] else {
-                bail!("screenshot frames requires one --frames directory");
+                bail!("screenshot frames requires one directory");
             };
             ensure_screenshot_prerequisites()?;
             render_frames(root, &root.join(directory))
@@ -223,7 +226,9 @@ fn print_screenshot_scenario_help() {
 fn print_screenshot_frames_help() {
     println!("cargo xtask screenshot frames <dir>");
     println!();
-    println!("Write a PNG beside every .ansi frame in a sidebar play --frames export.");
+    println!(
+        "Write a PNG beside every .ansi frame in <dir> (sidebar play --frames or palette fixture exports)."
+    );
 }
 
 #[expect(
@@ -374,6 +379,15 @@ fn render_scenario_ansi(root: &Path, opts: &ScenarioScreenshotOptions) -> Result
 }
 
 fn render_frames(root: &Path, directory: &Path) -> Result<()> {
+    let mut glyphs = GlyphPrerequisiteCache::default();
+    render_frames_with_glyphs(root, directory, &mut glyphs)
+}
+
+fn render_frames_with_glyphs(
+    root: &Path,
+    directory: &Path,
+    glyphs: &mut GlyphPrerequisiteCache,
+) -> Result<()> {
     let mut entries = fs::read_dir(directory)
         .with_context(|| format!("reading frame directory {}", directory.display()))?
         .collect::<std::io::Result<Vec<_>>>()?;
@@ -382,7 +396,7 @@ fn render_frames(root: &Path, directory: &Path) -> Result<()> {
         let path = entry.path();
         let kind = entry.file_type()?;
         if kind.is_dir() {
-            render_frames(root, &path)?;
+            render_frames_with_glyphs(root, &path, glyphs)?;
             continue;
         }
         if !kind.is_file() || path.extension().and_then(OsStr::to_str) != Some("ansi") {
@@ -390,7 +404,7 @@ fn render_frames(root: &Path, directory: &Path) -> Result<()> {
         }
         let output = path.with_extension("png");
         let ansi = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-        write_screenshot_png(root, &ansi, &output)?;
+        write_screenshot_png(root, &ansi, &output, glyphs)?;
         print_screenshot_path(&output);
     }
     Ok(())
@@ -407,10 +421,13 @@ fn render_sheets(root: &Path, opts: &SheetScreenshotOptions) -> Result<()> {
         "sheet",
         "png",
     )?;
+    let mut glyphs = GlyphPrerequisiteCache::default();
     for item in planned {
         let rows = index::read_index(&item.scenario_dir)?;
         let selected = index::select_frames(&item.scenario_dir, rows, opts.window, opts.every)?;
-        let frames = index::load_rendered_frames(&item.scenario_dir, selected)?;
+        let frames = index::load_rendered_frames(&item.scenario_dir, selected, |grid| {
+            glyphs.ensure_for_grid(grid)
+        })?;
         let rendered = sheet::build_sheet_svg(&item.label, &frames, opts.columns)?;
         rasterize_svg_to_png(root, &rendered.svg, &item.output)?;
         print_screenshot_path(&item.output);
@@ -429,10 +446,13 @@ fn render_clips(root: &Path, opts: &ClipScreenshotOptions) -> Result<()> {
         "clip",
         "mp4",
     )?;
+    let mut glyphs = GlyphPrerequisiteCache::default();
     for item in planned {
         let rows = index::read_index(&item.scenario_dir)?;
         let selected = index::select_frames(&item.scenario_dir, rows, opts.window, 1)?;
-        let frames = index::load_rendered_frames(&item.scenario_dir, selected)?;
+        let frames = index::load_rendered_frames(&item.scenario_dir, selected, |grid| {
+            glyphs.ensure_for_grid(grid)
+        })?;
         clip::encode_clip_mp4(root, &item.scenario_dir, &frames, &item.output)?;
         print_screenshot_path(&item.output);
     }
@@ -440,19 +460,11 @@ fn render_clips(root: &Path, opts: &ClipScreenshotOptions) -> Result<()> {
 }
 
 fn ensure_screenshot_prerequisites() -> Result<()> {
-    check_prerequisites_with(
-        tool_available,
-        cascadia_font_available,
-        glyph_font_available,
-    )
+    check_prerequisites_with(tool_available, cascadia_font_available)
 }
 
 fn ensure_clip_prerequisites() -> Result<()> {
-    check_clip_prerequisites_with(
-        tool_available,
-        cascadia_font_available,
-        glyph_font_available,
-    )
+    check_clip_prerequisites_with(tool_available, cascadia_font_available)
 }
 
 fn tool_available(name: &str, version_flag: &str) -> Result<bool> {
@@ -467,7 +479,6 @@ fn tool_available(name: &str, version_flag: &str) -> Result<bool> {
 fn check_prerequisites_with(
     mut has_tool: impl FnMut(&str, &str) -> Result<bool>,
     mut has_font: impl FnMut() -> Result<bool>,
-    mut has_glyph_font: impl FnMut(char) -> Result<bool>,
 ) -> Result<()> {
     if !has_tool("rsvg-convert", "--version")? {
         bail!(
@@ -481,25 +492,75 @@ fn check_prerequisites_with(
             screenshot_bootstrap_message("Cascadia Code NF is not installed")
         );
     }
+    Ok(())
+}
+
+#[derive(Default)]
+struct GlyphPrerequisiteCache {
+    available: std::collections::HashMap<char, bool>,
+}
+
+impl GlyphPrerequisiteCache {
+    fn ensure_for_grid(&mut self, grid: &ansi::Grid) -> Result<()> {
+        self.ensure_for_grid_with(grid, glyph_font_available)
+    }
+
+    fn ensure_for_grid_with(
+        &mut self,
+        grid: &ansi::Grid,
+        mut has_glyph_font: impl FnMut(char) -> Result<bool>,
+    ) -> Result<()> {
+        check_grid_symbol_glyphs_with(grid, |glyph| {
+            if let Some(&cached) = self.available.get(&glyph) {
+                return Ok(cached);
+            }
+            let present = has_glyph_font(glyph)?;
+            self.available.insert(glyph, present);
+            Ok(present)
+        })
+    }
+}
+
+fn check_grid_symbol_glyphs_with(
+    grid: &ansi::Grid,
+    mut has_glyph_font: impl FnMut(char) -> Result<bool>,
+) -> Result<()> {
+    let mut missing = Vec::new();
     for glyph in REQUIRED_SYMBOL_GLYPHS {
-        if !has_glyph_font(glyph)? {
-            bail!(
-                "{}",
-                screenshot_bootstrap_message(
-                    "the sidebar symbol glyphs \u{2442} (U+2442) and \u{29c9} (U+29C9) are not both covered by installed fonts"
-                )
-            );
+        if grid.contains_char(glyph) && !has_glyph_font(glyph)? {
+            missing.push(glyph);
         }
     }
-    Ok(())
+    if missing.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "{}",
+        screenshot_bootstrap_message(&missing_symbol_glyphs_reason(&missing))
+    );
+}
+
+fn missing_symbol_glyphs_reason(missing: &[char]) -> String {
+    let formatted: Vec<String> = missing
+        .iter()
+        .map(|&ch| format!("{ch} (U+{:04X})", u32::from(ch)))
+        .collect();
+    match formatted.as_slice() {
+        [single] => format!(
+            "the frame uses sidebar symbol glyph {single}, which is not covered by installed fonts"
+        ),
+        _ => format!(
+            "the frame uses sidebar symbol glyphs {}, which are not covered by installed fonts",
+            formatted.join(" and ")
+        ),
+    }
 }
 
 fn check_clip_prerequisites_with(
     mut has_tool: impl FnMut(&str, &str) -> Result<bool>,
     has_font: impl FnMut() -> Result<bool>,
-    has_glyph_font: impl FnMut(char) -> Result<bool>,
 ) -> Result<()> {
-    check_prerequisites_with(&mut has_tool, has_font, has_glyph_font)?;
+    check_prerequisites_with(&mut has_tool, has_font)?;
     if !has_tool("ffmpeg", "-version")? {
         bail!("{}", ffmpeg_bootstrap_message("ffmpeg is not installed"));
     }
@@ -719,8 +780,15 @@ fn rasterize_svg_to_png(root: &Path, svg: &str, output: &Path) -> Result<()> {
     })
 }
 
-fn write_screenshot_png(root: &Path, ansi: &[u8], output: &Path) -> Result<()> {
-    let rendered = svg::render_ansi_to_svg(ansi)
+fn write_screenshot_png(
+    root: &Path,
+    ansi: &[u8],
+    output: &Path,
+    glyphs: &mut GlyphPrerequisiteCache,
+) -> Result<()> {
+    let grid = ansi::parse_ansi(ansi);
+    glyphs.ensure_for_grid(&grid)?;
+    let rendered = svg::render_grid_to_svg(&grid)
         .with_context(|| format!("screenshot capture failed for {}", output.display()))?;
     rasterize_svg_to_png(root, &rendered.svg, output)
 }

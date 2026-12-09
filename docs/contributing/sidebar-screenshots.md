@@ -28,7 +28,7 @@ fc-list ':charset=29c9' family
 sudo apt-get install -y ffmpeg
 ```
 
-The task fails at entry when `rsvg-convert`, Cascadia Code NF, or font coverage for the sidebar symbol glyphs `⑂` (`U+2442`) and `⧉` (`U+29C9`) is missing and prints these commands. `ffmpeg` is optional and probed only by `clip`, which fails with the `ffmpeg` install line when it is absent. JetBrainsMono is the icon fallback, and `fonts-noto-core` provides Noto Sans Symbols 2 and Noto Sans Math for those symbols.
+The task fails at entry when `rsvg-convert` or Cascadia Code NF is missing and prints these commands. Coverage for the sidebar symbol glyphs `⑂` (`U+2442`) and `⧉` (`U+29C9`) is checked per parsed frame only when a frame contains those glyphs, so captures without them (such as palette fixture frames) render without `fonts-noto-core`, while sidebar frames that draw either symbol still fail with these commands when coverage is missing. `ffmpeg` is optional and probed only by `clip`, which fails with the `ffmpeg` install line when it is absent. JetBrainsMono is the icon fallback, and `fonts-noto-core` provides Noto Sans Symbols 2 and Noto Sans Math for those sidebar symbols.
 
 ## Commands
 
@@ -44,7 +44,7 @@ For either capture command, `--lines N` renders the last `N` lines, reaching int
 
 Live sidebar state can also be captured as line-oriented terminal output without the mux through `rimz sidebar frame`.
 
-`cargo xtask screenshot frames <dir>` writes a PNG beside every `.ansi` in a `sidebar play --frames` export, including motion frames and nested scenario directories.
+`cargo xtask screenshot frames <dir>` writes a PNG beside every `.ansi` file under `<dir>`, including `sidebar play --frames` exports (motion frames and nested scenario directories) and palette fixture exports.
 
 `cargo xtask screenshot sheet <dir> [--window A..B] [--every N] [--columns N] [--output PATH]` reads each `index.jsonl` at or under `<dir>`, selects index rows with an `.ansi` file (optionally bounded to `A <= t_ms <= B` by `--window` in `sidebar play --motion` duration grammar and stepped by `--every N`, keeping the first), and rasterizes one half-scale contact-sheet PNG per scenario (default 6 columns, each tile headed by its frame number, timestamp, beat label, and a `KEY` mark on key frames). Sheets default to `target/screenshots/` so `sidebar play --frames` cleanup leaves them untouched. A sheet whose pixel size would exceed `rsvg-convert`'s 32767px side limit fails before rasterizing with the frame count and narrowing flags, and `--output` with more than one scenario is refused.
 
@@ -89,6 +89,21 @@ agent @coder codex in #main
 
 Presets are `empty`, `fleet`, `provider`, `cockpit`, `focus`, `economy`, `reach`, `clocks`, `clocks-done`, `workflow` (a rowless queued run), `not-tracked` (the three reporting-gap reasons), and `redeem` (one stacked provider block per banked reset-credit marker state); declarations and beats may follow and address their handles. Use `glyphs nerd-font` for the alternate clock icons, or `pets <pet>` for a companion. Other agent verbs are `idle`, `waits <duration> ["reason"]`, `fails "reason"`, `leaves`, and `set context <pct>%|cost $<usd>|tokens <n>|model <name>`. UI beats support `select`, `expand`, `collapse`, or `click @handle`, `key <key>`, and `scroll up|down [n]`. Handle-targeted UI beats address root cards, not spawned children; a child target is refused with its parent handle. Unknown names suggest a correction; undeclared handles and states the provider cannot reach are refused with a line, column and fix.
 
+## Palette fixture frames
+
+The palette snapshot suite (`crates/rimz/src/cli/palette/tests/fixtures.rs`) shares one static fixture table across its insta text snapshots and `.ansi` frame export. Set `PALETTE_FRAMES_DIR` when running `export_palette_fixture_ansi_frames` to write all 52 coloured `palette-<fixture>@<size>.ansi` frames (33 fixtures across their pinned sizes) into that directory, then rasterize them with `cargo xtask screenshot frames`:
+
+```sh
+PALETTE_FRAMES_DIR="$TMPDIR/palette-frames" cargo xtask test --name export_palette_fixture_ansi_frames
+cargo xtask screenshot frames "$TMPDIR/palette-frames"
+```
+
+Relative `PALETTE_FRAMES_DIR` paths resolve against the workspace root, matching `cargo xtask screenshot frames <dir>`. Without `PALETTE_FRAMES_DIR`, the test writes into a temporary directory and checks every exported file name, row count, reset terminator, and truecolor SGR sequence.
+
+Both the sidebar line renderer and the palette fixture exporter serialize buffers through `rimz::tui::write_buffer_line_ansi`. That writer emits `Color::Reset` foreground cells as TokyoNight Night's default foreground (`#c0caf5`) and omits `Color::Reset` background so the screenshot SVG canvas supplies `#1a1b26`. Under the default colour theme every painted palette cell carries an explicit theme role colour, while unstyled cells (or any `Color::Reset` cell under a custom non-TokyoNight scheme) appear in those TokyoNight Night defaults.
+
+Palette fixtures do not use `⑂` (`U+2442`) or `⧉` (`U+29C9`), so `fonts-noto-core` is not required to render them. Glyphs absent from Cascadia Code NF (`⌫`, `✗`, `⚠`, `↳`) fall back through the screenshot font stack (`JetBrainsMono Nerd Font Mono` and `DejaVu Sans Mono`).
+
 ## Fidelity
 
 Live capture reads the multiplexer grid and renders it directly from ANSI into SVG; content, layout, ANSI colours, and glyphs are the review target. The frame matches Ghostty's 2× Retina geometry with Cascadia Code NF at 13pt and `adjust-cell-height = 2`: 26px glyphs, integer 15×32px cells, and 4px padding. A 54×34 frame is 818×1096px (`cols * 15 + 8` by `rows * 32 + 8`), and `rsvg-convert` rasterizes the SVG 1:1 without resizing.
@@ -97,4 +112,4 @@ On macOS, 13pt × 2 gives 26 device pixels; Ghostty rounds Cascadia's advance (`
 
 The SVG renderer draws every code point of Box Drawing (`U+2500..=U+257F`), Block Elements (`U+2580..=U+259F`), Braille (`U+2800..=U+28FF`), and Legacy Computing eighth blocks (`U+1FB70..=U+1FB8B`) as cell-aligned geometric primitives so rules, corners, spines, and block meters join without seams. Background runs sit on integer cell boundaries. Bold uses the bold font weight without brightening ANSI 0 to 7, dim applies 0.5 foreground opacity after reverse video without touching the background, italic uses the italic face, and SGR 16-colour and 256-colour codes resolve through RimZ's vendored TokyoNight Night palette (0 to 15) plus the xterm 6×6×6 cube and grey ramp (16 to 255). Each non-geometric text cell is placed in its own positioned element so columns stay aligned and Cascadia programming ligatures do not form across cells.
 
-Differences from Ghostty on macOS: FreeType/librsvg hints and anti-aliases differently from CoreText and blends in sRGB rather than Display P3; Kitty-graphics pets, pixel bars, and pixel logos do not render in these captures (scenario playback disables pixel mode, a tmux live capture passes Kitty placeholder code points through the font, and a live capture of a kitty-capable Zellij room shows blank cells where cursor-addressed meters, budget bars, and logos sit while pets stay cell art); Zellij live captures drop zero-width marks such as variation selectors before the renderer sees them; and glyphs absent from Cascadia Code NF 2407.24 fall back through Pango/fontconfig to JetBrainsMono Nerd Font Mono, Noto Sans Symbols 2, Noto Sans Math, or DejaVu Sans Mono (entry checks verify coverage for `⑂` and `⧉`, while JetBrainsMono and CJK fonts such as `fonts-noto-cjk` are not probed).
+Differences from Ghostty on macOS: FreeType/librsvg hints and anti-aliases differently from CoreText and blends in sRGB rather than Display P3; Kitty-graphics pets, pixel bars, and pixel logos do not render in these captures (scenario playback disables pixel mode, a tmux live capture passes Kitty placeholder code points through the font, and a live capture of a kitty-capable Zellij room shows blank cells where cursor-addressed meters, budget bars, and logos sit while pets stay cell art); Zellij live captures drop zero-width marks such as variation selectors before the renderer sees them; and glyphs absent from Cascadia Code NF 2407.24 fall back through Pango/fontconfig to JetBrainsMono Nerd Font Mono, Noto Sans Symbols 2, Noto Sans Math, or DejaVu Sans Mono (per-frame checks verify coverage for `⑂` and `⧉` when a frame uses them, while JetBrainsMono and CJK fonts such as `fonts-noto-cjk` are not probed).
