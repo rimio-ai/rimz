@@ -87,7 +87,7 @@ Against a cold index on a loaded host, run it as `RIMZ_XTASK_TIMEOUT=60m cargo x
 
 Compare a module's measured escaping-item count with its `surface-budget` in `refactor-target.toml`: the budget is a ceiling, not the current surface, and only a count above it fails the surface ratchet.
 
-When a change adds a new escaping item or cross-module import, follow [Admit a new item](./running-gates.md#admit-a-new-item) for the accompanying `[[verdict]]` and `# (+N)` budget comment.
+When a change adds a new escaping item or cross-module import, follow [Admit a new item](./running-gates.md#admit-a-new-item) for `surface-budget` raises and dependency admissions.
 
 ```sh
 cargo xtask atlas conform --ratchet
