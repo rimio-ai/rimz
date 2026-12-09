@@ -208,7 +208,7 @@ fn inspect_item_surfaces_persisted_verdict() {
 #[test]
 fn inspect_item_and_verdicts_report_name_collisions() {
     let root = crate_fixture(
-        "pub struct Left;\npub struct Right;\nimpl Left { pub fn open() {} }\nimpl Right { pub fn open() {} }\npub fn forward(value: usize) { target(value) }\n",
+        "pub struct Left;\npub struct Right;\nimpl Left { pub fn open() {} }\nimpl Right { pub fn open() {} }\n",
     );
     let facts = Facts::load(root.path(), Path::new("."), Facets::default()).unwrap();
     let target = Target {
