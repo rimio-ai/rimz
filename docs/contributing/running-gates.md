@@ -114,33 +114,20 @@ A test in a module you never edited can pin the old behaviour, and only the full
 
 A new `pub` or `pub(crate)` item, widened visibility, module, or cross-module import can fail the ratchet until `refactor-target.toml` admits it.
 
-- For an item, add a `[[verdict]]`. A `pub` method on an existing type needs no verdict but still counts toward its module's surface.
-- When the module's surface is at the cap, raise its `surface-budget`: paste the rule the ratchet prints, and add a `#` line above the budget that names the item, why it escapes, and the raise (`(+1)`). Keep every earlier line, and rewrite one whose items the change removes as [Keep the comment lines true](#keep-the-comment-lines-true) says.
-- For a new import, name the imported module in the importing module's `allowed-dependencies`, with a comment that says why the edge is deliberate.
-- Count every item the change adds in its `(+N)`, including those that fit under the cap at the branch point. Trunk can use that slack before the rebase, and the [rebase sum](#rebasing) then comes out short.
+- When a module's surface exceeds its cap, raise `surface-budget` to the value in the block `cargo xtask atlas conform --ratchet` prints. `surface-budget` carries no comments: why a module grew lives in commit messages, and a shrunk surface may keep its budget, which is a ceiling.
+- Routine feature and fix commits write no `[[verdict]]` row. Item verdicts belong to refactor passes for keeps that atlas and the compiler cannot see: complexity a pass judged inherent, SCIP-blind items atlas misreads (such as serde `skip_serializing_if`, [caveat 14](./atlas.md#caveats)), `cli` binary items with no ledger row, and deliberate seams not to collapse or narrow. Cross-target readers (which atlas keeps) and signature or field floors (which the compiler refuses to narrow) take no verdict.
+- For a new import, name the imported module in the importing module's `allowed-dependencies` or `upward-dependencies`, with a short current-reason comment on that admission explaining why the edge is deliberate. Update or drop that comment when the edge changes or disappears.
 - A `pub(super)` item whose parent module sits inside the same `[[module]]` boundary (`harness::spec` inside `crates/rimz/src/harness`) escapes nothing and needs no admission. Share a helper at that visibility in preference to copying it.
 - A file with its own `[[module]]` entry (`crates/rimz/src/harness/plan.rs`) is a boundary of its own, so its `pub(super)` items count toward that entry's `surface-budget`.
 
 ### Find the entries
 
-`refactor-target.toml` runs to over 13,000 lines. Never read it whole.
+`refactor-target.toml` runs to over 11,000 lines. Never read it whole. `layers`, `[[module]]`, and `[[strangler]]` rules sit at the top of the file, and all `[[verdict]]` rows sit in one section after them.
 
 - Find a module's entries with `rg -n '<module path>' refactor-target.toml` and read around each hit.
-- Search both key forms. `[[verdict]]` keys are Rust paths (`agents::spending::publish::ProviderSpendingCache`). `[[module]]` budgets are keyed by file or directory path (`crates/rimz/src/agents/spending`).
+- Search both key forms. `[[module]]` rules are keyed by file or directory path (`crates/rimz/src/agents/spending`), and `[[verdict]]` keys are Rust paths (`agents::spending::publish::ProviderSpendingCache`).
 - Search each enclosing directory path too. A new `pub` item can count toward an enclosing directory's `[[module]]` budget: `WindowStarts` in `agents::spending` raised `crates/rimz/src/agents` by one as well.
 - A new `pub` item in a `pub` module that the boundary's root module also re-exports counts twice, once at its definition and once for its `pub use` leaf. `ResetGrant` in `agents::credits` and its leaf in `crates/rimz/src/agents/mod.rs` raised `crates/rimz/src/agents` by two.
-
-### Name what a raise covers
-
-- `cargo xtask atlas diff --base "$(git merge-base HEAD origin/main)" --path <boundary>` lists each added surface item, up to 20 rows unless you pass `--top <N>`. Take the names for a `(+N)` line from it.
-- A `conform --ratchet` failure with the budget one lower proves the sum. It does not prove the names.
-- `atlas diff` has run for over 20 minutes on a shared host, so run it under `rimz shell`. When it cannot finish, count each boundary's new `pub` and `pub(crate)` items and `pub use` leaves by hand, and prove the sum the same way.
-
-### Keep the comment lines true
-
-- A change that removes or renames an item a `#` line names rewrites that line to name what remains, with no tag. `(+N)` marks a raise and nothing else.
-- A line reworded while every item it names remains keeps its `(+N)` tag.
-- A shrunk surface may keep its budget, which is a ceiling.
 
 ### Before a design crosses modules
 
@@ -170,9 +157,10 @@ A rebase runs no hook, and the gate builds only the head. Each case below names 
 
 ### Conflicts on a surface budget
 
-- Set the value to trunk's value plus the branch's own `(+N)` raises, with trunk's `#` lines kept before the branch's. This holds for a conflict on the value and for one on the `#` lines alone, because git merges two equal raises into one without a conflict on the value.
-- When a later commit of the branch rewords a `#` line that an earlier one added, the resolution at that commit keeps the new wording alone. Keeping both sides leaves the old line in, and its `(+N)` is counted twice.
-- `cargo xtask atlas conform --ratchet` fails a sum that is too low. A sum that is too high passes, so check it against the `(+N)` lines.
+- Take trunk's `surface-budget` value, run `cargo xtask atlas conform --ratchet`, and take the printed value if it fails.
+- Run `cargo xtask atlas conform --ratchet` after a clean merge too: git merges two equal raises (or two changes that spend the same slack) without a conflict, and only the ratchet checks the merged tree's measured surface against the ceiling.
+- When the branch lowered a module's surface (for example, a refactor pass), run `cargo xtask atlas conform --tighten --only <path>` after the rebase to re-tighten its owned ceiling to the merged tree's measured value.
+- Keep comments on `allowed-dependencies` and `upward-dependencies` admissions accurate to the merged edges; `surface-budget` carries no comments.
 
 ### Version bumps
 
