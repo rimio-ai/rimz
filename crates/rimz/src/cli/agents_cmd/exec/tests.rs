@@ -2252,7 +2252,7 @@ mod pane_exec {
         assert_eq!(relaunch_command(&bare_exec_args()), "rimz agents codex");
 
         let status = exit_status(0);
-        let message = exit_hint(&profile, &status, false, false, None, None);
+        let message = exit_hint(&profile, None, &status, false, false, None, None);
         assert_eq!(
             message,
             format!(
@@ -2268,11 +2268,11 @@ mod pane_exec {
         let status = exit_status(0);
         let advice = "profile `triager` launches only from workflow `land`";
         assert_eq!(
-            exit_hint(&request, &status, false, false, None, None),
+            exit_hint(&request, None, &status, false, false, None, None),
             format!("rimz: agent `codex` exited ({status}); {advice}\r\n")
         );
         assert_eq!(
-            exit_hint(&request, &status, true, false, None, None),
+            exit_hint(&request, None, &status, true, false, None, None),
             format!("rimz: agent `codex` failed to start ({status}); {advice}\r\n")
         );
     }
@@ -2283,17 +2283,18 @@ mod pane_exec {
         request.identity.params.team = Some("forge".into());
         request.identity.params.role = Some("coder".into());
         let status = exit_status(0);
-        let message = exit_hint(&request, &status, false, true, None, None);
+        let message = exit_hint(&request, None, &status, false, true, None, None);
         assert_eq!(
             message,
             format!(
-                "rimz: agent `codex` exited ({status}); resume with `rimz agents forge.coder --continue`\r\n"
+                "rimz: agent `codex` exited ({status}); resume with `rimz agents forge.coder \
+                 --continue`, or start fresh with `rimz agents forge.coder`\r\n"
             )
         );
 
         // A startup failure never advertises resume: there is no conversation.
         let failed = exit_status(1);
-        let message = exit_hint(&request, &failed, true, true, None, None);
+        let message = exit_hint(&request, None, &failed, true, true, None, None);
         assert_eq!(
             message,
             format!(
@@ -2312,7 +2313,8 @@ mod pane_exec {
                 (
                     &request,
                     true,
-                    "fix it, then resume with `rimz agents forge.coder --continue`",
+                    "fix it, then resume with `rimz agents forge.coder --continue`, or start \
+                     fresh with `rimz agents forge.coder`",
                 ),
                 (&solo, false, "relaunch with `rimz agents codex`"),
                 (
@@ -2322,13 +2324,174 @@ mod pane_exec {
                 ),
             ] {
                 assert_eq!(
-                    exit_hint(request, &refused, startup_failure, resumable, None, None),
+                    exit_hint(
+                        request,
+                        None,
+                        &refused,
+                        startup_failure,
+                        resumable,
+                        None,
+                        None,
+                    ),
                     format!(
                         "rimz: agent `codex` launch was refused; see the reason above; {rerun}\r\n"
                     )
                 );
             }
         }
+    }
+
+    #[test]
+    fn team_seat_exit_hint_prints_resume_and_fresh_with_worktree_and_quoting() {
+        let mut request = bare_exec_args();
+        request.identity.params.team = Some("forge".into());
+        request.identity.params.role = Some("coder".into());
+        let ok = exit_status(0);
+        let failed = exit_status(1);
+        let refused = exit_status(rimz::agents::capabilities::SESSION_STEP_REFUSED);
+
+        let cases = [
+            (
+                "resumable worktree exit",
+                exit_hint(&request, Some("feat-a"), &ok, false, true, None, None),
+                format!(
+                    "rimz: agent `codex` exited ({ok}); resume with `rimz agents forge.coder \
+                     --continue -w feat-a`, or start fresh with `rimz agents forge.coder -w \
+                     feat-a --existing`\r\n"
+                ),
+            ),
+            (
+                "non-resumable worktree exit",
+                exit_hint(&request, Some("feat-a"), &ok, false, false, None, None),
+                format!(
+                    "rimz: agent `codex` exited ({ok}); relaunch with `rimz agents forge.coder \
+                     -w feat-a --existing`\r\n"
+                ),
+            ),
+            (
+                "worktree startup failure",
+                exit_hint(&request, Some("feat-a"), &failed, true, true, None, None),
+                format!(
+                    "rimz: agent `codex` failed to start ({failed}); relaunch with `rimz agents \
+                     forge.coder -w feat-a --existing`\r\n"
+                ),
+            ),
+            (
+                "refused resumable worktree",
+                exit_hint(&request, Some("feat-a"), &refused, false, true, None, None),
+                "rimz: agent `codex` launch was refused; see the reason above; fix it, then \
+                 resume with `rimz agents forge.coder --continue -w feat-a`, or start fresh with \
+                 `rimz agents forge.coder -w feat-a --existing`\r\n"
+                    .to_owned(),
+            ),
+            (
+                "refused non-resumable worktree",
+                exit_hint(&request, Some("feat-a"), &refused, false, false, None, None),
+                "rimz: agent `codex` launch was refused; see the reason above; relaunch with \
+                 `rimz agents forge.coder -w feat-a --existing`\r\n"
+                    .to_owned(),
+            ),
+            (
+                "shell-quoted worktree name",
+                exit_hint(&request, Some("feat a"), &ok, false, true, None, None),
+                format!(
+                    "rimz: agent `codex` exited ({ok}); resume with `rimz agents forge.coder \
+                     --continue -w 'feat a'`, or start fresh with `rimz agents forge.coder -w \
+                     'feat a' --existing`\r\n"
+                ),
+            ),
+        ];
+        let got: Vec<_> = cases
+            .iter()
+            .map(|(label, got, _)| (*label, got.as_str()))
+            .collect();
+        let expected: Vec<_> = cases
+            .iter()
+            .map(|(label, _, expected)| (*label, expected.as_str()))
+            .collect();
+        assert_eq!(got, expected);
+
+        // Non-team seats keep their existing shape even when a worktree name is passed.
+        let mut solo = bare_exec_args();
+        solo.identity.name = Some("plain-fig".into());
+        assert_eq!(
+            exit_hint(&solo, Some("feat-a"), &ok, false, true, None, None),
+            format!(
+                "rimz: agent `codex` exited ({ok}); resume with `rimz agents resume @plain-fig`\r\n"
+            )
+        );
+    }
+
+    #[test]
+    fn exit_hint_worktree_name_matches_managed_worktree_only() {
+        let workspace = test_workspace(Path::new("/code/repo"));
+        let config = rimz::config::WorktreeConfig::default();
+
+        let with_lane = |json: serde_json::Value| {
+            let mut req = bare_exec_args();
+            req.identity.params.lane = Some(serde_json::from_value(json).expect("lane"));
+            req
+        };
+        let managed = with_lane(serde_json::json!({
+            "home": "worktree",
+            "path": "/code/repo-worktrees/feat-a",
+        }));
+        let named_at_worktree = with_lane(serde_json::json!({
+            "home": "worktree",
+            "path": "/code/repo-worktrees/feat-a",
+            "name": "review",
+        }));
+        let root_channel = with_lane(serde_json::json!({
+            "home": "trunk",
+            "path": "/code/repo",
+            "name": "forge",
+        }));
+        let foreign_cwd = with_lane(serde_json::json!({
+            "home": "foreign",
+            "path": "/tmp/elsewhere/feat-a",
+        }));
+        let mut legacy_wt = bare_exec_args();
+        legacy_wt.worktree_path = Some(PathBuf::from("/code/repo-worktrees/legacy-b"));
+        let bare = bare_exec_args();
+
+        let cases = [
+            (
+                "managed worktree",
+                exit_hint_worktree_name(&workspace, &config, &managed),
+                Some("feat-a"),
+            ),
+            (
+                "named lane at managed worktree",
+                exit_hint_worktree_name(&workspace, &config, &named_at_worktree),
+                None,
+            ),
+            (
+                "project root channel",
+                exit_hint_worktree_name(&workspace, &config, &root_channel),
+                None,
+            ),
+            (
+                "foreign --cwd",
+                exit_hint_worktree_name(&workspace, &config, &foreign_cwd),
+                None,
+            ),
+            (
+                "legacy worktree_path fallback",
+                exit_hint_worktree_name(&workspace, &config, &legacy_wt),
+                Some("legacy-b"),
+            ),
+            (
+                "no path recorded",
+                exit_hint_worktree_name(&workspace, &config, &bare),
+                None,
+            ),
+        ];
+        let got: Vec<_> = cases.iter().map(|(label, got, _)| (*label, *got)).collect();
+        let expected: Vec<_> = cases
+            .iter()
+            .map(|(label, _, expected)| (*label, *expected))
+            .collect();
+        assert_eq!(got, expected);
     }
 
     #[test]
@@ -2344,7 +2507,15 @@ mod pane_exec {
         ] {
             request.identity.name = requested.map(str::to_owned);
             assert_eq!(
-                exit_hint(&request, &status, false, true, stamped, Some(&session)),
+                exit_hint(
+                    &request,
+                    None,
+                    &status,
+                    false,
+                    true,
+                    stamped,
+                    Some(&session)
+                ),
                 format!(
                     "rimz: agent `codex` exited ({status}); resume with `rimz agents resume @{expected}`\r\n"
                 )
@@ -2371,7 +2542,15 @@ mod pane_exec {
                 "relaunch with `rimz agents codex-plan`"
             };
             assert_eq!(
-                exit_hint(&request, &status, startup_failure, resumable, None, None,),
+                exit_hint(
+                    &request,
+                    Some("feat-a"),
+                    &status,
+                    startup_failure,
+                    resumable,
+                    None,
+                    None,
+                ),
                 format!("rimz: agent `codex` {action} ({status}); {command}\r\n")
             );
         }
@@ -2397,6 +2576,7 @@ mod pane_exec {
                 let resumable = exited_session_resumable(Some(&ended));
                 let hint = exit_hint(
                     &request,
+                    None,
                     &status,
                     false,
                     resumable,

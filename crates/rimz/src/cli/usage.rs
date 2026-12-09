@@ -76,7 +76,7 @@ fn missing_verb_line(scene: &str, target: &str, list_flags: &[&str]) -> String {
 }
 
 /// `argv` as one shell-runnable command line.
-pub(super) fn shell_command<'a>(argv: impl IntoIterator<Item = &'a str>) -> String {
+pub(in crate::cli) fn shell_command<'a>(argv: impl IntoIterator<Item = &'a str>) -> String {
     // Every word comes from the process argv or a literal, and argv cannot
     // carry the NUL byte, the only input `shlex` refuses to quote.
     shlex::try_join(argv).expect("argv words carry no NUL byte")
