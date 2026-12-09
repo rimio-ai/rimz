@@ -182,6 +182,22 @@ pub enum EnvPin {
     Unset,
 }
 
+/// Inputs for a named mounted-account view outside scoped isolation (`host` or provider
+/// `sandbox`), binding the account home or its login files plus the system SSH-config mirror.
+pub struct AccountViewInputs<'a> {
+    pub account_dir: &'a Path,
+    pub target: &'a Path,
+    pub file_binds: &'a [(PathBuf, PathBuf)],
+    pub ssh_config_file: &'a Path,
+    pub ssh_config_copies_dir: &'a Path,
+}
+
+/// Mount plan and optional system SSH-config mirror copy for a named mounted-account view.
+pub struct AccountView {
+    pub plan: MountPlan,
+    pub ssh_config_copy: Option<PlannedCopy>,
+}
+
 pub struct SandboxPlan {
     pub plan: MountPlan,
     pub pins: BTreeMap<String, EnvPin>,
@@ -433,9 +449,17 @@ pub fn apply(plan: &SandboxPlan) -> Result<(), SandboxErr> {
     Ok(())
 }
 
+/// Materialize the system SSH-config mirror copy planned for an account-only view.
+pub fn apply_account_view(view: &AccountView) -> Result<(), SandboxErr> {
+    if let Some(copy) = &view.ssh_config_copy {
+        rewrite::apply(copy)?;
+    }
+    Ok(())
+}
+
 /// Reject a single-file bind destination that is not absent or a regular file
 /// (bubblewrap refuses to bind a file onto a symlink or directory).
-pub(crate) fn check_file_bind_target(target: &Path) -> Result<(), SandboxErr> {
+fn check_file_bind_target(target: &Path) -> Result<(), SandboxErr> {
     match std::fs::symlink_metadata(target) {
         Ok(meta) if meta.is_file() => Ok(()),
         Ok(meta) => Err(SandboxErr::Io {
@@ -455,6 +479,59 @@ pub(crate) fn check_file_bind_target(target: &Path) -> Result<(), SandboxErr> {
             source,
         }),
     }
+}
+
+/// Plan the mount view for a named mounted account at `host` or provider `sandbox` isolation:
+/// the directory or login-file binds in order, followed by the read-only system SSH-config
+/// mirror when `ssh_config_file` has a readable Include graph. Reads only and runs no
+/// bubblewrap probe.
+pub fn plan_account_view(inputs: &AccountViewInputs<'_>) -> Result<AccountView, SandboxErr> {
+    let mut mounts = if inputs.file_binds.is_empty() {
+        validate_path(inputs.account_dir)?;
+        validate_path(inputs.target)?;
+        vec![Mount::Bind {
+            source: inputs.account_dir.to_path_buf(),
+            target: inputs.target.to_path_buf(),
+        }]
+    } else {
+        let mut binds = Vec::with_capacity(inputs.file_binds.len());
+        for (source, dest) in inputs.file_binds {
+            validate_path(source)?;
+            validate_path(dest)?;
+            check_file_bind_target(dest)?;
+            binds.push(Mount::Bind {
+                source: source.clone(),
+                target: dest.clone(),
+            });
+        }
+        binds
+    };
+    let ssh_config_copy = append_ssh_config_mirror(
+        &mut mounts,
+        inputs.ssh_config_copies_dir,
+        inputs.ssh_config_file,
+    )?;
+    Ok(AccountView {
+        plan: MountPlan { mounts },
+        ssh_config_copy,
+    })
+}
+
+fn append_ssh_config_mirror(
+    mounts: &mut Vec<Mount>,
+    copies_dir: &Path,
+    ssh_config_file: &Path,
+) -> Result<Option<PlannedCopy>, SandboxErr> {
+    let Some((copy, name, target)) = rewrite::plan_ssh_config(copies_dir, ssh_config_file) else {
+        return Ok(None);
+    };
+    validate_path(&copy.target)?;
+    validate_path(&target)?;
+    mounts.push(Mount::RoBind {
+        source: copy.target.join(name),
+        target,
+    });
+    Ok(Some(copy))
 }
 
 pub fn plan(inputs: &SandboxInputs<'_>) -> Result<SandboxPlan, SandboxErr> {
@@ -661,15 +738,11 @@ pub fn plan(inputs: &SandboxInputs<'_>) -> Result<SandboxPlan, SandboxErr> {
         }
     }
     let mut copies = views.copies;
-    if let Some((copy, name, target)) =
-        rewrite::plan_ssh_config(inputs.ssh_config_copies_dir, inputs.ssh_config_file)
-    {
-        validate_path(&copy.target)?;
-        validate_path(&target)?;
-        mounts.push(Mount::RoBind {
-            source: copy.target.join(name),
-            target,
-        });
+    if let Some(copy) = append_ssh_config_mirror(
+        &mut mounts,
+        inputs.ssh_config_copies_dir,
+        inputs.ssh_config_file,
+    )? {
         copies.push(copy);
     }
     let plan = MountPlan { mounts };
