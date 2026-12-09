@@ -52,15 +52,22 @@ pub(super) fn prepare_run_layout(
         recovery: crate::room::AttendedRecovery::RequireExplicitReset,
         completion: leader.completion.clone(),
     };
-    prepare(&supervised, context, Some((request, leader)), interaction)
+    prepare(
+        &supervised,
+        context,
+        Some((request, leader)),
+        None,
+        interaction,
+    )
 }
 
 pub fn prepare_supervised(
     request: &SupervisedRunRequest,
     context: SupervisedContext,
+    history_origin: Option<crate::launch_history::LaunchOrigin>,
     interaction: &mut dyn Interaction,
 ) -> Result<Preparation> {
-    prepare(request, context, None, interaction)
+    prepare(request, context, None, history_origin, interaction)
 }
 
 /// A background supervised run whose pane opened: its agent's name, its run id, and the file
@@ -88,13 +95,14 @@ pub enum BackgroundLaunchOutcome {
 pub fn launch_background(
     request: &SupervisedRunRequest,
     mut context: SupervisedContext,
+    history_origin: Option<crate::launch_history::LaunchOrigin>,
     interaction: &mut dyn Interaction,
 ) -> Result<BackgroundLaunchOutcome> {
     if !request.background {
         bail!("a background launch needs a background request");
     }
     context.completion = RunCompletion::Detached;
-    let prepared = match prepare_supervised(request, context, interaction)? {
+    let prepared = match prepare_supervised(request, context, history_origin, interaction)? {
         Preparation::Prepared(prepared) => *prepared,
         Preparation::Handled(_) => return Ok(BackgroundLaunchOutcome::Aborted),
     };
@@ -140,6 +148,7 @@ fn prepare(
     request: &SupervisedRunRequest,
     context: SupervisedContext,
     run_layout: Option<(LayoutRequest, LeaderRun)>,
+    history_origin: Option<crate::launch_history::LaunchOrigin>,
     interaction: &mut dyn Interaction,
 ) -> Result<Preparation> {
     // Harness-owned launches have no agent caller, from either env or ancestry: a launch under
@@ -269,6 +278,7 @@ fn prepare(
             crate::address::channel_team(&snapshot.agents, channel).map(|team| (channel, team))
         });
     let mut loaded_effective = None;
+    let mut history_effective = None;
     let (layout, team_name, inferred_lane, leader_index) = if let Some((args, _)) = &run_layout {
         let embedded = args.embedded_workflow.as_deref().map_or(
             crate::harness::plan::EmbeddedAdmission::None,
@@ -335,6 +345,9 @@ fn prepare(
             crate::harness::plan::EmbeddedAdmission::None,
             crate::harness::plan::EmbeddedAdmission::Workflow,
         );
+        if history_origin.is_some() {
+            history_effective = Some(effective.clone());
+        }
         let planned = crate::harness::plan::plan_supervised_launch(
             request,
             plan_caller,
@@ -389,6 +402,36 @@ fn prepare(
         caller,
         request.loop_fire.is_some(),
     )?;
+    // Only the plain supervised branch clones for history, and it never resumes a session.
+    let history = history_effective.as_ref().and_then(|effective| {
+        history::compute_candidate(history::CandidateInputs {
+            origin: history_origin,
+            effective,
+            machine_config: &machine_config,
+            layout: &layout,
+            raw_spec: Some(request.spec.as_str()),
+            team_name: team_name.as_deref(),
+            teams_scene: false,
+            subagent: request.subagent,
+            subagent_profile: request.subagent_profile,
+            selection: Selection::Fresh,
+            starter: if harness_owned {
+                Starter::Workflow
+            } else {
+                Starter::Human
+            },
+            ancestry: ancestry.as_ref(),
+            automation: automation.as_ref(),
+            loop_fire: request.loop_fire.as_ref(),
+            loop_task: request.loop_task.as_deref(),
+            typed_model: request.model.as_deref(),
+            typed_tier: request.tier,
+            typed_harness: request.harness,
+            typed_effort: request.effort.as_deref(),
+            typed_fast: request.fast,
+            typed_mode: request.permission_mode,
+        })
+    });
     for row in layout
         .columns
         .iter_mut()
@@ -914,6 +957,7 @@ fn prepare(
             throttle_turn: request.throttle_turn.clone(),
             fallback_assist,
             call: request.call.clone(),
+            history,
         })),
         leader_run: Some(leader),
     })))

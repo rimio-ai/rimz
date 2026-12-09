@@ -188,7 +188,7 @@ fn launch_worker(
         completion: RunCompletion::Detached,
     };
     let mut notices = CollectedNotices::default();
-    let outcome = crate::launcher::launch_background(request, context, &mut notices);
+    let outcome = crate::launcher::launch_background(request, context, None, &mut notices);
     let warnings = notices.into_lines();
     let failure = match outcome {
         Ok(BackgroundLaunchOutcome::Launched(child)) => {

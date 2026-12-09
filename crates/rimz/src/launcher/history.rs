@@ -1,0 +1,292 @@
+//! Launch-history candidate computation, canonicalization, and best-effort boundary recording.
+
+use crate::agents::{Automation, LaunchPreset, PermissionMode, Runtime, TierSkipReason};
+use crate::config::effective::{LaunchAgents, ProfileScope};
+use crate::config::tiers::ModelTier;
+use crate::config::{
+    CombinationFields, CombinationKey, CommandsConfig, MachineConfig, ProfilesConfig, Selection,
+    TeamsConfig,
+};
+use crate::harness::ancestry::LaunchAncestry;
+use crate::harness::plan::{
+    EmbeddedAdmission, LaunchCompactPolicy, LaunchFinalizeOptions, finalize_launch_layout,
+    normalized_preset_value, resolve_launch,
+};
+use crate::harness::spec::{AgentCell, Cell, LayoutSpec};
+use crate::ids::FireId;
+use crate::launch_history::LaunchOrigin;
+
+use super::{Selection as LaunchSelection, Starter};
+
+#[cfg(test)]
+mod tests;
+
+pub(super) struct CandidateInputs<'a> {
+    pub(super) origin: Option<LaunchOrigin>,
+    pub(super) effective: &'a LaunchAgents,
+    pub(super) machine_config: &'a MachineConfig,
+    pub(super) layout: &'a LayoutSpec,
+    pub(super) raw_spec: Option<&'a str>,
+    pub(super) team_name: Option<&'a str>,
+    pub(super) teams_scene: bool,
+    pub(super) subagent: bool,
+    pub(super) subagent_profile: bool,
+    pub(super) selection: LaunchSelection,
+    pub(super) starter: Starter,
+    pub(super) ancestry: Option<&'a LaunchAncestry>,
+    pub(super) automation: Option<&'a Automation>,
+    pub(super) loop_fire: Option<&'a FireId>,
+    pub(super) loop_task: Option<&'a str>,
+    pub(super) typed_model: Option<&'a str>,
+    pub(super) typed_tier: Option<ModelTier>,
+    pub(super) typed_harness: Option<Runtime>,
+    pub(super) typed_effort: Option<&'a str>,
+    pub(super) typed_fast: Option<bool>,
+    pub(super) typed_mode: Option<PermissionMode>,
+}
+
+/// Compute and canonicalize the launch-history candidate for one fresh single-agent launch.
+/// Returns `None` for any excluded origin, multi-seat layout, team launch, or unlisted profile.
+/// Performs no baseline resolution when no `model`, `effort`, or `fast` override was typed.
+pub(super) fn compute_candidate(
+    inputs: CandidateInputs<'_>,
+) -> Option<(CombinationKey, LaunchOrigin)> {
+    let origin = inputs.origin?;
+    if !matches!(inputs.starter, Starter::Human)
+        || inputs.selection != LaunchSelection::Fresh
+        || inputs.ancestry.is_some()
+        || inputs.automation.is_some()
+        || inputs.loop_fire.is_some()
+        || inputs.loop_task.is_some()
+        || inputs.team_name.is_some()
+        || inputs.teams_scene
+        || inputs.subagent
+        || inputs.subagent_profile
+    {
+        return None;
+    }
+
+    let mut cells = inputs.layout.columns.iter().flat_map(|column| &column.rows);
+    let (Some(Cell::Agent(cell)), None) = (cells.next(), cells.next()) else {
+        return None;
+    };
+    if cell.launch.team.is_some() {
+        return None;
+    }
+
+    let profile = cell.launch.profile.as_deref()?;
+    if !is_listed_agent_profile(profile, &inputs.effective.profiles, &inputs.effective.teams) {
+        return None;
+    }
+
+    let (spec_fast, spec_mode) = split_spec_posture(
+        inputs.raw_spec?,
+        profile,
+        &inputs.effective.profiles,
+        &inputs.machine_config.agents.commands,
+    )?;
+
+    let typed_model = normalized_preset_value(inputs.typed_model);
+    let typed_effort = normalized_preset_value(inputs.typed_effort);
+    let effective_fast = inputs.typed_fast.or(spec_fast.then_some(true));
+    let effective_mode = inputs.typed_mode.or(spec_mode);
+    let harness = inputs.typed_harness.map(|rt| rt.name().to_owned());
+
+    // Zero extra resolution work when no model, effort, or fast flag was typed.
+    if typed_model.is_none() && typed_effort.is_none() && effective_fast.is_none() {
+        return CombinationKey::new(CombinationFields {
+            profile: profile.to_owned(),
+            model: None,
+            tier: inputs.typed_tier,
+            harness,
+            effort: None,
+            fast: None,
+            mode: effective_mode,
+        })
+        .ok()
+        .map(|key| (key, origin));
+    }
+
+    // Model canonicalization compares verbatim strings (no alias folding). Under `--harness`,
+    // omitting `--model` refuses (`NeedsModel`), so `--model` never equals a no-model default.
+    let mut no_flags_baseline: Option<AgentCell> = None;
+    let typed_model_raw = typed_model.clone();
+    let model = match typed_model {
+        Some(typed) if inputs.typed_harness.is_none() => {
+            let static_no_flags = Selection::new(&inputs.machine_config.tiers);
+            no_flags_baseline = resolve_baseline_cell(
+                profile,
+                inputs.effective,
+                inputs.machine_config,
+                &static_no_flags,
+            );
+            let matches_default = no_flags_baseline.as_ref().is_some_and(|base| {
+                base.launch.tier.is_none() && base.launch.model.as_deref() == Some(typed.as_str())
+            });
+            (!matches_default).then_some(typed)
+        }
+        other => other,
+    };
+
+    // Effort and fast canonicalize against what this launch would have used without `--effort`
+    // and without `--fast`/`--no-fast`, keeping the launch's model, tier, and harness selection.
+    let (effort, fast) = if typed_effort.is_some() || effective_fast.is_some() {
+        let reused = no_flags_baseline.as_ref().filter(|base| {
+            model.is_none()
+                && inputs.typed_harness.is_none()
+                && inputs.typed_tier.is_none()
+                && base.kind == cell.kind
+                && base.launch.model == cell.launch.model
+        });
+        let resolved_tuning;
+        let baseline = if let Some(base) = reused {
+            Some(base)
+        } else {
+            let mut tuning_selection = Selection::new(&inputs.machine_config.tiers)
+                .harness(inputs.typed_harness)
+                .model(typed_model_raw.as_deref())
+                .tier(inputs.typed_tier);
+            if let Some(stamp) = cell.launch.tier.as_ref().filter(|stamp| stamp.moved()) {
+                let winning_kind = cell.kind.as_str().to_owned();
+                let winning_model = stamp.model.clone();
+                tuning_selection = tuning_selection.availability(move |kind, model| {
+                    (kind != winning_kind || model != winning_model)
+                        .then_some(TierSkipReason::LoggedOut)
+                });
+            }
+            resolved_tuning = resolve_baseline_cell(
+                profile,
+                inputs.effective,
+                inputs.machine_config,
+                &tuning_selection,
+            );
+            resolved_tuning.as_ref()
+        };
+        let effort = typed_effort
+            .filter(|_| baseline.is_none_or(|base| cell.launch.effort != base.launch.effort));
+        let fast = effective_fast
+            .filter(|_| baseline.is_none_or(|base| cell.launch.fast != base.launch.fast));
+        (effort, fast)
+    } else {
+        (None, None)
+    };
+
+    CombinationKey::new(CombinationFields {
+        profile: profile.to_owned(),
+        model,
+        tier: inputs.typed_tier,
+        harness,
+        effort,
+        fast,
+        mode: effective_mode,
+    })
+    .ok()
+    .map(|key| (key, origin))
+}
+
+/// Whether `name` is a standalone agent profile that `rimz agents profiles` lists (matching
+/// `crates/rimz/src/cli/profile_report.rs::available_profiles` minus team roles and commands).
+fn is_listed_agent_profile(name: &str, profiles: &ProfilesConfig, teams: &TeamsConfig) -> bool {
+    if crate::config::split_embedded_profile(name).is_some() || teams.role_spec(name).is_some() {
+        return false;
+    }
+    if profiles.0.contains_key(name) {
+        return true;
+    }
+    crate::agents::find_runtime(name)
+        .is_some_and(|runtime| runtime.variant.is_some() && profiles.0.contains_key(runtime.kind()))
+}
+
+/// Split `-fast` suffix or `<kind>-<mode>` virtual posture out of `raw_spec` for a cell whose
+/// listed profile is `profile`.
+fn split_spec_posture(
+    raw_spec: &str,
+    profile: &str,
+    profiles: &ProfilesConfig,
+    commands: &CommandsConfig,
+) -> Option<(bool, Option<PermissionMode>)> {
+    let raw_spec = raw_spec.trim();
+    if raw_spec.is_empty() {
+        return None;
+    }
+    let (cell_word, _) = crate::harness::spec::split_inline_role(raw_spec, profiles, commands);
+    if profiles.key(cell_word) == profile {
+        return Some((false, None));
+    }
+    let (base_word, spec_fast) = match crate::harness::spec::fast_suffix_base(cell_word) {
+        Some(base) => (base, true),
+        None => (cell_word, false),
+    };
+    if spec_fast && profiles.key(base_word) == profile {
+        return Some((true, None));
+    }
+    let (kind, mode) = crate::harness::spec::virtual_agent_parts(base_word)?;
+    (profiles.key(kind) == profile).then_some((spec_fast, Some(mode)))
+}
+
+fn resolve_baseline_cell(
+    profile: &str,
+    effective: &LaunchAgents,
+    machine_config: &MachineConfig,
+    selection: &Selection,
+) -> Option<AgentCell> {
+    let mut resolved = resolve_launch(
+        effective,
+        ProfileScope::Agents,
+        &machine_config.agents.commands,
+        Some(profile),
+        selection,
+        EmbeddedAdmission::None,
+    )
+    .ok()?;
+    let preset = LaunchPreset {
+        model: selection.model_flag().map(str::to_owned),
+        ..Default::default()
+    };
+    finalize_launch_layout(
+        &mut resolved.layout,
+        LaunchFinalizeOptions {
+            smart_compact: Some(LaunchCompactPolicy::new(
+                effective,
+                &machine_config.harness,
+                ProfileScope::Agents,
+                None,
+            )),
+            harness: selection.harness_flag(),
+            permission_mode: None,
+            isolation: None,
+            preset: &preset,
+            passthrough: &[],
+            budget: None,
+            max_turns: None,
+            machine_config: Some(machine_config),
+        },
+    )
+    .ok()?;
+    let mut cells = resolved
+        .layout
+        .columns
+        .into_iter()
+        .flat_map(|column| column.rows);
+    match (cells.next(), cells.next()) {
+        (Some(Cell::Agent(cell)), None) => Some(cell),
+        _ => None,
+    }
+}
+
+/// Record one opened launch best-effort; waits at most 1 s for `combinations.lock`, logs any
+/// failure (including a lock timeout) at debug with the record path (matching
+/// `disk::rotating::append` used by `record_tier_fallbacks`), and skips recording without failing
+/// the launch.
+pub(super) fn record_launch_history(candidate: Option<(CombinationKey, LaunchOrigin)>) {
+    let Some((key, origin)) = candidate else {
+        return;
+    };
+    if let Err(err) = crate::launch_history::record(&key, origin, jiff::Timestamp::now()) {
+        tracing::debug!(
+            path = %crate::disk::paths::launch_history_path().display(),
+            error = %err,
+            "launch history record failed",
+        );
+    }
+}

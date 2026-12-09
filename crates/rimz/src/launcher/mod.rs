@@ -7,6 +7,7 @@ pub mod checkout;
 pub mod child_resume;
 pub mod context;
 mod execute;
+mod history;
 mod layout_launch;
 pub mod lsp_admission;
 pub mod molt;
@@ -100,6 +101,8 @@ pub struct LayoutLaunch {
     pub one_seat: bool,
     /// What an `agent` or `team` call asks of the launch beyond opening it.
     pub call: Option<crate::harness::call::CallSpec>,
+    /// Opt-in launch-history origin stamped only by `agents launch` / `agents <spec>`.
+    pub history_origin: Option<crate::launch_history::LaunchOrigin>,
 }
 
 impl LayoutLaunch {
@@ -412,6 +415,10 @@ struct PreparedLayout {
     placement: Placement,
     resume_scope: Option<ResumeScope>,
     reported_warnings: Vec<crate::harness::plan::LaunchFinalizeWarning>,
+    history: Option<(
+        crate::config::CombinationKey,
+        crate::launch_history::LaunchOrigin,
+    )>,
 }
 
 /// A call that needs one agent seat launches what the command resolves to one, a `team.role` and a
@@ -605,6 +612,7 @@ pub fn prepare_layout(
         }
         .into());
     }
+    let raw_spec = args.launch.spec.clone();
     if let Some(spec) = qualified_spec {
         args.launch.spec = Some(spec);
     }
@@ -669,6 +677,29 @@ pub fn prepare_layout(
     )?;
     let automation =
         context::launch_automation(store.paths(), args.automation.clone(), launch_caller, false)?;
+    let history = history::compute_candidate(history::CandidateInputs {
+        origin: args.launch.history_origin,
+        effective: &effective,
+        machine_config: &machine_config,
+        layout: &layout,
+        raw_spec: raw_spec.as_deref(),
+        team_name: team_name.as_deref(),
+        teams_scene: args.launch.teams_scene,
+        subagent: false,
+        subagent_profile: args.launch.subagent_profile,
+        selection: args.launch.selection,
+        starter: args.starter,
+        ancestry: ancestry.as_ref(),
+        automation: automation.as_ref(),
+        loop_fire: args.launch.loop_fire.as_ref(),
+        loop_task: loop_task.as_deref().or(args.launch.loop_task.as_deref()),
+        typed_model: args.launch.overrides.preset.model.as_deref(),
+        typed_tier: args.launch.overrides.tier,
+        typed_harness: args.launch.overrides.harness,
+        typed_effort: args.launch.overrides.preset.effort.as_deref(),
+        typed_fast: args.launch.overrides.preset.fast,
+        typed_mode: args.launch.overrides.mode,
+    });
     for row in layout
         .columns
         .iter_mut()
@@ -859,6 +890,7 @@ pub fn prepare_layout(
             placement,
             resume_scope,
             reported_warnings,
+            history,
         })),
         leader_run,
     })))
@@ -927,6 +959,7 @@ fn settle_layout(
         placement,
         resume_scope,
         reported_warnings,
+        history,
     } = prepared;
     let ctx = &args.context;
     let workspace = &ctx.workspace;
@@ -1238,6 +1271,7 @@ fn settle_layout(
             .as_ref()
             .and_then(|leader| leader.throttle_turn.clone()),
         fallback_assist: None,
+        history,
         call: args.launch.call.clone(),
     })))
 }

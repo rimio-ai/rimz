@@ -1420,3 +1420,39 @@ fn a_subagent_zone_is_titled_after_the_launch_lanes_name_and_none_for_trunk() {
         "a foreign checkout's own lane"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn same_pane_placement_invokes_on_launched_once_before_exec() {
+    let fixture = RunFixture::new(RunStatus::Pending);
+    let batch = fixture
+        .store
+        .begin_agent_launch_batch(
+            &[crate::store::writer::AgentLaunchRequest {
+                kind: AgentKind::new_unchecked("claude"),
+                login: crate::store::writer::LaunchLogin::RoomDefault,
+                agent_id: AgentSessionId::from("same-pane-test"),
+                name: crate::store::writer::AgentLaunchName::Explicit("lead".into()),
+                launch: crate::agents::LaunchParams::default(),
+                run_id: None,
+                prompt: None,
+            }],
+            crate::store::writer::AgentLaunchScope {
+                session_name: "room".into(),
+                cwd: PathBuf::from("/work"),
+                branch: None,
+                description: None,
+            },
+        )
+        .unwrap();
+    let mut req = request(Placement::SamePane);
+    req.panes.columns[0].panes[0].argv = vec!["/nonexistent/rimz-same-pane-test".to_owned()];
+    let backend = super::super::test_backend::Backend::default();
+    let mut fired = 0usize;
+    let err = execute(&backend, &fixture.store, &batch, req, || fired += 1).unwrap_err();
+    assert_eq!(err.to_string(), "same context");
+    assert_eq!(
+        fired, 1,
+        "same-pane launch counts once when its placement hook fires, before exec"
+    );
+}

@@ -22,11 +22,28 @@ const HALF_LIFE_SECS: f64 = 7.0 * 86_400.0;
 const MAX_COMBINATIONS: usize = 200;
 const RECORD_LOCK_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// Environment marker stamped by `rimz palette` on launch child processes so the shared launch
+/// boundary distinguishes palette-spawned launches from direct shell launches.
+pub const PALETTE_LAUNCH_ENV: &str = "RIMZ_PALETTE_LAUNCH";
+
 /// Origin of a counted human launch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LaunchOrigin {
     Palette,
     Shell,
+}
+
+/// Resolve the launch origin from [`PALETTE_LAUNCH_ENV`] in the current process environment.
+pub fn origin_from_env() -> LaunchOrigin {
+    origin_from_env_value(std::env::var_os(PALETTE_LAUNCH_ENV).as_deref())
+}
+
+fn origin_from_env_value(value: Option<&std::ffi::OsStr>) -> LaunchOrigin {
+    if value.is_some_and(|raw| raw == "1") {
+        LaunchOrigin::Palette
+    } else {
+        LaunchOrigin::Shell
+    }
 }
 
 /// Breakdown of counted launches by origin.

@@ -356,6 +356,7 @@ pub(super) fn execute_run(
     run_id: &crate::RunId,
     force_new_tab: bool,
     subagent: bool,
+    mut on_launched: impl FnMut(),
 ) -> Result<()> {
     let target = own_pane_id(request.mux);
     let strategy = run_placement(force_new_tab, target.is_some(), subagent);
@@ -418,7 +419,7 @@ pub(super) fn execute_run(
         );
     }
     drop(zone_guard);
-    crate::harness::assist_log::record_tier_fallbacks(batch.identities());
+    on_launched();
     Ok(())
 }
 

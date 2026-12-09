@@ -1440,6 +1440,7 @@ fn dispatch_launch(
         json,
     };
     let fire = rimz::harness::loop_task::read_fire_env();
+    let history_origin = Some(rimz::launch_history::origin_from_env());
     append_fire_trigger(&mut args.launch, fire.as_ref());
     validate_report(&args.launch)?;
     if args.launch.print || args.launch.stay == Some(rimz::harness::block::Stay::TurnEnd) {
@@ -1450,7 +1451,7 @@ fn dispatch_launch(
         };
         let (mut request, presentation) = into_supervised_request(args)?;
         stamp_fire(&mut request, fire);
-        return match run_print(request, presentation, globals) {
+        return match run_print(request, presentation, history_origin, globals) {
             Ok(Some(exit_code)) => std::process::exit(exit_code),
             Ok(None) => Ok(()),
             Err(err) => exit_print_usage_error(in_flag_terms(err, one_task_flag)),
@@ -1466,7 +1467,7 @@ fn dispatch_launch(
         (_, Some(_)) => "`--schema`",
         _ => "`--timeout`",
     };
-    launch_layout(args, globals, true, fire).map_err(|error| {
+    launch_layout(args, globals, true, fire, history_origin).map_err(|error| {
         crate::cli::render::launch_suggestions::agents_error(
             in_flag_terms(error, one_seat_flag),
             bare,
@@ -1766,7 +1767,7 @@ pub(in crate::cli) fn launch_supervised_background(
     let args = AgentsArgs::from_launch(launch);
     let (mut request, presentation) = into_supervised_request(args)?;
     stamp_fire(&mut request, rimz::harness::loop_task::read_fire_env());
-    let Some(outcome) = run_supervised(request, presentation, globals, &mut None)? else {
+    let Some(outcome) = run_supervised(request, presentation, None, globals, &mut None)? else {
         return Ok(BackgroundLaunchOutcome::Aborted);
     };
     match outcome {
@@ -2123,6 +2124,7 @@ pub(super) fn create_on_miss(
         ),
         globals,
         false,
+        None,
         None,
     )
 }

@@ -110,6 +110,10 @@ pub(super) struct FreshLaunch {
     pub(super) throttle_turn: Option<crate::harness::throttle::Turn>,
     pub(super) fallback_assist: Option<crate::harness::assist_log::Assist>,
     pub(super) call: Option<crate::harness::call::CallSpec>,
+    pub(super) history: Option<(
+        crate::config::CombinationKey,
+        crate::launch_history::LaunchOrigin,
+    )>,
 }
 
 pub struct OpenedRun {
@@ -603,6 +607,11 @@ fn open_fresh(
             LAUNCH_PLACEMENT_ERRORS
         },
     };
+    let mut history = fresh.history.take();
+    let record_opened = || {
+        crate::harness::assist_log::record_tier_fallbacks(batch.identities());
+        history::record_launch_history(history.take());
+    };
     let opened = if let (Some(leader), Some(record)) = (&leader, &record) {
         placement::execute_run(
             backend,
@@ -613,11 +622,10 @@ fn open_fresh(
             &record.run_id,
             fresh.force_new_tab,
             leader.subagent,
+            record_opened,
         )
     } else {
-        placement::execute(backend, store, &batch, placement, || {
-            crate::harness::assist_log::record_tier_fallbacks(batch.identities())
-        })
+        placement::execute(backend, store, &batch, placement, record_opened)
     };
     opened.inspect_err(|error| {
         fail_peer();

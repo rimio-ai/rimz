@@ -15,11 +15,13 @@ const CHECK_DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 pub(in crate::cli) fn run_print(
     request: SupervisedRunRequest,
     presentation: SupervisedPresentation,
+    history_origin: Option<rimz::launch_history::LaunchOrigin>,
     globals: &GlobalFlags,
 ) -> Result<Option<i32>> {
     let output_format = presentation.output_format;
     let report_to = request.report_to;
-    let Some(outcome) = run_supervised(request, presentation, globals, &mut None)? else {
+    let Some(outcome) = run_supervised(request, presentation, history_origin, globals, &mut None)?
+    else {
         return Ok(None);
     };
     let (record, out_of_time) = match outcome {
@@ -361,6 +363,7 @@ fn handoff_termination(
 pub(in crate::cli) fn run_supervised(
     request: SupervisedRunRequest,
     presentation: SupervisedPresentation,
+    history_origin: Option<rimz::launch_history::LaunchOrigin>,
     globals: &GlobalFlags,
     termination: &mut Option<CheckSignalGuard>,
 ) -> Result<Option<SupervisedRunOutcome>> {
@@ -393,7 +396,12 @@ pub(in crate::cli) fn run_supervised(
     if request.background {
         use rimz::launcher::BackgroundLaunchOutcome;
         return Ok(
-            match rimz::launcher::launch_background(&request, context, &mut interaction)? {
+            match rimz::launcher::launch_background(
+                &request,
+                context,
+                history_origin,
+                &mut interaction,
+            )? {
                 BackgroundLaunchOutcome::Launched(launch) => {
                     Some(SupervisedRunOutcome::Background {
                         agent_name: launch.name,
@@ -409,7 +417,8 @@ pub(in crate::cli) fn run_supervised(
             },
         );
     }
-    let preparation = rimz::launcher::prepare_supervised(&request, context, &mut interaction)?;
+    let preparation =
+        rimz::launcher::prepare_supervised(&request, context, history_origin, &mut interaction)?;
     let mut next = match preparation {
         rimz::launcher::Preparation::Prepared(prepared) => *prepared,
         rimz::launcher::Preparation::Handled(_) => return Ok(None),
