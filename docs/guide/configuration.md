@@ -751,6 +751,18 @@ Set an absolute `effort:` or omit it for the chosen model's default. Relative ef
 
 Reorder a tier with `rimz config set tiers.junior '["sonnet", "sol"]'`. Inspect the result with `rimz agents profiles` or `rimz agents explain <profile>`; an upward move is marked `fallback` in listings. Override one launch with `--tier senior`, including on a concrete definition, or run an exact model with `--model opus`; the two flags conflict. A concrete CLI model builds a definition under that model's family on demand (including kinds outside the tier table) and refuses if that family cannot build the definition; a conflicting `--harness` refuses too. Pi and OpenCode definitions keep their engine under `--model`; `--harness pi` or `--harness opencode` paired with `--model` or `--tier` also runs the requested model on that engine without switching to its native family. Pair `--harness` with `--model` or `--tier` on a fresh launch to change that engine (fresh `--harness` alone refuses, and harnesses that take no per-launch model such as `droid` and `deepseek` cannot be pinned on a fresh launch); `--tier` picks a model without switching Pi or OpenCode to another engine, and under `--harness` a tier walk stays on the pinned harness. The table is machine-only; project TOML profiles and roles cannot set `tier` or tier-named models (pass `--tier` at launch instead).
 
+### Display-only tier placement
+
+To group a model under a tier for display without adding it to automatic `tier:` routing, set `[tiers.display]` in `~/.rimz/config.toml`:
+
+```toml
+[tiers.display]
+argon = "principal"
+"deepseek-v4.1-flash" = "junior"
+```
+
+Each key is a non-empty model spelling and each value is `intern`, `junior`, `senior`, or `principal`. `rimz config set` refuses an unknown tier name with the key path. A hand-edited unknown tier name, non-string value, or blank key makes `config.toml` unreadable, which [falls back to defaults](#when-a-file-is-broken) with a warning. Entries in `[tiers.display]` never participate in `tier:` routing, `rimz agents explain`, or fallback walks, and when a model also appears in a `[tiers]` routing row, the routing row's tier wins. Like the rest of `[tiers]`, `[tiers.display]` is per-machine config only and project `.rimz/config.toml` refuses `[tiers]`. For a model key without dots, `rimz config set tiers.display.argon principal` writes the entry and `rimz config unset tiers.display.argon` removes it; edit `~/.rimz/config.toml` directly for a key that contains dots (such as `"deepseek-v4.1-flash" = "junior"`), because `rimz config set` splits keys on `.`. See [the model catalog internals](../internals/agents/adapter.md#the-model-catalog) for how RimZ reads `[tiers.display]` alongside built-in display tiers.
+
 ### Choosing a model tier
 
 | Model tier | Use it for |
