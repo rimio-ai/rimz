@@ -208,7 +208,7 @@ A provider following defaults or pinned to a named account refuses to launch whe
 
 The `SANDBOX` section reports the mode in effect, the bubblewrap path and version, the probe result, and any required fix. Off Linux, the probe row says only that scoped isolation needs Linux, with no fix; a separate uncounted informational row names configured `scoped` settings that silently run on the host. Scoped mode needs Linux and the `bubblewrap` package (`bwrap` on `PATH`). A failed probe usually means unprivileged user namespaces are disabled (`kernel.unprivileged_userns_clone` or `user.max_user_namespaces`) or an AppArmor or LSM policy blocks them.
 
-On Linux, follow the probe's error for your host, or switch to host isolation, which needs no bubblewrap:
+On Linux, follow the probe's error for your host, or switch to host isolation, which needs no bubblewrap except for named Antigravity accounts:
 
 ```sh
 rimz config set agents.isolation host

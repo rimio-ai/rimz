@@ -563,7 +563,7 @@ Tiered profiles show `model (tier)`, or `model (tier, fallback)` when resolution
 
 ### Explain a launch
 
-`rimz agents explain` prints the launch plan for one agent without launching it. It opens no pane, mints no name or launch id, writes no store record, and creates no prompt files, temp units, or scoped-view copies (skills and system SSH config).
+`rimz agents explain` prints the launch plan for one agent without launching it. It opens no pane, mints no name or launch id, writes no store record, and creates no prompt files, temp units, or mount-view copies (skills and system SSH config).
 
 ```sh
 rimz agents explain coder --model gpt-6-astra --effort high
