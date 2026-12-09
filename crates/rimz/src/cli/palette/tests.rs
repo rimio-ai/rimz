@@ -1092,6 +1092,14 @@ fn launch_child_inherits_the_terminal_without_the_palettes_pane() {
     for key in ["TMUX_PANE", "ZELLIJ_PANE_ID"] {
         assert_eq!(envs.get(std::ffi::OsStr::new(key)), Some(&None), "{key}");
     }
+    assert_eq!(
+        envs.get(std::ffi::OsStr::new(
+            rimz::launch_history::PALETTE_LAUNCH_ENV
+        )),
+        Some(&Some(std::ffi::OsStr::new("1"))),
+        "{}",
+        rimz::launch_history::PALETTE_LAUNCH_ENV
+    );
     for (key, value) in rimz::workspace::pin_env(&workspace.workspace_id, &workspace.project_root) {
         assert_eq!(
             envs.get(std::ffi::OsStr::new(&key)),
