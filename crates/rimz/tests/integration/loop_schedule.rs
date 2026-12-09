@@ -530,6 +530,115 @@ fn adding_instance_removes_only_same_root_machine() {
     }
 }
 
+/// A fresh one-off `rimz loop add` writes only to the instance store, never touching `set_entry`,
+/// and must still wait on `task-edit.lock` before publishing `loop-instances.json`.
+#[test]
+fn loop_add_one_off_waits_for_the_edit_lock() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let lock_path = env.rimz_home().join("loops/task-edit.lock");
+    let held = rimz::disk::lock::WorkspaceLock::acquire(&lock_path).unwrap();
+    let mut child = env
+        .rimz()
+        .args(["loop", "add", "once-locked", "--at", "5m", "--", "true"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let wait = crate::common::wait_for_child_on_lock(
+        &mut child,
+        &lock_path,
+        std::time::Duration::from_secs(15),
+    );
+    let exited_under_lock = match wait {
+        Ok(None) => child.try_wait().unwrap(),
+        Ok(Some(status)) => Some(status),
+        Err(_) => None,
+    };
+    let published_under_lock = read_loop_instances(&env).0.contains_key("once-locked");
+    drop(held);
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        matches!(wait, Ok(None)) && exited_under_lock.is_none() && !published_under_lock,
+        "one-off `loop add` published under a held edit lock (wait={wait:?}, \
+         exited={exited_under_lock:?}, published={published_under_lock})\nstdout: {stdout}\nstderr: \
+         {stderr}"
+    );
+    assert!(
+        output.status.success(),
+        "one-off `loop add` failed after edit lock release\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        read_loop_instances(&env).0.contains_key("once-locked"),
+        "one-off `loop add` did not publish after edit lock release: {:?}",
+        read_loop_instances(&env)
+    );
+}
+
+/// `rimz loop add` reads the catalog after acquiring `task-edit.lock`, so a project task
+/// committed by the lock holder is observed and refuses the competing machine add.
+#[test]
+fn loop_add_reads_catalog_under_the_edit_lock() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let lock_path = env.rimz_home().join("loops/task-edit.lock");
+    let held = rimz::disk::lock::WorkspaceLock::acquire(&lock_path).unwrap();
+    let mut child = env
+        .rimz()
+        .args([
+            "loop",
+            "add",
+            "contested",
+            "--cron",
+            "0 * * * *",
+            "--",
+            "true",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let wait = crate::common::wait_for_child_on_lock(
+        &mut child,
+        &lock_path,
+        std::time::Duration::from_secs(15),
+    );
+    let exited_under_lock = match wait {
+        Ok(None) => child.try_wait().unwrap(),
+        Ok(Some(status)) => Some(status),
+        Err(_) => None,
+    };
+    let project_config = env.project_root.join(".rimz/config.toml");
+    std::fs::create_dir_all(project_config.parent().unwrap()).unwrap();
+    std::fs::write(
+        &project_config,
+        "[tasks.contested]\nargs = ['true']\ntimeout = '1m'\ncron = '0 * * * *'\n",
+    )
+    .unwrap();
+    drop(held);
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        matches!(wait, Ok(None)) && exited_under_lock.is_none(),
+        "durable `loop add` finished under a held edit lock (wait={wait:?}, \
+         exited={exited_under_lock:?})\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        !output.status.success() && stderr.contains("loop task `contested` is project-owned"),
+        "durable `loop add` read a stale catalog before the edit lock and ignored the project \
+         task\nstatus: {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        output.status
+    );
+    let loop_toml = std::fs::read_to_string(loop_config_path(&env)).unwrap_or_default();
+    assert!(
+        !loop_toml.contains("[tasks.contested]"),
+        "refused machine add still wrote loop.toml: {loop_toml}"
+    );
+}
+
 #[cfg(unix)]
 use crate::common::{
     path_with_front, trust_codex_preflight_hooks, trust_codex_project, write_fake_login_shell,

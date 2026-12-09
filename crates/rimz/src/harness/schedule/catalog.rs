@@ -392,7 +392,7 @@ impl TaskCatalog {
     }
 
     /// A `loop-<petname>` name no task of the catalog holds, for a `rimz loop add` without one.
-    pub fn mint_name(&self) -> String {
+    pub(super) fn mint_name(&self) -> String {
         let taken = |name: &str| {
             self.visible.contains_key(name) || self.skipped_machine.0.contains_key(name)
         };
@@ -415,11 +415,12 @@ impl TaskCatalog {
     }
 
     /// Whether a machine row of this name exists that loading skipped, so its booker is unknown.
-    pub fn skipped_machine_row(&self, name: &str) -> bool {
+    pub(super) fn skipped_machine_row(&self, name: &str) -> bool {
         self.skipped_machine.0.contains_key(name)
     }
 
-    pub fn replace_machine(&self, name: &str, entry: &TaskEntry) -> Result<TaskMutation> {
+    pub(crate) fn replace_machine(&self, name: &str, entry: &TaskEntry) -> Result<TaskMutation> {
+        let _held = config_edit::EditLock::acquire()?;
         if matches!(
             self.visible.get(name).map(LoadedTask::source),
             Some(TaskSource::Project { .. })
@@ -453,7 +454,7 @@ impl TaskCatalog {
         })
     }
 
-    pub fn replace_project(
+    pub(super) fn replace_project(
         &self,
         name: &str,
         project_root: &Path,

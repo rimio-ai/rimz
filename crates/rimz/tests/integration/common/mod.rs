@@ -314,6 +314,57 @@ pub(crate) fn wait_for_text_then_key(trace_log: &std::path::Path, text: &str, ke
     }
 }
 
+/// Whether process `pid` currently has an open file descriptor referring to the same
+/// `(dev, ino)` as `target` (checked via `/proc/<pid>/fd`).
+#[cfg(target_os = "linux")]
+fn process_holds_inode_open(pid: u32, target: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+
+    std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|fd| {
+            std::fs::metadata(fd.path())
+                .is_ok_and(|file| file.dev() == target.dev() && file.ino() == target.ino())
+        })
+}
+
+/// Waits until `child` holds `lock_path` open in `/proc/<pid>/fd` (proving it reached a held
+/// `WorkspaceLock::acquire`), or falls back to a 500 ms sleep off Linux.
+///
+/// Returns `Ok(None)` once the child is observed waiting on the lock (or survived the off-Linux
+/// sleep), `Ok(Some(status))` if the child exited before opening `lock_path`, or `Err(timeout)`
+/// if `timeout` elapsed on Linux while the child stayed alive without opening `lock_path`.
+pub(crate) fn wait_for_child_on_lock(
+    child: &mut std::process::Child,
+    lock_path: &std::path::Path,
+    timeout: std::time::Duration,
+) -> Result<Option<std::process::ExitStatus>, std::time::Duration> {
+    #[cfg(target_os = "linux")]
+    {
+        let target = std::fs::metadata(lock_path)
+            .unwrap_or_else(|err| panic!("stat lock {}: {err}", lock_path.display()));
+        let deadline = std::time::Instant::now() + timeout;
+        while !process_holds_inode_open(child.id(), &target) {
+            if let Some(status) = child.try_wait().expect("poll child waiting on lock") {
+                return Ok(Some(status));
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(timeout);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        Ok(None)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (lock_path, timeout);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        Ok(child.try_wait().expect("poll child waiting on lock"))
+    }
+}
+
 pub(crate) fn append_frame(
     env: &Env,
     frame: rimz::store::ingress::HookIngress,

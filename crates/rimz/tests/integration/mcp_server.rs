@@ -7392,8 +7392,6 @@ fn message_bounce_after_at_me_records_the_resolved_address() {
 #[cfg(target_os = "linux")]
 #[test]
 fn message_retry_after_already_bound_does_not_bounce_non_miss_recipient_error() {
-    use std::os::unix::fs::MetadataExt as _;
-
     use rimz::agents::{AgentLifecycleObservation, LaunchParams, LifecycleSignal};
     use rimz::ids::{AgentKind, AgentSessionId, MuxName, PaneId};
     use rimz::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
@@ -7499,36 +7497,23 @@ fn message_retry_after_already_bound_does_not_bounce_non_miss_recipient_error() 
 
     let zone_path = env.runtime_paths().lock_path("subagent-zone.lock");
     let zone = rimz::disk::lock::WorkspaceLock::acquire(&zone_path).unwrap();
-    let zone_file = std::fs::metadata(&zone_path).unwrap();
 
     server.start_call(
         1,
         "message",
         json!({"to": format!("@{kid_session}"), "text": "follow up"}),
     );
-    let fds = std::path::PathBuf::from(format!("/proc/{}/fd", server.pid()));
-    let holds_zone = || {
-        std::fs::read_dir(&fds)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|fd| {
-                std::fs::metadata(fd.path()).is_ok_and(|file| {
-                    file.dev() == zone_file.dev() && file.ino() == zone_file.ino()
-                })
-            })
-    };
-    let deadline = Instant::now() + REPLY_DEADLINE;
-    while !holds_zone() {
-        if let Some(status) = server.child.try_wait().unwrap() {
+    match crate::common::wait_for_child_on_lock(&mut server.child, &zone_path, REPLY_DEADLINE) {
+        Ok(None) => {}
+        Ok(Some(status)) => {
             panic!("server exited before reaching subagent-zone.lock: {status}");
         }
-        assert!(
-            Instant::now() < deadline,
-            "message call never reached subagent-zone.lock; saw {:?}",
-            server.seen
-        );
-        std::thread::sleep(Duration::from_millis(20));
+        Err(_) => {
+            panic!(
+                "message call never reached subagent-zone.lock; saw {:?}",
+                server.seen
+            );
+        }
     }
 
     // Revive the child so `resume_child` sees `AlreadyBound`, and register a second live kind

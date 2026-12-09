@@ -103,7 +103,7 @@ fn an_added_row_stores_the_trigger_command_timeout_and_root_only() {
         "y",
         "p",
     ];
-    let entry = build_task_entry(&args(&argv), "loop-test", &workspace).unwrap();
+    let entry = build_task_entry(&args(&argv), Some("loop-test"), &workspace).unwrap();
     assert_eq!(
         entry,
         TaskEntry {
@@ -127,7 +127,7 @@ fn once_per_checkout_is_stored_on_a_repeating_row_and_refused_on_a_one_shot() {
     let workspace = rimz::WorkspaceResolver::resolve(root.path(), None).unwrap();
     let entry = |trigger: &[&str]| {
         let argv = [trigger, &["--once-per-checkout", "--", "true"]].concat();
-        build_task_entry(&args(&argv), "task", &workspace)
+        build_task_entry(&args(&argv), Some("task"), &workspace)
     };
     for trigger in [
         &["--cron", "0 * * * *"][..],
@@ -154,7 +154,7 @@ fn once_per_checkout_is_stored_on_a_repeating_row_and_refused_on_a_one_shot() {
     }
     let plain = build_task_entry(
         &args(&["--cron", "0 * * * *", "--", "true"]),
-        "task",
+        Some("task"),
         &workspace,
     );
     assert_eq!(plain.unwrap().once_per_checkout, None);
@@ -251,7 +251,7 @@ fn the_loops_worktree_is_validated_like_a_launchs_and_stored_on_the_row() {
     let workspace = rimz::WorkspaceResolver::resolve(root.path(), None).unwrap();
     let entry = build_task_entry(
         &args(&["--worktree", "feat/x", "--cron", "0 * * * *", "--", "true"]),
-        "t",
+        Some("t"),
         &workspace,
     )
     .unwrap();
