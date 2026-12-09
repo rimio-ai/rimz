@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 hex.workspace = true
+nix.workspace = true
 proc-macro2.workspace = true
 protobuf.workspace = true
 rustix = { workspace = true, features = ["process"] }
@@ -27,3 +28,4 @@ toml_edit.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
 ureq.workspace = true
+vt100.workspace = true
