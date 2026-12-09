@@ -118,14 +118,14 @@ A test in a module you never edited can pin the old behaviour, and only the full
 A new `pub` or `pub(crate)` item, widened visibility, module, or cross-module import can fail the ratchet until `refactor-target.toml` admits it.
 
 - When a module's surface exceeds its cap, raise `surface-budget` to the value in the block `cargo xtask atlas conform --ratchet` prints. `surface-budget` carries no comments: why a module grew lives in commit messages, and a shrunk surface may keep its budget, which is a ceiling.
-- Routine feature and fix commits write no `[[verdict]]` row. Item verdicts belong to refactor passes for keeps that atlas and the compiler cannot see: complexity a pass judged inherent, SCIP-blind items atlas misreads (such as serde `skip_serializing_if`, [caveat 14](./atlas.md#caveats)), `cli` binary items with no ledger row, and deliberate seams not to collapse or narrow. Cross-target readers (which atlas keeps) and signature or field floors (which the compiler refuses to narrow) take no verdict.
+- Routine feature and fix commits write no `[[verdict]]` row. Item verdicts belong to refactor passes for keeps that atlas and the compiler cannot see: complexity a pass judged inherent, SCIP-blind items atlas misreads (such as serde `skip_serializing_if`, [caveat 14](./atlas.md#caveats)), `cli` binary items with no ledger row, deliberate seams not to collapse or narrow, and test-only readers that `inspect` still lists as vestigial. Other cross-target readers (which atlas keeps without flagging) and signature or field floors (which the compiler refuses to narrow) take no verdict.
 - For a new import, name the imported module in the importing module's `allowed-dependencies` or `upward-dependencies`, with a short current-reason comment on that admission explaining why the edge is deliberate. Update or drop that comment when the edge changes or disappears.
 - A `pub(super)` item whose parent module sits inside the same `[[module]]` boundary (`harness::spec` inside `crates/rimz/src/harness`) escapes nothing and needs no admission. Share a helper at that visibility in preference to copying it.
 - A file with its own `[[module]]` entry (`crates/rimz/src/harness/plan.rs`) is a boundary of its own, so its `pub(super)` items count toward that entry's `surface-budget`.
 
 ### Find the entries
 
-`refactor-target.toml` runs to over 11,000 lines. Never read it whole. `layers`, `[[module]]`, and `[[strangler]]` rules sit at the top of the file, and all `[[verdict]]` rows sit in one section after them.
+`refactor-target.toml` runs to over 2,200 lines. Never read it whole. `layers`, `[[module]]`, and `[[strangler]]` rules sit at the top of the file, and all `[[verdict]]` rows sit in one section after them.
 
 - Find a module's entries with `rg -n '<module path>' refactor-target.toml` and read around each hit.
 - Search both key forms. `[[module]]` rules are keyed by file or directory path (`crates/rimz/src/agents/spending`), and `[[verdict]]` keys are Rust paths (`agents::spending::publish::ProviderSpendingCache`).
