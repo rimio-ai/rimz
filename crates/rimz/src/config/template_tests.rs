@@ -248,6 +248,44 @@ fn template_lists_tier_display_examples() {
 }
 
 #[test]
+fn template_lists_palette_pin_examples() {
+    let template = Kind::Core.template();
+    for line in [
+        "[palette]",
+        "## [[palette.pins]]",
+        "## profile = \"coder\"",
+        "## profile = \"brainstormer\"",
+        "## model = \"neon\"",
+        "## effort = \"high\"",
+        "## mode = \"yolo\"",
+    ] {
+        assert!(template.contains(line), "template must list {line}");
+    }
+    let snippet: String = template
+        .lines()
+        .skip_while(|line| *line != "## [[palette.pins]]")
+        .take_while(|line| line.starts_with("## "))
+        .map(|line| line.strip_prefix("## ").unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, snippet).unwrap();
+    let loaded = MachineConfig::load_from(&path, &dir.path().join("agents")).unwrap();
+    assert!(
+        loaded.palette.invalid_pins().is_empty(),
+        "{:?}",
+        loaded.palette.invalid_pins()
+    );
+    assert_eq!(loaded.palette.pins().len(), 2);
+    assert_eq!(loaded.palette.pins()[0].profile(), "coder");
+    assert_eq!(
+        loaded.palette.pins()[1].display_text(),
+        "brainstormer · neon · high · yolo"
+    );
+}
+
+#[test]
 fn template_lists_every_animation_role() {
     let sections = template_optional_sections(Kind::Theme.template());
     let listed: Vec<&str> = sections
