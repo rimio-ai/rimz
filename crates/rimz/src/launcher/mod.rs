@@ -1088,8 +1088,15 @@ fn settle_layout(
         }
     }
     let mut check_entry = cohort_target.is_none();
+    let mut joining_live_cohort = false;
+    let mut readd_cohort_lane: Option<crate::ids::Lane> = None;
     if let Some((name, path)) = cohort_target {
         let spec_display = args.launch.spec.as_deref().unwrap_or("<spec>");
+        let workflow_step = args
+            .leader_run
+            .as_ref()
+            .is_some_and(|run| run.workflow_step.is_some());
+        let allow_readd = !workflow_step && loop_task.is_none() && args.launch.loop_fire.is_none();
         match reconcile::reconcile_cohort_launch(
             workspace,
             backend,
@@ -1105,6 +1112,7 @@ fn settle_layout(
             args.launch.cohort.existing,
             focus,
             loop_task.is_some(),
+            allow_readd,
             args.launch.subagent_profile,
             args.launch.report,
             args.launch.call.as_ref().is_some_and(CallSpec::asks),
@@ -1122,6 +1130,10 @@ fn settle_layout(
             }
             reconcile::Reconciled::Absent => check_entry = true,
             reconcile::Reconciled::Continue => {}
+            reconcile::Reconciled::ReaddSeat { lane } => {
+                joining_live_cohort = true;
+                readd_cohort_lane = lane;
+            }
         }
     }
 
@@ -1164,19 +1176,20 @@ fn settle_layout(
         launch.cwd.clone_from(&prepared.cwd);
         launch.repo_root = None;
     }
-    // The lane refuses before the team's notes are written.
-    let room_lane = lane_request(
-        checkout.as_deref().map(Path::new).unwrap_or(&launch.cwd),
-        &projection.agents,
-    )?;
+    // The lane refuses before the team's notes are written. A seat re-added to a
+    // live cohort joins the present members' lane instead of the caller's.
+    let target_checkout = checkout.as_deref().map(Path::new).unwrap_or(&launch.cwd);
+    let room_lane = match readd_cohort_lane {
+        Some(lane) => lane,
+        None => lane_request(target_checkout, &projection.agents)?,
+    };
     if let (Some(name), Some(team)) = (team_name.as_deref(), team) {
-        crate::harness::team_notes::register(
-            store,
-            &launch.cwd,
-            name,
-            team,
-            crate::harness::team_notes::Launch::Fresh,
-        )?;
+        let notes_launch = if joining_live_cohort {
+            crate::harness::team_notes::Launch::Resume
+        } else {
+            crate::harness::team_notes::Launch::Fresh
+        };
+        crate::harness::team_notes::register(store, &launch.cwd, name, team, notes_launch)?;
     }
     lsp_admission::admit(&launch.cwd, &machine_config, interaction)?;
     Ok(SettledLayout::Fresh(Box::new(FreshLaunch {

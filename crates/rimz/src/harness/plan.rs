@@ -1299,6 +1299,7 @@ pub struct SupervisedLaunch {
 /// Whether launch `spec` names its resolved team `team` whole, with or without a `#lane`, rather
 /// than one of the team's seats.
 pub(crate) fn names_team(spec: &str, team: Option<&str>) -> bool {
+    let spec = spec.trim();
     let spec = spec.split_once('#').map_or(spec, |(team, _)| team);
     team.is_some_and(|team| team == spec)
 }
