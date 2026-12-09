@@ -922,85 +922,99 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         "F2",
         Area::LiveFigures,
         "Projected card context meter (AgentCard::context.tokens.context_window_size and SidebarRow::context_meter capacity) reports the model's window size.",
-    ),
+    )
+    .with_scenario("context_fill"),
     ObservationElement::new(
         "live_figures.compaction_point_scale",
         "F3",
         Area::LiveFigures,
         "Projected card context meter (SidebarRow::context_meter under compaction scale) sets compact_at and scales percent to NativeCompaction::point.",
-    ),
+    )
+    .with_scenario("context_fill"),
     ObservationElement::new(
         "live_figures.post_compaction_estimate",
         "F4",
         Area::LiveFigures,
         "Projected card usage and context meter (AgentCard::usage.total_tokens and ContextMeterReading::estimated_percent) report a post-compaction estimate while compacted_unmeasured is true.",
-    ),
+    )
+    .with_scenario("manual_compact"),
     ObservationElement::new(
         "live_figures.latest_fresh_input",
         "F6",
         Area::LiveFigures,
         "Projected card call split (AgentCard::call_split().fresh_input) reports the latest call's uncached input tokens.",
-    ),
+    )
+    .with_scenario("context_fill"),
     ObservationElement::new(
         "live_figures.latest_output_tokens",
         "F7",
         Area::LiveFigures,
         "Projected card call split (AgentCard::call_split().output) reports the latest call's output tokens.",
-    ),
+    )
+    .with_scenario("context_fill"),
     ObservationElement::new(
         "live_figures.latest_cache_read",
         "F8",
         Area::LiveFigures,
         "Projected card call split (AgentCard::call_split().cache_read) reports the latest call's cache-read tokens for the window bar.",
-    ),
+    )
+    .with_scenario("context_fill"),
     ObservationElement::new(
         "live_figures.latest_cache_write",
         "F9",
         Area::LiveFigures,
         "Projected card call split (AgentCard::call_split().cache_write) reports the latest call's cache-write tokens.",
-    ),
+    )
+    .with_scenario("context_fill"),
     ObservationElement::new(
         "live_figures.session_token_totals",
         "F11",
         Area::LiveFigures,
         "Projected card context (AgentCard::context.tokens.session_usage) maintains cumulative session token totals.",
-    ),
+    )
+    .with_scenario("context_fill"),
     ObservationElement::new(
         "live_figures.session_cache_hit",
         "F12",
         Area::LiveFigures,
         "Projected card context (AgentCard::context.tokens.session_usage.cache_hit_percent) yields the session's cache-hit percentage.",
-    ),
+    )
+    .with_scenario("context_fill"),
     ObservationElement::new(
         "live_figures.prompt_cache_countdown",
         "F14",
         Area::LiveFigures,
         "Projected card cache clock (AgentCard::cache) carries a finite ceiling_secs and last_request_at for the prompt-cache expiry countdown.",
-    ),
+    )
+    .with_scenario("context_fill"),
     ObservationElement::new(
         "live_figures.session_elapsed_times",
         "F17",
         Area::LiveFigures,
         "Projected card session context (AgentCard::context.cost) carries total_duration_ms and total_api_duration_ms.",
-    ),
+    )
+    .with_scenario("context_fill"),
     ObservationElement::new(
         "live_figures.session_lines_changed",
         "F18",
         Area::LiveFigures,
         "Projected card session context (AgentCard::context.cost) carries total_lines_added and total_lines_removed.",
-    ),
+    )
+    .with_scenario("tool_progress"),
     ObservationElement::new(
         "live_figures.live_session_cost",
         "F20",
         Area::LiveFigures,
         "Projected card cost (AgentCard::cost_usd) reports cumulative session dollars while the turn is still running.",
-    ),
+    )
+    .with_scenario("context_fill"),
     ObservationElement::new(
         "live_figures.default_window_fill",
         "C29",
         Area::LiveFigures,
         "Projected card context fill (AgentCard::context_gauge_percent and AgentCard::usage.context_window) resolves via AgentSpec::default_context_window before the agent reports a window.",
     )
+    .with_scenario("default_window_fill")
     .unsupported_if(ObservationUnsupportedReason::NoDefaultContextWindow),
     // History (14)
     ObservationElement::new(
@@ -1008,172 +1022,200 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         "F25",
         Area::History,
         "Agent details (rimz agents show AgentReportEntry::stats) populate token totals from transcript EffortTokens without live session counters.",
-    ),
+    )
+    .with_scenario("context_fill"),
     ObservationElement::new(
         "history.replay_finds_transcript",
         "F26",
         Area::History,
         "Replay (rimz agents history and SpendingCapability::session_transcript) resolves a previous conversation's transcript file on disk.",
-    ),
+    )
+    .with_scenario("context_fill"),
     ObservationElement::new(
         "history.replay_readable_messages",
         "F27",
         Area::History,
         "Replay (rimz agents history via read_transcript_messages) emits readable TranscriptMessage turns rather than raw tool records.",
-    ),
+    )
+    .with_scenario("tool_progress"),
     ObservationElement::new(
         "history.stats_outside_rimz",
         "F29",
         Area::History,
         "rimz stats totals include sessions discovered directly from SpendingCapability::spending_sources outside RimZ.",
-    ),
+    )
+    .with_scenario("outside_rimz_spend"),
     ObservationElement::new(
         "history.spend_project_origin",
         "F31",
         Area::History,
         "Workspace spend reports (WorkspaceSpendingCache via SpendParse::origin) attribute parsed session spend to its project or worktree.",
-    ),
+    )
+    .with_scenario("spend_project_origin"),
     ObservationElement::new(
         "history.historical_input_output",
         "F32",
         Area::History,
         "rimz stats historical windows (SpendWindow and stats JSON input/output fields) aggregate CachedEntry::{input, output}.",
-    ),
+    )
+    .with_scenario("context_fill"),
     ObservationElement::new(
         "history.historical_cache_reads",
         "F33",
         Area::History,
         "rimz stats historical totals and cache-hit share (SpendWindow::cache_read and cache_hit_percent) include CachedEntry::cache_read.",
-    ),
+    )
+    .with_scenario("context_fill"),
     ObservationElement::new(
         "history.historical_cache_writes",
         "F34",
         Area::History,
         "rimz stats spend windows and rimz agents show (EffortTokens::cache_write) count CachedEntry::cache_write tokens and their priced cost.",
-    ),
+    )
+    .with_scenario("context_fill"),
     ObservationElement::new(
         "history.model_spend_dollars",
         "F36",
         Area::History,
         "rimz stats model breakdown (ModelJson::{model, usd} and the Models panel) shows estimated historical dollars by model.",
-    ),
+    )
+    .with_scenario("context_fill"),
     ObservationElement::new(
         "history.fast_mode_pricing",
         "F37",
         Area::History,
         "rimz stats historical spend (CachedEntry::cost_usd priced from fast/has_speed) reflects fast-tier pricing separately from standard requests.",
-    ),
+    )
+    .with_scenario("fast_mode_toggle"),
     ObservationElement::new(
         "history.spend_dedup",
         "F41",
         Area::History,
         "rimz stats totals deduplicate resumed, forked, or archived transcripts via CachedEntry::{message_id, request_id, dedup_key} without double-charging.",
-    ),
+    )
+    .with_scenario("same_pane_fork"),
     ObservationElement::new(
         "history.subagent_historical_spend",
         "F42",
         Area::History,
         "rimz stats totals and rimz agents show effort include subagent transcripts discovered through SpendingCapability::spending_sources.",
-    ),
+    )
+    .with_scenario("native_subagent"),
     ObservationElement::new(
         "history.stats_tool_counts",
         "F43",
         Area::History,
         "rimz stats JSON (SpendWindow::{tool_calls, tools} on windows, models, and providers) reports historical named tool counts from CachedEntry::tool_calls.",
-    ),
+    )
+    .with_scenario("tool_progress"),
     ObservationElement::new(
         "history.model_tokens_per_sec",
         "F44",
         Area::History,
         "rimz stats model and provider breakdowns (SpendWindow::tokens_per_sec and ModelJson::tokens_per_sec) show retrospective output tokens per second from CachedEntry::timing.",
-    ),
+    )
+    .with_scenario("context_fill"),
     // Account (13)
     ObservationElement::new(
         "account.provider_login_id",
         "F46",
         Area::Account,
         "rimz accounts (ProviderReport::account_id) displays the active provider login identifier.",
-    ),
+    )
+    .with_scenario("account_status"),
     ObservationElement::new(
         "account.subscription_plan",
         "F47",
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::plan) and rimz accounts (ProviderReport::{plan, plan_label}) show the subscription plan tier and name.",
-    ),
+    )
+    .with_scenario("account_status"),
     ObservationElement::new(
         "account.billing_mode",
         "F49",
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::metered) and rimz accounts (ProviderReport::metered) distinguish subscription metering from API-key billing.",
-    ),
+    )
+    .with_scenario("billing_mode"),
     ObservationElement::new(
         "account.signed_out_status",
         "F51",
         Area::Account,
         "rimz accounts (ProviderReport::status) reports logged_out and SidebarProviderPanel::logged_in is false when the provider login is signed out.",
-    ),
+    )
+    .with_scenario("signed_out"),
     ObservationElement::new(
         "account.five_hour_window",
         "F52",
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts (ProviderReport::windows) expose the 5-hour RateLimitWindow usage and reset time.",
-    ),
+    )
+    .with_scenario("account_status"),
     ObservationElement::new(
         "account.weekly_window",
         "F53",
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts (ProviderReport::windows) expose the weekly RateLimitWindow usage and reset time.",
-    ),
+    )
+    .with_scenario("account_status"),
     ObservationElement::new(
         "account.other_duration_windows",
         "F55",
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts carry timed RateLimitWindow entries for monthly or other non-standard durations.",
-    ),
+    )
+    .with_scenario("other_rate_window"),
     ObservationElement::new(
         "account.model_sub_limit",
         "F56",
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts expose model-specific sub-limit windows carrying RateLimitWindow::scope.",
-    ),
+    )
+    .with_scenario("model_sub_limit"),
     ObservationElement::new(
         "account.extra_credits",
         "F60",
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::extra_credits) and rimz accounts (ProviderReport::extra_credits) show paid extra usage or prepaid credits.",
-    ),
+    )
+    .with_scenario("extra_credits"),
     ObservationElement::new(
         "account.gateway_spend_limit",
         "F61",
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts show a durationless scoped RateLimitWindow for gateway spend limits apart from quota.",
-    ),
+    )
+    .with_scenario("gateway_spend_limit"),
     ObservationElement::new(
         "account.weekly_allowance_size",
         "F63",
         Area::Account,
         "rimz accounts (ProviderReport::capacity via resolve_plan_capacity) shows the plan's weekly allowance units and unit.",
     )
+    .with_scenario("account_status")
     .unsupported_if(ObservationUnsupportedReason::NoPlanCapacities),
     ObservationElement::new(
         "account.lapsed_subscription",
         "F66",
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::entitlement) and rimz accounts (ProviderReport::entitlement) report Entitlement::Lapsed separately from signed-out status.",
-    ),
+    )
+    .with_scenario("lapsed_subscription"),
     ObservationElement::new(
         "account.credential_change_isolation",
         "F69",
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::account_key and SidebarProviderPanel::windows) excludes readings from a prior account_key or before the credential-change floor.",
-    ),
+    )
+    .with_scenario("credential_switch"),
     // Asks (24)
     ObservationElement::new(
         "asks.waiting_clears",
         "S64",
         Area::Asks,
         "Projected card status (AgentCard::status) leaves waiting and AgentCard::open_ask becomes none once the native prompt is gone.",
-    ),
+    )
+    .with_scenario("ask_answered"),
     ObservationElement::new(
         "asks.permission_waiting",
         "A1",
@@ -1189,19 +1231,22 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         "A2",
         Area::Asks,
         "A shell-command permission prompt appears in rimz asks (AskJsonView with kind permission) and sets AgentCard::status to waiting.",
-    ),
+    )
+    .with_scenario("permission_waiting"),
     ObservationElement::new(
         "asks.edit_permission_listed",
         "A3",
         Area::Asks,
         "A file-edit permission prompt appears in rimz asks (AskJsonView with kind permission) and sets AgentCard::status to waiting.",
-    ),
+    )
+    .with_scenario("edit_permission"),
     ObservationElement::new(
         "asks.network_permission_listed",
         "A4",
         Area::Asks,
         "A network-access permission prompt appears in rimz asks (AskJsonView with kind permission) and sets AgentCard::status to waiting.",
-    ),
+    )
+    .with_scenario("network_permission"),
     ObservationElement::new(
         "asks.auto_review_settles",
         "A11",
@@ -1209,13 +1254,15 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         "Matching AgentContext::permission_settle clears a pending auto-reviewed approval so AgentCard::status leaves waiting without ending the turn.",
     )
     .except(&["claude", "antigravity"])
+    .with_scenario("auto_review_permission")
     .unsupported_if(ObservationUnsupportedReason::NoAutoReviewPermission),
     ObservationElement::new(
         "asks.plan_approval_waiting",
         "A14",
         Area::Asks,
         "A plan-approval prompt sets AgentCard::status to waiting and appears in rimz asks with kind plan_approval.",
-    ),
+    )
+    .with_scenario("plan_approval"),
     ObservationElement::new(
         "asks.question_waiting",
         "A17",
@@ -1231,238 +1278,277 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         "A18",
         Area::Asks,
         "rimz asks show (OpenAskDetail::context and questions) presents the full question and preceding assistant message.",
-    ),
+    )
+    .with_scenario("question_waiting"),
     ObservationElement::new(
         "asks.question_options_shown",
         "A19",
         Area::Asks,
         "rimz asks show (AskQuestion::options) presents each option's label and description outside the pane.",
-    ),
+    )
+    .with_scenario("question_waiting"),
     ObservationElement::new(
         "asks.multi_select_marked",
         "A21",
         Area::Asks,
         "rimz asks show --json (AskQuestionJson::multi_select from AskQuestion::multi_select) marks a multi-select question.",
-    ),
+    )
+    .with_scenario("multi_question"),
     ObservationElement::new(
         "asks.extra_questions_count",
         "A22",
         Area::Asks,
         "Projected card extra-question count (AgentCard::extra_questions) reports the additional questions when several are asked at once.",
-    ),
+    )
+    .with_scenario("multi_question"),
     ObservationElement::new(
         "asks.queued_questions_listed",
         "A23",
         Area::Asks,
         "Projected card queued asks (AgentCard::queued_asks) and rimz asks (delivery async) list non-blocking questions while work continues.",
-    ),
+    )
+    .with_scenario("queued_questions"),
     ObservationElement::new(
         "asks.plain_reply_not_ask",
         "A25",
         Area::Asks,
         "A plain final reply settles AgentCard::status to success with AgentCard::open_ask none rather than opening a question.",
-    ),
+    )
+    .with_scenario("turn_ends"),
     ObservationElement::new(
         "asks.unrelated_tool_keeps_ask",
         "A45",
         Area::Asks,
         "Projected card status (AgentCard::status) stays waiting with AgentCard::open_ask intact when a tool with a different native_key completes.",
-    ),
+    )
+    .with_scenario("unrelated_tool_wait"),
     ObservationElement::new(
         "asks.pane_answers_recorded",
         "A47",
         Area::Asks,
         "Conversation history (rimz transcript reading TranscriptEntry::answers) records answers given to native prompts in the pane.",
-    ),
+    )
+    .with_scenario("ask_answered"),
     ObservationElement::new(
         "asks.error_retires_ask",
         "A50",
         Area::Asks,
         "Projected card status (AgentCard::status) leaves waiting for failed or paused and clears AgentCard::open_ask when a provider error ends the turn.",
-    ),
+    )
+    .with_scenario("error_retires_ask"),
     ObservationElement::new(
         "asks.parked_keeps_ask",
         "A51",
         Area::Asks,
         "Projected card status (AgentCard::status) stays waiting with AgentCard::open_ask intact when a turn parks on background work.",
-    ),
+    )
+    .with_scenario("parked_keeps_ask"),
     ObservationElement::new(
         "asks.resume_clears_stale_ask",
         "A55",
         Area::Asks,
         "Resuming a session clears any prior native ask so AgentCard::status is idle and AgentCard::open_ask is none.",
-    ),
+    )
+    .with_scenario("resume_clears_ask"),
     ObservationElement::new(
         "asks.child_permission_attributed",
         "A57",
         Area::Asks,
         "A child permission sets SidebarSubAgent::status to waiting on the child row and attaches AgentCard::delegated_wait to the parent card.",
-    ),
+    )
+    .with_scenario("child_permission"),
     ObservationElement::new(
         "asks.child_question_ask_id",
         "A58",
         Area::Asks,
         "A child's open question is listed and resolvable in rimz asks by its own OpenAsk::id (AskJsonView::ask_id).",
-    ),
+    )
+    .with_scenario("child_question"),
     ObservationElement::new(
         "asks.untrusted_folder_guidance",
         "A65",
         Area::Asks,
         "Folder-trust inspection (rimz trust and launcher::trust::preflight from FolderTrust) reports undecided or restricted trust and where to answer.",
-    ),
+    )
+    .with_scenario("untrusted_folder"),
     ObservationElement::new(
         "asks.hook_trust_consent",
         "A67",
         Area::Asks,
         "Untrusted hooks (BirthLoginErr::HooksUntrusted) surface in launcher::trust::preflight_hooks, rimz accounts, and rimz doctor with the consent prompt remedy.",
     )
-    .except(&["claude", "antigravity"]),
+    .except(&["claude", "antigravity"])
+    .with_scenario("untrusted_hooks"),
     ObservationElement::new(
         "asks.detail_free_question_waits",
         "A72",
         Area::Asks,
         "Projected card status (AgentCard::status) becomes waiting on a question AwaitingInput even when AgentCard::ask_detail is none.",
-    ),
+    )
+    .with_scenario("detail_free_question"),
     // Subagents (22; B10, B21, B30 reach no surface)
     ObservationElement::new(
         "subagents.child_appears_at_start",
         "B1",
         Area::Subagents,
         "Starting a native child adds a SidebarSubAgent entry (provider_native: true) under the parent's AgentCard::sub_agents.",
-    ),
+    )
+    .with_scenario("native_subagent"),
     ObservationElement::new(
         "subagents.child_settles_on_stop",
         "B2",
         Area::Subagents,
         "Stopping a native child moves its SidebarSubAgent::status out of running to success or failed.",
-    ),
+    )
+    .with_scenario("native_subagent"),
     ObservationElement::new(
         "subagents.interrupted_child_stops",
         "B3",
         Area::Subagents,
         "An interrupted native child leaves SidebarSubAgent::status running rather than staying active on the parent card.",
-    ),
+    )
+    .with_scenario("interrupted_subagent"),
     ObservationElement::new(
         "subagents.child_name_or_type",
         "B4",
         Area::Subagents,
         "Nested child row (SidebarSubAgent::name) shows the adapter-reported child name or type rather than a degraded id placeholder.",
-    ),
+    )
+    .with_scenario("native_subagent"),
     ObservationElement::new(
         "subagents.child_task_description",
         "B5",
         Area::Subagents,
         "Nested child row (SidebarSubAgent::description) displays the brief or task description the child was asked to run.",
-    ),
+    )
+    .with_scenario("native_subagent"),
     ObservationElement::new(
         "subagents.child_model",
         "B6",
         Area::Subagents,
         "Nested child row (SidebarSubAgent::model) displays the child's active model.",
-    ),
+    )
+    .with_scenario("native_subagent"),
     ObservationElement::new(
         "subagents.child_effort",
         "B7",
         Area::Subagents,
         "Nested child row (SidebarSubAgent::effort) displays the child's reasoning effort.",
-    ),
+    )
+    .with_scenario("native_subagent"),
     ObservationElement::new(
         "subagents.child_own_tokens",
         "B9",
         Area::Subagents,
         "Nested child row (SidebarSubAgent::tokens) reports the child's own window or run tokens separately from the parent card.",
-    ),
+    )
+    .with_scenario("native_subagent"),
     ObservationElement::new(
         "subagents.child_lifecycle_states",
         "B12",
         Area::Subagents,
         "Nested child row (SidebarSubAgent::{status, phase, compacting}) reflects working, waiting, compacting, parked, and finished states.",
-    ),
+    )
+    .with_scenario("child_lifecycle_states"),
     ObservationElement::new(
         "subagents.child_stop_outcome",
         "B13",
         Area::Subagents,
         "Nested child row (SidebarSubAgent::status) distinguishes failed from success according to SubagentStopped::errored.",
-    ),
+    )
+    .with_scenario("child_stop_outcome"),
     ObservationElement::new(
         "subagents.child_tool_credit",
         "B18",
         Area::Subagents,
         "Child tool events advance SidebarSubAgent::last_activity and phase on the child without adding to the parent's AgentCard::tool_calls.",
-    ),
+    )
+    .with_scenario("native_subagent"),
     ObservationElement::new(
         "subagents.child_compacting_isolated",
         "B20",
         Area::Subagents,
         "Child compaction sets SidebarSubAgent::compacting to true on the child row while leaving the parent's AgentCard::compacting false.",
-    ),
+    )
+    .with_scenario("child_compaction"),
     ObservationElement::new(
         "subagents.replayed_turn_deduped",
         "B24",
         Area::Subagents,
         "Spend aggregation (rimz stats and rimz agents show effort via CachedEntry::dedup_key) deduplicates replayed parent turns instead of billing them again as child work.",
-    ),
+    )
+    .with_scenario("subagent_turn_dedup"),
     ObservationElement::new(
         "subagents.child_dollar_cost",
         "B25",
         Area::Subagents,
         "Nested child row (SidebarSubAgent::cost_usd) reports the native child's own cumulative dollar cost.",
-    ),
+    )
+    .with_scenario("native_subagent"),
     ObservationElement::new(
         "subagents.parent_parked_on_child",
         "B26",
         Area::Subagents,
         "Parent card projects AgentCard::status running with AgentCard::phase parked when TurnEnded parks on running background work.",
-    ),
+    )
+    .with_scenario("parent_parked_child"),
     ObservationElement::new(
         "subagents.parked_parent_settles",
         "B27",
         Area::Subagents,
         "A parked parent card leaves AgentCard::phase parked to resume active work or settle out of running when background work finishes.",
-    ),
+    )
+    .with_scenario("parent_parked_child"),
     ObservationElement::new(
         "subagents.background_shells_listed",
         "B29",
         Area::Subagents,
         "Projected card background shells (AgentCard::background_shells) list each running command with its label and started_at timestamp.",
-    ),
+    )
+    .with_scenario("background_shells"),
     ObservationElement::new(
         "subagents.background_shell_removed",
         "B31",
         Area::Subagents,
         "Exiting or killed background commands are removed from AgentCard::background_shells on Finished or authoritative Snapshot reports.",
-    ),
+    )
+    .with_scenario("background_shells"),
     ObservationElement::new(
         "subagents.background_script_shown",
         "B35",
         Area::Subagents,
         "Long-running code-mode scripts appear in AgentCard::shown_scripts and yield to AgentCard::open_ask when held by a script ask.",
-    ),
+    )
+    .with_scenario("background_script"),
     ObservationElement::new(
         "subagents.heading_count_and_cost",
         "B46",
         Area::Subagents,
         "Parent card subagent list (AgentCard::sub_agents) supplies both the heading's child count and summed SidebarSubAgent::cost_usd.",
-    ),
+    )
+    .with_scenario("native_subagent"),
     ObservationElement::new(
         "subagents.child_compaction_count",
         "B47",
         Area::Subagents,
         "Nested child row (SidebarSubAgent::compaction_count) increments on each completed child compaction while the child works.",
-    ),
+    )
+    .with_scenario("child_compaction"),
     ObservationElement::new(
         "subagents.child_clears_parent_wait",
         "B48",
         Area::Subagents,
         "A child ToolUsed carrying the parent open ask's native_key clears the parent's AgentCard::open_ask and moves AgentCard::status out of waiting.",
-    ),
+    )
+    .with_scenario("child_clears_wait"),
     // Control (1)
     ObservationElement::new(
         "control.interrupt_confirmed",
         "C14",
         Area::Control,
         "Projected card status (AgentCard::status) settles to idle when LifecycleSignal::TurnInterrupted or TurnSettleOutcome::Interrupted confirms an interrupt.",
-    ),
+    )
+    .with_scenario("denial_vs_interrupt"),
 ];
 
 /// Every action element, derived from [`ActionVariant::ALL`] in canonical order.
