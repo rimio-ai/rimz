@@ -4,7 +4,7 @@ Local contract for `crates/rimz/src/cli/`: argv to typed requests, the process e
 
 ## What a handler owns
 
-- A handler parses, calls the domain, and presents. A multi-step workflow with decisions, retries, settlement, or recovery belongs to the library module that owns the concept; a straight-line sequence of library calls stays here. Handlers that orchestrate today (`rimz start`, gc sweeps) are debt, not a shape to copy.
+- A handler parses, calls the domain, and presents. A multi-step workflow with decisions, retries, settlement, or recovery belongs to the library module that owns the concept; a straight-line sequence of library calls stays here. Handlers that orchestrate today (`rimz start`, gc sweeps, hook apply and lifecycle with the drainer registered through `cli::hooks::register_drainer`, and the loop callbacks registered through `cli::loop_cmd::register_loop_notices`) are debt, not a shape to copy.
 - Domain code reports warnings as returned values and the handler prints them: the CLI owns every write to stdout and stderr.
 - Concrete typed structs and functions are the default shape here. A generic service trait earns its place once a second real caller needs the seam, never in anticipation of one.
 
@@ -16,7 +16,7 @@ Local contract for `crates/rimz/src/cli/`: argv to typed requests, the process e
 ## Command boundaries
 
 - A command module's internals are private: one command never imports another command's functions or types. Shared logic moves to the domain module that owns the knowledge, or, when it is pure presentation, to a shared CLI-layer module: `ctx`, `render/`, `usage`, `send`, `address`, `spinner`, `wake_view`, `workflow_view`, `ask_commands`, `launch_interaction`, `worktree_protection`, `profile_report`, `loop_timer`, and the target-resolution helpers in `mod.rs`.
-- The entries one command publishes to another are a closed list; add no other. Admitted: `loop_launch.rs`, through which `rimz loop add` hands a task's parsed launch tail to the `check_loop_launch` of the command it names, `supervised` run rendering (used by `subagents`), and `agents_cmd`'s launch draft, the palette's entry to parse, render, and preview an `agents launch` query. Migration debt, not a shape to copy: `room` attach execution (used by `remote`), `hooks` install UX (used by `room` start and `setup`), the `supervised` run driver (used by `agents_cmd`, `subagents`, and `loop_cmd`), and `agents_cmd` resolved lifecycle operations and resume preconditions (used by `teams`, `subagents`, `workflow`, and `loop_cmd`).
+- The entries one command publishes to another are a closed list; add no other. Admitted: `loop_launch.rs`, through which `rimz loop add` hands a task's parsed launch tail to the `check_loop_launch` of the command it names, `supervised` run rendering (used by `subagents`), and `agents_cmd`'s launch draft, the palette's entry to parse, render, and preview an `agents launch` query. Migration debt, not a shape to copy: `room` attach execution (used by `remote`), `hooks` install UX (used by `room` start and `setup`), the `supervised` run driver (used by `agents_cmd`, `subagents`, and `loop_cmd`), and `agents_cmd` resolved lifecycle operations, resume preconditions, miss creation, and table rendering (used by `teams`, `subagents`, `workflow`, `loop_cmd`, and `message`).
 
 ## Before a CLI change
 

@@ -80,7 +80,7 @@ Runtime shape and the single-binary rationale live in [ARCHITECTURE.md](./ARCHIT
 
 **Top-level modules** in `crates/rimz/src/`:
 
-- `launcher/`: launch orchestration, checkout creation, session swaps and molt, agent tree stop, agent and team joins, production workflow host.
+- `launcher/`: launch orchestration, checkout creation, session swaps and molt, agent tree stop, message recipient-miss recovery, agent and team joins, workflow waits, production workflow host.
 - `launch_history`: machine-wide launch combination history, frecency ranking, eviction, and pins.
 - `disk`: atomic publish, home and workspace paths, JSONL append, locks and leases, usage and output measurement.
 - `address`: agent-address grammar, pane binding, launch-instance grouping, and the `agents list` selector. `workspace`: resolution and the room identity pin. `web`, `worktree`, `forge` (with PR state).
