@@ -736,3 +736,212 @@ fn read_room_suppresses_lost_attention_when_shell_verdict_is_recorded() {
         "corrupt sidecar preserves Attention::Lost"
     );
 }
+
+#[test]
+fn room_reader_evaluate_yields_timing_resets_lock_holder_and_watcher_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "window-and-lock-task";
+    let reset_at: Timestamp = "2099-06-15T12:00:00Z".parse().unwrap();
+    let entry = |root: &Path| TaskEntry {
+        root: root.to_path_buf(),
+        args: vec!["true".to_owned()],
+        timeout: Some("1m".to_owned()),
+        when: Some(vec!["window.5h.left>=40".to_owned()]),
+        provider: Some(crate::ids::AgentKind::new_unchecked("claude")),
+        repeat: true,
+        ..TaskEntry::default()
+    };
+    let room = seeded_room(dir.path(), name, entry, serde_json::json!({}));
+    super::super::task_record_store::mutate(|records| {
+        records.get_mut(&id_of(name)).unwrap().strikes = 2;
+    })
+    .unwrap();
+    // Seed a spent 5h window resetting at `reset_at` in the room's runtime cache.
+    let claude = crate::ids::AgentKind::new_unchecked("claude");
+    let key = crate::ids::LoginKey::default_for(claude);
+    let cache_path = crate::agents::account::RateLimitsCache::shared_path(&room.2);
+    std::fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &cache_path,
+        &crate::agents::account::RateLimitsCache {
+            entries: [(
+                key.into(),
+                crate::agents::account::RateLimitCacheEntry {
+                    limits: crate::agents::AgentRateLimits {
+                        windows: vec![crate::agents::RateLimitWindow {
+                            duration_mins: Some(300),
+                            used_percentage: Some(92),
+                            observed_at: Some(Timestamp::now()),
+                            resets_at: Some(reset_at),
+                            ..Default::default()
+                        }],
+                    },
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let records = task_record::load().unwrap();
+    let catalog = TaskCatalog::load_room_lenient(&room.0, &room.1);
+    let task = &catalog.visible()[name];
+    let now = Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    let failed_at = now.timestamp() - jiff::SignedDuration::from_mins(2);
+    let mut failed = super::super::run_log::LoopRunRecord::new(
+        name,
+        super::super::run_log::LoopRunResult::Failed,
+        super::super::run_log::LoopRunMode::Manual,
+        0,
+    );
+    failed.at = failed_at;
+    let stats = LoopRunStats {
+        runs: 1,
+        last: Some(failed.clone()),
+        last_kind: None,
+        spend_today_usd: 0.0,
+        acting: super::super::run_log::acting_run(&[failed]),
+        heard: None,
+        quiet: None,
+    };
+
+    let reader = RoomReader::new(&room.0, Some(&room.1), Some(&room.2), &records, true, &now);
+    let held = reader.evaluate(
+        name,
+        task,
+        TaskInput {
+            stats: Some(&stats),
+            lock: Some("holder-token"),
+        },
+    );
+    assert_eq!(held.id.as_ref(), Some(&id_of(name)));
+    assert_eq!(held.run_dir, room.0);
+    assert_eq!(held.strikes, 2);
+    assert_eq!(held.in_progress, Some(InProgress::Locked("holder-token")));
+    assert_eq!(
+        held.attention, None,
+        "a caller-supplied held lock holds back Attention::Failing"
+    );
+    assert_eq!(
+        held.resets.get("window.5h.left"),
+        Some(&reset_at),
+        "unmet window condition surfaces its reset instant"
+    );
+    assert!(
+        matches!(held.timing.state(), TaskTimingState::Waiting { .. }),
+        "condition timing must be observed: {:?}",
+        held.timing.state()
+    );
+
+    let idle = reader.evaluate::<&str>(
+        name,
+        task,
+        TaskInput {
+            stats: Some(&stats),
+            lock: None,
+        },
+    );
+    assert_eq!(idle.in_progress, None);
+    assert_eq!(
+        idle.attention.as_ref().map(|(cause, _)| *cause),
+        Some(Attention::Failing),
+        "without a held lock or active run, failing surfaces"
+    );
+
+    // Watch task: live watch lease surfaces `watcher_pid` and suppresses `watcher_lost`;
+    // once the lease drops past grace, `watcher_pid` clears and `watcher_lost` surfaces.
+    let watch_name = "watched-shell";
+    let watch_task = LoadedTask::new(
+        watch_name,
+        TaskEntry {
+            root: room.0.clone(),
+            watch: Some(crate::config::WatchSpec::Command("true".to_owned())),
+            wait: Some(crate::config::TaskTarget {
+                kind: crate::ids::AgentKind::new_unchecked("claude"),
+                session: "session".into(),
+                handle: "@coder".to_owned(),
+            }),
+            wait_meta: Some(crate::config::WaitMeta {
+                armed_at: now.timestamp() - jiff::SignedDuration::from_mins(2),
+                delay: None,
+                reader: Some("coder".to_owned()),
+                joined_until: None,
+            }),
+            ..TaskEntry::default()
+        },
+        super::super::catalog::TaskSource::Instance,
+    );
+    let lease = signal::acquire_watch_lock(&room.2, watch_name)
+        .unwrap()
+        .expect("claim watch lease");
+    let live_watch = reader.evaluate::<()>(
+        watch_name,
+        &watch_task,
+        TaskInput {
+            stats: None,
+            lock: None,
+        },
+    );
+    assert_eq!(live_watch.watcher_pid, Some(std::process::id()));
+    assert!(!live_watch.watcher_lost);
+    assert_eq!(live_watch.attention, None);
+    drop(lease);
+
+    let lost_watch = reader.evaluate::<()>(
+        watch_name,
+        &watch_task,
+        TaskInput {
+            stats: None,
+            lock: None,
+        },
+    );
+    assert_eq!(lost_watch.watcher_pid, None);
+    assert!(lost_watch.watcher_lost);
+    assert_eq!(
+        lost_watch.attention,
+        Some((
+            Attention::Lost,
+            "watcher gone · will not wake @coder".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn room_reader_handles_absent_state_and_runtime_without_listing_workflows() {
+    let root = PathBuf::from("/repo");
+    let task = LoadedTask::new(
+        "hourly",
+        TaskEntry {
+            root: root.clone(),
+            args: vec!["true".to_owned()],
+            timeout: Some("1m".to_owned()),
+            cron: Some("0 * * * *".to_owned()),
+            ..TaskEntry::default()
+        },
+        super::super::catalog::TaskSource::Config,
+    );
+    let records = TaskRecords::default();
+    let now = Timestamp::from_second(1_700_000_000)
+        .unwrap()
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    let before = RUN_LISTINGS.get();
+    let reader = RoomReader::new(&root, None, None, &records, false, &now);
+    let reading = reader.evaluate::<()>(
+        "hourly",
+        &task,
+        TaskInput {
+            stats: None,
+            lock: None,
+        },
+    );
+    assert_eq!(reading.run_dir, root);
+    assert_eq!(reading.id, None);
+    assert!(reading.resets.is_empty());
+    assert_eq!(reading.watcher_pid, None);
+    assert!(!reading.watcher_lost);
+    assert_eq!(reading.attention, None);
+    assert_eq!(RUN_LISTINGS.get() - before, 0);
+}

@@ -5,7 +5,7 @@ use crate::cli::wake_view::{self, checkout_name};
 use rimz::config::WatchSpec;
 use rimz::harness::schedule::attention::{self, Attention, InProgress};
 use rimz::harness::schedule::task_record::{self, FireMark, TaskRecords};
-use rimz::harness::schedule::{TaskKind, Trigger, signal::watcher_info};
+use rimz::harness::schedule::{TaskKind, Trigger};
 use rimz::ids::TaskId;
 use serde::Serialize;
 
@@ -419,6 +419,7 @@ pub(super) struct TaskRow {
     latest_reset: Option<String>,
     /// The task's run in progress, by [`attention::run_in_progress`]: it holds back a failure,
     /// and reads as running while the lock is held or the run executes.
+    #[cfg(test)]
     #[serde(skip)]
     in_progress: Option<InProgress<Option<RunLockInfo>>>,
     #[serde(skip)]
@@ -436,21 +437,13 @@ pub(super) struct TaskRow {
 }
 
 struct RowContext<'a> {
-    run_dir: &'a Path,
-    /// The room's workflow runs.
-    runs: &'a [rimz::store::workflow_run::Record],
-    /// The task's id, while a record is bound to its row.
-    id: Option<&'a TaskId>,
+    reader: &'a attention::RoomReader<'a>,
+    records: &'a TaskRecords,
     /// The room is open, or the loop timer fires its clocks while it is closed.
     clocks_kept: bool,
     stats: Option<&'a run_log::LoopRunStats>,
-    count: u32,
-    watcher_pid: Option<u32>,
-    watcher_lost: bool,
-    launch: Option<&'a FireMark>,
-    /// When each window holding back its unmet condition resets
-    /// ([`attention::RoomReadings::resets`]).
-    resets: BTreeMap<String, Timestamp>,
+    here: bool,
+    workspace: Option<&'a rimz::ResolvedWorkspace>,
     zone: &'a jiff::tz::TimeZone,
     now: Timestamp,
 }
@@ -587,39 +580,22 @@ fn load(
         let runtime = runtime_for_root(&root);
         let open = runtime.as_ref().is_some_and(fresh_sidebar_present);
         let clocks_kept = open || *timer_active.get_or_init(timer::active);
-        let conditions = std::cell::OnceCell::new();
-        let stamps = runtime
-            .as_ref()
-            .map(schedule::last_stamps)
-            .unwrap_or_default();
         let stats = held_stats.stats(&root, &now_zoned);
         let state = StatePaths::for_project_root(&root).ok();
-        let workflows = state
-            .as_ref()
-            .and_then(|paths| rimz::store::workflow_run::list(paths).ok())
-            .unwrap_or_default();
-        let room_agents = state.as_ref().map(RoomAgents::read).unwrap_or_default();
-        let step_agents = room_agents.step_agents();
+        let reader = attention::RoomReader::new(
+            &root,
+            state.as_ref(),
+            runtime.as_ref(),
+            &records,
+            open,
+            &now_zoned,
+        );
         let mut tasks = Vec::new();
         for (name, task) in catalog.visible() {
-            let entry = task.entry();
-            let task_root = entry.resolved_root();
-            if task_root != root {
+            if task.entry().resolved_root() != root {
                 continue;
             }
-            let run_dir = entry
-                .dir
-                .as_ref()
-                .map(|_| entry.run_dir())
-                .unwrap_or_else(|| task_root.clone());
-            let scope = entry.dir.as_ref().map_or_else(
-                || task_root.clone(),
-                |_| schedule::attention::when_scope(entry),
-            );
-            let key = task.key_for_root(name, &task_root);
-            let record = records.live(&key);
-            let id = record.map(|(id, _)| id);
-            let running = locks.as_ref().and_then(|locks| match locks.state(name) {
+            let lock = locks.as_ref().and_then(|locks| match locks.state(name) {
                 Ok(RunLockState::Held(holder)) => Some(holder),
                 Ok(RunLockState::Available) => None,
                 Err(error) => {
@@ -627,66 +603,28 @@ fn load(
                     None
                 }
             });
-            let timing = schedule::TaskTiming::evaluate(
-                task.trigger(),
-                task.source(),
-                attention::stamp(&stamps, &records, &key, name).copied(),
-                record.and_then(|(_, record)| record.arming.as_ref()),
-                &now_zoned,
-            );
-            let (timing, resets) = if timing
-                .parsed()
-                .is_ok_and(|parsed| matches!(parsed.trigger, Trigger::Condition { .. }))
-            {
-                let readings = conditions
-                    .get_or_init(|| attention::RoomReadings::new(runtime.as_ref(), open, now));
-                let timing = readings.observe((&key, name), entry, &scope, timing, now);
-                let resets = readings.resets(entry, &timing);
-                (timing, resets)
-            } else {
-                (timing, BTreeMap::new())
-            };
-            let count = record.map_or(0, |(_, record)| record.strikes);
-            let watcher_pid = runtime
-                .as_ref()
-                .and_then(|runtime| watcher_info(runtime, name).ok().flatten())
-                .map(|info| info.pid);
-            let watcher_lost =
-                schedule::watch_lost(state.as_ref(), name, entry, watcher_pid.is_some(), now);
-            let mut row = TaskRow::new(
+            let reading = reader.evaluate(
                 name,
                 task,
-                timing,
-                running,
+                attention::TaskInput {
+                    stats: stats.get(name),
+                    lock,
+                },
+            );
+            let row = TaskRow::from_reading(
+                name,
+                task,
+                reading,
                 RowContext {
-                    run_dir: &run_dir,
-                    runs: &workflows,
-                    id,
+                    reader: &reader,
+                    records: &records,
                     clocks_kept,
                     stats: stats.get(name),
-                    count,
-                    watcher_pid,
-                    watcher_lost,
-                    launch: records.launched(entry, &key, &run_dir),
-                    resets,
+                    here,
+                    workspace,
                     zone: now_zoned.time_zone(),
                     now,
                 },
-            );
-            row.capacity
-                .extend(
-                    capacity_waits(&workflows, id).map(|(checkout, wait)| CapacityStart {
-                        checkout: checkout.to_path_buf(),
-                        wait,
-                    }),
-                );
-            row.refresh_attention(count);
-            row.worktree_here =
-                here && workspace.is_some_and(|workspace| run_dir == workspace.worktree_root);
-            row.launched_count = launched_count(entry, record.map(|(_, record)| record));
-            row.attach_workflow_runs(
-                WorkflowRunRow::of_task(&workflows, id, &step_agents, now),
-                now,
             );
             tasks.push(row);
         }
@@ -697,14 +635,7 @@ fn load(
                 .collect::<Vec<_>>();
             for (name, holder) in locks.rowless(&names) {
                 let history = stats.get(&name);
-                let mut row = TaskRow::rowless(name, InProgress::Locked(holder), history);
-                let (attention, reason) = attention(&row, 0);
-                if attention.is_some() {
-                    row.attention = attention;
-                    row.reason = reason;
-                    row.section = Section::NeedsYou;
-                }
-                tasks.push(row);
+                tasks.push(TaskRow::rowless(name, InProgress::Locked(holder), history));
             }
         }
         let mut retired = Vec::new();
@@ -721,7 +652,7 @@ fn load(
             // A consumed one-shot whose run still executes is a run in progress, as under its
             // lock.
             let id = records.named_in(&root, name).map(|(id, _)| id);
-            if let Some(run) = attention::run_in_progress(None, &workflows, id, acting_at)
+            if let Some(run) = attention::run_in_progress(None, reader.workflows(), id, acting_at)
                 .filter(InProgress::executing)
             {
                 tasks.push(TaskRow::rowless(name.clone(), run, Some(stats)));
@@ -768,45 +699,48 @@ impl TaskRow {
             })
     }
 
-    fn new(
+    fn from_reading(
         name: &str,
         task: &LoadedTask,
-        timing: schedule::TaskTiming,
-        running: Option<Option<RunLockInfo>>,
+        reading: attention::TaskReading<Option<RunLockInfo>>,
         context: RowContext<'_>,
     ) -> Self {
         let RowContext {
-            run_dir,
-            runs,
-            id,
+            reader,
+            records,
             clocks_kept,
             stats,
-            count,
-            watcher_pid,
-            watcher_lost,
-            launch,
-            resets,
+            here,
+            workspace,
             zone,
             now,
         } = context;
         let entry = task.entry();
-        let acting_at = stats
-            .and_then(|stats| stats.acting.as_ref())
-            .map(|acting| acting.record.at)
-            .filter(|at| since_wait_armed(Some(task), *at));
-        let in_progress = attention::run_in_progress(running, runs, id, acting_at);
+        let attention::TaskReading {
+            id,
+            run_dir,
+            timing,
+            resets,
+            attention,
+            fired,
+            launch,
+            in_progress,
+            watcher_pid,
+            watcher_lost,
+            ..
+        } = reading;
         let state = TaskState::observe(
             &timing,
             in_progress.as_ref().is_some_and(InProgress::executing),
             clocks_kept,
         );
-        let (head, continuation) = trigger_text(entry, run_dir, &timing, state, now);
+        let (head, continuation) = trigger_text(entry, &run_dir, &timing, state, now);
         let action = task.action().ok().map(|action| Action {
             kind: ActionKind::from(action),
             subject: action.subject(),
         });
-        let dir = entry.dir.as_ref().map(|_| run_dir.to_owned());
-        let worktree = worktree_name(entry, run_dir);
+        let dir = entry.dir.as_ref().map(|_| run_dir.clone());
+        let worktree = worktree_name(entry, &run_dir);
         let owner = match schedule::delivery_owner(name, entry) {
             schedule::DeliveryOwner::Team(team) => Some(Owner {
                 kind: OwnerKind::Team,
@@ -818,13 +752,46 @@ impl TaskRow {
             }),
             schedule::DeliveryOwner::SelfWait | schedule::DeliveryOwner::Loop(_) => None,
         };
+        let (attention, reason) = match attention {
+            Some((cause, reason)) => (Some(cause), reason),
+            None => (None, String::new()),
+        };
+        let section = if attention.is_some() {
+            Section::NeedsYou
+        } else {
+            match task.kind() {
+                TaskKind::Routine => Section::Routine,
+                TaskKind::WakeUp => Section::WakeUps,
+                TaskKind::OneOff if fired => Section::Done,
+                TaskKind::OneOff => Section::Waiting,
+            }
+        };
+        let workflows = reader.workflows();
+        let capacity = capacity_waits(workflows, id.as_ref())
+            .map(|(checkout, wait)| CapacityStart {
+                checkout: checkout.to_path_buf(),
+                wait,
+            })
+            .collect();
+        let workflow_runs = if id.as_ref().is_some_and(|id| {
+            workflows
+                .iter()
+                .any(|run| run.ended.is_none() && attention::started_by(run, id))
+        }) {
+            WorkflowRunRow::of_task(workflows, id.as_ref(), &reader.step_agents(), now)
+        } else {
+            Vec::new()
+        };
+        let worktree_here =
+            here && workspace.is_some_and(|workspace| run_dir == workspace.worktree_root);
+        let launched_count = launched_count(entry, id.as_ref().and_then(|id| records.get(id)));
         let mut row = Self {
             name: name.into(),
-            section: Section::Routine,
+            section,
             kind: task.kind(),
             condition: timing.condition_count().filter(|_| !entry.each_worktree),
             unread: timing.unread().clone(),
-            attention: None,
+            attention,
             state,
             trigger: [head.as_str(), continuation.as_str()]
                 .into_iter()
@@ -844,11 +811,11 @@ impl TaskRow {
             heard: None,
             newest: None,
             spend_today_usd: 0.0,
-            workflow_runs: Vec::new(),
-            capacity: Vec::new(),
+            workflow_runs,
+            capacity,
             head,
             continuation,
-            reason: String::new(),
+            reason,
             task: Some(task.clone()),
             window_resets: wake_view::reset_minutes(&resets, zone),
             latest_reset: resets
@@ -856,41 +823,18 @@ impl TaskRow {
                 .max()
                 .map(|at| wake_view::reset_minute(*at, zone)),
             timing: Some(timing),
+            #[cfg(test)]
             in_progress,
-            worktree_here: false,
+            worktree_here,
             watcher_pid,
             watcher_lost,
-            launched_count: 0,
+            launched_count,
             quiet: None,
-            launch: launch.cloned(),
+            launch,
             exit: None,
         };
         row.set_stats(stats);
-        row.refresh_attention(count);
         row
-    }
-
-    fn refresh_attention(&mut self, count: u32) {
-        let (attention, reason) = attention(self, count);
-        self.attention = attention;
-        self.reason = reason;
-        self.section = if self.attention.is_some() {
-            Section::NeedsYou
-        } else {
-            match self.kind {
-                TaskKind::Routine => Section::Routine,
-                TaskKind::WakeUp => Section::WakeUps,
-                TaskKind::OneOff
-                    if self
-                        .task
-                        .as_ref()
-                        .is_some_and(|task| attention::fired(task, self.launch.as_ref())) =>
-                {
-                    Section::Done
-                }
-                TaskKind::OneOff => Section::Waiting,
-            }
-        };
     }
 
     pub(super) fn subscription_last(
@@ -925,6 +869,7 @@ impl TaskRow {
 
     /// A task owning a run whose step waits on the user needs you, unless a stronger reason
     /// already does.
+    #[cfg(test)]
     fn attach_workflow_runs(&mut self, runs: Vec<WorkflowRunRow>, now: Timestamp) {
         self.workflow_runs = runs;
         if !attention::parked_overrides(self.attention) {
@@ -983,6 +928,7 @@ impl TaskRow {
             timing: None,
             window_resets: BTreeMap::new(),
             latest_reset: None,
+            #[cfg(test)]
             in_progress: Some(in_progress),
             worktree_here: false,
             watcher_pid: None,
@@ -1455,6 +1401,7 @@ fn trigger_text(
     (head, continuation.join(" · "))
 }
 
+#[cfg(test)]
 fn attention(row: &TaskRow, count: u32) -> (Option<Attention>, String) {
     let facts = attention::Facts {
         holds: row

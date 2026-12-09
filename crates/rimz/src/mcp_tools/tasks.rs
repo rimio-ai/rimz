@@ -20,7 +20,6 @@ use crate::harness::schedule::attention::{self, ReadContext, TaskReading};
 use crate::harness::schedule::catalog::TaskCatalog;
 use crate::harness::schedule::run_log::{self, LoopRunRecord};
 use crate::harness::schedule::strikes;
-use crate::harness::schedule::task_record::{self, TaskRecords};
 use crate::launcher::context::resolve_live_caller;
 use crate::mcp::catalog::TasksArgs;
 use crate::mcp::{Answer, Failure};
@@ -95,7 +94,6 @@ struct Sources<'a> {
     state: &'a crate::StatePaths,
     catalog: TaskCatalog,
     schedule_readings: BTreeMap<String, TaskReading>,
-    task_records: TaskRecords,
     now: Timestamp,
     full: bool,
 }
@@ -121,7 +119,7 @@ pub(super) fn tasks(tools: &Tools, args: &TasksArgs) -> Result<Answer, Failure> 
     });
     let catalog = TaskCatalog::load_room_lenient(&room.workspace.project_root, room.store.paths());
     let now = Timestamp::now();
-    let (schedule_readings, task_records) = if has_schedules {
+    let schedule_readings = if has_schedules {
         let zone = MachineConfig::load_lenient().time_zone();
         let now_zoned = now.to_zoned_datetime(zone);
         let stats = run_log::stats(
@@ -129,7 +127,7 @@ pub(super) fn tasks(tools: &Tools, args: &TasksArgs) -> Result<Answer, Failure> 
             &now_zoned,
             Some(&room.workspace.project_root),
         );
-        let readings = attention::read_catalog(
+        attention::read_catalog(
             &catalog,
             &room.workspace.project_root,
             room.store.paths(),
@@ -139,15 +137,9 @@ pub(super) fn tasks(tools: &Tools, args: &TasksArgs) -> Result<Answer, Failure> 
                 stats: &stats,
                 now: &now_zoned,
             },
-        );
-        let records = if args.full {
-            task_record::load().unwrap_or_default()
-        } else {
-            TaskRecords::default()
-        };
-        (readings, records)
+        )
     } else {
-        (BTreeMap::new(), TaskRecords::default())
+        BTreeMap::new()
     };
     // Keep the live snapshot row (with its attached context sidecar) ahead of any audit copy so
     // `launch_row` and `team_cohorts` never select a context-stripped audit duplicate.
@@ -167,7 +159,6 @@ pub(super) fn tasks(tools: &Tools, args: &TasksArgs) -> Result<Answer, Failure> 
         state: room.store.paths(),
         catalog,
         schedule_readings,
-        task_records,
         now,
         full: args.full,
     };
@@ -450,16 +441,12 @@ impl Sources<'_> {
         let Some(task) = self.catalog.visible().get(name) else {
             return FullFields::default();
         };
-        let key = task.key_for_root(name, self.root);
-        let bound = self.task_records.live(&key);
-        let id = bound.map(|(id, _)| id);
-        let next_fire = self
-            .schedule_readings
-            .get(name)
-            .and_then(|reading| reading.next_fire.clone());
+        let reading = self.schedule_readings.get(name);
+        let id = reading.and_then(|reading| reading.id.as_ref());
+        let next_fire = reading.and_then(|reading| reading.timing.next_fire_text(self.now));
         let strike_threshold = strikes::threshold(task.entry());
-        let strikes = bound
-            .map(|(_, record)| record.strikes)
+        let strikes = reading
+            .and_then(|reading| reading.id.as_ref().map(|_| reading.strikes))
             .or_else(|| strike_threshold.map(|_| 0));
         let history = run_log::task_history(
             &crate::disk::paths::logs_dir(),

@@ -1,19 +1,23 @@
 //! The loop task verdict: whether a task needs you, why, in what words, and what blocks
-//! a waiting condition. `rimz loop list`, `loop watch`, and the sidebar decide through
-//! this one body. Read-only: it belongs to the sidebar import graph, takes the room's
+//! a waiting condition. `rimz loop list`, `loop watch`, MCP `tasks`, and the sidebar decide
+//! through this one body. Read-only: it belongs to the sidebar import graph, takes the room's
 //! paths from its caller, appends no record, runs no migration, and claims no run or watch
 //! lock; its lock probes take only the directory gate the clock pass's probes take.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use jiff::{Timestamp, ZonedDateTime};
 use serde::Serialize;
 
+use crate::agents::AgentState;
 use crate::config::TaskEntry;
 use crate::disk::paths::{RuntimePaths, StatePaths};
 use crate::harness::when::{self, CiSource, Verdict, WhenExpr, WindowReadings};
 use crate::ids::{HoldKind, TaskId};
+use crate::store::run::RunRecord;
 use crate::store::workflow_run::{OpenStep, Record, StepAgents, Work, waits_on_user};
 use crate::theme::fmt::{age_label, checkout_name, one_line};
 
@@ -335,11 +339,141 @@ pub fn run_in_progress<H>(
         .map(|(executing, since)| InProgress::Run { since, executing })
 }
 
-/// A room's condition readings, read once and shared by each task's observation.
-pub struct RoomReadings<'a> {
+/// Condition evaluation folded onto a task's timing, with the blocking detail and window resets.
+struct ConditionObservation {
+    timing: TaskTiming,
+    blocking: Option<BlockingTerm>,
+    unmet: Vec<String>,
+    resets: BTreeMap<String, Timestamp>,
+}
+
+/// Condition caches read once per room and shared across its condition tasks without
+/// duplicating `stamps` or `records`.
+struct ConditionReadings<'a> {
     source: Option<CiSource>,
     windows: WindowReadings<'a>,
     states: BTreeMap<String, when::WhenState>,
+}
+
+impl<'a> ConditionReadings<'a> {
+    fn new(runtime: Option<&'a RuntimePaths>, open: bool, now: Timestamp) -> Self {
+        Self {
+            source: runtime.filter(|_| open).map(CiSource::read),
+            windows: WindowReadings::new(runtime, now),
+            states: runtime.map(fire::last_when_states).unwrap_or_default(),
+        }
+    }
+
+    /// Task `name`'s condition, bound to `key`, read at `scope` under the freshness rule firing
+    /// applies.
+    fn verdict(
+        &self,
+        (key, name): (&str, &str),
+        entry: &TaskEntry,
+        scope: &Path,
+        expr: &WhenExpr,
+        (stamps, records): (&BTreeMap<String, Timestamp>, &TaskRecords),
+        now: Timestamp,
+    ) -> Verdict {
+        when::evaluate(
+            expr,
+            scope,
+            self.source.as_ref(),
+            entry.provider.as_ref(),
+            entry.account.as_ref(),
+            &self.windows,
+        )
+        .freshen(
+            expr,
+            scope,
+            self.source.as_ref(),
+            stamp(stamps, records, key, name).copied(),
+            Some(now),
+            true,
+        )
+    }
+
+    fn observe_blocking(
+        &self,
+        (key, name): (&str, &str),
+        entry: &TaskEntry,
+        scope: &Path,
+        timing: TaskTiming,
+        (stamps, records): (&BTreeMap<String, Timestamp>, &TaskRecords),
+        now: Timestamp,
+    ) -> ConditionObservation {
+        let Ok(ParsedTrigger {
+            trigger: Trigger::Condition { expr, .. },
+            ..
+        }) = timing.parsed()
+        else {
+            return ConditionObservation {
+                timing,
+                blocking: None,
+                unmet: Vec::new(),
+                resets: BTreeMap::new(),
+            };
+        };
+        let armed = matches!(timing.state(), TaskTimingState::NoOccurrence);
+        let verdict = self.verdict((key, name), entry, scope, expr, (stamps, records), now);
+        let blocking = (verdict.truth != Some(true))
+            .then(|| BlockingTerm::of(expr, &verdict, self.source.as_ref(), scope));
+        let mut unmet = Vec::new();
+        if blocking.is_some() {
+            for leaf in unmet_leaves(expr, &verdict) {
+                if !unmet.contains(&leaf.key) {
+                    unmet.push(leaf.key.clone());
+                }
+            }
+        }
+        // A fan-out task reads its worktrees, never `scope`, so the root's reasons are not its.
+        let unread = if entry.each_worktree {
+            BTreeMap::new()
+        } else {
+            verdict.unread_reasons(expr, scope, self.source.as_ref(), Some(now))
+        };
+        let no_forge = self.no_forge(expr, &unread, scope);
+        let resets = if armed && verdict.truth != Some(true) {
+            self.windows.resets(
+                expr,
+                entry.provider.as_ref(),
+                entry.account.as_ref(),
+                &verdict.readings,
+            )
+        } else {
+            BTreeMap::new()
+        };
+        let timing = timing
+            .with_condition(&verdict, stamp(&self.states, records, key, name), now)
+            .with_unread(unread, no_forge);
+        ConditionObservation {
+            timing,
+            blocking,
+            unmet,
+            resets,
+        }
+    }
+
+    /// The first unread key, in the condition's order, whose probe says its checkout has no
+    /// supported forge.
+    fn no_forge(
+        &self,
+        expr: &WhenExpr,
+        unread: &BTreeMap<String, String>,
+        scope: &Path,
+    ) -> Option<String> {
+        let source = self.source.as_ref()?;
+        expr.terms()
+            .map(|term| &term.key)
+            .filter(|key| unread.contains_key(*key))
+            .find(|key| source.probe_unread_reason(key, scope) == Some(when::UnreadReason::NoForge))
+            .cloned()
+    }
+}
+
+/// A room's condition readings, read once and shared by each task's observation.
+pub struct RoomReadings<'a> {
+    conditions: ConditionReadings<'a>,
     stamps: BTreeMap<String, Timestamp>,
     records: TaskRecords,
 }
@@ -363,40 +497,10 @@ impl<'a> RoomReadings<'a> {
     /// Forge readings come only from an open room's sidebar; `open` says whether one runs.
     pub fn new(runtime: Option<&'a RuntimePaths>, open: bool, now: Timestamp) -> Self {
         Self {
-            source: runtime.filter(|_| open).map(CiSource::read),
-            windows: WindowReadings::new(runtime, now),
-            states: runtime.map(fire::last_when_states).unwrap_or_default(),
+            conditions: ConditionReadings::new(runtime, open, now),
             stamps: runtime.map(fire::last_stamps).unwrap_or_default(),
             records: task_record::load().unwrap_or_default(),
         }
-    }
-
-    /// Task `name`'s condition, bound to `key`, read at `scope` under the freshness rule firing
-    /// applies.
-    fn verdict(
-        &self,
-        (key, name): (&str, &str),
-        entry: &TaskEntry,
-        scope: &Path,
-        expr: &WhenExpr,
-        now: Timestamp,
-    ) -> Verdict {
-        when::evaluate(
-            expr,
-            scope,
-            self.source.as_ref(),
-            entry.provider.as_ref(),
-            entry.account.as_ref(),
-            &self.windows,
-        )
-        .freshen(
-            expr,
-            scope,
-            self.source.as_ref(),
-            stamp(&self.stamps, &self.records, key, name).copied(),
-            Some(now),
-            true,
-        )
     }
 
     /// Task `name`'s `timing`, its record bound to `key`, with a condition trigger's reading
@@ -409,85 +513,16 @@ impl<'a> RoomReadings<'a> {
         timing: TaskTiming,
         now: Timestamp,
     ) -> TaskTiming {
-        self.observe_blocking((key, name), entry, scope, timing, now)
-            .0
-    }
-
-    /// When each window holding back the unmet condition `timing` observed for `entry` next
-    /// resets ([`WindowReadings::resets`]), on the windows its readings came from; a condition
-    /// not waiting or unknown has none.
-    pub fn resets(&self, entry: &TaskEntry, timing: &TaskTiming) -> BTreeMap<String, Timestamp> {
-        let (
-            Ok(ParsedTrigger {
-                trigger: Trigger::Condition { expr, .. },
-                ..
-            }),
-            TaskTimingState::Waiting { readings } | TaskTimingState::Unknown { readings },
-        ) = (timing.parsed(), timing.state())
-        else {
-            return BTreeMap::new();
-        };
-        self.windows.resets(
-            expr,
-            entry.provider.as_ref(),
-            entry.account.as_ref(),
-            &readings.into_iter().collect(),
-        )
-    }
-
-    fn observe_blocking(
-        &self,
-        (key, name): (&str, &str),
-        entry: &TaskEntry,
-        scope: &Path,
-        timing: TaskTiming,
-        now: Timestamp,
-    ) -> (TaskTiming, Option<BlockingTerm>, Vec<String>) {
-        let Ok(ParsedTrigger {
-            trigger: Trigger::Condition { expr, .. },
-            ..
-        }) = timing.parsed()
-        else {
-            return (timing, None, Vec::new());
-        };
-        let verdict = self.verdict((key, name), entry, scope, expr, now);
-        let blocking = (verdict.truth != Some(true))
-            .then(|| BlockingTerm::of(expr, &verdict, self.source.as_ref(), scope));
-        let mut unmet = Vec::new();
-        if blocking.is_some() {
-            for leaf in unmet_leaves(expr, &verdict) {
-                if !unmet.contains(&leaf.key) {
-                    unmet.push(leaf.key.clone());
-                }
-            }
-        }
-        // A fan-out task reads its worktrees, never `scope`, so the root's reasons are not its.
-        let unread = if entry.each_worktree {
-            BTreeMap::new()
-        } else {
-            verdict.unread_reasons(expr, scope, self.source.as_ref(), Some(now))
-        };
-        let no_forge = self.no_forge(expr, &unread, scope);
-        let timing = timing
-            .with_condition(&verdict, stamp(&self.states, &self.records, key, name), now)
-            .with_unread(unread, no_forge);
-        (timing, blocking, unmet)
-    }
-
-    /// The first unread key, in the condition's order, whose probe says its checkout has no
-    /// supported forge.
-    fn no_forge(
-        &self,
-        expr: &WhenExpr,
-        unread: &BTreeMap<String, String>,
-        scope: &Path,
-    ) -> Option<String> {
-        let source = self.source.as_ref()?;
-        expr.terms()
-            .map(|term| &term.key)
-            .filter(|key| unread.contains_key(*key))
-            .find(|key| source.probe_unread_reason(key, scope) == Some(when::UnreadReason::NoForge))
-            .cloned()
+        self.conditions
+            .observe_blocking(
+                (key, name),
+                entry,
+                scope,
+                timing,
+                (&self.stamps, &self.records),
+                now,
+            )
+            .timing
     }
 }
 
@@ -542,9 +577,18 @@ impl BlockingTerm {
     }
 }
 
-/// One task's verdict as the room's records state it.
+/// One task's timing, condition readings, active run, and attention verdict as the room's
+/// records state them.
 #[derive(Debug)]
-pub struct TaskReading {
+pub struct TaskReading<H = ()> {
+    /// The task's live record id, when bound.
+    pub id: Option<TaskId>,
+    /// The directory the task's fires run in (its `dir`, else the room root).
+    pub run_dir: PathBuf,
+    /// Parsed trigger, arm state, next timestamp, condition count, and unread reasons.
+    pub timing: TaskTiming,
+    /// When each window holding back an unmet condition next resets.
+    pub resets: BTreeMap<String, Timestamp>,
     /// The cause that puts the task under NEEDS YOU, with its reason.
     pub attention: Option<(Attention, String)>,
     /// Whether the task has fired, by the rule DONE uses.
@@ -556,8 +600,257 @@ pub struct TaskReading {
     pub unmet: Vec<String>,
     /// The fire mark that holds a fired task's checkout.
     pub launch: Option<FireMark>,
-    /// Relative wording for the task's next fire once any condition trigger is observed.
-    pub next_fire: Option<String>,
+    /// Active run holding a lock or executing a live workflow run.
+    pub in_progress: Option<InProgress<H>>,
+    /// Consecutive failure count from the live task record.
+    pub strikes: u32,
+    /// Live watcher process id for a watched command task.
+    pub watcher_pid: Option<u32>,
+    /// Whether a watched command task's watcher is missing past grace with no terminal verdict.
+    pub watcher_lost: bool,
+}
+
+/// Per-task inputs supplied by the caller to [`RoomReader::evaluate`].
+pub struct TaskInput<'a, H = ()> {
+    /// The task's folded run-log stats for this room, if any.
+    pub stats: Option<&'a LoopRunStats>,
+    /// Held run-lock info from the caller's lock probe (`None` when no lock is held).
+    pub lock: Option<H>,
+}
+
+struct RoomStepAgents {
+    runs: Vec<RunRecord>,
+    agents: Arc<Vec<AgentState>>,
+}
+
+impl RoomStepAgents {
+    fn read(state: Option<&StatePaths>, runtime: Option<&RuntimePaths>) -> Self {
+        let Some(state) = state else {
+            return Self {
+                runs: Vec::new(),
+                agents: Arc::default(),
+            };
+        };
+        // The snapshot lives in the runtime domain the caller names, which `state` may not be
+        // bound to.
+        let agents = {
+            let mut state = state.clone();
+            if let Some(runtime) = runtime {
+                state.bind_runtime_checkpoint(runtime);
+            }
+            crate::store::snapshot::read_fresh_latest(&state)
+                .map(|mut snapshot| {
+                    crate::store::raised::attach(&mut snapshot.agents, &state);
+                    snapshot.agents
+                })
+                .unwrap_or_default()
+        };
+        let runs = crate::store::run::list(&state.runs_dir).unwrap_or_default();
+        Self { runs, agents }
+    }
+
+    fn step_agents(&self) -> StepAgents<'_> {
+        StepAgents::new(&self.runs, &self.agents)
+    }
+}
+
+/// Room-scoped read-only state reused across every task evaluated in one room, or built for
+/// a single task. Fire stamps, condition caches, workflow runs, and step agents load lazily at
+/// most once.
+pub struct RoomReader<'a> {
+    root: &'a Path,
+    state: Option<&'a StatePaths>,
+    runtime: Option<&'a RuntimePaths>,
+    records: &'a TaskRecords,
+    open: bool,
+    now: &'a ZonedDateTime,
+    stamps: OnceCell<BTreeMap<String, Timestamp>>,
+    conditions: OnceCell<ConditionReadings<'a>>,
+    workflows: OnceCell<Vec<Record>>,
+    agents: OnceCell<RoomStepAgents>,
+}
+
+impl<'a> RoomReader<'a> {
+    pub fn new(
+        root: &'a Path,
+        state: Option<&'a StatePaths>,
+        runtime: Option<&'a RuntimePaths>,
+        records: &'a TaskRecords,
+        open: bool,
+        now: &'a ZonedDateTime,
+    ) -> Self {
+        Self {
+            root,
+            state,
+            runtime,
+            records,
+            open,
+            now,
+            stamps: OnceCell::new(),
+            conditions: OnceCell::new(),
+            workflows: OnceCell::new(),
+            agents: OnceCell::new(),
+        }
+    }
+
+    /// The room's workflow runs, listed at most once per reader.
+    pub fn workflows(&self) -> &[Record] {
+        self.workflows
+            .get_or_init(|| self.state.map(list_runs).unwrap_or_default())
+    }
+
+    /// The room's supervised runs and snapshot agents for workflow asking checks, read at most
+    /// once per reader.
+    pub fn step_agents(&self) -> StepAgents<'_> {
+        self.agents
+            .get_or_init(|| RoomStepAgents::read(self.state, self.runtime))
+            .step_agents()
+    }
+
+    /// Evaluate one task's timing, condition readings, active run, and attention verdict against
+    /// this room's read-only state and the caller-supplied `input`.
+    pub fn evaluate<H>(
+        &self,
+        name: &str,
+        task: &LoadedTask,
+        input: TaskInput<'_, H>,
+    ) -> TaskReading<H> {
+        let entry = task.entry();
+        let run_dir = entry
+            .dir
+            .as_ref()
+            .map(|_| entry.run_dir())
+            .unwrap_or_else(|| self.root.to_path_buf());
+        let scope = entry
+            .dir
+            .as_ref()
+            .map_or_else(|| self.root.to_path_buf(), |_| when_scope(entry));
+        let key = task.key_for_root(name, self.root);
+        let record = self.records.live(&key);
+        let id = record.map(|(id, _)| id);
+        let stamps = self
+            .stamps
+            .get_or_init(|| self.runtime.map(fire::last_stamps).unwrap_or_default());
+        let timing = TaskTiming::evaluate(
+            task.trigger(),
+            task.source(),
+            stamp(stamps, self.records, &key, name).copied(),
+            record.and_then(|(_, record)| record.arming.as_ref()),
+            self.now,
+        );
+        let ConditionObservation {
+            timing,
+            blocking,
+            unmet,
+            resets,
+        } = if timing
+            .parsed()
+            .is_ok_and(|parsed| matches!(parsed.trigger, Trigger::Condition { .. }))
+        {
+            let conditions = self.conditions.get_or_init(|| {
+                ConditionReadings::new(self.runtime, self.open, self.now.timestamp())
+            });
+            conditions.observe_blocking(
+                (&key, name),
+                entry,
+                &scope,
+                timing,
+                (stamps, self.records),
+                self.now.timestamp(),
+            )
+        } else {
+            ConditionObservation {
+                timing,
+                blocking: None,
+                unmet: Vec::new(),
+                resets: BTreeMap::new(),
+            }
+        };
+        let acting = input
+            .stats
+            .and_then(|stats| stats.acting.as_ref())
+            .filter(|acting| since_wait_armed(Some(entry), acting.record.at));
+        let exit = acting.and_then(|acting| acting.record.exit_label());
+        let launch = self.records.launched(entry, &key, &run_dir);
+        let fired = fired(task, launch);
+        let watcher_pid = entry
+            .watch
+            .is_some()
+            .then(|| {
+                self.runtime
+                    .and_then(|runtime| signal::watcher_info(runtime, name).ok().flatten())
+            })
+            .flatten()
+            .map(|info| info.pid);
+        let watcher_lost = super::watch_lost(
+            self.state,
+            name,
+            entry,
+            watcher_pid.is_some(),
+            self.now.timestamp(),
+        );
+        let workflows = self.workflows();
+        let in_progress = run_in_progress(
+            input.lock,
+            workflows,
+            id,
+            acting.map(|acting| acting.record.at),
+        );
+        let strikes = record.map_or(0, |(_, record)| record.strikes);
+        let facts = Facts {
+            holds: capacity_waits(workflows, id)
+                .filter_map(|(_, _, step)| Hold::of_step(step))
+                .collect(),
+            task: Some(TaskFacts {
+                task,
+                timing: Some(&timing),
+                checkout: entry.dir.as_ref().map(|_| run_dir.as_path()),
+                fired,
+                in_progress: in_progress.is_some(),
+                disabled: matches!(timing.arm_state(), ArmState::Disabled(_)),
+                last_failed: acting.is_some_and(|acting| acting.polarity != RunPolarity::Good),
+                exit: exit.as_deref(),
+                strikes,
+                watcher_lost,
+                you: false,
+            }),
+        };
+        let mut attention = decide(&facts);
+        if parked_overrides(attention.as_ref().map(|(cause, _)| *cause))
+            && let Some(id) = id
+            && workflows
+                .iter()
+                .any(|run| run.ended.is_none() && started_by(run, id))
+        {
+            let step_agents = self.step_agents();
+            let mut waiting = workflows
+                .iter()
+                .filter(|run| started_by(run, id))
+                .filter_map(|run| Some((run, run.open.get(&waits_on_user(run, &step_agents)?)?)));
+            if let Some((run, step)) = waiting.next() {
+                let (text, tail) = parked_words(
+                    waiting_summary(run, step, self.now.timestamp()),
+                    waiting.count(),
+                );
+                attention = Some((Attention::Parked, format!("{text} {tail}")));
+            }
+        }
+        TaskReading {
+            id: id.cloned(),
+            run_dir,
+            timing,
+            resets,
+            attention,
+            fired,
+            blocking,
+            unmet,
+            launch: launch.filter(|_| fired).cloned(),
+            in_progress,
+            strikes,
+            watcher_pid,
+            watcher_lost,
+        }
+    }
 }
 
 /// The facts a reader cannot take from the room's paths.
@@ -606,115 +899,26 @@ pub fn read_catalog(
         .iter()
         .map(|(name, _)| name.as_str())
         .collect::<Vec<_>>();
-    let stamps = fire::last_stamps(runtime);
     let records = task_record::load().unwrap_or_default();
-    let readings = RoomReadings::new(Some(runtime), open, now.timestamp());
-    let workflows = list_runs(state);
-    // The snapshot lives in the runtime domain the caller names, which `state` may not be bound to.
-    let snapshot = {
-        let mut state = state.clone();
-        state.bind_runtime_checkpoint(runtime);
-        crate::store::snapshot::read_fresh_latest(&state).map(|mut snapshot| {
-            crate::store::raised::attach(&mut snapshot.agents, &state);
-            snapshot
-        })
-    };
-    let supervised = crate::store::run::list(&state.runs_dir).unwrap_or_default();
-    let step_agents = StepAgents::new(
-        &supervised,
-        snapshot
-            .as_ref()
-            .map_or(&[], |snapshot| &snapshot.agents[..]),
-    );
+    let reader = RoomReader::new(root, Some(state), Some(runtime), &records, open, now);
     let running = run_lock::held_tasks(runtime, &records, &names).unwrap_or_default();
     tasks
         .into_iter()
         .map(|(name, task)| {
-            let entry = task.entry();
-            let run_dir = entry
-                .dir
-                .as_ref()
-                .map(|_| entry.run_dir())
-                .unwrap_or_else(|| root.to_path_buf());
-            let scope = entry
-                .dir
-                .as_ref()
-                .map_or_else(|| root.to_path_buf(), |_| when_scope(entry));
-            let key = task.key_for_root(name, root);
-            let record = records.live(&key);
-            let id = record.map(|(id, _)| id);
-            let timing = TaskTiming::evaluate(
-                task.trigger(),
-                task.source(),
-                stamp(&stamps, &records, &key, name).copied(),
-                record.and_then(|(_, record)| record.arming.as_ref()),
-                now,
+            let reading = reader.evaluate(
+                name,
+                task,
+                TaskInput {
+                    stats: stats.get(name),
+                    lock: running.contains(name.as_str()).then_some(()),
+                },
             );
-            let (timing, blocking, unmet) =
-                readings.observe_blocking((&key, name), entry, &scope, timing, now.timestamp());
-            let acting = stats
-                .get(name)
-                .and_then(|stats| stats.acting.as_ref())
-                .filter(|acting| since_wait_armed(Some(entry), acting.record.at));
-            let exit = acting.and_then(|acting| acting.record.exit_label());
-            let launch = records.launched(entry, &key, &run_dir);
-            let fired = fired(task, launch);
-            let watcher_live = entry.watch.is_some()
-                && signal::watcher_info(runtime, name).ok().flatten().is_some();
-            let watcher_lost =
-                super::watch_lost(Some(state), name, entry, watcher_live, now.timestamp());
-            let facts = Facts {
-                holds: capacity_waits(&workflows, id)
-                    .filter_map(|(_, _, step)| Hold::of_step(step))
-                    .collect(),
-                task: Some(TaskFacts {
-                    task,
-                    timing: Some(&timing),
-                    checkout: entry.dir.as_ref().map(|_| run_dir.as_path()),
-                    fired,
-                    in_progress: run_in_progress(
-                        running.contains(name.as_str()).then_some(()),
-                        &workflows,
-                        id,
-                        acting.map(|acting| acting.record.at),
-                    )
-                    .is_some(),
-                    disabled: matches!(timing.arm_state(), ArmState::Disabled(_)),
-                    last_failed: acting.is_some_and(|acting| acting.polarity != RunPolarity::Good),
-                    exit: exit.as_deref(),
-                    strikes: record.map_or(0, |(_, record)| record.strikes),
-                    watcher_lost,
-                    you: false,
-                }),
-            };
-            let mut attention = decide(&facts);
-            if parked_overrides(attention.as_ref().map(|(cause, _)| *cause)) {
-                let mut waiting = workflows
-                    .iter()
-                    .filter(|run| id.is_some_and(|id| started_by(run, id)))
-                    .filter_map(|run| {
-                        Some((run, run.open.get(&waits_on_user(run, &step_agents)?)?))
-                    });
-                if let Some((run, step)) = waiting.next() {
-                    let (text, tail) =
-                        parked_words(waiting_summary(run, step, now.timestamp()), waiting.count());
-                    attention = Some((Attention::Parked, format!("{text} {tail}")));
-                }
-            }
-            let reading = TaskReading {
-                attention,
-                fired,
-                blocking,
-                unmet,
-                launch: launch.filter(|_| fired).cloned(),
-                next_fire: timing.next_fire_text(now.timestamp()),
-            };
             (name.clone(), reading)
         })
         .collect()
 }
 
-/// The room's workflow runs, listed once per [`read_room`] call.
+/// The room's workflow runs, listed once per [`RoomReader`].
 fn list_runs(state: &StatePaths) -> Vec<Record> {
     #[cfg(test)]
     tests::RUN_LISTINGS.set(tests::RUN_LISTINGS.get() + 1);
