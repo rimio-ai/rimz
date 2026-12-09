@@ -139,7 +139,7 @@ A provider turn error becomes an `Error` entry when a hook decodes it (`HookOutp
 
 ### What the origin guarantee covers
 
-The guarantee covers recorded message and run origins, not raw keystrokes. `rimz pane send` carries no message record by design, and its caller is the author. One launch path falls outside it: an agent-launched peer whose adapter lacks a native turn-start or turn-end hook (`harness::run::peer_can_report`) gets no launch-prompt run, so nothing accounts for its launch text and it is recorded as a human prompt.
+The guarantee covers recorded message and run origins, not raw keystrokes. `rimz pane send` carries no message record by design, and its caller is the author. One launch path falls outside it: an agent-launched peer whose adapter lacks native `turn_started` or `turn_ended` (`Capabilities::native_signals`, read by `harness::run::peer_can_report`) gets no launch-prompt run, so nothing accounts for its launch text and it is recorded as a human prompt.
 
 ## Causality
 

@@ -10,7 +10,7 @@ A plugin registers a kind. [Markdown definitions](../../reference/definitions.md
 
 | File | Owns |
 | --- | --- |
-| [`mod.rs`](../../../crates/rimz/src/agents/adapters/plugin/mod.rs) | `PluginAdapter`, its capability impls, and spec derivation (`build_descriptor`, `derive_coverage`, `derive_user_coverage`, `derive_lifecycle_hooks`) |
+| [`mod.rs`](../../../crates/rimz/src/agents/adapters/plugin/mod.rs) | `PluginAdapter`, its capability impls, and spec derivation (`build_descriptor`, `derive_turn_lifecycle`, `derive_coverage`, `derive_user_coverage`, `derive_lifecycle_hooks`) |
 | [`manifest.rs`](../../../crates/rimz/src/agents/adapters/plugin/manifest.rs) | `PluginManifest` schema, `validate`, `valid_kind`, bundle-relative path resolution |
 | [`load.rs`](../../../crates/rimz/src/agents/adapters/plugin/load.rs) | `plugins_root`, the directory scan, `LoadedPlugins`, the process cache `loaded()`, doctor diagnostics |
 | [`protocol.rs`](../../../crates/rimz/src/agents/adapters/plugin/protocol.rs) | protocol-1 `Envelope`, `CANONICAL_EVENTS`, `CanonicalEvent::normalize` |
@@ -34,6 +34,8 @@ The result is `LoadedPlugins`: the valid `definitions`, one `PluginLoadError` pe
 
 `loaded()` runs the load once per process behind a `OnceLock` and logs one warning per rejected manifest. `registry::all_definitions()` chains `BUILTINS` with `loaded().definitions`, so a valid plugin reaches every consumer that resolves agents through the registry, with no plugin-specific branch. `rimz agents register --check` and `rimz agents check` call `load_from_root` directly and get a fresh load.
 
+Test and `testkit` builds add one step to `registry::find_definition`, and so to `registry::spec_by_kind`: after `BUILTINS` it checks a thread-local overlay before `loaded()`. `registry::overlay_test_plugins` loads manifests from a temporary root through `load_from_root` and serves their definitions on the calling thread until the returned guard drops, so a unit test pins a kind-keyed reader with a plugin without touching `agents.d`. `registry::overlay_standard_test_plugins` loads the shared full (`testbot`) and minimal (`minimalbot`) manifests.
+
 The once-per-process load means a long-lived process keeps the plugin set it saw at its first registry read. A bundle that is added, fixed, or broken later reaches that process only after it restarts. Short-lived commands, such as each `rimz hooks feed`, see the change at once, and the drainer's apply children see it from the next child it starts ([the hook path](./adapter.md#the-hook-path)).
 
 A plugin's spec must outlive the process like a built-in's `static` spec, because `AgentDefinition` and `AgentSpec` hold `&'static` references. `build_adapter` therefore leaks the manifest, the bundle path, the spec, and every derived string and slice. The leak happens once per load, including for a manifest that step 4 rejects, so its size is bounded by machine configuration. Live manifest reload would need the registry to move to owned shared values, as the comment on `build_adapter` says.
@@ -49,6 +51,10 @@ A plugin's spec must outlive the process like a built-in's `static` spec, becaus
 | `plan_label` | `TitleCaseOnly` |
 | `plan_capacities` | none |
 | `tool_rules`, `host_skills` | `Unsupported` |
+| `capabilities.turn_lifecycle` | `Ready` when `emits` includes `session_start`, `turn_start`, and `turn_end`; otherwise `Unavailable { reason }` naming the missing events and `<dir>/agent.toml` |
+| `capabilities.native_signals` | each of `turn_started`, `turn_ended`, `tool_used`, `awaiting_input`, and `compaction_ended` is true when its canonical event (`turn_start`, `turn_end`, `tool_use`, `awaiting_input`, `compaction_end`) is in `emits` |
+| `capabilities.observes_compaction` | true when `emits` includes both `compaction_start` and `compaction_end` |
+| `capabilities.reads_live_context` | true when `[capabilities].context-usage` is true or `emits` includes `context` |
 | `capabilities.native_ask_ui`, `registers_lazily`, `reports_start_on_resume` | from `[capabilities]` |
 | `capabilities.direct_account_usage` | true when an account probe is declared |
 | `capabilities.local_session_discovery` | `Unsupported` |
@@ -66,7 +72,7 @@ The installation, runtime-control, session, and transcript capability traits are
 
 ### Declared coverage
 
-`derive_coverage`, `derive_lifecycle_hooks`, and `derive_user_coverage` compute both coverage matrices from `emits`, the capability flags, and which probes are declared. The published claims therefore follow the bundle and cannot drift from it. The reference's [coverage table](../../reference/agent-plugins.md#coverage-and-doctor) lists the condition for each concern. The code adds these details:
+`derive_coverage`, `derive_lifecycle_hooks`, and `derive_user_coverage` compute both coverage matrices from `emits`, the capability flags, the declared probes, and the derived lifecycle facts on `capabilities` (`turn_lifecycle`, `observes_compaction`, `reads_live_context`). The published claims therefore follow the bundle and cannot drift from it. The reference's [coverage table](../../reference/agent-plugins.md#coverage-and-doctor) lists the condition for each concern. The code adds these details:
 
 - A concern is `Wired` when its condition holds and `Unsupported` otherwise, and an unsupported `turn_lifecycle` names the missing canonical events and the bundle's `agent.toml`. `idle_notification` is the one exception: it is always `Partial`, through `turn_end` and the stall window.
 - `answer`, `launch_reminders`, `background_parking`, `background_shells`, `hook_install`, `tool_stats`, and `remote_control` are always `Unsupported`. The `hook_install` reason names the bundle's setup doc.
