@@ -404,6 +404,7 @@ pub(super) struct QuerySlots {
     pub(super) effort: Option<String>,
     pub(super) fast: Option<bool>,
     pub(super) place_is_cwd: bool,
+    pub(super) overrides_model: bool,
 }
 
 /// Resolved field values for one New-mode draft, shared between form projection and pickers.
@@ -414,6 +415,7 @@ pub(super) struct DraftSummary {
     pub(super) effective_provider: String,
     pub(super) harness: Option<String>,
     pub(super) effort_status: EffortAuthority,
+    pub(super) explicit_effort: Option<String>,
     pub(super) effective_effort: Option<String>,
     pub(super) baseline_effort: Option<String>,
     pub(super) supports_fast: bool,
@@ -610,6 +612,7 @@ pub(super) fn resolve_new_draft(input: &ResolveInput<'_>) -> NewDraftView {
                 effort: typed_slots.effort.map(str::to_owned),
                 fast: typed_slots.fast,
                 place_is_cwd: matches!(typed_slots.place, Some(DraftPlace::Cwd(_))),
+                overrides_model: typed_slots.model.is_some() || typed_slots.tier.is_some(),
             };
             let merged = merge_with_row_and_opener(
                 typed_draft,
@@ -772,23 +775,23 @@ fn merge_with_row_and_opener(
                 query = set_flag(&query, Slot::Tier, Some(&tier_str));
                 dirty = true;
             }
+            if slots.effort.is_none()
+                && let Some(effort) = row_key.effort()
+            {
+                query = set_flag(&query, Slot::Effort, Some(effort));
+                dirty = true;
+            }
+            if slots.fast.is_none()
+                && let Some(fast) = row_key.fast()
+            {
+                query = set_flag(&query, Slot::Fast, Some(fast_flag(fast)));
+                dirty = true;
+            }
         }
         if slots.harness.is_none()
             && let Some(harness) = row_key.harness()
         {
             query = set_flag(&query, Slot::Harness, Some(harness));
-            dirty = true;
-        }
-        if slots.effort.is_none()
-            && let Some(effort) = row_key.effort()
-        {
-            query = set_flag(&query, Slot::Effort, Some(effort));
-            dirty = true;
-        }
-        if slots.fast.is_none()
-            && let Some(fast) = row_key.fast()
-        {
-            query = set_flag(&query, Slot::Fast, Some(fast_flag(fast)));
             dirty = true;
         }
         if slots.mode.is_none()
@@ -968,6 +971,7 @@ fn project_effort(
     catalog: &ModelCatalog,
     profile: &Profile,
     row_key: Option<&CombinationKey>,
+    overrides_model: bool,
     fields: &ResolvedFields,
     described_model: Option<&ModelEntry>,
     preview_outcome: Option<&PreviewOutcome>,
@@ -983,7 +987,7 @@ fn project_effort(
     let status = described_model.map_or(EffortAuthority::Unchecked, |d| d.effort.status);
     let baseline = if status == EffortAuthority::None {
         None
-    } else if let Some(row_eff) = row_key.and_then(|key| key.effort()) {
+    } else if !overrides_model && let Some(row_eff) = row_key.and_then(|key| key.effort()) {
         Some(row_eff.to_owned())
     } else if model_is_profiles_own && !profile.effort.is_empty() {
         Some(profile.effort.clone())
@@ -1265,6 +1269,7 @@ fn project_form_and_strip(
         catalog,
         profile,
         input.selected.row_key(),
+        query_slots.overrides_model,
         fields,
         described_model.as_ref(),
         preview_outcome,
@@ -1436,6 +1441,7 @@ fn project_form_and_strip(
         effective_provider,
         harness: fields.harness.clone(),
         effort_status: effort.status,
+        explicit_effort: fields.effort.clone(),
         effective_effort,
         baseline_effort: effort.baseline,
         supports_fast,

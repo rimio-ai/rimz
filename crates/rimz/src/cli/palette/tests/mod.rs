@@ -6990,3 +6990,168 @@ fn recent_entry_ids_are_distinct_for_colliding_display_text() {
     let entries = state.entries();
     assert_ne!(entries[0].id, entries[1].id);
 }
+
+#[test]
+fn model_override_on_recent_drops_or_preserves_inherited_effort_and_fast() {
+    use rimz::config::{CombinationFields, CombinationKey};
+
+    let opus_xhigh = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("opus".to_owned()),
+        effort: Some("xhigh".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let opus_fast = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("opus".to_owned()),
+        fast: Some(true),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+
+    let make_history = |key: CombinationKey| FoldedHistory {
+        pins: Vec::new(),
+        recents: vec![RecentRow {
+            key: key.clone(),
+            member_keys: vec![key],
+            pinned: false,
+            stats: None,
+        }],
+        config_path: "~/.rimz/config.toml".to_owned(),
+        load_notice: None,
+    };
+
+    let mut drop_effort = picker_test_state(None, make_history(opus_xhigh.clone()));
+    drop_effort.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut drop_effort, "carbon");
+    drop_effort.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let drop_effort_args = drop_effort.selected_action().expect("action").args;
+    assert!(
+        !drop_effort_args.iter().any(|arg| arg == "--effort"),
+        "picking carbon on opus·xhigh recent must drop inherited --effort: {drop_effort_args:?}"
+    );
+    assert!(
+        drop_effort_args
+            .windows(2)
+            .any(|w| w == ["--model", "carbon"])
+    );
+    assert_eq!(
+        drop_effort.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "carbon does not take xhigh; effort is its default, high".to_owned(),
+        })
+    );
+
+    let mut drop_fast = picker_test_state(None, make_history(opus_fast.clone()));
+    drop_fast.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut drop_fast, "neon");
+    drop_fast.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let drop_fast_args = drop_fast.selected_action().expect("action").args;
+    assert!(
+        !drop_fast_args.iter().any(|arg| arg == "--fast"),
+        "picking neon on fast recent must drop inherited --fast: {drop_fast_args:?}"
+    );
+    assert!(drop_fast_args.windows(2).any(|w| w == ["--model", "neon"]));
+    assert_eq!(
+        drop_fast.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "antigravity has no fast mode; --fast removed".to_owned(),
+        })
+    );
+
+    let mut typed_effort = picker_test_state(None, make_history(opus_xhigh.clone()));
+    press_text(&mut typed_effort, "brain --effort xhigh");
+    typed_effort.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut typed_effort, "carbon");
+    typed_effort.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let typed_effort_args = typed_effort.selected_action().expect("action").args;
+    assert!(
+        !typed_effort_args.iter().any(|arg| arg == "--effort"),
+        "picking carbon after typed --effort xhigh on opus·xhigh recent must drop --effort: {typed_effort_args:?}"
+    );
+    assert_eq!(
+        typed_effort.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "carbon does not take xhigh; effort is its default, high".to_owned(),
+        })
+    );
+
+    let mut keep_effort = picker_test_state(None, make_history(opus_xhigh.clone()));
+    keep_effort.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut keep_effort, "neon");
+    keep_effort.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let keep_effort_args = keep_effort.selected_action().expect("action").args;
+    assert!(
+        keep_effort_args
+            .windows(2)
+            .any(|w| w == ["--model", "neon"]),
+        "expected --model neon: {keep_effort_args:?}"
+    );
+    assert!(
+        keep_effort_args
+            .windows(2)
+            .any(|w| w == ["--effort", "xhigh"]),
+        "picking neon on opus·xhigh recent must preserve --effort xhigh: {keep_effort_args:?}"
+    );
+    assert_eq!(keep_effort.active_notice(), None);
+
+    let mut keep_fast = picker_test_state(None, make_history(opus_fast.clone()));
+    keep_fast.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut keep_fast, "sonnet");
+    keep_fast.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let keep_fast_args = keep_fast.selected_action().expect("action").args;
+    assert!(
+        keep_fast_args
+            .windows(2)
+            .any(|w| w == ["--model", "sonnet"]),
+        "expected --model sonnet: {keep_fast_args:?}"
+    );
+    assert!(
+        keep_fast_args.iter().any(|arg| arg == "--fast"),
+        "picking sonnet on fast recent must preserve --fast: {keep_fast_args:?}"
+    );
+    assert_eq!(keep_fast.active_notice(), None);
+
+    let mut hand_typed = picker_test_state(None, make_history(opus_xhigh));
+    press_text(&mut hand_typed, "brain --model carbon");
+    let hand_typed_args = hand_typed.selected_action().expect("action").args;
+    assert!(
+        !hand_typed_args.iter().any(|arg| arg == "--effort"),
+        "hand-typed --model carbon on opus·xhigh recent must not inherit --effort: {hand_typed_args:?}"
+    );
+
+    let mut hand_typed_fast = picker_test_state(None, make_history(opus_fast));
+    press_text(&mut hand_typed_fast, "brain --model neon");
+    let hand_typed_fast_args = hand_typed_fast.selected_action().expect("action").args;
+    assert!(
+        !hand_typed_fast_args.iter().any(|arg| arg == "--fast"),
+        "hand-typed --model neon on fast recent must not inherit --fast: {hand_typed_fast_args:?}"
+    );
+}
+
+#[test]
+fn confirming_current_model_under_harness_keeps_model_flag() {
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brainstormer --harness claude --model opus");
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+
+    let args = state.selected_action().expect("action").args;
+    assert!(
+        args.windows(2).any(|w| w == ["--harness", "claude"]),
+        "expected --harness claude: {args:?}"
+    );
+    assert!(
+        args.windows(2).any(|w| w == ["--model", "opus"]),
+        "confirming checked model under --harness must keep --model opus: {args:?}"
+    );
+    assert!(
+        state.query.contains("--model opus"),
+        "query: {}",
+        state.query
+    );
+}

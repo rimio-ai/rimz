@@ -1262,11 +1262,12 @@ fn build_mode_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) 
 }
 
 fn build_fast_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) -> PickerView {
-    let show_default = ctx
-        .selected_row
-        .row_key()
-        .and_then(|key| key.fast())
-        .is_none();
+    let show_default = ctx.summary.query_slots.overrides_model
+        || ctx
+            .selected_row
+            .row_key()
+            .and_then(|key| key.fast())
+            .is_none();
     let items = [
         (None, "profile default", ""),
         (Some(true), "on", fast_flag(true)),
@@ -1352,49 +1353,57 @@ pub(super) fn apply_choice_to_query(
                     (!row_has_tier && !profile.model.is_empty())
                         .then(|| fold_model_name(catalog, &profile.model))
                 });
-            if !row_has_tier && row_baseline == Some(folded) {
-                raw = set_flag(&raw, Slot::Model, None);
-            } else {
+            let model_written =
+                row_has_tier || row_baseline != Some(folded) || ctx.summary.harness.is_some();
+            if model_written {
                 raw = set_flag(&raw, Slot::Model, Some(name));
+            } else {
+                raw = set_flag(&raw, Slot::Model, None);
             }
             if let Some(tier) = ctx.summary.query_slots.tier {
                 raw = set_flag(&raw, Slot::Tier, None);
                 notices.push(format!("--tier {tier} replaced by --model {name}"));
             }
-            apply_model_pick_removals(&mut raw, &mut notices, ctx, profile, name);
+            apply_model_pick_removals(&mut raw, &mut notices, ctx, profile, name, model_written);
         }
         PickerChoice::ModelReset => {
             raw = set_flag(&raw, Slot::Model, None);
-            match profile.tier {
+            let tier_written = match profile.tier {
                 Some(tier)
                     if row_key.is_some_and(|k| k.model().is_some() || k.tier() != Some(tier)) =>
                 {
                     let tier_str = tier.to_string();
                     raw = set_flag(&raw, Slot::Tier, Some(&tier_str));
+                    true
                 }
                 _ => {
                     raw = set_flag(&raw, Slot::Tier, None);
+                    false
                 }
-            }
-            if let Some(fast_on) = ctx.summary.query_slots.fast {
-                let resolved = resolve_provider_and_fast(
-                    profile,
-                    catalog,
-                    None,
-                    profile.tier,
-                    ctx.summary.harness.as_deref(),
-                );
-                if !resolved.supports_fast {
-                    raw = set_flag(&raw, Slot::Fast, None);
-                    let flag = fast_flag(fast_on);
-                    let prov = if resolved.provider.is_empty() {
-                        "this provider"
-                    } else {
-                        resolved.provider.as_str()
-                    };
-                    notices.push(format!("{prov} has no fast mode; {flag} removed"));
-                }
-            }
+            };
+            let resolved = resolve_provider_and_fast(
+                profile,
+                catalog,
+                None,
+                profile.tier,
+                ctx.summary.harness.as_deref(),
+            );
+            let fallback_label = profile
+                .tier
+                .map(|tier| format!("tier {tier}"))
+                .unwrap_or_else(|| resolved.provider.clone());
+            let target_label = resolved
+                .described
+                .as_ref()
+                .map_or(fallback_label.as_str(), |d| d.name.as_str());
+            apply_resolved_pick_removals(
+                &mut raw,
+                &mut notices,
+                ctx,
+                &resolved,
+                target_label,
+                tier_written,
+            );
         }
         PickerChoice::Effort(level) => {
             if ctx.summary.baseline_effort.as_deref() == Some(level.as_str()) {
@@ -1464,7 +1473,9 @@ pub(super) fn apply_choice_to_query(
             raw = set_flag(&raw, Slot::Mode, flag);
         }
         PickerChoice::Fast(fast) => {
-            let row_fast = row_key.and_then(|k| k.fast());
+            let row_fast = (!ctx.summary.query_slots.overrides_model)
+                .then(|| row_key.and_then(|k| k.fast()))
+                .flatten();
             let flag = match fast {
                 Some(v) if row_fast != Some(*v) => Some(fast_flag(*v)),
                 _ => None,
@@ -1489,6 +1500,7 @@ fn apply_model_pick_removals(
     ctx: &PickerContext<'_>,
     profile: &Profile,
     model_name: &str,
+    model_written: bool,
 ) {
     let resolved = resolve_provider_and_fast(
         profile,
@@ -1497,47 +1509,65 @@ fn apply_model_pick_removals(
         None,
         ctx.summary.harness.as_deref(),
     );
+    apply_resolved_pick_removals(raw, notices, ctx, &resolved, model_name, model_written);
+}
 
-    if let Some(effort) = ctx.summary.query_slots.effort.as_deref()
-        && let Some(described) = resolved.described.as_ref()
-    {
-        match described.effort.status {
-            EffortAuthority::None => {
-                *raw = set_flag(raw, Slot::Effort, None);
-                notices.push(format!(
-                    "{model_name} takes no effort; --effort {effort} removed"
-                ));
-            }
-            EffortAuthority::Authoritative => {
-                let accepted = described.effort.levels.iter().any(|l| l == effort)
-                    || (effort == "max" && described.effort.max_runs_as.is_some());
-                if !accepted {
+fn apply_resolved_pick_removals(
+    raw: &mut String,
+    notices: &mut Vec<String>,
+    ctx: &PickerContext<'_>,
+    resolved: &super::launch::ProviderResolution,
+    model_name: &str,
+    model_written: bool,
+) {
+    if let Some(effort) = ctx.summary.explicit_effort.as_deref() {
+        let mut removed = false;
+        if let Some(described) = resolved.described.as_ref() {
+            match described.effort.status {
+                EffortAuthority::None => {
                     *raw = set_flag(raw, Slot::Effort, None);
-                    match described.effort.default.as_deref() {
-                        Some(def) => notices.push(format!(
-                            "{model_name} does not take {effort}; effort is its default, {def}"
-                        )),
-                        None => notices.push(format!(
-                            "{model_name} does not take {effort}; --effort {effort} removed"
-                        )),
+                    notices.push(format!(
+                        "{model_name} takes no effort; --effort {effort} removed"
+                    ));
+                    removed = true;
+                }
+                EffortAuthority::Authoritative => {
+                    let accepted = described.effort.levels.iter().any(|l| l == effort)
+                        || (effort == "max" && described.effort.max_runs_as.is_some());
+                    if !accepted {
+                        *raw = set_flag(raw, Slot::Effort, None);
+                        match described.effort.default.as_deref() {
+                            Some(def) => notices.push(format!(
+                                "{model_name} does not take {effort}; effort is its default, {def}"
+                            )),
+                            None => notices.push(format!(
+                                "{model_name} does not take {effort}; --effort {effort} removed"
+                            )),
+                        }
+                        removed = true;
                     }
                 }
+                EffortAuthority::Unchecked => {}
             }
-            EffortAuthority::Unchecked => {}
+        }
+        if !removed && model_written && ctx.summary.query_slots.effort.is_none() {
+            *raw = set_flag(raw, Slot::Effort, Some(effort));
         }
     }
 
-    if let Some(fast_on) = ctx.summary.query_slots.fast
-        && !resolved.supports_fast
-    {
-        *raw = set_flag(raw, Slot::Fast, None);
-        let flag = fast_flag(fast_on);
-        let prov = if resolved.provider.is_empty() {
-            "this provider"
-        } else {
-            resolved.provider.as_str()
-        };
-        notices.push(format!("{prov} has no fast mode; {flag} removed"));
+    if let Some(fast_on) = ctx.summary.fast {
+        if !resolved.supports_fast {
+            *raw = set_flag(raw, Slot::Fast, None);
+            let flag = fast_flag(fast_on);
+            let prov = if resolved.provider.is_empty() {
+                "this provider"
+            } else {
+                resolved.provider.as_str()
+            };
+            notices.push(format!("{prov} has no fast mode; {flag} removed"));
+        } else if model_written && ctx.summary.query_slots.fast.is_none() {
+            *raw = set_flag(raw, Slot::Fast, Some(fast_flag(fast_on)));
+        }
     }
 }
 
