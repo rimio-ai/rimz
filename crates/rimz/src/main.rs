@@ -85,10 +85,19 @@ fn error_exit_code(error: &anyhow::Error) -> u8 {
     if error.downcast_ref::<cli::UsageError>().is_some() {
         return 2;
     }
-    error
+    if let Some(code) = error
         .downcast_ref::<cli::ExitCodeError>()
         .and_then(|error| u8::try_from(error.code).ok())
-        .unwrap_or(1)
+    {
+        return code;
+    }
+    if error
+        .downcast_ref::<rimz::launcher::UnattendedRefusal>()
+        .is_some()
+    {
+        return rimz::launcher::UnattendedRefusal::EXIT_CODE;
+    }
+    1
 }
 
 fn install_tracing(report_to_sentry: bool) {
@@ -191,6 +200,22 @@ mod tests {
             })
             .context("connect");
             assert_eq!(error_exit_code(&error), code as u8);
+        }
+        for refusal in [
+            rimz::launcher::UnattendedRefusal::CrossRepo {
+                room_root: std::path::PathBuf::from("/repos/room"),
+                git_root: std::path::PathBuf::from("/repos/current"),
+            },
+            rimz::launcher::UnattendedRefusal::UnmanagedCheckout {
+                name: "review".to_owned(),
+            },
+        ] {
+            let error = anyhow::Error::new(refusal).context("launch");
+            assert_eq!(
+                error_exit_code(&error),
+                rimz::launcher::UnattendedRefusal::EXIT_CODE
+            );
+            assert_eq!(error_exit_code(&error), 3);
         }
         assert_eq!(error_exit_code(&anyhow::anyhow!("ordinary failure")), 1);
     }

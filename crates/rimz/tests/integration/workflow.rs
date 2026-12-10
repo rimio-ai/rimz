@@ -3428,3 +3428,101 @@ fn repo_workflow_embedded_escaping_symlink_refused_at_validate_and_load_after_ta
         "loading ship~worker through effective tables must refuse the escaping link: {explain_out}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn workflow_run_worktree_unattended_refusals_exit_3() {
+    let env = room();
+    install(&env, "echo", "return 1");
+    let init_repo = |dir: &Path| {
+        fs::create_dir_all(dir).unwrap();
+        for args in [
+            vec!["init", "-b", "main"],
+            vec![
+                "-c",
+                "user.name=RimZ Test",
+                "-c",
+                "user.email=rimz@example.test",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+        ] {
+            let status = std::process::Command::new("git")
+                .current_dir(dir)
+                .args(&args)
+                .status();
+            let Ok(status) = status else { return false };
+            assert!(status.success(), "git {args:?}");
+        }
+        true
+    };
+    if !init_repo(&env.project_root) {
+        crate::common::skip("git unavailable");
+        return;
+    }
+
+    // 1. Unmanaged existing worktree refuses non-interactive `workflow run -w` with exit 3.
+    let unmanaged = env.home_root.join("project-worktrees/review");
+    assert!(
+        std::process::Command::new("git")
+            .current_dir(&env.project_root)
+            .args(["worktree", "add", "-b", "review"])
+            .arg(&unmanaged)
+            .status()
+            .expect("add worktree")
+            .success()
+    );
+    let unmanaged_out = env
+        .rimz()
+        .current_dir(&env.project_root)
+        .stdin(std::process::Stdio::null())
+        .args(["workflow", "run", "echo", "-w", "review"])
+        .output()
+        .unwrap();
+    let unmanaged_stderr = String::from_utf8_lossy(&unmanaged_out.stderr);
+    assert_eq!(
+        unmanaged_out.status.code(),
+        Some(i32::from(rimz::launcher::UnattendedRefusal::EXIT_CODE)),
+        "{unmanaged_stderr}"
+    );
+    assert!(
+        unmanaged_stderr.contains(
+            "worktree `review` is not RimZ-managed; rerun in a terminal to confirm entering it"
+        ),
+        "{unmanaged_stderr}"
+    );
+
+    // 2. Cross-repository root refuses non-interactive `workflow run -w` with exit 3.
+    let other_root = env.home_root.join("other");
+    assert!(init_repo(&other_root));
+    let room_root = fs::canonicalize(&env.project_root).unwrap();
+    let other_root = fs::canonicalize(&other_root).unwrap();
+    let workspace_id = rimz::WorkspaceId::from_project_root(&room_root);
+    let cross_out = env
+        .rimz()
+        .current_dir(&other_root)
+        .env(rimz::workspace::ENV_WORKSPACE_ID, workspace_id.as_str())
+        .env(rimz::workspace::ENV_PROJECT_ROOT, &room_root)
+        .stdin(std::process::Stdio::null())
+        .args(["workflow", "run", "echo", "-w", "cross"])
+        .output()
+        .unwrap();
+    let cross_stderr = String::from_utf8_lossy(&cross_out.stderr);
+    assert_eq!(
+        cross_out.status.code(),
+        Some(i32::from(rimz::launcher::UnattendedRefusal::EXIT_CODE)),
+        "{cross_stderr}"
+    );
+    assert!(
+        cross_stderr.contains(&format!(
+            "room root {} differs from current Git root {}; pass --root {} (or run from the room's checkout) for a non-interactive launch",
+            room_root.display(),
+            other_root.display(),
+            other_root.display(),
+        )),
+        "{cross_stderr}"
+    );
+    assert_eq!(homes(&env), 0, "refused starts must write no run home");
+}

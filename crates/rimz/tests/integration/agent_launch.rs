@@ -14112,7 +14112,7 @@ fn supervised_unmanaged_worktree_requires_terminal_confirmation() {
         .args(["agents", "codex", "-p", "review this", "-w", "review"])
         .stdin(std::process::Stdio::null())
         .assert()
-        .failure()
+        .code(2)
         .stderr(contains("rerun in a terminal to confirm entering it"));
     assert!(
         rimz::worktree::read_marker_for_worktree(&path)
@@ -14148,7 +14148,7 @@ fn supervised_cross_repo_worktree_refuses_non_terminal_input() {
             "--worktree=supervised-cross-root",
         ])
         .assert()
-        .failure()
+        .code(2)
         .stderr(contains(format!("room root: {}", room_root.display())))
         .stderr(contains(format!(
             "current git root: {}",

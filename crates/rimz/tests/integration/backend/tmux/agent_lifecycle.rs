@@ -2924,6 +2924,20 @@ fn existing_managed_cross_repo_clean_worktree_enters_after_consent() {
             room.workspace_id.as_str(),
         )
         .env(rimz::workspace::ENV_PROJECT_ROOT, &room.project_root);
+    let nonterminal = command
+        .stdin(std::process::Stdio::null())
+        .bounded_output()
+        .expect("run nonterminal cross-repo launch");
+    let nonterminal_stderr = String::from_utf8_lossy(&nonterminal.stderr);
+    assert_eq!(
+        nonterminal.status.code(),
+        Some(i32::from(rimz::launcher::UnattendedRefusal::EXIT_CODE)),
+        "{nonterminal_stderr}"
+    );
+    assert!(
+        nonterminal_stderr.contains(&format!("--root {}", current_root.display())),
+        "{nonterminal_stderr}"
+    );
     let (status, output) = worktree_prompt_output(&env, &command, "y\n");
     let marker = rimz::worktree::read_marker_for_worktree(&tree).unwrap();
     assert!(
@@ -3308,7 +3322,11 @@ fn existing_unmanaged_worktree_launch(doorway: &str, spec: &str) {
         .bounded_output()
         .expect("run nonterminal launch");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "{stderr}");
+    assert_eq!(
+        output.status.code(),
+        Some(i32::from(rimz::launcher::UnattendedRefusal::EXIT_CODE)),
+        "{stderr}"
+    );
     assert!(stderr.contains("rerun in a terminal"), "{stderr}");
     assert!(agents().is_empty());
     assert_eq!(pane_ids(), original_panes);
