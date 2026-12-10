@@ -156,7 +156,7 @@ fn debt_keeps_upward_admissions_overlap_and_missing_rules() {
         strangler: vec![],
         verdicts: vec![],
     };
-    let facts = Facts::load(root.path(), Path::new("."), Facets::default()).unwrap();
+    let facts = Facts::load(root.path(), Path::new(".")).unwrap();
     let ledger = ledger::load(root.path()).unwrap().unwrap();
     let debt = recorded_debt(&target, Some(&ledger), &facts, Path::new("."));
     assert_eq!(debt.rules.len(), 2);
@@ -232,15 +232,8 @@ fn survey_default_families_are_filtered_all_with_identical_drop_tallies() {
     .unwrap();
     git(root.path(), &["add", "."]);
     git(root.path(), &["commit", "-qm", "fixture"]);
-    let mut facts = Facts::load(
-        root.path(),
-        Path::new("."),
-        Facets {
-            history: true,
-            ..Facets::default()
-        },
-    )
-    .unwrap();
+    let mut facts = Facts::load(root.path(), Path::new(".")).unwrap();
+    facts.attach_history().unwrap();
     facts.metrics = Some(super::super::metrics::MetricsReport {
         module_scores: BTreeMap::new(),
         functions: vec![],
@@ -829,15 +822,8 @@ fn held_rows_are_flagged_from_the_ledger_and_reopen_at_the_commit_count() {
     .unwrap()
     .unwrap();
     assert!(args.restamp);
-    let mut facts = Facts::load(
-        root.path(),
-        &args.path,
-        Facets {
-            history: true,
-            ..Facets::default()
-        },
-    )
-    .unwrap();
+    let mut facts = Facts::load(root.path(), &args.path).unwrap();
+    facts.attach_history().unwrap();
     facts.metrics = Some(super::super::metrics::MetricsReport {
         module_scores: BTreeMap::new(),
         functions: Vec::new(),
@@ -1086,15 +1072,8 @@ fn stale_verdict_keys_are_judged_crate_wide_whatever_the_scope() {
     git(root.path(), &["add", "."]);
     git(root.path(), &["commit", "-qm", "fixture"]);
     let scope = Path::new("src/inside");
-    let mut facts = Facts::load(
-        root.path(),
-        scope,
-        Facets {
-            history: true,
-            ..Facets::default()
-        },
-    )
-    .unwrap();
+    let mut facts = Facts::load(root.path(), scope).unwrap();
+    facts.attach_history().unwrap();
     facts.metrics = Some(super::super::metrics::MetricsReport {
         module_scores: BTreeMap::new(),
         functions: Vec::new(),
@@ -1507,7 +1486,7 @@ fn stale_item_keys_resolve_private_items_owner_keys_and_child_module_methods() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    let facts = Facts::load(root.path(), Path::new("src"), Facets::default()).unwrap();
+    let facts = Facts::load(root.path(), Path::new("src")).unwrap();
     let verdict = |key: &str| super::super::target::Verdict {
         kind: VerdictKind::Item,
         key: key.to_owned(),
@@ -1666,15 +1645,8 @@ fn ambiguous_verdict_keys_are_reported_beside_stale_ones() {
         ),
     )
     .unwrap();
-    let mut facts = Facts::load(
-        root.path(),
-        Path::new("src"),
-        Facets {
-            history: true,
-            ..Facets::default()
-        },
-    )
-    .unwrap();
+    let mut facts = Facts::load(root.path(), Path::new("src")).unwrap();
+    facts.attach_history().unwrap();
     facts.metrics = Some(super::super::metrics::MetricsReport {
         module_scores: BTreeMap::new(),
         functions: Vec::new(),

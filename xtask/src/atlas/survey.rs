@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
 use super::detect::{self, GuardFamily};
-use super::facts::{Facets, Facts};
+use super::facts::Facts;
 use super::inspect;
 use super::ledger::{self, LEDGER_FILE, Ledger};
 use super::modules::{
@@ -220,15 +220,12 @@ pub(super) fn run(root: &Path, raw: &[String]) -> Result<()> {
     let Some(args) = parse_args(raw)? else {
         return OutputArgs::default().emit(&format!("{}\n", usage()));
     };
-    let facts = Facts::load(
-        root,
-        &args.path,
-        Facets {
-            history: true,
-            metrics: true,
-            references: args.indexed,
-        },
-    )?;
+    let mut facts = Facts::load(root, &args.path)?;
+    facts.attach_history()?;
+    facts.attach_metrics()?;
+    if args.indexed {
+        facts.attach_references()?;
+    }
     let mut report = build_report(root, &facts, &args.path, args.by, args.all)?;
     if args.restamp {
         ledger::write_restamps(root, &report.footer.ledger.restamps)?;

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 
-use super::facts::{Facets, Facts};
+use super::facts::Facts;
 use super::modules::Boundary;
 use super::syntax::Spelling;
 use super::target::{self, TARGET_FILE, Target};
@@ -187,7 +187,7 @@ fn parse_args(args: &[String]) -> Result<Option<Args>> {
 }
 
 fn evaluate(root: &Path, target: &Target, target_path: &Path) -> Result<Report> {
-    let facts = Facts::load(root, Path::new("."), Facets::default())?;
+    let facts = Facts::load(root, Path::new("."))?;
     evaluate_with_facts(root, target, target_path, &facts)
 }
 

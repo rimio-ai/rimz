@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use super::ArgCursor;
 use super::detect::{self, GuardFamily, IdentifierRole};
-use super::facts::{Facets, Facts};
+use super::facts::Facts;
 use super::history::{self, Commit};
 use super::modules::{
     self, Boundary, crate_module_for_path, module_is_within, path_in_scope, reference_module_label,
@@ -232,14 +232,8 @@ pub(super) fn run(root: &Path, raw: &[String]) -> Result<()> {
     let Some(args) = parse_args(raw)? else {
         return OutputArgs::default().emit(&format!("{}\n", usage()));
     };
-    let facts = Facts::load(
-        root,
-        Path::new("."),
-        Facets {
-            references: true,
-            ..Facets::default()
-        },
-    )?;
+    let mut facts = Facts::load(root, Path::new("."))?;
+    facts.attach_references()?;
     let module = match resolve_module(
         root,
         &facts.syntax.files,

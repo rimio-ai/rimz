@@ -218,6 +218,7 @@ fn split_leaves_replace_the_parent_and_consume_top() {
     let facts = Facts {
         root: root.path().to_path_buf(),
         scope: PathBuf::from("src"),
+        revision: None,
         sources,
         known_modules: syntax
             .files
@@ -297,6 +298,7 @@ fn binary_rank_facts() -> Facts {
     Facts {
         root: PathBuf::new(),
         scope: PathBuf::from("."),
+        revision: None,
         mod_index: super::super::syntax::ModIndex::new(&syntax.files),
         known_modules: syntax
             .files

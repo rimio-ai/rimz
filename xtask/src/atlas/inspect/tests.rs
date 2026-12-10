@@ -126,7 +126,7 @@ fn module_item_guards_keep_only_guards_naming_the_modules_items() {
         ("src/b.rs", &caller("b")),
         ("src/c.rs", &caller("c")),
     ]);
-    let facts = Facts::load(root.path(), Path::new("."), Facets::default()).unwrap();
+    let facts = Facts::load(root.path(), Path::new(".")).unwrap();
 
     let families = module_item_guards(&facts, &selector("store"), false);
 
@@ -210,7 +210,7 @@ fn inspect_item_and_verdicts_report_name_collisions() {
     let root = crate_fixture(
         "pub struct Left;\npub struct Right;\nimpl Left { pub fn open() {} }\nimpl Right { pub fn open() {} }\n",
     );
-    let facts = Facts::load(root.path(), Path::new("."), Facets::default()).unwrap();
+    let facts = Facts::load(root.path(), Path::new(".")).unwrap();
     let target = Target {
         version: 5,
         layers: Vec::new(),
@@ -266,6 +266,7 @@ fn target_rule_rows_use_each_rules_files_and_resolved_admissions() {
     let facts = Facts {
         root: root.path().to_path_buf(),
         scope: PathBuf::from("."),
+        revision: None,
         mod_index: super::super::syntax::ModIndex::new(&syntax.files),
         known_modules: syntax
             .files
@@ -366,7 +367,7 @@ fn record_reads_the_root_files_header_and_the_nearest_contract() {
         ("src/lane.rs", "pub fn lane() {}\n"),
         ("AGENTS.md", "# crate\n"),
     ]);
-    let facts = Facts::load(root.path(), Path::new("."), Facets::default()).unwrap();
+    let facts = Facts::load(root.path(), Path::new(".")).unwrap();
 
     let store = record(root.path(), &facts, &selector("store"));
     assert_eq!(store.path.as_deref(), Some(Path::new("src/store/mod.rs")));
@@ -483,7 +484,7 @@ fn item_verdicts_resolve_private_functions_after_public_items() {
     let root = crate_fixture(
         "pub struct Left;\nimpl Left { fn open(&self) {} }\npub fn open() {}\nfn helper() {}\nfn run() { helper() }\n",
     );
-    let facts = Facts::load(root.path(), Path::new("."), Facets::default()).unwrap();
+    let facts = Facts::load(root.path(), Path::new(".")).unwrap();
     let target = verdicts(&[
         (VerdictKind::Item, "store::helper"),
         (VerdictKind::Item, "store::gone"),
@@ -529,7 +530,7 @@ fn inspect_item_resolves_private_functions_with_their_referrers() {
             "introduce helper",
         ],
     );
-    let mut facts = Facts::load(root.path(), Path::new("."), Facets::default()).unwrap();
+    let mut facts = Facts::load(root.path(), Path::new(".")).unwrap();
     let file = facts
         .syntax
         .files
@@ -636,7 +637,7 @@ fn inspect_owned_public_methods_use_visible_reference_edges() {
             "initial",
         ],
     );
-    let mut facts = Facts::load(root.path(), Path::new("."), Facets::default()).unwrap();
+    let mut facts = Facts::load(root.path(), Path::new(".")).unwrap();
     let mut reference = super::testkit::edge(
         "pub_method",
         "caller",
@@ -693,7 +694,7 @@ fn resolver_fixture() -> tempfile::TempDir {
 #[test]
 fn item_verdicts_resolve_private_items_owner_keys_and_child_modules() {
     let root = resolver_fixture();
-    let facts = Facts::load(root.path(), Path::new("."), Facets::default()).unwrap();
+    let facts = Facts::load(root.path(), Path::new(".")).unwrap();
     let target = verdicts(&[
         (VerdictKind::Item, "store::usage::FileIdentity"),
         (VerdictKind::Item, "store::usage::RequiredDecision"),
@@ -738,7 +739,7 @@ fn inspect_item_resolves_private_items_with_their_referrers() {
             "introduce FileIdentity",
         ],
     );
-    let mut facts = Facts::load(root.path(), Path::new("."), Facets::default()).unwrap();
+    let mut facts = Facts::load(root.path(), Path::new(".")).unwrap();
     let usage = facts
         .syntax
         .files

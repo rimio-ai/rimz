@@ -9,7 +9,7 @@ use super::contract::{
     AssemblyExpectation, CxExpectation, DeleteExpectation, DependencyExpectation, EscExpectation,
     PassContract, PassKind, RehomeExpectation, RehomeForm,
 };
-use super::facts::{Facets, Facts};
+use super::facts::Facts;
 use super::inspect;
 use super::metrics::FunctionMetric;
 use super::modules::{
@@ -363,14 +363,8 @@ pub(super) fn run(root: &Path, raw: &[String]) -> Result<()> {
         println!("{USAGE}\n\n{}", output::USAGE);
         return Ok(());
     };
-    let mut current = Facts::load(
-        root,
-        Path::new("."),
-        Facets {
-            references: true,
-            ..Facets::default()
-        },
-    )?;
+    let mut current = Facts::load(root, Path::new("."))?;
+    current.attach_references()?;
     let (base, exploratory_paths, contract_path) = match &args.input {
         Input::Base { base, path } => (base.clone(), vec![path.clone()], None),
         Input::Expect(path) => (
@@ -380,7 +374,8 @@ pub(super) fn run(root: &Path, raw: &[String]) -> Result<()> {
         ),
     };
     let base_commit = crate::source_files::resolve_base(root, &base)?;
-    let mut base_facts = Facts::load_at(root, Path::new("."), &base_commit, true)?;
+    let mut base_facts = Facts::load_at(root, Path::new("."), &base_commit)?;
+    base_facts.attach_references()?;
     let contract = contract_path
         .map(|path| {
             super::contract::load(root, path, &current.syntax.files, &base_facts.syntax.files)
@@ -390,13 +385,8 @@ pub(super) fn run(root: &Path, raw: &[String]) -> Result<()> {
         .as_ref()
         .map_or(exploratory_paths, |contract| contract.paths.clone());
     if contract.as_ref().is_some_and(PassContract::needs_metrics) {
-        for facts in [&mut base_facts, &mut current] {
-            facts.metrics = Some(super::metrics::analyze_snapshot(
-                &facts.sources,
-                &facts.syntax.files,
-                &paths,
-            )?);
-        }
+        base_facts.attach_snapshot_metrics(&paths)?;
+        current.attach_snapshot_metrics(&paths)?;
     }
     let report = build_report(root, base, paths, contract.as_ref(), &base_facts, &current)?;
     let rendered = if args.output.json {

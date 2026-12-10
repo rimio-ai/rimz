@@ -284,7 +284,7 @@ mod tests {
 
     use scip::types::Index;
 
-    use super::super::super::facts::{Facets, Facts};
+    use super::super::super::facts::Facts;
     use super::super::super::references::References;
     use super::super::testkit::{crate_with_files, occurrence, selector};
     use super::*;
@@ -333,7 +333,7 @@ mod tests {
                 "fn first(a: u32, steer: bool) {\n    crate::target::deliver(a, false);\n    crate::target::open(crate::target::Mode::Fast);\n    crate::target::bound(steer);\n}\nfn second(b: u32) {\n    crate::target::deliver(b, false);\n    crate::target::open(crate::target::Mode::Fast);\n}\nfn rare(c: u32) {\n    crate::target::deliver(c, true);\n    crate::target::open(crate::target::Mode::Fast);\n    let _handler = crate::target::deliver;\n}\n",
             ),
         ]);
-        let mut facts = Facts::load(root.path(), Path::new("."), Facets::default()).unwrap();
+        let mut facts = Facts::load(root.path(), Path::new(".")).unwrap();
         let mode = "rust-analyzer cargo probe 0.0.0 Mode#";
         let deliver = "rust-analyzer cargo probe 0.0.0 deliver().";
         let open = "rust-analyzer cargo probe 0.0.0 open().";
