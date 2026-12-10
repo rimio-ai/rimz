@@ -731,7 +731,6 @@ fn render_recent_row(
 
     let profile_indices = indices_for(highlight, MatchField::Recent(RecentField::Profile));
     let model_indices = indices_for(highlight, MatchField::Recent(RecentField::Model));
-    let effort_indices = indices_for(highlight, MatchField::Recent(RecentField::Effort));
     let warn_style = if selected {
         theme.on_selection(theme.warn())
     } else {
@@ -756,12 +755,7 @@ fn render_recent_row(
     }
     if !display.effort.is_empty() {
         segments.push(StyledSeg::plain(" · ", muted_style));
-        segments.push(StyledSeg::highlighted(
-            &display.effort,
-            muted_style,
-            match_style,
-            effort_indices,
-        ));
+        segments.push(StyledSeg::plain(&display.effort, muted_style));
     }
     for (idx, extra) in display.extras.iter().enumerate() {
         segments.push(StyledSeg::plain(" · ", muted_style));

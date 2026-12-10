@@ -18,6 +18,7 @@ use rimz::store::snapshot::{
 
 use super::launch::*;
 use super::model::*;
+use super::new_draft::PreviewResult;
 use super::score::{
     CardField, MatchClass, ProfileField, RecentField, description_excerpt, fuzzy_match, score_card,
     score_profile, score_recent, score_worktree,
@@ -2259,9 +2260,11 @@ fn scattered_matches_are_excluded_in_prose_and_allowed_in_identity_fields() {
             .field,
         ProfileField::Name
     );
-    assert!(
-        score_profile("g4c", &prof, &catalog).is_some(),
-        "scattered model or alias must match"
+    assert_eq!(
+        score_profile("g4c", &prof, &catalog)
+            .expect("scattered model alias")
+            .field,
+        ProfileField::ModelAlias
     );
 
     // Worktree label and PR meta (`PR #N`) are identity; recent fields are all identity.
@@ -5643,4 +5646,271 @@ fn clearing_new_worktree_seed_during_loading_is_not_undone_when_data_lands() {
         state.query, "+",
         "loader landing must not re-seed -w --from-trunk after Ctrl-u cleared it"
     );
+}
+
+#[test]
+fn mode_and_fast_pickers_omit_profile_default_on_recent_with_slot() {
+    use rimz::agents::definition::PermissionMode;
+    use rimz::config::{CombinationFields, CombinationKey};
+
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
+    let combo = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        fast: Some(true),
+        mode: Some(PermissionMode::Yolo),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let history = FoldedHistory {
+        pins: Vec::new(),
+        recents: vec![RecentRow {
+            key: combo.clone(),
+            member_keys: vec![combo],
+            pinned: false,
+            stats: None,
+        }],
+        load_notice: None,
+        config_path: "~/.rimz/config.toml".to_owned(),
+    };
+
+    let mut state = picker_test_state(opener.clone(), history);
+    press_text(&mut state, "brain");
+    // Tab x5: Model -> Effort -> Where -> Open -> Mode.
+    for _ in 0..5 {
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    }
+    let mode_buf = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        !mode_buf.contains("profile default"),
+        "mode picker on recent with mode must omit no-op `profile default`:\n{mode_buf}"
+    );
+    assert!(mode_buf.contains("yolo"), "{mode_buf}");
+
+    // Tab x1 more -> Fast.
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let fast_buf = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        !fast_buf.contains("profile default"),
+        "fast picker on recent with fast must omit no-op `profile default`:\n{fast_buf}"
+    );
+    assert!(fast_buf.contains("--fast"), "{fast_buf}");
+
+    // Plain profile row still offers `profile default` in both pickers.
+    let mut plain = picker_test_state(opener, FoldedHistory::default());
+    press_text(&mut plain, "brain");
+    for _ in 0..5 {
+        plain.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    }
+    let plain_mode =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut plain, 100, 30, true));
+    assert!(plain_mode.contains("profile default"), "{plain_mode}");
+    plain.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let plain_fast =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut plain, 100, 30, true));
+    assert!(plain_fast.contains("profile default"), "{plain_fast}");
+}
+
+#[test]
+fn dashed_worktree_name_matches_existing_tree_across_form_and_picker() {
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
+    let mut state = picker_test_state(opener.clone(), FoldedHistory::default());
+    let mut setup = state.launch_setup().cloned().expect("ready setup");
+    setup.trees.as_mut().unwrap().push(Tree {
+        name: "feat-engine-dedup".to_owned(),
+        path: PathBuf::from("/workspace/worktrees/feat-engine-dedup"),
+        branch: "feat/engine-dedup".to_owned(),
+    });
+    state.set_launch_state(LaunchDataState::Ready(Box::new(setup)));
+
+    press_text(&mut state, "brain -w feat/engine-dedup");
+    let entries = state.entries();
+    let draft = state.resolve_new_draft(&entries).expect("ready draft");
+    let where_row = draft
+        .form
+        .rows
+        .iter()
+        .find(|row| row.label == "where")
+        .expect("where row");
+    let where_text: String = where_row.segments.iter().map(|s| s.text.as_str()).collect();
+    assert!(
+        where_text.contains("worktree") && !where_text.contains("new"),
+        "expected existing worktree, got {where_text:?}"
+    );
+    assert!(
+        !draft.strip.contains(", new"),
+        "strip must not mark existing dashed tree as new: {}",
+        draft.strip
+    );
+    assert_eq!(draft.launch_summary.place, "feat/engine-dedup");
+
+    // Open Where picker: `feat-engine-dedup` must be checked.
+    for _ in 0..3 {
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    }
+    let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        rendered.contains("✓ feat-engine-dedup"),
+        "where picker must check the matched dashed worktree:\n{rendered}"
+    );
+}
+
+#[test]
+fn effort_pick_writes_flag_until_preview_baseline_is_known() {
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
+
+    // Pending preview: picking catalog default `high` on switched model writes `--effort high`
+    // and omits the guessed `default` tag.
+    let mut pending = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut pending, "brain --model neon");
+    pending.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    pending.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let pending_buf =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut pending, 100, 30, true));
+    assert!(
+        !pending_buf.contains("high      default"),
+        "pending preview must not tag guessed catalog default:\n{pending_buf}"
+    );
+    pending.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(pending.query, "+brain --model neon --effort high");
+
+    // Tabbing past an untouched pending effort picker to `where` must not inject `--effort`.
+    let mut tab_past = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut tab_past, "brain --model neon");
+    tab_past.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // model
+    tab_past.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // effort
+    tab_past.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // where
+    assert_eq!(tab_past.query, "+brain --model neon");
+
+    // Failed preview: same — baseline is unknown, so picking `high` writes `--effort high`.
+    let mut failed = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut failed, "brain --model neon");
+    let key = failed
+        .preview_request_needed()
+        .expect("switched model requests preview")
+        .key;
+    failed.apply_preview_result(PreviewResult {
+        key,
+        effort: None,
+        ok: false,
+    });
+    failed.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    failed.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    failed.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(failed.query, "+brain --model neon --effort high");
+
+    // Resolved preview: baseline is known (`high`), so `default` appears and picking it omits
+    // `--effort`.
+    let mut resolved = picker_test_state(opener, FoldedHistory::default());
+    press_text(&mut resolved, "brain --model neon");
+    let key = resolved
+        .preview_request_needed()
+        .expect("switched model requests preview")
+        .key;
+    resolved.apply_preview_result(PreviewResult {
+        key,
+        effort: Some("high".to_owned()),
+        ok: true,
+    });
+    resolved.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    resolved.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let resolved_buf =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut resolved, 100, 30, true));
+    assert!(
+        resolved_buf.contains("high      default"),
+        "resolved preview must tag confirmed baseline default:\n{resolved_buf}"
+    );
+    resolved.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(resolved.query, "+brain --model neon");
+}
+
+#[test]
+fn empty_profile_effort_requests_preview_on_own_model() {
+    use rimz::config::tiers::ModelTier;
+
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
+    let mut state = picker_test_state(opener, FoldedHistory::default());
+    let mut setup = state.launch_setup().cloned().expect("ready setup");
+    setup.profiles.push(Profile {
+        name: "tier-senior".to_owned(),
+        kind: "opencode".to_owned(),
+        brand_kind: Some("opencode".to_owned()),
+        model: String::new(),
+        tier: Some(ModelTier::Senior),
+        effort: String::new(),
+        fast: false,
+        description: "Senior tier profile.".to_owned(),
+    });
+    state.set_launch_state(LaunchDataState::Ready(Box::new(setup)));
+
+    press_text(&mut state, "tier-senior");
+    let req = state
+        .preview_request_needed()
+        .expect("empty profile effort must request preview");
+    assert_eq!(req.query, "rimz agents launch tier-senior");
+
+    state.apply_preview_result(PreviewResult {
+        key: req.key,
+        effort: Some("medium".to_owned()),
+        ok: true,
+    });
+    let entries = state.entries();
+    let draft = state.resolve_new_draft(&entries).expect("ready draft");
+    let effort_row = draft
+        .form
+        .rows
+        .iter()
+        .find(|row| row.label == "effort")
+        .expect("effort row");
+    let effort_text: String = effort_row
+        .segments
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(effort_text, "medium");
+    assert_eq!(
+        effort_row.mark, None,
+        "resolved own-profile effort is not an override"
+    );
+}
+
+#[test]
+fn score_recent_does_not_match_on_effort() {
+    use rimz::config::{CombinationFields, CombinationKey};
+
+    let catalog = fixtures::fixture_catalog();
+    let prof = Profile {
+        name: "brainstormer".to_owned(),
+        kind: "claude".to_owned(),
+        brand_kind: Some("claude".to_owned()),
+        model: "opus".to_owned(),
+        tier: None,
+        effort: "high".to_owned(),
+        fast: false,
+        description: "Brainstormer profile.".to_owned(),
+    };
+    let key = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("neon".to_owned()),
+        effort: Some("xhigh".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let row = RecentRow {
+        key: key.clone(),
+        member_keys: vec![key],
+        pinned: false,
+        stats: None,
+    };
+    let display = recent_display(&row.key, &prof, &catalog);
+    assert_eq!(display.effort, "xhigh");
+    assert!(
+        score_recent("xhigh", &row, &prof, &display, &catalog).is_none(),
+        "recent rows must not match on effort"
+    );
+    assert!(
+        score_recent("high", &row, &prof, &display, &catalog).is_none(),
+        "recent rows must not match on effort substring"
+    );
+    // Profile and model still match.
+    assert!(score_recent("neon", &row, &prof, &display, &catalog).is_some());
 }

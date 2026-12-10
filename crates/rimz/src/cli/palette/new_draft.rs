@@ -939,13 +939,7 @@ fn validate_blocking(input: &ResolveInput<'_>, fields: &ResolvedFields) -> Optio
                 });
             }
             Ok(req) => {
-                let is_existing = input
-                    .setup
-                    .trees
-                    .as_deref()
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|tree| tree.name == *name || tree.name == req.name);
+                let is_existing = input.setup.tree_for(name).is_some();
                 if (*from_trunk || !is_existing)
                     && let Err(err) = rimz::worktree::admit_fresh_name(&req.name)
                 {
@@ -1172,14 +1166,12 @@ fn project_form_and_strip(
         None
     } else if let Some(row_eff) = row_key.and_then(|key| key.effort()) {
         Some(row_eff.to_owned())
-    } else if model_is_profiles_own {
-        (!profile.effort.is_empty()).then(|| profile.effort.clone())
+    } else if model_is_profiles_own && !profile.effort.is_empty() {
+        Some(profile.effort.clone())
     } else {
         match preview_outcome {
             Some(PreviewOutcome::Resolved(opt)) => opt.clone(),
-            Some(PreviewOutcome::Failed) | None => described_model
-                .as_ref()
-                .and_then(|d| d.effort.default.clone()),
+            Some(PreviewOutcome::Failed) | None => None,
         }
     };
 
@@ -1199,25 +1191,17 @@ fn project_form_and_strip(
             }
         });
         (vec![FormSegment::body(explicit)], mark, explicit.to_owned())
-    } else if model_is_profiles_own {
-        if profile.effort.is_empty() {
-            (
-                vec![FormSegment::muted("provider default")],
-                None,
-                String::new(),
-            )
-        } else {
-            (
-                vec![FormSegment::body(&profile.effort)],
-                None,
-                profile.effort.clone(),
-            )
-        }
+    } else if model_is_profiles_own && !profile.effort.is_empty() {
+        (
+            vec![FormSegment::body(&profile.effort)],
+            None,
+            profile.effort.clone(),
+        )
     } else {
         needs_preview = true;
         match preview_outcome {
             Some(PreviewOutcome::Resolved(Some(resolved))) => {
-                let mark = (resolved != &profile.effort).then(|| {
+                let mark = (!model_is_profiles_own && resolved != &profile.effort).then(|| {
                     if profile.effort.is_empty() {
                         "← default".to_owned()
                     } else {
@@ -1655,12 +1639,7 @@ fn project_where(
                     "new worktree".to_owned(),
                 )
             } else {
-                let is_existing = setup
-                    .trees
-                    .as_deref()
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|tree| tree.name == *name);
+                let existing = setup.tree_for(name);
                 if *from_trunk {
                     (
                         vec![
@@ -1673,9 +1652,9 @@ fn project_where(
                         format!("new worktree {name}"),
                         name.clone(),
                     )
-                } else if is_existing {
+                } else if let Some(existing) = existing {
                     let same_as_opener =
-                        matches!(&opener_place.place, Place::Tree(open) if open == name);
+                        matches!(&opener_place.place, Place::Tree(open) if open == &existing.name);
                     let detail = if same_as_opener {
                         "current checkout"
                     } else {
