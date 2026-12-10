@@ -1,7 +1,7 @@
 # Planner opens done: production scoring puts a running coder above an idle planner.
 # The final frame restores the opening roster; completed children leave before wrap.
 # The selected coder and its read receipt remain until the fresh runtime at wrap.
-scenario pilot width 54 height 34 length 25s pets off
+scenario pilot length 25s pets off
 agent @planner claude
 agent @coder codex
 0s @planner done "plan approved"

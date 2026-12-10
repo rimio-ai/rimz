@@ -389,14 +389,15 @@ mod tests {
             warned: false,
             pass: 0,
         };
-        live.advance(Duration::from_secs(1), 34).unwrap();
+        let height = live.scenario.height;
+        live.advance(Duration::from_secs(1), height).unwrap();
         live.column.input(Wakeup::Key(KeyAction::Help)).unwrap();
         assert!(
             live.column
                 .state
                 .inspect_view(|ui, _| ui.toggles.help_visible)
         );
-        live.advance(Duration::from_secs(5), 34).unwrap();
+        live.advance(Duration::from_secs(5), height).unwrap();
         assert!(
             !live
                 .column
