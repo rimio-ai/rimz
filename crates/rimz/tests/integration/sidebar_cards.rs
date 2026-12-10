@@ -525,9 +525,9 @@ fn close_of_a_plain_card_closes_on_the_card_read_alone() {
     );
 }
 
-/// A stop that thawed the card's pane reads again before it closes it.
+/// A stop that thawed the card's pane closes on the card's own read without reading again.
 #[test]
-fn close_of_a_thawed_card_reads_again_before_the_close() {
+fn close_of_a_thawed_card_closes_on_the_card_read_alone() {
     let env = Env::new();
     env.record(&env.project_root);
     seed(&env, "frozen", |_| {});
@@ -564,44 +564,47 @@ fn close_of_a_thawed_card_reads_again_before_the_close() {
     assert!(!closes(&env).is_empty());
     assert_eq!(
         listings_before_close(&env),
-        2,
+        1,
         "{:?}",
         trace_lines(&env.home_root.join("mux.log"))
     );
 }
 
-/// A stop that cancelled the card's run reads again before it closes the pane.
+/// A stop that cancelled the card's live run (kept or non-kept) closes on the card's own read
+/// without reading again.
 #[test]
-fn close_of_a_card_with_a_live_run_reads_again_after_the_cancel() {
-    let env = Env::new();
-    env.record(&env.project_root);
-    seed(&env, "running", |_| {});
-    let mut run = rimz::store::run::RunRecord::new(
-        env.workspace_id.clone(),
-        AgentKind::new_unchecked("claude"),
-        rimz::agents::PermissionMode::Auto,
-        "task".into(),
-        env.project_root.clone(),
-    );
-    run.agent_id = Some("running".into());
-    run.status = rimz::store::run::RunStatus::Running;
-    run.keep = true;
-    rimz::harness::run::create(env.store().paths(), &run).unwrap();
-    let _ = close_card(&env, command(&env, &["close"]));
-    assert!(
-        rimz::harness::run::load(env.store().paths(), &run.run_id)
-            .unwrap()
-            .status
-            .is_terminal(),
-        "the run was not cancelled"
-    );
-    assert!(!closes(&env).is_empty());
-    assert_eq!(
-        listings_before_close(&env),
-        2,
-        "{:?}",
-        trace_lines(&env.home_root.join("mux.log"))
-    );
+fn close_of_a_card_with_a_live_run_closes_on_the_card_read_alone() {
+    for keep in [false, true] {
+        let env = Env::new();
+        env.record(&env.project_root);
+        seed(&env, "running", |_| {});
+        let mut run = rimz::store::run::RunRecord::new(
+            env.workspace_id.clone(),
+            AgentKind::new_unchecked("claude"),
+            rimz::agents::PermissionMode::Auto,
+            "task".into(),
+            env.project_root.clone(),
+        );
+        run.agent_id = Some("running".into());
+        run.status = rimz::store::run::RunStatus::Running;
+        run.keep = keep;
+        rimz::harness::run::create(env.store().paths(), &run).unwrap();
+        let _ = close_card(&env, command(&env, &["close"]));
+        assert!(
+            rimz::harness::run::load(env.store().paths(), &run.run_id)
+                .unwrap()
+                .status
+                .is_terminal(),
+            "keep={keep}: the run was not cancelled"
+        );
+        assert!(!closes(&env).is_empty(), "keep={keep}");
+        assert_eq!(
+            listings_before_close(&env),
+            1,
+            "keep={keep}: {:?}",
+            trace_lines(&env.home_root.join("mux.log"))
+        );
+    }
 }
 
 /// A listing the multiplexer cannot give closes nothing and says so.
@@ -903,8 +906,8 @@ fn assert_one_tab_close(env: &Env) {
     assert!(closes(env).is_empty(), "{log:?}");
 }
 
-/// The tab close cancels an agent's live run, and reads again after the cancel, before the
-/// one command that closes the tab.
+/// The tab close cancels an agent's live run and closes the tab on the initial card read without
+/// re-listing panes after the cancel.
 #[test]
 fn close_tab_cancels_a_live_run_before_it_closes_the_tab() {
     let env = Env::new();
@@ -935,20 +938,20 @@ fn close_tab_cancels_a_live_run_before_it_closes_the_tab() {
             .any(|line| line == "run-before-tab-close\tCanceled"),
         "the run was not cancelled before the tab close: {log:?}"
     );
-    // Only the tab's focus check samples clients; neither hosting read does.
+    // Only the tab's focus check samples clients; the hosting read does not.
     let samples = log
         .iter()
         .take_while(|line| !line.contains("close-tab"))
         .filter(|line| line.contains("list-clients"))
         .count();
     assert_eq!(samples, 1, "{log:?}");
-    // The focus check, the card read, the read after the cancel, and close-tab's lookup.
+    // The focus check, the card read, and close-tab's lookup.
     let listings = log
         .iter()
         .take_while(|line| !line.contains("close-tab"))
         .filter(|line| line.contains("list-panes"))
         .count();
-    assert_eq!(listings, 4, "{log:?}");
+    assert_eq!(listings, 3, "{log:?}");
 }
 
 #[test]
@@ -1655,11 +1658,10 @@ fn close_tab_cancels_unrelated_runs_without_waiting_for_departure() {
         .take_while(|line| !line.contains("close-tab"))
         .filter(|line| line.contains("list-panes"))
         .count();
-    // Focus check, initial hosting read, post-cancel refreshes for first and second, and
-    // close-tab's lookup: zero departure-wait polls.
+    // The focus check, the card read, and close-tab's lookup.
     assert_eq!(
-        listings_before_close, 5,
-        "expected no departure-wait polls before close-tab: {log:?}"
+        listings_before_close, 3,
+        "expected no departure-wait or post-cancel polls before close-tab: {log:?}"
     );
 }
 
@@ -1967,14 +1969,14 @@ fn stop_two_unended_rows_of_one_launch_cancels_child_first_and_stops_holder_once
     }
 }
 
-/// A tiled non-sidebar pane that enters the tab after the stop's first work keeps the tab
-/// open, closes only the original targets individually, and leaves the new pane open.
+/// A tiled non-sidebar pane that enters the tab after an unbound-swap refresh keeps the tab open,
+/// closes only the original targets individually, and leaves the new pane open.
 #[test]
 fn close_tab_new_pane_entering_tab_after_first_work_keeps_tab_and_spares_new_pane() {
     let env = Env::new();
     env.record(&env.project_root);
-    seed(&env, "first", |_| {});
-    seed_run(&env, "first", true);
+    launched(&env, "first", 0, "terminal_7");
+    launch_event(&env, "launch_swap", 1, AgentLaunchState::Starting, None);
     let mut cmd = tab_command(&env, Some("terminal_7"));
     let panes_path = env.home_root.join("panes.json");
     let mut with_new_pane: Vec<Value> =
@@ -1988,7 +1990,7 @@ fn close_tab_new_pane_entering_tab_after_first_work_keeps_tab_and_spares_new_pan
     }));
     let script = env.home_root.join("panes-script");
     std::fs::create_dir_all(&script).unwrap();
-    // Call 1 = focus check, Call 2 = hosting read, Call 3 = gating read after run cancel.
+    // Call 1 = focus check, Call 2 = hosting read, Call 3 = swap refresh during `first`'s prepare.
     std::fs::write(
         script.join("3.json"),
         serde_json::to_vec(&with_new_pane).unwrap(),
@@ -2015,6 +2017,285 @@ fn close_tab_new_pane_entering_tab_after_first_work_keeps_tab_and_spares_new_pan
         remaining.iter().any(|row| row["id"].as_u64() == Some(12)),
         "new pane terminal_12 must remain open: {remaining:?}"
     );
+}
+
+/// Seed tab 1 (`rimz-sidebar` 1, `claude` 7 holding a running non-kept run, loose `sh` 10)
+/// beside tab 2 (`claude` 9) so tab 1 is closable and `tab_anchor` picks `terminal_7` first.
+fn seed_running_agent_and_shell_tab(env: &Env) -> (PathBuf, Vec<Value>, rimz::ids::RunId) {
+    let panes_path = env.home_root.join("panes.json");
+    let rows = vec![
+        json!({"id": 1, "is_plugin": false, "tab_id": 1, "tab_position": 0, "title": "rimz-sidebar"}),
+        json!({"id": 7, "is_plugin": false, "tab_id": 1, "tab_position": 0, "pane_command": "claude"}),
+        json!({"id": 10, "is_plugin": false, "tab_id": 1, "tab_position": 0, "pane_command": "sh"}),
+        json!({"id": 9, "is_plugin": false, "tab_id": 2, "tab_position": 1, "pane_command": "claude"}),
+    ];
+    std::fs::write(&panes_path, serde_json::to_vec(&rows).unwrap()).unwrap();
+    seed(env, "running", |_| {});
+    let run_id = seed_run(env, "running", false);
+    (panes_path, rows, run_id)
+}
+
+/// When the tab-close anchor pane leaves after its non-kept run is cancelled and before
+/// `close_tab_of_pane` looks it up, `Stopper::close_tab_of` retries at once on the remaining
+/// listed pane of `panes` and closes the tab.
+#[test]
+fn close_tab_retries_on_remaining_anchor_when_cancelled_agent_pane_leaves_before_close_tab() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let (panes_path, rows, run_id) = seed_running_agent_and_shell_tab(&env);
+    let mut after_exit = rows;
+    after_exit.retain(|row| row["id"].as_u64() != Some(7));
+
+    let script = env.home_root.join("panes-script");
+    std::fs::create_dir_all(&script).unwrap();
+    // Call 1 = initial hosting read (`terminal_7` and `terminal_10` listed).
+    // Call 2 = `close_tab_of_pane`'s lookup for anchor `terminal_7` (`terminal_7` already gone).
+    std::fs::write(
+        script.join("2.json"),
+        serde_json::to_vec(&after_exit).unwrap(),
+    )
+    .unwrap();
+
+    let mut cmd = command(
+        &env,
+        &["close", "--tab", "--from-pane", "zellij:terminal_10"],
+    );
+    cmd.env("RIMZ_TEST_ZELLIJ_LIST_PANES_SCRIPT", &script)
+        .env("RIMZ_TEST_STOP_OWNER_EXIT_MS", "2000");
+    let output = cmd.output().unwrap();
+    assert_exit(&output, 0);
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert_one_tab_close(&env);
+    let remaining: Vec<Value> =
+        serde_json::from_slice(&std::fs::read(&panes_path).unwrap()).unwrap();
+    assert!(
+        remaining
+            .iter()
+            .all(|row| row["tab_id"].as_u64() != Some(1)),
+        "tab 1 must be closed: {remaining:?}"
+    );
+    assert_eq!(
+        rimz::harness::run::load(env.store().paths(), &run_id)
+            .unwrap()
+            .status,
+        rimz::store::run::RunStatus::Canceled
+    );
+}
+
+/// When the anchor pane leaves before `close_tab_of_pane` and a new tiled pane has entered the
+/// tab by the retry read, `tab_anchor` returns none, the tab stays open, the remaining loose
+/// target closes individually, the new pane survives, and the stopped root is recorded.
+#[test]
+fn close_tab_spares_new_pane_when_anchor_leaves_before_close_tab() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let (panes_path, rows, _run_id) = seed_running_agent_and_shell_tab(&env);
+    let mut with_new_pane = rows;
+    with_new_pane.retain(|row| row["id"].as_u64() != Some(7));
+    with_new_pane.push(json!({
+        "id": 12,
+        "is_plugin": false,
+        "tab_id": 1,
+        "tab_position": 0,
+        "pane_command": "sh",
+    }));
+
+    let script = env.home_root.join("panes-script");
+    std::fs::create_dir_all(&script).unwrap();
+    std::fs::write(
+        script.join("2.json"),
+        serde_json::to_vec(&with_new_pane).unwrap(),
+    )
+    .unwrap();
+
+    let mut cmd = command(
+        &env,
+        &["close", "--tab", "--from-pane", "zellij:terminal_10"],
+    );
+    cmd.env("RIMZ_TEST_ZELLIJ_LIST_PANES_SCRIPT", &script)
+        .env("RIMZ_TEST_STOP_OWNER_EXIT_MS", "2000");
+    let output = cmd.output().unwrap();
+    assert_exit(&output, 0);
+    let log = trace_lines(&env.home_root.join("mux.log"));
+    assert!(
+        tab_closes(&env).is_empty(),
+        "tab with new pane must stay open: {log:?}"
+    );
+    let closed: Vec<_> = closes(&env)
+        .iter()
+        .map(|line| line.rsplit('\t').next().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        closed,
+        ["terminal_10"],
+        "remaining loose target must close individually: {log:?}"
+    );
+    let remaining: Vec<Value> =
+        serde_json::from_slice(&std::fs::read(&panes_path).unwrap()).unwrap();
+    assert!(
+        remaining.iter().all(|row| row["id"].as_u64() != Some(10)),
+        "loose target terminal_10 must be closed: {remaining:?}"
+    );
+    assert!(
+        remaining.iter().any(|row| row["id"].as_u64() == Some(12)),
+        "new pane terminal_12 must remain open: {remaining:?}"
+    );
+    let entries = read_closed(&env);
+    let ids: Vec<_> = entries
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["agent_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["running"], "{entries}");
+}
+
+/// When the anchor pane leaves alongside a loose pane before `close_tab_of_pane` and a new pane
+/// enters the tab, falling back to `close_each` closes any still-hosted agent and still-listed
+/// loose pane individually, skips the already-gone loose pane, spares the new pane, and records
+/// every stopped root.
+#[test]
+fn close_tab_falls_back_to_close_each_with_live_agent_and_skips_gone_loose_pane() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let panes_path = env.home_root.join("panes.json");
+    let rows = vec![
+        json!({"id": 1, "is_plugin": false, "tab_id": 1, "tab_position": 0, "title": "rimz-sidebar"}),
+        json!({"id": 7, "is_plugin": false, "tab_id": 1, "tab_position": 0, "pane_command": "claude"}),
+        json!({"id": 8, "is_plugin": false, "tab_id": 1, "tab_position": 0, "pane_command": "claude"}),
+        json!({"id": 10, "is_plugin": false, "tab_id": 1, "tab_position": 0, "pane_command": "sh"}),
+        json!({"id": 13, "is_plugin": false, "tab_id": 1, "tab_position": 0, "pane_command": "sh"}),
+        json!({"id": 9, "is_plugin": false, "tab_id": 2, "tab_position": 1, "pane_command": "claude"}),
+    ];
+    std::fs::write(&panes_path, serde_json::to_vec(&rows).unwrap()).unwrap();
+    seed(&env, "running", |_| {});
+    seed_run(&env, "running", false);
+    seed(&env, "second", |observation| {
+        observation.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "terminal_8"));
+    });
+
+    let mut with_new_pane = rows;
+    with_new_pane.retain(|row| !matches!(row["id"].as_u64(), Some(7 | 13)));
+    with_new_pane.push(json!({
+        "id": 12,
+        "is_plugin": false,
+        "tab_id": 1,
+        "tab_position": 0,
+        "pane_command": "sh",
+    }));
+
+    let script = env.home_root.join("panes-script");
+    std::fs::create_dir_all(&script).unwrap();
+    std::fs::write(
+        script.join("2.json"),
+        serde_json::to_vec(&with_new_pane).unwrap(),
+    )
+    .unwrap();
+
+    let mut cmd = command(
+        &env,
+        &["close", "--tab", "--from-pane", "zellij:terminal_10"],
+    );
+    cmd.env("RIMZ_TEST_ZELLIJ_LIST_PANES_SCRIPT", &script)
+        .env("RIMZ_TEST_STOP_OWNER_EXIT_MS", "2000");
+    let output = cmd.output().unwrap();
+    assert_exit(&output, 0);
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let log = trace_lines(&env.home_root.join("mux.log"));
+    assert!(
+        tab_closes(&env).is_empty(),
+        "tab with new pane must stay open: {log:?}"
+    );
+    let mut closed: Vec<_> = closes(&env)
+        .iter()
+        .map(|line| line.rsplit('\t').next().unwrap().to_owned())
+        .collect();
+    closed.sort();
+    assert_eq!(
+        closed,
+        ["terminal_10", "terminal_8"],
+        "only still-listed remaining targets should close individually: {log:?}"
+    );
+    let remaining: Vec<Value> =
+        serde_json::from_slice(&std::fs::read(&panes_path).unwrap()).unwrap();
+    assert!(
+        remaining
+            .iter()
+            .all(|row| !matches!(row["id"].as_u64(), Some(8 | 10))),
+        "remaining targets must be closed: {remaining:?}"
+    );
+    assert!(
+        remaining.iter().any(|row| row["id"].as_u64() == Some(12)),
+        "new pane terminal_12 must remain open: {remaining:?}"
+    );
+    let entries = read_closed(&env);
+    let mut ids: Vec<_> = entries
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["agent_id"].as_str().unwrap())
+        .collect();
+    ids.sort();
+    assert_eq!(ids, ["running", "second"], "{entries}");
+}
+
+/// When the anchor pane leaves before `close_tab_of_pane` and retrying on the remaining loose
+/// pane keeps failing until the owner-exit bound passes, the stop falls back to closing the
+/// remaining targets individually, records the stopped root, and exits 0.
+#[test]
+fn close_tab_falls_back_to_close_each_when_anchor_leaves_and_retry_close_tab_keeps_failing() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let (panes_path, rows, _run_id) = seed_running_agent_and_shell_tab(&env);
+    let mut after_exit = rows;
+    after_exit.retain(|row| row["id"].as_u64() != Some(7));
+
+    let script = env.home_root.join("panes-script");
+    std::fs::create_dir_all(&script).unwrap();
+    std::fs::write(
+        script.join("2.json"),
+        serde_json::to_vec(&after_exit).unwrap(),
+    )
+    .unwrap();
+
+    let mut cmd = command(
+        &env,
+        &["close", "--tab", "--from-pane", "zellij:terminal_10"],
+    );
+    cmd.env("RIMZ_TEST_ZELLIJ_LIST_PANES_SCRIPT", &script)
+        .env("RIMZ_TEST_ZELLIJ_FAIL_CLOSE_TAB", "1")
+        .env("RIMZ_TEST_STOP_OWNER_EXIT_MS", "2000");
+    let output = cmd.output().unwrap();
+    assert_exit(&output, 0);
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let log = trace_lines(&env.home_root.join("mux.log"));
+    assert!(
+        !tab_closes(&env).is_empty(),
+        "expected retry close-tab on remaining anchor: {log:?}"
+    );
+    let closed: Vec<_> = closes(&env)
+        .iter()
+        .map(|line| line.rsplit('\t').next().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        closed,
+        ["terminal_10"],
+        "remaining loose target must close individually after the bound: {log:?}"
+    );
+    let remaining: Vec<Value> =
+        serde_json::from_slice(&std::fs::read(&panes_path).unwrap()).unwrap();
+    assert!(
+        remaining.iter().all(|row| row["id"].as_u64() != Some(10)),
+        "loose shell pane must be closed by fallback: {remaining:?}"
+    );
+    let entries = read_closed(&env);
+    let ids: Vec<_> = entries
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["agent_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["running"], "{entries}");
 }
 
 /// An agent whose prepare fails fails alone, while its peer still completes and closes its own

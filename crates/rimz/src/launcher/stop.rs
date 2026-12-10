@@ -205,17 +205,16 @@ pub fn stop_run(store: &Store, agent: &AgentState) -> Result<Option<RunRecord>> 
 
 /// Stop every tree in `agents`, children before parents, closing each pane a fresh point-of-use
 /// read says hosts it (holding a cancelled kept non-subagent run once per ending when a read
-/// before its close finds it unhosted), read again before the close whenever the stop did work
-/// since that read (cancelled a swap or a run, thawed the pane, or closed a pane), with each
-/// close followed by a new read. No session is targeted by two endings in one stop: a second row
-/// resolving to an already-targeted session is skipped, returning an empty [`TreeStop`] for a
-/// skipped root. After the last close it waits once, up to the shared owner-exit bound, then
-/// sends one start-token-checked SIGTERM to each agent whose pane it closed, or whose run it
-/// cancelled, and whose process outlived the wait with no pane hosting it, and waits once more; it
-/// never sends SIGKILL. Returns one `TreeStop` per root, in order, judged by a read taken after
-/// the waits: an agent is stopped when no pane hosts it and its process is gone, its unknown
-/// process has a recorded end, or its never-bound launch is cancelled. A first read that fails
-/// stops nothing.
+/// before its close finds it unhosted), read again before the close whenever the stop saw a swap
+/// or replacement or closed a pane since that read, with each close followed by a new read. No
+/// session is targeted by two endings in one stop: a second row resolving to an already-targeted
+/// session is skipped, returning an empty [`TreeStop`] for a skipped root. After the last close it
+/// waits once, up to the shared owner-exit bound, then sends one start-token-checked SIGTERM to
+/// each agent whose pane it closed, or whose run it cancelled, and whose process outlived the wait
+/// with no pane hosting it, and waits once more; it never sends SIGKILL. Returns one `TreeStop` per
+/// root, in order, judged by a read taken after the waits: an agent is stopped when no pane hosts
+/// it and its process is gone, its unknown process has a recorded end, or its never-bound launch is
+/// cancelled. A first read that fails stops nothing.
 pub fn stop_resolved(
     room: StopRoom<'_>,
     snapshot: &SidebarSnapshot,
@@ -317,7 +316,7 @@ pub fn stop_resolved_with(
         notices,
         peers: &peers,
         read,
-        fresh: !run_cancelled,
+        fresh: true,
         tab: terms.tab,
         run: terms.run,
         run_cancelled,
@@ -554,8 +553,8 @@ struct Stopper<'a> {
     peers: &'a [&'a AgentState],
     /// Every read after the first lists this read's backend.
     read: HostingRead,
-    /// No work of this stop (a cancel, a thaw, a close) sat between `read` and now, so `read` may
-    /// gate a close.
+    /// No pane-changing work of this stop (a swap or replacement, or a close) sat between `read`
+    /// and now, so `read` may gate a close.
     fresh: bool,
     tab: TabClose,
     run: Option<&'a RunRecord>,
@@ -761,7 +760,6 @@ impl Stopper<'_> {
                 match ending.run.as_ref().filter(|run| !run.status.is_terminal()) {
                     Some(run) => {
                         cancel_run(store, run).map_err(|err| format!("{err:#}"))?;
-                        self.fresh = false;
                         true
                     }
                     None => false,
@@ -873,11 +871,8 @@ impl Stopper<'_> {
                 .as_ref()
                 .is_none_or(|(closed, at)| closed != &pane_id || now >= *at + RECLOSE_AFTER)
             {
-                let thawed = crate::harness::hibernate::thaw_pane(self.room.store, &pane_id)
+                let _ = crate::harness::hibernate::thaw_pane(self.room.store, &pane_id)
                     .map_err(|err| format!("{err:#}"))?;
-                if !matches!(thawed, crate::harness::hibernate::Thawed::NotHibernating) {
-                    self.fresh = false;
-                }
                 if !self.fresh {
                     self.refresh()?;
                 } else if ending.holds_run {
@@ -938,9 +933,11 @@ impl Stopper<'_> {
 
     /// Close the tab of [`TabClose::Whole`] once every agent has been ended, deciding each
     /// ending that awaits it as [`Stopper::close`] would. An agent whose stop failed before
-    /// its close keeps its pane, and so the tab: the awaiting agents' panes and the `loose`
-    /// panes close on their own instead, as they do when the gating read gives the tab no
-    /// anchor. An error is a close that failed with no ending to carry it.
+    /// its close keeps its pane, and so the tab: the awaiting agents' panes and each `loose`
+    /// pane still listed close on their own instead, as they do when the gating read gives the
+    /// tab no anchor, or after a failed tab close when a read gives no anchor or the owner-exit
+    /// bound passes. An error is a loose-pane close, read, or tab close that failed with no
+    /// ending to carry it.
     fn close_whole_tab(&mut self, endings: Vec<&mut Ending>) -> std::result::Result<(), String> {
         let TabClose::Whole { panes, loose } = std::mem::take(&mut self.tab) else {
             return Ok(());
@@ -967,20 +964,24 @@ impl Stopper<'_> {
         let Some(anchor) = anchor else {
             return self.close_each(&loose, &mut endings);
         };
-        match self.close_tab_of(&panes, anchor, &mut endings) {
-            Err(reason) => decide_all(&mut endings, reason),
-            Ok(()) => Ok(()),
-        }
+        self.close_tab_of(&panes, &loose, anchor, &mut endings)
     }
 
     /// Depart the tab's cards from the sidebars once ([`crate::sidebar_pane::depart_tab`]),
     /// close the tab by `anchor` in one command, then wait as [`Stopper::close`] does until
-    /// no pane hosts one of `endings` or the owner-exit bound passes, closing the tab again
-    /// once `RECLOSE_AFTER` has passed while one does and a read still gives it an anchor
-    /// among `panes`.
+    /// no pane hosts one of `endings` or the owner-exit bound passes. A close that succeeded
+    /// retries once `RECLOSE_AFTER` has passed while an ending is still hosted and a read still
+    /// gives the tab an anchor among `panes`. A close that failed reads again without sleeping:
+    /// while a read still gives the tab an anchor among `panes` and the bound has not passed,
+    /// it retries at once when the anchor changed and after `RECLOSE_AFTER` on the same anchor
+    /// (returning the close error directly when `endings` is empty and the anchor did not
+    /// change). When a read after a failed close gives the tab no anchor, or the bound passes
+    /// with the close still failing, what remains closes on its own through
+    /// [`Stopper::close_each`].
     fn close_tab_of(
         &mut self,
         panes: &[PaneId],
+        loose: &[PaneId],
         mut anchor: PaneId,
         endings: &mut [&mut Ending],
     ) -> std::result::Result<(), String> {
@@ -995,35 +996,61 @@ impl Stopper<'_> {
             self.fresh = false;
             let closed_at = Instant::now();
             let close_error = result.err().map(|err| format!("{err:#}"));
-            if endings.is_empty() {
-                return close_error.map_or(Ok(()), Err);
-            }
             for ending in endings.iter_mut() {
                 ending.closed = true;
                 ending.close_error.clone_from(&close_error);
             }
+            if endings.is_empty() && close_error.is_none() {
+                return Ok(());
+            }
+            let mut waited = false;
             loop {
-                std::thread::sleep(CLOSE_POLL);
-                self.refresh()?;
-                if endings
-                    .iter_mut()
-                    .all(|ending| self.hosting(ending) == Hosting::Nowhere)
-                    || Instant::now() >= deadline
-                {
-                    return Ok(());
+                if close_error.is_none() || waited {
+                    std::thread::sleep(CLOSE_POLL);
                 }
-                if Instant::now() >= closed_at + RECLOSE_AFTER {
+                waited = true;
+                if let Err(reason) = self.refresh() {
+                    return decide_all(endings, reason);
+                }
+                let now = Instant::now();
+                let Some(err) = close_error.as_deref() else {
+                    if endings
+                        .iter_mut()
+                        .all(|ending| self.hosting(ending) == Hosting::Nowhere)
+                        || now >= deadline
+                    {
+                        return Ok(());
+                    }
+                    if now >= closed_at + RECLOSE_AFTER {
+                        let Some(listed) = self.read.tab_anchor(panes, own.as_ref()) else {
+                            return Ok(());
+                        };
+                        anchor = listed.clone();
+                        break;
+                    }
+                    continue;
+                };
+                let Some(listed) = self.read.tab_anchor(panes, own.as_ref()) else {
+                    return self.close_each(loose, endings);
+                };
+                if now >= deadline {
+                    return self.close_each(loose, endings);
+                }
+                if listed != &anchor {
+                    anchor = listed.clone();
+                    break;
+                }
+                if endings.is_empty() {
+                    return Err(err.to_owned());
+                }
+                if now >= closed_at + RECLOSE_AFTER {
                     break;
                 }
             }
-            let Some(listed) = self.read.tab_anchor(panes, own.as_ref()) else {
-                return Ok(());
-            };
-            anchor = listed.clone();
         }
     }
 
-    /// Close each of `endings` on its own, then each of `loose`.
+    /// Close each of `endings` on its own, then each of `loose` that the current read still lists.
     fn close_each(
         &mut self,
         loose: &[PaneId],
@@ -1035,9 +1062,13 @@ impl Stopper<'_> {
             }
         }
         for pane in loose {
+            if self.read.listed(pane).is_none() {
+                continue;
+            }
             crate::mux::backend_for(pane.mux())
                 .close_pane(&self.room.workspace.session_name, pane)
                 .map_err(|err| format!("{err:#}"))?;
+            self.fresh = false;
         }
         Ok(())
     }
