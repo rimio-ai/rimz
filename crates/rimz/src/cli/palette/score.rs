@@ -1,8 +1,9 @@
 //! Class-aware fuzzy matching, winning-field selection, and excerpt slicing.
 
+use rimz::agents::ModelCatalog;
 use unicode_width::UnicodeWidthChar;
 
-use super::launch::Profile;
+use super::launch::{Profile, RecentDisplay, RecentRow, recent_model_aliases};
 use super::model::Candidate;
 
 /// Match quality tier: word-boundary contiguous hits outrank mid-word contiguous hits, which
@@ -57,20 +58,23 @@ pub(super) enum CardField {
 pub(super) enum ProfileField {
     Name,
     Model,
+    ModelAlias,
     Description,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RecentField {
+    Profile,
+    Model,
+    ModelAlias,
+    Effort,
+    Extra(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WorktreeField {
     Label,
     Meta,
-    Branch,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum WhereField {
-    Label,
-    Detail,
     Branch,
 }
 
@@ -262,7 +266,10 @@ pub(super) fn fuzzy_score(query: &str, text: &str) -> Option<i64> {
 
 /// Scores a row's fields in priority order (earlier entries have higher priority) and returns the
 /// winning field decided by match class first, then field priority, then score.
-fn score_fields<F: Copy>(query: &str, fields: &[(F, FieldKind, &str)]) -> Option<FieldMatch<F>> {
+pub(super) fn score_fields<F: Copy>(
+    query: &str,
+    fields: &[(F, FieldKind, &str)],
+) -> Option<FieldMatch<F>> {
     let &(first_field, _, _) = fields.first()?;
     let count = fields.len();
     if query.is_empty() {
@@ -320,7 +327,30 @@ pub(super) fn score_card(query: &str, card: &Candidate) -> Option<FieldMatch<Car
     )
 }
 
-pub(super) fn score_profile(query: &str, profile: &Profile) -> Option<FieldMatch<ProfileField>> {
+fn best_identity_text<'a>(query: &str, candidates: &[&'a str]) -> &'a str {
+    if query.is_empty() {
+        return "";
+    }
+    candidates
+        .iter()
+        .copied()
+        .filter(|text| !text.is_empty())
+        .filter_map(|text| {
+            let matched = match_field(query, text, FieldKind::Identity)?;
+            Some(((matched.class, matched.score), text))
+        })
+        .max_by_key(|(rank, _)| *rank)
+        .map_or("", |(_, text)| text)
+}
+
+pub(super) fn score_profile(
+    query: &str,
+    profile: &Profile,
+    catalog: &ModelCatalog,
+) -> Option<FieldMatch<ProfileField>> {
+    let display_model = profile.display_model(catalog);
+    let aliases = profile.model_aliases(catalog);
+    let best_alias = best_identity_text(query, &aliases);
     score_fields(
         query,
         &[
@@ -332,12 +362,64 @@ pub(super) fn score_profile(query: &str, profile: &Profile) -> Option<FieldMatch
             (
                 ProfileField::Model,
                 FieldKind::Identity,
-                profile.model.as_str(),
+                display_model.as_ref(),
             ),
+            (ProfileField::ModelAlias, FieldKind::Identity, best_alias),
             (
                 ProfileField::Description,
                 FieldKind::Prose,
                 profile.description.as_str(),
+            ),
+        ],
+    )
+}
+
+pub(super) fn score_recent(
+    query: &str,
+    row: &RecentRow,
+    profile: &Profile,
+    display: &RecentDisplay,
+    catalog: &ModelCatalog,
+) -> Option<FieldMatch<RecentField>> {
+    let aliases = recent_model_aliases(row, profile, &display.model, catalog);
+    let best_alias = best_identity_text(query, &aliases);
+    let (best_extra_idx, best_extra_text) = if query.is_empty() {
+        (0, "")
+    } else {
+        display
+            .extras
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, extra)| {
+                let matched = match_field(query, &extra.text, FieldKind::Identity)?;
+                Some(((matched.class, matched.score), (idx, extra.text.as_str())))
+            })
+            .max_by_key(|(rank, _)| *rank)
+            .map_or((0, ""), |(_, hit)| hit)
+    };
+    score_fields(
+        query,
+        &[
+            (
+                RecentField::Profile,
+                FieldKind::Identity,
+                profile.name.as_str(),
+            ),
+            (
+                RecentField::Model,
+                FieldKind::Identity,
+                display.model.as_str(),
+            ),
+            (RecentField::ModelAlias, FieldKind::Identity, best_alias),
+            (
+                RecentField::Effort,
+                FieldKind::Identity,
+                display.effort.as_str(),
+            ),
+            (
+                RecentField::Extra(best_extra_idx),
+                FieldKind::Identity,
+                best_extra_text,
             ),
         ],
     )
@@ -355,22 +437,6 @@ pub(super) fn score_worktree(
             (WorktreeField::Label, FieldKind::Identity, label),
             (WorktreeField::Meta, FieldKind::Identity, meta),
             (WorktreeField::Branch, FieldKind::Identity, branch),
-        ],
-    )
-}
-
-pub(super) fn score_where(
-    query: &str,
-    label: &str,
-    detail: &str,
-    branch: &str,
-) -> Option<FieldMatch<WhereField>> {
-    score_fields(
-        query,
-        &[
-            (WhereField::Label, FieldKind::Identity, label),
-            (WhereField::Detail, FieldKind::Prose, detail),
-            (WhereField::Branch, FieldKind::Identity, branch),
         ],
     )
 }

@@ -3,19 +3,22 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
   Agents  [+ New]  > Commands                                                             rimz-7552
- + brainstormer › new worktree › name: engine-dedup█
+ + brain█                                                                                         3
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
- NEW WORKTREE                                             │ brainstormer · claude
-  engine-dedup from trunk                                 │ Talks a fuzzy problem, hunch, or
-                                                          │ direction through with the user,
- TAKEN                                                 1  │ arguing its own view, until they can
-  engine-dedup                                            │ say what they want and what to do next.
+ RECENT                                                2  │ brainstormer · claude
+▶  brainstormer · neon · high      antigravity   ×9   2h  │ Talks a fuzzy problem, hunch, or
+   brainstormer · opus · high           claude   ×6   1d  │ direction through with the user,
+ PROFILES                                              1  │ arguing its own view, until they can
+   brainstormer    claude · opus · high                   │ say what they want and what to do next.
                                                           │ For a question not yet a defined…
                                                           │ ───────────────────────────────────────
-                                                          │   model   opus
+                                                          │   model   neon  → antigravity    ← opus
                                                           │   effort  high
-                                                          │ › where   new worktree engine-dedup
+                                                          │   where   main  current checkout
                                                           │   prompt  none
+                                                          │ ───────────────────────────────────────
+                                                          │ 9 launches · 6 palette, 3 shell
+                                                          │ last 2h ago
                                                           │
                                                           │
                                                           │
@@ -27,8 +30,5 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
                                                           │
-                                                          │
-                                                          │
-                                                          │
- ⚠ worktree `engine-dedup` is listed; pick it in the where step
- $ rimz agents launch brainstormer -w engine-dedup --from-trunk              fix the name  esc back
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz agents launch brainstormer --model neon  ⏎ launch  ⇥ options  ⇧⇥ prompt  ^s pin  esc for j/k

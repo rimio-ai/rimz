@@ -1,4 +1,4 @@
-//! Insta text snapshots across all 35 palette fixtures plus targeted style assertions in colour
+//! Insta text snapshots across all 38 palette fixtures plus targeted style assertions in colour
 //! and no-colour renders.
 
 use std::collections::HashSet;
@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
 use rimz::config::ThemeConfig;
-use rimz::theme::Palette;
+use rimz::theme::{Palette, resolve_provider_brand};
 
 use super::fixtures::{
     FIXTURES, FixtureSize, PaletteFixture, buffer_text, export_fixture_ansi_frames,
@@ -47,12 +47,12 @@ fn assert_all_reset(buffer: &Buffer) {
 }
 
 #[test]
-fn fixture_table_matches_round1_section_4_inventory() {
-    assert_eq!(FIXTURES.len(), 35);
+fn fixture_table_matches_inventory() {
+    assert_eq!(FIXTURES.len(), 38);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 35);
+    assert_eq!(unique.len(), 38);
     let total_renders: usize = FIXTURES.iter().map(|f| f.sizes.len()).sum();
-    assert_eq!(total_renders, 55);
+    assert_eq!(total_renders, 57);
 }
 
 #[test]
@@ -200,35 +200,85 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
         }
     }
 
-    // 5. Disabled footer tone (invalid name + loading) and notice tones (alarm vs warn).
+    // 5. Disabled footer tone (loading + no-match) and notice tones (alarm, warn, muted).
     for no_color in [false, true] {
-        let invalid = render_fixture_buffer(fixture("new.name-invalid"), FixtureSize::L, no_color);
         let failed =
             render_fixture_buffer(fixture("commands.act-failed"), FixtureSize::L, no_color);
         let read_err =
             render_fixture_buffer(fixture("commands.read-error"), FixtureSize::L, no_color);
         let loading = render_fixture_buffer(fixture("new.loading"), FixtureSize::L, no_color);
+        let no_match = render_fixture_buffer(fixture("new.no-match"), FixtureSize::L, no_color);
+        let pin_skipped =
+            render_fixture_buffer(fixture("new.pin-skipped"), FixtureSize::L, no_color);
+        let unreadable =
+            render_fixture_buffer(fixture("new.history-unreadable"), FixtureSize::S, no_color);
+        let pinned = render_fixture_buffer(fixture("new.pinned"), FixtureSize::S, no_color);
+        let forgot = render_fixture_buffer(fixture("new.forgot"), FixtureSize::S, no_color);
         if no_color {
-            assert_all_reset(&invalid);
             assert_all_reset(&failed);
             assert_all_reset(&read_err);
             assert_all_reset(&loading);
+            assert_all_reset(&no_match);
+            assert_all_reset(&pin_skipped);
+            assert_all_reset(&unreadable);
+            assert_all_reset(&pinned);
+            assert_all_reset(&forgot);
         } else {
-            let inv_footer_x = find_substring_x(&invalid, 29, "$ rimz");
-            assert_eq!(invalid[(inv_footer_x, 29)].fg, muted);
             let load_footer_x = find_substring_x(&loading, 29, "$ rimz");
             assert_eq!(loading[(load_footer_x, 29)].fg, muted);
+            let nomatch_footer_x = find_substring_x(&no_match, 29, "nothing to run");
+            assert_eq!(no_match[(nomatch_footer_x, 29)].fg, muted);
 
-            let warn_x = find_substring_x(&invalid, 28, "⚠");
-            assert_eq!(invalid[(warn_x, 28)].fg, warn);
             let alarm_x = find_substring_x(&failed, 28, "✗");
             assert_eq!(failed[(alarm_x, 28)].fg, alarm);
             let read_err_x = find_substring_x(&read_err, 28, "✗");
             assert_eq!(read_err[(read_err_x, 28)].fg, alarm);
+            let skip_warn_x = find_substring_x(&pin_skipped, 28, "⚠");
+            assert_eq!(pin_skipped[(skip_warn_x, 28)].fg, warn);
+            let unread_warn_x = find_substring_x(&unreadable, 14, "⚠");
+            assert_eq!(unreadable[(unread_warn_x, 14)].fg, warn);
+            let pinned_x = find_substring_x(&pinned, 14, "pinned ");
+            assert_eq!(pinned[(pinned_x, 14)].fg, muted);
+            let forgot_x = find_substring_x(&forgot, 14, "forgot ");
+            assert_eq!(forgot[(forgot_x, 14)].fg, muted);
         }
     }
 
-    // 6. List-area tones: warn (unpublished / no-room), alarm (read-error / config-error), muted.
+    // 6. New-mode recents styles: `★` accent, provider brand, counts/ages/`← X` muted.
+    let agy_brand =
+        tui_color(resolve_provider_brand("antigravity", &config.providers).tone(&palette));
+    for no_color in [false, true] {
+        let recents = render_fixture_buffer(fixture("new.recents"), FixtureSize::L, no_color);
+        let moved = render_fixture_buffer(
+            fixture("new.recent-selected-moved"),
+            FixtureSize::L,
+            no_color,
+        );
+        if no_color {
+            assert_all_reset(&recents);
+            assert_all_reset(&moved);
+        } else {
+            let star_x = find_substring_x(&recents, 4, "★");
+            assert_eq!(recents[(star_x, 4)].fg, accent);
+            assert_eq!(recents[(star_x, 4)].bg, selection_bg);
+            let count_x = find_substring_x(&recents, 4, "×31");
+            assert_eq!(recents[(count_x, 4)].fg, muted);
+            let age_x = find_substring_x(&recents, 4, "1h");
+            assert_eq!(recents[(age_x, 4)].fg, muted);
+            let prov_x = find_substring_x(&recents, 5, "antigravity");
+            assert_eq!(recents[(prov_x, 5)].fg, agy_brand);
+
+            let mark_y = (0..moved.area.height)
+                .find(|&row| row_text(&moved, row).contains("← opus"))
+                .expect("details pane must show ← opus");
+            let mark_x = find_substring_x(&moved, mark_y, "← opus");
+            assert_eq!(moved[(mark_x, mark_y)].fg, muted);
+            let arrow_x = find_substring_x(&moved, mark_y, "→ antigravity");
+            assert_eq!(moved[(arrow_x, mark_y)].fg, agy_brand);
+        }
+    }
+
+    // 7. List-area tones: warn (unpublished / no-room), alarm (read-error / config-error), muted.
     for (name, size, y, expected_fg) in [
         ("agents.unpublished", FixtureSize::L, 3u16, warn),
         ("agents.read-error", FixtureSize::S, 2u16, alarm),

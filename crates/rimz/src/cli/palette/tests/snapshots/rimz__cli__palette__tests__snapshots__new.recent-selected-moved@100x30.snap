@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                                                             rimz-7552
+ + █                                                                                             45
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ RECENT                                                6  │ brainstormer · claude
+ ★ coder · fable · high                 claude  ×31   1h  │ Talks a fuzzy problem, hunch, or
+▶  brainstormer · neon · high      antigravity   ×9   2h  │ direction through with the user,
+   brainstormer · opus · high           claude   ×6   1d  │ arguing its own view, until they can
+   coder-slim · neon · xhigh       antigravity   ×4   3d  │ say what they want and what to do next.
+   documenter · opus · high · fast      claude   ×2   5d  │ For a question not yet a defined…
+   debugger · opus · xhigh              claude   ×2   6d  │ ───────────────────────────────────────
+ PROFILES                                             39  │   model   neon  → antigravity    ← opus
+   antigravity     antigravity                            │   effort  high
+   architect       claude · opus · xhigh                  │   where   main  current checkout
+   astra           codex · astra · high                   │   prompt  none
+   brainstormer    claude · opus · high                   │ ───────────────────────────────────────
+   carbon          antigravity · carbon · medium          │ 9 launches · 6 palette, 3 shell
+   claude          claude                                 │ last 2h ago
+   coder           claude · fable · high                  │
+   coder-slim      antigravity · neon · xhigh             │
+   codex           codex                                  │
+   conductor       antigravity · neon · high              │
+   debugger        claude · opus · high                   │
+   deepseek-flash  opencode · deepseek-v4.1-flash         │
+   documenter      claude · opus · high                   │
+   fable           claude · fable · medium                │
+   haiku           claude · haiku · xhigh                 │
+   hydrogen        antigravity · hydrogen · xhigh         │
+   luna            codex · luna · xhigh                  ↓│
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz agents launch brainstormer --model neon  ⏎ launch  ⇥ options  ⇧⇥ prompt  ^s pin  esc for j/k

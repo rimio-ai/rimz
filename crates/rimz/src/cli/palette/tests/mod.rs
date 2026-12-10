@@ -19,8 +19,8 @@ use rimz::store::snapshot::{
 use super::launch::*;
 use super::model::*;
 use super::score::{
-    CardField, MatchClass, ProfileField, description_excerpt, fuzzy_match, score_card,
-    score_profile, score_where, score_worktree,
+    CardField, MatchClass, ProfileField, RecentField, description_excerpt, fuzzy_match, score_card,
+    score_profile, score_recent, score_worktree,
 };
 use super::*;
 use std::path::PathBuf;
@@ -156,7 +156,9 @@ fn setup() -> LaunchSetup {
                 kind: "codex".to_owned(),
                 brand_kind: Some("codex".to_owned()),
                 model: "gpt-5".to_owned(),
+                tier: None,
                 effort: "high".to_owned(),
+                fast: false,
                 description: format!("{name} profile"),
             })
             .into(),
@@ -171,6 +173,9 @@ fn setup() -> LaunchSetup {
                 .into(),
         ),
         new_worktree: false,
+        catalog: fixtures::fixture_catalog(),
+        history: FoldedHistory::default(),
+        now: fixtures::fixture_now(),
     }
 }
 
@@ -196,138 +201,15 @@ fn labels(state: &PaletteState) -> Vec<String> {
         .collect()
 }
 
-/// What a printed launch parses to: profile, `-w` value, `--from-trunk`, `--cwd`, prompt.
-type Parsed = (
-    String,
-    Option<String>,
-    bool,
-    Option<PathBuf>,
-    Option<String>,
-);
-
-fn parse_launch(args: &[String]) -> Parsed {
+fn parse_launch_args(args: &[String]) -> clap::ArgMatches {
     let matches = <crate::cli::Cli as clap::CommandFactory>::command()
         .try_get_matches_from(std::iter::once("rimz").chain(args.iter().map(String::as_str)))
         .unwrap_or_else(|error| panic!("{args:?}: {error}"));
-    let launch = matches
+    matches
         .subcommand_matches("agents")
         .and_then(|agents| agents.subcommand_matches("launch"))
-        .unwrap_or_else(|| panic!("{args:?} is not an agents launch"));
-    (
-        launch
-            .get_one::<String>("spec")
-            .cloned()
-            .unwrap_or_default(),
-        launch.get_one::<String>("worktree").cloned(),
-        launch.get_flag("from_trunk"),
-        launch.get_one::<PathBuf>("cwd").cloned(),
-        launch.get_one::<String>("prompt_flag").cloned(),
-    )
-}
-
-struct Walk {
-    checkout: Option<&'static str>,
-    new_worktree: bool,
-    place: usize,
-    name: &'static str,
-    prompt: &'static str,
-    parsed: Parsed,
-}
-
-fn walks() -> Vec<Walk> {
-    let parsed = |worktree: Option<&str>, from_trunk, cwd: Option<&str>, prompt: Option<&str>| {
-        (
-            "coder".to_owned(),
-            worktree.map(str::to_owned),
-            from_trunk,
-            cwd.map(PathBuf::from),
-            prompt.map(str::to_owned),
-        )
-    };
-    vec![
-        Walk {
-            checkout: Some("/project"),
-            new_worktree: false,
-            place: 0,
-            name: "",
-            prompt: "",
-            parsed: parsed(None, false, None, None),
-        },
-        Walk {
-            checkout: Some("/project-worktrees/feature"),
-            new_worktree: false,
-            place: 0,
-            name: "",
-            prompt: "fix the login",
-            parsed: parsed(Some("feature"), false, None, Some("fix the login")),
-        },
-        Walk {
-            checkout: Some("/elsewhere"),
-            new_worktree: false,
-            place: 0,
-            name: "",
-            prompt: "it's \"quoted\" -w x",
-            parsed: parsed(
-                None,
-                false,
-                Some("/elsewhere"),
-                Some("it's \"quoted\" -w x"),
-            ),
-        },
-        Walk {
-            checkout: None,
-            new_worktree: false,
-            place: 2,
-            name: "",
-            prompt: "",
-            parsed: parsed(Some("docs"), false, None, None),
-        },
-        Walk {
-            checkout: None,
-            new_worktree: true,
-            place: 3,
-            name: "feat/x",
-            prompt: "ship it",
-            parsed: parsed(Some("feat/x"), true, None, Some("ship it")),
-        },
-        Walk {
-            checkout: None,
-            new_worktree: true,
-            place: 3,
-            name: "",
-            prompt: "two words",
-            parsed: parsed(Some(""), true, None, Some("two words")),
-        },
-        Walk {
-            checkout: Some("/project"),
-            new_worktree: false,
-            place: 0,
-            name: "",
-            prompt: "- Review --dry-run",
-            parsed: parsed(None, false, None, Some("- Review --dry-run")),
-        },
-    ]
-}
-
-/// The palette at each step of `walk`, the last one ready to launch.
-fn walk_states(walk: &Walk) -> Vec<PaletteState> {
-    let mut setup = setup();
-    setup.new_worktree = walk.new_worktree;
-    let mut state = launch_state(setup, walk.checkout);
-    let mut states = vec![state.clone()];
-    assert!(!state.advance());
-    state.selected = walk.place;
-    states.push(state.clone());
-    assert!(!state.advance());
-    if state.launch_step() == Some(Step::Name) {
-        type_text(&mut state, walk.name);
-        states.push(state.clone());
-        assert!(!state.advance());
-    }
-    assert_eq!(state.launch_step(), Some(Step::Prompt));
-    type_text(&mut state, walk.prompt);
-    states.push(state.clone());
-    states
+        .unwrap_or_else(|| panic!("{args:?} is not an agents launch"))
+        .clone()
 }
 
 #[test]
@@ -989,42 +871,110 @@ fn footer_is_exactly_the_action_passed_to_runner_in_each_mode() {
         });
         assert!(ran);
     }
-    for walk in walks() {
-        for mut state in walk_states(&walk) {
-            let footer = state.footer();
-            assert!(footer.starts_with("$ rimz agents launch coder"), "{footer}");
-            let mut ran = false;
-            state.activate(|action| {
-                assert_eq!(footer, format!("$ {}", action.command_line()));
-                assert_eq!(
-                    shlex::split(footer.trim_start_matches("$ ")).unwrap()[1..],
-                    action.args
-                );
-                assert_eq!(action.effect, Effect::Launch);
-                ran = true;
-                ChildOutcome::Success
-            });
-            assert!(ran && state.closed, "{footer}");
-        }
-    }
-}
-
-#[test]
-fn launch_commands_parse_to_the_selected_profile_place_and_prompt() {
-    for walk in walks() {
-        let states = walk_states(&walk);
-        let action = states.last().unwrap().selected_action().unwrap();
+    for (checkout, new_worktree) in [
+        (Some("/project"), false),
+        (Some("/project-worktrees/feature"), false),
+        (Some("/elsewhere"), false),
+        (None, true),
+    ] {
+        let mut s = setup();
+        s.new_worktree = new_worktree;
+        let mut state = launch_state(s, checkout);
+        let footer = state.footer();
+        assert!(footer.starts_with("$ rimz agents launch coder"), "{footer}");
         assert_eq!(
-            parse_launch(&action.args),
-            walk.parsed,
-            "{}",
-            action.command_line()
+            state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+            KeyOutcome::Activate
         );
+        let mut ran = false;
+        state.activate(|action| {
+            assert_eq!(footer, format!("$ {}", action.command_line()));
+            assert_eq!(
+                shlex::split(footer.trim_start_matches("$ ")).unwrap()[1..],
+                action.args
+            );
+            assert_eq!(action.effect, Effect::Launch);
+            ran = true;
+            ChildOutcome::Success
+        });
+        assert!(ran && state.closed, "{footer}");
     }
 }
 
 #[test]
-fn where_step_lists_current_then_root_then_trees_then_new() {
+fn launch_commands_parse_for_combinations_and_places() {
+    use rimz::agents::definition::PermissionMode;
+    use rimz::config::tiers::ModelTier;
+    use rimz::config::{CombinationFields, CombinationKey};
+
+    let combo_model = CombinationKey::new(CombinationFields {
+        profile: "coder".to_owned(),
+        model: Some("neon".to_owned()),
+        effort: Some("xhigh".to_owned()),
+        fast: Some(true),
+        mode: Some(PermissionMode::Yolo),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let args = launch_args_for_combination(&combo_model, &Place::Tree("feature".to_owned()));
+    assert_eq!(
+        args,
+        [
+            "agents", "launch", "coder", "--model", "neon", "--effort", "xhigh", "--fast",
+            "--yolo", "-w", "feature",
+        ]
+    );
+    let parsed = parse_launch_args(&args);
+    assert_eq!(
+        parsed.get_one::<String>("spec").map(String::as_str),
+        Some("coder")
+    );
+    assert_eq!(
+        parsed.get_one::<String>("model").map(String::as_str),
+        Some("neon")
+    );
+    assert_eq!(
+        parsed.get_one::<String>("effort").map(String::as_str),
+        Some("xhigh")
+    );
+    assert!(parsed.get_flag("fast"));
+    assert!(parsed.get_flag("yolo"));
+    assert_eq!(
+        parsed.get_one::<String>("worktree").map(String::as_str),
+        Some("feature")
+    );
+
+    let combo_tier = CombinationKey::new(CombinationFields {
+        profile: "coder".to_owned(),
+        tier: Some(ModelTier::Senior),
+        harness: Some("claude".to_owned()),
+        fast: Some(false),
+        mode: Some(PermissionMode::Ask),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let tier_args =
+        launch_args_for_combination(&combo_tier, &Place::Cwd(PathBuf::from("/elsewhere")));
+    let parsed_tier = parse_launch_args(&tier_args);
+    assert_eq!(
+        parsed_tier.get_one::<PathBuf>("cwd"),
+        Some(&PathBuf::from("/elsewhere"))
+    );
+    assert!(parsed_tier.get_flag("no_fast"));
+    assert!(parsed_tier.get_flag("ask"));
+
+    let plain = CombinationKey::for_profile("coder").unwrap();
+    let new_args = launch_args_for_combination(&plain, &Place::New);
+    let parsed_new = parse_launch_args(&new_args);
+    assert!(parsed_new.get_flag("from_trunk"));
+    assert_eq!(
+        parsed_new.get_one::<String>("worktree").map(String::as_str),
+        Some("")
+    );
+}
+
+#[test]
+fn places_list_current_then_root_then_trees_then_new() {
     let new = "+ new worktree";
     for (checkout, new_worktree, expected, selected) in [
         (
@@ -1048,26 +998,30 @@ fn where_step_lists_current_then_root_then_trees_then_new() {
             0,
         ),
     ] {
-        let mut setup = setup();
-        setup.new_worktree = new_worktree;
-        let mut state = launch_state(setup, checkout);
-        assert!(!state.advance());
-        assert_eq!(state.launch_step(), Some(Step::Where));
-        assert_eq!(labels(&state), expected, "{checkout:?}");
-        assert_eq!(state.selected, selected, "{checkout:?}");
+        let mut s = setup();
+        s.new_worktree = new_worktree;
+        let state = launch_state(s.clone(), checkout);
+        let options = state.current_places();
+        let got: Vec<&str> = options.iter().map(|opt| opt.label.as_str()).collect();
+        assert_eq!(got, expected, "{checkout:?}");
+        assert_eq!(s.default_place(&options), selected, "{checkout:?}");
     }
     let mut no_repo = setup();
     no_repo.trees = None;
-    let mut state = launch_state(no_repo, None);
+    let state = launch_state(no_repo, None);
     assert_eq!(state.footer(), "$ rimz agents launch coder");
-    assert!(!state.advance());
-    assert_eq!(labels(&state), ["project"]);
+    let got: Vec<String> = state
+        .current_places()
+        .into_iter()
+        .map(|opt| opt.label)
+        .collect();
+    assert_eq!(got, ["project"]);
 }
 
 /// A tree's marker keeps the configured `dir` unresolved (`<root>/../<root>-worktrees/NAME`)
 /// while a card names its checkout normalized, as a live room records them.
 #[test]
-fn where_step_matches_marker_and_card_spellings_of_one_checkout() {
+fn places_match_marker_and_card_spellings_of_one_checkout() {
     let new = "+ new worktree";
     let mut marker_spelling = setup();
     for tree in marker_spelling.trees.as_mut().unwrap() {
@@ -1085,83 +1039,15 @@ fn where_step_matches_marker_and_card_spellings_of_one_checkout() {
             "$ rimz agents launch coder",
         ),
     ] {
-        let mut state = launch_state(marker_spelling.clone(), Some(checkout));
+        let state = launch_state(marker_spelling.clone(), Some(checkout));
         assert_eq!(state.footer(), footer, "{checkout}");
-        assert!(!state.advance());
-        assert_eq!(labels(&state), expected, "{checkout}");
+        let got: Vec<String> = state
+            .current_places()
+            .into_iter()
+            .map(|opt| opt.label)
+            .collect();
+        assert_eq!(got, expected, "{checkout}");
     }
-}
-
-#[test]
-fn name_step_refuses_invalid_and_listed_names_and_leaves_empty_to_generate() {
-    let mut setup = setup();
-    setup.new_worktree = true;
-    let mut state = launch_state(setup, None);
-    assert_eq!(state.footer(), "$ rimz agents launch coder -w --from-trunk");
-    state.advance();
-    state.advance();
-    assert_eq!(state.launch_step(), Some(Step::Name));
-    for (name, reason) in [
-        ("bad name", "invalid worktree name `bad name`"),
-        (
-            "root",
-            "`root` is the project checkout's lane; pick another worktree name",
-        ),
-        (
-            "docs",
-            "worktree `docs` is listed; pick it in the where step",
-        ),
-    ] {
-        type_text(&mut state, name);
-        let (footer, enabled) = state.footer_command();
-        assert!(!enabled, "{name}: {footer}");
-        assert!(
-            footer.starts_with("$ rimz agents launch coder -w "),
-            "{name}: {footer}"
-        );
-        assert!(state.selected_action().is_none(), "{name}");
-        let notice = state.active_notice().expect("refusal notice");
-        assert_eq!(notice.tone, NoticeTone::Warn, "{name}");
-        assert!(notice.text.starts_with(reason), "{name}: {:?}", notice.text);
-        assert_eq!(labels(&state)[0], format!("{name} from trunk"), "{name}");
-        assert!(!state.advance());
-        assert_eq!(state.launch_step(), Some(Step::Name));
-        for _ in name.chars() {
-            state.backspace();
-        }
-    }
-    assert_eq!(state.footer(), "$ rimz agents launch coder -w --from-trunk");
-    state.advance();
-    assert_eq!(state.launch_step(), Some(Step::Prompt));
-}
-
-#[test]
-fn launch_step_keys_step_back_on_empty_fields_and_keep_mode_characters_as_text() {
-    let mut state = launch_state(setup(), None);
-    type_text(&mut state, "rev");
-    assert_eq!(labels(&state), ["reviewer"]);
-    state.advance();
-    state.advance();
-    type_text(&mut state, "> #x");
-    assert_eq!(state.mode(), Mode::New);
-    assert_eq!(
-        state.footer(),
-        "$ rimz agents launch reviewer --prompt '> #x'"
-    );
-    for _ in 0..4 {
-        state.backspace();
-    }
-    assert_eq!(state.launch_step(), Some(Step::Prompt));
-    state.backspace();
-    assert_eq!(state.launch_step(), Some(Step::Where));
-    state.backspace();
-    assert_eq!(state.launch_step(), None);
-    assert_eq!(state.query, "+rev");
-    assert_eq!(state.footer(), "$ rimz agents launch reviewer");
-    for _ in 0..4 {
-        state.backspace();
-    }
-    assert_eq!(state.mode(), Mode::Cards);
 }
 
 #[test]
@@ -1181,8 +1067,10 @@ fn launches_are_offered_only_in_a_live_room() {
     );
     assert!(state.active_notice().is_none());
     assert_eq!(state.footer(), "nothing to run");
-    assert!(!state.advance());
-    assert_eq!(state.launch_step(), None);
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
 }
 
 #[test]
@@ -1267,11 +1155,20 @@ fn printed_profiles_and_trees_resolve_to_the_entries_shown() {
         "coder".to_owned(),
         toml::from_str("agent = 'codex'\ndescription = 'writes code'").unwrap(),
     );
+    let runtime = rimz::RuntimePaths::under(
+        rimz::ids::WorkspaceId::from_project_root(&repo),
+        home.path(),
+    )
+    .unwrap();
+    let workspace_record = home.path().join("workspace.json");
     let setup = launch_setup(
         &machine,
         &rimz::config::AgentSpecSources::default(),
         &repo,
+        &runtime,
+        &workspace_record,
         false,
+        fixtures::fixture_now(),
     );
     assert_eq!(
         setup
@@ -1285,12 +1182,10 @@ fn printed_profiles_and_trees_resolve_to_the_entries_shown() {
             .collect::<Vec<_>>(),
         [("coder", "codex", Some("codex"))]
     );
-    let mut state = PaletteState::new(Mode::New, None, "room").with_launch(setup);
-    state.refresh(Vec::new(), true);
-    state.advance();
-    state.selected = 1;
-    let args = state.selected_action().unwrap().args;
-    assert_eq!(labels(&state)[1], "docs");
+    let place_options = places(&setup, None);
+    assert_eq!(place_options[1].label, "docs");
+    let key = rimz::config::CombinationKey::for_profile("coder").unwrap();
+    let args = launch_args_for_combination(&key, &place_options[1].place);
     let layout = rimz::harness::spec::parse_layout_spec(
         &args[2],
         &machine.agents.profiles,
@@ -1718,23 +1613,29 @@ fn score_card_reports_winning_field_in_priority_order_with_spans() {
 
 #[test]
 fn score_profile_reports_winning_field_and_description_excerpt_frames_match() {
+    let catalog = fixtures::fixture_catalog();
     let profile = Profile {
         name: "conductor".to_owned(),
         kind: "antigravity".to_owned(),
         brand_kind: Some("antigravity".to_owned()),
         model: "neon".to_owned(),
+        tier: None,
         effort: "high".to_owned(),
+        fast: false,
         description: "Designs, writes, or fixes RimZ schedules (cron or condition loop tasks) and workflows (workflow.js, step prompts, checks, and replay tests).".to_owned(),
     };
-    let by_name = score_profile("cond", &profile).expect("name match");
+    let by_name = score_profile("cond", &profile, &catalog).expect("name match");
     assert_eq!(by_name.field, ProfileField::Name);
     assert_eq!(by_name.matched.indices, vec![0, 1, 2, 3]);
 
-    let by_model = score_profile("neon", &profile).expect("model match");
+    let by_model = score_profile("neon", &profile, &catalog).expect("model match");
     assert_eq!(by_model.field, ProfileField::Model);
     assert_eq!(by_model.matched.indices, vec![0, 1, 2, 3]);
 
-    let by_desc = score_profile("cron", &profile).expect("description match");
+    let by_alias = score_profile("gemini-4-neon", &profile, &catalog).expect("model alias match");
+    assert_eq!(by_alias.field, ProfileField::ModelAlias);
+
+    let by_desc = score_profile("cron", &profile, &catalog).expect("description match");
     assert_eq!(by_desc.field, ProfileField::Description);
 
     let (excerpt, indices) =
@@ -1781,7 +1682,7 @@ fn commands_match_displayed_text_without_rimz_room_pin_or_target() {
     assert_eq!(entries[0].label, "agents restart");
     assert_eq!(state.footer(), "$ rimz agents restart @coder#feature");
 
-    let _ = (score_worktree, score_where);
+    let _ = score_worktree;
 }
 
 #[test]
@@ -1897,7 +1798,7 @@ fn key_state_machine_filters_in_typing_and_navigates_with_jk_slash_ctrl_u_and_pa
 }
 
 #[test]
-fn esc_ladder_steps_through_navigation_and_launch_steps_keeping_draft_text() {
+fn esc_ladder_steps_through_navigation_and_direct_close_states() {
     // Top-level list: Esc -> Navigating -> Close.
     let mut cards_state = PaletteState::new(Mode::Cards, None, "room");
     cards_state.refresh(cards(), true);
@@ -1924,81 +1825,19 @@ fn esc_ladder_steps_through_navigation_and_launch_steps_keeping_draft_text() {
         KeyOutcome::Close
     );
 
-    // 3-step launch (profile -> where -> prompt): 3 Esc to close, prompt text kept across step
-    // back.
-    let mut state = launch_state(setup(), None);
-    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10); // reviewer
+    // New-mode list: Esc -> Navigating -> Close; Backspace on empty `+` returns to Cards.
+    let mut new_state = launch_state(setup(), None);
     assert_eq!(
-        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        new_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
         KeyOutcome::Continue
     );
-    assert_eq!(state.launch_step(), Some(Step::Where));
-    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10); // feature
+    assert_eq!(new_state.input_mode, InputMode::Navigating);
     assert_eq!(
-        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
-        KeyOutcome::Continue
-    );
-    assert_eq!(state.launch_step(), Some(Step::Prompt));
-    type_text(&mut state, "keep me");
-
-    // 1st Esc: Prompt -> Where (navigating), prompt text preserved in draft.
-    assert_eq!(
-        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
-        KeyOutcome::Continue
-    );
-    assert_eq!(state.launch_step(), Some(Step::Where));
-    assert_eq!(state.input_mode, InputMode::Navigating);
-    // Going forward again restores the kept prompt!
-    assert_eq!(
-        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
-        KeyOutcome::Continue
-    );
-    assert_eq!(state.launch_step(), Some(Step::Prompt));
-    assert_eq!(state.input_mode, InputMode::Typing);
-    assert_eq!(
-        state.footer(),
-        "$ rimz agents launch reviewer -w feature --prompt 'keep me'"
-    );
-
-    // Now full 3-Esc unwind from Prompt: Prompt -> Where (nav) -> Profile (nav) -> Close.
-    assert_eq!(
-        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
-        KeyOutcome::Continue
-    );
-    assert_eq!(state.launch_step(), Some(Step::Where));
-    assert_eq!(state.input_mode, InputMode::Navigating);
-    assert_eq!(
-        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
-        KeyOutcome::Continue
-    );
-    assert_eq!(state.launch_step(), None);
-    assert_eq!(state.input_mode, InputMode::Navigating);
-    assert_eq!(labels(&state)[state.selected], "reviewer");
-    assert_eq!(
-        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        new_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
         KeyOutcome::Close
     );
-
-    // 4-step launch with new worktree: Prompt -> Name (typing) -> Where (nav) -> Profile (nav).
-    let mut new_wt = launch_state(setup(), None);
-    new_wt.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // profile -> where
-    new_wt.selected = 3; // + new worktree
-    new_wt.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // where -> name
-    type_text(&mut new_wt, "my-branch");
-    new_wt.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // name -> prompt
-    type_text(&mut new_wt, "do work");
-    new_wt.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10); // prompt -> name (text-only: Typing)
-    assert_eq!(new_wt.launch_step(), Some(Step::Name));
-    assert_eq!(new_wt.input_mode, InputMode::Typing);
-    new_wt.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10); // name -> where (nav), name kept
-    assert_eq!(new_wt.launch_step(), Some(Step::Where));
-    assert_eq!(new_wt.input_mode, InputMode::Navigating);
-    new_wt.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // back to name -> restores my-branch
-    assert_eq!(new_wt.launch_step(), Some(Step::Name));
-    assert_eq!(
-        new_wt.footer(),
-        "$ rimz agents launch coder -w my-branch --from-trunk --prompt 'do work'"
-    );
+    new_state.handle_key(KeyCode::Backspace, KeyModifiers::NONE, 10);
+    assert_eq!(new_state.mode(), Mode::Cards);
 }
 
 #[test]
@@ -2038,7 +1877,6 @@ fn loading_state_keeps_typed_filter_blocks_enter_and_selects_first_match_on_arri
         state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
         KeyOutcome::Continue
     );
-    assert_eq!(state.launch_step(), None);
 
     // After 150 ms, slow flag flips and list message shows `loading profiles…`.
     assert!(state.mark_launch_loading_slow());
@@ -2051,8 +1889,8 @@ fn loading_state_keeps_typed_filter_blocks_enter_and_selects_first_match_on_arri
         })
     );
 
-    // When data arrives, kept query filters and first matching profile is selected.
-    state.set_launch_state(LaunchDataState::Ready(setup()));
+    // When data arrives, kept query filters and first matching profile is selected; Enter launches.
+    state.set_launch_state(LaunchDataState::Ready(Box::new(setup())));
     assert_eq!(state.query, "+rev");
     assert_eq!(labels(&state), ["reviewer"]);
     assert_eq!(state.selected, 0);
@@ -2062,9 +1900,8 @@ fn loading_state_keeps_typed_filter_blocks_enter_and_selects_first_match_on_arri
     );
     assert_eq!(
         state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
-        KeyOutcome::Continue
+        KeyOutcome::Activate
     );
-    assert_eq!(state.launch_step(), Some(Step::Where));
 }
 
 #[test]
@@ -2159,7 +1996,7 @@ fn launch_loader_keeps_typed_text_blocks_enter_flips_slow_at_150ms_and_selects_f
     let started = Instant::now();
     loader.start_with(started, &mut state, move || {
         worker_barrier.wait();
-        LaunchDataState::Ready(setup())
+        LaunchDataState::Ready(Box::new(setup()))
     });
 
     assert_eq!(loader.poll_timeout(EVENT_POLL), LAUNCH_POLL_INTERVAL);
@@ -2188,7 +2025,6 @@ fn launch_loader_keeps_typed_text_blocks_enter_flips_slow_at_150ms_and_selects_f
         state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
         KeyOutcome::Continue
     );
-    assert_eq!(state.launch_step(), None);
 
     // Below 150 ms no loading line flashes; at 150 ms it appears once.
     assert!(!loader.poll(
@@ -2227,9 +2063,8 @@ fn launch_loader_keeps_typed_text_blocks_enter_flips_slow_at_150ms_and_selects_f
     );
     assert_eq!(
         state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
-        KeyOutcome::Continue
+        KeyOutcome::Activate
     );
-    assert_eq!(state.launch_step(), Some(Step::Where));
 }
 
 #[test]
@@ -2238,7 +2073,9 @@ fn launch_loader_handles_fast_arrival_no_live_room_and_worker_panic() {
     let mut state = PaletteState::new(Mode::New, Some(pane(1)), "room");
     let mut loader = LaunchLoader::new();
     let started = Instant::now();
-    loader.start_with(started, &mut state, || LaunchDataState::Ready(setup()));
+    loader.start_with(started, &mut state, || {
+        LaunchDataState::Ready(Box::new(setup()))
+    });
     let deadline = Instant::now() + Duration::from_secs(2);
     while !loader.poll(started + Duration::from_millis(10), &mut state) {
         assert!(Instant::now() < deadline, "fast launch worker did not land");
@@ -2388,38 +2225,65 @@ fn scattered_matches_are_excluded_in_prose_and_allowed_in_identity_fields() {
         );
     }
 
-    // Profile description is prose; name and model are identity.
+    // Profile description is prose; name, model, and aliases are identity.
+    let catalog = fixtures::fixture_catalog();
     let prof = Profile {
         name: "brainstormer".to_owned(),
         kind: "claude".to_owned(),
         brand_kind: Some("claude".to_owned()),
         model: "gemini-4-carbon".to_owned(),
+        tier: None,
         effort: "high".to_owned(),
+        fast: false,
         description: "Investigates crashes, regressions, and flakes.".to_owned(),
     };
-    assert!(score_profile("invcr", &prof).is_none());
+    assert!(score_profile("invcr", &prof, &catalog).is_none());
     assert_eq!(
-        score_profile("crash", &prof)
+        score_profile("crash", &prof, &catalog)
             .expect("contiguous desc")
             .field,
         ProfileField::Description
     );
     assert_eq!(
-        score_profile("bstm", &prof).expect("scattered name").field,
+        score_profile("bstm", &prof, &catalog)
+            .expect("scattered name")
+            .field,
         ProfileField::Name
     );
-    assert_eq!(
-        score_profile("g4c", &prof).expect("scattered model").field,
-        ProfileField::Model
+    assert!(
+        score_profile("g4c", &prof, &catalog).is_some(),
+        "scattered model or alias must match"
     );
 
-    // Worktree label and PR meta (`PR #N`) are identity; where detail label is prose.
+    // Worktree label and PR meta (`PR #N`) are identity; recent fields are all identity.
     assert!(score_worktree("p46", "#stage-file", "PR #2146", "stage-file").is_some());
     assert!(score_worktree("rt", "#root", "", "main").is_some());
-    assert!(score_where("crck", "main", "current checkout", "main").is_none());
-    assert!(score_where("ftnn", "+ new worktree", "from trunk · name next", "").is_none());
-    assert!(score_where("checkout", "main", "current checkout", "main").is_some());
-    assert!(score_where("edp", "engine-dedup", "worktree", "engine-dedup").is_some());
+    let key = rimz::config::CombinationKey::new(rimz::config::CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("neon".to_owned()),
+        fast: Some(true),
+        ..rimz::config::CombinationFields::default()
+    })
+    .unwrap();
+    let row = RecentRow {
+        key: key.clone(),
+        member_keys: vec![key],
+        pinned: false,
+        stats: None,
+    };
+    let display = recent_display(&row.key, &prof, &catalog);
+    assert_eq!(
+        score_recent("nn", &row, &prof, &display, &catalog)
+            .expect("scattered recent model")
+            .field,
+        RecentField::Model
+    );
+    assert_eq!(
+        score_recent("fst", &row, &prof, &display, &catalog)
+            .expect("scattered recent extra")
+            .field,
+        RecentField::Extra(0)
+    );
 }
 
 #[test]
@@ -2486,25 +2350,21 @@ fn navigating_footer_puts_esc_consequence_first_across_populated_and_empty_state
         footer_row(&mut cards_state, 100, 30)
     );
 
-    // Launch where step navigating puts esc back first (populated and no-match).
-    let mut where_state = launch_state(setup(), None);
-    where_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
-    assert_eq!(where_state.launch_step(), Some(Step::Where));
-    where_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    // New-mode navigating puts `esc close  ⏎ launch  ⇥ options  / type  j k move` (round2b §2.10).
+    let mut new_state = launch_state(setup(), None);
+    new_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
     assert!(
-        footer_row(&mut where_state, 100, 30)
-            .ends_with("  esc back  ⏎ next: prompt  / type  j k move "),
-        "populated Where navigating must put esc back first: {:?}",
-        footer_row(&mut where_state, 100, 30)
+        footer_row(&mut new_state, 100, 30)
+            .ends_with("  esc close  ⏎ launch  ⇥ options  / type  j k move "),
+        "populated New navigating must put esc close first: {:?}",
+        footer_row(&mut new_state, 100, 30)
     );
-
-    where_state.handle_key(KeyCode::Char('/'), KeyModifiers::NONE, 10);
-    type_text(&mut where_state, "zzzz");
-    where_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    new_state.set_query("+zzzz".to_owned());
+    new_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
     assert!(
-        footer_row(&mut where_state, 100, 30).ends_with("  esc back  ⌫ erase  / type "),
-        "empty Where navigating must put esc back first: {:?}",
-        footer_row(&mut where_state, 100, 30)
+        footer_row(&mut new_state, 100, 30).ends_with("  esc close  ⌫ erase  / type "),
+        "empty New navigating must put esc close first: {:?}",
+        footer_row(&mut new_state, 100, 30)
     );
 
     // Narrow Commands navigating drops hints from the right while keeping `esc close` first.
@@ -2525,70 +2385,65 @@ fn navigating_footer_puts_esc_consequence_first_across_populated_and_empty_state
 
 #[test]
 fn footer_fitting_cuts_prompt_then_drops_right_hints_then_middle_cuts_protecting_first_hint() {
-    let mock_setup = LaunchSetup {
-        root: PathBuf::from("/project"),
-        trees: Some(vec![Tree {
-            name: "engine-dedup".to_owned(),
-            branch: "engine-dedup".to_owned(),
-            path: PathBuf::from("/project/engine-dedup"),
-        }]),
-        new_worktree: false,
-        profiles: vec![Profile {
-            name: "brainstormer".to_owned(),
-            kind: "claude".to_owned(),
-            brand_kind: Some("claude".to_owned()),
-            model: "opus".to_owned(),
-            effort: "high".to_owned(),
-            description: "Explores problems".to_owned(),
-        }],
-    };
     let long_prompt =
         "make the palette footer show the exact launch command, then check it against the CLI";
+    let action = Action {
+        args: vec![
+            "agents".into(),
+            "launch".into(),
+            "brainstormer".into(),
+            "-w".into(),
+            "engine-dedup".into(),
+            "--prompt".into(),
+            long_prompt.into(),
+        ],
+        effect: Effect::Launch,
+    };
+    let cmd = format!("$ {}", action.command_line());
+    let prompt = action.split_trailing_prompt().unwrap();
 
-    // Prompt step at 100x30 cuts --prompt value first so every hint survives with 1-col right pad.
-    let mut prompt = launch_state(mock_setup.clone(), None);
-    prompt.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Where
-    prompt.handle_key(KeyCode::Down, KeyModifiers::NONE, 10); // -> engine-dedup
-    prompt.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Prompt
-    type_text(&mut prompt, long_prompt);
-    assert_eq!(
-        footer_row(&mut prompt, 100, 30),
-        " $ rimz agents launch brainstormer -w engine-dedup --prompt 'make the palette…'  ⏎ launch  esc back "
+    // At 100 cols: cuts --prompt value first so every hint survives with 1-col right pad.
+    let (fitted, hints, pad) = ui::fit_footer(
+        &cmd,
+        Some((&prompt.0, &prompt.1)),
+        vec![("⏎", "launch"), ("esc", "back")],
+        100,
     );
+    assert_eq!(
+        fitted,
+        "$ rimz agents launch brainstormer -w engine-dedup --prompt 'make the palette…'"
+    );
+    assert_eq!(hints, vec![("⏎", "launch"), ("esc", "back")]);
+    assert_eq!(pad, 1);
 
-    // Prompt step at 60x16 drops right hint, collapses --prompt to '…', then middle-cuts cmd
+    // At 60 cols: drops right hint, collapses --prompt to '…', then middle-cuts cmd
     // using the last column while protecting `⏎ launch`.
+    let (fitted60, hints60, pad60) = ui::fit_footer(
+        &cmd,
+        Some((&prompt.0, &prompt.1)),
+        vec![("⏎", "launch"), ("esc", "back")],
+        60,
+    );
     assert_eq!(
-        footer_row(&mut prompt, 60, 16),
-        " $ rimz agents launch bra…ngine-dedup --prompt '…'  ⏎ launch"
+        fitted60,
+        "$ rimz agents launch bra…ngine-dedup --prompt '…'"
     );
+    assert_eq!(hints60, vec![("⏎", "launch")]);
+    assert_eq!(pad60, 0);
 
-    // Where navigating at 60x16 uses the last column so the 49-col command stays uncut beside
-    // `esc back` (1 + 49 + 2 + 8 == 60).
-    let mut where_nav = launch_state(mock_setup.clone(), None);
-    where_nav.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
-    where_nav.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
-    where_nav.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    // Exact 60-col fit uses the last column so the 49-col command stays uncut beside `esc back`.
+    let (exact_cmd, exact_hints, exact_pad) = ui::fit_footer(
+        "$ rimz agents launch brainstormer -w engine-dedup",
+        None,
+        vec![("esc", "back"), ("⏎", "launch")],
+        60,
+    );
     assert_eq!(
-        footer_row(&mut where_nav, 60, 16),
-        " $ rimz agents launch brainstormer -w engine-dedup  esc back"
+        exact_cmd,
+        "$ rimz agents launch brainstormer -w engine-dedup"
     );
-
-    // Invalid name at 60x16 protects `fix the name` by middle-cutting the disabled command.
-    let mut bad_name = launch_state(mock_setup, None);
-    bad_name.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Where
-    bad_name.selected = 2; // + new worktree
-    bad_name.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Name
-    type_text(&mut bad_name, "engine-dedup");
-    let invalid_footer = footer_row(&mut bad_name, 60, 16);
-    assert!(
-        invalid_footer.ends_with("  fix the name"),
-        "invalid name must keep `fix the name` at 60 cols: {invalid_footer:?}"
-    );
-    assert!(
-        invalid_footer.contains('…'),
-        "invalid name must middle-cut command to fit `fix the name`: {invalid_footer:?}"
-    );
+    assert_eq!(exact_hints, vec![("esc", "back")]);
+    assert_eq!(exact_pad, 0);
 
     // 24-column floor: below 24 cols (32x8 with 12-col `⏎ go to pane` -> 17 cols) drops the
     // first hint; at exactly 24 cols (32x8 with 5-col `⏎ run` -> 24 cols) keeps it.
@@ -2612,91 +2467,102 @@ fn footer_fitting_cuts_prompt_then_drops_right_hints_then_middle_cuts_protecting
 
 #[test]
 fn footer_prompt_cut_works_for_apostrophe_and_single_token_prompts() {
-    let build_prompt_state = |profile: &str, tree: &str, text: &str| {
-        let setup = LaunchSetup {
-            root: PathBuf::from("/project"),
-            trees: Some(vec![Tree {
-                name: tree.to_owned(),
-                branch: tree.to_owned(),
-                path: PathBuf::from(format!("/project/{tree}")),
-            }]),
-            new_worktree: false,
-            profiles: vec![Profile {
-                name: profile.to_owned(),
-                kind: "claude".to_owned(),
-                brand_kind: Some("claude".to_owned()),
-                model: "opus".to_owned(),
-                effort: "high".to_owned(),
-                description: "Explores problems".to_owned(),
-            }],
-        };
-        let mut state = launch_state(setup, None);
-        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Where
-        state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10); // -> tree
-        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Prompt
-        type_text(&mut state, text);
-        state
+    let build_action = |profile: &str, tree: &str, text: &str| Action {
+        args: vec![
+            "agents".into(),
+            "launch".into(),
+            profile.into(),
+            "-w".into(),
+            tree.into(),
+            "--prompt".into(),
+            text.into(),
+        ],
+        effect: Effect::Launch,
     };
 
     let apostrophe =
         "don't drop the launch hint when shortening a prompt with an apostrophe for the footer";
     let single_token = "https://example.com/very/long/single-token/prompt/without/spaces/that/exceeds/footer/width";
 
-    // Uncut footer still equals Action::command_line() (double-quoted for apostrophe, bare for
-    // single token) and the runner's args stay untouched.
-    let mut apo_state = build_prompt_state("brainstormer", "engine-dedup", apostrophe);
+    let apo = build_action("brainstormer", "engine-dedup", apostrophe);
+    let apo_cmd = format!("$ {}", apo.command_line());
+    let apo_prompt = apo.split_trailing_prompt().unwrap();
     assert_eq!(
-        apo_state.footer(),
+        apo_cmd,
         format!("$ rimz agents launch brainstormer -w engine-dedup --prompt \"{apostrophe}\"")
     );
+    let tok = build_action("brainstormer", "engine-dedup", single_token);
+    let tok_cmd = format!("$ {}", tok.command_line());
+    let tok_prompt = tok.split_trailing_prompt().unwrap();
     assert_eq!(
-        apo_state.selected_action().unwrap().args.last().unwrap(),
-        apostrophe
-    );
-    let mut tok_state = build_prompt_state("brainstormer", "engine-dedup", single_token);
-    assert_eq!(
-        tok_state.footer(),
+        tok_cmd,
         format!("$ rimz agents launch brainstormer -w engine-dedup --prompt {single_token}")
     );
+
+    let (apo100, hints100, pad100) = ui::fit_footer(
+        &apo_cmd,
+        Some((&apo_prompt.0, &apo_prompt.1)),
+        vec![("⏎", "launch"), ("esc", "back")],
+        100,
+    );
     assert_eq!(
-        tok_state.selected_action().unwrap().args.last().unwrap(),
-        single_token
+        apo100,
+        "$ rimz agents launch brainstormer -w engine-dedup --prompt \"don't drop the l…\""
+    );
+    assert_eq!(hints100, vec![("⏎", "launch"), ("esc", "back")]);
+    assert_eq!(pad100, 1);
+
+    let (tok100, _, _) = ui::fit_footer(
+        &tok_cmd,
+        Some((&tok_prompt.0, &tok_prompt.1)),
+        vec![("⏎", "launch"), ("esc", "back")],
+        100,
+    );
+    assert_eq!(
+        tok100,
+        "$ rimz agents launch brainstormer -w engine-dedup --prompt 'https://example.…'"
     );
 
-    // At 100x30 (review mock dimensions): profile, place, and both hints survive; prompt ends in
-    // `…` inside its quoting.
-    assert_eq!(
-        footer_row(&mut apo_state, 100, 30),
-        " $ rimz agents launch brainstormer -w engine-dedup --prompt \"don't drop the l…\"  ⏎ launch  esc back "
+    let (apo60, hints60, _) = ui::fit_footer(
+        &apo_cmd,
+        Some((&apo_prompt.0, &apo_prompt.1)),
+        vec![("⏎", "launch"), ("esc", "back")],
+        60,
     );
-    assert_eq!(
-        footer_row(&mut tok_state, 100, 30),
-        " $ rimz agents launch brainstormer -w engine-dedup --prompt 'https://example.…'  ⏎ launch  esc back "
-    );
+    assert_eq!(apo60, "$ rimz agents launch bra…ngine-dedup --prompt '…'");
+    assert_eq!(hints60, vec![("⏎", "launch")]);
 
-    // At 60x16 (review mock dimensions): right hint drops, prompt collapses to `'…'`, profile
-    // start and place survive, and `⏎ launch` is protected.
-    assert_eq!(
-        footer_row(&mut apo_state, 60, 16),
-        " $ rimz agents launch bra…ngine-dedup --prompt '…'  ⏎ launch"
+    let (tok60, _, _) = ui::fit_footer(
+        &tok_cmd,
+        Some((&tok_prompt.0, &tok_prompt.1)),
+        vec![("⏎", "launch"), ("esc", "back")],
+        60,
     );
-    assert_eq!(
-        footer_row(&mut tok_state, 60, 16),
-        " $ rimz agents launch bra…ngine-dedup --prompt '…'  ⏎ launch"
-    );
+    assert_eq!(tok60, "$ rimz agents launch bra…ngine-dedup --prompt '…'");
 
-    // At 60x16 with a shorter profile/place: profile and place stay completely uncut while the
-    // prompt itself shortens inside its quoting beside `⏎ launch`.
-    let mut short_apo = build_prompt_state("dev", "api", "it's a very long prompt with quotes");
-    assert_eq!(
-        footer_row(&mut short_apo, 60, 16),
-        " $ rimz agents launch dev -w api --prompt \"it's…\"  ⏎ launch "
+    let short_apo = build_action("dev", "api", "it's a very long prompt with quotes");
+    let short_apo_cmd = format!("$ {}", short_apo.command_line());
+    let short_apo_prompt = short_apo.split_trailing_prompt().unwrap();
+    let (sa60, sa_hints, sa_pad) = ui::fit_footer(
+        &short_apo_cmd,
+        Some((&short_apo_prompt.0, &short_apo_prompt.1)),
+        vec![("⏎", "launch"), ("esc", "back")],
+        60,
     );
-    let mut short_tok = build_prompt_state("dev", "api", single_token);
-    assert_eq!(
-        footer_row(&mut short_tok, 60, 16),
-        " $ rimz agents launch dev -w api --prompt 'http…'  ⏎ launch "
+    assert_eq!(sa60, "$ rimz agents launch dev -w api --prompt \"it's…\"");
+    assert_eq!(sa_hints, vec![("⏎", "launch")]);
+    assert_eq!(sa_pad, 1);
+
+    let short_tok = build_action("dev", "api", single_token);
+    let short_tok_cmd = format!("$ {}", short_tok.command_line());
+    let short_tok_prompt = short_tok.split_trailing_prompt().unwrap();
+    let (st60, _, _) = ui::fit_footer(
+        &short_tok_cmd,
+        Some((&short_tok_prompt.0, &short_tok_prompt.1)),
+        vec![("⏎", "launch"), ("esc", "back")],
+        60,
     );
+    assert_eq!(st60, "$ rimz agents launch dev -w api --prompt 'http…'");
 }
 
 #[test]
@@ -2786,27 +2652,26 @@ fn header_counts_appear_only_when_list_has_two_or_more_groups() {
         "single-group PROFILES must not repeat count: {header_line:?}"
     );
 
-    // Single-group WHERE omits header count.
-    profiles.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
-    assert_eq!(profiles.launch_step(), Some(Step::Where));
-    let buf = fixtures::render_state_buffer(&mut profiles, 100, 30, true);
-    let where_header: String = (0..58).map(|x| buf[(x, 3)].symbol()).collect();
-    assert_eq!(
-        where_header.trim(),
-        "WHERE",
-        "single-group WHERE must not repeat count: {where_header:?}"
-    );
-
-    // Multi-group NEW WORKTREE + TAKEN keeps TAKEN's count.
-    profiles.selected = 3; // + new worktree
-    profiles.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
-    assert_eq!(profiles.launch_step(), Some(Step::Name));
-    type_text(&mut profiles, "feat");
-    let buf = fixtures::render_state_buffer(&mut profiles, 100, 30, true);
-    let taken_header: String = (0..58).map(|x| buf[(x, 6)].symbol()).collect();
+    // Two-group RECENT + PROFILES shows supplied counts on both headers.
+    let mut with_recent = setup();
+    let key = rimz::config::CombinationKey::for_profile("coder").unwrap();
+    with_recent.history.pins.push(RecentRow {
+        key: key.clone(),
+        member_keys: vec![key],
+        pinned: true,
+        stats: None,
+    });
+    let mut two_groups = launch_state(with_recent, None);
+    let buf = fixtures::render_state_buffer(&mut two_groups, 100, 30, true);
+    let recent_header: String = (0..58).map(|x| buf[(x, 3)].symbol()).collect();
+    let profiles_header: String = (0..58).map(|x| buf[(x, 5)].symbol()).collect();
     assert!(
-        taken_header.contains("TAKEN") && taken_header.trim_end().ends_with('1'),
-        "two-group NEW WORKTREE + TAKEN must keep TAKEN count: {taken_header:?}"
+        recent_header.contains("RECENT") && recent_header.trim_end().ends_with('1'),
+        "two-group RECENT must show count: {recent_header:?}"
+    );
+    assert!(
+        profiles_header.contains("PROFILES") && profiles_header.trim_end().ends_with('2'),
+        "two-group PROFILES must show count: {profiles_header:?}"
     );
 }
 
@@ -2963,63 +2828,6 @@ fn navigating_returns_to_typing_when_room_update_enters_direct_close() {
 }
 
 #[test]
-fn input_breadcrumbs_reserve_field_width_and_keep_cursor_visible() {
-    // At 32x8 on the Name step, `+ brainstormer › new worktree › name: ` alone is 38 cells;
-    // reserving an 8-cell field must shorten earlier crumbs with `…` so typed text and `█` stay
-    // visible.
-    let mut name_state = launch_state(setup(), None);
-    name_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Where
-    name_state.selected = 3; // + new worktree
-    name_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Name
-    type_text(&mut name_state, "fix");
-    let buf32 = fixtures::render_state_buffer(&mut name_state, 32, 8, true);
-    let input32: String = (0..32).map(|x| buf32[(x, 1)].symbol()).collect();
-    assert!(
-        input32.contains("name: fix█"),
-        "32x8 Name input must keep label, typed text, and cursor visible: {input32:?}"
-    );
-    assert!(
-        input32.contains('…'),
-        "32x8 Name input should shorten earlier crumbs with `…`: {input32:?}"
-    );
-
-    // At 60x16 on the Prompt step with a long profile name, shorten the profile crumb first so
-    // the place crumb, `prompt: `, typed text, and `█` stay visible.
-    let long_setup = LaunchSetup {
-        root: PathBuf::from("/project"),
-        trees: Some(vec![Tree {
-            name: "engine-dedup".to_owned(),
-            branch: "engine-dedup".to_owned(),
-            path: PathBuf::from("/project/engine-dedup"),
-        }]),
-        new_worktree: false,
-        profiles: vec![Profile {
-            name: "architecture-review-specialist-extra-long".to_owned(),
-            kind: "claude".to_owned(),
-            brand_kind: Some("claude".to_owned()),
-            model: "opus".to_owned(),
-            effort: "high".to_owned(),
-            description: "Reviews architecture".to_owned(),
-        }],
-    };
-    let mut prompt_state = launch_state(long_setup, None);
-    prompt_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Where
-    prompt_state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10); // -> engine-dedup
-    prompt_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Prompt
-    type_text(&mut prompt_state, "hello");
-    let buf60 = fixtures::render_state_buffer(&mut prompt_state, 60, 16, true);
-    let input60: String = (0..60).map(|x| buf60[(x, 1)].symbol()).collect();
-    assert!(
-        input60.contains("› engine-dedup › prompt: hello█"),
-        "60x16 Prompt input must shorten profile first and keep place + typed text + cursor: {input60:?}"
-    );
-    assert!(
-        input60.contains('…'),
-        "60x16 Prompt input should shorten the long profile crumb with `…`: {input60:?}"
-    );
-}
-
-#[test]
 fn worktree_row_branch_and_strip_match_enter_focus_card_when_paneless_child_is_first() {
     let mut paneless = cards().remove(0);
     paneless.id = "child-1".to_owned();
@@ -3080,43 +2888,6 @@ fn worktree_row_branch_and_strip_match_enter_focus_card_when_paneless_child_is_f
 }
 
 #[test]
-fn where_step_footer_keeps_typed_name_and_prompt_after_stepping_back() {
-    // Existing worktree: Prompt -> Esc -> Where keeps `--prompt` in the footer preview.
-    let mut existing = launch_state(setup(), None);
-    existing.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Where
-    existing.selected = 1; // feat
-    existing.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Prompt
-    type_text(&mut existing, "check the diff");
-    existing.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10); // -> Where (nav)
-    assert_eq!(existing.launch_step(), Some(Step::Where));
-    assert_eq!(
-        existing.footer(),
-        "$ rimz agents launch coder -w feature --prompt 'check the diff'"
-    );
-    existing.move_selection(-1); // -> root checkout
-    assert_eq!(
-        existing.footer(),
-        "$ rimz agents launch coder --prompt 'check the diff'"
-    );
-
-    // New worktree: Prompt -> Name -> Where keeps both typed name and prompt on `+ new worktree`.
-    let mut new_wt = launch_state(setup(), None);
-    new_wt.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Where
-    new_wt.selected = 3; // + new worktree
-    new_wt.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Name
-    type_text(&mut new_wt, "my-wt");
-    new_wt.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Prompt
-    type_text(&mut new_wt, "build it");
-    new_wt.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10); // -> Name
-    new_wt.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10); // -> Where (on + new worktree)
-    assert_eq!(new_wt.launch_step(), Some(Step::Where));
-    assert_eq!(
-        new_wt.footer(),
-        "$ rimz agents launch coder -w my-wt --from-trunk --prompt 'build it'"
-    );
-}
-
-#[test]
 fn put_styled_segments_attaches_combining_marks_to_previous_cell() {
     let mut buf = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 10, 2));
     let style = ratatui::style::Style::default();
@@ -3150,4 +2921,459 @@ fn put_styled_segments_attaches_combining_marks_to_previous_cell() {
     assert_eq!(end_trunc, 5);
     assert_eq!(buf[(3, 1)].symbol(), "e\u{0301}");
     assert_eq!(buf[(4, 1)].symbol(), "…");
+}
+
+#[test]
+fn recents_fold_alias_spellings_skip_shared_aliases_and_ctrl_x_forgets_all_member_keys() {
+    const CASE_ENV: &str = "RIMZ_TEST_PALETTE_FOLD_CASE";
+    let test_name = concat!(
+        module_path!(),
+        "::recents_fold_alias_spellings_skip_shared_aliases_and_ctrl_x_forgets_all_member_keys"
+    )
+    .split_once("::")
+    .expect("crate prefix")
+    .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    use rimz::config::{CombinationFields, CombinationKey, MachineConfig};
+    use rimz::launch_history::{self, LaunchOrigin};
+
+    let now = fixtures::fixture_now();
+    let earlier = now
+        .checked_sub(jiff::SignedDuration::from_hours(4))
+        .unwrap();
+    let later = now
+        .checked_sub(jiff::SignedDuration::from_hours(2))
+        .unwrap();
+    let catalog = fixtures::fixture_catalog();
+
+    // 1. Fold `gemini-4-neon` + `neon` into one row summing counts, origins, and latest timestamp;
+    //    Ctrl-x forgets both raw member keys from `combinations.json`.
+    let neon = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("neon".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let alias = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("gemini-4-neon".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    for _ in 0..6 {
+        launch_history::record(&neon, LaunchOrigin::Palette, earlier).unwrap();
+    }
+    for _ in 0..3 {
+        launch_history::record(&alias, LaunchOrigin::Shell, later).unwrap();
+    }
+
+    let view = launch_history::view(now, |name| name == "brainstormer").unwrap();
+    assert_eq!(view.recents.len(), 2, "raw history keeps both spellings");
+    let folded = FoldedHistory::from_view(view, &catalog);
+    assert_eq!(folded.recents.len(), 1, "aliases fold into one row");
+    let merged = &folded.recents[0];
+    assert_eq!(merged.key, neon);
+    assert_eq!(merged.member_keys.len(), 2);
+    let stats = merged.stats.as_ref().expect("merged stats");
+    assert_eq!(stats.count, 9);
+    assert_eq!((stats.by_origin.palette, stats.by_origin.shell), (6, 3));
+    assert_eq!(stats.last_used, later);
+
+    let mut s = setup();
+    s.profiles = vec![Profile {
+        name: "brainstormer".to_owned(),
+        kind: "claude".to_owned(),
+        brand_kind: Some("claude".to_owned()),
+        model: "opus".to_owned(),
+        tier: None,
+        effort: "high".to_owned(),
+        fast: false,
+        description: "Brainstormer".to_owned(),
+    }];
+    s.history = folded;
+    let mut state = launch_state(s, None);
+    assert_eq!(
+        state.footer(),
+        "$ rimz agents launch brainstormer --model neon"
+    );
+    state.handle_key(KeyCode::Char('x'), KeyModifiers::CONTROL, 10);
+    assert!(
+        state.launch_setup().unwrap().history.recents.is_empty(),
+        "Ctrl-x must remove the folded row from memory"
+    );
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: "forgot brainstormer · neon · high".to_owned(),
+        })
+    );
+    let after = launch_history::view(now, |name| name == "brainstormer").unwrap();
+    assert!(
+        after.recents.is_empty(),
+        "Ctrl-x must forget both raw member keys from disk: {:?}",
+        after.recents
+    );
+
+    // 2. Shared alias across two catalog entries must not fold (round2b §4).
+    let dir = tempfile::tempdir().unwrap();
+    let paths = rimz::RuntimePaths::under(
+        rimz::ids::WorkspaceId::from_project_root(dir.path()),
+        dir.path(),
+    )
+    .unwrap();
+    let mut shared_cfg = MachineConfig::default();
+    shared_cfg.models.insert(
+        rimz::ids::AgentKind::new_unchecked("claude"),
+        std::collections::BTreeMap::from([("alpha-pin".to_owned(), "shared-target".to_owned())]),
+    );
+    shared_cfg.models.insert(
+        rimz::ids::AgentKind::new_unchecked("codex"),
+        std::collections::BTreeMap::from([("beta-pin".to_owned(), "shared-target".to_owned())]),
+    );
+    let shared_catalog = rimz::agents::ModelCatalog::build(&shared_cfg, &paths, |_| None);
+    assert_eq!(
+        fold_model_name(&shared_catalog, "shared-target"),
+        "shared-target",
+        "shared alias across two catalog entries must not fold"
+    );
+}
+
+#[test]
+fn ctrl_s_pins_folded_key_dropping_default_equal_fields_and_toggles_unpin() {
+    const CASE_ENV: &str = "RIMZ_TEST_PALETTE_PIN_CASE";
+    let test_name = concat!(
+        module_path!(),
+        "::ctrl_s_pins_folded_key_dropping_default_equal_fields_and_toggles_unpin"
+    )
+    .split_once("::")
+    .expect("crate prefix")
+    .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    use rimz::config::{CombinationFields, CombinationKey};
+    use rimz::launch_history::{self, LaunchOrigin};
+
+    let now = fixtures::fixture_now();
+    let catalog = fixtures::fixture_catalog();
+    let neon_profile = Profile {
+        name: "neon".to_owned(),
+        kind: "antigravity".to_owned(),
+        brand_kind: Some("antigravity".to_owned()),
+        model: "gemini-4-neon".to_owned(),
+        tier: None,
+        effort: "high".to_owned(),
+        fast: false,
+        description: "Neon profile".to_owned(),
+    };
+    let brain_profile = Profile {
+        name: "brainstormer".to_owned(),
+        kind: "claude".to_owned(),
+        brand_kind: Some("claude".to_owned()),
+        model: "opus".to_owned(),
+        tier: None,
+        effort: "high".to_owned(),
+        fast: false,
+        description: "Brainstormer".to_owned(),
+    };
+
+    // Canonicalize drops model matching profile's folded model and effort/fast matching defaults.
+    let redundant = CombinationKey::new(CombinationFields {
+        profile: "neon".to_owned(),
+        model: Some("neon".to_owned()),
+        effort: Some("high".to_owned()),
+        fast: Some(false),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    assert_eq!(
+        canonicalize_pin_key(&redundant, &neon_profile, &catalog),
+        CombinationKey::for_profile("neon").unwrap()
+    );
+
+    // Folding alias on non-default model keeps the folded catalog name.
+    let brain_alias = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("gemini-4-neon".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let brain_neon = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("neon".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    assert_eq!(
+        canonicalize_pin_key(&brain_alias, &brain_profile, &catalog),
+        brain_neon
+    );
+
+    // End-to-end Ctrl-s pin + unpin on a folded recent row.
+    launch_history::record(&brain_alias, LaunchOrigin::Palette, now).unwrap();
+    let view = launch_history::view(now, |name| name == "brainstormer" || name == "neon").unwrap();
+    let mut s = setup();
+    s.profiles = vec![brain_profile, neon_profile];
+    s.history = FoldedHistory::from_view(view, &catalog);
+    let mut state = launch_state(s, None);
+
+    // Row 0 is the unpinned recent `brainstormer · neon · high`; Ctrl-s pins folded key.
+    state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: "pinned brainstormer · neon · high".to_owned(),
+        })
+    );
+    let pinned_view =
+        launch_history::view(now, |name| name == "brainstormer" || name == "neon").unwrap();
+    assert_eq!(pinned_view.pins.len(), 1);
+    assert_eq!(pinned_view.pins[0].key, brain_neon);
+
+    // Pressing Ctrl-s again unpins it and returns it to unpinned recents with stats intact.
+    state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: "unpinned brainstormer · neon · high".to_owned(),
+        })
+    );
+    assert!(state.launch_setup().unwrap().history.pins.is_empty());
+    assert_eq!(state.launch_setup().unwrap().history.recents.len(), 1);
+    let unpinned_view =
+        launch_history::view(now, |name| name == "brainstormer" || name == "neon").unwrap();
+    assert!(unpinned_view.pins.is_empty());
+}
+
+#[test]
+fn new_query_filters_only_first_bare_word_ranks_exact_profile_and_selects_first_row() {
+    use rimz::config::{CombinationFields, CombinationKey};
+
+    assert_eq!(
+        split_new_query("brain --model neon"),
+        ("brain", "--model neon")
+    );
+    assert_eq!(split_new_query("  --model neon"), ("", "--model neon"));
+    assert_eq!(split_new_query("brain"), ("brain", ""));
+    assert_eq!(split_new_query("   "), ("", ""));
+
+    let mut s = setup();
+    let prof = |name: &str, model: &str| Profile {
+        name: name.to_owned(),
+        kind: "claude".to_owned(),
+        brand_kind: Some("claude".to_owned()),
+        model: model.to_owned(),
+        tier: None,
+        effort: "high".to_owned(),
+        fast: false,
+        description: format!("{name} desc"),
+    };
+    s.profiles = vec![
+        prof("alpha", "opus"),
+        prof("brainstormer", "opus"),
+        prof("coder", "fable"),
+        prof("coder-slim", "neon"),
+        prof("delta", "opus"),
+        prof("echo", "opus"),
+        prof("foxtrot", "opus"),
+        prof("golf", "opus"),
+    ];
+    // 1 pin + 6 unpinned recents: unfiltered caps unpinned at 5, filtered searches all 6.
+    let make_row = |profile: &str, model: Option<&str>, pinned: bool| {
+        let key = CombinationKey::new(CombinationFields {
+            profile: profile.to_owned(),
+            model: model.map(str::to_owned),
+            ..CombinationFields::default()
+        })
+        .unwrap();
+        RecentRow {
+            key: key.clone(),
+            member_keys: vec![key],
+            pinned,
+            stats: None,
+        }
+    };
+    s.history.pins = vec![make_row("alpha", None, true)];
+    s.history.recents = vec![
+        make_row("coder-slim", None, false),
+        make_row("coder", None, false),
+        make_row("brainstormer", Some("neon"), false),
+        make_row("delta", None, false),
+        make_row("echo", None, false),
+        make_row("foxtrot", None, false),
+    ];
+
+    let mut state = launch_state(s, None);
+    // Unfiltered: 1 pin + top 5 recents + 8 profiles = 14 entries (`foxtrot` recent capped).
+    assert_eq!(state.entries().len(), 14);
+    assert!(
+        !state
+            .entries()
+            .iter()
+            .any(|e| matches!(e.new_row, Some(NewRowRef::Recent(5)))),
+        "6th unpinned recent must be capped at empty query"
+    );
+
+    // Filtered: 6th unpinned recent (`foxtrot`) IS found (no 5 cap when filtering).
+    state.set_query("+foxtrot".to_owned());
+    assert!(
+        state
+            .entries()
+            .iter()
+            .any(|e| matches!(e.new_row, Some(NewRowRef::Recent(5)))),
+        "filtering must include matches beyond the top 5"
+    );
+
+    // Exact profile name rule (round2 §6.1.9): `coder` ranks `coder` above `coder-slim` in BOTH
+    // RECENT (even though `coder-slim` has higher frecency) and PROFILES.
+    state.set_query("+coder".to_owned());
+    let entries = state.entries();
+    assert_eq!(entries[0].label, "coder · fable · high");
+    assert_eq!(entries[1].label, "coder-slim · neon · high");
+    assert_eq!(entries[2].label, "coder");
+    assert_eq!(entries[3].label, "coder-slim");
+
+    // Only the first bare word filters; typing selects row 0 (the matching recent).
+    state.set_query("+".to_owned());
+    state.selected = 4;
+    type_text(&mut state, "brain --model opus");
+    assert_eq!(
+        state.selected, 0,
+        "typing must select the first matching row"
+    );
+    assert_eq!(
+        state.footer(),
+        "$ rimz agents launch brainstormer --model neon"
+    );
+
+    // Leading flag leaves filter empty (all pins + top 5 recents + all profiles).
+    state.set_query("+--model neon".to_owned());
+    assert_eq!(state.entries().len(), 14);
+}
+
+#[test]
+fn unreadable_history_keeps_pins_only_and_load_notice_clears_on_move() {
+    const CASE_ENV: &str = "RIMZ_TEST_PALETTE_UNREADABLE_CASE";
+    let test_name = concat!(
+        module_path!(),
+        "::unreadable_history_keeps_pins_only_and_load_notice_clears_on_move"
+    )
+    .split_once("::")
+    .expect("crate prefix")
+    .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    let coder = rimz::config::CombinationKey::for_profile("coder").unwrap();
+    rimz::launch_history::pin(&coder).unwrap();
+    let history_dir = rimz::disk::paths::rimz_home().join("launch-history");
+    std::fs::create_dir_all(&history_dir).unwrap();
+    std::fs::write(history_dir.join("combinations.json"), "{corrupt").unwrap();
+
+    let catalog = fixtures::fixture_catalog();
+    let palette = rimz::config::MachineConfig::load().unwrap().palette;
+    assert!(rimz::launch_history::view(fixtures::fixture_now(), |_| true).is_err());
+
+    let mut s = setup();
+    s.history = FoldedHistory::from_unreadable_history(&palette, |n| n == "coder", &catalog);
+    let mut state = launch_state(s, None);
+    assert_eq!(state.launch_setup().unwrap().history.pins.len(), 1);
+    assert!(state.launch_setup().unwrap().history.recents.is_empty());
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "launch history could not be read; recents are hidden".to_owned(),
+        })
+    );
+    // Esc into Navigating preserves notice; moving selection clears it.
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert!(state.active_notice().is_some());
+    state.handle_key(KeyCode::Char('j'), KeyModifiers::NONE, 10);
+    assert!(state.active_notice().is_none());
+}
+
+#[test]
+fn recent_row_fits_narrow_widths_dropping_age_then_count_and_keeping_provider() {
+    use rimz::config::{CombinationFields, CombinationKey};
+    use rimz::launch_history::{CombinationStats, OriginCounts};
+
+    let now = fixtures::fixture_now();
+    let last_used = now
+        .checked_sub(jiff::SignedDuration::from_hours(2))
+        .unwrap();
+    let key = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("neon".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let mut s = setup();
+    s.profiles = vec![Profile {
+        name: "brainstormer".to_owned(),
+        kind: "claude".to_owned(),
+        brand_kind: Some("claude".to_owned()),
+        model: "opus".to_owned(),
+        tier: None,
+        effort: "high".to_owned(),
+        fast: false,
+        description: "Brainstormer".to_owned(),
+    }];
+    s.history.recents = vec![RecentRow {
+        key: key.clone(),
+        member_keys: vec![key],
+        pinned: false,
+        stats: Some(CombinationStats {
+            count: 9,
+            by_origin: OriginCounts {
+                palette: 6,
+                shell: 3,
+            },
+            first_used: last_used,
+            last_used,
+            current_score: 8.9,
+        }),
+    }];
+    let mut state = launch_state(s, None);
+
+    // At 60x16 (row_w = 55): provider, count, and age all appear.
+    let buf60 = fixtures::render_state_buffer(&mut state, 60, 16, true);
+    let line60: String = (0..60).map(|x| buf60[(x, 3)].symbol()).collect();
+    assert!(
+        line60.contains("antigravity") && line60.contains("×9") && line60.contains("2h"),
+        "60-col recent row must show provider, count, and age: {line60:?}"
+    );
+
+    // At 38x10 (row_w = 33): age drops first; count and provider stay.
+    let buf38 = fixtures::render_state_buffer(&mut state, 38, 10, true);
+    let line38: String = (0..38).map(|x| buf38[(x, 3)].symbol()).collect();
+    assert!(
+        line38.contains("antigravity") && line38.contains("×9") && !line38.contains("2h"),
+        "38-col recent row must drop age first while keeping count and provider: {line38:?}"
+    );
+
+    // At 32x8 (row_w = 27): count also drops; provider stays and combo truncates with `…`.
+    let buf32 = fixtures::render_state_buffer(&mut state, 32, 8, true);
+    let line32: String = (0..32).map(|x| buf32[(x, 3)].symbol()).collect();
+    assert!(
+        line32.contains("antigravity") && !line32.contains("×9") && line32.contains('…'),
+        "32-col recent row must keep provider and cut combo with …: {line32:?}"
+    );
 }

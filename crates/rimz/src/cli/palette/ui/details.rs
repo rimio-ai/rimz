@@ -3,14 +3,15 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
+use unicode_width::UnicodeWidthStr;
 
 use super::{
     PaletteTheme, StyledSeg, put_str, put_styled_segments, put_truncated, wrap_lines,
     wrap_lines_capped,
 };
 use crate::cli::palette::Mode;
-use crate::cli::palette::launch::{Place, PlaceOption, Step};
-use crate::cli::palette::model::{CommandGroup, Effect, Entry, PaletteState};
+use crate::cli::palette::launch::{Place, PlaceOption};
+use crate::cli::palette::model::{CommandGroup, Effect, Entry, PaletteState, SelectedNewRow};
 
 const NO_PANE_DETAIL: &str = "no pane · Enter reopens it in its parent's subagent zone";
 
@@ -142,6 +143,51 @@ impl PaneCursor {
         }
         let val_w = self.val_width();
         put_styled_segments(buf, self.x + 10, self.y, val_w, segments, theme.muted());
+        self.y += 1;
+    }
+
+    fn kv_segments_with_mark(
+        &mut self,
+        buf: &mut Buffer,
+        active: bool,
+        label: &str,
+        segments: &[StyledSeg<'_>],
+        mark: Option<&str>,
+        theme: &PaletteTheme,
+    ) {
+        if !self.has_space() {
+            return;
+        }
+        self.write_kv_prefix(buf, active, label, theme);
+        let val_w = self.val_width();
+        let left_w: usize = segments
+            .iter()
+            .map(|seg| UnicodeWidthStr::width(seg.text))
+            .sum();
+        if let Some(mark) = mark {
+            let mark_w = UnicodeWidthStr::width(mark);
+            if left_w + 2 + mark_w <= val_w {
+                put_styled_segments(buf, self.x + 10, self.y, left_w, segments, theme.muted());
+                let mx = self.x + 10 + (val_w - mark_w) as u16;
+                put_str(buf, mx, self.y, mx + mark_w as u16, mark, theme.muted());
+                self.y += 1;
+                return;
+            }
+        }
+        put_styled_segments(buf, self.x + 10, self.y, val_w, segments, theme.muted());
+        self.y += 1;
+    }
+
+    fn segments_line(
+        &mut self,
+        buf: &mut Buffer,
+        segments: &[StyledSeg<'_>],
+        theme: &PaletteTheme,
+    ) {
+        if !self.has_space() {
+            return;
+        }
+        put_styled_segments(buf, self.x, self.y, self.inner_w, segments, theme.muted());
         self.y += 1;
     }
 
@@ -334,8 +380,14 @@ fn render_new_details(
     entries: &[Entry],
     theme: &PaletteTheme,
 ) {
-    let Some(profile) = state.selected_profile() else {
+    let Some(setup) = state.launch_setup() else {
         return;
+    };
+    let Some(selected) = state.selected_new_row(entries) else {
+        return;
+    };
+    let profile = match &selected {
+        SelectedNewRow::Recent { profile, .. } | SelectedNewRow::Profile(profile) => *profile,
     };
     let kind_sec = (!profile.kind.is_empty()).then(|| {
         let style = profile
@@ -349,101 +401,109 @@ fn render_new_details(
     }
     cur.rule(buf, theme);
 
-    let (model_text, model_style) = if profile.model.is_empty() {
-        ("provider default", theme.muted())
-    } else {
-        (profile.model.as_str(), theme.body())
-    };
-    cur.kv_single(buf, false, "model", model_text, model_style, theme);
-
-    let (effort_text, effort_style) = if profile.effort.is_empty() {
-        ("provider default", theme.muted())
-    } else {
-        (profile.effort.as_str(), theme.body())
-    };
-    cur.kv_single(buf, false, "effort", effort_text, effort_style, theme);
-
-    let step = state.flow().map(|flow| flow.step);
-    let where_active = matches!(step, Some(Step::Where | Step::Name));
-    render_where_kv(buf, cur, state, entries, where_active, theme);
-
-    let prompt_active = step == Some(Step::Prompt);
-    let prompt = state
-        .flow()
-        .map(|flow| flow.prompt.trim())
-        .filter(|text| !text.is_empty());
-    let (prompt_text, prompt_style) = match prompt {
-        Some(text) => (text, theme.body()),
-        None => ("none", theme.muted()),
-    };
-    cur.kv_single(
-        buf,
-        prompt_active,
-        "prompt",
-        prompt_text,
-        prompt_style,
-        theme,
-    );
-}
-
-fn render_where_kv(
-    buf: &mut Buffer,
-    cur: &mut PaneCursor,
-    state: &PaletteState,
-    entries: &[Entry],
-    active: bool,
-    theme: &PaletteTheme,
-) {
-    let Some(flow) = state.flow() else {
-        if let Some(option) = state.default_place_option() {
-            render_place_option_kv(buf, cur, active, &option, theme);
-        } else {
-            cur.kv_single(buf, active, "where", "none", theme.muted(), theme);
-        }
-        return;
-    };
-    match flow.step {
-        Step::Where => {
-            let selected_id = entries.get(state.selected).map(|e| e.id.as_str());
-            let option = selected_id.and_then(|id| {
-                state
-                    .current_places()
-                    .into_iter()
-                    .find(|opt| opt.place.id() == id)
-            });
-            if let Some(option) = option {
-                render_place_option_kv(buf, cur, active, &option, theme);
+    match &selected {
+        SelectedNewRow::Profile(profile) => {
+            let display_model = profile.display_model(&setup.catalog);
+            let (model_text, model_style) = if display_model.is_empty() {
+                ("provider default", theme.muted())
             } else {
-                cur.kv_single(buf, active, "where", "none", theme.muted(), theme);
-            }
+                (display_model.as_ref(), theme.body())
+            };
+            cur.kv_single(buf, false, "model", model_text, model_style, theme);
+
+            let (effort_text, effort_style) = if profile.effort.is_empty() {
+                ("provider default", theme.muted())
+            } else {
+                (profile.effort.as_str(), theme.body())
+            };
+            cur.kv_single(buf, false, "effort", effort_text, effort_style, theme);
         }
-        Step::Name => {
-            let text = new_worktree_where_text(&flow.name);
-            cur.kv_single(buf, active, "where", &text, theme.body(), theme);
-        }
-        Step::Prompt => match flow.place.as_ref() {
-            Some(Place::New) => {
-                let text = new_worktree_where_text(&flow.name);
-                cur.kv_single(buf, active, "where", &text, theme.body(), theme);
-            }
-            Some(place) => {
-                if let Some(option) = state.place_option_for(place) {
-                    render_place_option_kv(buf, cur, active, &option, theme);
-                } else {
-                    cur.kv_single(buf, active, "where", "none", theme.muted(), theme);
+        SelectedNewRow::Recent { display, .. } => {
+            let arrow_text;
+            let mut model_segs = Vec::new();
+            if display.model.is_empty() {
+                model_segs.push(StyledSeg::plain("provider default", theme.muted()));
+            } else {
+                model_segs.push(StyledSeg::plain(&display.model, theme.body()));
+                if display.switches_provider && !display.provider.is_empty() {
+                    arrow_text = format!("→ {}", display.provider);
+                    let arrow_style = display
+                        .brand_key
+                        .as_deref()
+                        .map_or_else(|| theme.muted(), |key| theme.brand(key, false));
+                    model_segs.push(StyledSeg::plain("  ", theme.muted()));
+                    model_segs.push(StyledSeg::plain(&arrow_text, arrow_style));
                 }
             }
-            None => cur.kv_single(buf, active, "where", "none", theme.muted(), theme),
-        },
-    }
-}
+            let model_mark = display
+                .replaces_model
+                .as_deref()
+                .map(|old| format!("← {old}"));
+            cur.kv_segments_with_mark(
+                buf,
+                false,
+                "model",
+                &model_segs,
+                model_mark.as_deref(),
+                theme,
+            );
 
-fn new_worktree_where_text(name: &str) -> String {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        "new worktree from trunk".to_owned()
+            let effort_segs = if display.effort.is_empty() {
+                [StyledSeg::plain("provider default", theme.muted())]
+            } else {
+                [StyledSeg::plain(&display.effort, theme.body())]
+            };
+            let effort_mark = display
+                .replaces_effort
+                .as_deref()
+                .map(|old| format!("← {old}"));
+            cur.kv_segments_with_mark(
+                buf,
+                false,
+                "effort",
+                &effort_segs,
+                effort_mark.as_deref(),
+                theme,
+            );
+        }
+    }
+
+    if let Some(option) = state.default_place_option() {
+        render_place_option_kv(buf, cur, false, &option, theme);
     } else {
-        format!("new worktree {trimmed}")
+        cur.kv_single(buf, false, "where", "none", theme.muted(), theme);
+    }
+    cur.kv_single(buf, false, "prompt", "none", theme.muted(), theme);
+
+    if let SelectedNewRow::Recent { row, .. } = &selected {
+        cur.rule(buf, theme);
+        if row.pinned {
+            let pin_rest = format!(" pinned · {}", setup.history.config_path);
+            let segs = [
+                StyledSeg::plain("★", theme.accent()),
+                StyledSeg::plain(&pin_rest, theme.muted()),
+            ];
+            cur.segments_line(buf, &segs, theme);
+        }
+        if let Some(stats) = &row.stats {
+            let noun = if stats.count == 1 {
+                "launch"
+            } else {
+                "launches"
+            };
+            let counts = format!(
+                "{} {noun} · {} palette, {} shell",
+                stats.count, stats.by_origin.palette, stats.by_origin.shell
+            );
+            cur.text_line(buf, &counts, theme.muted());
+            let last = format!(
+                "last {}",
+                rimz::theme::fmt::rel_age(stats.last_used, setup.now)
+            );
+            cur.text_line(buf, &last, theme.muted());
+        } else {
+            cur.text_line(buf, "no launches yet", theme.muted());
+        }
     }
 }
 
@@ -554,64 +614,21 @@ fn strip_text(state: &PaletteState, entries: &[Entry]) -> Option<String> {
             }
         }
         Mode::New => {
-            let profile = state.selected_profile()?;
-            let Some(flow) = state.flow() else {
-                if !profile.description.is_empty() {
-                    return Some(profile.description.clone());
-                }
-                let parts: Vec<&str> = [
-                    profile.kind.as_str(),
-                    profile.model.as_str(),
-                    profile.effort.as_str(),
-                ]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect();
-                return (!parts.is_empty()).then(|| parts.join(" · "));
-            };
-            let mut parts = vec![profile.name.clone()];
-            if !profile.model.is_empty() {
-                parts.push(profile.model.clone());
+            let setup = state.launch_setup()?;
+            let profile = state.selected_profile(entries)?;
+            if !profile.description.is_empty() {
+                return Some(profile.description.clone());
             }
-            if !profile.effort.is_empty() {
-                parts.push(profile.effort.clone());
-            }
-            let place_label = match flow.step {
-                Step::Where => entries.get(state.selected).map(|entry| {
-                    if entry.id == Place::New.id() {
-                        "new worktree".to_owned()
-                    } else {
-                        entry.label.clone()
-                    }
-                }),
-                Step::Name => {
-                    let name = flow.name.trim();
-                    Some(if name.is_empty() {
-                        "new worktree".to_owned()
-                    } else {
-                        format!("new worktree {name}")
-                    })
-                }
-                Step::Prompt => match flow.place.as_ref() {
-                    Some(Place::New) => {
-                        let name = flow.name.trim();
-                        Some(if name.is_empty() {
-                            "new worktree".to_owned()
-                        } else {
-                            format!("new worktree {name}")
-                        })
-                    }
-                    Some(place) => state.place_option_for(place).map(|opt| opt.label),
-                    None => None,
-                },
-            };
-            if let Some(place_label) = place_label {
-                parts.push(place_label);
-            }
-            if flow.prompt.trim().is_empty() {
-                parts.push("no prompt".to_owned());
-            }
-            Some(parts.join(" · "))
+            let display_model = profile.display_model(&setup.catalog);
+            let parts: Vec<&str> = [
+                profile.kind.as_str(),
+                display_model.as_ref(),
+                profile.effort.as_str(),
+            ]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect();
+            (!parts.is_empty()).then(|| parts.join(" · "))
         }
     }
 }

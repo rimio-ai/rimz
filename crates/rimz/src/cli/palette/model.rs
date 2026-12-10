@@ -10,6 +10,7 @@ use rimz::address::{
     AddressContext, ChannelOrigin, addressable_agents, agent_handle, resolve_many,
 };
 use rimz::agents::{AgentState, CompactRequest, find_definition, single_line_description};
+use rimz::config::CombinationKey;
 use rimz::ids::PaneId;
 use rimz::store::snapshot::{
     ProcessState, SidebarRow, SidebarSnapshot, SidebarSubAgent, SidebarWorktreeGroup,
@@ -18,14 +19,15 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::Mode;
 use super::launch::{
-    LaunchDataState, LaunchFlow, LaunchSetup, Place, PlaceOption, Profile, Step, launch_args,
-    places,
+    LaunchDataState, LaunchSetup, Place, PlaceOption, Profile, RecentDisplay, RecentRow,
+    canonicalize_pin_key, launch_args_for_combination, places, recent_display, recent_entry_id,
+    split_new_query,
 };
 #[cfg(test)]
 pub(super) use super::score::fuzzy_score;
 use super::score::{
-    CardField, ProfileField, WhereField, WorktreeField, fuzzy_match, score_card, score_profile,
-    score_where, score_worktree,
+    CardField, ProfileField, RecentField, WorktreeField, fuzzy_match, score_card, score_profile,
+    score_recent, score_worktree,
 };
 
 #[derive(Clone, Debug)]
@@ -122,9 +124,25 @@ pub(super) enum CommandGroup {
 pub(super) enum MatchField {
     Card(CardField),
     Profile(ProfileField),
+    Recent(RecentField),
     Worktree(WorktreeField),
-    Where(WhereField),
     Command,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NewRowRef {
+    Pin(usize),
+    Recent(usize),
+    Profile(usize),
+}
+
+pub(super) enum SelectedNewRow<'a> {
+    Recent {
+        row: &'a RecentRow,
+        profile: &'a Profile,
+        display: RecentDisplay,
+    },
+    Profile(&'a Profile),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,9 +161,11 @@ pub(super) struct Entry {
     pub(super) id: String,
     pub(super) label: String,
     pub(super) meta: String,
+    #[cfg(test)]
     pub(super) detail: String,
     pub(super) kind: Option<String>,
     pub(super) group: Option<CommandGroup>,
+    pub(super) new_row: Option<NewRowRef>,
     pub(super) highlight: Option<MatchHighlight>,
     pub(super) action: Option<Action>,
 }
@@ -396,9 +416,11 @@ fn command(
         id,
         label: label.into(),
         meta: String::new(),
+        #[cfg(test)]
         detail: String::new(),
         kind: None,
         group: Some(group),
+        new_row: None,
         highlight: None,
         action: Some(action),
     }
@@ -527,26 +549,32 @@ fn ranked_commands(query: &str, entries: Vec<Entry>) -> Vec<Entry> {
 }
 
 fn card_entry(card: &Candidate, highlight: Option<MatchHighlight>) -> Entry {
-    let mut details = vec![
-        card.name.clone(),
-        card.description.clone(),
-        card.worktree.clone(),
-        card.branch.clone(),
-    ];
-    if let Some(pr) = card.pr {
-        details.push(format!("#{pr}"));
-    }
+    #[cfg(test)]
+    let detail = {
+        let mut details = vec![
+            card.name.clone(),
+            card.description.clone(),
+            card.worktree.clone(),
+            card.branch.clone(),
+        ];
+        if let Some(pr) = card.pr {
+            details.push(format!("#{pr}"));
+        }
+        details
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("  ")
+    };
     Entry {
         id: card.id.clone(),
         label: card.label.clone(),
         meta: format!("{}  {}", card.kind, card.status),
-        detail: details
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("  "),
+        #[cfg(test)]
+        detail,
         kind: (!card.kind.is_empty()).then(|| card.kind.clone()),
         group: None,
+        new_row: None,
         highlight,
         action: Some(if card.pane.is_some() {
             Action {
@@ -593,6 +621,7 @@ pub(super) enum KeyOutcome {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NoticeTone {
+    Muted,
     Warn,
     Alarm,
 }
@@ -639,7 +668,6 @@ pub(super) struct PaletteState {
     card_target: Option<String>,
     room_state: RoomState,
     launch: LaunchDataState,
-    flow: Option<LaunchFlow>,
 }
 
 impl PaletteState {
@@ -658,27 +686,32 @@ impl PaletteState {
             card_target: None,
             room_state: RoomState::Unpublished,
             launch: LaunchDataState::default(),
-            flow: None,
         }
     }
 
     #[cfg(test)]
     pub(super) fn with_launch_state(mut self, launch: LaunchDataState) -> Self {
-        self.launch = launch;
+        self.set_launch_state(launch);
         self
     }
 
     #[cfg(test)]
     pub(super) fn with_launch(self, launch: LaunchSetup) -> Self {
-        self.with_launch_state(LaunchDataState::Ready(launch))
+        self.with_launch_state(LaunchDataState::Ready(Box::new(launch)))
     }
 
     pub(super) fn set_launch_state(&mut self, launch: LaunchDataState) {
+        let load_notice = launch
+            .ready()
+            .and_then(|setup| setup.history.load_notice.clone());
         self.launch = launch;
-        if !matches!(self.launch, LaunchDataState::Ready(_)) {
-            self.flow = None;
+        if let Some(text) = load_notice {
+            self.notice = Some(Notice {
+                tone: NoticeTone::Warn,
+                text,
+            });
         }
-        if self.mode() == Mode::New && self.flow.is_none() {
+        if self.mode() == Mode::New {
             self.selected = 0;
             self.scroll = 0;
         }
@@ -709,10 +742,6 @@ impl PaletteState {
 
     pub(super) fn session(&self) -> &str {
         &self.session
-    }
-
-    pub(super) fn flow(&self) -> Option<&LaunchFlow> {
-        self.flow.as_ref()
     }
 
     pub(super) fn launch_setup(&self) -> Option<&LaunchSetup> {
@@ -752,24 +781,70 @@ impl PaletteState {
         all.into_iter().nth(index)
     }
 
-    pub(super) fn place_option_for(&self, place: &Place) -> Option<PlaceOption> {
-        self.current_places()
-            .into_iter()
-            .find(|option| option.place == *place)
+    pub(super) fn selected_new_row(&self, entries: &[Entry]) -> Option<SelectedNewRow<'_>> {
+        let setup = self.launch.ready()?;
+        let entry = entries.get(self.selected)?;
+        match entry.new_row? {
+            NewRowRef::Pin(idx) => {
+                let row = setup.history.pins.get(idx)?;
+                let profile = setup.profile(row.key.profile())?;
+                let display = recent_display(&row.key, profile, &setup.catalog);
+                Some(SelectedNewRow::Recent {
+                    row,
+                    profile,
+                    display,
+                })
+            }
+            NewRowRef::Recent(idx) => {
+                let row = setup.history.recents.get(idx)?;
+                let profile = setup.profile(row.key.profile())?;
+                let display = recent_display(&row.key, profile, &setup.catalog);
+                Some(SelectedNewRow::Recent {
+                    row,
+                    profile,
+                    display,
+                })
+            }
+            NewRowRef::Profile(idx) => setup.profiles.get(idx).map(SelectedNewRow::Profile),
+        }
     }
 
-    pub(super) fn selected_profile(&self) -> Option<&Profile> {
-        let setup = self.launch.ready()?;
-        if let Some(flow) = &self.flow {
-            return setup
-                .profiles
-                .iter()
-                .find(|profile| profile.name == flow.profile);
+    pub(super) fn selected_profile(&self, entries: &[Entry]) -> Option<&Profile> {
+        match self.selected_new_row(entries)? {
+            SelectedNewRow::Recent { profile, .. } | SelectedNewRow::Profile(profile) => {
+                Some(profile)
+            }
         }
-        let entries = self.entries();
-        let entry = entries.get(self.selected)?;
-        let name = entry.id.strip_prefix("profile:")?;
-        setup.profiles.iter().find(|profile| profile.name == name)
+    }
+
+    pub(super) fn is_selected_pinned(&self, entries: &[Entry]) -> bool {
+        let Some(setup) = self.launch.ready() else {
+            return false;
+        };
+        let Some(entry) = entries.get(self.selected) else {
+            return false;
+        };
+        match entry.new_row {
+            Some(NewRowRef::Pin(_)) => true,
+            Some(NewRowRef::Recent(idx)) => setup.history.recents.get(idx).is_some_and(|row| {
+                setup.profile(row.key.profile()).is_some_and(|profile| {
+                    let pin_key = canonicalize_pin_key(&row.key, profile, &setup.catalog);
+                    setup.history.pins.iter().any(|pin| {
+                        pin.key == pin_key
+                            || canonicalize_pin_key(&pin.key, profile, &setup.catalog) == pin_key
+                    })
+                })
+            }),
+            Some(NewRowRef::Profile(idx)) => setup.profiles.get(idx).is_some_and(|profile| {
+                CombinationKey::for_profile(&profile.name).is_ok_and(|key| {
+                    setup.history.pins.iter().any(|pin| {
+                        pin.key == key
+                            || canonicalize_pin_key(&pin.key, profile, &setup.catalog) == key
+                    })
+                })
+            }),
+            None => false,
+        }
     }
 
     pub(super) fn is_direct_esc_close(&self) -> bool {
@@ -780,14 +855,6 @@ impl PaletteState {
             Mode::Commands => false,
             Mode::New => !matches!(self.launch, LaunchDataState::Ready(_)),
         }
-    }
-
-    pub(super) fn is_text_only_step(&self) -> bool {
-        self.mode() == Mode::New
-            && matches!(
-                self.flow.as_ref().map(|flow| flow.step),
-                Some(Step::Name | Step::Prompt)
-            )
     }
 
     pub(super) fn handle_key(
@@ -832,14 +899,20 @@ impl PaletteState {
                 self.clear_field();
                 KeyOutcome::Continue
             }
-            (KeyCode::Enter, _) => {
+            (KeyCode::Char('s'), mods) if mods.contains(KeyModifiers::CONTROL) => {
                 if self.mode() == Mode::New {
-                    if self.launch.is_loading() {
-                        return KeyOutcome::Continue;
-                    }
-                    if self.advance() {
-                        return KeyOutcome::Activate;
-                    }
+                    self.toggle_pin();
+                }
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('x'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                if self.mode() == Mode::New {
+                    self.forget_selected_recent();
+                }
+                KeyOutcome::Continue
+            }
+            (KeyCode::Enter, _) => {
+                if self.mode() == Mode::New && self.launch.is_loading() {
                     return KeyOutcome::Continue;
                 }
                 if self.selected_action().is_some() {
@@ -856,7 +929,7 @@ impl PaletteState {
             (KeyCode::Char(character), mods)
                 if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
             {
-                if self.input_mode == InputMode::Navigating && !self.is_text_only_step() {
+                if self.input_mode == InputMode::Navigating {
                     match character {
                         'j' => self.move_selection(1),
                         'k' => self.move_selection(-1),
@@ -875,53 +948,311 @@ impl PaletteState {
         }
     }
 
+    fn toggle_pin(&mut self) {
+        let entries = self.entries();
+        let Some(row_ref) = entries.get(self.selected).and_then(|entry| entry.new_row) else {
+            return;
+        };
+        let Some(setup) = self.launch.ready() else {
+            return;
+        };
+
+        enum PinOp {
+            Unpin {
+                pin_idx: usize,
+                keys: Vec<CombinationKey>,
+                combo: String,
+                kept_id: String,
+            },
+            PinRecent {
+                rec_idx: usize,
+                pin_key: CombinationKey,
+                combo: String,
+            },
+            PinProfile {
+                pin_key: CombinationKey,
+                promote_recent: Option<usize>,
+                combo: String,
+                kept_id: String,
+            },
+        }
+
+        let unique_row_keys = |row: &RecentRow| -> Vec<CombinationKey> {
+            let mut keys = Vec::with_capacity(row.member_keys.len() + 1);
+            for member in &row.member_keys {
+                if !keys.contains(member) {
+                    keys.push(member.clone());
+                }
+            }
+            if !keys.contains(&row.key) {
+                keys.push(row.key.clone());
+            }
+            keys
+        };
+
+        let op = match row_ref {
+            NewRowRef::Pin(pin_idx) => {
+                let Some(row) = setup.history.pins.get(pin_idx) else {
+                    return;
+                };
+                let Some(profile) = setup.profile(row.key.profile()) else {
+                    return;
+                };
+                let combo =
+                    recent_display(&row.key, profile, &setup.catalog).combo_text(&profile.name);
+                PinOp::Unpin {
+                    pin_idx,
+                    keys: unique_row_keys(row),
+                    combo,
+                    kept_id: recent_entry_id(&row.key),
+                }
+            }
+            NewRowRef::Recent(rec_idx) => {
+                let Some(row) = setup.history.recents.get(rec_idx) else {
+                    return;
+                };
+                let Some(profile) = setup.profile(row.key.profile()) else {
+                    return;
+                };
+                let pin_key = canonicalize_pin_key(&row.key, profile, &setup.catalog);
+                let combo =
+                    recent_display(&pin_key, profile, &setup.catalog).combo_text(&profile.name);
+                if let Some(pin_idx) = setup.history.pins.iter().position(|pin| {
+                    pin.key == pin_key
+                        || canonicalize_pin_key(&pin.key, profile, &setup.catalog) == pin_key
+                }) {
+                    PinOp::Unpin {
+                        pin_idx,
+                        keys: unique_row_keys(&setup.history.pins[pin_idx]),
+                        combo,
+                        kept_id: recent_entry_id(&row.key),
+                    }
+                } else {
+                    PinOp::PinRecent {
+                        rec_idx,
+                        pin_key,
+                        combo,
+                    }
+                }
+            }
+            NewRowRef::Profile(prof_idx) => {
+                let Some(profile) = setup.profiles.get(prof_idx) else {
+                    return;
+                };
+                let Ok(pin_key) = CombinationKey::for_profile(&profile.name) else {
+                    return;
+                };
+                let combo =
+                    recent_display(&pin_key, profile, &setup.catalog).combo_text(&profile.name);
+                let kept_id = format!("profile:{}", profile.name);
+                if let Some(pin_idx) = setup.history.pins.iter().position(|pin| {
+                    pin.key == pin_key
+                        || canonicalize_pin_key(&pin.key, profile, &setup.catalog) == pin_key
+                }) {
+                    PinOp::Unpin {
+                        pin_idx,
+                        keys: unique_row_keys(&setup.history.pins[pin_idx]),
+                        combo,
+                        kept_id,
+                    }
+                } else {
+                    let promote_recent = setup.history.recents.iter().position(|row| {
+                        row.key == pin_key
+                            || canonicalize_pin_key(&row.key, profile, &setup.catalog) == pin_key
+                    });
+                    PinOp::PinProfile {
+                        pin_key,
+                        promote_recent,
+                        combo,
+                        kept_id,
+                    }
+                }
+            }
+        };
+
+        match op {
+            PinOp::Unpin {
+                pin_idx,
+                keys,
+                combo,
+                kept_id,
+            } => {
+                for key in &keys {
+                    if let Err(err) = rimz::launch_history::unpin(key) {
+                        self.notice = Some(Notice {
+                            tone: NoticeTone::Alarm,
+                            text: format!("could not unpin: {err}"),
+                        });
+                        return;
+                    }
+                }
+                if let Some(setup) = self.launch.ready_mut() {
+                    let mut row = setup.history.pins.remove(pin_idx);
+                    if row.stats.is_some() {
+                        row.pinned = false;
+                        setup.history.recents.push(row);
+                        setup.history.sort_recents();
+                    }
+                }
+                let updated = self.entries();
+                self.selected = updated
+                    .iter()
+                    .position(|entry| entry.id == kept_id)
+                    .unwrap_or_else(|| self.selected.min(updated.len().saturating_sub(1)));
+                self.notice = Some(Notice {
+                    tone: NoticeTone::Muted,
+                    text: format!("unpinned {combo}"),
+                });
+            }
+            PinOp::PinRecent {
+                rec_idx,
+                pin_key,
+                combo,
+            } => {
+                if let Err(err) = rimz::launch_history::pin(&pin_key) {
+                    self.notice = Some(Notice {
+                        tone: NoticeTone::Alarm,
+                        text: format!("could not pin: {err}"),
+                    });
+                    return;
+                }
+                let kept_id = recent_entry_id(&pin_key);
+                if let Some(setup) = self.launch.ready_mut() {
+                    let mut row = setup.history.recents.remove(rec_idx);
+                    if !row.member_keys.contains(&pin_key) {
+                        row.member_keys.push(pin_key.clone());
+                    }
+                    row.key = pin_key;
+                    row.pinned = true;
+                    setup.history.pins.push(row);
+                }
+                let updated = self.entries();
+                self.selected = updated
+                    .iter()
+                    .position(|entry| entry.id == kept_id)
+                    .unwrap_or_else(|| self.selected.min(updated.len().saturating_sub(1)));
+                self.notice = Some(Notice {
+                    tone: NoticeTone::Muted,
+                    text: format!("pinned {combo}"),
+                });
+            }
+            PinOp::PinProfile {
+                pin_key,
+                promote_recent,
+                combo,
+                kept_id,
+            } => {
+                if let Err(err) = rimz::launch_history::pin(&pin_key) {
+                    self.notice = Some(Notice {
+                        tone: NoticeTone::Alarm,
+                        text: format!("could not pin: {err}"),
+                    });
+                    return;
+                }
+                if let Some(setup) = self.launch.ready_mut() {
+                    let row = if let Some(rec_idx) = promote_recent {
+                        let mut existing = setup.history.recents.remove(rec_idx);
+                        if !existing.member_keys.contains(&pin_key) {
+                            existing.member_keys.push(pin_key.clone());
+                        }
+                        existing.key = pin_key;
+                        existing.pinned = true;
+                        existing
+                    } else {
+                        RecentRow {
+                            key: pin_key.clone(),
+                            member_keys: vec![pin_key],
+                            pinned: true,
+                            stats: None,
+                        }
+                    };
+                    setup.history.pins.push(row);
+                }
+                let updated = self.entries();
+                self.selected = updated
+                    .iter()
+                    .position(|entry| entry.id == kept_id)
+                    .unwrap_or_else(|| self.selected.min(updated.len().saturating_sub(1)));
+                self.notice = Some(Notice {
+                    tone: NoticeTone::Muted,
+                    text: format!("pinned {combo}"),
+                });
+            }
+        }
+    }
+
+    fn forget_selected_recent(&mut self) {
+        let entries = self.entries();
+        let Some(row_ref) = entries.get(self.selected).and_then(|entry| entry.new_row) else {
+            return;
+        };
+        let Some(setup) = self.launch.ready() else {
+            return;
+        };
+        let (is_pin, idx, row) = match row_ref {
+            NewRowRef::Pin(idx) => {
+                let Some(row) = setup.history.pins.get(idx) else {
+                    return;
+                };
+                (true, idx, row)
+            }
+            NewRowRef::Recent(idx) => {
+                let Some(row) = setup.history.recents.get(idx) else {
+                    return;
+                };
+                (false, idx, row)
+            }
+            NewRowRef::Profile(_) => return,
+        };
+        let Some(profile) = setup.profile(row.key.profile()) else {
+            return;
+        };
+        let combo = recent_display(&row.key, profile, &setup.catalog).combo_text(&profile.name);
+        let mut keys = Vec::with_capacity(row.member_keys.len() + 1);
+        for member in &row.member_keys {
+            if !keys.contains(member) {
+                keys.push(member.clone());
+            }
+        }
+        if !keys.contains(&row.key) {
+            keys.push(row.key.clone());
+        }
+
+        let mut removed_pin = is_pin;
+        for key in &keys {
+            match rimz::launch_history::forget(key) {
+                Ok(outcome) => removed_pin |= outcome.removed_pin,
+                Err(err) => {
+                    self.notice = Some(Notice {
+                        tone: NoticeTone::Alarm,
+                        text: format!("could not forget: {err}"),
+                    });
+                    return;
+                }
+            }
+        }
+        if let Some(setup) = self.launch.ready_mut() {
+            if is_pin {
+                setup.history.pins.remove(idx);
+            } else {
+                setup.history.recents.remove(idx);
+            }
+        }
+        let updated_len = self.entries().len();
+        self.selected = self.selected.min(updated_len.saturating_sub(1));
+        self.notice = Some(Notice {
+            tone: NoticeTone::Muted,
+            text: if removed_pin {
+                format!("forgot {combo} and removed its pin")
+            } else {
+                format!("forgot {combo}")
+            },
+        });
+    }
+
     fn handle_esc(&mut self) -> KeyOutcome {
         if self.is_direct_esc_close() {
             return KeyOutcome::Close;
-        }
-        if self.mode() == Mode::New
-            && let Some(flow) = &mut self.flow
-        {
-            match flow.step {
-                Step::Prompt => {
-                    if flow.place == Some(Place::New) {
-                        flow.step = Step::Name;
-                        self.input_mode = InputMode::Typing;
-                    } else {
-                        flow.step = Step::Where;
-                        let place = flow.place.as_ref().map(Place::id);
-                        self.input_mode = InputMode::Navigating;
-                        self.select(place);
-                    }
-                    self.scroll = 0;
-                    self.input_scroll = 0;
-                    self.notice = None;
-                    return KeyOutcome::Continue;
-                }
-                Step::Name => {
-                    flow.step = Step::Where;
-                    self.input_mode = InputMode::Navigating;
-                    self.select(Some(Place::New.id()));
-                    self.scroll = 0;
-                    self.input_scroll = 0;
-                    self.notice = None;
-                    return KeyOutcome::Continue;
-                }
-                Step::Where => match self.input_mode {
-                    InputMode::Typing => {
-                        self.input_mode = InputMode::Navigating;
-                        return KeyOutcome::Continue;
-                    }
-                    InputMode::Navigating => {
-                        let profile = format!("profile:{}", flow.profile);
-                        let query = format!("+{}", flow.profile_query());
-                        self.set_query(query);
-                        self.select(Some(profile));
-                        self.input_mode = InputMode::Navigating;
-                        return KeyOutcome::Continue;
-                    }
-                },
-            }
         }
         match self.input_mode {
             InputMode::Typing => {
@@ -934,16 +1265,6 @@ impl PaletteState {
 
     fn clear_field(&mut self) {
         self.input_mode = InputMode::Typing;
-        if let Some(flow) = &mut self.flow {
-            if !flow.field().is_empty() {
-                flow.field().clear();
-                self.selected = 0;
-                self.scroll = 0;
-                self.input_scroll = 0;
-                self.notice = None;
-            }
-            return;
-        }
         let prefix = self.mode().prefix().to_owned();
         if self.query != prefix {
             self.set_query(prefix);
@@ -951,17 +1272,6 @@ impl PaletteState {
     }
 
     pub(super) fn active_notice(&self) -> Option<Notice> {
-        if self.mode() == Mode::New
-            && let LaunchDataState::Ready(setup) = &self.launch
-            && let Some(flow) = &self.flow
-            && flow.step == Step::Name
-            && let Some(reason) = setup.name_refusal(flow.name.trim())
-        {
-            return Some(Notice {
-                tone: NoticeTone::Warn,
-                text: reason,
-            });
-        }
         if let Some(notice) = &self.notice {
             return Some(notice.clone());
         }
@@ -1027,17 +1337,10 @@ impl PaletteState {
                     tone: ListMessageTone::Alarm,
                     text: message.clone(),
                 }),
-                LaunchDataState::Ready(_) => match self.flow.as_ref().map(|flow| flow.step) {
-                    None if self.entries().is_empty() => Some(ListMessage {
-                        tone: ListMessageTone::Muted,
-                        text: "no matching profile".to_owned(),
-                    }),
-                    Some(Step::Where) if self.entries().is_empty() => Some(ListMessage {
-                        tone: ListMessageTone::Muted,
-                        text: "no matching place".to_owned(),
-                    }),
-                    _ => None,
-                },
+                LaunchDataState::Ready(_) => self.entries().is_empty().then(|| ListMessage {
+                    tone: ListMessageTone::Muted,
+                    text: "no matching profile".to_owned(),
+                }),
             },
         }
     }
@@ -1113,24 +1416,7 @@ impl PaletteState {
                         enabled: false,
                     };
                 }
-                LaunchDataState::Ready(setup) => {
-                    if let Some(flow) = &self.flow
-                        && flow.step == Step::Name
-                    {
-                        let name = flow.name.trim();
-                        let place = flow.place.as_ref().unwrap_or(&Place::New);
-                        let action = Action {
-                            args: launch_args(&flow.profile, place, name, &flow.prompt),
-                            effect: Effect::Launch,
-                        };
-                        let enabled = setup.name_refusal(name).is_none();
-                        return FooterCommand {
-                            text: format!("$ {}", action.command_line()),
-                            prompt: action.split_trailing_prompt(),
-                            enabled,
-                        };
-                    }
-                }
+                LaunchDataState::Ready(_) => {}
             }
         }
         self.selected_action().map_or_else(
@@ -1153,118 +1439,19 @@ impl PaletteState {
         (display.text, display.enabled)
     }
 
-    /// The `+` step past the profile, which the query no longer drives; `None` on the profile
-    /// step and in every other mode.
-    #[cfg(test)]
-    pub(super) fn launch_step(&self) -> Option<Step> {
-        self.flow.as_ref().map(|flow| flow.step)
-    }
-
     pub(super) fn type_char(&mut self, character: char) {
-        let Some(flow) = &mut self.flow else {
-            let mut query = self.query.clone();
-            query.push(character);
-            return self.set_query(query);
-        };
-        flow.field().push(character);
-        self.selected = 0;
-        self.scroll = 0;
-        self.notice = None;
+        let mut query = self.query.clone();
+        query.push(character);
+        self.set_query(query);
     }
 
-    /// Erases the field's last character; on an empty field, returns to the previous step.
     pub(super) fn backspace(&mut self) {
-        let Some(flow) = &mut self.flow else {
-            if self.query.is_empty() {
-                return;
-            }
-            let mut query = self.query.clone();
-            query.pop();
-            return self.set_query(query);
-        };
-        self.notice = None;
-        if flow.field().pop().is_some() {
-            self.selected = 0;
-            self.scroll = 0;
+        if self.query.is_empty() {
             return;
         }
-        match flow.step {
-            Step::Prompt if flow.place == Some(Place::New) => flow.step = Step::Name,
-            Step::Prompt | Step::Name => {
-                flow.step = Step::Where;
-                let place = flow.place.as_ref().map(Place::id);
-                self.select(place);
-            }
-            Step::Where => {
-                let profile = format!("profile:{}", flow.profile);
-                let query = format!("+{}", flow.profile_query());
-                self.set_query(query);
-                self.select(Some(profile));
-            }
-        }
-        self.scroll = 0;
-        self.input_scroll = 0;
-    }
-
-    fn select(&mut self, id: Option<String>) {
-        self.selected = self
-            .entries()
-            .iter()
-            .position(|entry| Some(&entry.id) == id.as_ref())
-            .unwrap_or(0);
-    }
-
-    /// Enter: whether to run the selection now rather than move to the next `+` step.
-    pub(super) fn advance(&mut self) -> bool {
-        if self.mode() != Mode::New {
-            return true;
-        }
-        let Some(setup) = self.launch.ready() else {
-            return false;
-        };
-        let Some(id) = self
-            .entries()
-            .get(self.selected)
-            .filter(|entry| entry.action.is_some())
-            .map(|entry| entry.id.clone())
-        else {
-            return false;
-        };
-        let current = self.current_checkout();
-        let all_places: Vec<PlaceOption> = places(setup, current.as_deref());
-        let Some(flow) = &mut self.flow else {
-            let profile = id.strip_prefix("profile:").unwrap_or(&id).to_owned();
-            let query = self.query.strip_prefix('+').unwrap_or_default().to_owned();
-            self.flow = Some(LaunchFlow::new(profile, query));
-            self.selected = setup.default_place(&all_places);
-            self.scroll = 0;
-            self.input_scroll = 0;
-            self.input_mode = InputMode::Typing;
-            self.notice = None;
-            return false;
-        };
-        match flow.step {
-            Step::Where => {
-                let place = all_places
-                    .into_iter()
-                    .map(|option| option.place)
-                    .find(|place| place.id() == id);
-                flow.step = if place == Some(Place::New) {
-                    Step::Name
-                } else {
-                    Step::Prompt
-                };
-                flow.place = place;
-            }
-            Step::Name => flow.step = Step::Prompt,
-            Step::Prompt => return true,
-        }
-        self.selected = 0;
-        self.scroll = 0;
-        self.input_scroll = 0;
-        self.input_mode = InputMode::Typing;
-        self.notice = None;
-        false
+        let mut query = self.query.clone();
+        query.pop();
+        self.set_query(query);
     }
 
     fn current_checkout(&self) -> Option<PathBuf> {
@@ -1275,123 +1462,164 @@ impl PaletteState {
             .and_then(|card| card.checkout.clone())
     }
 
-    fn launch_entries(&self, query: &str) -> Vec<Entry> {
+    fn launch_entries(&self, raw_query: &str) -> Vec<Entry> {
+        const UNFILTERED_RECENT_LIMIT: usize = 5;
+
         let Some(setup) = self.launch.ready() else {
             return Vec::new();
         };
         let current = self.current_checkout();
         let all_places = places(setup, current.as_deref());
+        let place = all_places
+            .get(setup.default_place(&all_places))
+            .map_or(&Place::Root, |option| &option.place);
         let launch = |args| {
             Some(Action {
                 args,
                 effect: Effect::Launch,
             })
         };
-        let Some(flow) = &self.flow else {
-            let place = &all_places[setup.default_place(&all_places)].place;
-            let mut scored = setup
-                .profiles
-                .iter()
-                .filter_map(|profile| {
-                    let matched = score_profile(query, profile)?;
-                    let rank = matched.rank();
-                    let highlight = MatchHighlight::from_indices(
-                        MatchField::Profile(matched.field),
-                        matched.matched.indices,
-                    );
-                    let entry = Entry {
-                        id: format!("profile:{}", profile.name),
-                        label: profile.name.clone(),
-                        meta: profile.model.clone(),
-                        detail: profile.description.clone(),
-                        kind: (!profile.kind.is_empty()).then(|| profile.kind.clone()),
-                        group: None,
-                        highlight,
-                        action: launch(launch_args(&profile.name, place, "", "")),
-                    };
-                    Some((rank, entry))
-                })
-                .collect::<Vec<_>>();
-            scored.sort_by_key(|(rank, _)| Reverse(*rank));
-            return scored.into_iter().map(|(_, entry)| entry).collect();
-        };
-        let place = flow.place.clone().unwrap_or(Place::Root);
-        match flow.step {
-            Step::Where => {
-                let filter = flow.filter.trim();
-                let mut scored = all_places
-                    .into_iter()
-                    .filter_map(|option| {
-                        let matched =
-                            score_where(filter, &option.label, &option.detail, &option.branch)?;
-                        let rank = matched.rank();
-                        let highlight = MatchHighlight::from_indices(
-                            MatchField::Where(matched.field),
-                            matched.matched.indices,
-                        );
-                        let entry = Entry {
-                            id: option.place.id(),
-                            label: option.label,
-                            meta: option.detail,
-                            detail: option.branch,
-                            kind: None,
-                            group: None,
-                            highlight,
-                            action: launch(launch_args(
-                                &flow.profile,
-                                &option.place,
-                                flow.name.trim(),
-                                &flow.prompt,
-                            )),
-                        };
-                        Some((rank, entry))
-                    })
-                    .collect::<Vec<_>>();
-                scored.sort_by_key(|(rank, _)| Reverse(*rank));
-                scored.into_iter().map(|(_, entry)| entry).collect()
-            }
-            Step::Name => {
-                let name = flow.name.trim();
-                let refusal = setup.name_refusal(name);
-                let label = if name.is_empty() {
-                    "generated name from trunk".to_owned()
-                } else {
-                    format!("{name} from trunk")
+        let (filter, _rest) = split_new_query(raw_query);
+
+        let mut entries = Vec::new();
+
+        if filter.is_empty() {
+            for (idx, row) in setup.history.pins.iter().enumerate() {
+                let Some(profile) = setup.profile(row.key.profile()) else {
+                    continue;
                 };
-                vec![Entry {
-                    id: "launch:name".to_owned(),
-                    label,
-                    meta: String::new(),
-                    detail: String::new(),
-                    kind: None,
+                let display = recent_display(&row.key, profile, &setup.catalog);
+                entries.push(Entry {
+                    id: recent_entry_id(&row.key),
+                    label: display.combo_text(&profile.name),
+                    meta: display.provider,
+                    #[cfg(test)]
+                    detail: profile.description.clone(),
+                    kind: display.brand_key,
                     group: None,
+                    new_row: Some(NewRowRef::Pin(idx)),
                     highlight: None,
-                    action: refusal
-                        .is_none()
-                        .then(|| launch(launch_args(&flow.profile, &place, name, &flow.prompt)))
-                        .flatten(),
-                }]
+                    action: launch(launch_args_for_combination(&row.key, place)),
+                });
             }
-            Step::Prompt => vec![Entry {
-                id: "launch:prompt".to_owned(),
-                label: format!("launch {}", flow.profile),
-                meta: String::new(),
-                detail: if flow.prompt.trim().is_empty() {
-                    "no prompt".to_owned()
-                } else {
-                    flow.prompt.clone()
-                },
-                kind: None,
-                group: None,
-                highlight: None,
-                action: launch(launch_args(
-                    &flow.profile,
-                    &place,
-                    flow.name.trim(),
-                    &flow.prompt,
-                )),
-            }],
+            for (idx, row) in setup
+                .history
+                .recents
+                .iter()
+                .enumerate()
+                .take(UNFILTERED_RECENT_LIMIT)
+            {
+                let Some(profile) = setup.profile(row.key.profile()) else {
+                    continue;
+                };
+                let display = recent_display(&row.key, profile, &setup.catalog);
+                entries.push(Entry {
+                    id: recent_entry_id(&row.key),
+                    label: display.combo_text(&profile.name),
+                    meta: display.provider,
+                    #[cfg(test)]
+                    detail: profile.description.clone(),
+                    kind: display.brand_key,
+                    group: None,
+                    new_row: Some(NewRowRef::Recent(idx)),
+                    highlight: None,
+                    action: launch(launch_args_for_combination(&row.key, place)),
+                });
+            }
+            for (idx, profile) in setup.profiles.iter().enumerate() {
+                let Ok(key) = CombinationKey::for_profile(&profile.name) else {
+                    continue;
+                };
+                entries.push(Entry {
+                    id: format!("profile:{}", profile.name),
+                    label: profile.name.clone(),
+                    meta: profile.display_model(&setup.catalog).into_owned(),
+                    #[cfg(test)]
+                    detail: profile.description.clone(),
+                    kind: (!profile.kind.is_empty()).then(|| profile.kind.clone()),
+                    group: None,
+                    new_row: Some(NewRowRef::Profile(idx)),
+                    highlight: None,
+                    action: launch(launch_args_for_combination(&key, place)),
+                });
+            }
+            return entries;
         }
+
+        let mut scored_recents = setup
+            .history
+            .pins
+            .iter()
+            .enumerate()
+            .map(|(idx, row)| (NewRowRef::Pin(idx), row))
+            .chain(
+                setup
+                    .history
+                    .recents
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, row)| (NewRowRef::Recent(idx), row)),
+            )
+            .filter_map(|(row_ref, row)| {
+                let profile = setup.profile(row.key.profile())?;
+                let display = recent_display(&row.key, profile, &setup.catalog);
+                let matched = score_recent(filter, row, profile, &display, &setup.catalog)?;
+                let exact = profile.name.eq_ignore_ascii_case(filter);
+                let rank = (exact, matched.rank());
+                let highlight = MatchHighlight::from_indices(
+                    MatchField::Recent(matched.field),
+                    matched.matched.indices,
+                );
+                let entry = Entry {
+                    id: recent_entry_id(&row.key),
+                    label: display.combo_text(&profile.name),
+                    meta: display.provider,
+                    #[cfg(test)]
+                    detail: profile.description.clone(),
+                    kind: display.brand_key,
+                    group: None,
+                    new_row: Some(row_ref),
+                    highlight,
+                    action: launch(launch_args_for_combination(&row.key, place)),
+                };
+                Some((rank, entry))
+            })
+            .collect::<Vec<_>>();
+        scored_recents.sort_by_key(|(rank, _)| Reverse(*rank));
+        entries.extend(scored_recents.into_iter().map(|(_, entry)| entry));
+
+        let mut scored_profiles = setup
+            .profiles
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, profile)| {
+                let matched = score_profile(filter, profile, &setup.catalog)?;
+                let exact = profile.name.eq_ignore_ascii_case(filter);
+                let rank = (exact, matched.rank());
+                let highlight = MatchHighlight::from_indices(
+                    MatchField::Profile(matched.field),
+                    matched.matched.indices,
+                );
+                let key = CombinationKey::for_profile(&profile.name).ok()?;
+                let entry = Entry {
+                    id: format!("profile:{}", profile.name),
+                    label: profile.name.clone(),
+                    meta: profile.display_model(&setup.catalog).into_owned(),
+                    #[cfg(test)]
+                    detail: profile.description.clone(),
+                    kind: (!profile.kind.is_empty()).then(|| profile.kind.clone()),
+                    group: None,
+                    new_row: Some(NewRowRef::Profile(idx)),
+                    highlight,
+                    action: launch(launch_args_for_combination(&key, place)),
+                };
+                Some((rank, entry))
+            })
+            .collect::<Vec<_>>();
+        scored_profiles.sort_by_key(|(rank, _)| Reverse(*rank));
+        entries.extend(scored_profiles.into_iter().map(|(_, entry)| entry));
+
+        entries
     }
 
     pub(super) fn mode(&self) -> Mode {
@@ -1399,7 +1627,6 @@ impl PaletteState {
     }
 
     pub(super) fn set_query(&mut self, query: String) {
-        self.flow = None;
         self.query = query;
         self.selected = 0;
         self.scroll = 0;
@@ -1519,7 +1746,7 @@ impl PaletteState {
     }
 
     pub(super) fn move_selection(&mut self, delta: isize) {
-        if self.mode() == Mode::New && (self.launch.is_loading() || self.is_text_only_step()) {
+        if self.mode() == Mode::New && self.launch.is_loading() {
             return;
         }
         let entries = self.entries();

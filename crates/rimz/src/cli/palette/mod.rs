@@ -16,11 +16,15 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
+use jiff::Timestamp;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use ratatui::crossterm::terminal::{self, ClearType};
 use ratatui::crossterm::{cursor, execute};
+use rimz::RuntimePaths;
+use rimz::agents::ModelCatalog;
+use rimz::agents::login::RoomLoginSet;
 use rimz::config::{MachineConfig, ThemeConfig, ThemeMode};
 use rimz::ids::{MuxClientId, MuxName, PaneId};
 use rimz::mux::{ClientFocusOptions, ClientView, PopupRequest};
@@ -31,7 +35,7 @@ use serde::{Deserialize, Serialize};
 
 use super::usage::UsageError;
 use super::{Ctx, GlobalFlags};
-use launch::{LaunchDataState, LaunchSetup};
+use launch::{FoldedHistory, LaunchDataState, LaunchSetup};
 use model::{Action, ChildOutcome, Effect, KeyOutcome, PaletteState, candidates};
 use ui::{PaletteTheme, render};
 
@@ -57,6 +61,8 @@ impl LaunchLoader {
     fn ensure_started(
         &mut self,
         workspace: &ResolvedWorkspace,
+        runtime_paths: &RuntimePaths,
+        workspace_record: &Path,
         mux: MuxName,
         new_worktree: bool,
         state: &mut PaletteState,
@@ -65,8 +71,16 @@ impl LaunchLoader {
             return;
         }
         let workspace = workspace.clone();
+        let runtime_paths = runtime_paths.clone();
+        let workspace_record = workspace_record.to_path_buf();
         self.start_with(Instant::now(), state, move || {
-            load_launch(&workspace, mux, new_worktree)
+            load_launch(
+                &workspace,
+                &runtime_paths,
+                &workspace_record,
+                mux,
+                new_worktree,
+            )
         });
     }
 
@@ -434,7 +448,14 @@ fn run_terminal(
     let mut defer_first_refresh = mode == Mode::New;
     loop {
         if state.mode() == Mode::New {
-            launch_loader.ensure_started(&ctx.workspace, mux, new_worktree, &mut state);
+            launch_loader.ensure_started(
+                &ctx.workspace,
+                ctx.runtime(),
+                &ctx.store.paths().workspace_record,
+                mux,
+                new_worktree,
+                &mut state,
+            );
         }
         launch_loader.poll(Instant::now(), &mut state);
         if !defer_first_refresh && Instant::now() >= next_refresh {
@@ -503,30 +524,42 @@ fn refresh(state: &mut PaletteState, reader: &mut PublishedSnapshotReader, ctx: 
     }
 }
 
-/// Loads the `+` mode's live-room check, profiles, and managed worktrees off the draw path the
-/// first time the palette enters `+`.
-fn load_launch(workspace: &ResolvedWorkspace, mux: MuxName, new_worktree: bool) -> LaunchDataState {
+/// Loads the `+` mode's live-room check, profiles, model catalog, launch history, and managed
+/// worktrees off the draw path the first time the palette enters `+`.
+fn load_launch(
+    workspace: &ResolvedWorkspace,
+    runtime_paths: &RuntimePaths,
+    workspace_record: &Path,
+    mux: MuxName,
+    new_worktree: bool,
+) -> LaunchDataState {
     if let Err(error) = rimz::room::require_live_mux(Some(mux), workspace) {
         return LaunchDataState::NoLiveRoom(error.to_string());
     }
     match MachineConfig::load_with_agent_spec_sources() {
-        Ok((machine, sources)) => LaunchDataState::Ready(launch_setup(
+        Ok((machine, sources)) => LaunchDataState::Ready(Box::new(launch_setup(
             &machine,
             &sources,
             &workspace.project_root,
+            runtime_paths,
+            workspace_record,
             new_worktree,
-        )),
+            Timestamp::now(),
+        ))),
         Err(error) => LaunchDataState::ConfigError(format!("loading machine config: {error:#}")),
     }
 }
 
-/// The `+` mode's inputs: the profiles `rimz agents profiles` lists, and the managed trees when
-/// the room's root is a Git repository.
+/// The `+` mode's inputs: the profiles `rimz agents profiles` lists, the model catalog, the
+/// folded launch history, and the managed trees when the room's root is a Git repository.
 fn launch_setup(
     machine: &MachineConfig,
     sources: &rimz::config::AgentSpecSources,
     project_root: &Path,
+    runtime_paths: &RuntimePaths,
+    workspace_record: &Path,
     new_worktree: bool,
+    now: Timestamp,
 ) -> LaunchSetup {
     let reports = super::profile_report::available_profiles(
         &machine.agents.profiles,
@@ -536,7 +569,7 @@ fn launch_setup(
     );
     let (_, standalone) =
         super::profile_report::partition_team_profiles(reports, &machine.agents.teams);
-    let profiles = standalone
+    let profiles: Vec<launch::Profile> = standalone
         .into_iter()
         .map(|report| {
             let brand_kind = report.brand_kind().map(str::to_owned);
@@ -552,11 +585,22 @@ fn launch_setup(
                 kind,
                 brand_kind,
                 model: report.model.unwrap_or_default(),
+                tier: report.tier,
                 effort: report.effort.unwrap_or_default(),
+                fast: report.fast,
                 description: report.description.unwrap_or_default(),
             }
         })
         .collect();
+    let logins = RoomLoginSet::resolve(workspace_record, Some(project_root), machine);
+    let catalog = ModelCatalog::build(machine, runtime_paths, |kind| logins.default_key(kind));
+    let profile_exists = |name: &str| profiles.iter().any(|profile| profile.name == name);
+    let history = match rimz::launch_history::view(now, profile_exists) {
+        Ok(view) => FoldedHistory::from_view(view, &catalog),
+        Err(_) => {
+            FoldedHistory::from_unreadable_history(&machine.palette, profile_exists, &catalog)
+        }
+    };
     let trees = rimz::worktree::discover_owned(project_root)
         .ok()
         .map(|owned| {
@@ -574,6 +618,9 @@ fn launch_setup(
         root: project_root.to_owned(),
         trees,
         new_worktree,
+        catalog,
+        history,
+        now,
     }
 }
 

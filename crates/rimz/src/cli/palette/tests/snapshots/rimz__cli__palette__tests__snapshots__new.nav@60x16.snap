@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                     rimz-7552
+ +                                                  j/k  45
+ RECENT                                                  6
+▶★ coder · fable · high                   claude  ×31   1h
+   brainstormer · neon · high        antigravity   ×9   2h
+   brainstormer · opus · high             claude   ×6   1d
+   coder-slim · neon · xhigh         antigravity   ×4   3d
+   documenter · opus · high · fast        claude   ×2   5d
+   debugger · opus · xhigh                claude   ×2   6d
+ PROFILES                                               39
+   antigravity     antigravity
+   architect       claude · opus · xhigh
+   astra           codex · astra · high
+   brainstormer    claude · opus · high                    ↓
+ Plans or takes a plan, delegates implementation to subagen…
+ $ rimz agents launch coder  esc close  ⏎ launch  ⇥ options
