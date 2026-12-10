@@ -314,4 +314,64 @@ mod tests {
             "oversize width error must report frame count, 32767 limit, and --columns: {err}"
         );
     }
+
+    #[test]
+    fn build_sheet_svg_keeps_independent_clips_for_nested_pixel_frames_with_no_ids() {
+        use super::super::pixel_wire::{PLACEHOLDER, ROW_COLUMN_DIACRITICS};
+        use super::super::png::test_helpers::{base64_encode, minimal_png_with_size};
+
+        let png_b64 = base64_encode(&minimal_png_with_size(16, 16));
+        let id = 0x52_0100u32;
+        let transmit_and_place = format!(
+            "\x1b_Ga=t,f=100,i={id},q=2;{png_b64}\x1b\\\x1b_Ga=p,U=1,i={id},p=1,c=2,r=1,q=2;\x1b\\"
+        );
+        let fg = "\x1b[38;2;82;1;0m";
+        let c0 = format!(
+            "{PLACEHOLDER}{}{}",
+            ROW_COLUMN_DIACRITICS[0], ROW_COLUMN_DIACRITICS[0]
+        );
+        let c1 = format!(
+            "{PLACEHOLDER}{}{}",
+            ROW_COLUMN_DIACRITICS[0], ROW_COLUMN_DIACRITICS[1]
+        );
+
+        // Frame 0 keeps only the left cell (col 0); frame 1 reuses the same id and keeps only col
+        // 1.
+        let ansi0 = format!("{transmit_and_place}{fg}{c0}\x1b[0mA\n");
+        let ansi1 = format!("{transmit_and_place}B{fg}{c1}\x1b[0m\n");
+        let frames = vec![
+            RenderedFrame {
+                t_ms: 0,
+                label: "left".to_owned(),
+                key: true,
+                ansi_file: "0000.ansi".to_owned(),
+                rendered: render_ansi_to_svg(ansi0.as_bytes()).expect("render frame 0"),
+            },
+            RenderedFrame {
+                t_ms: 100,
+                label: "right".to_owned(),
+                key: false,
+                ansi_file: "0001.ansi".to_owned(),
+                rendered: render_ansi_to_svg(ansi1.as_bytes()).expect("render frame 1"),
+            },
+        ];
+
+        let sheet = build_sheet_svg("pixel", &frames, 2).expect("build pixel sheet");
+        assert!(
+            !sheet.svg.contains(" id=\"") && !sheet.svg.contains("clipPath"),
+            "sheet SVG must carry no document-global ids or clipPaths: {}",
+            sheet.svg
+        );
+        let left_clip = format!(
+            r#"<svg x="4" y="4" width="15" height="32" overflow="hidden"><image x="0" y="0" width="30" height="32" preserveAspectRatio="none" image-rendering="pixelated" href="data:image/png;base64,{png_b64}"/></svg>"#
+        );
+        let right_clip = format!(
+            r#"<svg x="19" y="4" width="15" height="32" overflow="hidden"><image x="-15" y="0" width="30" height="32" preserveAspectRatio="none" image-rendering="pixelated" href="data:image/png;base64,{png_b64}"/></svg>"#
+        );
+        assert!(
+            sheet.svg.contains(&left_clip) && sheet.svg.contains(&right_clip),
+            "nested frames in one sheet must keep distinct clip viewports:\nleft: {left_clip}\nright: {right_clip}\nsheet: {}",
+            sheet.svg
+        );
+    }
 }

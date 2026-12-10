@@ -16,6 +16,8 @@ mod clip;
 mod glyphs;
 mod index;
 mod palette;
+#[path = "../../crates/rimz/src/pixel_wire.rs"]
+mod pixel_wire;
 mod png;
 mod sheet;
 mod svg;
@@ -40,6 +42,21 @@ struct CaptureScreenshotOptions {
     output: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PixelOption {
+    Auto,
+    Off,
+}
+
+impl PixelOption {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Off => "off",
+        }
+    }
+}
+
 #[derive(Debug)]
 struct ScenarioScreenshotOptions {
     file: PathBuf,
@@ -48,6 +65,7 @@ struct ScenarioScreenshotOptions {
     height: Option<u16>,
     theme_mode: Option<String>,
     theme_scheme: Option<String>,
+    pixel: PixelOption,
     output: Option<PathBuf>,
 }
 
@@ -163,7 +181,7 @@ fn print_screenshot_help() {
     println!("  cargo xtask screenshot live [--lines N] [--output PATH]");
     println!("  cargo xtask screenshot pane <id> [--lines N] [--output PATH]");
     println!(
-        "  cargo xtask screenshot scenario <file.scn> [--at TIME] [--width W] [--height H] [--theme-mode auto|truecolor|256] [--theme-scheme NAME] [--output PATH]"
+        "  cargo xtask screenshot scenario <file.scn> [--at TIME] [--width W] [--height H] [--theme-mode auto|truecolor|256] [--theme-scheme NAME] [--pixel auto|off] [--output PATH]"
     );
     println!("  cargo xtask screenshot frames <dir>");
     println!(
@@ -222,10 +240,10 @@ fn print_screenshot_pane_help() {
 )]
 fn print_screenshot_scenario_help() {
     println!(
-        "cargo xtask screenshot scenario <file.scn> [--at TIME] [--width W] [--height H] [--theme-mode auto|truecolor|256] [--theme-scheme NAME] [--output PATH]"
+        "cargo xtask screenshot scenario <file.scn> [--at TIME] [--width W] [--height H] [--theme-mode auto|truecolor|256] [--theme-scheme NAME] [--pixel auto|off] [--output PATH]"
     );
     println!();
-    println!("Play a scenario to --at (default 0s) and write a PNG.");
+    println!("Play a scenario to --at (default 0s, --pixel auto by default) and write a PNG.");
 }
 
 #[expect(
@@ -298,6 +316,7 @@ fn parse_scenario_screenshot_options(args: &[String]) -> Result<ScenarioScreensh
         height: None,
         theme_mode: None,
         theme_scheme: None,
+        pixel: PixelOption::Auto,
         output: None,
     };
     let mut index = 1;
@@ -327,6 +346,11 @@ fn parse_scenario_screenshot_options(args: &[String]) -> Result<ScenarioScreensh
                 opts.theme_scheme = Some(value.to_owned());
                 index += 2;
             }
+            "--pixel" => {
+                let value = required_option_value(args, index, "--pixel")?;
+                opts.pixel = parse_pixel_flag(value)?;
+                index += 2;
+            }
             "-o" | "--output" => {
                 let value = required_option_value(args, index, "--output")?;
                 opts.output = Some(PathBuf::from(value));
@@ -351,6 +375,14 @@ fn parse_u16_flag(value: &str, flag: &str) -> Result<u16> {
         .with_context(|| format!("parsing {flag} value `{value}`"))
 }
 
+fn parse_pixel_flag(value: &str) -> Result<PixelOption> {
+    match value {
+        "auto" => Ok(PixelOption::Auto),
+        "off" => Ok(PixelOption::Off),
+        _ => bail!("invalid --pixel value `{value}`: use `auto` or `off`"),
+    }
+}
+
 fn ensure_no_extra_args(command: &str, args: &[String]) -> Result<()> {
     if args.is_empty() {
         return Ok(());
@@ -367,10 +399,11 @@ fn capture_pane_ansi(root: &Path, pane_id: &str, lines: Option<u16>) -> Result<V
     rimz_output(root, &args)
 }
 
-fn render_scenario_ansi(root: &Path, opts: &ScenarioScreenshotOptions) -> Result<Vec<u8>> {
+fn scenario_play_args(opts: &ScenarioScreenshotOptions) -> Vec<OsString> {
     let mut args = os_args(["sidebar", "play"]);
     args.push(opts.file.as_os_str().to_owned());
     args.extend(os_args(["--at", &opts.at, "--ansi"]));
+    args.extend(os_args(["--pixel", opts.pixel.as_str()]));
     for (flag, value) in [("--width", opts.width), ("--height", opts.height)] {
         if let Some(value) = value {
             args.extend(os_args([flag, &value.to_string()]));
@@ -384,6 +417,11 @@ fn render_scenario_ansi(root: &Path, opts: &ScenarioScreenshotOptions) -> Result
             args.extend(os_args([flag, value]));
         }
     }
+    args
+}
+
+fn render_scenario_ansi(root: &Path, opts: &ScenarioScreenshotOptions) -> Result<Vec<u8>> {
+    let args = scenario_play_args(opts);
     rimz_output_with_env(root, &args, &[("COLORTERM", "truecolor")], &["NO_COLOR"])
 }
 

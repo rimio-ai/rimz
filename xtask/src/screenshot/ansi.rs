@@ -1,9 +1,13 @@
 //! Terminal ANSI/SGR parser covering RimZ, tmux, and Zellij capture output.
 
+use std::collections::BTreeMap;
+
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use super::palette::{DEFAULT_BG, DEFAULT_FG, Rgb, indexed_rgb};
+use super::pixel_wire::ROW_COLUMN_DIACRITICS;
+use super::png::png_dimensions_from_base64;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Style {
@@ -34,10 +38,27 @@ pub(super) struct Cell {
     pub(super) style: Style,
 }
 
+/// A transmitted kitty PNG image kept as base64 with its `IHDR` pixel dimensions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct KittyImage {
+    pub(super) base64: String,
+    pub(super) width: u32,
+    pub(super) height: u32,
+}
+
+/// A kitty `U=1` virtual placement's grid dimensions in terminal cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct KittyPlacement {
+    pub(super) cols: usize,
+    pub(super) rows: usize,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Grid {
     pub(super) cols: usize,
     pub(super) rows: Vec<Vec<Cell>>,
+    pub(super) images: BTreeMap<u32, KittyImage>,
+    pub(super) placements: BTreeMap<u32, KittyPlacement>,
 }
 
 impl Grid {
@@ -83,10 +104,13 @@ pub(super) fn parse_ansi(ansi: &[u8]) -> Grid {
         return Grid {
             cols: 0,
             rows: Vec::new(),
+            images: BTreeMap::new(),
+            placements: BTreeMap::new(),
         };
     }
 
     let mut style = Style::default();
+    let mut kitty = KittyParser::default();
     let mut rows = Vec::new();
     let mut max_cols = 0;
 
@@ -101,7 +125,7 @@ pub(super) fn parse_ansi(ansi: &[u8]) -> Grid {
         while index < line.len() {
             if line[index] == 0x1b {
                 let len = escape_sequence_len(&line[index..]);
-                apply_escape(&line[index..index + len], &mut style);
+                apply_escape(&line[index..index + len], &mut style, &mut kitty);
                 index += len;
                 continue;
             }
@@ -118,6 +142,8 @@ pub(super) fn parse_ansi(ansi: &[u8]) -> Grid {
     Grid {
         cols: max_cols,
         rows,
+        images: kitty.images,
+        placements: kitty.placements,
     }
 }
 
@@ -159,7 +185,143 @@ fn push_text_bytes(bytes: &[u8], style: Style, cells: &mut Vec<Cell>, col: &mut 
     }
 }
 
-fn apply_escape(seq: &[u8], style: &mut Style) {
+#[derive(Default)]
+struct KittyParser {
+    images: BTreeMap<u32, KittyImage>,
+    placements: BTreeMap<u32, KittyPlacement>,
+    transfer: Option<PendingTransfer>,
+}
+
+struct PendingTransfer {
+    id: u32,
+    payload: String,
+}
+
+impl KittyParser {
+    fn apply_apc(&mut self, seq: &[u8]) {
+        let Some(body) = seq.strip_prefix(b"\x1b_G") else {
+            return;
+        };
+        let Some(body) = body
+            .strip_suffix(b"\x1b\\")
+            .or_else(|| body.strip_suffix(b"\x07"))
+        else {
+            self.transfer = None;
+            return;
+        };
+        let (control_bytes, payload_bytes) = match body.iter().position(|&b| b == b';') {
+            Some(sep) => (&body[..sep], &body[sep + 1..]),
+            None => (body, &[][..]),
+        };
+        let (Ok(control), Ok(payload)) = (
+            std::str::from_utf8(control_bytes),
+            std::str::from_utf8(payload_bytes),
+        ) else {
+            self.transfer = None;
+            return;
+        };
+
+        let mut action: Option<&str> = None;
+        let mut format: Option<&str> = None;
+        let mut id: Option<u32> = None;
+        let mut more: Option<&str> = None;
+        let mut virtual_u: Option<&str> = None;
+        let mut cols: Option<usize> = None;
+        let mut rows: Option<usize> = None;
+        for part in control.split(',') {
+            let Some((key, value)) = part.split_once('=') else {
+                continue;
+            };
+            match key {
+                "a" => action = Some(value),
+                "f" => format = Some(value),
+                "i" => id = value.parse::<u32>().ok(),
+                "m" => more = Some(value),
+                "U" => virtual_u = Some(value),
+                "c" => cols = value.parse::<usize>().ok(),
+                "r" => rows = value.parse::<usize>().ok(),
+                // Accept and ignore keys such as p=1 and q=2.
+                _ => {}
+            }
+        }
+
+        match action {
+            Some("t") => {
+                self.transfer = None;
+                let Some(image_id) = id.filter(|&id| (1..=0x00ff_ffff).contains(&id)) else {
+                    return;
+                };
+                if format != Some("100") {
+                    return;
+                }
+                if more == Some("1") {
+                    self.transfer = Some(PendingTransfer {
+                        id: image_id,
+                        payload: payload.to_owned(),
+                    });
+                } else {
+                    self.store_image(image_id, payload.to_owned());
+                }
+            }
+            None => {
+                let Some(mut transfer) = self.transfer.take() else {
+                    return;
+                };
+                transfer.payload.push_str(payload);
+                if more == Some("1") {
+                    self.transfer = Some(transfer);
+                } else {
+                    self.store_image(transfer.id, transfer.payload);
+                }
+            }
+            Some("p") => {
+                self.transfer = None;
+                if virtual_u != Some("1") {
+                    return;
+                }
+                let max_dim = ROW_COLUMN_DIACRITICS.len();
+                let (Some(image_id), Some(cols), Some(rows)) = (
+                    id.filter(|&id| (1..=0x00ff_ffff).contains(&id)),
+                    cols.filter(|&c| (1..=max_dim).contains(&c)),
+                    rows.filter(|&r| (1..=max_dim).contains(&r)),
+                ) else {
+                    return;
+                };
+                self.placements
+                    .insert(image_id, KittyPlacement { cols, rows });
+            }
+            _ => {
+                self.transfer = None;
+            }
+        }
+    }
+
+    fn store_image(&mut self, id: u32, base64: String) {
+        if !base64
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+        {
+            return;
+        }
+        let Some((width, height)) = png_dimensions_from_base64(&base64) else {
+            return;
+        };
+        self.images.insert(
+            id,
+            KittyImage {
+                base64,
+                width,
+                height,
+            },
+        );
+    }
+}
+
+fn apply_escape(seq: &[u8], style: &mut Style, kitty: &mut KittyParser) {
+    if seq.starts_with(b"\x1b_G") {
+        kitty.apply_apc(seq);
+        return;
+    }
     if seq.len() < 3 || seq[0] != 0x1b || seq[1] != b'[' || *seq.last().unwrap_or(&0) != b'm' {
         return;
     }
@@ -445,10 +607,138 @@ mod tests {
         assert_eq!(bad.rows[0][3].col, 3);
         assert_eq!(bad.rows[0][3].text, "k");
 
-        // Kitty placeholder passes through to font rendering without shifting `ok`.
+        // Kitty placeholder occupies one cell without shifting `ok`.
         let kitty = parse_ansi("\u{10eeee}\u{0305}\u{0305}ok\n".as_bytes());
         assert_eq!(kitty.rows[0][1].col, 1);
         assert_eq!(kitty.rows[0][1].text, "o");
+    }
+
+    #[test]
+    fn parse_ansi_collects_kitty_transmits_chunked_payloads_and_virtual_placements() {
+        use super::super::pixel_wire::{PLACEHOLDER, ROW_COLUMN_DIACRITICS};
+        use super::super::png::test_helpers::{base64_encode, minimal_png_with_size};
+
+        let meter_b64 = base64_encode(&minimal_png_with_size(32, 16));
+        let logo_b64 = base64_encode(&minimal_png_with_size(288, 272));
+        let split_a = logo_b64.len() / 3;
+        let split_b = (logo_b64.len() * 2) / 3;
+        let (c0, rest) = logo_b64.split_at(split_a);
+        let (c1, c2) = rest.split_at(split_b - split_a);
+
+        // Single-chunk transmit + chunked transmit + placements carrying p=1 and q=2,
+        // plus an OSC 8 link and placeholder cells using high diacritic indices.
+        let mut ansi = String::new();
+        ansi.push_str(&format!(
+            "\x1b_Ga=t,f=100,i=5374208,q=2;{meter_b64}\x1b\\\x1b_Ga=p,U=1,i=5374208,p=1,c=4,r=1,q=2;\x1b\\"
+        ));
+        ansi.push_str(&format!(
+            "\x1b_Ga=t,f=100,i=5374080,q=2,m=1;{c0}\x1b\\\x1b_Gm=1;{c1}\x1b\\\x1b_Gm=0;{c2}\x1b\\\x1b_Ga=p,U=1,i=5374080,p=1,c=9,r=4,q=2;\x1b\\"
+        ));
+        // Ignored/malformed APCs: non-PNG format, truncated chunked transfer, id=0,
+        // out-of-range placement dimension, invalid base64 payload.
+        ansi.push_str(&format!(
+            "\x1b_Ga=t,f=32,i=10,q=2;{meter_b64}\x1b\\\x1b_Ga=t,f=100,i=11,q=2,m=1;{c0}\x1b\\\x1b_Ga=p,U=1,i=11,c=2,r=1;\x1b\\\x1b_Ga=t,f=100,i=0,q=2;{meter_b64}\x1b\\\x1b_Ga=p,U=1,i=12,c={},r=1;\x1b\\\x1b_Ga=t,f=100,i=13,q=2;not\"valid!base64\x1b\\",
+            ROW_COLUMN_DIACRITICS.len() + 1
+        ));
+        ansi.push_str(&format!(
+            "\x1b]8;;https://example.test\x1b\\\x1b[38;2;82;1;0m{PLACEHOLDER}{}{}{PLACEHOLDER}{}{}\x1b]8;;\x1b\\\x1b[0mok\n",
+            ROW_COLUMN_DIACRITICS[0],
+            ROW_COLUMN_DIACRITICS[0],
+            ROW_COLUMN_DIACRITICS[0],
+            ROW_COLUMN_DIACRITICS[ROW_COLUMN_DIACRITICS.len() - 1],
+        ));
+        ansi.push_str("tail\x1b_Ga=t,f=100,i=99,q=2;unterminated\n");
+
+        let grid = parse_ansi(ansi.as_bytes());
+        assert_eq!(
+            (grid.cols, grid.rows.len()),
+            (4, 2),
+            "kitty APCs must add zero columns and zero rows"
+        );
+        assert_eq!(
+            grid.images.get(&5_374_208),
+            Some(&KittyImage {
+                base64: meter_b64,
+                width: 32,
+                height: 16,
+            }),
+            "single-chunk PNG transmit must be retained with IHDR dimensions"
+        );
+        assert_eq!(
+            grid.images.get(&5_374_080),
+            Some(&KittyImage {
+                base64: logo_b64,
+                width: 288,
+                height: 272,
+            }),
+            "multi-chunk PNG transmit must be reassembled with IHDR dimensions"
+        );
+        assert_eq!(
+            grid.placements.get(&5_374_208),
+            Some(&KittyPlacement { cols: 4, rows: 1 })
+        );
+        assert_eq!(
+            grid.placements.get(&5_374_080),
+            Some(&KittyPlacement { cols: 9, rows: 4 })
+        );
+        // Malformed or incomplete transmits must be rejected; valid placement for id 11 stays
+        // inert without a complete image.
+        for rejected in [0, 10, 11, 13, 99] {
+            assert!(
+                !grid.images.contains_key(&rejected),
+                "malformed transmit id {rejected} must not be stored: {:?}",
+                grid.images.keys().collect::<Vec<_>>()
+            );
+        }
+        assert!(
+            !grid.placements.contains_key(&12),
+            "out-of-range placement dimension must be ignored"
+        );
+        assert_eq!(
+            (
+                grid.rows[0][0].col,
+                grid.rows[0][1].col,
+                grid.rows[0][2].col,
+                grid.rows[0][2].text.as_str(),
+            ),
+            (0, 1, 2, "o"),
+            "placeholder clusters at min and max diacritics must occupy 1 cell each"
+        );
+    }
+
+    #[test]
+    fn parse_ansi_accepts_kitty_apc_without_semicolon_payload() {
+        use super::super::png::test_helpers::{base64_encode, minimal_png_with_size};
+
+        let meter_b64 = base64_encode(&minimal_png_with_size(32, 16));
+        let ansi = format!(
+            "\x1b_Ga=t,f=100,i=42,q=2,m=1;{meter_b64}\x1b\\\x1b_Gm=0\x1b\\\x1b_Ga=p,U=1,i=42,c=4,r=1\x1b\\\x1b_Ga=t,f=100,i=43,q=2\x1b\\ok\n"
+        );
+
+        let grid = parse_ansi(ansi.as_bytes());
+        assert_eq!(
+            (grid.cols, grid.rows.len()),
+            (2, 1),
+            "semicolon-less kitty APCs must add zero columns and zero rows"
+        );
+        assert_eq!(
+            grid.images.get(&42),
+            Some(&KittyImage {
+                base64: meter_b64,
+                width: 32,
+                height: 16,
+            }),
+            "final empty chunk without ';' must finish the chunked PNG transmit"
+        );
+        assert_eq!(
+            grid.placements.get(&42),
+            Some(&KittyPlacement { cols: 4, rows: 1 }),
+            "virtual placement without ';' must be retained"
+        );
+        assert!(
+            !grid.images.contains_key(&43),
+            "empty transmit without ';' must still be rejected as invalid PNG"
+        );
     }
 
     #[test]

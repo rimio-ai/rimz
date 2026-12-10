@@ -710,3 +710,51 @@ fn full_size_pngs_carry_retina_phys_while_sheets_and_clip_frames_stay_untagged()
         "clip temp frame PNG must stay untagged: {clip_frame_chunks:?}"
     );
 }
+
+#[test]
+fn scenario_options_default_pixel_auto_forward_to_play_and_reject_invalid_values() {
+    let default_opts =
+        parse_scenario_screenshot_options(&["pilot.scn".into()]).expect("default scenario opts");
+    assert_eq!(default_opts.pixel, PixelOption::Auto);
+    let default_args: Vec<String> = scenario_play_args(&default_opts)
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        default_args.windows(2).any(|w| w == ["--pixel", "auto"]),
+        "default scenario screenshot must forward --pixel auto to play: {default_args:?}"
+    );
+
+    let off_opts =
+        parse_scenario_screenshot_options(&["pilot.scn".into(), "--pixel".into(), "off".into()])
+            .expect("parse --pixel off");
+    assert_eq!(off_opts.pixel, PixelOption::Off);
+    let off_args: Vec<String> = scenario_play_args(&off_opts)
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        off_args.windows(2).any(|w| w == ["--pixel", "off"]),
+        "--pixel off must forward --pixel off to play: {off_args:?}"
+    );
+
+    let invalid_err =
+        parse_scenario_screenshot_options(&["pilot.scn".into(), "--pixel".into(), "on".into()])
+            .expect_err("invalid --pixel value must fail")
+            .to_string();
+    assert!(
+        invalid_err.contains("--pixel")
+            && invalid_err.contains("on")
+            && invalid_err.contains("auto")
+            && invalid_err.contains("off"),
+        "invalid --pixel error must name flag, value, and choices: {invalid_err}"
+    );
+
+    let live_err = parse_capture_screenshot_options(&["--pixel".into(), "auto".into()])
+        .expect_err("live/pane capture must not accept --pixel")
+        .to_string();
+    assert!(
+        live_err.contains("--pixel"),
+        "live/pane capture rejection must name --pixel: {live_err}"
+    );
+}
