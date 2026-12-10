@@ -33,12 +33,14 @@ mod landed_memo;
 mod link;
 mod own_lane;
 mod pr;
+mod status;
 
 pub use own_lane::own_lane;
 
 pub use exclude::exclude_team_scratch;
 pub use landed_memo::LandedMemo;
 pub use pr::{ExternalPrHead, create_from_pr};
+pub use status::{CheckoutLaneStatus, CheckoutLaneSummary, checkout_status};
 
 const MARKER_FILE: &str = "rimz-worktree.json";
 const MARKER_VERSION: u32 = 4;
@@ -2218,6 +2220,35 @@ pub(crate) fn git_admin_dir_from_checkout_metadata(worktree: &Path) -> Result<Op
         worktree.join(git_dir)
     };
     Ok(Some(git_dir))
+}
+
+/// The branch being rebased when HEAD is detached mid-rebase, read from
+/// `<git_dir>/rebase-merge/head-name` or `<git_dir>/rebase-apply/head-name`.
+/// Returns `Ok(None)` when no rebase `head-name` exists or when the rebase
+/// started from a detached HEAD, and `Err` when an existing `head-name` could
+/// not be read.
+pub(crate) fn rebase_branch(git_dir: &Path) -> std::io::Result<Option<String>> {
+    rebase_branch_from_dirs(&[&git_dir.join("rebase-merge"), &git_dir.join("rebase-apply")])
+}
+
+pub(crate) fn rebase_branch_from_dirs(dirs: &[&Path]) -> std::io::Result<Option<String>> {
+    for dir in dirs {
+        match std::fs::read_to_string(dir.join("head-name")) {
+            Ok(text) => return Ok(parse_rebase_head_name(&text)),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
+}
+
+fn parse_rebase_head_name(raw: &str) -> Option<String> {
+    let branch = raw.trim().strip_prefix("refs/heads/")?;
+    (!branch.is_empty() && !branch.chars().any(char::is_control)).then(|| branch.to_owned())
 }
 
 fn marker_path(worktree: &Path) -> Result<PathBuf> {

@@ -1,10 +1,10 @@
 # RimZ-owned worktrees
 
-> The life of a RimZ-owned Git worktree: the ownership marker, creation and seeding, the proof that a branch's work landed, and every path that removes a tree. The domain code is [`worktree.rs`](../../../crates/rimz/src/worktree.rs) and its six private submodules. [fleet.md](./fleet.md) maps the harness around it. Users read [cli/worktree.md](../../reference/cli/worktree.md) for the commands and the [worktrees guide](../../guide/worktrees.md) for the workflow.
+> The life of a RimZ-owned Git worktree: the ownership marker, creation and seeding, the proof that a branch's work landed, every path that removes a tree, and read-only checkout status. The domain code is [`worktree.rs`](../../../crates/rimz/src/worktree.rs) and its eight private submodules. [fleet.md](./fleet.md) maps the harness around it. Users read [cli/worktree.md](../../reference/cli/worktree.md) for the commands and the [worktrees guide](../../guide/worktrees.md) for the workflow.
 
 A managed worktree is one Git checkout of the repository, on its own branch, whose whole life RimZ runs. RimZ creates the tree for a line of work, seeds it with the untracked files an agent needs, and reclaims it once the work has landed. The tree's name is also a [channel](./messaging.md#channels), so `@coder#feat-a` addresses the agent working inside it.
 
-The subsystem stands on its own. `rimz worktree new`, `list`, `cd`, `path`, `merge`, `remove`, `sweep`, and `rimz gc` work whether or not an agent ever launches into a tree, and an agent launch calls the same domain entry points when it does. What agents do inside a tree belongs to [fleet.md](./fleet.md).
+The subsystem stands on its own. `rimz worktree new`, `list`, `cd`, `path`, `merge`, `remove`, `sweep`, `status`, and `rimz gc` work whether or not an agent ever launches into a tree, and an agent launch calls the same domain entry points when it does. What agents do inside a tree belongs to [fleet.md](./fleet.md).
 
 ## The one rule: RimZ touches only what it marked
 
@@ -53,6 +53,8 @@ Agent and cohort path matches stay lexical, after `normalize_path_lexical`. Remo
 | [`worktree/link.rs`](../../../crates/rimz/src/worktree/link.rs) | `.worktreelink` directory symlinks. |
 | [`worktree/hooks.rs`](../../../crates/rimz/src/worktree/hooks.rs) | Machine-local lifecycle command execution and bounded failure tails. |
 | [`worktree/exclude.rs`](../../../crates/rimz/src/worktree/exclude.rs) | `info/exclude` registration for linked directories and team scratch patterns. |
+| [`worktree/own_lane.rs`](../../../crates/rimz/src/worktree/own_lane.rs) | Deriving a checkout's own lane channel identity from the project root and checkout path. |
+| [`worktree/status.rs`](../../../crates/rimz/src/worktree/status.rs) | Read-only checkout status combining live local Git reads, ownership marker metadata, `RemoteRepo` forge identity, and the room's cached `pr-state.json`. |
 | [`cli/worktree.rs`](../../../crates/rimz/src/cli/worktree.rs) | The `rimz worktree` commands and the hidden `cleanup` helper. |
 | [`cli/worktree_protection.rs`](../../../crates/rimz/src/cli/worktree_protection.rs) | Gathering pane, agent, loop-task, team-board, and workflow-run facts for each removal caller. Explicit removal and merge delegate to the launcher builders below. |
 | [`launcher/worktree_entry.rs`](../../../crates/rimz/src/launcher/worktree_entry.rs) | The named-worktree entry check, `EntryRefusal`, relaunch command formatting, and the room-spanning protection builders (`runtime_protections`, `occupancy_protections`, `explicit_removal_protections`). |
@@ -119,7 +121,7 @@ The facts behind the check come from the harness. `crates/rimz/src/harness/workt
 
 A launch creates its tree under the repository the command starts in. `resolve_launch_checkout` takes its repository from `ResolvedWorkspace::launch_repo_root`: the main-repository root of the starting directory, or the room root when the start is outside Git. It returns the cwd every pane in the layout gets and the worktree name that becomes the channel. It fails with `LaunchWorktreeRequiresRepo` when neither path is a Git repository.
 
-The `rimz worktree` commands choose their repository differently. `crates/rimz/src/cli/worktree.rs::run` resolves the workspace through `WorkspaceResolver::resolve` from the current directory or `--root`, and that resolver ignores the pane's room pin. Run from inside another repository, `rimz worktree list`, `merge`, `remove`, and `sweep` act on that repository. `rimz gc` resolves through `resolve_participant`, so it acts on the room's pinned project root.
+The `rimz worktree` commands choose their repository differently. `crates/rimz/src/cli/worktree.rs::run` resolves the workspace through `WorkspaceResolver::resolve` from the current directory or `--root`, and that resolver ignores the pane's room pin. Run from inside another repository, `rimz worktree list`, `merge`, `remove`, and `sweep` act on that repository. `rimz worktree status` resolves its own `PATH` argument (default `.`) to its canonical Git top level before that check, and chooses the caller's pinned room (`WorkspaceResolver::resolve_participant`) when the top level lies under that room's project root, else static repository resolution (`--root` overrides both). `rimz gc` resolves through `resolve_participant`, so it acts on the room's pinned project root.
 
 A launch asks before it creates a tree under a repository other than the room's. `launcher::checkout::confirm_cross_repo_worktree` asks through the launch interaction, and the CLI prints both roots and warns that the room will not list, remove, or garbage-collect that tree. A terminal gets a default-no confirmation, and non-terminal stdin refuses via `crates/rimz/src/launcher/mod.rs::UnattendedRefusal::CrossRepo` (exit 3 in the CLI; 2 on `-p` and `--stay false`) with a `--root <current-git-root>` hint. Cohort relaunch reconciliation resolves its tree path from the same launch root.
 

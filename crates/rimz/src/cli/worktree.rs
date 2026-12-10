@@ -1,4 +1,4 @@
-//! `rimz worktree` — create, enter, land, sweep, and present managed checkouts.
+//! `rimz worktree` — create, enter, land, sweep, inspect, and present checkouts.
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -121,6 +121,16 @@ enum WorktreeSubcmd {
         #[arg(long)]
         json: bool,
     },
+    /// Print checkout, forge, PR, and CI status for a git checkout from local git reads and the
+    /// room's PR cache.
+    Status {
+        /// Checkout directory to inspect (defaults to the current directory).
+        #[arg(value_name = "PATH")]
+        path: Option<PathBuf>,
+        /// Print checkout, forge, PR, CI, and freshness status as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Hidden helper used by long-lived agent wrappers.
     #[command(hide = true)]
     Cleanup(CleanupArgs),
@@ -137,6 +147,9 @@ struct CleanupArgs {
 
 pub fn run(args: WorktreeArgs, globals: &GlobalFlags) -> Result<()> {
     let command = match args.command.unwrap_or(WorktreeSubcmd::List { json: false }) {
+        WorktreeSubcmd::Status { path, json } => {
+            return status_worktree(path, globals, json);
+        }
         WorktreeSubcmd::Cleanup(cleanup) => {
             return cleanup_worktree(&cleanup.path, globals, !cleanup.non_interactive);
         }
@@ -192,7 +205,120 @@ pub fn run(args: WorktreeArgs, globals: &GlobalFlags) -> Result<()> {
         WorktreeSubcmd::Remove { name, force } => {
             remove_worktree(&workspace, &config, globals, name, force)
         }
+        WorktreeSubcmd::Status { .. } => {
+            unreachable!("status returned before workspace resolution")
+        }
         WorktreeSubcmd::Cleanup(_) => unreachable!("cleanup returned before workspace resolution"),
+    }
+}
+
+fn status_worktree(path: Option<PathBuf>, globals: &GlobalFlags, json: bool) -> Result<()> {
+    let target = path.unwrap_or_else(|| PathBuf::from("."));
+    if !target.is_dir() {
+        bail!("{} is not a git checkout", target.display());
+    }
+    let static_ws = WorkspaceResolver::resolve(&target, None)
+        .with_context(|| format!("{} is not a git checkout", target.display()))?;
+    if static_ws.root_class != RootClass::Repo {
+        bail!("{} is not a git checkout", target.display());
+    }
+    let toplevel = static_ws.worktree_root;
+    let room_root = if let Some(root) = globals.root.clone() {
+        WorkspaceResolver::resolve(&toplevel, Some(root))
+            .context("resolving room")?
+            .project_root
+    } else {
+        let participant =
+            WorkspaceResolver::resolve_participant(&toplevel, None).context("resolving room")?;
+        if toplevel.starts_with(&participant.project_root) {
+            participant.project_root
+        } else {
+            static_ws.project_root
+        }
+    };
+    let state_paths =
+        rimz::StatePaths::for_project_root(&room_root).context("resolving room paths")?;
+    let store = super::open_existing_store_at(state_paths)?;
+    let runtime = store.as_ref().map(rimz::Store::runtime_paths);
+    let status = rimz::worktree::checkout_status(&toplevel, runtime)?;
+    if json {
+        render::json_pretty(&status)?;
+    } else {
+        writeln!(render::out(), "{}", render_status_line(&status))?;
+    }
+    Ok(())
+}
+
+fn render_status_line(status: &rimz::worktree::CheckoutLaneStatus) -> String {
+    let summary = status.summary();
+    let mut parts = vec![render::paint(
+        render::palette::accent(),
+        &render::home_relative_path(summary.path),
+    )];
+    match summary.branch {
+        Some(branch) => parts.push(render::paint(render::palette::body(), branch)),
+        None => parts.push(render::paint(render::palette::warn(), "detached")),
+    }
+    if summary.dirty {
+        parts.push(render::paint(render::palette::warn(), "dirty"));
+    }
+    if let Some(reason) = summary.unread {
+        let detail = reason.replace('-', " ");
+        let unread = match summary.last_failure {
+            Some(failure) => render::paint(
+                render::palette::warn(),
+                &format!("unread ({detail}; last probe failed: {failure})"),
+            ),
+            None => render::paint(render::palette::muted(), &format!("unread ({detail})")),
+        };
+        parts.push(unread);
+    } else {
+        let pr_part = match summary.pr {
+            Some((Some(number), state)) => render::paint(
+                render::status::pr(state),
+                &format!("PR #{number} {}", pr_state_label(state)),
+            ),
+            Some((None, state)) => render::paint(
+                render::status::pr(state),
+                &format!("PR {}", pr_state_label(state)),
+            ),
+            None => render::paint(render::palette::muted(), "no PR"),
+        };
+        parts.push(pr_part);
+        let ci_part = match summary.ci {
+            Some((state, stale)) => {
+                let mut text = format!("CI {}", ci_state_label(state));
+                if stale {
+                    text.push_str(" (stale)");
+                }
+                render::paint(render::status::ci(state), &text)
+            }
+            None => render::paint(render::palette::muted(), "no CI"),
+        };
+        parts.push(ci_part);
+        if let Some(reason) = summary.last_failure {
+            parts.push(render::paint(
+                render::palette::warn(),
+                &format!("last probe failed ({reason})"),
+            ));
+        }
+    }
+    parts.join(" · ")
+}
+
+const fn pr_state_label(state: rimz::store::snapshot::WorktreePrState) -> &'static str {
+    match state {
+        rimz::store::snapshot::WorktreePrState::Open => "open",
+        rimz::store::snapshot::WorktreePrState::Closed => "closed",
+        rimz::store::snapshot::WorktreePrState::Merged => "merged",
+    }
+}
+
+const fn ci_state_label(state: rimz::store::snapshot::WorktreeCi) -> &'static str {
+    match state {
+        rimz::store::snapshot::WorktreeCi::Pending => "pending",
+        rimz::store::snapshot::WorktreeCi::Passing => "passing",
+        rimz::store::snapshot::WorktreeCi::Failing => "failing",
     }
 }
 

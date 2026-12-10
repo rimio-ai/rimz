@@ -254,7 +254,7 @@ surface-budget = 58
 
 [[module]]
 path = "crates/rimz/src/forge"
-surface-budget = 54
+surface-budget = 55
 
 [[module]]
 path = "crates/rimz/src/harness"
@@ -446,7 +446,7 @@ surface-budget = 30
 
 [[module]]
 path = "crates/rimz/src/worktree"
-surface-budget = 96
+surface-budget = 100
 
 # Ratchet CLI-to-CLI surfaces for future workflow rehomes out of the CLI.
 [[module]]
