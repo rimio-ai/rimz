@@ -485,7 +485,7 @@ impl ZellijBackend {
         #[cfg(test)]
         let ambient = self.ambient_session.clone();
         #[cfg(not(test))]
-        let ambient = std::env::var("ZELLIJ_SESSION_NAME").ok();
+        let ambient = crate::utils::env::var("ZELLIJ_SESSION_NAME").ok();
         ambient
             .filter(|session| !session.is_empty())
             .ok_or(MuxErr::NoSessionToAddress)

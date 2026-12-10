@@ -201,9 +201,9 @@ pub(in crate::harness) fn find_hosted_program(
     let path = env
         .get("PATH")
         .map(std::ffi::OsString::from)
-        .or_else(|| std::env::var_os("PATH"))
+        .or_else(|| crate::utils::env::var_os("PATH"))
         .unwrap_or_default();
-    which::which_in(program, Some(&path), dir).map_err(|_| {
+    crate::utils::env::which_in(program, Some(&path), Some(dir)).map_err(|_| {
         let shown = program.to_string_lossy();
         if !program.as_encoded_bytes().contains(&b'/') {
             let searched = path.to_string_lossy();
@@ -343,7 +343,7 @@ pub fn cancel_run_on_sigterm(cancellation: RunCancellation) -> std::io::Result<C
 pub(crate) fn drop_room_identity(command: &mut Command) {
     command.env_remove(crate::workspace::ENV_CHANNEL);
     command.env_remove(crate::workspace::ENV_WORKTREE_PATH);
-    for (key, _) in std::env::vars_os().filter(|(key, _)| {
+    for (key, _) in crate::utils::env::vars_os().filter(|(key, _)| {
         let bytes = key.as_encoded_bytes();
         bytes.starts_with(b"RIMZ_AGENT_") || bytes.starts_with(b"RIMZ_LOOP_")
     }) {

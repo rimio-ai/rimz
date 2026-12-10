@@ -409,7 +409,7 @@ fn run_repair(helper: &Path, view: u32, paths: &[PathBuf]) -> Result<(), String>
 }
 
 pub(super) fn run_bind_helper() -> Option<ExitCode> {
-    let mut args = std::env::args_os().skip(1);
+    let mut args = crate::utils::env::process::args_os().skip(1);
     if args.next().as_deref() != Some(OsStr::new(HELPER_ARG)) {
         return None;
     }

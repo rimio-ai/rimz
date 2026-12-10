@@ -425,7 +425,7 @@ impl WorkspaceResolver {
             ResolveMode::Create,
             start.as_ref(),
             root_override,
-            &|key: &str| std::env::var_os(key),
+            &|key: &str| crate::utils::env::var_os(key),
             NO_SCAN,
             home,
         )
@@ -445,7 +445,7 @@ impl WorkspaceResolver {
             ResolveMode::Create,
             start.as_ref(),
             root_override,
-            &|key: &str| std::env::var_os(key),
+            &|key: &str| crate::utils::env::var_os(key),
             NO_SCAN,
         )
     }
@@ -476,7 +476,7 @@ impl WorkspaceResolver {
             ResolveMode::Participate,
             start.as_ref(),
             root_override,
-            &|key: &str| std::env::var_os(key),
+            &|key: &str| crate::utils::env::var_os(key),
             NO_SCAN,
         )
     }
@@ -495,7 +495,7 @@ impl WorkspaceResolver {
             ResolveMode::Participate,
             start.as_ref(),
             root_override,
-            &|key: &str| std::env::var_os(key),
+            &|key: &str| crate::utils::env::var_os(key),
             scan,
         )
     }
@@ -513,7 +513,7 @@ impl WorkspaceResolver {
             ResolveMode::ParticipateDaemon,
             start.as_ref(),
             root_override,
-            &|key: &str| std::env::var_os(key),
+            &|key: &str| crate::utils::env::var_os(key),
             scan,
         )
     }
@@ -673,7 +673,7 @@ fn normalized_root(root: PathBuf) -> Result<PathBuf> {
     let abs = if root.is_absolute() {
         root
     } else {
-        let cwd = std::env::current_dir().map_err(|err| WorkspaceErr::Resolve {
+        let cwd = crate::utils::env::current_dir().map_err(|err| WorkspaceErr::Resolve {
             path: root.clone(),
             reason: format!(
                 "the current directory is unreadable ({err}); \

@@ -369,7 +369,7 @@ fn policy_blocker_for_env(
 fn machine_path(path: &str) -> PathBuf {
     #[cfg(feature = "testkit")]
     if let Some(root) =
-        std::env::var_os("RIMZ_TEST_GROK_POLICY_ROOT").filter(|value| !value.is_empty())
+        crate::utils::env::var_os("RIMZ_TEST_GROK_POLICY_ROOT").filter(|value| !value.is_empty())
     {
         return Path::new(&root).join(path.trim_start_matches('/'));
     }

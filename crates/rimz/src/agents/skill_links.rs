@@ -118,7 +118,7 @@ fn io_err(path: &Path, source: io::Error) -> SkillLinkErr {
 }
 
 fn absolute(path: &Path) -> Result<PathBuf, SkillLinkErr> {
-    std::path::absolute(path)
+    crate::utils::env::absolute_path(path)
         .map(|path| normalize_path_lexical(&path))
         .map_err(|source| io_err(path, source))
 }

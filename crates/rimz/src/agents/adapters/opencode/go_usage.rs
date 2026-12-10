@@ -42,7 +42,7 @@ pub(in crate::agents) fn fetch_usage_with_token(
     access_token: &str,
     org_id: Option<&str>,
 ) -> Result<AccountUsageSnapshot> {
-    let url = resolve_usage_url(std::env::var(URL_ENV).ok().as_deref())?;
+    let url = resolve_usage_url(crate::utils::env::var(URL_ENV).ok().as_deref())?;
     fetch_usage_with_url(&url, access_token.trim(), org_id)
 }
 

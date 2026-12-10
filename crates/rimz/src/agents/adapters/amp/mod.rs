@@ -430,12 +430,14 @@ fn parse_amp_version(output: &str) -> Option<String> {
 }
 
 fn amp_plugin_path(_login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
-    if let Some(raw) = std::env::var_os("RIMZ_AMP_PLUGIN").filter(|value| !value.is_empty()) {
+    if let Some(raw) =
+        crate::utils::env::var_os("RIMZ_AMP_PLUGIN").filter(|value| !value.is_empty())
+    {
         return Ok(PathBuf::from(raw));
     }
     let config_home = amp_config_home(
-        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
+        crate::utils::env::var_os("XDG_CONFIG_HOME").as_deref(),
+        crate::utils::env::var_os("HOME").as_deref(),
     )
     .ok_or_else(|| AgentErr::Install {
         agent: "amp",

@@ -485,7 +485,8 @@ fn read_manifest(source: &Path) -> std::result::Result<Manifest, Problem> {
     if file.pack.is_empty() {
         return Err(invalid("manifest needs at least one [[pack]]".into()));
     }
-    let absolute = std::path::absolute(source).map_err(|error| invalid(error.to_string()))?;
+    let absolute =
+        crate::utils::env::absolute_path(source).map_err(|error| invalid(error.to_string()))?;
     let absolute = normalize_path_lexical(&absolute);
     let mut names = BTreeSet::new();
     let mut pack_paths = BTreeSet::new();
@@ -577,7 +578,8 @@ fn checked_pack_root(
     pack: &PackManifest,
 ) -> std::result::Result<(PathBuf, PathBuf), Problem> {
     let path = source.join(&pack.path);
-    let absolute = std::path::absolute(&path).map_err(|error| problem(&path, error.to_string()))?;
+    let absolute = crate::utils::env::absolute_path(&path)
+        .map_err(|error| problem(&path, error.to_string()))?;
     let lexical = normalize_path_lexical(&absolute);
     let invalid =
         |message: String| problem(&lexical, format!("pack {} path: {message}", pack.name));
@@ -928,7 +930,7 @@ pub struct InstallOutcome {
 /// Link all manifest packs, then commit their identity under the packs lock.
 pub fn install(agents_home: &Path, source: &Path) -> Result<InstallOutcome> {
     let expanded = if let Ok(rest) = source.strip_prefix("~") {
-        let home = std::env::var_os("HOME")
+        let home = crate::utils::env::var_os("HOME")
             .filter(|value| !value.is_empty())
             .ok_or_else(|| problem(source, "HOME is unset; use an absolute source path"))?;
         PathBuf::from(home).join(rest)

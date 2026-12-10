@@ -650,7 +650,7 @@ fn expand_root_with(root: &Path, home: PathBuf) -> PathBuf {
 }
 
 fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
+    crate::utils::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/"))
 }

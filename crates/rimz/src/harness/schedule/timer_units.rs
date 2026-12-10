@@ -25,7 +25,7 @@ pub fn systemd_paths() -> SystemdPaths {
 
 pub fn launchd_path() -> PathBuf {
     env_path("HOME")
-        .unwrap_or_else(std::env::temp_dir)
+        .unwrap_or_else(crate::utils::env::temp_dir)
         .join("Library/LaunchAgents")
         .join(format!("{LAUNCHD_LABEL}.plist"))
 }

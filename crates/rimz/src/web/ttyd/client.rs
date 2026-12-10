@@ -884,12 +884,12 @@ fn validate_size(source: &str, size: u64) -> Result<(), String> {
 fn expand_home(path: &Path) -> PathBuf {
     let raw = path.as_os_str().to_string_lossy();
     if raw == "~" {
-        return std::env::var_os("HOME")
+        return crate::utils::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("~"));
     }
     if let Some(rest) = raw.strip_prefix("~/")
-        && let Some(home) = std::env::var_os("HOME")
+        && let Some(home) = crate::utils::env::var_os("HOME")
     {
         return PathBuf::from(home).join(rest);
     }
@@ -901,7 +901,7 @@ fn font_cache_dir() -> PathBuf {
 }
 
 fn offline() -> bool {
-    std::env::var_os(OFFLINE_ENV).is_some()
+    crate::utils::env::var_os(OFFLINE_ENV).is_some()
 }
 
 fn preset_filename(url: &str) -> &str {

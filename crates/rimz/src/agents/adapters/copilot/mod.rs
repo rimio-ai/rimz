@@ -704,10 +704,11 @@ impl crate::agents::capabilities::LaunchCapability for CopilotAdapter {
     fn room_env(&self, runtime: &crate::disk::paths::RuntimePaths) -> BTreeMap<String, String> {
         room_env_from(
             runtime,
-            std::env::var_os("COPILOT_OTEL_FILE_EXPORTER_PATH").as_deref(),
-            std::env::var_os("OTEL_EXPORTER_OTLP_ENDPOINT").as_deref(),
-            std::env::var_os("COPILOT_OTEL_EXPORTER_TYPE").as_deref(),
-            std::env::var_os("OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT").as_deref(),
+            crate::utils::env::var_os("COPILOT_OTEL_FILE_EXPORTER_PATH").as_deref(),
+            crate::utils::env::var_os("OTEL_EXPORTER_OTLP_ENDPOINT").as_deref(),
+            crate::utils::env::var_os("COPILOT_OTEL_EXPORTER_TYPE").as_deref(),
+            crate::utils::env::var_os("OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT")
+                .as_deref(),
         )
     }
 }

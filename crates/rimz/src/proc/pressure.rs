@@ -62,7 +62,7 @@ fn parse_pressure(text: &str) -> Option<Pressure> {
 /// Read the namespace-wide cgroup PSI, falling back to proc per resource.
 pub(crate) fn read(resource: Resource) -> Result<Pressure, PressureErr> {
     #[cfg(any(test, feature = "testkit"))]
-    if let Some(root) = std::env::var_os("RIMZ_TEST_PRESSURE_ROOT") {
+    if let Some(root) = crate::utils::env::var_os("RIMZ_TEST_PRESSURE_ROOT") {
         return read_from(Path::new(&root), resource);
     }
     read_from(Path::new("/"), resource)

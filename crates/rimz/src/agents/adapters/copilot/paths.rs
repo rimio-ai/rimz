@@ -11,24 +11,24 @@ const EVENTS_FILE: &str = "events.jsonl";
 
 pub(super) fn copilot_home() -> Option<PathBuf> {
     copilot_home_from(
-        std::env::var_os("COPILOT_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
+        crate::utils::env::var_os("COPILOT_HOME").as_deref(),
+        crate::utils::env::var_os("HOME").as_deref(),
     )
 }
 
 pub(super) fn hooks_path(_login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
     hooks_path_from(
-        std::env::var_os("RIMZ_COPILOT_HOOKS").as_deref(),
-        std::env::var_os("COPILOT_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
+        crate::utils::env::var_os("RIMZ_COPILOT_HOOKS").as_deref(),
+        crate::utils::env::var_os("COPILOT_HOME").as_deref(),
+        crate::utils::env::var_os("HOME").as_deref(),
     )
 }
 
 pub(super) fn settings_path() -> Result<PathBuf> {
     settings_path_from(
-        std::env::var_os("RIMZ_COPILOT_SETTINGS").as_deref(),
-        std::env::var_os("COPILOT_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
+        crate::utils::env::var_os("RIMZ_COPILOT_SETTINGS").as_deref(),
+        crate::utils::env::var_os("COPILOT_HOME").as_deref(),
+        crate::utils::env::var_os("HOME").as_deref(),
     )
 }
 

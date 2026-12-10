@@ -73,7 +73,7 @@ fn installed_cli_version() -> Option<CliVersion> {
 
 pub(super) fn hooks_path(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
     resolve_hooks_path(
-        std::env::var_os("RIMZ_KIRO_HOOKS").as_deref(),
+        crate::utils::env::var_os("RIMZ_KIRO_HOOKS").as_deref(),
         login_env.get("KIRO_HOME").map(OsStr::new),
         login_env.get("HOME").map(OsStr::new),
     )

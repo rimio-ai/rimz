@@ -60,7 +60,7 @@ fn judge_with_config_root(
             _ => None,
         })
         .collect::<Vec<_>>();
-    let home = std::env::var("HOME").ok();
+    let home = crate::utils::env::var("HOME").ok();
     let definitions = definition_summary(
         &definitions,
         &crate::disk::paths::agents_home(),
@@ -265,7 +265,7 @@ fn judge_with_config_root(
         warn(blocker.file.display().to_string(), blocker.to_string());
     }
     if let Some(default) = machine.mux.default
-        && which::which(default.as_str()).is_err()
+        && crate::utils::env::which(default.as_str()).is_err()
     {
         warn(
             "mux.default".into(),
@@ -434,7 +434,7 @@ fn definition_group(
 }
 
 fn broken_config_notice(err: &crate::config::ConfigErr) -> String {
-    let home = std::env::var("HOME").ok();
+    let home = crate::utils::env::var("HOME").ok();
     let path = home_relative_path_to(home.as_deref(), err.path());
     if let crate::config::ConfigErr::Theme { message, .. } = err {
         let detail = one_line(message);

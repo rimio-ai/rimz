@@ -741,10 +741,11 @@ impl MachineConfig {
     /// the declaring file for every configured agent profile and command.
     pub fn load_with_agent_spec_sources() -> Result<(Self, AgentSpecSources)> {
         let files = MachineConfigFiles::machine();
-        Self::load_from_with_agent_spec_sources(
+        Self::load_from_with_agent_spec_sources_in_view(
             files.core_path(),
             files.agents_home(),
             &crate::agents::ambient_env(),
+            Isolation::process_in_mount_view(),
         )
     }
 
@@ -801,19 +802,35 @@ impl MachineConfig {
 
     /// Load machine files and Markdown definitions from explicit roots for tests and tooling.
     fn load_from(config_path: &Path, agents_home: &Path) -> Result<Self> {
-        Self::load_from_with_agent_spec_sources(
+        Self::load_from_with_agent_spec_sources_in_view(
             config_path,
             agents_home,
             &crate::agents::ambient_env(),
+            Isolation::process_in_mount_view(),
         )
         .map(|(config, _)| config)
     }
 
     /// `env` resolves provider skill roots for the scoped skill check.
+    #[cfg(test)]
     fn load_from_with_agent_spec_sources(
         config_path: &Path,
         agents_home: &Path,
         env: &BTreeMap<String, String>,
+    ) -> Result<(Self, AgentSpecSources)> {
+        Self::load_from_with_agent_spec_sources_in_view(
+            config_path,
+            agents_home,
+            env,
+            Isolation::in_mount_view(env),
+        )
+    }
+
+    fn load_from_with_agent_spec_sources_in_view(
+        config_path: &Path,
+        agents_home: &Path,
+        env: &BTreeMap<String, String>,
+        in_mount_view: bool,
     ) -> Result<(Self, AgentSpecSources)> {
         #[cfg(feature = "testkit")]
         record_machine_config_load("strict");
@@ -834,16 +851,32 @@ impl MachineConfig {
         let mut config = Self::assemble(core.value, theme.value, loop_.value);
         validate_notifications_config(&config.notifications, files.core_path())?;
         validate_worktree_config(&config.agents.worktree, files.core_path())?;
-        let sources = config.load_definitions(agents_home, config_path, env, &mut notices);
+        let sources =
+            config.load_definitions(agents_home, config_path, env, in_mount_view, &mut notices);
         notices.add_key_bindings(&config);
         config.notices = notices;
         Ok((config, sources))
     }
 
+    #[cfg(test)]
     fn load_lenient_from(
         config_path: &Path,
         agents_home: &Path,
         env: &BTreeMap<String, String>,
+    ) -> Self {
+        Self::load_lenient_from_in_view(
+            config_path,
+            agents_home,
+            env,
+            Isolation::in_mount_view(env),
+        )
+    }
+
+    fn load_lenient_from_in_view(
+        config_path: &Path,
+        agents_home: &Path,
+        env: &BTreeMap<String, String>,
+        in_mount_view: bool,
     ) -> Self {
         #[cfg(feature = "testkit")]
         record_machine_config_load("lenient");
@@ -874,38 +907,59 @@ impl MachineConfig {
         notices.add_loop_warnings(&loop_path, &loop_.value);
         let mut config = Self::assemble(core.value, theme.value, loop_.value);
         config.sanitize_notifications_lenient(files.core_path());
-        config.load_definitions(agents_home, config_path, env, &mut notices);
+        config.load_definitions(agents_home, config_path, env, in_mount_view, &mut notices);
         notices.add_key_bindings(&config);
         config.notices = notices;
         config
     }
 
     pub fn parse_text(path: &Path, text: &str, agents_home: &Path) -> Result<Self> {
-        Self::parse_text_with_agents_home(
+        Self::parse_text_with_agents_home_in_view(
             path,
             text,
             agents_home,
             false,
             &crate::agents::ambient_env(),
+            Isolation::process_in_mount_view(),
         )
     }
 
     fn parse_text_for_edit(path: &Path, text: &str, agents_home: &Path) -> Result<Self> {
-        Self::parse_text_with_agents_home(
+        Self::parse_text_with_agents_home_in_view(
             path,
             text,
             agents_home,
             true,
             &crate::agents::ambient_env(),
+            Isolation::process_in_mount_view(),
         )
     }
 
+    #[cfg(test)]
     fn parse_text_with_agents_home(
         path: &Path,
         text: &str,
         agents_home: &Path,
         ignore_broken_definitions: bool,
         env: &BTreeMap<String, String>,
+    ) -> Result<Self> {
+        Self::parse_text_with_agents_home_in_view(
+            path,
+            text,
+            agents_home,
+            ignore_broken_definitions,
+            env,
+            Isolation::in_mount_view(env),
+        )
+    }
+
+    fn parse_text_with_agents_home_in_view(
+        path: &Path,
+        text: &str,
+        agents_home: &Path,
+        ignore_broken_definitions: bool,
+        env: &BTreeMap<String, String>,
+        in_mount_view: bool,
     ) -> Result<Self> {
         match path.file_name().and_then(|name| name.to_str()) {
             Some(THEME_FILE) => Ok(Self::assemble(
@@ -926,7 +980,7 @@ impl MachineConfig {
                 let mut config =
                     Self::assemble(core, ThemeConfig::default(), LoopConfig::default());
                 let mut notices = ConfigNotices::default();
-                config.load_definitions(agents_home, path, env, &mut notices);
+                config.load_definitions(agents_home, path, env, in_mount_view, &mut notices);
                 if ignore_broken_definitions {
                     // An edit judges config.toml's own keys; the definition set's
                     // failures surface at launch and must not lock the editor out.
@@ -997,13 +1051,14 @@ impl MachineConfig {
         agents_home: &Path,
         config_path: &Path,
         env: &BTreeMap<String, String>,
+        in_mount_view: bool,
         notices: &mut ConfigNotices,
     ) -> AgentSpecSources {
         let host_only = !cfg!(target_os = "linux");
         if host_only {
             self.fall_back_to_host_isolation(notices);
         }
-        let check = if !Isolation::in_mount_view(env) {
+        let check = if !in_mount_view {
             definitions::SkillCheck::Check {
                 env,
                 machine_isolation: self.agents.isolation,
@@ -1202,7 +1257,15 @@ impl MachineConfig {
         }
 
         let env = crate::agents::ambient_env();
-        let read = || Arc::new(Self::load_lenient_from(config_path, agents_home, &env));
+        let in_mount_view = Isolation::process_in_mount_view();
+        let read = || {
+            Arc::new(Self::load_lenient_from_in_view(
+                config_path,
+                agents_home,
+                &env,
+                in_mount_view,
+            ))
+        };
         // A hand-edited theme.toml can be rewritten in place. A read that races
         // the editor may parse a valid prefix whose missing fields serde fills
         // with built-ins, e.g. `[theme.pets] enabled = true` without `pet`
@@ -1297,10 +1360,11 @@ fn broken_machine_files_in(files: &MachineConfigFiles) -> Vec<ConfigErr> {
         Err(error) => errors.push(error),
     }
     errors.extend(load_optional(&files.path(MachineConfigFileKind::Loop), parse_loop_text).err());
-    let config = MachineConfig::load_lenient_from(
+    let config = MachineConfig::load_lenient_from_in_view(
         files.core_path(),
         files.agents_home(),
         &crate::agents::ambient_env(),
+        Isolation::process_in_mount_view(),
     );
     errors.extend(
         config
@@ -1535,7 +1599,7 @@ fn record_machine_config_load(kind: &str) {
     crate::testkit::WORK_COUNTERS
         .machine_config_loads
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let Some(path) = std::env::var_os("RIMZ_TEST_MACHINE_CONFIG_LOAD_LOG") else {
+    let Some(path) = crate::utils::env::var_os("RIMZ_TEST_MACHINE_CONFIG_LOAD_LOG") else {
         return;
     };
     if let Ok(mut file) = std::fs::OpenOptions::new()

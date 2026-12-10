@@ -64,7 +64,7 @@ pub(super) fn auth_path(login_env: &BTreeMap<String, String>) -> Option<PathBuf>
 
 pub(super) fn locate_binary(login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
     if let Some(path) = login_env.get("PATH") {
-        if let Ok(found) = which::which_in("grok", Some(path), ".") {
+        if let Ok(found) = crate::utils::env::which_in("grok", Some(path), Some(Path::new("."))) {
             return Some(found);
         }
     } else if let Some(found) = crate::agents::locate_binary(&super::GROK_DESCRIPTOR) {
@@ -100,7 +100,9 @@ pub(super) fn validated_home(
 }
 
 pub(super) fn hooks_path(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("RIMZ_GROK_HOOKS").filter(|value| !value.is_empty()) {
+    if let Some(path) =
+        crate::utils::env::var_os("RIMZ_GROK_HOOKS").filter(|value| !value.is_empty())
+    {
         return Ok(PathBuf::from(path));
     }
     Ok(validated_home(login_env, "Grok hooks")?.join("hooks/rimz.json"))

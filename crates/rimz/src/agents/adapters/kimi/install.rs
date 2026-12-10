@@ -96,7 +96,7 @@ impl ManagedIntegration for KimiManagedIntegration {
 }
 
 pub(super) fn config_path() -> Result<PathBuf> {
-    Ok(std::env::var_os("RIMZ_KIMI_CONFIG")
+    Ok(crate::utils::env::var_os("RIMZ_KIMI_CONFIG")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| super::wire::kimi_home().join("config.toml")))

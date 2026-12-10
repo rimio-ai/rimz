@@ -325,8 +325,8 @@ fn resolve_paths(env: &BTreeMap<String, String>) -> Result<DeepSeekPaths> {
 fn version_blocker(env: &BTreeMap<String, String>) -> Option<String> {
     let dsh_path = match env.get("PATH") {
         Some(path) if path.is_empty() => return None,
-        Some(path) => which::which_in("dsh", Some(path), ".").ok()?,
-        None => which::which("dsh").ok()?,
+        Some(path) => crate::utils::env::which_in("dsh", Some(path), Some(Path::new("."))).ok()?,
+        None => crate::utils::env::which("dsh").ok()?,
     };
     let found = probe_semver_version(&dsh_path)?;
     let min = Version::parse(MIN_ENGINE_VERSION).expect("valid MIN_ENGINE_VERSION constant");

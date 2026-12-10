@@ -528,7 +528,7 @@ fn nudge_or_drain(store: &Store, sandbox_connection: Option<hook_drain::Connecti
 fn runtime_env_launch(agent: &AgentDefinition, owner: rimz::agents::HookIngressOwner) -> bool {
     agent.spec().capabilities.prompt_context
         && owner.kind != rimz::RuntimeOwnerKind::Daemon
-        && hook_drain::env_value(rimz::harness::launch::ENV_RUNTIME_ENV).as_deref() == Some("1")
+        && rimz::utils::env::var(rimz::harness::launch::ENV_RUNTIME_ENV).as_deref() == Ok("1")
 }
 
 /// Spends a side conversation's first-prompt claim after its `SessionStart` frame is durable, so
@@ -598,7 +598,11 @@ fn sample_frontend_runtime_env(frame: &HookIngress, source: &str) -> Option<Stri
     })
     .inspect_err(|error| warn!(%error, "hooks feed: no worktree root for the runtime environment"))
     .ok()?;
-    let seat = |name| hook_drain::env_value(name).filter(|value| !value.is_empty());
+    let seat = |name| {
+        rimz::utils::env::var(name)
+            .ok()
+            .filter(|value| !value.is_empty())
+    };
     let team = seat(rimz::harness::launch::ENV_TEAM);
     let role = seat(rimz::harness::launch::ENV_AGENT_ROLE);
     rimz::harness::runtime_env::sample(&workspace, &frame.cwd, team.as_deref(), role.as_deref())
@@ -660,7 +664,7 @@ fn claim_reminder(
         return None;
     }
     let launch_id = (owner != rimz::RuntimeOwnerKind::Daemon)
-        .then(|| hook_drain::env_value(rimz::harness::launch::ENV_AGENT_ID))
+        .then(|| rimz::utils::env::var(rimz::harness::launch::ENV_AGENT_ID).ok())
         .flatten();
     rimz::harness::soft_compact::claim_pending(
         store.runtime_paths(),
@@ -698,8 +702,9 @@ fn attach_context(
         .hook_context
         .is_some_and(|reply| reply.carries_stop());
     let mut blocks = Vec::new();
-    if let Some(run_id) =
-        hook_drain::env_value("RIMZ_RUN_ID").and_then(|id| rimz::RunId::parse(&id).ok())
+    if let Some(run_id) = rimz::utils::env::var("RIMZ_RUN_ID")
+        .ok()
+        .and_then(|id| rimz::RunId::parse(&id).ok())
         && let Err(error) = rimz::harness::run::claim_rung(
             store.paths(),
             &run_id,
@@ -730,8 +735,8 @@ fn attach_context(
     }
     if reminder.is_some() {
         let self_compact_tool = owner != rimz::RuntimeOwnerKind::Daemon
-            && hook_drain::env_value(rimz::harness::launch::ENV_SELF_COMPACT_TOOL).as_deref()
-                == Some("1");
+            && rimz::utils::env::var(rimz::harness::launch::ENV_SELF_COMPACT_TOOL).as_deref()
+                == Ok("1");
         blocks.push(wrap_hook_context(&rimz::agents::compact_reminder(
             self_compact_tool,
         )));

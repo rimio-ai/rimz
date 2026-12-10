@@ -78,7 +78,7 @@ impl Client {
         let mut command = self.command(cwd);
         let custom_ssh = ["GIT_SSH_COMMAND", "GIT_SSH"]
             .iter()
-            .any(|key| self.env.contains_key(*key) || std::env::var_os(key).is_some());
+            .any(|key| self.env.contains_key(*key) || crate::utils::env::var_os(key).is_some());
         if network && !custom_ssh {
             let config = self.output(
                 cwd,

@@ -366,7 +366,9 @@ impl RoomContext {
         let paths = StatePaths::for_project_root(&self.workspace.project_root)
             .context("preparing store paths")?;
         let store = Store::open(paths, self.runtime.clone()).context("opening store")?;
-        let terminal_path = std::env::var("PATH").ok().filter(|path| !path.is_empty());
+        let terminal_path = crate::utils::env::var("PATH")
+            .ok()
+            .filter(|path| !path.is_empty());
         store
             .set_terminal_path(&self.workspace, terminal_path)
             .context("recording the terminal PATH")?;
@@ -731,8 +733,10 @@ fn browser_env(state: &StatePaths, rimz_bin: &Path) -> BTreeMap<String, String> 
     }
     browser::room_env(
         &value,
-        std::env::var(browser::BROWSER_ENV).ok().as_deref(),
-        std::env::var(browser::USER_BROWSER_ENV).ok().as_deref(),
+        crate::utils::env::var(browser::BROWSER_ENV).ok().as_deref(),
+        crate::utils::env::var(browser::USER_BROWSER_ENV)
+            .ok()
+            .as_deref(),
     )
 }
 

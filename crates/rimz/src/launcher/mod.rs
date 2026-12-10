@@ -300,7 +300,7 @@ impl Notice<'_> {
                 target,
                 cwd,
             } => {
-                let home = std::env::var_os("HOME").map(PathBuf::from);
+                let home = crate::utils::env::var_os("HOME").map(PathBuf::from);
                 let target = fallback_shell_path(target, home.as_deref());
                 let cwd = fallback_shell_path(cwd, home.as_deref());
                 let tier_arg = tier.map(|tier| tier.to_string());
@@ -2099,7 +2099,7 @@ fn launch_resume_layout(
         lane_path,
         &workspace.project_root,
         &workspace.worktree_root,
-        std::env::current_dir().ok().as_deref(),
+        crate::utils::env::current_dir().ok().as_deref(),
     );
     let placement = if single_cell {
         apply_in_place_downgrade(

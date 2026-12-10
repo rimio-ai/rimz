@@ -364,7 +364,10 @@ pub fn preflight_launch(
     manual: ManualSkill,
 ) -> Result<Option<PathBuf>, SandboxErr> {
     if Isolation::process_in_mount_view() {
-        let command = std::env::args().take(3).collect::<Vec<_>>().join(" ");
+        let command = crate::utils::env::process::args()
+            .take(3)
+            .collect::<Vec<_>>()
+            .join(" ");
         return Err(SandboxErr::InMountView(relay::backstop_refusal(
             if command.is_empty() { "rimz" } else { &command },
         )));

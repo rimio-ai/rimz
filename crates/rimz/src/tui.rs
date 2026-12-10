@@ -134,7 +134,9 @@ pub struct TerminalModeGuard {
 
 pub fn no_color() -> bool {
     static CACHED: OnceLock<bool> = OnceLock::new();
-    *CACHED.get_or_init(|| std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()))
+    *CACHED.get_or_init(|| {
+        crate::utils::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty())
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -199,7 +201,7 @@ pub fn replace_frame(w: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn terminfo_truecolor() -> bool {
-    let Some(term) = std::env::var_os("TERM").filter(|term| !term.is_empty()) else {
+    let Some(term) = crate::utils::env::var_os("TERM").filter(|term| !term.is_empty()) else {
         return false;
     };
     terminfo_capability(&term, "Tc", &[])
@@ -209,7 +211,9 @@ fn terminfo_truecolor() -> bool {
 }
 
 fn non_empty_env(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|value| !value.is_empty())
+    crate::utils::env::var(name)
+        .ok()
+        .filter(|value| !value.is_empty())
 }
 
 fn terminfo_capability(term: &std::ffi::OsStr, capability: &str, params: &[&str]) -> bool {

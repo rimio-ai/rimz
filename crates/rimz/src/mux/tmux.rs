@@ -97,7 +97,7 @@ pub const MIN_TMUX_VERSION: (u32, u32, u32) = (3, 5, 0);
 /// Reports the default socket the local backend uses; a `-S` override
 /// (test-only today) is not reflected.
 pub fn default_server_socket_path() -> PathBuf {
-    let tmpdir = std::env::var_os("TMUX_TMPDIR")
+    let tmpdir = crate::utils::env::var_os("TMUX_TMPDIR")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"));
@@ -207,7 +207,7 @@ pub(crate) fn tmux_cmd(socket: &Path) -> CommandSpec {
     let program = {
         static TMUX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         TMUX.get_or_init(|| {
-            which::which("tmux")
+            crate::utils::env::which("tmux")
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_else(|_| "tmux".to_owned())
         })
@@ -220,10 +220,10 @@ pub(crate) fn tmux_cmd(socket: &Path) -> CommandSpec {
         .cwd(MANAGED_SERVER_CWD)
         .env_remove("TMUX")
         .restore_user_tmpdir(
-            std::env::var(crate::child_process::USER_TMPDIR_ENV)
+            crate::utils::env::var(crate::child_process::USER_TMPDIR_ENV)
                 .ok()
                 .as_deref(),
-            std::env::var(crate::child_process::TEMP_ROOT_KEYS_ENV)
+            crate::utils::env::var(crate::child_process::TEMP_ROOT_KEYS_ENV)
                 .ok()
                 .as_deref(),
         )

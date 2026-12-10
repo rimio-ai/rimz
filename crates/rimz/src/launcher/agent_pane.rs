@@ -54,7 +54,7 @@ const WAKE_READY_POLL: std::time::Duration = std::time::Duration::from_millis(50
 
 fn wake_ready_timeout() -> std::time::Duration {
     #[cfg(any(test, feature = "testkit"))]
-    if let Some(ms) = std::env::var("RIMZ_TEST_HIBERNATE_WAKE_TIMEOUT_MS")
+    if let Some(ms) = crate::utils::env::var("RIMZ_TEST_HIBERNATE_WAKE_TIMEOUT_MS")
         .ok()
         .and_then(|raw| raw.trim().parse::<u64>().ok())
     {

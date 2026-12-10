@@ -30,7 +30,7 @@ const TAIL_BYTES: usize = 8 * 1024;
 /// Clear inherited environment while preserving this process's LLVM profile path.
 pub fn clear_env_preserving_coverage(command: &mut Command) {
     command.env_clear();
-    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+    if let Some(profile) = crate::utils::env::process::var_os("LLVM_PROFILE_FILE") {
         command.env("LLVM_PROFILE_FILE", profile);
     }
 }
@@ -553,8 +553,8 @@ pub(crate) fn user_temp_env<'a>(
 pub fn restore_user_temp_env(cmd: &mut Command) {
     apply_user_temp_env(
         cmd,
-        std::env::var(USER_TMPDIR_ENV).ok().as_deref(),
-        std::env::var(TEMP_ROOT_KEYS_ENV).ok().as_deref(),
+        crate::utils::env::var(USER_TMPDIR_ENV).ok().as_deref(),
+        crate::utils::env::var(TEMP_ROOT_KEYS_ENV).ok().as_deref(),
     );
 }
 

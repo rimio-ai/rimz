@@ -14,23 +14,30 @@ pub fn bounded_map<T: Sync, R: Send>(
     }
     let next = AtomicUsize::new(0);
     let results = Mutex::new((0..items.len()).map(|_| None).collect::<Vec<_>>());
+    let frame = crate::utils::env::current_frame();
     std::thread::scope(|scope| {
+        let next = &next;
+        let results = &results;
+        let map = &map;
         let workers = max_workers.max(1).min(items.len());
         let handles = (0..workers)
             .map(|_| {
-                scope.spawn(|| {
+                let frame = frame.clone();
+                scope.spawn(move || {
                     crate::lane::set(work_lane);
-                    loop {
-                        let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(item) = items.get(index) else {
-                            break;
-                        };
-                        let result = map(item);
-                        results
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)[index] =
-                            Some(result);
-                    }
+                    crate::utils::env::with_scope(frame, || {
+                        loop {
+                            let index = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(item) = items.get(index) else {
+                                break;
+                            };
+                            let result = map(item);
+                            results
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)[index] =
+                                Some(result);
+                        }
+                    });
                 })
             })
             .collect::<Vec<_>>();

@@ -79,9 +79,11 @@ pub fn confirm_cross_repo_worktree(
 }
 
 pub fn pinned_room_root() -> Option<PathBuf> {
-    std::env::var(crate::workspace::ENV_WORKSPACE_ID)
+    crate::utils::env::var(crate::workspace::ENV_WORKSPACE_ID)
         .ok()
-        .zip(std::env::var_os(crate::workspace::ENV_PROJECT_ROOT))
+        .zip(crate::utils::env::var_os(
+            crate::workspace::ENV_PROJECT_ROOT,
+        ))
         .and_then(|(id, root)| crate::workspace::verify_pin(&id, &PathBuf::from(root)))
 }
 
@@ -92,9 +94,11 @@ pub fn check_launch_room(root: Option<&Path>) -> Result<()> {
     let Some(caller) = crate::harness::ancestry::CallerIdentity::from_env() else {
         return Ok(());
     };
-    let pinned = std::env::var(crate::workspace::ENV_WORKSPACE_ID)
+    let pinned = crate::utils::env::var(crate::workspace::ENV_WORKSPACE_ID)
         .ok()
-        .zip(std::env::var_os(crate::workspace::ENV_PROJECT_ROOT))
+        .zip(crate::utils::env::var_os(
+            crate::workspace::ENV_PROJECT_ROOT,
+        ))
         .and_then(|(id, root)| crate::workspace::verify_pin(&id, std::path::Path::new(&root)));
     let Some(pinned) = pinned else {
         return Ok(());
@@ -143,7 +147,7 @@ pub fn resolve_launch_cwd(path: Option<&std::path::Path>) -> Result<Option<std::
     let host = if mapped.is_absolute() {
         mapped
     } else {
-        std::env::current_dir()
+        crate::utils::env::current_dir()
             .context("reading the caller cwd")?
             .join(mapped)
     };

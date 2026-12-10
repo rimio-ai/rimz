@@ -290,8 +290,10 @@ impl<'a> PackOverride<'a> {
         }
         let entry = override_entry(self.item.kind, path);
         let tree = self.home.join(self.item.kind.as_str());
-        let absolute_entry = std::path::absolute(entry).map_err(|error| io(entry, error))?;
-        let absolute_tree = std::path::absolute(&tree).map_err(|error| io(&tree, error))?;
+        let absolute_entry =
+            crate::utils::env::absolute_path(entry).map_err(|error| io(entry, error))?;
+        let absolute_tree =
+            crate::utils::env::absolute_path(&tree).map_err(|error| io(&tree, error))?;
         let absolute_entry = normalize_path_lexical(&absolute_entry);
         let absolute_tree = normalize_path_lexical(&absolute_tree);
         if absolute_entry.parent() != Some(absolute_tree.as_path()) {

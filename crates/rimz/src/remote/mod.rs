@@ -305,12 +305,12 @@ fn parse_destination(
 
 /// The ssh program, honoring the `RIMZ_SSH_BIN` test-shim override.
 pub fn ssh_program() -> String {
-    std::env::var(SSH_BIN_ENV).unwrap_or_else(|_| "ssh".to_owned())
+    crate::utils::env::var(SSH_BIN_ENV).unwrap_or_else(|_| "ssh".to_owned())
 }
 
 /// The `infocmp` program, honoring the `RIMZ_INFOCMP_BIN` test-shim override.
 pub fn infocmp_program() -> String {
-    std::env::var(INFOCMP_BIN_ENV).unwrap_or_else(|_| "infocmp".to_owned())
+    crate::utils::env::var(INFOCMP_BIN_ENV).unwrap_or_else(|_| "infocmp".to_owned())
 }
 
 /// Invariant inputs for one terminal attach lifecycle.
@@ -785,7 +785,7 @@ impl ReconnectPolicy {
     /// `RIMZ_REMOTE_MASTER_CONNECT_MS`, `RIMZ_REMOTE_MASTER_TIMEOUT_MS`,
     /// `RIMZ_REMOTE_CONTROL_CHECK_MS`).
     pub fn from_env() -> Self {
-        Self::from_env_with(|key| std::env::var(key).ok())
+        Self::from_env_with(|key| crate::utils::env::var(key).ok())
     }
 
     fn from_env_with(get: impl Fn(&str) -> Option<String>) -> Self {
@@ -930,7 +930,7 @@ fn parse_ms(raw: &str) -> Option<Duration> {
 }
 
 fn env_ms(key: &str) -> Option<Duration> {
-    parse_ms(&std::env::var(key).ok()?)
+    parse_ms(&crate::utils::env::var(key).ok()?)
 }
 
 /// What the supervisor does with a finished ssh session.

@@ -1821,11 +1821,11 @@ fn inspect_owned_with_memo(
 }
 
 fn leave_worktree_before_removal(repo_root: &Path, path: &Path) -> Result<()> {
-    let cwd = std::env::current_dir()?;
+    let cwd = crate::utils::env::process::current_dir()?;
     let cwd = normalize_path_lexical(&cwd);
     let path = normalize_path_lexical(path);
     if cwd == path || cwd.starts_with(path) {
-        std::env::set_current_dir(repo_root)?;
+        crate::utils::env::process::set_current_dir(repo_root)?;
     }
     Ok(())
 }
@@ -2734,7 +2734,7 @@ impl Drop for MergeObjectDir {
 /// unreferenced objects in the repository. Read the real store through
 /// `info/alternates`: `GIT_ALTERNATE_OBJECT_DIRECTORIES` splits paths on `:`.
 fn merge_tree(cwd: &Path, ours: &str, theirs: &str) -> Result<String> {
-    merge_tree_in(cwd, ours, theirs, &std::env::temp_dir())
+    merge_tree_in(cwd, ours, theirs, &crate::utils::env::temp_dir())
 }
 
 fn merge_tree_in(cwd: &Path, ours: &str, theirs: &str, scratch_parent: &Path) -> Result<String> {
@@ -2747,8 +2747,8 @@ fn merge_tree_in(cwd: &Path, ours: &str, theirs: &str, scratch_parent: &Path) ->
             "objects",
         ],
     )?;
-    let path =
-        std::path::absolute(scratch_parent)?.join(format!("rimz-merge-tree-{}", Uuid::now_v7()));
+    let path = crate::utils::env::absolute_path(scratch_parent)?
+        .join(format!("rimz-merge-tree-{}", Uuid::now_v7()));
     std::fs::DirBuilder::new().mode(0o700).create(&path)?;
     let scratch = MergeObjectDir(path);
     std::fs::create_dir(scratch.0.join("info"))?;

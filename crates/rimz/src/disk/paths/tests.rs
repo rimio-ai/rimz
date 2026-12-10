@@ -871,7 +871,7 @@ fn unit_tests_ignore_production_roots() {
         }
         let tmp = dir.path().join("tmp");
         fs::create_dir(&tmp).unwrap();
-        let mut child = std::process::Command::new(env::current_exe().unwrap());
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
         child
             .args([
                 "--exact",
@@ -958,7 +958,7 @@ fn unit_test_root_keys_win_over_production_roots() {
     const CHILD_ROOT: &str = "RIMZ_TEST_EXPLICIT_UNIT_ROOTS";
     let Some(root) = env_path(CHILD_ROOT) else {
         let dir = tempfile::tempdir().unwrap();
-        let mut child = std::process::Command::new(env::current_exe().unwrap());
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
         child
             .args([
                 "--exact",
@@ -1451,7 +1451,7 @@ fn legacy_config_roots_excludes_the_cache_doctor_reports() {
     const CHILD_ROOT: &str = "RIMZ_TEST_LEGACY_CONFIG_ROOTS";
     let Some(root) = env_path(CHILD_ROOT) else {
         let dir = tempfile::tempdir().unwrap();
-        let mut child = std::process::Command::new(env::current_exe().unwrap());
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
         child
             .args([
                 "--exact",

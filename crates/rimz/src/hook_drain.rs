@@ -117,7 +117,6 @@ pub enum FrameAttempt {
 }
 
 struct FrameContext {
-    env: BTreeMap<String, String>,
     attempt: FrameAttempt,
     timestamp: jiff::Timestamp,
 }
@@ -136,36 +135,34 @@ impl Drop for FrameGuard {
 }
 
 pub fn capture_env() -> BTreeMap<String, String> {
-    FRAME
-        .with(|frame| frame.borrow().as_ref().map(|frame| frame.env.clone()))
-        .unwrap_or_else(|| {
-            let mut names = HOOK_ENV_NAMES.to_vec();
-            names.extend(HOOK_ENV_EXTRA_NAMES);
-            for agent in crate::agents::all_definitions() {
-                names.extend(agent.config_home_env_keys());
-                names.extend(agent.shared_login_home_env_key());
-                names.extend(agent.temp_dir_env_keys());
-                names.extend(agent.hook_env_keys());
-            }
-            std::env::vars_os()
-                .filter_map(|(name, value)| {
-                    let name = name.to_str()?;
-                    if !name.starts_with("RIMZ_") && !names.contains(&name) {
-                        return None;
+    crate::utils::env::frame_env().unwrap_or_else(|| {
+        let mut names = HOOK_ENV_NAMES.to_vec();
+        names.extend(HOOK_ENV_EXTRA_NAMES);
+        for agent in crate::agents::all_definitions() {
+            names.extend(agent.config_home_env_keys());
+            names.extend(agent.shared_login_home_env_key());
+            names.extend(agent.temp_dir_env_keys());
+            names.extend(agent.hook_env_keys());
+        }
+        crate::utils::env::vars_os()
+            .filter_map(|(name, value)| {
+                let name = name.to_str()?;
+                if !name.starts_with("RIMZ_") && !names.contains(&name) {
+                    return None;
+                }
+                match value.into_string() {
+                    Ok(value) => Some((name.to_owned(), value)),
+                    Err(_) => {
+                        tracing::warn!(
+                            variable = name,
+                            "hook environment value is not UTF-8; omitted"
+                        );
+                        None
                     }
-                    match value.into_string() {
-                        Ok(value) => Some((name.to_owned(), value)),
-                        Err(_) => {
-                            tracing::warn!(
-                                variable = name,
-                                "hook environment value is not UTF-8; omitted"
-                            );
-                            None
-                        }
-                    }
-                })
-                .collect()
-        })
+                }
+            })
+            .collect()
+    })
 }
 
 /// Spawn a refresh helper with fresh null stdio and the captured hook environment, handing it to
@@ -192,17 +189,18 @@ pub fn with_frame_env<T>(
     attempt: FrameAttempt,
     apply: impl FnOnce() -> T,
 ) -> T {
-    let previous = FRAME.with(|context| {
-        context.replace(Some(FrameContext {
-            env: frame.env.clone(),
-            attempt,
-            timestamp: frame.ts,
-        }))
-    });
-    let _frame = FrameGuard(previous);
-    #[cfg(feature = "testkit")]
-    crate::testkit::rendezvous("RIMZ_TEST_HOOK_APPLY");
-    apply()
+    crate::utils::env::with_frame(frame.env.clone(), frame.cwd.clone(), || {
+        let previous = FRAME.with(|context| {
+            context.replace(Some(FrameContext {
+                attempt,
+                timestamp: frame.ts,
+            }))
+        });
+        let _frame = FrameGuard(previous);
+        #[cfg(feature = "testkit")]
+        crate::testkit::rendezvous("RIMZ_TEST_HOOK_APPLY");
+        apply()
+    })
 }
 
 /// Capture the accepted hook identity without probing it again in the drainer.
@@ -223,20 +221,6 @@ pub fn capture_ingress_env(owner: HookIngressOwner) -> BTreeMap<String, String> 
         env.remove("RIMZ_AGENT_PID");
     }
     env
-}
-
-/// The environment of the frame being applied, else this process's.
-fn login_env() -> BTreeMap<String, String> {
-    FRAME
-        .with(|frame| frame.borrow().as_ref().map(|frame| frame.env.clone()))
-        .unwrap_or_else(crate::agents::ambient_env)
-}
-
-pub fn env_value(name: &str) -> Option<String> {
-    FRAME.with(|frame| match frame.borrow().as_ref() {
-        Some(frame) => frame.env.get(name).cloned(),
-        None => std::env::var(name).ok(),
-    })
 }
 
 fn frame_attempt() -> FrameAttempt {
@@ -850,7 +834,7 @@ pub fn run(store: &Store) -> Result<(), HookDrainErr> {
         return Ok(());
     }
     #[cfg(feature = "testkit")]
-    let mut ticks = std::env::var_os("RIMZ_TEST_HOOK_DRAIN_TICKS")
+    let mut ticks = crate::utils::env::var_os("RIMZ_TEST_HOOK_DRAIN_TICKS")
         .map(UnixStream::connect)
         .transpose()?;
     // The tick counter queues its clients before this release, so a short idle window cannot
@@ -985,7 +969,7 @@ fn validate_ownership(
 
 fn idle() -> Duration {
     #[cfg(feature = "testkit")]
-    if let Some(ms) = std::env::var("RIMZ_TEST_HOOK_DRAIN_IDLE_MS")
+    if let Some(ms) = crate::utils::env::var("RIMZ_TEST_HOOK_DRAIN_IDLE_MS")
         .ok()
         .and_then(|raw| raw.parse().ok())
     {
@@ -1197,7 +1181,8 @@ impl Drainer {
                     static ENABLED: OnceLock<bool> = OnceLock::new();
                     ENABLED
                         .get_or_init(|| {
-                            std::env::var("RIMZ_TEST_HOOK_DRAIN_TIMING").as_deref() == Ok("1")
+                            crate::utils::env::var("RIMZ_TEST_HOOK_DRAIN_TIMING").as_deref()
+                                == Ok("1")
                         })
                         .then(Instant::now)
                 };
@@ -1377,7 +1362,7 @@ impl Drainer {
 
 fn reply_retention() -> Duration {
     #[cfg(feature = "testkit")]
-    if let Some(ms) = std::env::var("RIMZ_TEST_HOOK_REPLY_RETENTION_MS")
+    if let Some(ms) = crate::utils::env::var("RIMZ_TEST_HOOK_REPLY_RETENTION_MS")
         .ok()
         .and_then(|raw| raw.parse().ok())
     {

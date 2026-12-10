@@ -151,7 +151,7 @@ impl ReaperHandle {
 }
 
 pub fn validate(spec: &SandboxSpec) -> Result<(), SandboxError> {
-    let temp_parent = canonical_or_owned(&std::env::temp_dir());
+    let temp_parent = canonical_or_owned(&crate::utils::env::temp_dir());
     validate_root(
         &spec.home_root,
         &[HOME_PREFIX, ZELLIJ_PREFIX],
@@ -268,7 +268,7 @@ fn pin_zellij_env(command: &mut Command, spec: &SandboxSpec) {
 }
 
 fn scrub_session_env(command: &mut Command) {
-    for (key, _) in std::env::vars_os() {
+    for (key, _) in crate::utils::env::vars_os() {
         let key_text = key.to_string_lossy();
         if key_text.starts_with("RIMZ_")
             || key_text.starts_with("TMUX")

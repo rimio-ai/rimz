@@ -263,7 +263,7 @@ pub fn backstop_refusal(command: &str) -> String {
 
 /// The calling agent's handle read from its environment (`RIMZ_AGENT_NAME`), if non-empty.
 pub fn ambient_agent_handle() -> Option<String> {
-    std::env::var(crate::harness::launch::ENV_AGENT_NAME)
+    crate::utils::env::var(crate::harness::launch::ENV_AGENT_NAME)
         .ok()
         .map(|s| s.trim().trim_start_matches('@').to_owned())
         .filter(|s| !s.is_empty())
@@ -343,7 +343,7 @@ pub fn capture_wrapper_temp_env() -> BTreeMap<String, Option<String>> {
     let mut map = BTreeMap::new();
     for key in keys {
         map.entry(key.to_owned())
-            .or_insert_with(|| std::env::var(key).ok());
+            .or_insert_with(|| crate::utils::env::var(key).ok());
     }
     map
 }
@@ -579,7 +579,8 @@ fn serve_accept_loop(
 #[cfg(unix)]
 fn connect_relay() -> Result<std::os::unix::net::UnixStream, RelayRefusal> {
     let handle = ambient_agent_handle();
-    let Some(relay_path) = std::env::var_os(HOST_RELAY_ENV).filter(|v| !v.is_empty()) else {
+    let Some(relay_path) = crate::utils::env::var_os(HOST_RELAY_ENV).filter(|v| !v.is_empty())
+    else {
         return Err(RelayRefusal::MissingRelay { handle });
     };
     let path = PathBuf::from(relay_path);
@@ -642,8 +643,8 @@ pub fn forward_mcp(
     #[cfg(unix)]
     {
         let mut stream = connect_relay().map_err(RelayRefusal::into_failure)?;
-        let cwd = std::env::current_dir().unwrap_or_else(|_| start_dir.to_path_buf());
-        let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+        let cwd = crate::utils::env::current_dir().unwrap_or_else(|_| start_dir.to_path_buf());
+        let env: Vec<(OsString, OsString)> = crate::utils::env::vars_os().collect();
         let hello = ClientHello {
             v: CLIENT_PROTOCOL_VERSION,
             request: ClientRequest::Mcp {
@@ -852,8 +853,8 @@ pub fn forward_cli(
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let mut stream = connect_relay()?;
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+        let cwd = crate::utils::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let env: Vec<(OsString, OsString)> = crate::utils::env::vars_os().collect();
         let hello = ClientHello {
             v: CLIENT_PROTOCOL_VERSION,
             request: ClientRequest::Cli {

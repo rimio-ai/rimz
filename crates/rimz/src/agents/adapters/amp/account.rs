@@ -6,8 +6,9 @@ use crate::agents::account::{AccountProbe, AccountProbeError};
 use crate::agents::context::AgentAccount;
 
 pub(super) fn probe() -> AccountProbe {
-    let api_key_present = std::env::var_os("AMP_API_KEY").is_some_and(|value| !value.is_empty());
-    let secret_path = std::env::var_os("HOME")
+    let api_key_present =
+        crate::utils::env::var_os("AMP_API_KEY").is_some_and(|value| !value.is_empty());
+    let secret_path = crate::utils::env::var_os("HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .map(|home| home.join(".local/share/amp/secrets.json"));

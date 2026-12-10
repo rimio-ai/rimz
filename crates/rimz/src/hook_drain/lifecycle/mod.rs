@@ -551,7 +551,7 @@ pub(super) fn handle_lifecycle_frame(
         && run_completion
             .as_ref()
             .is_none_or(|run| !run.status.is_terminal())
-        && let Some(raw) = crate::hook_drain::env_value("RIMZ_WORKFLOW_RUN")
+        && let Ok(raw) = crate::utils::env::var("RIMZ_WORKFLOW_RUN")
     {
         match raw.parse::<crate::ids::WorkflowRunId>() {
             Ok(id) => crate::launcher::workflow_start::wake(store.paths(), &id),
@@ -598,8 +598,7 @@ fn rest_turn_end_assistant_message(
         return None;
     }
     let agent_id = recorded.observation.agent_id.as_ref()?;
-    let path =
-        agent.session_transcript(agent_id.as_str(), None, &crate::hook_drain::login_env())?;
+    let path = agent.session_transcript(agent_id.as_str(), None, &crate::agents::ambient_env())?;
     let messages = match agent.read_transcript_messages(&path, Some(agent_id)) {
         Ok(messages) => messages,
         Err(error) => {
@@ -722,7 +721,7 @@ fn derive_subagent_lifecycle(
         parent_agent_id,
         parent_transcript_path: parent.transcript_path.as_deref().map(std::path::Path::new),
         parent_workspace: Some(&workspace.worktree_root),
-        login_env: &crate::hook_drain::login_env(),
+        login_env: &crate::agents::ambient_env(),
     });
     if observations.is_empty() {
         return Ok(Vec::new());

@@ -873,10 +873,10 @@ impl Isolation {
     /// that asks "inside an agent's launch" reads `crate::harness::launch::ENV_AGENT_ID` instead.
     pub fn process_in_mount_view() -> bool {
         let mut env = BTreeMap::new();
-        if std::env::var_os(Self::SCOPED_HOST_PATHS_ENV).is_some() {
+        if crate::utils::env::process::var_os(Self::SCOPED_HOST_PATHS_ENV).is_some() {
             env.insert(Self::SCOPED_HOST_PATHS_ENV.to_owned(), String::new());
         }
-        if let Ok(host_ns) = std::env::var(Self::HOST_MNT_NS_ENV) {
+        if let Ok(host_ns) = crate::utils::env::process::var(Self::HOST_MNT_NS_ENV) {
             env.insert(Self::HOST_MNT_NS_ENV.to_owned(), host_ns);
         }
         Self::in_mount_view(&env)

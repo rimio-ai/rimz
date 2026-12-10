@@ -301,8 +301,8 @@ struct SessionIndexEntry {
 
 pub(super) fn kimi_home() -> PathBuf {
     kimi_home_from(
-        std::env::var_os("KIMI_CODE_HOME").as_deref(),
-        std::env::var("HOME")
+        crate::utils::env::var_os("KIMI_CODE_HOME").as_deref(),
+        crate::utils::env::var("HOME")
             .ok()
             .as_deref()
             .map(std::ffi::OsStr::new),

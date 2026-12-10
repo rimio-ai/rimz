@@ -41,10 +41,10 @@ pub struct FireEnv {
 /// agent identity is set, so a launch an agent makes in its own pane is never the fire's.
 /// `RIMZ_LOOP_TASK` decides nothing.
 pub fn read_fire_env() -> Option<FireEnv> {
-    let var = |key: &str| std::env::var(key).ok();
+    let var = |key: &str| crate::utils::env::var(key).ok();
     fire_env_from(
         var(LOOP_FIRE_ENV),
-        std::env::var_os(crate::harness::launch::ENV_AGENT_ID).is_some(),
+        crate::utils::env::var_os(crate::harness::launch::ENV_AGENT_ID).is_some(),
         |key| var(key),
     )
 }

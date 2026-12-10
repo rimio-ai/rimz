@@ -2,7 +2,6 @@
 //! petdex installs, local sheets, and the per-machine cache.
 
 use std::borrow::Cow;
-use std::env;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -241,7 +240,7 @@ fn resolve_petdex_dir(dir: &Path) -> Result<ResolvedAsset, AssetErr> {
 /// pets (and how the rest of RimZ locates `~/.codex`). `None` when `HOME` is
 /// unset.
 fn petdex_root() -> Option<PathBuf> {
-    petdex_root_from(env::var_os("HOME").map(PathBuf::from))
+    petdex_root_from(crate::utils::env::var_os("HOME").map(PathBuf::from))
 }
 
 fn petdex_root_from(home: Option<PathBuf>) -> Option<PathBuf> {
@@ -367,12 +366,12 @@ fn asset_path(file: &str) -> PathBuf {
 fn expand_home(path: &Path) -> PathBuf {
     let raw = path.as_os_str().to_string_lossy();
     if raw == "~" {
-        return env::var_os("HOME")
+        return crate::utils::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("~"));
     }
     if let Some(rest) = raw.strip_prefix("~/")
-        && let Some(home) = env::var_os("HOME")
+        && let Some(home) = crate::utils::env::var_os("HOME")
     {
         return PathBuf::from(home).join(rest);
     }

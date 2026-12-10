@@ -18,7 +18,7 @@ const PROBE_ARGV: &[&str] = &[
 ];
 
 pub(super) fn probe() -> Result<PathBuf, SandboxErr> {
-    let path = which::which("bwrap").map_err(|_| SandboxErr::MissingBwrap)?;
+    let path = crate::utils::env::which("bwrap").map_err(|_| SandboxErr::MissingBwrap)?;
     probe_at(&path)?;
     Ok(path)
 }
@@ -46,7 +46,7 @@ fn probe_at(path: &std::path::Path) -> Result<(), SandboxErr> {
 }
 
 pub(super) fn diagnose() -> SandboxDiagnostic {
-    let path = match which::which("bwrap") {
+    let path = match crate::utils::env::which("bwrap") {
         Ok(path) => path,
         Err(_) => {
             return SandboxDiagnostic {

@@ -138,27 +138,27 @@ pub(crate) fn codex_bin() -> PathBuf {
     if crate::proc::replay::is_active() {
         return PathBuf::from("codex");
     }
-    codex_bin_from(std::env::var_os(CODEX_BIN_ENV))
+    codex_bin_from(crate::utils::env::var_os(CODEX_BIN_ENV))
 }
 
 fn codex_bin_from(configured: Option<OsString>) -> PathBuf {
     match configured.filter(|raw| !raw.is_empty()) {
         Some(raw) => PathBuf::from(raw),
-        None => which::which("codex").unwrap_or_else(|_| PathBuf::from("codex")),
+        None => crate::utils::env::which("codex").unwrap_or_else(|_| PathBuf::from("codex")),
     }
 }
 
 /// The binary [`codex_bin`] resolves, when it names an executable file. `None`
 /// is "codex is not installed": the room opens no broker pane.
 pub(crate) fn installed_codex_bin() -> Option<PathBuf> {
-    installed_codex_bin_from(std::env::var_os(CODEX_BIN_ENV))
+    installed_codex_bin_from(crate::utils::env::var_os(CODEX_BIN_ENV))
 }
 
 fn installed_codex_bin_from(configured: Option<OsString>) -> Option<PathBuf> {
     let named = configured
         .filter(|raw| !raw.is_empty())
         .unwrap_or_else(|| "codex".into());
-    which::which(named).ok()
+    crate::utils::env::which(named).ok()
 }
 
 /// Drain bounded newline frames, forwarding only responses so notifications

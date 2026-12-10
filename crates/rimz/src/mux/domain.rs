@@ -49,7 +49,11 @@ impl ProcessDomain {
     /// Resolve the invoker's process domain from its current environment.
     pub fn current() -> Self {
         Self::from_env(
-            |key| std::env::var(key).ok().filter(|value| !value.is_empty()),
+            |key| {
+                crate::utils::env::var(key)
+                    .ok()
+                    .filter(|value| !value.is_empty())
+            },
             crate::proc::own_uid().unwrap_or_default(),
         )
     }

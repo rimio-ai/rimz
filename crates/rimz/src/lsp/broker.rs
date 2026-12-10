@@ -397,7 +397,7 @@ fn serve_inner(request: &mut ServeRequest, exit_shared: &mut Option<Arc<Shared>>
         requests: socket::Requests::default(),
         #[cfg(feature = "testkit")]
         ticks: Mutex::new(
-            std::env::var_os("RIMZ_TEST_LSP_BROKER_TICKS")
+            crate::utils::env::var_os("RIMZ_TEST_LSP_BROKER_TICKS")
                 .map(std::os::unix::net::UnixStream::connect)
                 .transpose()?,
         ),

@@ -105,7 +105,7 @@ impl ZellijBackend {
         // so ncurses apps in the room see the compiled default `unknown` and
         // shell line editing breaks. Stamp the xterm.js-compatible baseline
         // when the birth env has none; a real terminal's TERM rides through.
-        if let Some(term) = birth_term(std::env::var("TERM").ok().as_deref()) {
+        if let Some(term) = birth_term(crate::utils::env::var("TERM").ok().as_deref()) {
             spec = spec.env("TERM", term);
         }
         super::socket::normalize_socket_dir(&mut spec);

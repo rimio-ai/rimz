@@ -31,8 +31,8 @@ pub fn hook_owner_env(source: &str) -> std::io::Result<Option<Vec<(String, Strin
     };
     hook_owner_env_with(
         definition.core,
-        std::env::var("RIMZ_AGENT_PID").ok().as_deref(),
-        std::env::var_os(HOOK_ENV_RESTORED).is_some(),
+        crate::utils::env::var("RIMZ_AGENT_PID").ok().as_deref(),
+        crate::utils::env::var_os(HOOK_ENV_RESTORED).is_some(),
         crate::proc::comm,
         crate::proc::environ,
     )
@@ -1397,7 +1397,7 @@ impl AgentDefinition {
     pub fn context_owner_start(&self) -> Option<jiff::Timestamp> {
         context_owner_start_with(
             self.spec(),
-            std::env::var("RIMZ_AGENT_PID").ok().as_deref(),
+            crate::utils::env::var("RIMZ_AGENT_PID").ok().as_deref(),
             crate::proc::comm,
             crate::proc::process_start,
         )

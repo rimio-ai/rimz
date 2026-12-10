@@ -62,7 +62,7 @@ pub(super) fn repo_header_lines(
 /// Abbreviate a leading `$HOME` to `~` for the path line, so a deep home path
 /// reads `~/code/query-engine` rather than spilling the absolute prefix.
 fn abbreviate_home(path: &str) -> String {
-    let home = std::env::var_os("HOME").map(|home| home.to_string_lossy().into_owned());
+    let home = crate::utils::env::var_os("HOME").map(|home| home.to_string_lossy().into_owned());
     abbreviate_under(path, home.as_deref())
 }
 

@@ -112,7 +112,7 @@ const ENV_INTERNAL_APP_SERVER: &str = "RIMZ_CODEX_INTERNAL_APP_SERVER";
 /// `codex app-server` (the [`ENV_INTERNAL_APP_SERVER`] marker is present and
 /// non-empty). The hook entrypoint reads this to suppress re-entrant feeds.
 fn spawned_as_internal_app_server() -> bool {
-    std::env::var_os(ENV_INTERNAL_APP_SERVER).is_some_and(|value| !value.is_empty())
+    crate::utils::env::var_os(ENV_INTERNAL_APP_SERVER).is_some_and(|value| !value.is_empty())
 }
 
 /// Everything `const` about Codex, in one place. See [`AgentSpec`] for

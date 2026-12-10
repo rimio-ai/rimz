@@ -102,8 +102,8 @@ pub(crate) fn browser_restore<'a>(
 /// `browser_restore` decides from this process's environment, so a page opener
 /// a room process spawns never runs the helper again.
 pub fn restore_user_browser_env(cmd: &mut std::process::Command) {
-    let browser = std::env::var(BROWSER_ENV).ok();
-    let saved = std::env::var(USER_BROWSER_ENV).ok();
+    let browser = crate::utils::env::var(BROWSER_ENV).ok();
+    let saved = crate::utils::env::var(USER_BROWSER_ENV).ok();
     match browser_restore(browser.as_deref(), saved.as_deref()) {
         BrowserRestore::Keep => {}
         BrowserRestore::Set(saved) => {

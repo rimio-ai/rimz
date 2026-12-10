@@ -185,7 +185,7 @@ fn valid_diagnostic(path: &Path, plugin_dir: &Path, manifest: &PluginManifest) -
         let resolved = if executable.components().count() > 1 || executable.is_absolute() {
             Some(executable)
         } else {
-            which::which(&executable).ok()
+            crate::utils::env::which(&executable).ok()
         };
         let present = resolved.as_ref().is_some_and(|path| path.is_file());
         #[cfg(unix)]

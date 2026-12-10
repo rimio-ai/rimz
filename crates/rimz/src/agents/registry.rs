@@ -792,7 +792,7 @@ pub fn overlay_test_plugins(manifests: &[(&str, &str)]) -> TestPluginOverlay {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let root = std::env::temp_dir().join(format!(
+    let root = crate::utils::env::temp_dir().join(format!(
         "rimz-test-plugins-{}-{nanos}-{seq}",
         std::process::id()
     ));

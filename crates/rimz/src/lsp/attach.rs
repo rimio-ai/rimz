@@ -36,7 +36,7 @@ impl Target {
         if first["method"] != "initialize" {
             return Err(LspErr::Protocol("expected initialize".into()));
         }
-        let cwd = editor_root(root, first, &std::env::current_dir()?)?.canonicalize()?;
+        let cwd = editor_root(root, first, &crate::utils::env::current_dir()?)?.canonicalize()?;
         let entries = registry::sweep()?;
         let checkout = registry::enclosing_checkout(&cwd, &entries);
         let workspace =

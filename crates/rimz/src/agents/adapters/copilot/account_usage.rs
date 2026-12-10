@@ -175,7 +175,7 @@ fn select_credential(
 }
 
 fn env_value(name: &str) -> Option<String> {
-    std::env::var(name)
+    crate::utils::env::var(name)
         .ok()
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())

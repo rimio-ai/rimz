@@ -5,7 +5,6 @@ use crate::ids::{MuxName, PaneId};
 use crate::pane::RuntimeOwnerKind;
 use crate::store::runtime::process_owner;
 
-use super::env_value;
 use super::proctree::walk_to_agent_ancestor;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,7 +22,8 @@ impl HookAgentPid {
 }
 
 pub fn hook_agent_pid(source: &str) -> Option<HookAgentPid> {
-    if let Some(pid) = env_value("RIMZ_AGENT_PID")
+    if let Some(pid) = crate::utils::env::var("RIMZ_AGENT_PID")
+        .ok()
         .and_then(|raw| raw.parse::<u32>().ok())
         .filter(|pid| *pid > 1)
     {
@@ -38,11 +38,13 @@ pub fn hook_agent_pid(source: &str) -> Option<HookAgentPid> {
 /// stamp because its environment belongs to the shared daemon.
 pub(super) fn attach_agent_pane(observation: &mut AgentLifecycleObservation) {
     attach_agent_pane_with(observation, || {
-        env_value("ZELLIJ_PANE_ID")
+        crate::utils::env::var("ZELLIJ_PANE_ID")
+            .ok()
             .filter(|raw| !raw.is_empty())
             .map(|raw| crate::mux::pane_from_env_value(MuxName::Zellij, &raw))
             .or_else(|| {
-                env_value("TMUX_PANE")
+                crate::utils::env::var("TMUX_PANE")
+                    .ok()
                     .filter(|raw| !raw.is_empty())
                     .map(|raw| crate::mux::pane_from_env_value(MuxName::Tmux, &raw))
             })
