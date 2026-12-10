@@ -8665,6 +8665,133 @@ exec "$RIMZ_TEST_TRACE" "$@"
     let _ = process.wait();
 }
 
+/// An idle stop never cancels a run, even when two open session runs exist for the agent.
+#[test]
+fn idle_stop_with_two_open_session_runs_cancels_neither() {
+    use rimz::harness::idle_stop::IdleStopHelperRequest;
+    use rimz::store::run::{RunLifecycle, RunRecord, RunStatus};
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    let pane_id = PaneId::from_parts(MuxName::Zellij, TRACE_PANE);
+    let mut process = dummy_agent_process();
+    let owner = agent_owner("provider-session", &process);
+    for (event, signal) in [
+        ("SessionStart", LifecycleSignal::Registered),
+        (
+            "UserPromptSubmit",
+            LifecycleSignal::TurnStarted { turn_id: None },
+        ),
+        (
+            "Stop",
+            LifecycleSignal::TurnEnded {
+                errored: false,
+                parked_on_background: false,
+                turn_id: None,
+            },
+        ),
+    ] {
+        append_lifecycle(
+            &env,
+            "claude",
+            event,
+            "provider-session",
+            signal,
+            |observation| {
+                observation.pane_id = Some(pane_id.clone());
+                observation.runtime_owner = Some(owner.clone());
+            },
+        );
+    }
+    let store = env.store();
+    let kind = AgentKind::new_unchecked("claude");
+
+    let mut older = RunRecord::new(
+        env.workspace_id.clone(),
+        kind.clone(),
+        rimz::agents::PermissionMode::Auto,
+        "older stay".to_owned(),
+        env.project_root.clone(),
+    );
+    older.lifecycle = RunLifecycle::Session;
+    older.agent_id = Some("provider-session".into());
+    older.status = RunStatus::Running;
+    older.started_at = jiff::Timestamp::from_second(1_000).unwrap();
+    rimz::harness::run::create(store.paths(), &older).expect("create older session run");
+
+    let mut newer = RunRecord::new(
+        env.workspace_id.clone(),
+        kind.clone(),
+        rimz::agents::PermissionMode::Auto,
+        "newer stay".to_owned(),
+        env.project_root.clone(),
+    );
+    newer.lifecycle = RunLifecycle::Session;
+    newer.agent_id = Some("provider-session".into());
+    newer.status = RunStatus::Running;
+    newer.started_at = jiff::Timestamp::from_second(2_000).unwrap();
+    rimz::harness::run::create(store.paths(), &newer).expect("create newer session run");
+
+    let session = env.resolve_workspace(&env.project_root).session_name;
+    let mut pane = agent_pane(&env, "claude");
+    pane.session_name = session.clone();
+    let fixture = env.write_pane_fixture(std::slice::from_ref(&pane));
+    let frame = rimz::sidebar::frame::assemble_frame(
+        vec![pane],
+        rimz::utils::time::unix_now_ms(),
+        session.clone(),
+    );
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &store.runtime_paths().pane_frame_path(),
+        &frame,
+    )
+    .unwrap();
+    run_success(
+        traced_rimz(&env, "two-session-idle-stop.log")
+            .env("RIMZ_TEST_PANE_LIST", &fixture)
+            .args(["agents", "stop", "@claude", "--when-idle", "0s"]),
+        "arm the idle stop",
+    );
+    let request = IdleStopHelperRequest {
+        workspace_id: env.workspace_id.clone(),
+        kind: kind.clone(),
+        agent_id: "provider-session".into(),
+        pane_id: pane_id.clone(),
+        label: "@claude".into(),
+    };
+    run_success(
+        traced_rimz(&env, "two-session-idle-stop.log")
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{session} [Created 1s ago]\n"),
+            )
+            .env("RIMZ_TEST_PANE_LIST", &fixture)
+            .args(rimz::child_process::agent_helper_argv(
+                "idle-stop",
+                &request,
+            )),
+        "idle stop with two open session runs",
+    );
+    assert!(
+        rimz::store::idle_stop::read(store.paths()).is_empty(),
+        "the stop retires the session's request"
+    );
+    let newer_after = rimz::harness::run::load(store.paths(), &newer.run_id).unwrap();
+    let older_after = rimz::harness::run::load(store.paths(), &older.run_id).unwrap();
+    assert_eq!(
+        newer_after.status,
+        RunStatus::Completed,
+        "newer session run settles at rest: {newer_after:?}"
+    );
+    assert_ne!(
+        older_after.status,
+        RunStatus::Canceled,
+        "an idle stop must never cancel the older open session run: {older_after:?}"
+    );
+    let _ = process.kill();
+    let _ = process.wait();
+}
+
 /// An orphan whose run pane stays open is not stamped ended: the repair
 /// fails and the next sweep finds it again.
 #[test]

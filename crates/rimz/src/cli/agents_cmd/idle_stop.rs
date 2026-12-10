@@ -42,8 +42,7 @@ pub fn run_idle_stop(request: IdleStopHelperRequest, globals: &GlobalFlags) -> R
     // closes settles at rest, never canceled.
     let mut sessions = Vec::new();
     for target in std::iter::once(agent).chain(closing_with(&snapshot.agents, agent)) {
-        let Some(run) = stop_run(&ctx.store, target)?.filter(|run| !run.status.is_terminal())
-        else {
+        let Some(run) = stop_run(&ctx.store, target)? else {
             continue;
         };
         if run.lifecycle != rimz::store::run::RunLifecycle::Session {
@@ -79,6 +78,7 @@ pub fn run_idle_stop(request: IdleStopHelperRequest, globals: &GlobalFlags) -> R
         before_stop: Some(&settle_sessions),
         read: None,
         tab: TabClose::Never,
+        skip_run_cancel: true,
     };
     let Some(mut stops) = stop_resolved_with(&ctx, globals, &snapshot, &[agent], terms)? else {
         return Ok(());

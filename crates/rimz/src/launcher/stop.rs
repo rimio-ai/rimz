@@ -92,31 +92,33 @@ pub fn newest_run_for_agent(store: &Store, agent: &AgentState) -> Result<Option<
     newest_run_by_ref(store, agent.name.as_deref().unwrap_or(""), Some(agent))
 }
 
+fn run_matches_ref(record: &RunRecord, reference: &str, agent: Option<&AgentState>) -> bool {
+    if record.peer.is_some()
+        && let Some(agent) = agent
+    {
+        return record.matches_agent(agent);
+    }
+    if record.run_id.as_str() == reference || record.agent_name.as_deref() == Some(reference) {
+        return true;
+    }
+    if let Some(agent) = agent {
+        return record.kind == agent.kind
+            && (record.agent_id.as_ref() == Some(&agent.agent_id)
+                || agent
+                    .name
+                    .as_deref()
+                    .is_some_and(|name| record.agent_name.as_deref() == Some(name)));
+    }
+    false
+}
+
 pub fn newest_run_by_ref(
     store: &Store,
     reference: &str,
     agent: Option<&AgentState>,
 ) -> Result<Option<RunRecord>> {
     let mut records = crate::harness::run::list(store.paths())?;
-    records.retain(|record| {
-        if record.peer.is_some()
-            && let Some(agent) = agent
-        {
-            return record.matches_agent(agent);
-        }
-        if record.run_id.as_str() == reference || record.agent_name.as_deref() == Some(reference) {
-            return true;
-        }
-        if let Some(agent) = agent {
-            return record.kind == agent.kind
-                && (record.agent_id.as_ref() == Some(&agent.agent_id)
-                    || agent
-                        .name
-                        .as_deref()
-                        .is_some_and(|name| record.agent_name.as_deref() == Some(name)));
-        }
-        false
-    });
+    records.retain(|record| run_matches_ref(record, reference, agent));
     records.sort_by_key(|record| std::cmp::Reverse(record.started_at));
     Ok(records.into_iter().next())
 }
@@ -198,9 +200,25 @@ pub fn prepare_children_for_stop<'a>(
     (prepared, errors)
 }
 
-/// The supervised run a stop of `agent` settles, when it has one.
+/// The newest open non-peer supervised run a stop of `agent` settles, when it has one.
+/// Reads through `open_listing`, which skips the files the terminal-runs cache names.
 pub fn stop_run(store: &Store, agent: &AgentState) -> Result<Option<RunRecord>> {
-    Ok(newest_run_for_agent(store, agent)?.filter(|run| run.peer.is_none()))
+    let reference = agent.name.as_deref().unwrap_or("");
+    let mut records = crate::harness::run::open_listing(store.paths())?;
+    records
+        .retain(|record| record.peer.is_none() && run_matches_ref(record, reference, Some(agent)));
+    records.sort_by_key(|record| std::cmp::Reverse(record.started_at));
+    Ok(records.into_iter().next())
+}
+
+fn newest_subagent_run_for_agent(store: &Store, agent: &AgentState) -> Result<Option<RunRecord>> {
+    let reference = agent.name.as_deref().unwrap_or("");
+    let mut records = crate::harness::run::list(store.paths())?;
+    records.retain(|record| {
+        record.peer.is_none() && record.subagent && run_matches_ref(record, reference, Some(agent))
+    });
+    records.sort_by_key(|record| std::cmp::Reverse(record.started_at));
+    Ok(records.into_iter().next())
 }
 
 /// Stop every tree in `agents`, children before parents, closing each pane a fresh point-of-use
@@ -241,6 +259,9 @@ pub struct StopTerms<'a> {
     pub read: Option<HostingRead>,
     /// Which tab, if any, the stop closes with the panes it closes. A sidebar card key sets it.
     pub tab: TabClose,
+    /// Leave supervised runs untouched instead of cancelling them: an idle stop checks and
+    /// settles its own session runs ahead of the stop and never cancels a run.
+    pub skip_run_cancel: bool,
 }
 
 /// The tab close of [`StopTerms::tab`].
@@ -304,7 +325,10 @@ pub fn stop_resolved_with(
     if let Some(before_stop) = terms.before_stop {
         before_stop()?;
     }
-    let run_cancelled = match terms.run.filter(|run| !run.status.is_terminal()) {
+    let run_cancelled = match terms
+        .run
+        .filter(|run| !terms.skip_run_cancel && !run.status.is_terminal())
+    {
         Some(run) => {
             cancel_run(room.store, run)?;
             true
@@ -320,6 +344,7 @@ pub fn stop_resolved_with(
         tab: terms.tab,
         run: terms.run,
         run_cancelled,
+        skip_run_cancel: terms.skip_run_cancel,
         tracker: HashSet::new(),
     };
     stop_with_read(stopper, agents).map(Some)
@@ -407,6 +432,7 @@ pub fn stop_run_tree(
         tab: TabClose::Never,
         run: Some(run),
         run_cancelled: true,
+        skip_run_cancel: false,
         tracker: HashSet::new(),
     };
     Ok(stop_with_read(stopper, &[&agent])?.remove(0))
@@ -559,6 +585,7 @@ struct Stopper<'a> {
     tab: TabClose,
     run: Option<&'a RunRecord>,
     run_cancelled: bool,
+    skip_run_cancel: bool,
     tracker: HashSet<AgentKey>,
 }
 
@@ -754,10 +781,11 @@ impl Stopper<'_> {
         ending.holds_run = passed.is_some();
         ending.cancelled = match passed {
             Some(_) => self.run_cancelled,
+            None if self.skip_run_cancel => false,
             None => {
                 ending.run =
                     stop_run(store, agent).map_err(|err| format!("reading its runs: {err:#}"))?;
-                match ending.run.as_ref().filter(|run| !run.status.is_terminal()) {
+                match ending.run.as_ref() {
                     Some(run) => {
                         cancel_run(store, run).map_err(|err| format!("{err:#}"))?;
                         true
@@ -773,9 +801,27 @@ impl Stopper<'_> {
     }
 
     /// Record a stopped subagent run's end, once its ending is judged stopped.
+    ///
+    /// When `ending.run` is absent or is not a subagent run, a launched child may still have a
+    /// subagent run (for instance an already-terminal one) whose card end has not been recorded
+    /// yet; resolve its newest non-peer subagent run here after the close so terminal run files
+    /// stay off the pre-close path.
     fn stamp_end(&self, ending: &Ending) -> std::result::Result<(), String> {
-        let Some(run) = ending.run.as_ref().filter(|_| !ending.left_run) else {
+        if ending.left_run {
             return Ok(());
+        }
+        let resolved;
+        let run = match ending.run.as_ref() {
+            Some(run) if run.subagent => run,
+            _ if ending.session.is_launched_child() => {
+                resolved = newest_subagent_run_for_agent(self.room.store, &ending.session)
+                    .map_err(|err| format!("reading its runs: {err:#}"))?;
+                let Some(run) = resolved.as_ref() else {
+                    return Ok(());
+                };
+                run
+            }
+            _ => return Ok(()),
         };
         stamp_stopped_subagent_end(
             self.room.store,
@@ -871,11 +917,13 @@ impl Stopper<'_> {
                 .as_ref()
                 .is_none_or(|(closed, at)| closed != &pane_id || now >= *at + RECLOSE_AFTER)
             {
-                let _ = crate::harness::hibernate::thaw_pane(self.room.store, &pane_id)
+                crate::harness::hibernate::thaw_pane(self.room.store, &pane_id)
                     .map_err(|err| format!("{err:#}"))?;
                 if !self.fresh {
                     self.refresh()?;
                 } else if ending.holds_run {
+                    // A passed run's stop takes no hosting read after its target pick, and
+                    // only the store shows a fresh launch that resumed the session since.
                     let projection = self
                         .room
                         .store
@@ -1606,6 +1654,96 @@ mod tests {
                 .unwrap()
                 .map(|run| run.run_id),
             Some(record.run_id)
+        );
+    }
+
+    #[test]
+    fn stop_run_picks_older_open_run_under_newer_terminal_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = crate::ids::WorkspaceId::from_project_root(dir.path());
+        let paths = crate::disk::paths::StatePaths::under(id.clone(), dir.path()).unwrap();
+        let runtime = crate::disk::paths::RuntimePaths::under(id.clone(), dir.path()).unwrap();
+        let store = crate::Store::open(paths, runtime).unwrap();
+        let mut agent = AgentState::stub("claude", "sess", AgentStatus::Idle);
+        agent.name = Some("pet-sess".into());
+
+        let mut open = RunRecord::new(
+            id.clone(),
+            agent.kind.clone(),
+            PermissionMode::Auto,
+            "older open".into(),
+            dir.path().into(),
+        );
+        open.agent_id = Some(agent.agent_id.clone());
+        open.status = crate::store::run::RunStatus::Running;
+        open.started_at = jiff::Timestamp::from_second(1_000).unwrap();
+        crate::harness::run::create(store.paths(), &open).unwrap();
+
+        let mut terminal = RunRecord::new(
+            id,
+            agent.kind.clone(),
+            PermissionMode::Auto,
+            "newer terminal".into(),
+            dir.path().into(),
+        );
+        terminal.agent_id = Some(agent.agent_id.clone());
+        terminal.status = crate::store::run::RunStatus::Completed;
+        terminal.started_at = jiff::Timestamp::from_second(2_000).unwrap();
+        crate::harness::run::create(store.paths(), &terminal).unwrap();
+
+        assert_eq!(
+            stop_run(&store, &agent).unwrap().map(|run| run.run_id),
+            Some(open.run_id)
+        );
+    }
+
+    #[test]
+    fn stop_run_picks_older_open_run_under_newer_peer_run_and_leaves_peer_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = crate::ids::WorkspaceId::from_project_root(dir.path());
+        let paths = crate::disk::paths::StatePaths::under(id.clone(), dir.path()).unwrap();
+        let runtime = crate::disk::paths::RuntimePaths::under(id.clone(), dir.path()).unwrap();
+        let store = crate::Store::open(paths, runtime).unwrap();
+        let mut agent = AgentState::stub("codex", "sess", AgentStatus::Idle);
+        agent.name = Some("pet-sess".into());
+        agent.launch_id = Some("shared-launch".into());
+
+        let mut open = RunRecord::new(
+            id.clone(),
+            agent.kind.clone(),
+            PermissionMode::Auto,
+            "older open".into(),
+            dir.path().into(),
+        );
+        open.agent_id = Some(agent.agent_id.clone());
+        open.launch_id = Some("shared-launch".into());
+        open.status = crate::store::run::RunStatus::Running;
+        open.started_at = jiff::Timestamp::from_second(1_000).unwrap();
+        crate::harness::run::create(store.paths(), &open).unwrap();
+
+        let mut peer = RunRecord::new(
+            id,
+            agent.kind.clone(),
+            PermissionMode::Auto,
+            "newer peer".into(),
+            dir.path().into(),
+        );
+        peer.agent_id = Some(agent.agent_id.clone());
+        peer.peer = Some(crate::store::run::PeerRun {
+            launch_id: "shared-launch".into(),
+            opened_by: Vec::new(),
+        });
+        peer.status = crate::store::run::RunStatus::Running;
+        peer.started_at = jiff::Timestamp::from_second(2_000).unwrap();
+        crate::harness::run::create(store.paths(), &peer).unwrap();
+
+        assert_eq!(
+            stop_run(&store, &agent).unwrap().map(|run| run.run_id),
+            Some(open.run_id)
+        );
+        assert_eq!(
+            crate::harness::run::load(store.paths(), &peer.run_id).unwrap(),
+            peer
         );
     }
 }
