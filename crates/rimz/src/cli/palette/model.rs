@@ -900,8 +900,8 @@ impl PaletteState {
             let prev_frame = status.frame % spinner_len;
             let next_frame = frame % spinner_len;
             let prev_elapsed =
-                (status.elapsed >= Duration::from_secs(2)).then(|| status.elapsed.as_secs());
-            let next_elapsed = (elapsed >= Duration::from_secs(2)).then(|| elapsed.as_secs());
+                (status.elapsed >= Duration::from_secs(2)).then_some(status.elapsed.as_secs());
+            let next_elapsed = (elapsed >= Duration::from_secs(2)).then_some(elapsed.as_secs());
             status.elapsed = elapsed;
             status.frame = frame;
             return prev_frame != next_frame || prev_elapsed != next_elapsed;
