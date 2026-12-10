@@ -699,28 +699,285 @@ fn messages_and_wakes_hold_only_until_terminal() {
     }
 }
 
+struct TestRun(crate::store::run::RunRecord);
+
+impl TestRun {
+    fn new(
+        ws: &WorkspaceId,
+        kind: &AgentKind,
+        root: &Path,
+        status: crate::store::run::RunStatus,
+    ) -> Self {
+        let mut run = crate::store::run::RunRecord::new(
+            ws.clone(),
+            kind.clone(),
+            crate::agents::PermissionMode::Auto,
+            "work".into(),
+            root.into(),
+        );
+        run.status = status;
+        Self(run)
+    }
+
+    fn session(mut self) -> Self {
+        self.0.lifecycle = crate::store::run::RunLifecycle::Session;
+        self
+    }
+
+    fn workflow_pin(mut self) -> Self {
+        self.0.workflow_step = Some(crate::store::workflow_run::Pin {
+            run: crate::ids::WorkflowRunId::new(),
+            step: 1,
+            attempt: 1,
+        });
+        self
+    }
+
+    fn workflow_step(mut self, name: &str, launch_id: &str) -> Self {
+        self.0.report_to = crate::store::run::ReportTo::Nobody;
+        self.0.agent_name = Some(name.into());
+        self.0.launch_id = Some(launch_id.into());
+        self.workflow_pin()
+    }
+
+    fn kind(mut self, kind: &str) -> Self {
+        self.0.kind = AgentKind::new_unchecked(kind);
+        self
+    }
+
+    fn agent_id(mut self, id: impl Into<AgentSessionId>) -> Self {
+        self.0.agent_id = Some(id.into());
+        self
+    }
+
+    fn agent_name(mut self, name: &str) -> Self {
+        self.0.agent_name = Some(name.into());
+        self
+    }
+
+    fn launch_id(mut self, id: &str) -> Self {
+        self.0.launch_id = Some(id.into());
+        self
+    }
+
+    fn team(mut self, launch_id: &str, instance: &str) -> Self {
+        self.0.team = Some(crate::store::run::TeamRun {
+            launch_id: launch_id.into(),
+            instance: instance.parse().unwrap(),
+        });
+        self
+    }
+
+    fn peer(mut self, launch_id: &str) -> Self {
+        self.0.peer = Some(crate::store::run::PeerRun {
+            launch_id: launch_id.into(),
+            opened_by: Vec::new(),
+        });
+        self
+    }
+
+    fn keep(mut self) -> Self {
+        self.0.keep = true;
+        self
+    }
+
+    fn completed_at(mut self, secs: i64) -> Self {
+        self.0.completed_at = Some(jiff::Timestamp::from_second(secs).unwrap());
+        self
+    }
+
+    fn build(self) -> crate::store::run::RunRecord {
+        self.0
+    }
+}
+
 #[test]
 fn open_runs_hold_only_until_terminal() {
     use crate::store::run::{RunRecord, RunStatus};
-    for status in [RunStatus::Running, RunStatus::Completed] {
-        let (dir, store, agent, config, scope) = decision_fixture();
-        let mut run = RunRecord::new(
-            store.paths().workspace_id.clone(),
-            agent.kind.clone(),
-            crate::agents::PermissionMode::Auto,
-            "work".into(),
-            dir.path().into(),
-        );
-        run.agent_id = Some(agent.agent_id.clone());
-        run.status = status;
-        super::super::run::create(store.paths(), &run).unwrap();
-        let expected = if status.is_terminal() {
-            Verdict::Hibernate { idle_secs: 180 }
-        } else {
-            Verdict::Hold(Hold::OpenRun)
-        };
-        assert_eq!(decision(&store, &agent, &config, &scope, 1_180), expected);
+
+    type RunBuilder = fn(&mut AgentState, &Path, &WorkspaceId) -> Vec<RunRecord>;
+
+    let cases: [(&str, RunBuilder, Verdict); 9] = [
+        (
+            "turn_running_bound",
+            |agent, root, ws| {
+                vec![
+                    TestRun::new(ws, &agent.kind, root, RunStatus::Running)
+                        .agent_id(agent.agent_id.clone())
+                        .build(),
+                ]
+            },
+            Verdict::Hold(Hold::OpenRun),
+        ),
+        (
+            "turn_running_launch_id_only",
+            |agent, root, ws| {
+                agent.launch_id = Some("launch_turn".into());
+                vec![
+                    TestRun::new(ws, &agent.kind, root, RunStatus::Pending)
+                        .launch_id("launch_turn")
+                        .build(),
+                ]
+            },
+            Verdict::Hold(Hold::OpenRun),
+        ),
+        (
+            "turn_completed",
+            |agent, root, ws| {
+                vec![
+                    TestRun::new(ws, &agent.kind, root, RunStatus::Completed)
+                        .agent_id(agent.agent_id.clone())
+                        .build(),
+                ]
+            },
+            Verdict::Hibernate { idle_secs: 180 },
+        ),
+        (
+            "session_pending_workflow_launch_id_only",
+            |agent, root, ws| {
+                agent.name = Some("step".into());
+                agent.launch_id = Some("launch_step".into());
+                vec![
+                    TestRun::new(ws, &agent.kind, root, RunStatus::Pending)
+                        .session()
+                        .workflow_step("step", "launch_step")
+                        .build(),
+                ]
+            },
+            Verdict::Hibernate { idle_secs: 180 },
+        ),
+        (
+            "session_running_workflow_bound",
+            |agent, root, ws| {
+                agent.name = Some("step".into());
+                agent.launch_id = Some("launch_step".into());
+                vec![
+                    TestRun::new(ws, &agent.kind, root, RunStatus::Running)
+                        .session()
+                        .workflow_step("step", "launch_step")
+                        .agent_id(agent.agent_id.clone())
+                        .build(),
+                ]
+            },
+            Verdict::Hibernate { idle_secs: 180 },
+        ),
+        (
+            "session_running_cross_kind_rebound",
+            |agent, root, ws| {
+                agent.name = Some("step".into());
+                agent.launch_id = Some("launch_step".into());
+                vec![
+                    TestRun::new(ws, &agent.kind, root, RunStatus::Running)
+                        .kind("codex")
+                        .session()
+                        .workflow_step("step", "launch_step")
+                        .agent_id("prior-session")
+                        .build(),
+                ]
+            },
+            Verdict::Hibernate { idle_secs: 180 },
+        ),
+        (
+            "session_running_team_and_peer_matches",
+            |agent, root, ws| {
+                agent.launch_id = Some("launch_team".into());
+                vec![
+                    TestRun::new(ws, &agent.kind, root, RunStatus::Running)
+                        .session()
+                        .team("launch_team", "forge#feat-a")
+                        .build(),
+                    TestRun::new(ws, &agent.kind, root, RunStatus::Running)
+                        .session()
+                        .peer("launch_team")
+                        .build(),
+                ]
+            },
+            Verdict::Hibernate { idle_secs: 180 },
+        ),
+        (
+            "session_completed",
+            |agent, root, ws| {
+                agent.launch_id = Some("launch_step".into());
+                vec![
+                    TestRun::new(ws, &agent.kind, root, RunStatus::Completed)
+                        .session()
+                        .launch_id("launch_step")
+                        .agent_id(agent.agent_id.clone())
+                        .build(),
+                ]
+            },
+            Verdict::Hibernate { idle_secs: 180 },
+        ),
+        (
+            "session_plus_open_turn",
+            |agent, root, ws| {
+                agent.launch_id = Some("launch_step".into());
+                vec![
+                    TestRun::new(ws, &agent.kind, root, RunStatus::Running)
+                        .session()
+                        .launch_id("launch_step")
+                        .workflow_pin()
+                        .build(),
+                    TestRun::new(ws, &agent.kind, root, RunStatus::Running)
+                        .peer("launch_step")
+                        .build(),
+                ]
+            },
+            Verdict::Hold(Hold::OpenRun),
+        ),
+    ];
+
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
+    for (name, build_runs, want) in cases {
+        let (dir, store, mut agent, config, scope) = decision_fixture();
+        for run in build_runs(&mut agent, dir.path(), &store.paths().workspace_id) {
+            super::super::run::create(store.paths(), &run).unwrap();
+        }
+        actual.push((name, decision(&store, &agent, &config, &scope, 1_180)));
+        expected.push((name, want));
     }
+    assert_eq!(actual, expected);
+
+    let (dir, store, mut agent, config, scope) = decision_fixture();
+    agent.launch_id = Some("launch_deepen".into());
+    let session_run = TestRun::new(
+        &store.paths().workspace_id,
+        &agent.kind,
+        dir.path(),
+        RunStatus::Running,
+    )
+    .session()
+    .launch_id("launch_deepen")
+    .build();
+    super::super::run::create(store.paths(), &session_run).unwrap();
+    crate::store::hibernate::record(
+        store.paths(),
+        crate::store::hibernate::Entry {
+            kind: agent.kind.clone(),
+            agent_id: agent.agent_id.clone(),
+            pane_id: "tmux:%3".parse().unwrap(),
+            scope: scope.scope.as_ref().unwrap().as_path().to_owned(),
+            provider_pid: scope.provider_pid,
+            frozen_at: jiff::Timestamp::from_second(1_180).unwrap(),
+            anon_at_freeze: 600,
+            step: 0,
+            wake_error: None,
+            reclaimed_bytes: 300,
+            stage: crate::store::hibernate::Stage::Swap,
+            unloaded_at: None,
+            wrapper_pid: None,
+            wrapper_start: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        decision(&store, &agent, &config, &scope, 1_180 + 1_800),
+        Verdict::Deepen {
+            step: 1,
+            idle_secs: 1_980,
+        }
+    );
 }
 
 #[test]
@@ -1758,32 +2015,251 @@ fn unload_eligibility_enforces_every_choice_8_hold_and_resumability_refusal() {
         .unwrap();
     assert_eq!(check(&base, &config, false, &pane), Hold::Message);
 
-    // Supervised run holds with Hold::SupervisedRun (even when terminal/kept).
-    let mut run = crate::store::run::RunRecord::new(
-        id,
-        base.kind.clone(),
-        crate::agents::PermissionMode::Auto,
-        "work".into(),
-        project.clone(),
-    );
-    run.agent_id = Some(base.agent_id.clone());
-    run.status = crate::store::run::RunStatus::Completed;
-    run.keep = true;
+    use crate::store::run::RunStatus;
+    let run = TestRun::new(&id, &base.kind, &project, RunStatus::Completed)
+        .agent_id(base.agent_id.clone())
+        .keep()
+        .build();
     crate::harness::run::create(store.paths(), &run).unwrap();
     let mut other = base.clone();
     other.agent_id = "native-session-2".into();
-    let mut run2 = crate::store::run::RunRecord::new(
-        store.paths().workspace_id.clone(),
-        other.kind.clone(),
-        crate::agents::PermissionMode::Auto,
-        "work".into(),
-        project.clone(),
-    );
-    run2.agent_id = Some(other.agent_id.clone());
-    run2.status = crate::store::run::RunStatus::Completed;
-    run2.keep = true;
+    let run2 = TestRun::new(
+        &store.paths().workspace_id,
+        &other.kind,
+        &project,
+        RunStatus::Completed,
+    )
+    .agent_id(other.agent_id.clone())
+    .keep()
+    .build();
     crate::harness::run::create(store.paths(), &run2).unwrap();
     assert_eq!(check(&other, &config, false, &pane), Hold::SupervisedRun);
+
+    type UnloadRunBuilder =
+        fn(&mut AgentState, &Path, &WorkspaceId) -> Vec<crate::store::run::RunRecord>;
+    let cleared = Hold::ResumePreflight {
+        reason: "passed run holds".to_owned(),
+    };
+    let run_cases: [(&str, UnloadRunBuilder, Hold); 11] = [
+        (
+            "open_session_bound",
+            |agent, root, ws| {
+                agent.name = Some("step".into());
+                agent.launch_id = Some("launch_step".into());
+                vec![
+                    TestRun::new(ws, &agent.kind, root, RunStatus::Running)
+                        .session()
+                        .workflow_step("step", "launch_step")
+                        .agent_id(agent.agent_id.clone())
+                        .build(),
+                ]
+            },
+            Hold::SupervisedRun,
+        ),
+        (
+            "open_session_launch_id_only",
+            |agent, root, ws| {
+                agent.name = Some("step".into());
+                agent.launch_id = Some("launch_step".into());
+                vec![
+                    TestRun::new(ws, &agent.kind, root, RunStatus::Pending)
+                        .session()
+                        .workflow_step("step", "launch_step")
+                        .build(),
+                ]
+            },
+            Hold::SupervisedRun,
+        ),
+        (
+            "open_session_rebound_cross_kind",
+            |agent, root, ws| {
+                agent.name = Some("step".into());
+                agent.launch_id = Some("launch_step".into());
+                vec![
+                    TestRun::new(ws, &agent.kind, root, RunStatus::Running)
+                        .kind("codex")
+                        .session()
+                        .launch_id("launch_step")
+                        .agent_id("prior-session")
+                        .build(),
+                ]
+            },
+            Hold::SupervisedRun,
+        ),
+        (
+            "open_session_team_launch_id",
+            |agent, root, ws| {
+                agent.launch_id = Some("launch_team".into());
+                vec![
+                    TestRun::new(ws, &agent.kind, root, RunStatus::Running)
+                        .session()
+                        .team("launch_team", "forge#feat-b")
+                        .build(),
+                ]
+            },
+            Hold::SupervisedRun,
+        ),
+        (
+            "open_session_peer_launch_id",
+            |agent, root, ws| {
+                agent.launch_id = Some("launch_peer".into());
+                vec![
+                    TestRun::new(ws, &agent.kind, root, RunStatus::Running)
+                        .session()
+                        .peer("launch_peer")
+                        .build(),
+                ]
+            },
+            Hold::SupervisedRun,
+        ),
+        (
+            "open_turn_run",
+            |agent, root, ws| {
+                agent.launch_id = Some("launch_turn".into());
+                vec![
+                    TestRun::new(ws, &agent.kind, root, RunStatus::Running)
+                        .launch_id("launch_turn")
+                        .agent_id(agent.agent_id.clone())
+                        .build(),
+                ]
+            },
+            Hold::OpenRun,
+        ),
+        (
+            "open_turn_and_open_session",
+            |agent, root, ws| {
+                agent.launch_id = Some("launch_both".into());
+                vec![
+                    TestRun::new(ws, &agent.kind, root, RunStatus::Running)
+                        .session()
+                        .launch_id("launch_both")
+                        .build(),
+                    TestRun::new(ws, &agent.kind, root, RunStatus::Running)
+                        .peer("launch_both")
+                        .build(),
+                ]
+            },
+            Hold::OpenRun,
+        ),
+        (
+            "terminal_kept_stamped_launch_id",
+            |agent, root, ws| {
+                agent.launch_id = Some("launch_kept".into());
+                vec![
+                    TestRun::new(ws, &agent.kind, root, RunStatus::Completed)
+                        .launch_id("launch_kept")
+                        .agent_id("prior-session")
+                        .keep()
+                        .build(),
+                ]
+            },
+            Hold::SupervisedRun,
+        ),
+        (
+            "terminal_session_unkept",
+            |agent, root, ws| {
+                agent.launch_id = Some("launch_done".into());
+                vec![
+                    TestRun::new(ws, &agent.kind, root, RunStatus::Completed)
+                        .session()
+                        .launch_id("launch_done")
+                        .agent_id(agent.agent_id.clone())
+                        .build(),
+                ]
+            },
+            cleared.clone(),
+        ),
+        (
+            "open_session_other_launch_namesake",
+            |agent, root, ws| {
+                agent.name = Some("step".into());
+                agent.launch_id = Some("launch_mine".into());
+                vec![
+                    TestRun::new(ws, &agent.kind, root, RunStatus::Running)
+                        .session()
+                        .launch_id("launch_other")
+                        .agent_name("step")
+                        .build(),
+                ]
+            },
+            cleared.clone(),
+        ),
+        (
+            "terminal_kept_unstamped_earlier_namesake",
+            |agent, root, ws| {
+                agent.name = Some("step".into());
+                agent.registered_at = Some(jiff::Timestamp::from_second(1_000).unwrap());
+                vec![
+                    TestRun::new(ws, &agent.kind, root, RunStatus::Completed)
+                        .agent_id("earlier-session")
+                        .agent_name("step")
+                        .completed_at(900)
+                        .keep()
+                        .build(),
+                ]
+            },
+            cleared,
+        ),
+    ];
+
+    let mut actual_runs = Vec::new();
+    let mut expected_runs = Vec::new();
+    for (name, build_runs, want) in run_cases {
+        let case_dir = tempfile::tempdir().unwrap();
+        let case_project = case_dir.path().join("project");
+        std::fs::create_dir_all(&case_project).unwrap();
+        let case_id = WorkspaceId::from_project_root(&case_project);
+        let case_paths =
+            crate::StatePaths::under(case_id.clone(), &case_dir.path().join("state")).unwrap();
+        let case_runtime =
+            crate::RuntimePaths::under(case_id.clone(), &case_dir.path().join("rt")).unwrap();
+        let case_store = Store::open(case_paths, case_runtime).unwrap();
+        let case_transcript = case_dir.path().join("session.jsonl");
+        std::fs::write(&case_transcript, "{\"type\":\"turn\"}\n").unwrap();
+        let case_sock_path = case_store
+            .runtime_paths()
+            .wrapper_control_socket_path(&pane);
+        std::fs::create_dir_all(case_sock_path.parent().unwrap()).unwrap();
+        let _case_sock = UnixDatagram::bind(&case_sock_path).unwrap();
+
+        let mut agent = AgentState::seed(
+            AgentKind::new_unchecked("claude"),
+            "native-run-case".into(),
+            crate::agents::AgentStatus::Idle,
+            jiff::Timestamp::from_second(1_000).unwrap(),
+        );
+        agent.turn_ended_at = Some(agent.last_activity);
+        agent.worktree_path = Some(case_project.display().to_string());
+        agent.transcript_path = Some(case_transcript.display().to_string());
+        for run in build_runs(&mut agent, &case_project, &case_id) {
+            crate::harness::run::create(case_store.paths(), &run).unwrap();
+        }
+        let target = HibernateTarget {
+            agent: &agent,
+            pane_id: &pane,
+            root_pid: std::process::id(),
+            focused: false,
+            project_root: &case_project,
+            label: "@agent",
+            replay_refusal: Some("passed run holds"),
+        };
+        let outcome = hibernate_agent(
+            &case_store,
+            &target,
+            &config,
+            RequestedStage::Unload,
+            false,
+            || Ok(Some((agent.clone(), false))),
+        )
+        .unwrap();
+        let got = match outcome {
+            HibernateOutcome::Refused(hold) => hold,
+            HibernateOutcome::Entered(stage) => panic!("{name}: expected refusal, got {stage:?}"),
+        };
+        actual_runs.push((name, got));
+        expected_runs.push((name, want));
+    }
+    assert_eq!(actual_runs, expected_runs);
 }
 
 #[test]
@@ -2542,6 +3018,238 @@ fn refused_automatic_unload_falls_through_to_swap_until_the_next_rest() {
         Some(ProducerAction::Unload),
         "a new rest tries the unload again"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn open_session_run_refuses_automatic_unload_as_supervised_run_and_freezes_in_same_request() {
+    use crate::harness::assist_log::Assist;
+    use crate::proc::cgroup::ReclaimReport;
+    use crate::store::hibernate::Stage;
+    use crate::store::run::{ReportTo, RunLifecycle, RunRecord, RunStatus};
+    use crate::store::workflow_run::Pin;
+    use std::os::unix::net::UnixDatagram;
+
+    let run_case = |lifecycle: RunLifecycle| {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let id = WorkspaceId::from_project_root(&project);
+        let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
+        let runtime = crate::RuntimePaths::under(id.clone(), &dir.path().join("rt")).unwrap();
+        let store = Store::open(paths.clone(), runtime.clone()).unwrap();
+        let pane: PaneId = "tmux:%12".parse().unwrap();
+        let transcript = dir.path().join("session.jsonl");
+        std::fs::write(&transcript, "{\"type\":\"turn\"}\n").unwrap();
+
+        let sock_path = runtime.wrapper_control_socket_path(&pane);
+        std::fs::create_dir_all(sock_path.parent().unwrap()).unwrap();
+        let _sock = UnixDatagram::bind(&sock_path).unwrap();
+
+        let uid = nix::unistd::Uid::current().as_raw();
+        let scope = ScopePath::from_cgroup(
+            dir.path(),
+            &format!(
+                "0::/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{}step.scope",
+                scope_prefix(&id)
+            ),
+        )
+        .unwrap();
+        std::fs::create_dir_all(scope.as_path()).unwrap();
+        std::fs::write(scope.as_path().join("cgroup.freeze"), "0").unwrap();
+        std::fs::write(scope.as_path().join("cgroup.events"), "frozen 1\n").unwrap();
+        std::fs::write(
+            scope.as_path().join("memory.stat"),
+            "anon 600\nfile 20\nworkingset_refault_anon 0\nworkingset_refault_file 0\n",
+        )
+        .unwrap();
+
+        let admission = Admission {
+            available: true,
+            reason: None,
+            unload_available: true,
+            unload_reason: None,
+        };
+        admission.publish(&runtime).unwrap();
+
+        let now = jiff::Timestamp::now();
+        let rested = now - std::time::Duration::from_secs(7 * 3600);
+        let mut agent = AgentState::seed(
+            AgentKind::new_unchecked("claude"),
+            "native-session-step".into(),
+            crate::agents::AgentStatus::Idle,
+            rested,
+        );
+        agent.name = Some("step".into());
+        agent.launch_id = Some("launch_step".into());
+        agent.turn_ended_at = Some(rested);
+        agent.worktree_path = Some(project.display().to_string());
+        agent.transcript_path = Some(transcript.display().to_string());
+
+        let mut run = RunRecord::new(
+            id.clone(),
+            agent.kind.clone(),
+            crate::agents::PermissionMode::Auto,
+            "work".into(),
+            project.clone(),
+        );
+        run.lifecycle = lifecycle;
+        run.report_to = ReportTo::Nobody;
+        run.agent_name = Some("step".into());
+        run.launch_id = Some("launch_step".into());
+        run.workflow_step = Some(Pin {
+            run: crate::ids::WorkflowRunId::new(),
+            step: 1,
+            attempt: 1,
+        });
+        run.status = RunStatus::Running;
+        crate::harness::run::create(&paths, &run).unwrap();
+
+        let mut snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+            id.clone(),
+            vec![agent.clone()],
+            now,
+        );
+        snapshot.project_root = Some(project.clone());
+        std::sync::Arc::make_mut(&mut snapshot.agent_panes).push(
+            crate::store::snapshot::PaneAgent {
+                checkout: None,
+                root_lane: false,
+                lane: None,
+                kind: agent.kind.clone(),
+                kind_ordinal: None,
+                name: agent.name.clone(),
+                name_explicit: false,
+                profile: None,
+                role: None,
+                channel: None,
+                agent_id: Some(agent.agent_id.clone()),
+                pane_id: pane.clone(),
+                pane_pid: Some(std::process::id()),
+                worktree_path: None,
+                worktree_branch: None,
+            },
+        );
+        let request = HibernateHelperRequest {
+            workspace_id: id,
+            kind: agent.kind.clone(),
+            agent_id: agent.agent_id.clone(),
+            pane_id: pane.clone(),
+            label: "@step".into(),
+            root_pid: std::process::id(),
+            idle_secs: 7 * 3600,
+        };
+        let mut config = MachineConfig::default();
+        config.agents.hibernate.after = "1m".into();
+        config.agents.hibernate.deep_after = "2m".into();
+        config.agents.hibernate.unload_after = "6h".into();
+
+        let probe_scope = scope.clone();
+        let mut assists = Vec::new();
+        execute::run_request_with_swap(
+            &store,
+            Some(&project),
+            &snapshot,
+            &request,
+            &config,
+            None,
+            || Ok(snapshot.clone()),
+            |record| assists.push(record),
+            |_, _, _, focused| ScopeView {
+                scope: Some(probe_scope.clone()),
+                provider_pid: 42,
+                members: vec![42],
+                parents: [(42, ("claude".into(), 1))].into(),
+                focused,
+            },
+            |_, _| {
+                Ok(ReclaimReport {
+                    before: 400,
+                    after: 100,
+                })
+            },
+        )
+        .unwrap();
+
+        let frozen_flag = std::fs::read_to_string(scope.as_path().join("cgroup.freeze")).unwrap();
+        let entries = crate::store::hibernate::read(&paths);
+        let fire_record =
+            read_fire_record(&fire_record_path(&runtime, &agent.kind, &agent.agent_id));
+        let policy = Policy::lenient(&config, &SeatPolicy::default());
+        let next_plan = plan_agent_action(
+            &agent,
+            &[],
+            entries.first(),
+            &pane,
+            false,
+            &policy,
+            &admission,
+            &runtime,
+            now + std::time::Duration::from_secs(60 * 60),
+        );
+        (assists, frozen_flag, entries, fire_record, next_plan)
+    };
+
+    let (assists, frozen_flag, entries, fire_record, next_plan) = run_case(RunLifecycle::Session);
+    assert_eq!(
+        assists.len(),
+        2,
+        "expected SupervisedRun hold then freeze: {assists:?}"
+    );
+    assert!(
+        matches!(
+            &assists[0].assist,
+            Assist::Hibernate {
+                frozen: false,
+                unloaded: false,
+                reclaimed_bytes: None,
+                hold: Some(reason),
+                error: None,
+                ..
+            } if reason == &Hold::SupervisedRun.reason()
+        ),
+        "first assist must record SupervisedRun: {assists:?}"
+    );
+    assert!(
+        matches!(
+            &assists[1].assist,
+            Assist::Hibernate {
+                frozen: true,
+                unloaded: false,
+                reclaimed_bytes: Some(300),
+                hold: None,
+                error: None,
+                ..
+            }
+        ),
+        "second assist must record the swap freeze: {assists:?}"
+    );
+    assert!(
+        fire_record.unload_refused_at.is_some(),
+        "unload refusal timestamp must be recorded"
+    );
+    assert_eq!(fire_record.hold, None);
+    assert_eq!(frozen_flag, "1");
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0].stage(), Stage::Swap);
+    assert_eq!(entries[0].step, 0);
+    assert_eq!(entries[0].reclaimed_bytes, 300);
+    assert_eq!(entries[0].anon_at_freeze, 600);
+    assert_eq!(
+        next_plan,
+        Some(ProducerAction::Swap(SwapAction::Deepen { step: 1 })),
+        "after SupervisedRun refusal and freeze, the next due pass deepens instead of retrying unload"
+    );
+
+    let (turn_assists, turn_frozen_flag, turn_entries, turn_fire_record, _) =
+        run_case(RunLifecycle::Turn);
+    assert!(
+        turn_assists.is_empty(),
+        "open Turn run refuses silently as OpenRun without SupervisedRun or freeze: {turn_assists:?}"
+    );
+    assert_eq!(turn_fire_record.unload_refused_at, None);
+    assert_eq!(turn_frozen_flag, "0");
+    assert!(turn_entries.is_empty(), "{turn_entries:?}");
 }
 
 #[cfg(unix)]

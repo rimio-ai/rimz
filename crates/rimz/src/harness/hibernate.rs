@@ -510,7 +510,7 @@ pub(super) fn swap_holds(
         return Ok(Some(hold));
     }
     let messages = store.list_messages()?;
-    let runs = super::run::list(store.paths())?;
+    let runs = super::run::listing(store.paths())?;
     if let Some(hold) = super::idle_stop::debt(store, &messages, &runs, agent)? {
         return Ok(Some(shared_hold(hold)));
     }
