@@ -218,6 +218,38 @@ fn tighten_refuses_parse_failures_and_missing_paths_name_config_line() {
 }
 
 #[test]
+fn ratchet_refuses_parse_failures_through_run_and_gate_entry() {
+    let root = fixture_root();
+    fs::write(root.path().join("src/lib.rs"), "mod broken;\nmod also;\n").unwrap();
+    fs::write(root.path().join("src/broken.rs"), "fn broken(").unwrap();
+    fs::write(root.path().join("src/also.rs"), "pub fn ok() {}\n").unwrap();
+    let path = root.path().join(TARGET_FILE);
+    let raw = "version = 5\nlayers = []\n[[module]]\npath = 'src/broken.rs'\nsurface-budget = 10\n[[module]]\npath = 'src/also.rs'\nsurface-budget = 10\n";
+    fs::write(&path, raw).unwrap();
+
+    for result in [
+        run(root.path(), &["--ratchet".into()]),
+        ratchet(root.path()),
+    ] {
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.contains("atlas conform --ratchet cannot measure configured rules"),
+            "{error}"
+        );
+        assert!(error.contains("src/broken.rs"), "{error}");
+        assert!(error.contains("Repair the file, then rerun."), "{error}");
+    }
+    // Report mode keeps reporting parse failures rather than bailing.
+    run(root.path(), &[]).unwrap();
+
+    fs::write(root.path().join("src/also.rs"), "struct Broken {").unwrap();
+    let error = ratchet(root.path()).unwrap_err().to_string();
+    assert!(error.contains("src/also.rs"), "{error}");
+    assert!(error.contains("src/broken.rs"), "{error}");
+    assert!(error.contains("Repair the files, then rerun."), "{error}");
+}
+
+#[test]
 fn stranglers_exclude_directory_entry_and_keep_file_scope_exact() {
     let root = fixture_root();
     fs::create_dir(root.path().join("src/feature")).unwrap();

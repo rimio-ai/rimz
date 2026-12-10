@@ -11,12 +11,12 @@ use super::target::{self, TARGET_FILE, Target};
 const USAGE: &str = "cargo xtask atlas conform [--ratchet|--tighten] [--only <path>]...
 
 Compares the working tree with root refactor-target.toml. `--ratchet` fails when
-current values exceed budgets or a dependency is outside its admission list.
-`--tighten` lowers budgets and baselines in place and removes unused dependency
-admissions; it never raises them. Comments and untouched rules are preserved.
-A missing target passes; --only with no target fails.
+covered files fail to parse, current values exceed budgets, or a dependency is
+outside its admission list. `--tighten` lowers budgets and baselines in place and
+removes unused dependency admissions; it never raises them. Comments and untouched
+rules are preserved. A missing target passes; --only with no target fails.
 
-  --ratchet  fail on regressions (the checks/gate mode)
+  --ratchet  fail on parse failures or regressions (the checks/gate mode)
   --tighten  lower budgets/baselines and remove unused admissions
   --only <path>  with --tighten: only the rules at this path (repeatable)";
 
@@ -124,22 +124,7 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
         }
         Mode::Ratchet => enforce(&report),
         Mode::Tighten => {
-            if !report.parse_failure_paths.is_empty() {
-                bail!(
-                    "atlas conform --tighten cannot measure configured rules while these files do not parse:\n  {}\n\nRepair the {}, then tighten.",
-                    report
-                        .parse_failure_paths
-                        .iter()
-                        .map(|path| path.display().to_string())
-                        .collect::<Vec<_>>()
-                        .join("\n  "),
-                    if report.parse_failure_paths.len() == 1 {
-                        "file"
-                    } else {
-                        "files"
-                    }
-                );
-            }
+            refuse_parse_failures("--tighten", "tighten", &report.parse_failure_paths)?;
             tighten(&mut target, &report, &args.only);
             target::write(&target_path, &target)?;
             println!("tightened {}", target_path.display());
@@ -341,7 +326,23 @@ fn dependency_sites(
         .collect()
 }
 
+fn refuse_parse_failures(flag: &str, next: &str, paths: &[PathBuf]) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "atlas conform {flag} cannot measure configured rules while these files do not parse:\n  {}\n\nRepair the {}, then {next}.",
+        paths
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n  "),
+        if paths.len() == 1 { "file" } else { "files" }
+    )
+}
+
 fn enforce(report: &Report) -> Result<()> {
+    refuse_parse_failures("--ratchet", "rerun", &report.parse_failure_paths)?;
     if report.regressions() == 0 {
         return Ok(());
     }
