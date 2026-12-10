@@ -140,7 +140,7 @@ fn diff_report_fixture() -> Report {
         surface,
         dependencies,
         internal,
-        interface: vec![InterfaceRow {
+        interface: Some(vec![InterfaceRow {
             from: "a".to_owned(),
             to: "outside".to_owned(),
             base: 1,
@@ -148,7 +148,7 @@ fn diff_report_fixture() -> Report {
             base_heaviest: None,
             current_heaviest: Some("a::f".to_owned()),
             moved: true,
-        }],
+        }]),
         files: Files {
             inside: vec!["src/a.rs".into()],
             outside: vec!["README.md".into()],
@@ -157,7 +157,7 @@ fn diff_report_fixture() -> Report {
         evidence: Evidence {
             base_parse_failures: Vec::new(),
             current_parse_failures: vec!["src/a.rs".into()],
-            newly_unresolved: Vec::new(),
+            newly_unresolved: Some(Vec::new()),
         },
         expectations: vec![ExpectationRow {
             assertion: "production".to_owned(),
@@ -473,7 +473,7 @@ fn diff_expect_requires_call_site_shrink() {
             ..ExpectationChecks::default()
         },
         &[],
-        true,
+        &measured_evidence(),
     );
 
     assert!(!rows[1].landed);
@@ -498,7 +498,7 @@ fn diff_expect_enforces_negative_sloc_budget() {
                 ..ExpectationChecks::default()
             },
             &[],
-            true,
+            &measured_evidence(),
         )[0]
         .landed
     };
@@ -526,7 +526,7 @@ fn diff_expect_positive_module_ceiling_accepts_falling_esc() {
             ..ExpectationChecks::default()
         },
         &[],
-        true,
+        &measured_evidence(),
     );
 
     assert!(rows.iter().any(|row| row.assertion == "module narrowing"));
@@ -561,7 +561,7 @@ fn diff_expect_positive_module_ceiling_rejects_no_falling_esc() {
                 ..ExpectationChecks::default()
             },
             &[],
-            true,
+            &measured_evidence(),
         );
         let row = rows
             .iter()
@@ -592,7 +592,13 @@ fn diff_expect_positive_module_ceiling_rejects_no_falling_esc() {
 fn diff_expect_positive_seam_ceiling_needs_no_falling_esc() {
     let mut contract = contract(2);
     contract.kind = PassKind::Seam;
-    let rows = expectation_rows(&contract, 2, ExpectationChecks::default(), &[], true);
+    let rows = expectation_rows(
+        &contract,
+        2,
+        ExpectationChecks::default(),
+        &[],
+        &measured_evidence(),
+    );
 
     assert!(!rows.iter().any(|row| row.assertion == "module narrowing"));
     assert!(rows.iter().all(|row| row.landed));
@@ -602,7 +608,13 @@ fn diff_expect_positive_seam_ceiling_needs_no_falling_esc() {
 fn diff_expect_positive_tooling_ceiling_needs_no_falling_esc() {
     let mut contract = contract(160);
     contract.kind = PassKind::Tooling;
-    let rows = expectation_rows(&contract, 160, ExpectationChecks::default(), &[], true);
+    let rows = expectation_rows(
+        &contract,
+        160,
+        ExpectationChecks::default(),
+        &[],
+        &measured_evidence(),
+    );
 
     assert!(!rows.iter().any(|row| row.assertion == "module narrowing"));
     assert!(rows.iter().all(|row| row.landed));
@@ -629,7 +641,7 @@ fn diff_expect_rejects_esc_excess() {
             ..ExpectationChecks::default()
         },
         &[],
-        true,
+        &measured_evidence(),
     );
     let row = rows
         .iter()
@@ -662,7 +674,7 @@ fn diff_expect_rejects_still_defined_delete_item() {
             ..ExpectationChecks::default()
         },
         &[],
-        true,
+        &measured_evidence(),
     );
     let row = rows
         .iter()
@@ -695,7 +707,7 @@ fn diff_expect_rejects_unmoved_rehome_item() {
             ..ExpectationChecks::default()
         },
         &[],
-        true,
+        &measured_evidence(),
     );
     let row = rows
         .iter()
@@ -728,7 +740,7 @@ fn diff_expect_accepts_moved_rehome_item() {
             ..ExpectationChecks::default()
         },
         &[],
-        true,
+        &measured_evidence(),
     );
     let row = rows
         .iter()
@@ -767,7 +779,7 @@ fn diff_expect_lists_every_site_of_a_rehome_defined_twice() {
             ..ExpectationChecks::default()
         },
         &[],
-        true,
+        &measured_evidence(),
     );
     let row = rows
         .iter()
@@ -806,7 +818,7 @@ fn diff_expect_rejects_dependency_excess() {
             ..ExpectationChecks::default()
         },
         &[],
-        true,
+        &measured_evidence(),
     );
     let row = rows
         .iter()
@@ -842,7 +854,7 @@ fn diff_expect_accepts_dependency_within_max() {
             ..ExpectationChecks::default()
         },
         &[],
-        true,
+        &measured_evidence(),
     );
     let row = rows
         .iter()
@@ -908,7 +920,7 @@ fn diff_expect_rejects_changes_outside_paths() {
             ..ExpectationChecks::default()
         },
         &outside,
-        true,
+        &measured_evidence(),
     );
 
     assert_eq!(outside, [PathBuf::from("README.md")]);
@@ -964,6 +976,19 @@ fn contract_assembly_treats_a_base_only_missing_endpoint_as_zero() {
             .to_string()
             .contains("atlas diff contract assembly.to")
     );
+    let mut no_refs = facts;
+    no_refs.references = None;
+    let present = AssemblyExpectation {
+        from: "caller".to_owned(),
+        to: "caller".to_owned(),
+        max_items: 1,
+    };
+    assert!(
+        contract_assembly(root.path(), &no_refs, &present, false)
+            .unwrap_err()
+            .to_string()
+            .contains("requires SCIP references")
+    );
 }
 
 #[test]
@@ -995,7 +1020,8 @@ fn declaration_only_mod_never_becomes_newly_unresolved() {
     assert!(
         evidence(&base, &current, &paths)
             .newly_unresolved
-            .is_empty()
+            .as_deref()
+            .is_some_and(<[_]>::is_empty)
     );
 }
 
@@ -1105,7 +1131,7 @@ fn cx_rows_round_caps_and_report_absence_and_missing_metrics() {
                 ..Default::default()
             },
             &[],
-            true,
+            &measured_evidence(),
         );
         let row = rows
             .iter()
@@ -1221,7 +1247,7 @@ fn bin_to_lib_rehome_lands() {
             ..Default::default()
         },
         &[],
-        true,
+        &measured_evidence(),
     );
     assert!(
         rows.iter()
@@ -1385,8 +1411,16 @@ fn contract_assembly_from_an_ancestor_skips_the_targets_own_functions() {
     );
 }
 
+fn measured_evidence() -> Evidence {
+    Evidence {
+        base_parse_failures: Vec::new(),
+        current_parse_failures: Vec::new(),
+        newly_unresolved: Some(Vec::new()),
+    }
+}
+
 fn rows_for(checks: ExpectationChecks<'_>) -> Vec<ExpectationRow> {
-    expectation_rows(&contract(0), 0, checks, &[], true)
+    expectation_rows(&contract(0), 0, checks, &[], &measured_evidence())
 }
 
 fn row<'a>(rows: &'a [ExpectationRow], assertion: &str) -> &'a ExpectationRow {
@@ -1655,5 +1689,260 @@ fn logic_rehome_to_a_new_owner_measures_zero_at_base() {
         row.detail.ends_with("harness 0 → 50 (+50)"),
         "{}",
         row.detail
+    );
+}
+
+fn git_in(root: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn git_commit_in(root: &Path, message: &str) -> String {
+    git_in(root, &["add", "-A"]);
+    git_in(
+        root,
+        &[
+            "-c",
+            "user.name=Atlas Test",
+            "-c",
+            "user.email=atlas@example.invalid",
+            "commit",
+            "--quiet",
+            "-m",
+            message,
+        ],
+    );
+    git_in(root, &["rev-parse", "HEAD"])
+}
+
+fn git_diff_fixture() -> (tempfile::TempDir, String) {
+    let root = tempfile::tempdir().unwrap();
+    git_in(root.path(), &["init", "--quiet"]);
+    fs::create_dir(root.path().join("src")).unwrap();
+    fs::write(
+        root.path().join("Cargo.toml"),
+        "[package]\nname = \"probe\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    fs::write(root.path().join("src/lib.rs"), "mod caller;\nmod store;\n").unwrap();
+    fs::write(root.path().join("src/caller.rs"), "fn call() {}\n").unwrap();
+    fs::write(root.path().join("src/store.rs"), "pub fn open() {}\n").unwrap();
+    let base = git_commit_in(root.path(), "base");
+    (root, base)
+}
+
+#[test]
+fn diff_run_validates_before_scip_orders_base_first_and_skips_scip_without_assembly() {
+    let (root, base) = git_diff_fixture();
+    let contracts = tempfile::tempdir().unwrap();
+
+    // Unresolvable base fails before SCIP touches Cargo.lock.
+    let bad_base = run(
+        root.path(),
+        &["--base", "no-such-ref", "--path", "src"].map(String::from),
+    )
+    .unwrap_err();
+    let bad_base_text = format!("{bad_base:#}");
+    assert!(
+        !bad_base_text.contains("Cargo.lock"),
+        "expected base-resolution failure before SCIP, got: {bad_base_text}"
+    );
+
+    // Invalid contract fails validation before SCIP touches Cargo.lock.
+    let invalid_contract = contracts.path().join("invalid.toml");
+    fs::write(
+        &invalid_contract,
+        format!(
+            "version = 2\nbase = \"{base}\"\npaths = [\"src\"]\nmax-production-sloc-delta = 0\n\n[[delete]]\nitem = \"store::missing\"\n"
+        ),
+    )
+    .unwrap();
+    let invalid_error = run(
+        root.path(),
+        &["--expect", invalid_contract.to_str().unwrap()].map(String::from),
+    )
+    .unwrap_err();
+    let invalid_text = format!("{invalid_error:#}");
+    assert!(
+        invalid_text.contains("store::missing") && !invalid_text.contains("Cargo.lock"),
+        "expected contract validation failure before SCIP, got: {invalid_text}"
+    );
+
+    // Contract without [[assembly]] succeeds without SCIP and marks SCIP sections not measured.
+    let no_assembly = contracts.path().join("no-assembly.toml");
+    fs::write(
+        &no_assembly,
+        format!(
+            "version = 2\nbase = \"{base}\"\npaths = [\"src\"]\nmax-production-sloc-delta = 0\n\n[[esc]]\npath = \"src/store.rs\"\nmax = 1\n"
+        ),
+    )
+    .unwrap();
+    let json_out = contracts.path().join("report.json");
+    let md_out = contracts.path().join("report.md");
+    run(
+        root.path(),
+        &[
+            "--expect",
+            no_assembly.to_str().unwrap(),
+            "--json",
+            "--out",
+            json_out.to_str().unwrap(),
+        ]
+        .map(String::from),
+    )
+    .unwrap();
+    run(
+        root.path(),
+        &[
+            "--expect",
+            no_assembly.to_str().unwrap(),
+            "--out",
+            md_out.to_str().unwrap(),
+        ]
+        .map(String::from),
+    )
+    .unwrap();
+
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&json_out).unwrap()).unwrap();
+    assert!(
+        json.get("interface")
+            .is_some_and(serde_json::Value::is_null)
+    );
+    assert!(
+        json["evidence"]
+            .get("newly_unresolved")
+            .is_some_and(serde_json::Value::is_null)
+    );
+    let evidence_row = json["expectations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["assertion"] == "evidence complete")
+        .unwrap();
+    assert_eq!(evidence_row["landed"], true);
+    let detail = evidence_row["detail"].as_str().unwrap();
+    assert!(detail.contains("not measured"), "{detail}");
+    assert!(
+        !detail.contains("no parse failures or newly unresolved"),
+        "{detail}"
+    );
+
+    let markdown = fs::read_to_string(&md_out).unwrap();
+    assert!(
+        markdown.contains("## Call-site interface\n\nNot measured"),
+        "{markdown}"
+    );
+    assert!(markdown.contains("`[[assembly]]`"), "{markdown}");
+    assert!(
+        markdown.contains("## Incomplete evidence\n\nNo parse failures.")
+            && markdown.contains("not measured"),
+        "{markdown}"
+    );
+    assert!(
+        !markdown.contains("## Incomplete evidence\n\nNone."),
+        "{markdown}"
+    );
+
+    // Contract with [[assembly]] indexes base before working tree (hits `<base>:Cargo.lock`
+    // rather than working tree's `Cargo.lock for atlas index key`).
+    let with_assembly = contracts.path().join("with-assembly.toml");
+    fs::write(
+        &with_assembly,
+        format!(
+            "version = 2\nbase = \"{base}\"\npaths = [\"src\"]\nmax-production-sloc-delta = 0\n\n[[assembly]]\nfrom = \"caller\"\nto = \"store\"\nmax-items = 1\n"
+        ),
+    )
+    .unwrap();
+    let scip_order_error = run(
+        root.path(),
+        &["--expect", with_assembly.to_str().unwrap()].map(String::from),
+    )
+    .unwrap_err();
+    let scip_order_text = format!("{scip_order_error:#}");
+    assert!(
+        scip_order_text.contains(&format!("{base}:Cargo.lock")),
+        "expected base index ensured before current, got: {scip_order_text}"
+    );
+}
+
+#[test]
+fn diff_unmeasured_evidence_still_drifts_and_renders_parse_failures() {
+    let (root, base) = git_diff_fixture();
+    fs::write(root.path().join("src/store.rs"), "pub fn broken(").unwrap();
+    let contracts = tempfile::tempdir().unwrap();
+    let contract_path = contracts.path().join("pass.toml");
+    fs::write(
+        &contract_path,
+        format!(
+            "version = 2\nbase = \"{base}\"\npaths = [\"src\"]\nmax-production-sloc-delta = 0\n"
+        ),
+    )
+    .unwrap();
+    let md_out = contracts.path().join("report.md");
+    let json_out = contracts.path().join("report.json");
+
+    let md_err = run(
+        root.path(),
+        &[
+            "--expect",
+            contract_path.to_str().unwrap(),
+            "--out",
+            md_out.to_str().unwrap(),
+        ]
+        .map(String::from),
+    )
+    .unwrap_err();
+    let md_err_text = format!("{md_err:#}");
+    assert!(
+        md_err_text.contains("evidence complete: parse failures remain")
+            && md_err_text.contains("not measured"),
+        "{md_err_text}"
+    );
+    let markdown = fs::read_to_string(&md_out).unwrap();
+    assert!(
+        markdown.contains("- current parse failure: `src/store.rs`"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("- newly unresolved definitions: not measured"),
+        "{markdown}"
+    );
+
+    let _ = run(
+        root.path(),
+        &[
+            "--expect",
+            contract_path.to_str().unwrap(),
+            "--json",
+            "--out",
+            json_out.to_str().unwrap(),
+        ]
+        .map(String::from),
+    )
+    .unwrap_err();
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&json_out).unwrap()).unwrap();
+    assert_eq!(
+        json["evidence"]["current_parse_failures"],
+        serde_json::json!(["src/store.rs"])
+    );
+    assert!(
+        json["evidence"]
+            .get("newly_unresolved")
+            .is_some_and(serde_json::Value::is_null)
+    );
+    assert!(
+        json.get("interface")
+            .is_some_and(serde_json::Value::is_null)
     );
 }

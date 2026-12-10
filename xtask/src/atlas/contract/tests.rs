@@ -250,6 +250,14 @@ max-production-sloc-delta = 160
     let loaded = load(root.path(), &path, &syntax, &syntax).unwrap();
 
     assert_eq!(loaded.kind, PassKind::Tooling);
+    assert!(!loaded.needs_references());
+    let mut with_assembly = loaded.clone();
+    with_assembly.assembly.push(AssemblyExpectation {
+        from: "caller".to_owned(),
+        to: "provider".to_owned(),
+        max_items: 1,
+    });
+    assert!(with_assembly.needs_references());
     assert_eq!(loaded.max_production_sloc_delta, 160);
 }
 

@@ -142,6 +142,11 @@ impl PassContract {
                 .iter()
                 .any(|row| matches!(row.form(), Ok(RehomeForm::Logic { .. })))
     }
+
+    /// Whether a row reads SCIP references: any `[[assembly]]` row.
+    pub(super) fn needs_references(&self) -> bool {
+        !self.assembly.is_empty()
+    }
 }
 
 fn parse(path: &Path) -> Result<PassContract> {
