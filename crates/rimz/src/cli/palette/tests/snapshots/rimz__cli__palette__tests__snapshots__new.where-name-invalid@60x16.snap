@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                     rimz-7552
+ + brain --model neon › where: palette m█                 0
+ WHERE
+
+
+
+
+
+
+
+
+
+
+
+ ✗ invalid worktree name `palette m`; use letters, numbers,…
+ $ rimz agents launch b…instormer --model neon  fix the name

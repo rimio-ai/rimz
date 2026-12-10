@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                                                             rimz-7552
+ + brain --model neon › effort: █                                                                 5
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ EFFORT on neon                              antigravity  │ brainstormer · claude
+   low                                                    │ Talks a fuzzy problem, hunch, or
+   medium                                                 │ direction through with the user,
+▶✓ high      default                                      │ arguing its own view, until they can
+   xhigh                                                  │ say what they want and what to do next.
+   max       runs as xhigh, with a warning                │ For a question not yet a defined…
+                                                          │ ───────────────────────────────────────
+                                                          │   model   neon  → antigravity    ← opus
+                                                          │ › effort  high
+                                                          │   where   main  current checkout
+                                                          │   open    new tab
+                                                          │   mode    profile default
+                                                          │   fast    not on antigravity
+                                                          │   name    generated
+                                                          │   prompt  none
+                                                          │ ───────────────────────────────────────
+                                                          │ levels checked by RimZ for neon
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz agents launch brainstormer --model neon                ⏎ pick  ⇥ next  ⇧⇥ back  esc for j/k

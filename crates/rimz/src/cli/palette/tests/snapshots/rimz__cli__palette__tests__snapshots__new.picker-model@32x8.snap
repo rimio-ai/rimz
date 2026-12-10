@@ -1,0 +1,12 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands
+ + brain --… › model: █      18
+   opus      profile    claude ↑
+   opus[1m]             claude
+   astra               → codex
+▶✓ neon          → antigravity ↓
+ ⇥ [model neon → antigravity] ·…
+ $ rimz agents l…er --model neon
