@@ -24,7 +24,7 @@ use crate::sidebar_pane::render::labels::{
     TokenColumns, TokenDetail, branch_delta_spans, diff_spans, status_glyph, status_rest_style,
     status_style_at, token_breakdown_spans, token_total_glyph, trunk_glyph_spans, value_seam,
 };
-use crate::sidebar_pane::render::layout::{ellipsize, spans_width, text_width};
+use crate::sidebar_pane::render::layout::{ellipsize, ellipsize_spans, spans_width, text_width};
 use crate::sidebar_pane::render::theme::{Component, Theme};
 use crate::sidebar_pane::render::{HitTarget, RenderedBlock, SectionLabel};
 use crate::sidebar_pane::view::{VisibleGroup, VisibleRoster};
@@ -771,10 +771,10 @@ fn group_header(
             theme.styled(component, Modifier::empty()),
         )
     });
-    let label_with_prefix = match group.kind {
-        SidebarWorktreeKind::Root => group.label.clone(),
+    let prefix = match group.kind {
+        SidebarWorktreeKind::Root => None,
         SidebarWorktreeKind::Channel if !group.worktree_backed() => {
-            format!("{} {}", theme.glyph(GlyphRole::ChannelHash), group.label)
+            Some(theme.glyph(GlyphRole::ChannelHash))
         }
         _ => {
             let role = if group.trunk_sync == Some(WorktreeTrunkSync::Merged)
@@ -784,7 +784,7 @@ fn group_header(
             } else {
                 GlyphRole::WorktreeBranch
             };
-            format!("{} {}", theme.glyph(role), group.label)
+            Some(theme.glyph(role))
         }
     };
     let label_style = if group.inactive.is_some() {
@@ -792,11 +792,34 @@ fn group_header(
     } else {
         theme.styled(Component::WorktreeHeader, Modifier::BOLD)
     };
-    let mut spans = vec![Span::styled(label_with_prefix, label_style)];
     let branch = group.header_branch();
+    let mut spans = Vec::new();
+    if group.root_lane
+        && let Some(branch) = branch
+    {
+        if let Some(glyph) = prefix {
+            spans.push(Span::styled(format!("{glyph} "), label_style));
+        }
+        spans.push(Span::styled(
+            format!("{}{}", group.label, value_seam(theme)),
+            theme.styled(Component::WorktreeRootLabel, Modifier::empty()),
+        ));
+        spans.push(Span::styled(branch.to_owned(), label_style));
+    } else {
+        let label_with_prefix = match prefix {
+            Some(glyph) => format!("{glyph} {}", group.label),
+            None => group.label.clone(),
+        };
+        spans.push(Span::styled(label_with_prefix, label_style));
+        if let Some(branch) = branch {
+            spans.push(Span::styled(
+                format!("{}{branch}", value_seam(theme)),
+                theme.styled(Component::WorktreeBranchName, Modifier::empty()),
+            ));
+        }
+    }
     spans.extend(
         [
-            (branch, Component::WorktreeBranchName),
             (
                 group.label_qualifier.as_deref(),
                 Component::WorktreeQualifier,
@@ -813,16 +836,13 @@ fn group_header(
             })
         }),
     );
-    let full_label = spans
-        .iter()
-        .map(|span| span.content.as_ref())
-        .collect::<String>();
+    let full_label_width = spans_width(&spans);
     let ci_width = ci.as_ref().map_or(0, Span::width);
     if group.rows.is_empty()
         && group.stands_without_rows()
         && group.kind != SidebarWorktreeKind::Root
     {
-        let identity = text_width(&full_label)
+        let identity = full_label_width
             + ci_width
             + group
                 .pr_number
@@ -874,12 +894,11 @@ fn group_header(
                 }))
                 .collect::<Vec<_>>();
             let stacked = badge_run(&members);
-            let (badge, links) =
-                if text_width(&full_label) + ci_width + text_width(&stacked.0) < avail {
-                    stacked
-                } else {
-                    badge_run(&[own])
-                };
+            let (badge, links) = if full_label_width + ci_width + text_width(&stacked.0) < avail {
+                stacked
+            } else {
+                badge_run(&[own])
+            };
             (
                 Some(Span::styled(
                     badge,
@@ -899,8 +918,8 @@ fn group_header(
     let badge = badge.filter(|badge| ci_width + badge.width() < avail);
     let identity_width = ci.as_ref().map_or(0, Span::width) + badge.as_ref().map_or(0, Span::width);
     let label_width = avail.saturating_sub(identity_width).max(1);
-    let left = ellipsize(&full_label, label_width);
-    let left_width = text_width(&left);
+    let mut spans = ellipsize_spans(spans, label_width);
+    let left_width = spans_width(&spans);
     let hyperlinks = badge_links
         .into_iter()
         .filter(|_| badge.is_some())
@@ -943,9 +962,6 @@ fn group_header(
     } else {
         theme.faint()
     };
-    if left != full_label {
-        spans = vec![Span::styled(left, label_style)];
-    }
     spans.extend(ci);
     spans.extend(badge);
     spans.push(Span::styled(fill, fill_style));

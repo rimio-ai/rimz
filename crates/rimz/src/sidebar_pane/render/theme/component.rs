@@ -43,6 +43,9 @@ pub(crate) enum Component {
     /// A worktree group header — a neutral, authoritative heading (`body`) that
     /// anchors the group without competing with attention or selection.
     WorktreeHeader,
+    /// The quiet `root ·` label and seam on the root lane's header when its
+    /// branch is shown beside it in header weight.
+    WorktreeRootLabel,
     /// The dim repo qualifier after a colliding worktree group label.
     WorktreeQualifier,
     /// The dim `· branch` after a group label that differs from its branch.
@@ -265,16 +268,16 @@ pub(crate) enum Component {
 
 #[cfg(test)]
 impl Component {
-    /// Every variant, for the exhaustive golden/coverage tests. Keep in sync
-    /// with the enum; the no-wildcard match in [`Component::resolve`] (and the
-    /// golden table's mirror) makes a new variant a compile error until it is
-    /// mapped.
+    /// Every variant, for the exhaustive coverage tests. Keep in sync with the
+    /// enum; the no-wildcard match in [`Component::resolve`] makes a new
+    /// variant a compile error until it is mapped.
     pub(crate) const ALL: &'static [Component] = &[
         Component::Sessions,
         Component::NeedsYouFilter,
         Component::LaneSpine,
         Component::EntrySpine,
         Component::WorktreeHeader,
+        Component::WorktreeRootLabel,
         Component::WorktreeQualifier,
         Component::WorktreeBranchName,
         Component::TeamLabel,
@@ -407,13 +410,13 @@ impl Component {
             CacheExpired => palette.cache_expired,
             BudgetExhausted => palette.budget_exhausted,
             FastMode => palette.fast_mode(),
-            WorktreeQualifier | WorktreeBranchName | WorktreeMerged | InactiveChip
-            | WindowMedium | RemoteControlOff | ContextCompacted | WorkflowOpenSteps
-            | StallLeadFading | StallFading | StallOverflow | NoticeLeadQuiet
-            | NoticeKeyRefused | NoticeSkipped | NoticeOverflow | NotTrackedSuffix
-            | NotTrackedTip | NeedsYouFilter | BookingWaiting | BookingEnded | LaunchedEnded
-            | LaunchedStarting | EntryLane | EntryTeamTag | EntryStage | CardClosing
-            | DelegationPager | DelegationDone | SubagentReopening => palette.muted,
+            WorktreeRootLabel | WorktreeQualifier | WorktreeBranchName | WorktreeMerged
+            | InactiveChip | WindowMedium | RemoteControlOff | ContextCompacted
+            | WorkflowOpenSteps | StallLeadFading | StallFading | StallOverflow
+            | NoticeLeadQuiet | NoticeKeyRefused | NoticeSkipped | NoticeOverflow
+            | NotTrackedSuffix | NotTrackedTip | NeedsYouFilter | BookingWaiting | BookingEnded
+            | LaunchedEnded | LaunchedStarting | EntryLane | EntryTeamTag | EntryStage
+            | CardClosing | DelegationPager | DelegationDone | SubagentReopening => palette.muted,
         })
     }
 }

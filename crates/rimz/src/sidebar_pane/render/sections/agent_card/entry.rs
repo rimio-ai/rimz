@@ -131,17 +131,6 @@ pub(super) fn stage_spans(theme: &Theme, stage: &str, done: bool) -> Vec<Span<'s
     ]
 }
 
-/// `spans` clipped from the tail to `room` cells, ending in `…` in the last kept style.
-fn ellipsize_spans(spans: Vec<Span<'static>>, room: usize) -> Vec<Span<'static>> {
-    if spans_width(&spans) <= room {
-        return spans;
-    }
-    let mut kept = trim_spans_to_width(spans, room.saturating_sub(1));
-    let style = kept.last().map(|span| span.style).unwrap_or_default();
-    kept.push(Span::styled("…", style));
-    kept
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

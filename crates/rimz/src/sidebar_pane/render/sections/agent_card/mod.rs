@@ -28,7 +28,7 @@ use crate::sidebar_pane::render::labels::{
     elapsed_glyph, emphasize, role_glyph, role_style, severity_heat_amount, severity_heat_color,
     token_breakdown_spans, token_total_glyph, unread_run_spans, value_seam, window_style,
 };
-use crate::sidebar_pane::render::layout::{ellipsize, spans_width, text_width};
+use crate::sidebar_pane::render::layout::{ellipsize, ellipsize_spans, spans_width, text_width};
 use crate::sidebar_pane::render::theme::{Component, Theme};
 use crate::sidebar_pane::render::{DelegationPages, EntryCursor, HitTarget};
 

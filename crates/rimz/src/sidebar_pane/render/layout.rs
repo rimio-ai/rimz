@@ -101,6 +101,25 @@ pub(super) fn ellipsize(text: &str, max_cells: usize) -> String {
     format!("{}…", clip(text, max_cells - 1))
 }
 
+/// `spans` clipped from the tail to `room` cells, ending in `…` in the last
+/// kept style (or the first span's style when only the ellipsis fits).
+pub(super) fn ellipsize_spans(spans: Vec<Span<'static>>, room: usize) -> Vec<Span<'static>> {
+    if spans_width(&spans) <= room {
+        return spans;
+    }
+    if room == 0 {
+        return Vec::new();
+    }
+    let fallback = spans.first().map(|span| span.style).unwrap_or_default();
+    let mut kept = trim_spans_to_width(spans, room - 1);
+    if let Some(last) = kept.last_mut() {
+        last.content.to_mut().push('…');
+    } else {
+        kept.push(Span::styled("…", fallback));
+    }
+    kept
+}
+
 pub(super) fn ellipsize_words(text: &str, max_cells: usize) -> String {
     if text_width(text) <= max_cells {
         return text.to_owned();
@@ -180,6 +199,37 @@ mod tests {
 
         assert_eq!(clipped, "a漢…");
         assert_eq!(text_width(&clipped), 4);
+    }
+
+    #[test]
+    fn ellipsize_spans_keeps_per_span_styles_and_tiny_budgets() {
+        use ratatui::style::{Modifier, Style};
+
+        let bold = Style::new().add_modifier(Modifier::BOLD);
+        let plain = Style::new();
+        let make = || {
+            vec![
+                Span::styled("⑂ ", bold),
+                Span::styled("root · ", plain),
+                Span::styled("master", bold),
+            ]
+        };
+
+        assert_eq!(ellipsize_spans(make(), 20), make());
+        assert!(ellipsize_spans(make(), 0).is_empty());
+        assert_eq!(ellipsize_spans(make(), 1), vec![Span::styled("…", bold)]);
+        assert_eq!(
+            ellipsize_spans(make(), 12),
+            vec![
+                Span::styled("⑂ ", bold),
+                Span::styled("root · ", plain),
+                Span::styled("ma…", bold),
+            ]
+        );
+        assert_eq!(
+            ellipsize_spans(make(), 10),
+            vec![Span::styled("⑂ ", bold), Span::styled("root · …", plain),]
+        );
     }
 
     #[test]

@@ -38,6 +38,11 @@ fn foreign_header_draws_its_repo_chip_in_the_qualifier_tone() {
 #[test]
 fn header_shows_the_branch_beside_the_lane_label_only_when_they_differ() {
     let theme = Theme::fixed(false);
+    let header_style = theme.styled(Component::WorktreeHeader, Modifier::BOLD);
+    let inactive_header_style = theme.muted().add_modifier(Modifier::BOLD);
+    let root_label_style = theme.styled(Component::WorktreeRootLabel, Modifier::empty());
+    let branch_style = theme.styled(Component::WorktreeBranchName, Modifier::empty());
+
     for (path, branch, shown) in [
         ("/repo/shared", "feature", Some(" · feature")),
         ("/repo/main", "main", None),
@@ -62,11 +67,295 @@ fn header_shows_the_branch_beside_the_lane_label_only_when_they_differ() {
             lines[0]
         );
         if let Some(span) = branch_span {
+            assert_eq!(span.style, branch_style);
+        }
+    }
+
+    // A non-root group whose label happens to be `root` still uses ordinary emphasis:
+    // the renderer reads the structural `root_lane` bit, never the label text.
+    let mut non_root = snapshot_with(vec![agent(
+        "worker",
+        "claude",
+        AgentStatus::Idle,
+        Some("/srv/root"),
+        Some("main"),
+        None,
+    )]);
+    let group = &mut std::sync::Arc::make_mut(&mut non_root.worktree_groups)[0];
+    group.label = crate::ids::LaneName::TRUNK.to_owned();
+    group.root_lane = false;
+    group.branch = Some("main".to_owned());
+    let lines = group_lines(&non_root, &theme, 0);
+    assert_eq!(lines[0].spans[1].content, "⑂ root");
+    assert_eq!(lines[0].spans[1].style, header_style);
+    assert_eq!(lines[0].spans[2].content, " · main");
+    assert_eq!(lines[0].spans[2].style, branch_style);
+
+    // A root group with a shown branch draws the glyph and branch in header weight
+    // and `root · ` in the quiet `WorktreeRootLabel` tone, both active and inactive.
+    for (inactive, weight) in [(false, header_style), (true, inactive_header_style)] {
+        for branch in ["master", "main"] {
+            let mut snapshot = snapshot_with(vec![agent(
+                "worker",
+                "claude",
+                AgentStatus::Idle,
+                Some("/repo"),
+                Some(branch),
+                None,
+            )]);
+            let group = &mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0];
+            group.label = crate::ids::LaneName::TRUNK.to_owned();
+            group.root_lane = true;
+            group.branch = Some(branch.to_owned());
+            group.inactive = inactive.then_some(crate::store::snapshot::SidebarInactive::Landed);
+            let lines = group_lines(&snapshot, &theme, 0);
+            let spans = &lines[0].spans;
             assert_eq!(
-                span.style,
-                theme.styled(Component::WorktreeBranchName, Modifier::empty())
+                spans[1..4]
+                    .iter()
+                    .map(|span| (span.content.as_ref(), span.style))
+                    .collect::<Vec<_>>(),
+                vec![
+                    ("⑂ ", weight),
+                    ("root · ", root_label_style),
+                    (branch, weight),
+                ],
+                "inactive={inactive} branch={branch}: {spans:?}"
+            );
+            assert!(
+                !root_label_style.add_modifier.contains(Modifier::BOLD),
+                "WorktreeRootLabel stays unbolded"
             );
         }
+    }
+
+    // Under NO_COLOR, weight alone still distinguishes glyph + branch from `root · `.
+    let plain = Theme::fixed(true);
+    let mut no_color_root = snapshot_with(vec![agent(
+        "worker",
+        "claude",
+        AgentStatus::Idle,
+        Some("/repo"),
+        Some("master"),
+        None,
+    )]);
+    let group = &mut std::sync::Arc::make_mut(&mut no_color_root.worktree_groups)[0];
+    group.label = crate::ids::LaneName::TRUNK.to_owned();
+    group.root_lane = true;
+    group.branch = Some("master".to_owned());
+    let lines = group_lines(&no_color_root, &plain, 0);
+    assert_eq!(
+        lines[0].spans[1..4]
+            .iter()
+            .map(|span| (span.content.as_ref(), span.style))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                "⑂ ",
+                plain.styled(Component::WorktreeHeader, Modifier::BOLD)
+            ),
+            (
+                "root · ",
+                plain.styled(Component::WorktreeRootLabel, Modifier::empty()),
+            ),
+            (
+                "master",
+                plain.styled(Component::WorktreeHeader, Modifier::BOLD),
+            ),
+        ]
+    );
+
+    // A root group with no branch shown keeps header weight on `root`: detached HEAD,
+    // plain directory (kind `Root`), and a branch named `root`.
+    for (kind, branch, expected_label) in [
+        (
+            crate::store::snapshot::SidebarWorktreeKind::Worktree,
+            None,
+            "⑂ root",
+        ),
+        (
+            crate::store::snapshot::SidebarWorktreeKind::Root,
+            None,
+            "root",
+        ),
+        (
+            crate::store::snapshot::SidebarWorktreeKind::Worktree,
+            Some("root"),
+            "⑂ root",
+        ),
+    ] {
+        let mut snapshot = snapshot_with(vec![agent(
+            "worker",
+            "claude",
+            AgentStatus::Idle,
+            Some("/repo"),
+            branch,
+            None,
+        )]);
+        let group = &mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0];
+        group.kind = kind;
+        group.label = crate::ids::LaneName::TRUNK.to_owned();
+        group.root_lane = true;
+        group.branch = branch.map(str::to_owned);
+        let lines = group_lines(&snapshot, &theme, 0);
+        assert_eq!(lines[0].spans[1].content, expected_label);
+        assert_eq!(lines[0].spans[1].style, header_style);
+        assert!(
+            !lines[0]
+                .spans
+                .iter()
+                .any(|span| span.style == root_label_style),
+            "no branch means no quiet label: {:?}",
+            lines[0]
+        );
+    }
+}
+
+#[test]
+fn root_header_keeps_emphasis_and_monotone_elements_across_widths() {
+    let theme = Theme::fixed(false);
+    let header_style = theme.styled(Component::WorktreeHeader, Modifier::BOLD);
+    let inactive_header_style = theme.muted().add_modifier(Modifier::BOLD);
+    let root_label_style = theme.styled(Component::WorktreeRootLabel, Modifier::empty());
+
+    // Standalone root header: walk every width from widest down to 3 cells (gutters + 1),
+    // checking per-span emphasis on every surviving character and exact clip boundaries.
+    for (inactive, weight) in [(false, header_style), (true, inactive_header_style)] {
+        let mut snapshot = snapshot_with(vec![agent(
+            "worker",
+            "claude",
+            AgentStatus::Idle,
+            Some("/repo"),
+            Some("master"),
+            None,
+        )]);
+        let group = &mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0];
+        group.label = crate::ids::LaneName::TRUNK.to_owned();
+        group.root_lane = true;
+        group.branch = Some("master".to_owned());
+        group.inactive = inactive.then_some(crate::store::snapshot::SidebarInactive::Landed);
+
+        let full = "⑂ root · master";
+        // Two gutters + 1-cell gap => full fits at text_width(full) + 3 = 18.
+        let full_fits = text_width(full) + 3;
+        let mut previous_prefix = String::new();
+        for width in (3..=24).rev() {
+            let lines = group_lines_at_width(&snapshot, &theme, 0, width);
+            let spans = &lines[0].spans;
+            assert!(spans_width(spans) <= width, "width={width}: {spans:?}");
+            // Spans between the left gutter (index 0) and right gutter (last),
+            // dropping any trailing seal/space fill span (omitted when middle == 0).
+            let mut label_spans = &spans[1..spans.len() - 1];
+            if label_spans.last().is_some_and(|span| {
+                span.style == theme.styled(Component::LaneSpine, Modifier::DIM)
+                    || span.style == theme.faint()
+            }) {
+                label_spans = &label_spans[..label_spans.len() - 1];
+            }
+            let rendered: String = label_spans.iter().map(|s| s.content.as_ref()).collect();
+            if width >= full_fits {
+                assert_eq!(rendered, full, "width={width}");
+            } else {
+                assert!(rendered.ends_with('…'), "width={width}: {rendered:?}");
+                assert_eq!(text_width(&rendered), (width - 3).max(1), "width={width}");
+            }
+            let prefix = rendered.trim_end_matches('…');
+            assert!(
+                full.starts_with(prefix),
+                "width={width}: {prefix:?} is a prefix of {full:?}"
+            );
+            if !previous_prefix.is_empty() {
+                assert!(
+                    previous_prefix.starts_with(prefix),
+                    "width={width}: narrower prefix {prefix:?} must not exceed wider {previous_prefix:?}"
+                );
+            }
+            previous_prefix = prefix.to_owned();
+
+            // Check every non-ellipsis character keeps its exact role style.
+            let mut char_offset = 0;
+            for span in label_spans {
+                for ch in span.content.chars() {
+                    if ch == '…' {
+                        continue;
+                    }
+                    let expected_style = if (2..9).contains(&char_offset) {
+                        root_label_style
+                    } else {
+                        weight
+                    };
+                    assert_eq!(
+                        span.style, expected_style,
+                        "inactive={inactive} width={width} char {ch:?} at {char_offset} in {label_spans:?}"
+                    );
+                    char_offset += 1;
+                }
+            }
+        }
+    }
+
+    // Root header with CI verdict and PR badge: test each element's exact drop width ±1
+    // and assert monotone element admission across a 1-column walk down from 54 to 4.
+    let mut snapshot = snapshot_with(vec![agent(
+        "worker",
+        "claude",
+        AgentStatus::Idle,
+        Some("/repo"),
+        Some("master"),
+        None,
+    )]);
+    let group = &mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0];
+    group.label = crate::ids::LaneName::TRUNK.to_owned();
+    group.root_lane = true;
+    group.branch = Some("master".to_owned());
+    group.ci = Some(crate::store::snapshot::WorktreeCi::Passing);
+    group.pr_number = Some(91);
+    group.commits_ahead = Some(2);
+
+    // Right side is `⇡2` (2 cells); gutters take 2 cells; gap takes 1 cell => avail = width - 5.
+    // `ci` is `" ✓"` (2 cells), admitted when `2 < avail` => width >= 8.
+    // `badge` is `" #91"` (4 cells), admitted when `2 + 4 < avail` => width >= 12.
+    for (width, has_ci, has_badge) in [
+        (7, false, false),
+        (8, true, false),
+        (9, true, false),
+        (11, true, false),
+        (12, true, true),
+        (13, true, true),
+    ] {
+        let text = line_texts(&group_lines_at_width(&snapshot, &theme, 0, width))[0].clone();
+        assert_eq!(text.contains('✓'), has_ci, "width={width}: {text:?}");
+        assert_eq!(text.contains("#91"), has_badge, "width={width}: {text:?}");
+    }
+
+    let mut seen_ci = true;
+    let mut seen_badge = true;
+    let mut seen_branch_start = true;
+    for width in (4..=54).rev() {
+        let lines = group_lines_at_width(&snapshot, &theme, 0, width);
+        let text = line_texts(&lines)[0].clone();
+        assert!(
+            spans_width(&lines[0].spans) <= width,
+            "width={width}: {text:?}"
+        );
+        let has_ci = text.contains('✓');
+        let has_badge = text.contains("#91");
+        let has_branch_start = text.contains("root · m");
+        assert!(
+            !has_ci || seen_ci,
+            "CI reappeared at narrower width={width}: {text:?}"
+        );
+        assert!(
+            !has_badge || seen_badge,
+            "PR badge reappeared at narrower width={width}: {text:?}"
+        );
+        assert!(
+            !has_branch_start || seen_branch_start,
+            "branch reappeared at narrower width={width}: {text:?}"
+        );
+        seen_ci = has_ci;
+        seen_badge = has_badge;
+        seen_branch_start = has_branch_start;
     }
 }
 
@@ -235,7 +524,7 @@ fn no_selection_opens_no_card_and_draws_no_lane() {
 }
 
 #[test]
-fn header_label_parts_keep_styles_only_when_the_full_label_fits() {
+fn header_label_parts_keep_styles_when_clipped() {
     let theme = Theme::fixed(false);
     for finished in [false, true] {
         for (qualifier, team, full, clipped) in [
@@ -264,16 +553,34 @@ fn header_label_parts_keep_styles_only_when_the_full_label_fits() {
                 let lines =
                     worktree_group_block(&ctx, &snapshot.worktree_groups[0], true, None).lines;
                 let spans = &lines[0].spans;
+                assert_eq!(spans[1].content, "x");
                 assert_eq!(spans[1].style, label_style);
+                let label_text: String = spans[1..spans.len() - 2]
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect();
                 if width < fits {
-                    assert_eq!(spans[1].content, clipped);
-                    assert!(
-                        !spans
-                            .iter()
-                            .any(|span| span.content == " · q" || span.content == " · t")
+                    assert_eq!(label_text, clipped);
+                    let tail_component = if team.is_some() {
+                        Component::TeamLabel
+                    } else {
+                        Component::WorktreeQualifier
+                    };
+                    if qualifier.is_some() && team.is_some() {
+                        assert_eq!(spans[2].content, " · q");
+                        assert_eq!(
+                            spans[2].style,
+                            theme.styled(Component::WorktreeQualifier, Modifier::empty())
+                        );
+                    }
+                    let last_label = &spans[spans.len() - 3];
+                    assert_eq!(last_label.content, " ·…");
+                    assert_eq!(
+                        last_label.style,
+                        theme.styled(tail_component, Modifier::empty())
                     );
                 } else {
-                    assert_eq!(spans[1].content, "x");
+                    assert_eq!(label_text, full);
                     for (suffix, component) in qualifier
                         .map(|_| (" · q", Component::WorktreeQualifier))
                         .into_iter()
