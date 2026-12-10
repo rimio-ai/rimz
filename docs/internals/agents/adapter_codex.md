@@ -343,7 +343,7 @@ Hooks never call the app-server inline. `SessionStart`, `UserPromptSubmit`, and 
 
 Enrichment connects to the warmest server available, with a 2-second budget per warm attempt and 6 seconds for a cold spawn, handshake and reads included. Enrichment and the model catalog share this ladder:
 
-1. The per-session [broker](../../../crates/rimz/src/agents/adapters/codex/broker.rs), for the room-default login only.
+1. The per-session [broker](../../../crates/rimz/src/agents/adapters/codex/broker.rs), for the room-default login only. The broker and the enrichment client each derive the broker socket path from the room's `workspace_id` (`crates/rimz/src/disk/paths.rs::RuntimePaths::codex_app_server_socket_path`), so they agree without an environment variable.
 2. The per-user remote-control daemon's WebSocket control socket, at `RIMZ_CODEX_APP_SERVER_SOCK` or `$CODEX_HOME/app-server-control/app-server-control.sock`. An empty `RIMZ_CODEX_APP_SERVER_SOCK` skips it.
 3. A cold-spawned `codex app-server`, so headless use still enriches.
 
