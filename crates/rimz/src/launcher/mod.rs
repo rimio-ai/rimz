@@ -18,6 +18,7 @@ pub mod relaunch;
 pub mod stop;
 mod supervised;
 pub mod swap;
+pub mod task_fire;
 pub mod team_join;
 pub mod workflow_host;
 pub mod workflow_start;

@@ -15,6 +15,10 @@ impl Fire<'_> {
         &mut self,
         shell: &mut Shell,
         before_launch: &mut dyn FnMut(&Path) -> Result<()>,
+        start_command: &mut dyn FnMut(
+            &super::super::shell_task::TaskCommand,
+        ) -> Result<crate::ids::WorkflowRunId>,
+        notify_disabled: &mut dyn FnMut(&str, &Path, u32),
     ) -> Result<TaskFirePlan> {
         if let Some(plan) = self.before_lease()? {
             return Ok(plan);
@@ -45,7 +49,7 @@ impl Fire<'_> {
                 ),
             )));
         }
-        let (fire, displaced) = self.open_fire()?;
+        let (fire, displaced) = self.open_fire(notify_disabled)?;
         #[cfg(feature = "testkit")]
         crate::testkit::rendezvous("RIMZ_TEST_LOOP_AFTER_OPEN_FIRE");
         let blocker = self.live_command_run(&state, &checkout);
@@ -58,7 +62,7 @@ impl Fire<'_> {
         if created_tree {
             self.stamp_row_tree(&fire);
         }
-        let started = super::super::shell_task::start(&super::super::shell_task::TaskCommand {
+        let started = start_command(&super::super::shell_task::TaskCommand {
             state,
             checkout,
             command: format!("exec {}", super::super::command_line(&shell.argv)),

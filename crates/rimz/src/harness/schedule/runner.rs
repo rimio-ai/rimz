@@ -304,13 +304,23 @@ impl<'a> TaskFire<'a> {
         self
     }
 
-    pub fn prepare(
+    pub(crate) fn prepare(
         &mut self,
         before_launch: &mut dyn FnMut(&Path) -> Result<()>,
+        start_command: &mut dyn FnMut(
+            &super::shell_task::TaskCommand,
+        ) -> Result<crate::ids::WorkflowRunId>,
+        notify_disabled: &mut dyn FnMut(&str, &Path, u32),
     ) -> Result<TaskFirePlan> {
         match &mut self.effect {
-            Effect::Shell(shell) => self.core.prepare_shell(shell, before_launch),
-            Effect::Launch(launch) => self.core.prepare_launch(launch, before_launch),
+            Effect::Shell(shell) => {
+                self.core
+                    .prepare_shell(shell, before_launch, start_command, notify_disabled)
+            }
+            Effect::Launch(launch) => {
+                self.core
+                    .prepare_launch(launch, before_launch, notify_disabled)
+            }
             Effect::Deliver(delivery) => self.core.prepare_delivery(delivery),
         }
     }
@@ -871,13 +881,21 @@ impl<'a> Fire<'a> {
 
     /// Mint this fire's id and write its open mark for the launch checkout, before the run
     /// exists, with the mark it displaced; a displaced mark whose fire died is settled first.
-    fn open_fire(&self) -> Result<(FireId, Option<FireMark>)> {
+    fn open_fire(
+        &self,
+        notify_disabled: &mut dyn FnMut(&str, &Path, u32),
+    ) -> Result<(FireId, Option<FireMark>)> {
         let binding = self.task.binding(&self.name);
         let checkout = self.launch_checkout();
         if let Some(record) = task_record::load()?.get(&self.task_id)
             && let Some(mark) = record.marks.get(&checkout)
         {
-            run_log::settle_displaced(&self.entry.resolved_root(), &record.binding, mark);
+            run_log::settle_displaced(
+                &self.entry.resolved_root(),
+                &record.binding,
+                mark,
+                notify_disabled,
+            );
         }
         Ok(fires::open(
             &self.task_id,

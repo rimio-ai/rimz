@@ -211,7 +211,14 @@ pub(super) fn record_stopped(root: &Path, record: &LoopRunRecord, kind: Option<s
     if let Some((fire, binding, _)) = launch {
         record.task_id = Some(fire.task());
         record.fire = Some(fire);
-        settle_dead_fire(root, &binding, &record, super::fires::settle);
+        settle_dead_fire(
+            root,
+            &binding,
+            &record,
+            super::fires::settle,
+            // A cancellation is strike-neutral, so it can never strike the task out.
+            &mut |_, _, _| {},
+        );
         return;
     }
     append_for_root(root, &record);
@@ -452,9 +459,10 @@ impl LoopRunRecord {
 /// home is deleted, record first, so a crash leaves either a run still owed or a home without a
 /// record, which GC removes. A report that did not land leaves the run owed, and the tick's wake
 /// of the run retries it.
-pub fn collect_script_run(
+pub(crate) fn collect_script_run(
     state: &crate::StatePaths,
     run: &crate::ids::WorkflowRunId,
+    notify: &mut dyn FnMut(&str, &Path, u32),
 ) -> anyhow::Result<()> {
     let paths = state.workflow_run(run);
     let guard = crate::disk::lock::WorkspaceLock::acquire(&state.workspace_lock)?;
@@ -465,7 +473,7 @@ pub fn collect_script_run(
         return Ok(());
     }
     let project_root = crate::workspace::record::read(&state.workspace_record)?.project_root;
-    let (collected, owed) = report_run(state, &record, &project_root)?;
+    let (collected, owed) = report_run(state, &record, &project_root, notify)?;
     match collected {
         Collected::Reported(_) => {
             crate::harness::workflow_run::strike_report(state, run, &guard)?;
@@ -482,8 +490,12 @@ pub fn collect_script_run(
 }
 
 /// [`collect_script_run`], warning when the report did not land.
-fn collect_run(state: &crate::StatePaths, run: &crate::ids::WorkflowRunId) {
-    if let Err(error) = collect_script_run(state, run) {
+fn collect_run(
+    state: &crate::StatePaths,
+    run: &crate::ids::WorkflowRunId,
+    notify: &mut dyn FnMut(&str, &Path, u32),
+) {
+    if let Err(error) = collect_script_run(state, run, notify) {
         tracing::warn!(%run, error = %format!("{error:#}"), "workflow run not collected");
     }
 }
@@ -498,7 +510,11 @@ fn owes_loop_report(record: &crate::store::workflow_run::Record) -> bool {
 
 /// Collect every finished run of the task named `task` in `root` that still owes its report, and
 /// say whether one was owed, so a fire decides on the strikes, rows and marks those runs leave.
-pub fn collect_task_runs(root: &Path, task: &str) -> bool {
+pub(crate) fn collect_task_runs(
+    root: &Path,
+    task: &str,
+    notify: &mut dyn FnMut(&str, &Path, u32),
+) -> bool {
     let owed = (|| -> anyhow::Result<_> {
         let state = crate::StatePaths::for_project_root(root)?;
         if !state.root.exists() {
@@ -521,7 +537,7 @@ pub fn collect_task_runs(root: &Path, task: &str) -> bool {
     match owed {
         Ok(Some((state, runs))) => {
             for run in &runs {
-                collect_run(&state, run);
+                collect_run(&state, run, notify);
             }
             !runs.is_empty()
         }
@@ -539,7 +555,7 @@ pub fn collect_task_runs(root: &Path, task: &str) -> bool {
 /// finished run that owes its report is collected, a live one is left, and a fire that published
 /// none is `error`. An agent or team fire is `launched` when it published a `-p` run or stamped
 /// an agent, else `error`. Returns how many it settled.
-pub fn settle_open_fires(root: &Path) -> usize {
+pub(crate) fn settle_open_fires(root: &Path, notify: &mut dyn FnMut(&str, &Path, u32)) -> usize {
     let settled = (|| -> anyhow::Result<usize> {
         let state = crate::StatePaths::for_project_root(root)?;
         if !state.root.exists() {
@@ -547,7 +563,7 @@ pub fn settle_open_fires(root: &Path) -> usize {
         }
         let mut settled = 0;
         for (fire, binding, mark) in open_fires(root)? {
-            settled += usize::from(settle_fire(root, &state, &fire, &binding, &mark)?);
+            settled += usize::from(settle_fire(root, &state, &fire, &binding, &mark, notify)?);
         }
         Ok(settled)
     })();
@@ -563,13 +579,14 @@ pub(super) fn settle_displaced(
     root: &Path,
     binding: &super::task_record::Binding,
     mark: &super::task_record::FireMark,
+    notify: &mut dyn FnMut(&str, &Path, u32),
 ) {
     if mark.result.is_some() || mark.launching() {
         return;
     }
     let settled = crate::StatePaths::for_project_root(root)
         .map_err(anyhow::Error::from)
-        .and_then(|state| settle_fire(root, &state, &mark.fire, binding, mark));
+        .and_then(|state| settle_fire(root, &state, &mark.fire, binding, mark, notify));
     if let Err(error) = settled {
         tracing::warn!(fire = %mark.fire, error = %format!("{error:#}"), "displaced loop fire not settled");
     }
@@ -581,9 +598,13 @@ fn settle_fire(
     fire: &FireId,
     binding: &super::task_record::Binding,
     mark: &super::task_record::FireMark,
+    notify: &mut dyn FnMut(&str, &Path, u32),
 ) -> anyhow::Result<bool> {
-    Ok(dead_fire_row(state, fire, &binding.name, mark)?
-        .is_some_and(|record| settle_dead_fire(root, binding, &record, super::fires::settle_open)))
+    Ok(
+        dead_fire_row(state, fire, &binding.name, mark, notify)?.is_some_and(|record| {
+            settle_dead_fire(root, binding, &record, super::fires::settle_open, notify)
+        }),
+    )
 }
 
 /// Whether a ready mark waits for the settle pass in the room at `root`, read without a write.
@@ -648,6 +669,7 @@ fn dead_fire_row(
     fire: &FireId,
     task: &str,
     mark: &super::task_record::FireMark,
+    notify: &mut dyn FnMut(&str, &Path, u32),
 ) -> anyhow::Result<Option<LoopRunRecord>> {
     use crate::config::LaunchKind;
     let row = |result: LoopRunResult, error: Option<&str>| {
@@ -675,7 +697,7 @@ fn dead_fire_row(
             )));
         }
         for run in runs.iter().filter(|run| owes_loop_report(run)) {
-            collect_run(state, &run.id);
+            collect_run(state, &run.id, notify);
         }
         return Ok(None);
     }
@@ -711,6 +733,7 @@ fn settle_dead_fire(
     binding: &super::task_record::Binding,
     record: &LoopRunRecord,
     settle: fn(super::fires::Outcome<'_>) -> super::fires::Result<Option<super::fires::Settled>>,
+    notify: &mut dyn FnMut(&str, &Path, u32),
 ) -> bool {
     let Some(fire) = &record.fire else {
         return false;
@@ -735,9 +758,7 @@ fn settle_dead_fire(
             record.kind = task.map(LoadedTask::kind);
             let root = task.map_or_else(|| root.to_path_buf(), |task| task.entry().resolved_root());
             append_for_root(&root, &record);
-            if settled.disabled
-                && let Some(notify) = LOOP_DISABLED.get()
-            {
+            if settled.disabled {
                 notify(&record.task, &root, settled.count);
             }
             drain_waiting(&record.task, Some(fire), &root);
@@ -755,19 +776,6 @@ fn settle_dead_fire(
             false
         }
     }
-}
-
-/// What a run report does when its task strikes out: notify the user. The notice's sender,
-/// `sidebar::notify`, sits in a later atlas layer than `harness`, and runs are collected from
-/// the CLI commands that end them or fire their task, so the binary registers the CLI's
-/// notifier at dispatch, in every process.
-/// `loop_repeated_failures_auto_disable_notify_once_and_enable` in the integration suite
-/// fails without that registration.
-static LOOP_DISABLED: std::sync::OnceLock<fn(&str, &Path, u32)> = std::sync::OnceLock::new();
-
-/// Register the strike-out notice a run report sends; later registrations are ignored.
-pub fn on_loop_disabled(notify: fn(&str, &Path, u32)) {
-    let _ = LOOP_DISABLED.set(notify);
 }
 
 /// What a collection did with a run.
@@ -925,6 +933,7 @@ pub(in crate::harness) fn report_run(
     state: &crate::StatePaths,
     run: &crate::store::workflow_run::Record,
     project_root: &Path,
+    notify: &mut dyn FnMut(&str, &Path, u32),
 ) -> Result<(Collected, Option<booker::Owed>), ReportError> {
     let recorded = Collected::Reported(RunTransition::Recorded);
     let crate::store::workflow_run::Starter::Task { task, fire, .. } = &run.starter else {
@@ -989,9 +998,7 @@ pub(in crate::harness) fn report_run(
         Some(settled) => (RunTransition::Recorded, settled.booker),
         None => (RunTransition::Recorded, None),
     };
-    if let RunTransition::AutoDisabled { strikes } = transition
-        && let Some(notify) = LOOP_DISABLED.get()
-    {
+    if let RunTransition::AutoDisabled { strikes } = transition {
         notify(name, &root, strikes);
     }
     consume_until(&catalog, facts.manual, &record);

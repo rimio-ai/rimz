@@ -354,15 +354,19 @@ fn a_cold_check_observes_the_run_lock_before_it_can_execute() {
     fire.core.entry.overlap = None;
     let task = fire.core.task_id.clone();
     let mut checked = false;
-    fire.prepare(&mut |_| {
-        checked = true;
-        let path = runtime.lock_path(run_lock_file_name(task.as_str(), None));
-        assert!(
-            matches!(probe_run_lock_path(&path).unwrap(), RunLockState::Held(_)),
-            "a cold check must already own the run lock"
-        );
-        Ok(())
-    })
+    fire.prepare(
+        &mut |_| {
+            checked = true;
+            let path = runtime.lock_path(run_lock_file_name(task.as_str(), None));
+            assert!(
+                matches!(probe_run_lock_path(&path).unwrap(), RunLockState::Held(_)),
+                "a cold check must already own the run lock"
+            );
+            Ok(())
+        },
+        &mut crate::launcher::workflow_start::start_task_command,
+        &mut |_, _, _| {},
+    )
     .unwrap();
     assert!(checked);
 }
@@ -460,15 +464,19 @@ fn scheduled_workflow_rechecks_launch_memory_under_early_and_late_run_locks() {
         )
         .unwrap();
         let mut calls = 0;
-        let result = fire.prepare(&mut |_| {
-            calls += 1;
-            if !late {
-                bail!("room birth must not be reached");
-            }
-            record_room(root.path())?;
-            seed();
-            Ok(())
-        });
+        let result = fire.prepare(
+            &mut |_| {
+                calls += 1;
+                if !late {
+                    bail!("room birth must not be reached");
+                }
+                record_room(root.path())?;
+                seed();
+                Ok(())
+            },
+            &mut crate::launcher::workflow_start::start_task_command,
+            &mut |_, _, _| {},
+        );
         outcomes.push((
             matches!(result, Ok(TaskFirePlan::AlreadyLaunched)),
             calls,
@@ -712,11 +720,15 @@ fn check_room_hook_precedes_the_run_and_carries_the_rows_checkout() {
     .unwrap();
     let mut calls = 0;
     let TaskFirePlan::Done(done) = fire
-        .prepare(&mut |root| {
-            calls += 1;
-            assert_eq!(root, &project_root);
-            Ok(())
-        })
+        .prepare(
+            &mut |root| {
+                calls += 1;
+                assert_eq!(root, &project_root);
+                Ok(())
+            },
+            &mut crate::launcher::workflow_start::start_task_command,
+            &mut |_, _, _| {},
+        )
         .unwrap()
     else {
         panic!("a check row starts a workflow run")
@@ -772,12 +784,23 @@ fn check_room_hook_is_after_lock_and_deadline_and_records_failure() {
     };
     let mut fire = make_fire(entry.clone());
     let error = fire
-        .prepare(&mut |_| bail!("room unavailable"))
+        .prepare(
+            &mut |_| bail!("room unavailable"),
+            &mut crate::launcher::workflow_start::start_task_command,
+            &mut |_, _, _| {},
+        )
         .unwrap_err();
     let mut overlap = make_fire(entry.clone());
-    assert!(
-        matches!(overlap.prepare(&mut |_| panic!("lock refuses before room birth")).unwrap(), TaskFirePlan::Done(done) if done.record.result == LoopRunResult::Overlapped)
-    );
+    assert!(matches!(
+        overlap
+            .prepare(
+                &mut |_| panic!("lock refuses before room birth"),
+                &mut crate::launcher::workflow_start::start_task_command,
+                &mut |_, _, _| {},
+            )
+            .unwrap(),
+        TaskFirePlan::Done(done) if done.record.result == LoopRunResult::Overlapped
+    ));
     drop(overlap);
     assert_eq!(
         fire.finish_error(&error).record.result,
@@ -788,9 +811,16 @@ fn check_room_hook_is_after_lock_and_deadline_and_records_failure() {
         deadline: Some(Timestamp::UNIX_EPOCH),
         ..entry.clone()
     });
-    assert!(
-        matches!(expired.prepare(&mut |_| panic!("expired before room birth")).unwrap(), TaskFirePlan::Done(done) if done.record.result == LoopRunResult::Expired)
-    );
+    assert!(matches!(
+        expired
+            .prepare(
+                &mut |_| panic!("expired before room birth"),
+                &mut crate::launcher::workflow_start::start_task_command,
+                &mut |_, _, _| {},
+            )
+            .unwrap(),
+        TaskFirePlan::Done(done) if done.record.result == LoopRunResult::Expired
+    ));
     assert!(!dir.path().join("check-ran").exists());
 
     drop(expired);
@@ -801,7 +831,13 @@ fn check_room_hook_is_after_lock_and_deadline_and_records_failure() {
         ..entry
     });
     std::fs::remove_dir(&vanished).unwrap();
-    let error = fire.prepare(&mut |_| Ok(())).unwrap_err();
+    let error = fire
+        .prepare(
+            &mut |_| Ok(()),
+            &mut crate::launcher::workflow_start::start_task_command,
+            &mut |_, _, _| {},
+        )
+        .unwrap_err();
     assert!(
         format!("{error:#}").contains(&vanished.to_string_lossy().to_string()),
         "{error:#}"
@@ -949,12 +985,16 @@ fn assert_sealed_evidence_names_the_served_trigger(name: &str, switch: TriggerSw
         seed_deploy_trigger(root.path(), &task, "a", at(-1));
     }
     let plan = fire
-        .prepare(&mut |_| {
-            if switch == TriggerSwitch::Reconcile {
-                seed_deploy_trigger(root.path(), &task, "c", at(1));
-            }
-            Ok(())
-        })
+        .prepare(
+            &mut |_| {
+                if switch == TriggerSwitch::Reconcile {
+                    seed_deploy_trigger(root.path(), &task, "c", at(1));
+                }
+                Ok(())
+            },
+            &mut crate::launcher::workflow_start::start_task_command,
+            &mut |_, _, _| {},
+        )
         .unwrap_or_else(|error| panic!("TaskFire::prepare: {error:#}"));
     let TaskFirePlan::Done(done) = plan else {
         panic!("expected TaskFirePlan::Done")
@@ -1098,7 +1138,7 @@ fn a_fire_mark_names_its_run_and_its_booker() {
         )
         .unwrap();
         let run = crate::ids::WorkflowRunId::new();
-        let (fire_id, _) = fire.core.open_fire().unwrap();
+        let (fire_id, _) = fire.core.open_fire(&mut |_, _, _| {}).unwrap();
         assert_eq!(
             fire.core
                 .note_launched(&fire_id, Some(&run), Timestamp::now()),
@@ -1215,7 +1255,7 @@ fn a_workflow_launch_that_exited_0_is_launched_wherever_its_run_is() {
         },
         LoopRunMode::Scheduled,
     );
-    let (fire_id, _) = fire.core.open_fire().unwrap();
+    let (fire_id, _) = fire.core.open_fire(&mut |_, _, _| {}).unwrap();
     let state = StatePaths::for_project_root(&root).unwrap();
     let run = crate::ids::WorkflowRunId::new();
     let plan = fire
@@ -1254,7 +1294,7 @@ fn a_dead_manual_fire_settles_as_a_manual_row() {
     record_room(&root).unwrap();
     let catalog = TaskCatalog::load(Some(&root)).unwrap();
     let fire = launch_fire(&root, &catalog, agent_entry(), LoopRunMode::Manual);
-    let (fire_id, _) = fire.core.open_fire().unwrap();
+    let (fire_id, _) = fire.core.open_fire(&mut |_, _, _| {}).unwrap();
     task_record_store::mutate(|records| {
         for mark in records
             .get_mut(&fire.core.task_id)
@@ -1266,7 +1306,7 @@ fn a_dead_manual_fire_settles_as_a_manual_row() {
         }
     })
     .unwrap();
-    assert_eq!(run_log::settle_open_fires(&root), 1);
+    assert_eq!(run_log::settle_open_fires(&root, &mut |_, _, _| {}), 1);
     let rows = run_log::task_records(&logs_dir(), &fire.core.task_id, None);
     let row = rows
         .iter()
@@ -1284,7 +1324,7 @@ fn a_scheduled_agent_fire_leaves_its_attempt_proof_at_the_fire() {
     record_room(&root).unwrap();
     let catalog = TaskCatalog::load(Some(&root)).unwrap();
     let mut fire = launch_fire(&root, &catalog, agent_entry(), LoopRunMode::Scheduled);
-    let (fire_id, _) = fire.core.open_fire().unwrap();
+    let (fire_id, _) = fire.core.open_fire(&mut |_, _, _| {}).unwrap();
     let state = StatePaths::for_project_root(&root).unwrap();
     let since = fire.core.now;
     let plan = fire
@@ -1319,7 +1359,7 @@ fn a_fire_settles_the_dead_mark_it_displaces() {
             .insert(fire.core.launch_checkout(), dead_mark(old.clone(), false));
     })
     .unwrap();
-    let (fresh, _) = fire.core.open_fire().unwrap();
+    let (fresh, _) = fire.core.open_fire(&mut |_, _, _| {}).unwrap();
     assert_ne!(fresh, old);
     let rows = run_log::task_records(&logs_dir(), &fire.core.task_id, None);
     assert!(
@@ -1340,11 +1380,11 @@ fn a_settle_of_a_withdrawn_mark_writes_nothing() {
     record_room(&root).unwrap();
     let catalog = TaskCatalog::load(Some(&root)).unwrap();
     let fire = launch_fire(&root, &catalog, agent_entry(), LoopRunMode::Scheduled);
-    let (fire_id, displaced) = fire.core.open_fire().unwrap();
+    let (fire_id, displaced) = fire.core.open_fire(&mut |_, _, _| {}).unwrap();
     let read = dead_mark(fire_id.clone(), false);
     fires::withdraw(&fire_id, displaced).unwrap();
     let binding = fire.core.task.binding(&fire.core.name);
-    run_log::settle_displaced(&root, &binding, &read);
+    run_log::settle_displaced(&root, &binding, &read, &mut |_, _, _| {});
     let rows = run_log::task_records(&logs_dir(), &fire.core.task_id, None);
     assert!(rows.is_empty(), "{rows:?}");
     let records = task_record::load().unwrap();
@@ -1397,7 +1437,13 @@ fn a_command_fire_whose_checkout_is_gone_leaves_its_mark_as_found() {
                 .unwrap();
             }
             let before = marks();
-            let error = fire.prepare(&mut |_| Ok(())).unwrap_err();
+            let error = fire
+                .prepare(
+                    &mut |_| Ok(()),
+                    &mut crate::launcher::workflow_start::start_task_command,
+                    &mut |_, _, _| {},
+                )
+                .unwrap_err();
             let error = format!("{error:#}");
             outcomes.push((
                 each_worktree,
@@ -1427,7 +1473,7 @@ fn a_fire_opens_its_mark_on_its_cached_task_id() {
             format!("{}-renamed", fire.core.name);
     })
     .unwrap();
-    let (fire_id, _) = fire.core.open_fire().unwrap();
+    let (fire_id, _) = fire.core.open_fire(&mut |_, _, _| {}).unwrap();
     assert_eq!(fire_id.task(), fire.core.task_id);
     let records = task_record::load().unwrap();
     assert!(
@@ -1592,7 +1638,14 @@ fn a_delivery_gates_scope_then_run_lock_then_deadline_then_watch() {
         cron: Some("0 * * * *".into()),
         ..TaskEntry::default()
     };
-    let prepared = |fire: &mut TaskFire<'_>| match fire.prepare(&mut |_| Ok(())).unwrap() {
+    let prepared = |fire: &mut TaskFire<'_>| match fire
+        .prepare(
+            &mut |_| Ok(()),
+            &mut crate::launcher::workflow_start::start_task_command,
+            &mut |_, _, _| {},
+        )
+        .unwrap()
+    {
         TaskFirePlan::Done(done) => done.record.result,
         _ => panic!("a refused delivery is done"),
     };
@@ -1728,7 +1781,12 @@ fn stale_shell_status_drops_silently_when_verdict_is_recorded() {
     .unwrap();
     assert!(
         matches!(
-            fire.prepare(&mut |_| Ok(())).unwrap(),
+            fire.prepare(
+                &mut |_| Ok(()),
+                &mut crate::launcher::workflow_start::start_task_command,
+                &mut |_, _, _| {},
+            )
+            .unwrap(),
             TaskFirePlan::Superseded
         ),
         "status fire must drop silently once terminal verdict is recorded"
@@ -1966,7 +2024,13 @@ fn shell_status_delivery_supersedes_earlier_parked_statuses_of_same_arming() {
 
     let prepared_supersedes = |entry: TaskEntry, signal: Option<TriggerSignal>| {
         let mut fire = make_fire(entry, signal);
-        let plan = fire.prepare(&mut |_| Ok(())).unwrap();
+        let plan = fire
+            .prepare(
+                &mut |_| Ok(()),
+                &mut crate::launcher::workflow_start::start_task_command,
+                &mut |_, _, _| {},
+            )
+            .unwrap();
         let TaskFirePlan::Deliver(prepared) = plan else {
             panic!("expected Deliver plan");
         };
@@ -2088,7 +2152,13 @@ fn stale_shell_status_drops_silently_before_budget_scope_gate() {
         Instant::now(),
     )
     .unwrap();
-    let plan = fire.prepare(&mut |_| Ok(())).unwrap();
+    let plan = fire
+        .prepare(
+            &mut |_| Ok(()),
+            &mut crate::launcher::workflow_start::start_task_command,
+            &mut |_, _, _| {},
+        )
+        .unwrap();
     assert!(
         matches!(plan, TaskFirePlan::Superseded),
         "stale status must drop silently before budget scope gate, got: {:?}",
@@ -2101,5 +2171,137 @@ fn stale_shell_status_drops_silently_before_budget_scope_gate() {
     assert!(
         run_log::task_records(&logs_dir(), &fire.core.task_id, Some(&root)).is_empty(),
         "stale status must not record a BudgetSkipped run-log row"
+    );
+}
+
+#[test]
+fn dead_fire_strike_out_notifies_once_through_settle_open_fires_and_displacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    record_room(&root).unwrap();
+    let state = StatePaths::for_project_root(&root).unwrap();
+    let entry = TaskEntry {
+        max_strikes: Some(1),
+        root: root.clone(),
+        cron: Some("0 * * * *".into()),
+        ..agent_entry()
+    };
+
+    // Case 1: settle_open_fires strikes out a dead mark and notifies once.
+    let settle_name = format!("settle-{}", TaskId::new().short());
+    instances::insert(&state, &settle_name, &entry).unwrap();
+    let catalog = TaskCatalog::load(Some(&root)).unwrap();
+    let fire = TaskFire::new(
+        settle_name.clone(),
+        LoadedTask::new(&settle_name, entry.clone(), catalog::TaskSource::Instance),
+        &catalog,
+        LoopRunMode::Scheduled,
+        Timestamp::now(),
+        Arc::new(MachineConfig::default()),
+        None,
+        Instant::now(),
+    )
+    .unwrap();
+    fire.core.open_fire(&mut |_, _, _| {}).unwrap();
+    task_record_store::mutate(|records| {
+        for mark in records
+            .get_mut(&fire.core.task_id)
+            .unwrap()
+            .marks
+            .values_mut()
+        {
+            mark.opener = None;
+        }
+    })
+    .unwrap();
+    let mut notices = Vec::new();
+    let settled = run_log::settle_open_fires(&root, &mut |task, path, count| {
+        notices.push((task.to_owned(), path.to_path_buf(), count));
+    });
+    assert_eq!(settled, 1);
+    assert_eq!(notices, vec![(settle_name, root.clone(), 1)]);
+    assert_eq!(
+        run_log::settle_open_fires(&root, &mut |task, path, count| {
+            notices.push((task.to_owned(), path.to_path_buf(), count));
+        }),
+        0
+    );
+    assert_eq!(notices.len(), 1, "{notices:?}");
+
+    // Case 2: open_fire displacing a dead mark strikes out and notifies once.
+    let displace_name = format!("displace-{}", TaskId::new().short());
+    instances::insert(&state, &displace_name, &entry).unwrap();
+    let catalog = TaskCatalog::load(Some(&root)).unwrap();
+    let fire = TaskFire::new(
+        displace_name.clone(),
+        LoadedTask::new(&displace_name, entry, catalog::TaskSource::Instance),
+        &catalog,
+        LoopRunMode::Scheduled,
+        Timestamp::now(),
+        Arc::new(MachineConfig::default()),
+        None,
+        Instant::now(),
+    )
+    .unwrap();
+    let old = FireId::new(&fire.core.task_id);
+    task_record_store::mutate(|records| {
+        records
+            .get_mut(&fire.core.task_id)
+            .unwrap()
+            .marks
+            .insert(fire.core.launch_checkout(), dead_mark(old, false));
+    })
+    .unwrap();
+    let mut displaced_notices = Vec::new();
+    fire.core
+        .open_fire(&mut |task, path, count| {
+            displaced_notices.push((task.to_owned(), path.to_path_buf(), count));
+        })
+        .unwrap();
+    assert_eq!(displaced_notices, vec![(displace_name, root, 1)]);
+}
+
+#[test]
+fn prepare_shell_uses_passed_start_command_and_withdraws_mark_on_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    record_room(&root).unwrap();
+    let catalog = TaskCatalog::load(Some(&root)).unwrap();
+    let mut fire = launch_fire(
+        &root,
+        &catalog,
+        TaskEntry {
+            args: vec!["echo".to_owned(), "hi".to_owned()],
+            timeout: Some("3m".to_owned()),
+            ..TaskEntry::default()
+        },
+        LoopRunMode::Scheduled,
+    );
+    let task_id = fire.core.task_id.clone();
+    let mut seen = Vec::new();
+    let err = fire
+        .prepare(
+            &mut |_| Ok(()),
+            &mut |cmd| {
+                seen.push((
+                    cmd.checkout.clone(),
+                    cmd.timeout.clone(),
+                    cmd.command.clone(),
+                ));
+                bail!("start refused")
+            },
+            &mut |_, _, _| {},
+        )
+        .unwrap_err();
+    assert_eq!(format!("{err:#}"), "start refused");
+    assert_eq!(
+        seen,
+        vec![(root, "3m".to_owned(), "exec echo hi".to_owned())]
+    );
+    let records = task_record::load().unwrap();
+    let marks = &records.get(&task_id).unwrap().marks;
+    assert!(
+        marks.is_empty(),
+        "failed start must withdraw its mark: {marks:?}"
     );
 }

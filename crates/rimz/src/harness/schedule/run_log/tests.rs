@@ -1326,7 +1326,7 @@ fn a_workflow_report_strikes_or_resets_once_per_run() {
             launches,
         )
     };
-    let report = |run: &Record| report_run(&state, run, root.path());
+    let report = |run: &Record| report_run(&state, run, root.path(), &mut |_, _, _| {});
     let failed = run(failed("tests failed"), 1);
     for _ in 0..2 {
         report(&failed).unwrap();
@@ -1424,7 +1424,7 @@ fn a_run_that_gave_up_on_capacity_reports_a_neutral_throttle_skip() {
         },
         0,
     );
-    report_run(&state, &gave_up, root.path()).unwrap();
+    report_run(&state, &gave_up, root.path(), &mut |_, _, _| {}).unwrap();
     let rows = task_records(&crate::disk::paths::logs_dir(), &nightly, Some(root.path()));
     assert_eq!(
         rows.iter()
@@ -1478,7 +1478,7 @@ fn only_a_done_run_keeps_its_checkout_held() {
             record.marks.insert(checkout.clone(), mark.clone());
         })
         .unwrap();
-        report_run(&state, &run, root.path()).unwrap();
+        report_run(&state, &run, root.path(), &mut |_, _, _| {}).unwrap();
         let records = super::super::task_record::load().unwrap();
         assert_eq!(
             records.get(&task).unwrap().marks[&checkout].holds_checkout(),
@@ -1512,7 +1512,7 @@ fn a_dead_print_fire_settles_launched_without_waiting_on_its_run() {
         run.loop_fire = Some(mark.fire.clone());
         run.status = status;
         crate::harness::run::create(&state, &run).unwrap();
-        let row = dead_fire_row(&state, &mark.fire, "print", &mark)
+        let row = dead_fire_row(&state, &mark.fire, "print", &mark, &mut |_, _, _| {})
             .unwrap()
             .expect("the fire settles now");
         assert_eq!(
@@ -1521,4 +1521,69 @@ fn a_dead_print_fire_settles_launched_without_waiting_on_its_run() {
             "{status:?}"
         );
     }
+}
+
+#[test]
+fn report_run_notifies_once_on_strike_out_with_task_root_and_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let workspace = crate::workspace::WorkspaceResolver::resolve(&root, None).unwrap();
+    let state = crate::StatePaths::for_project_root(&root).unwrap();
+    let runtime = crate::RuntimePaths::for_state(&state).unwrap();
+    crate::Store::open(state.clone(), runtime)
+        .unwrap()
+        .record_workspace(&workspace)
+        .unwrap();
+    let entry = crate::config::TaskEntry {
+        args: vec!["false".to_owned()],
+        timeout: Some("1m".to_owned()),
+        cron: Some("0 * * * *".into()),
+        max_strikes: Some(2),
+        root: root.clone(),
+        ..crate::config::TaskEntry::default()
+    };
+    super::super::instances::insert(&state, "nightly", &entry).unwrap();
+    let (_, nightly) = bind(&root, "nightly");
+    let mut notices = Vec::new();
+    let report = |run: &Record, notices: &mut Vec<(String, PathBuf, u32)>| {
+        report_run(&state, run, &root, &mut |task, path, count| {
+            notices.push((task.to_owned(), path.to_path_buf(), count));
+        })
+        .unwrap()
+    };
+    let first = ended_run(
+        "nightly",
+        FireId::new(&nightly),
+        &root,
+        failed("first failure"),
+        0,
+    );
+    let second = ended_run(
+        "nightly",
+        FireId::new(&nightly),
+        &root,
+        failed("second failure"),
+        0,
+    );
+    let third = ended_run(
+        "nightly",
+        FireId::new(&nightly),
+        &root,
+        failed("third failure"),
+        0,
+    );
+
+    report(&first, &mut notices);
+    assert!(
+        notices.is_empty(),
+        "below threshold notifies nobody: {notices:?}"
+    );
+
+    report(&second, &mut notices);
+    assert_eq!(notices, vec![("nightly".to_owned(), root.clone(), 2)]);
+
+    // Replaying the striking run or reporting another failure once disabled fires no second notice.
+    report(&second, &mut notices);
+    report(&third, &mut notices);
+    assert_eq!(notices.len(), 1, "{notices:?}");
 }
