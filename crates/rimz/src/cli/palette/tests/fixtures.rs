@@ -1458,7 +1458,7 @@ fn profiles39() -> Vec<Profile> {
     ]
 }
 
-fn places8(new_worktree: bool, history: FoldedHistory) -> LaunchSetup {
+fn places8(history: FoldedHistory) -> LaunchSetup {
     let tree = |name: &str| Tree {
         name: name.to_owned(),
         path: PathBuf::from(format!("/workspace/worktrees/{name}")),
@@ -1475,7 +1475,6 @@ fn places8(new_worktree: bool, history: FoldedHistory) -> LaunchSetup {
             tree("stage-file"),
             tree("palette-misc"),
         ]),
-        new_worktree,
         catalog: fixture_catalog(),
         history,
         now: fixture_now(),
@@ -1507,7 +1506,7 @@ fn room_places104() -> Vec<Candidate> {
     cards
 }
 
-fn places104(new_worktree: bool, history: FoldedHistory) -> LaunchSetup {
+fn places104(history: FoldedHistory) -> LaunchSetup {
     let tree = |name: &str| Tree {
         name: name.to_owned(),
         path: PathBuf::from(format!("/workspace/worktrees/{name}")),
@@ -1549,7 +1548,6 @@ fn places104(new_worktree: bool, history: FoldedHistory) -> LaunchSetup {
         profiles: profiles39(),
         root: PathBuf::from("/workspace/main"),
         trees: Some(trees),
-        new_worktree,
         catalog: fixture_catalog(),
         history,
         now: fixture_now(),
@@ -1831,29 +1829,29 @@ fn build_new_loading_slow() -> PaletteState {
     state
 }
 
-fn ready_new_with(new_worktree: bool, history: FoldedHistory) -> PaletteState {
-    let mut state = PaletteState::new(Mode::New, Some(pane(1)), SESSION)
-        .with_launch(places8(new_worktree, history));
+fn ready_new_with(history: FoldedHistory) -> PaletteState {
+    let mut state =
+        PaletteState::new(Mode::New, Some(pane(1)), SESSION).with_launch(places8(history));
     state.refresh(room16(), true);
     state
 }
 
 fn ready_new_with_opener(opener: Option<PaneId>) -> PaletteState {
     let mut state = PaletteState::new(Mode::New, opener, SESSION)
-        .with_launch(places8(false, FoldedHistory::default()));
+        .with_launch(places8(FoldedHistory::default()));
     state.refresh(room16(), true);
     state
 }
 
 fn ready_new_places104() -> PaletteState {
     let mut state = PaletteState::new(Mode::New, Some(pane(1)), SESSION)
-        .with_launch(places104(false, FoldedHistory::default()));
+        .with_launch(places104(FoldedHistory::default()));
     state.refresh(room_places104(), true);
     state
 }
 
 fn build_new_recents() -> PaletteState {
-    ready_new_with(false, seed_history6())
+    ready_new_with(seed_history6())
 }
 
 fn build_new_recents_filtered() -> PaletteState {
@@ -1869,11 +1867,11 @@ fn build_new_recent_selected_moved() -> PaletteState {
 }
 
 fn build_new_first_use() -> PaletteState {
-    ready_new_with(false, FoldedHistory::default())
+    ready_new_with(FoldedHistory::default())
 }
 
 fn build_new_profiles() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     // antigravity -> architect -> astra -> brainstormer.
     for _ in 0..3 {
         press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
@@ -1894,13 +1892,13 @@ fn build_new_typed() -> PaletteState {
 }
 
 fn build_new_typed_prompt_word() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain 'fix the footer'");
     state
 }
 
 fn build_new_draft_pending() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain --model");
     state
 }
@@ -1912,43 +1910,43 @@ fn build_new_draft_flag_prefix() -> PaletteState {
 }
 
 fn build_new_draft_flag_prefix_mid() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain --mod neon");
     state
 }
 
 fn build_new_draft_invalid() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain --modle neon");
     state
 }
 
 fn build_new_draft_conflict() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain --model neon --tier senior");
     state
 }
 
 fn build_new_draft_refused() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain -p 'summarize the diff'");
     state
 }
 
 fn build_new_draft_two_words() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain fix the footer");
     state
 }
 
 fn build_new_model_unknown() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain --model neom");
     state
 }
 
 fn build_new_picker_model() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain --model neon");
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
     state
@@ -1961,7 +1959,7 @@ fn build_new_picker_model_nav() -> PaletteState {
 }
 
 fn build_new_picker_model_filtered() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain");
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
     type_chars(&mut state, "op");
@@ -1969,7 +1967,7 @@ fn build_new_picker_model_filtered() -> PaletteState {
 }
 
 fn build_new_picker_model_alias() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain");
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
     type_chars(&mut state, "gemini-4-n");
@@ -1977,7 +1975,7 @@ fn build_new_picker_model_alias() -> PaletteState {
 }
 
 fn build_new_picker_model_unknown() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain");
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
     type_chars(&mut state, "neom");
@@ -1986,13 +1984,13 @@ fn build_new_picker_model_unknown() -> PaletteState {
 
 fn build_new_picker_model_no_model_profile() -> PaletteState {
     // Row 0 in no-history profiles39 is `antigravity`, which configures no concrete model.
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
     state
 }
 
 fn build_new_picker_model_variant() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "conductor");
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
     type_chars(&mut state, "opus");
@@ -2001,7 +1999,7 @@ fn build_new_picker_model_variant() -> PaletteState {
 }
 
 fn build_new_picker_effort() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain --model neon");
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
@@ -2009,7 +2007,7 @@ fn build_new_picker_effort() -> PaletteState {
 }
 
 fn build_new_picker_effort_unchecked() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain");
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
@@ -2017,7 +2015,7 @@ fn build_new_picker_effort_unchecked() -> PaletteState {
 }
 
 fn build_new_picker_effort_typed() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain");
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
@@ -2026,7 +2024,7 @@ fn build_new_picker_effort_typed() -> PaletteState {
 }
 
 fn build_new_effort_none() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain --model gemini-pro-orchestrator");
     state
 }
@@ -2046,7 +2044,7 @@ fn build_new_effort_dropped() -> PaletteState {
 }
 
 fn build_new_effort_unchecked_miss() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain --model carbon --effort xhigh");
     state
 }
@@ -2105,7 +2103,7 @@ fn build_new_picker_open_no_opener() -> PaletteState {
 }
 
 fn build_new_picker_mode() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain");
     for _ in 0..5 {
         press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
@@ -2117,7 +2115,7 @@ fn build_new_picker_mode() -> PaletteState {
 }
 
 fn build_new_agent_name() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain");
     press_key(&mut state, KeyCode::BackTab, KeyModifiers::SHIFT);
     press_key(&mut state, KeyCode::BackTab, KeyModifiers::SHIFT);
@@ -2126,7 +2124,7 @@ fn build_new_agent_name() -> PaletteState {
 }
 
 fn build_new_agent_name_invalid() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain");
     press_key(&mut state, KeyCode::BackTab, KeyModifiers::SHIFT);
     press_key(&mut state, KeyCode::BackTab, KeyModifiers::SHIFT);
@@ -2135,7 +2133,7 @@ fn build_new_agent_name_invalid() -> PaletteState {
 }
 
 fn build_new_prompt() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain -w engine-dedup");
     press_key(&mut state, KeyCode::BackTab, KeyModifiers::SHIFT);
     type_chars(
@@ -2146,31 +2144,35 @@ fn build_new_prompt() -> PaletteState {
 }
 
 fn build_new_also() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain --budget 5 --existing");
     state
 }
 
 fn build_new_new_pane_no_opener() -> PaletteState {
-    let mut state = PaletteState::new(Mode::New, None, SESSION)
-        .with_launch(places8(false, FoldedHistory::default()));
+    let mut state =
+        PaletteState::new(Mode::New, None, SESSION).with_launch(places8(FoldedHistory::default()));
     state.refresh(room16(), true);
     type_chars(&mut state, "brain --new-pane");
     state
 }
 
 fn build_new_seed_new_worktree() -> PaletteState {
-    ready_new_with(true, seed_history6())
+    let mut state = PaletteState::new(Mode::New, Some(pane(1)), SESSION);
+    state.seed_new_worktree();
+    state.set_launch_state(LaunchDataState::Ready(Box::new(places8(seed_history6()))));
+    state.refresh(room16(), true);
+    state
 }
 
 fn build_new_filtered() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain");
     state
 }
 
 fn build_new_desc_match() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "cron");
     state
 }
@@ -2182,7 +2184,7 @@ fn build_new_nav() -> PaletteState {
 }
 
 fn build_new_no_match() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brainstromer");
     state
 }
@@ -2222,11 +2224,11 @@ fn build_new_forgot() -> PaletteState {
 }
 
 fn build_new_pin_skipped() -> PaletteState {
-    ready_new_with(false, seed_pins_bad())
+    ready_new_with(seed_pins_bad())
 }
 
 fn build_new_history_unreadable() -> PaletteState {
-    ready_new_with(false, seed_history_unreadable())
+    ready_new_with(seed_history_unreadable())
 }
 
 const EXIT_WIP_STDERR: &str = "\
@@ -2291,7 +2293,7 @@ fn build_new_launch_failed() -> PaletteState {
 }
 
 fn build_new_launch_name_taken() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain -n level-kernel");
     assert_eq!(
         state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
@@ -2309,7 +2311,7 @@ fn build_new_launch_name_taken() -> PaletteState {
 }
 
 fn build_new_launch_needs_answer() -> PaletteState {
-    let mut state = ready_new_with(false, FoldedHistory::default());
+    let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain -w old-spike");
     assert_eq!(
         state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),

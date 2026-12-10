@@ -74,7 +74,6 @@ impl LaunchLoader {
         runtime_paths: &RuntimePaths,
         state_paths: &StatePaths,
         mux: MuxName,
-        new_worktree: bool,
         state: &mut PaletteState,
     ) {
         if !matches!(self, Self::Idle) {
@@ -84,7 +83,7 @@ impl LaunchLoader {
         let runtime_paths = runtime_paths.clone();
         let state_paths = state_paths.clone();
         self.start_with_env(Instant::now(), state, move || {
-            load_launch(&workspace, &runtime_paths, &state_paths, mux, new_worktree)
+            load_launch(&workspace, &runtime_paths, &state_paths, mux)
         });
     }
 
@@ -460,7 +459,7 @@ fn run_terminal(
             .and_then(|recorded| prepare_repeat(&recorded, &root_name));
         match prepared {
             Some(replay) => {
-                state.set_query(replay.query);
+                state.set_repeat_query(replay.query, replay.args.clone());
                 running_launch =
                     spawn_launch_in_frame(ctx, &mut state, replay.summary, replay.args);
             }
@@ -500,7 +499,6 @@ fn run_terminal(
                 ctx.runtime(),
                 ctx.store.paths(),
                 mux,
-                new_worktree && !repeat,
                 &mut state,
             );
         }
@@ -649,7 +647,6 @@ fn load_launch(
     runtime_paths: &RuntimePaths,
     state_paths: &StatePaths,
     mux: MuxName,
-    new_worktree: bool,
 ) -> (LaunchDataState, Option<Arc<PreviewEnv>>) {
     if let Err(error) = rimz::room::require_live_mux(Some(mux), workspace) {
         return (LaunchDataState::NoLiveRoom(error.to_string()), None);
@@ -663,7 +660,6 @@ fn load_launch(
                 &workspace.project_root,
                 runtime_paths,
                 &state_paths.workspace_record,
-                new_worktree,
                 Timestamp::now(),
             );
             let preview_env = Arc::new(PreviewEnv {
@@ -689,7 +685,6 @@ fn launch_setup(
     project_root: &Path,
     runtime_paths: &RuntimePaths,
     workspace_record: &Path,
-    new_worktree: bool,
     now: Timestamp,
 ) -> LaunchSetup {
     let reports = super::profile_report::available_profiles(
@@ -748,7 +743,6 @@ fn launch_setup(
         profiles,
         root: project_root.to_owned(),
         trees,
-        new_worktree,
         catalog,
         history,
         now,

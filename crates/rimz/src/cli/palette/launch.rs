@@ -550,7 +550,6 @@ pub(super) struct LaunchSetup {
     pub(super) root: PathBuf,
     /// `None` when the room cannot hold worktrees, so no `-w` entry is offered.
     pub(super) trees: Option<Vec<Tree>>,
-    pub(super) new_worktree: bool,
     pub(super) catalog: ModelCatalog,
     pub(super) history: FoldedHistory,
     pub(super) now: Timestamp,

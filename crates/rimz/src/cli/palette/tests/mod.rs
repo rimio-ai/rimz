@@ -172,7 +172,6 @@ fn setup() -> LaunchSetup {
                 })
                 .into(),
         ),
-        new_worktree: false,
         catalog: fixtures::fixture_catalog(),
         history: FoldedHistory::default(),
         now: fixtures::fixture_now(),
@@ -877,9 +876,10 @@ fn footer_is_exactly_the_action_passed_to_runner_in_each_mode() {
         (Some("/elsewhere"), false),
         (None, true),
     ] {
-        let mut s = setup();
-        s.new_worktree = new_worktree;
-        let mut state = launch_state(s, checkout);
+        let mut state = launch_state(setup(), checkout);
+        if new_worktree {
+            state.seed_new_worktree();
+        }
         let footer = state.footer();
         assert!(footer.starts_with("$ rimz agents launch coder"), "{footer}");
         assert_eq!(
@@ -995,9 +995,10 @@ fn places_list_current_then_root_then_trees_then_new() {
             vec!["/elsewhere", "project", "feature", "docs", new],
         ),
     ] {
-        let mut s = setup();
-        s.new_worktree = new_worktree;
-        let state = launch_state(s, checkout);
+        let mut state = launch_state(setup(), checkout);
+        if new_worktree {
+            state.seed_new_worktree();
+        }
         let options = state.current_places();
         let got: Vec<&str> = options.iter().map(|opt| opt.label.as_str()).collect();
         assert_eq!(got, expected, "{checkout:?}");
@@ -1168,7 +1169,6 @@ fn printed_profiles_and_trees_resolve_to_the_entries_shown() {
         &repo,
         &runtime,
         &workspace_record,
-        false,
         fixtures::fixture_now(),
     );
     assert_eq!(
@@ -3865,9 +3865,12 @@ fn ctrl_s_pins_typed_combination_on_profile_row_and_ignores_blocked_draft() {
 
 #[test]
 fn seed_new_worktree_places_cursor_before_flags_so_typing_filters_in_front() {
-    let mut s = setup();
-    s.new_worktree = true;
-    let mut state = launch_state(s, None);
+    let mut state = PaletteState::new(Mode::New, Some(pane(1)), "room");
+    state.seed_new_worktree();
+    state.set_launch_state(LaunchDataState::Ready(Box::new(setup())));
+    let mut source = cards();
+    source[0].checkout = None;
+    state.refresh(source, true);
 
     let buf_before = fixtures::render_state_buffer(&mut state, 60, 16, true);
     let input_before: String = (0..60).map(|x| buf_before[(x, 1)].symbol()).collect();
@@ -4837,7 +4840,6 @@ fn picker_test_state(opener: Option<PaneId>, history: FoldedHistory) -> PaletteS
                 branch: "feature/alpha".to_owned(),
             },
         ]),
-        new_worktree: false,
         catalog: fixtures::fixture_catalog(),
         history,
         now: fixtures::fixture_now(),
@@ -5515,5 +5517,130 @@ fn model_and_effort_pickers_handle_unlisted_variant_and_checked_filtering() {
     assert!(
         input_row(&mut checked, 100, 30).contains("› effort:"),
         "Enter must be inert when checked effort has no match"
+    );
+}
+
+#[test]
+fn repeat_launch_selects_matching_row_when_data_lands() {
+    use rimz::config::{CombinationFields, CombinationKey};
+
+    let make_history = || {
+        let brain_neon = CombinationKey::new(CombinationFields {
+            profile: "brainstormer".to_owned(),
+            model: Some("neon".to_owned()),
+            ..CombinationFields::default()
+        })
+        .unwrap();
+        let brain_plain = CombinationKey::for_profile("brainstormer").unwrap();
+        FoldedHistory {
+            pins: Vec::new(),
+            recents: vec![
+                RecentRow {
+                    key: brain_neon.clone(),
+                    member_keys: vec![brain_neon],
+                    pinned: false,
+                    stats: None,
+                },
+                RecentRow {
+                    key: brain_plain.clone(),
+                    member_keys: vec![brain_plain],
+                    pinned: false,
+                    stats: None,
+                },
+            ],
+            load_notice: None,
+            config_path: "~/.rimz/config.toml".to_owned(),
+        }
+    };
+
+    let make_setup = || {
+        let state = picker_test_state(None, make_history());
+        state.launch_setup().cloned().expect("ready setup")
+    };
+
+    // Case 1: plain profile record over history whose top recent is brainstormer · neon.
+    // Follows run_terminal's order: query loaded, launch begun, Loading, Ready, Failed.
+    let recorded: Vec<String> = ["agents", "launch", "brainstormer", "-w", "stage-file"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let replay = prepare_repeat(&recorded, "main").expect("valid repeat");
+    let mut state = PaletteState::new(Mode::New, None, "room");
+    state.set_repeat_query(replay.query.clone(), replay.args.clone());
+    state.begin_launch(replay.summary.clone());
+    state.set_launch_state(LaunchDataState::Loading { slow: false });
+    state.set_launch_state(LaunchDataState::Ready(Box::new(make_setup())));
+    state.finish_launch(LaunchChildOutcome::from_exit(
+        Some(1),
+        "error: worktree `stage-file` has work in progress".to_owned(),
+    ));
+
+    assert_eq!(
+        state.selected_action().map(|a| a.args),
+        Some(replay.args.clone()),
+        "retry must rerun the replayed command, not merge the top recent's --model neon"
+    );
+    assert_eq!(
+        state.footer_command().0,
+        "$ rimz agents launch brainstormer -w stage-file"
+    );
+    let entries = state.entries();
+    let draft = state.resolve_new_draft(&entries).expect("ready draft");
+    let model_row = draft
+        .form
+        .rows
+        .iter()
+        .find(|row| row.label == "model")
+        .expect("model row");
+    let model_text: String = model_row.segments.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(model_text, "opus");
+
+    // Case 2: combination not present in recents falls back to the profile row (not top recent).
+    let yolo_recorded: Vec<String> = ["agents", "launch", "brainstormer", "--yolo"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let yolo_replay = prepare_repeat(&yolo_recorded, "main").expect("valid yolo repeat");
+    let mut yolo_state = PaletteState::new(Mode::New, None, "room");
+    yolo_state.set_repeat_query(yolo_replay.query.clone(), yolo_replay.args.clone());
+    yolo_state.begin_launch(yolo_replay.summary.clone());
+    // Also exercise child failing before loader lands.
+    yolo_state.finish_launch(LaunchChildOutcome::from_exit(
+        Some(1),
+        "error: boom".to_owned(),
+    ));
+    yolo_state.set_launch_state(LaunchDataState::Loading { slow: false });
+    yolo_state.set_launch_state(LaunchDataState::Ready(Box::new(make_setup())));
+
+    assert_eq!(
+        yolo_state.selected_action().map(|a| a.args),
+        Some(yolo_replay.args),
+        "fallback must pick the profile row, not brainstormer · neon"
+    );
+    assert_eq!(
+        yolo_state.footer_command().0,
+        "$ rimz agents launch brainstormer --yolo"
+    );
+}
+
+#[test]
+fn clearing_new_worktree_seed_during_loading_is_not_undone_when_data_lands() {
+    let mut state = PaletteState::new(Mode::New, None, "room");
+    state.seed_new_worktree();
+    assert_eq!(state.query, "+ -w --from-trunk");
+
+    state.set_launch_state(LaunchDataState::Loading { slow: false });
+    state.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL, 10);
+    assert_eq!(state.query, "+");
+
+    let setup = picker_test_state(None, FoldedHistory::default())
+        .launch_setup()
+        .cloned()
+        .expect("ready setup");
+    state.set_launch_state(LaunchDataState::Ready(Box::new(setup)));
+
+    assert_eq!(
+        state.query, "+",
+        "loader landing must not re-seed -w --from-trunk after Ctrl-u cleared it"
     );
 }
