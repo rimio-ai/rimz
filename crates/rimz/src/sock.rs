@@ -162,4 +162,27 @@ mod tests {
 
         assert!(budget.fits(), "{budget:?}");
     }
+
+    #[test]
+    fn longest_socket_filename_covers_sidebar_host_wake_socket() {
+        let workspace_id = crate::ids::WorkspaceId::parse("ws_0123456789abcdef01234567").unwrap();
+        let dir_name = crate::ids::WorkspaceDirName::fallback(&workspace_id);
+        let state =
+            crate::disk::paths::StatePaths::under_named(workspace_id, dir_name, Path::new("/tmp"));
+        let runtime = crate::disk::paths::RuntimePaths::for_state_under(&state, Path::new("/tmp"));
+        let wake_socket =
+            runtime.sidebar_host_wake_socket_path(crate::ids::MuxName::Tmux, "session");
+        let file_name = wake_socket
+            .file_name()
+            .expect("wake socket has a file name")
+            .to_str()
+            .expect("wake socket file name is UTF-8");
+
+        assert!(
+            LONGEST_SOCKET_FILENAME.len() >= file_name.len(),
+            "LONGEST_SOCKET_FILENAME ({}) must cover `{file_name}` ({})",
+            LONGEST_SOCKET_FILENAME.len(),
+            file_name.len(),
+        );
+    }
 }

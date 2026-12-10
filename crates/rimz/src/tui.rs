@@ -549,6 +549,23 @@ mod tests {
     }
 
     #[test]
+    fn nested_capture_leaves_the_buffer_to_the_outer_release() {
+        let writer = TuiLogWriter;
+        begin_log_capture();
+        begin_log_capture();
+        writer
+            .make_writer()
+            .write_all(b"nested log\n")
+            .expect("capture nested log");
+
+        assert_eq!(end_log_capture(), None);
+        assert_eq!(
+            end_log_capture().expect("outer release drains buffer"),
+            b"nested log\n"
+        );
+    }
+
+    #[test]
     #[cfg(unix)]
     fn repeated_in_process_handoffs_keep_modes_without_capture_or_hook_leaks() {
         const CHILD: &str = "RIMZ_TEST_TUI_HANDOFF_CHILD";

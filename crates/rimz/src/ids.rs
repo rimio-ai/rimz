@@ -169,7 +169,7 @@ impl WorkspaceId {
     pub fn from_project_root(project_root: &Path) -> Self {
         debug_assert!(
             project_root.is_absolute(),
-            "workspace identity needs an absolute project root, got `{}`",
+            "workspace identity needs an absolute project root, or unrelated projects share one store; got `{}`",
             project_root.display()
         );
         let mut hasher = Sha256::new();
