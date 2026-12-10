@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                                                             rimz-7552
+ + brain -w palette-m --from-trunk                                                                3
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ RECENT                                                2  │ brainstormer · claude
+▶  brainstormer · neon · high      antigravity   ×9   2h  │ Talks a fuzzy problem, hunch, or
+   brainstormer · opus · high           claude   ×6   1d  │ direction through with the user,
+ PROFILES                                              1  │ arguing its own view, until they can
+   brainstormer    claude · opus · high                   │ say what they want and what to do next.
+                                                          │ For a question not yet a defined…
+                                                          │ ───────────────────────────────────────
+                                                          │   model   neon  → antigravity    ← opus
+                                                          │   effort  high
+                                                          │   where   palette-m  new, from trunk
+                                                          │   open    new tab
+                                                          │   mode    profile default
+                                                          │   fast    not on antigravity
+                                                          │   name    generated
+                                                          │   prompt  none
+                                                          │ ───────────────────────────────────────
+                                                          │ 9 launches · 6 palette, 3 shell
+                                                          │ last 2h ago
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ ⠋ launching brainstormer on neon in new worktree palette-m…                                     4s

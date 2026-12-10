@@ -1,4 +1,4 @@
-//! Insta text snapshots across all 53 palette fixtures plus targeted style assertions in colour
+//! Insta text snapshots across all 58 palette fixtures plus targeted style assertions in colour
 //! and no-colour renders.
 
 use std::collections::HashSet;
@@ -48,11 +48,11 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 53);
+    assert_eq!(FIXTURES.len(), 58);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 53);
+    assert_eq!(unique.len(), 58);
     let total_renders: usize = FIXTURES.iter().map(|f| f.sizes.len()).sum();
-    assert_eq!(total_renders, 75);
+    assert_eq!(total_renders, 82);
 }
 
 #[test]
@@ -356,6 +356,47 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
                 .expect("moved recent details must show muted catalog default effort");
             let eff_x = find_substring_x(&moved, eff_y, "high");
             assert_eq!(moved[(eff_x, eff_y)].fg, muted);
+        }
+    }
+
+    // 9. Launch child states: spinner `accent`, elapsed `muted`, cursor hidden; failed header
+    // `alarm` + BOLD and `✗` `alarm` with retryable `accent` footer; repeat-none `⚠` `warn`.
+    let spinner_glyph = crate::cli::spinner::SPINNER_FRAMES[0].to_string();
+    for no_color in [false, true] {
+        let launching = render_fixture_buffer(fixture("new.launching"), FixtureSize::L, no_color);
+        let failed = render_fixture_buffer(fixture("new.launch-failed"), FixtureSize::L, no_color);
+        let repeat_none =
+            render_fixture_buffer(fixture("new.repeat-none"), FixtureSize::S, no_color);
+        assert!(!row_text(&launching, 1).contains('█'));
+        let failed_hdr_y = (0..failed.area.height)
+            .find(|&row| row_text(&failed, row).contains("LAUNCH FAILED · exit 1"))
+            .expect("launch-failed details must show LAUNCH FAILED · exit 1");
+        let failed_hdr_x = find_substring_x(&failed, failed_hdr_y, "LAUNCH FAILED · exit 1");
+        assert!(
+            failed[(failed_hdr_x, failed_hdr_y)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+        if no_color {
+            assert_all_reset(&launching);
+            assert_all_reset(&failed);
+            assert_all_reset(&repeat_none);
+        } else {
+            let spin_x = find_substring_x(&launching, 29, &spinner_glyph);
+            assert_eq!(launching[(spin_x, 29)].fg, accent);
+            let elapsed_x = find_substring_x(&launching, 29, "4s");
+            assert_eq!(launching[(elapsed_x, 29)].fg, muted);
+
+            assert_eq!(failed[(failed_hdr_x, failed_hdr_y)].fg, alarm);
+            let fail_notice_x = find_substring_x(&failed, 28, "✗");
+            assert_eq!(failed[(fail_notice_x, 28)].fg, alarm);
+            let fail_footer_x = find_substring_x(&failed, 29, "$ rimz");
+            assert_eq!(failed[(fail_footer_x, 29)].fg, accent);
+
+            let rep_notice_x = find_substring_x(&repeat_none, 14, "⚠");
+            assert_eq!(repeat_none[(rep_notice_x, 14)].fg, warn);
+            let rep_footer_x = find_substring_x(&repeat_none, 15, "$ rimz");
+            assert_eq!(repeat_none[(rep_footer_x, 15)].fg, accent);
         }
     }
 }

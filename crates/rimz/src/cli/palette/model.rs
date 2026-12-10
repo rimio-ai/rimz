@@ -3,6 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::time::Duration;
 
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use rimz::address::{
@@ -23,8 +24,8 @@ use super::launch::{
     canonicalize_pin_key, places, recent_display, recent_entry_id, split_new_query,
 };
 use super::new_draft::{
-    DraftBlock, DraftParser, NewDraftView, PreviewOutcome, PreviewRequest, PreviewResult,
-    ResolveInput, resolve_new_draft,
+    DraftBlock, DraftParser, LaunchingSummary, NewDraftView, PreviewOutcome, PreviewRequest,
+    PreviewResult, ResolveInput, resolve_new_draft,
 };
 #[cfg(test)]
 pub(super) use super::score::fuzzy_score;
@@ -171,9 +172,111 @@ pub(super) struct Entry {
     pub(super) action: Option<Action>,
 }
 
+pub(super) const REPEAT_NONE_NOTICE: &str =
+    "no palette launch to repeat in this room; pick one here";
+
 pub(super) enum ChildOutcome {
     Success,
     Failure(String),
+}
+
+/// Outcome of a finished `rimz agents launch` child process.
+///
+/// Shaped so a later task adds `NeedsAnswer` by matching the launcher's dedicated exit code in
+/// [`LaunchChildOutcome::from_exit`], with no string matching.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum LaunchChildOutcome {
+    Success,
+    Failed {
+        exit_code: Option<i32>,
+        stderr: String,
+    },
+    SpawnError(String),
+}
+
+impl LaunchChildOutcome {
+    pub(super) fn from_exit(exit_code: Option<i32>, stderr: String) -> Self {
+        match exit_code {
+            Some(0) => Self::Success,
+            other => Self::Failed {
+                exit_code: other,
+                stderr,
+            },
+        }
+    }
+
+    pub(super) fn from_status(status: std::process::ExitStatus, stderr: String) -> Self {
+        if status.success() {
+            Self::Success
+        } else {
+            Self::from_exit(status.code(), stderr)
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LaunchingStatus {
+    pub(super) summary: LaunchingSummary,
+    pub(super) elapsed: Duration,
+    pub(super) frame: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LaunchFailure {
+    pub(super) exit_code: Option<i32>,
+    pub(super) notice: String,
+    pub(super) detail: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum LaunchExecState {
+    #[default]
+    Idle,
+    Launching(LaunchingStatus),
+    Failed(LaunchFailure),
+}
+
+pub(super) fn extract_failure_notice(exit_code: Option<i32>, stderr: &str) -> String {
+    let lines: Vec<&str> = stderr.lines().collect();
+    if let Some(idx) = lines.iter().rposition(|line| line.starts_with("error:")) {
+        let first = lines[idx]["error:".len()..].trim();
+        if !first.is_empty() {
+            return first.to_owned();
+        }
+        for cont in &lines[idx + 1..] {
+            if cont.starts_with("  ") {
+                let trimmed = cont.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_owned();
+                }
+            } else if !cont.trim().is_empty() {
+                break;
+            }
+        }
+    }
+
+    let mut in_warning = false;
+    for line in &lines {
+        if line.starts_with("rimz: warning:") || line.starts_with("warning:") {
+            in_warning = true;
+            continue;
+        }
+        if in_warning {
+            if line.starts_with("  ") || line.trim().is_empty() {
+                continue;
+            }
+            in_warning = false;
+        }
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
+    }
+
+    match exit_code {
+        Some(code) => format!("exit {code}"),
+        None => "terminated by signal".to_owned(),
+    }
 }
 
 /// The snapshot's addressable agents, which every card looks its identity up in.
@@ -670,6 +773,7 @@ pub(super) struct PaletteState {
     card_target: Option<String>,
     room_state: RoomState,
     launch: LaunchDataState,
+    launch_exec: LaunchExecState,
     draft_parser: Option<DraftParser>,
     preview_results: HashMap<String, PreviewOutcome>,
 }
@@ -693,9 +797,105 @@ impl PaletteState {
             card_target: None,
             room_state: RoomState::Unpublished,
             launch: LaunchDataState::default(),
+            launch_exec: LaunchExecState::Idle,
             draft_parser: None,
             preview_results: HashMap::new(),
         }
+    }
+
+    pub(super) fn opener(&self) -> Option<&PaneId> {
+        self.opener.as_ref()
+    }
+
+    pub(super) fn is_launching(&self) -> bool {
+        matches!(self.launch_exec, LaunchExecState::Launching(_))
+    }
+
+    pub(super) fn launching_status(&self) -> Option<&LaunchingStatus> {
+        match &self.launch_exec {
+            LaunchExecState::Launching(status) => Some(status),
+            _ => None,
+        }
+    }
+
+    pub(super) fn launch_failure(&self) -> Option<&LaunchFailure> {
+        match &self.launch_exec {
+            LaunchExecState::Failed(failure) => Some(failure),
+            _ => None,
+        }
+    }
+
+    pub(super) fn current_launch_summary(&self) -> Option<LaunchingSummary> {
+        if self.mode() != Mode::New {
+            return None;
+        }
+        let entries = self.entries();
+        self.resolve_new_draft(&entries)
+            .map(|draft| draft.launch_summary)
+    }
+
+    pub(super) fn begin_launch(&mut self, summary: LaunchingSummary) {
+        self.launch_exec = LaunchExecState::Launching(LaunchingStatus {
+            summary,
+            elapsed: Duration::ZERO,
+            frame: 0,
+        });
+        self.notice = None;
+        self.closed = false;
+    }
+
+    pub(super) fn tick_launch(&mut self, elapsed: Duration, frame: usize) {
+        if let LaunchExecState::Launching(status) = &mut self.launch_exec {
+            status.elapsed = elapsed;
+            status.frame = frame;
+        }
+    }
+
+    pub(super) fn finish_launch(&mut self, outcome: LaunchChildOutcome) {
+        match outcome {
+            LaunchChildOutcome::Success => {
+                self.launch_exec = LaunchExecState::Idle;
+                self.closed = true;
+            }
+            LaunchChildOutcome::Failed { exit_code, stderr } => {
+                let summary = extract_failure_notice(exit_code, &stderr);
+                let detail_raw = stderr.trim();
+                let detail = if detail_raw.is_empty() {
+                    summary.clone()
+                } else {
+                    detail_raw.to_owned()
+                };
+                self.launch_exec = LaunchExecState::Failed(LaunchFailure {
+                    exit_code,
+                    notice: format!("launch failed: {summary}"),
+                    detail,
+                });
+                self.notice = None;
+                self.closed = false;
+            }
+            LaunchChildOutcome::SpawnError(err) => {
+                let trimmed = err.trim();
+                let msg = if trimmed.is_empty() {
+                    "could not start launch child"
+                } else {
+                    trimmed
+                };
+                self.launch_exec = LaunchExecState::Failed(LaunchFailure {
+                    exit_code: None,
+                    notice: format!("launch failed: {msg}"),
+                    detail: msg.to_owned(),
+                });
+                self.notice = None;
+                self.closed = false;
+            }
+        }
+    }
+
+    pub(super) fn set_repeat_none_notice(&mut self) {
+        self.notice = Some(Notice {
+            tone: NoticeTone::Warn,
+            text: REPEAT_NONE_NOTICE.to_owned(),
+        });
     }
 
     #[cfg(test)]
@@ -753,7 +953,10 @@ impl PaletteState {
         if should_seed {
             self.seed_new_worktree();
         }
-        if let Some(text) = load_notice {
+        if let Some(text) = load_notice
+            && self.notice.is_none()
+            && matches!(self.launch_exec, LaunchExecState::Idle)
+        {
             self.notice = Some(Notice {
                 tone: NoticeTone::Warn,
                 text,
@@ -926,6 +1129,14 @@ impl PaletteState {
         modifiers: KeyModifiers,
         page_size: usize,
     ) -> KeyOutcome {
+        if self.is_launching() {
+            return match (code, modifiers) {
+                (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                    KeyOutcome::Close
+                }
+                _ => KeyOutcome::Continue,
+            };
+        }
         match (code, modifiers) {
             (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL) => KeyOutcome::Close,
             (KeyCode::Esc, _) => self.handle_esc(),
@@ -1184,6 +1395,9 @@ impl PaletteState {
         }
         let updated_len = self.entries().len();
         self.selected = self.selected.min(updated_len.saturating_sub(1));
+        if matches!(self.launch_exec, LaunchExecState::Failed(_)) {
+            self.launch_exec = LaunchExecState::Idle;
+        }
         self.notice = Some(Notice {
             tone: NoticeTone::Muted,
             text: if removed_pin {
@@ -1216,6 +1430,9 @@ impl PaletteState {
     }
 
     pub(super) fn active_notice_with_draft(&self, draft: Option<&NewDraftView>) -> Option<Notice> {
+        if self.is_launching() {
+            return None;
+        }
         if self.mode() == Mode::New
             && let Some(block) = draft.and_then(|view| view.block.as_ref())
         {
@@ -1229,6 +1446,14 @@ impl PaletteState {
         }
         if let Some(notice) = &self.notice {
             return Some(notice.clone());
+        }
+        if self.mode() == Mode::New
+            && let Some(failure) = self.launch_failure()
+        {
+            return Some(Notice {
+                tone: NoticeTone::Alarm,
+                text: failure.notice.clone(),
+            });
         }
         if self.mode() == Mode::New
             && let Some(warning) = draft.and_then(|view| view.warning.as_ref())
@@ -1429,7 +1654,23 @@ impl PaletteState {
         (display.text, display.enabled)
     }
 
+    fn selected_entry_id(&self) -> Option<String> {
+        self.entries()
+            .get(self.selected)
+            .map(|entry| entry.id.clone())
+    }
+
+    fn clear_failure_if_row_changed(&mut self, prev_row: Option<Option<String>>) {
+        if let Some(prev_row) = prev_row
+            && (self.mode() != Mode::New || self.selected_entry_id() != prev_row)
+        {
+            self.launch_exec = LaunchExecState::Idle;
+        }
+    }
+
     fn apply_query_edit(&mut self, query: String, cursor: usize) {
+        let prev_failed_row = matches!(self.launch_exec, LaunchExecState::Failed(_))
+            .then(|| self.selected_entry_id());
         let old_mode = self.mode();
         let old_filter = (old_mode == Mode::New).then(|| {
             let raw = self.query.strip_prefix('+').unwrap_or("");
@@ -1448,6 +1689,7 @@ impl PaletteState {
         }
         self.input_scroll = 0;
         self.notice = None;
+        self.clear_failure_if_row_changed(prev_failed_row);
     }
 
     pub(super) fn type_char(&mut self, character: char) {
@@ -1635,12 +1877,15 @@ impl PaletteState {
     }
 
     pub(super) fn set_query(&mut self, query: String) {
+        let prev_failed_row = matches!(self.launch_exec, LaunchExecState::Failed(_))
+            .then(|| self.selected_entry_id());
         self.cursor = query.len();
         self.query = query;
         self.selected = 0;
         self.scroll = 0;
         self.input_scroll = 0;
         self.notice = None;
+        self.clear_failure_if_row_changed(prev_failed_row);
     }
 
     pub(super) fn refresh(&mut self, cards: Vec<Candidate>, published: bool) {
@@ -1769,6 +2014,9 @@ impl PaletteState {
         if next != self.selected {
             self.selected = next;
             self.notice = None;
+            if matches!(self.launch_exec, LaunchExecState::Failed(_)) {
+                self.launch_exec = LaunchExecState::Idle;
+            }
         }
         if self.mode() == Mode::Cards {
             self.card_target = Some(entries[self.selected].id.clone());
@@ -1803,7 +2051,7 @@ impl PaletteState {
                     tone: NoticeTone::Alarm,
                     text: error.lines().next().unwrap_or_default().to_owned(),
                 });
-                self.closed = matches!(action.effect, Effect::Show | Effect::Launch);
+                self.closed = matches!(action.effect, Effect::Show);
             }
         }
     }

@@ -1087,7 +1087,12 @@ fn launch_child_inherits_the_terminal_without_the_palettes_pane() {
         mux_hint: None,
     };
     let args = ["agents".to_owned(), "launch".to_owned(), "coder".to_owned()];
-    let command = launch_command(std::path::Path::new("/bin/rimz"), &workspace, &args);
+    let command = launch_command(
+        std::path::Path::new("/bin/rimz"),
+        &workspace,
+        Some(&pane(3)),
+        &args,
+    );
     let envs = command
         .get_envs()
         .collect::<std::collections::BTreeMap<_, _>>();
@@ -1389,23 +1394,23 @@ fn last_launch_is_recorded_only_after_a_launch_exits_zero() {
         "two words",
     ]
     .map(str::to_owned);
-    let mut ran = Vec::new();
-    let outcome = launch_and_record(&path, &first, |args| {
-        ran.push(args.to_vec());
-        ChildOutcome::Success
-    });
-    assert!(matches!(outcome, ChildOutcome::Success));
+    record_last_launch_if_succeeded(&path, &first, &LaunchChildOutcome::Success);
     assert_eq!(read_last_launch(&path).unwrap(), first);
     let record: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert!(record["launched_at"].as_u64().unwrap() > 0, "{record}");
     let second = ["agents", "launch", "reviewer"].map(str::to_owned);
-    let outcome = launch_and_record(&path, &second, |args| {
-        ran.push(args.to_vec());
-        ChildOutcome::Failure("exit status: 1".to_owned())
-    });
-    assert!(matches!(outcome, ChildOutcome::Failure(_)));
+    record_last_launch_if_succeeded(
+        &path,
+        &second,
+        &LaunchChildOutcome::from_exit(Some(1), "error: boom\n".to_owned()),
+    );
     assert_eq!(read_last_launch(&path).unwrap(), first);
-    assert_eq!(ran, [first.to_vec(), second.to_vec()]);
+    record_last_launch_if_succeeded(
+        &path,
+        &second,
+        &LaunchChildOutcome::SpawnError("enoent".to_owned()),
+    );
+    assert_eq!(read_last_launch(&path).unwrap(), first);
 }
 
 #[test]
@@ -4073,5 +4078,536 @@ fn form_values_drop_mark_first_and_wrap_at_most_three_lines_with_ellipsis() {
         where_text.contains("/home/example/workspace/")
             && where_text.contains("long-checkout-path"),
         "wrapped where value must remain visible across lines: {where_text}"
+    );
+}
+
+#[test]
+fn footer_narrow_cut_keeps_command_verb_and_cuts_end_of_target() {
+    // 32x8 Commands target (P7): keep `$ rimz agents restart`, cut end of `@level-kernel#main`,
+    // and protect `⏎ run` at the 24-column command floor.
+    let (cmd, hints, pad) = ui::fit_footer(
+        "$ rimz agents restart @level-kernel#main",
+        None,
+        vec![("⏎", "run")],
+        32,
+    );
+    assert_eq!(cmd, "$ rimz agents restart @…");
+    assert_eq!(hints, vec![("⏎", "run")]);
+    assert_eq!(pad, 0);
+
+    // 32x8 Agents target: keep `$ rimz pane focus`, cut end of target.
+    let (focus_cmd, focus_hints, _) = ui::fit_footer(
+        "$ rimz pane focus @level-kernel#main",
+        None,
+        vec![("⏎", "go to pane")],
+        32,
+    );
+    assert_eq!(focus_cmd, "$ rimz pane focus @level-kerne…");
+    assert!(focus_hints.is_empty());
+
+    // 32x8 single-arg launch: keep `$ rimz agents launch`, cut end of profile name.
+    let (launch_cmd, _, _) = ui::fit_footer(
+        "$ rimz agents launch brainstormer",
+        None,
+        vec![("⏎", "launch")],
+        32,
+    );
+    assert_eq!(launch_cmd, "$ rimz agents launch brainstor…");
+
+    // 60x16 multi-flag launch with blocked hint keeps middle cut so trailing flags remain visible.
+    let (flags_cmd, flags_hints, _) = ui::fit_footer(
+        "$ rimz agents launch brainstormer --modle neon",
+        None,
+        vec![("", "fix the flag to launch")],
+        60,
+    );
+    assert!(
+        flags_cmd.ends_with("--modle neon"),
+        "multi-flag middle cut must preserve trailing flags: {flags_cmd:?}"
+    );
+    assert_eq!(flags_hints, vec![("", "fix the flag to launch")]);
+}
+
+#[test]
+fn launching_state_ignores_every_key_except_ctrl_c_and_renders_spinner_and_elapsed() {
+    use std::time::Duration;
+
+    let mut s = setup();
+    s.profiles = vec![Profile {
+        name: "brainstormer".to_owned(),
+        kind: "claude".to_owned(),
+        brand_kind: Some("claude".to_owned()),
+        model: "opus".to_owned(),
+        tier: None,
+        effort: "high".to_owned(),
+        fast: false,
+        description: "Brainstormer".to_owned(),
+    }];
+    let mut state = launch_state(s, Some("/project"));
+    type_text(&mut state, "brain --model neon -w palette-m --from-trunk");
+    let query_before = state.query.clone();
+    let selected_before = state.selected;
+
+    let summary = state
+        .current_launch_summary()
+        .expect("ready draft yields launching summary");
+    assert_eq!(summary.profile, "brainstormer");
+    assert_eq!(summary.model.as_deref(), Some("neon"));
+    assert_eq!(summary.place, "new worktree palette-m");
+    assert_eq!(summary.short_place, "palette-m");
+
+    state.begin_launch(summary);
+    assert!(state.is_launching());
+
+    // Enter, Esc, movement, editing, Tab, Ctrl-s, Ctrl-x are all ignored while launching.
+    for (code, mods) in [
+        (KeyCode::Enter, KeyModifiers::NONE),
+        (KeyCode::Esc, KeyModifiers::NONE),
+        (KeyCode::Down, KeyModifiers::NONE),
+        (KeyCode::Up, KeyModifiers::NONE),
+        (KeyCode::Tab, KeyModifiers::NONE),
+        (KeyCode::BackTab, KeyModifiers::SHIFT),
+        (KeyCode::Backspace, KeyModifiers::NONE),
+        (KeyCode::Char('x'), KeyModifiers::NONE),
+        (KeyCode::Char('u'), KeyModifiers::CONTROL),
+        (KeyCode::Char('s'), KeyModifiers::CONTROL),
+        (KeyCode::Char('x'), KeyModifiers::CONTROL),
+        (KeyCode::Char('j'), KeyModifiers::CONTROL),
+    ] {
+        assert_eq!(
+            state.handle_key(code, mods, 10),
+            KeyOutcome::Continue,
+            "key {code:?} {mods:?} must be ignored while launching"
+        );
+    }
+    assert_eq!(state.query, query_before);
+    assert_eq!(state.selected, selected_before);
+
+    // Below 2 s: spinner visible, elapsed omitted, input cursor hidden.
+    state.tick_launch(Duration::from_millis(1900), 1);
+    let buf_early = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let input_line: String = (0..100).map(|x| buf_early[(x, 1)].symbol()).collect();
+    assert!(
+        !input_line.contains('█'),
+        "input cursor must hide while launching: {input_line:?}"
+    );
+    let footer_early = footer_row(&mut state, 100, 30);
+    assert!(
+        footer_early.contains(crate::cli::spinner::SPINNER_FRAMES[1])
+            && footer_early.contains("launching brainstormer on neon in new worktree palette-m…"),
+        "launching footer below 2s: {footer_early:?}"
+    );
+    assert!(
+        !footer_early.trim_end().ends_with("1s"),
+        "elapsed must not show before 2s: {footer_early:?}"
+    );
+
+    // At 4 s: elapsed appears on the right; narrow 60x16 falls back to short place.
+    state.tick_launch(Duration::from_secs(4), 0);
+    let footer_100 = footer_row(&mut state, 100, 30);
+    assert!(
+        footer_100.contains("launching brainstormer on neon in new worktree palette-m…")
+            && footer_100.trim_end().ends_with("4s"),
+        "100-col launching footer at 4s: {footer_100:?}"
+    );
+    let footer_60 = footer_row(&mut state, 60, 16);
+    assert!(
+        footer_60.contains("launching brainstormer on neon in palette-m…")
+            && footer_60.trim_end().ends_with("4s"),
+        "60-col launching footer at 4s: {footer_60:?}"
+    );
+
+    // Only Ctrl-c closes while launching.
+    assert_eq!(
+        state.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL, 10),
+        KeyOutcome::Close
+    );
+}
+
+#[test]
+fn failure_stderr_parser_and_failed_state_persistence_follow_ruling_4() {
+    // 1. Warning blocks before column-0 `error:` never become the notice; last column-0 `error:`
+    // wins; indented `  error:` is not column-0.
+    let stderr_with_warnings = "\
+rimz: warning: the room root and current Git root differ
+  room root: /workspace/main
+  error: indented line inside warning is ignored
+warning: folder trust not yet granted
+  run `rimz doctor` to inspect
+error: first error line
+error: worktree `stage-file` has work in progress; launch fresh with `rimz agents brainstormer -w stage-file --existing`
+  worktree `stage-file`: created 2h ago
+    last agent activity: 15m ago
+";
+    assert_eq!(
+        extract_failure_notice(Some(1), stderr_with_warnings),
+        "worktree `stage-file` has work in progress; launch fresh with `rimz agents brainstormer -w stage-file --existing`"
+    );
+
+    // 2. Without column-0 `error:`, warning blocks + continuations are skipped; first remaining
+    // non-empty line wins.
+    let stderr_no_error_prefix = "\
+rimz: warning: something minor
+  continuation line
+fatal: git worktree add failed
+";
+    assert_eq!(
+        extract_failure_notice(Some(1), stderr_no_error_prefix),
+        "fatal: git worktree add failed"
+    );
+
+    // 3. Warning-only or empty stderr falls back to `exit N`.
+    assert_eq!(
+        extract_failure_notice(Some(1), "warning: only a warning\n  with detail\n"),
+        "exit 1"
+    );
+    assert_eq!(extract_failure_notice(Some(2), "   \n\n"), "exit 2");
+
+    // 4. Failed state stays across query edits, yields to parse error while broken, clears when
+    // selection moves or a launch starts, and offers `⏎ retry`.
+    let mut state = launch_state(setup(), Some("/project"));
+    let summary = state.current_launch_summary().unwrap();
+    state.begin_launch(summary);
+    state.finish_launch(LaunchChildOutcome::from_exit(
+        Some(1),
+        stderr_with_warnings.to_owned(),
+    ));
+    assert!(!state.closed);
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Alarm,
+            text: "launch failed: worktree `stage-file` has work in progress; launch fresh with `rimz agents brainstormer -w stage-file --existing`".to_owned(),
+        })
+    );
+    let failed_footer = footer_row(&mut state, 100, 30);
+    assert!(
+        failed_footer.contains("⏎ retry")
+            && failed_footer.contains("⇥ options")
+            && failed_footer.contains("esc for j/k"),
+        "failed footer hints: {failed_footer:?}"
+    );
+
+    // Editing flags keeps the failed state; a parse error temporarily takes the notice line and
+    // the failure notice returns once the flag is fixed.
+    type_text(&mut state, " --modle neon");
+    let err_notice = state.active_notice().expect("parse error takes notice");
+    assert!(err_notice.text.contains("--modle"), "{err_notice:?}");
+    assert!(state.launch_failure().is_some());
+    state.set_query("+ --existing".to_owned());
+    let returned = state
+        .active_notice()
+        .expect("failure notice returns after parse error clears");
+    assert!(
+        returned.text.starts_with("launch failed: worktree"),
+        "{returned:?}"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate
+    );
+
+    // Moving selection to another row clears the failed state.
+    state.move_selection(1);
+    assert!(state.launch_failure().is_none());
+    assert_eq!(state.active_notice(), None);
+
+    // Spawn error lands in the same Failed state with `launch failed: <error>`.
+    let summary2 = state.current_launch_summary().unwrap();
+    state.begin_launch(summary2);
+    state.finish_launch(LaunchChildOutcome::SpawnError(
+        "permission denied".to_owned(),
+    ));
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Alarm,
+            text: "launch failed: permission denied".to_owned(),
+        })
+    );
+    assert!(state.launch_failure().is_some());
+}
+
+#[test]
+fn repeat_drops_agent_name_and_named_from_trunk_while_preserving_other_flags() {
+    // All `-n` / `--name` spellings drop; prompt and passthrough stay untouched.
+    for recorded in [
+        vec![
+            "agents",
+            "launch",
+            "brainstormer",
+            "--model",
+            "neon",
+            "-n",
+            "lead",
+            "-w",
+            "stage-file",
+        ],
+        vec![
+            "agents",
+            "launch",
+            "brainstormer",
+            "--model",
+            "neon",
+            "--name",
+            "lead",
+            "-w",
+            "stage-file",
+        ],
+        vec![
+            "agents",
+            "launch",
+            "brainstormer",
+            "--model",
+            "neon",
+            "--name=lead",
+            "-w",
+            "stage-file",
+        ],
+        vec![
+            "agents",
+            "launch",
+            "brainstormer",
+            "--model",
+            "neon",
+            "-nlead",
+            "-w",
+            "stage-file",
+        ],
+    ] {
+        let owned: Vec<String> = recorded.into_iter().map(str::to_owned).collect();
+        let replay = prepare_repeat(&owned, "main").expect("valid repeat");
+        assert_eq!(
+            replay.args,
+            [
+                "agents",
+                "launch",
+                "brainstormer",
+                "--model",
+                "neon",
+                "-w",
+                "stage-file",
+            ]
+        );
+        assert_eq!(replay.query, "+brainstormer --model neon -w stage-file");
+    }
+
+    // Named new worktree (`-w NAME --from-trunk`) drops `--from-trunk` so it re-enters the tree.
+    let named_wt: Vec<String> = [
+        "agents",
+        "launch",
+        "brainstormer",
+        "-w",
+        "palette-m",
+        "--from-trunk",
+        "-n",
+        "lead",
+        "--prompt",
+        "-n keep-me",
+        "--",
+        "-n",
+        "pass-through",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    let replay_named = prepare_repeat(&named_wt, "main").expect("named wt repeat");
+    assert_eq!(
+        replay_named.args,
+        [
+            "agents",
+            "launch",
+            "brainstormer",
+            "-w",
+            "palette-m",
+            "--prompt=-n keep-me",
+            "--",
+            "-n",
+            "pass-through",
+        ]
+    );
+
+    // Unnamed new worktree (`-w --from-trunk`) keeps `--from-trunk` to generate a fresh tree.
+    let unnamed_wt: Vec<String> = [
+        "agents",
+        "launch",
+        "coder",
+        "-w",
+        "--from-trunk",
+        "-n",
+        "lead",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    let replay_unnamed = prepare_repeat(&unnamed_wt, "main").expect("unnamed wt repeat");
+    assert_eq!(
+        replay_unnamed.args,
+        ["agents", "launch", "coder", "-w", "--from-trunk"]
+    );
+}
+
+#[test]
+fn launch_command_sets_opener_pane_id_only_for_new_pane() {
+    let workspace = ResolvedWorkspace {
+        workspace_id: rimz::ids::WorkspaceId::from_project_root(std::path::Path::new("/project")),
+        project_root: PathBuf::from("/project"),
+        cwd_project_root: None,
+        root_class: rimz::workspace::RootClass::Repo,
+        worktree_root: PathBuf::from("/project"),
+        worktree_branch: None,
+        session_name: "room".to_owned(),
+        mux_hint: None,
+    };
+    let tmux_opener = PaneId::from_parts(rimz::MuxName::Tmux, "%3");
+    let zellij_opener = PaneId::from_parts(rimz::MuxName::Zellij, "terminal_7");
+    let envs_of = |opener: Option<&PaneId>, args: &[&str]| {
+        let owned: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+        let cmd = launch_command(
+            std::path::Path::new("/bin/rimz"),
+            &workspace,
+            opener,
+            &owned,
+        );
+        cmd.get_envs()
+            .map(|(k, v)| (k.to_os_string(), v.map(std::ffi::OsStr::to_os_string)))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+
+    // Normal launch, `--prompt=--new-pane`, and `-- --new-pane` strip both pane vars even when
+    // opener is known.
+    for opener in [Some(&tmux_opener), Some(&zellij_opener), None] {
+        for args in [
+            &["agents", "launch", "coder"][..],
+            &["agents", "launch", "coder", "--new-tab"],
+            &["agents", "launch", "coder", "--prompt=--new-pane"],
+            &["agents", "launch", "coder", "--", "--new-pane"],
+        ] {
+            let envs = envs_of(opener, args);
+            assert_eq!(
+                envs.get(std::ffi::OsStr::new("TMUX_PANE")),
+                Some(&None),
+                "{opener:?} {args:?}"
+            );
+            assert_eq!(
+                envs.get(std::ffi::OsStr::new("ZELLIJ_PANE_ID")),
+                Some(&None),
+                "{opener:?} {args:?}"
+            );
+        }
+    }
+
+    // `--new-pane` with tmux opener sets `TMUX_PANE=%3` and strips `ZELLIJ_PANE_ID`.
+    let tmux_envs = envs_of(
+        Some(&tmux_opener),
+        &["agents", "launch", "coder", "--new-pane"],
+    );
+    assert_eq!(
+        tmux_envs.get(std::ffi::OsStr::new("TMUX_PANE")),
+        Some(&Some(std::ffi::OsString::from("%3")))
+    );
+    assert_eq!(
+        tmux_envs.get(std::ffi::OsStr::new("ZELLIJ_PANE_ID")),
+        Some(&None)
+    );
+
+    // `--new-pane` with Zellij opener sets bare terminal id `ZELLIJ_PANE_ID=7` and strips
+    // `TMUX_PANE`.
+    let zellij_envs = envs_of(
+        Some(&zellij_opener),
+        &["agents", "launch", "coder", "--new-pane"],
+    );
+    assert_eq!(
+        zellij_envs.get(std::ffi::OsStr::new("ZELLIJ_PANE_ID")),
+        Some(&Some(std::ffi::OsString::from("7")))
+    );
+    assert_eq!(
+        zellij_envs.get(std::ffi::OsStr::new("TMUX_PANE")),
+        Some(&None)
+    );
+
+    // `--new-pane` with unknown opener strips both.
+    let unknown_envs = envs_of(None, &["agents", "launch", "coder", "--new-pane"]);
+    assert_eq!(
+        unknown_envs.get(std::ffi::OsStr::new("TMUX_PANE")),
+        Some(&None)
+    );
+    assert_eq!(
+        unknown_envs.get(std::ffi::OsStr::new("ZELLIJ_PANE_ID")),
+        Some(&None)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn detached_launch_child_captures_stderr_isolates_pgid_and_survives_drop_under_large_output() {
+    use std::time::{Duration, Instant};
+
+    // 1. Failing child: stdin is /dev/null (not a TTY), stdout dropped, stderr captured whole.
+    let mut fail_cmd = std::process::Command::new("/bin/sh");
+    fail_cmd.args([
+        "-c",
+        "if [ -t 0 ]; then echo 'error: stdin was tty' >&2; exit 2; fi; \
+         echo 'stdout noise'; \
+         echo 'rimz: warning: head' >&2; \
+         echo 'error: boom detail' >&2; \
+         exit 1",
+    ]);
+    let mut running = RunningLaunch::spawn_command(fail_cmd, vec![]).expect("spawn fail child");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let outcome = loop {
+        if let Some(out) = running.poll() {
+            break out;
+        }
+        assert!(Instant::now() < deadline, "fail child timed out");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    match outcome {
+        LaunchChildOutcome::Failed { exit_code, stderr } => {
+            assert_eq!(exit_code, Some(1));
+            assert!(stderr.contains("error: boom detail"), "stderr={stderr:?}");
+            assert!(!stderr.contains("stdout noise"), "stderr={stderr:?}");
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+
+    // 2. Ctrl-c detach simulation: drop RunningLaunch while child runs; child checks its own
+    // process group differs from parent's, writes >128 KiB to both stdout and stderr after parent
+    // drops its handles, and writes a marker file proving neither SIGPIPE nor pipe stall hit it.
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("done");
+    let parent_pgid = nix::unistd::getpgrp().as_raw();
+    let mut detach_cmd = std::process::Command::new("/bin/sh");
+    detach_cmd
+        .env("MARKER", &marker)
+        .env("PARENT_PGID", parent_pgid.to_string())
+        .args([
+            "-c",
+            "sleep 0.15; \
+             PGID=$(ps -o pgid= -p $$ | tr -d ' '); \
+             if [ \"$PGID\" = \"$PARENT_PGID\" ]; then echo same-pgid > \"$MARKER\"; exit 0; fi; \
+             dd if=/dev/zero bs=1024 count=192 2>/dev/null | tr '\\0' 'o'; \
+             dd if=/dev/zero bs=1024 count=192 2>/dev/null | tr '\\0' 'e' >&2; \
+             echo ok > \"$MARKER\"",
+        ]);
+    let detached = RunningLaunch::spawn_command(detach_cmd, vec![]).expect("spawn detached child");
+    drop(detached);
+
+    let detach_deadline = Instant::now() + Duration::from_secs(5);
+    let result = loop {
+        if let Ok(content) = std::fs::read_to_string(&marker)
+            && !content.trim().is_empty()
+        {
+            break content.trim().to_owned();
+        }
+        assert!(
+            Instant::now() < detach_deadline,
+            "detached child did not complete after RunningLaunch drop"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(
+        result, "ok",
+        "child must have its own pgid and finish writes"
     );
 }

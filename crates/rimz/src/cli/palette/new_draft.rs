@@ -346,6 +346,67 @@ pub(super) struct NewFormView {
     pub(super) rows: Vec<FormRow>,
 }
 
+/// Compact summary shown in the Launching footer (`launching <profile> [on <model>] in <place>…`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LaunchingSummary {
+    pub(super) profile: String,
+    pub(super) model: Option<String>,
+    pub(super) place: String,
+    pub(super) short_place: String,
+}
+
+impl LaunchingSummary {
+    pub(super) fn from_draft(draft: &LaunchDraft, root_name: &str) -> Self {
+        let slots = draft.slots();
+        let model = slots
+            .model
+            .map(str::to_owned)
+            .or_else(|| slots.tier.map(|tier| format!("tier {tier}")));
+        let (place, short_place) = match slots.place {
+            None => (root_name.to_owned(), root_name.to_owned()),
+            Some(DraftPlace::Worktree { name, from_trunk }) => {
+                if name.is_empty() {
+                    ("new worktree".to_owned(), "new worktree".to_owned())
+                } else if from_trunk {
+                    (format!("new worktree {name}"), name.to_owned())
+                } else {
+                    (name.to_owned(), name.to_owned())
+                }
+            }
+            Some(DraftPlace::Cwd(path)) => {
+                let full = path.display().to_string();
+                let short = short_cwd_label(path, &full);
+                (full, short)
+            }
+        };
+        Self {
+            profile: slots.spec.to_owned(),
+            model,
+            place,
+            short_place,
+        }
+    }
+
+    pub(super) fn footer_text(&self, short: bool) -> String {
+        let place = if short {
+            self.short_place.as_str()
+        } else {
+            self.place.as_str()
+        };
+        match &self.model {
+            Some(model) => format!("launching {} on {model} in {place}…", self.profile),
+            None => format!("launching {} in {place}…", self.profile),
+        }
+    }
+}
+
+fn short_cwd_label(path: &Path, fallback: &str) -> String {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .map_or_else(|| fallback.to_owned(), str::to_owned)
+}
+
 /// Everything derived from `(selected row, query, preview_cache)` for one New-mode frame or key.
 pub(super) struct NewDraftView {
     pub(super) form: NewFormView,
@@ -356,6 +417,7 @@ pub(super) struct NewDraftView {
     pub(super) block: Option<DraftBlock>,
     pub(super) warning: Option<String>,
     pub(super) preview_needed: Option<PreviewRequest>,
+    pub(super) launch_summary: LaunchingSummary,
 }
 
 /// Owned representation of the merged launch fields used to project the form, strip, and
@@ -623,6 +685,7 @@ fn build_blocked_parse_view(
         block: Some(block),
         warning: None,
         preview_needed: None,
+        launch_summary: projected.launch_summary,
     }
 }
 
@@ -649,6 +712,7 @@ fn build_ready_view(
             block: Some(block),
             warning: None,
             preview_needed: None,
+            launch_summary: projected.launch_summary,
         };
     }
 
@@ -678,6 +742,7 @@ fn build_ready_view(
         block: None,
         warning,
         preview_needed,
+        launch_summary: projected.launch_summary,
     }
 }
 
@@ -943,6 +1008,7 @@ struct ProjectedForm {
     effective_provider: String,
     supports_fast: bool,
     needs_preview: bool,
+    launch_summary: LaunchingSummary,
 }
 
 fn project_form_and_strip(
@@ -1108,7 +1174,7 @@ fn project_form_and_strip(
 
     // --- 3. Where ---
     let baseline_where = input.opener_place.label.as_str();
-    let (where_segs, where_mark, where_strip) = project_where(
+    let (where_segs, where_mark, where_strip, launch_place, launch_short_place) = project_where(
         input.setup,
         input.opener_place,
         baseline_where,
@@ -1331,6 +1397,13 @@ fn project_form_and_strip(
 
     let strip = format!("⇥ {}", strip_parts.join(" · "));
 
+    let launch_summary = LaunchingSummary {
+        profile: profile.name.clone(),
+        model: (model_differs && !model_label.is_empty()).then(|| model_label.clone()),
+        place: launch_place,
+        short_place: launch_short_place,
+    };
+
     ProjectedForm {
         form: NewFormView { rows },
         strip,
@@ -1339,6 +1412,7 @@ fn project_form_and_strip(
         effective_provider,
         supports_fast,
         needs_preview,
+        launch_summary,
     }
 }
 
@@ -1347,37 +1421,51 @@ fn project_where(
     opener_place: &PlaceOption,
     baseline_where: &str,
     explicit: Option<&OwnedPlace>,
-) -> (Vec<FormSegment>, Option<String>, String) {
+) -> (Vec<FormSegment>, Option<String>, String, String, String) {
     let same_path =
         |left: &Path, right: &Path| normalize_path_lexical(left) == normalize_path_lexical(right);
     let mark_if_differs = || Some(format!("← {baseline_where}"));
 
     match explicit {
-        None => {
-            if opener_place.place == Place::New {
-                (
-                    vec![FormSegment::body("new worktree, name generated")],
-                    None,
-                    "new worktree, name generated".to_owned(),
-                )
-            } else {
-                (
-                    vec![
-                        FormSegment::body(&opener_place.label),
-                        FormSegment::muted("  "),
-                        FormSegment::muted(&opener_place.detail),
-                    ],
-                    None,
-                    opener_place.label.clone(),
-                )
-            }
-        }
+        None => match &opener_place.place {
+            Place::New => (
+                vec![FormSegment::body("new worktree, name generated")],
+                None,
+                "new worktree, name generated".to_owned(),
+                "new worktree".to_owned(),
+                "new worktree".to_owned(),
+            ),
+            Place::Cwd(path) => (
+                vec![
+                    FormSegment::body(&opener_place.label),
+                    FormSegment::muted("  "),
+                    FormSegment::muted(&opener_place.detail),
+                ],
+                None,
+                opener_place.label.clone(),
+                opener_place.label.clone(),
+                short_cwd_label(path, &opener_place.label),
+            ),
+            Place::Root | Place::Tree(_) => (
+                vec![
+                    FormSegment::body(&opener_place.label),
+                    FormSegment::muted("  "),
+                    FormSegment::muted(&opener_place.detail),
+                ],
+                None,
+                opener_place.label.clone(),
+                opener_place.label.clone(),
+                opener_place.label.clone(),
+            ),
+        },
         Some(OwnedPlace::Worktree { name, from_trunk }) => {
             if name.is_empty() {
                 (
                     vec![FormSegment::body("new worktree, name generated")],
                     mark_if_differs(),
                     "new worktree, name generated".to_owned(),
+                    "new worktree".to_owned(),
+                    "new worktree".to_owned(),
                 )
             } else {
                 let is_existing = setup
@@ -1395,6 +1483,8 @@ fn project_where(
                         ],
                         mark_if_differs(),
                         format!("{name}, new"),
+                        format!("new worktree {name}"),
+                        name.clone(),
                     )
                 } else if is_existing {
                     let same_as_opener =
@@ -1412,6 +1502,8 @@ fn project_where(
                         ],
                         (!same_as_opener).then(|| format!("← {baseline_where}")),
                         name.clone(),
+                        name.clone(),
+                        name.clone(),
                     )
                 } else {
                     (
@@ -1422,12 +1514,15 @@ fn project_where(
                         ],
                         mark_if_differs(),
                         format!("{name}, new"),
+                        format!("new worktree {name}"),
+                        name.clone(),
                     )
                 }
             }
         }
         Some(OwnedPlace::Cwd(path)) => {
             let display = path.display().to_string();
+            let short = short_cwd_label(path, &display);
             let same_as_opener = match &opener_place.place {
                 Place::Root => same_path(path, &setup.root),
                 Place::Cwd(open) => same_path(path, open),
@@ -1452,7 +1547,9 @@ fn project_where(
                     FormSegment::muted(detail),
                 ],
                 (!same_as_opener).then(|| format!("← {baseline_where}")),
+                display.clone(),
                 display,
+                short,
             )
         }
     }

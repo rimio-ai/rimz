@@ -6,6 +6,7 @@ mod list;
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -16,10 +17,13 @@ use rimz::theme::{Palette, Tone, resolve_provider_brand};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::Mode;
-use super::model::{Effect, Entry, InputMode, NewRowRef, NoticeTone, PaletteState};
+use super::model::{
+    Effect, Entry, InputMode, LaunchingStatus, NewRowRef, NoticeTone, PaletteState,
+};
 use super::new_draft::NewDraftView;
 use crate::cli::agents_cmd::draft::quote_word;
 use crate::cli::render::tui_color;
+use crate::cli::spinner::{SPINNER_FRAMES, format_elapsed};
 
 const MIN_WIDTH: u16 = 32;
 const MIN_HEIGHT: u16 = 8;
@@ -132,6 +136,10 @@ impl PaletteTheme {
 
     pub(super) fn alarm(&self) -> Style {
         self.fg(self.palette.alarm())
+    }
+
+    pub(super) fn alarm_header(&self) -> Style {
+        self.alarm().add_modifier(Modifier::BOLD)
     }
 }
 
@@ -306,7 +314,8 @@ fn render_input(
     let y = area.y + 1;
     let show_count = !(state.mode() == Mode::New && state.launch_state().is_loading());
     let count_text = show_count.then(|| entries.len().to_string());
-    let navigating = state.input_mode == InputMode::Navigating;
+    let launching = state.is_launching();
+    let navigating = !launching && state.input_mode == InputMode::Navigating;
 
     let right_text_w = match (navigating, &count_text) {
         (true, Some(count)) => 3 + 2 + UnicodeWidthStr::width(count.as_str()),
@@ -361,9 +370,13 @@ fn render_input(
     };
     let (before, after) = editable.split_at(cursor_in_editable);
 
-    let typing = state.input_mode == InputMode::Typing;
+    let typing = !launching && state.input_mode == InputMode::Typing;
     let avail = usize::from(left_limit.saturating_sub(x));
-    let text_style = if typing { theme.body() } else { theme.muted() };
+    let text_style = if navigating {
+        theme.muted()
+    } else {
+        theme.body()
+    };
     if typing {
         let text_budget = avail.saturating_sub(1);
         state.clamp_input_scroll(before, text_budget);
@@ -452,6 +465,10 @@ fn render_footer(
     new_draft: Option<&NewDraftView>,
     theme: &PaletteTheme,
 ) {
+    if let Some(status) = state.launching_status() {
+        render_launching_footer(buf, x, y, width, status, theme);
+        return;
+    }
     let footer = state.footer_display_with_draft(new_draft);
     let cmd_style = if footer.enabled {
         theme.accent()
@@ -479,6 +496,46 @@ fn render_footer(
             }
             hx = put_str(buf, hx, y, x + width, word.as_ref(), theme.muted());
         }
+    }
+}
+
+fn render_launching_footer(
+    buf: &mut Buffer,
+    x: u16,
+    y: u16,
+    width: u16,
+    status: &LaunchingStatus,
+    theme: &PaletteTheme,
+) {
+    const ELAPSED_AFTER: Duration = Duration::from_secs(2);
+
+    let total_w = usize::from(width);
+    if total_w < 3 {
+        return;
+    }
+    let spinner = SPINNER_FRAMES[status.frame % SPINNER_FRAMES.len()];
+    put_char(buf, x + 1, y, spinner, theme.accent());
+    put_char(buf, x + 2, y, ' ', theme.body());
+
+    let elapsed_text = (status.elapsed >= ELAPSED_AFTER).then(|| format_elapsed(status.elapsed));
+    let elapsed_w = elapsed_text.as_deref().map_or(0, UnicodeWidthStr::width);
+    let show_elapsed = elapsed_w > 0 && total_w >= elapsed_w + 6;
+    let msg_budget = if show_elapsed {
+        total_w.saturating_sub(elapsed_w + 6)
+    } else {
+        total_w.saturating_sub(4)
+    };
+    let full = status.summary.footer_text(false);
+    let text = if UnicodeWidthStr::width(full.as_str()) <= msg_budget {
+        full
+    } else {
+        status.summary.footer_text(true)
+    };
+    put_truncated(buf, x + 3, y, msg_budget, &text, theme.body());
+
+    if show_elapsed && let Some(elapsed) = elapsed_text.as_deref() {
+        let ex = x + width - (elapsed_w + 1) as u16;
+        put_str(buf, ex, y, x + width, elapsed, theme.muted());
     }
 }
 
@@ -553,6 +610,23 @@ fn footer_hints(
                 ]
             } else {
                 vec![block_hint, hint("esc", "for j/k")]
+            };
+        }
+        if state.launch_failure().is_some() {
+            return if state.input_mode == InputMode::Navigating {
+                vec![
+                    hint("esc", "close"),
+                    hint("⏎", "retry"),
+                    hint("⇥", "options"),
+                    hint("/", "type"),
+                    hint("j k", "move"),
+                ]
+            } else {
+                vec![
+                    hint("⏎", "retry"),
+                    hint("⇥", "options"),
+                    hint("esc", "for j/k"),
+                ]
             };
         }
         if state.input_mode == InputMode::Navigating {
@@ -702,6 +776,37 @@ fn collapse_prompt(cmd: &str, prompt: Option<(&str, &str)>) -> String {
     cmd.to_owned()
 }
 
+/// Preserves the leading `$ rimz <subcmd> <verb>` prefix when a middle cut would chop the verb
+/// itself and only a target remains, cutting the end of the target instead (P7).
+fn cut_target_after_verb(cmd: &str, max_width: usize) -> Option<String> {
+    if max_width < 2 {
+        return None;
+    }
+    let after_rimz = cmd.strip_prefix("$ rimz ")?;
+    let mut words = after_rimz.split_whitespace();
+    let subcmd = words.next()?;
+    let verb = words.next()?;
+    let target = words.next()?;
+    let rest_after_target = words.next();
+    let is_target_token =
+        target.starts_with('@') || target.starts_with("tmux:") || target.starts_with("zellij:");
+    if !is_target_token && rest_after_target.is_some() {
+        return None;
+    }
+    let verb_end_prefix = format!("$ rimz {subcmd} {verb}");
+    let verb_w = UnicodeWidthStr::width(verb_end_prefix.as_str());
+    let left_budget = (max_width - 1) / 2;
+    if left_budget >= verb_w || verb_w >= max_width {
+        return None;
+    }
+    let mut kept = cut_to_width(cmd.chars(), max_width - 1);
+    while kept.ends_with(' ') {
+        kept.pop();
+    }
+    kept.push('…');
+    Some(kept)
+}
+
 fn fit_footer_command(cmd: &str, prompt: Option<(&str, &str)>, max_width: usize) -> String {
     if UnicodeWidthStr::width(cmd) <= max_width {
         return cmd.to_owned();
@@ -712,7 +817,11 @@ fn fit_footer_command(cmd: &str, prompt: Option<(&str, &str)>, max_width: usize)
     if let Some(cut) = cut_prompt_to_width(cmd, prompt, max_width) {
         return cut;
     }
-    truncate_middle(&collapse_prompt(cmd, prompt), max_width)
+    let collapsed = collapse_prompt(cmd, prompt);
+    if let Some(cut) = cut_target_after_verb(&collapsed, max_width) {
+        return cut;
+    }
+    truncate_middle(&collapsed, max_width)
 }
 
 fn truncate_middle(text: &str, max_width: usize) -> String {
