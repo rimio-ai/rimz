@@ -81,6 +81,10 @@ impl Tracker {
         transition
     }
 
+    pub fn has_gap_or_hold(&self) -> bool {
+        self.gaps.has_gap_or_hold()
+    }
+
     fn lease_path(&self) -> PathBuf {
         self.dir.join(std::process::id().to_string())
     }
@@ -182,6 +186,10 @@ enum Phase {
 }
 
 impl GapTracker {
+    fn has_gap_or_hold(&self) -> bool {
+        self.gap.is_some() || self.recovered.is_some()
+    }
+
     fn outage_opened(&self) -> Option<Instant> {
         if let Some(gap) = &self.gap
             && gap.phase == Phase::Unreachable
@@ -510,5 +518,29 @@ mod tests {
             })
             .unzip();
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn has_gap_or_hold_spans_an_open_gap_and_a_pending_recovery_hold() {
+        let opened = Instant::now() - Duration::from_secs(30);
+        let at = |ms| opened + Duration::from_millis(ms);
+        let (_dir, _runtime, mut tracker) = tracker();
+        assert!(!tracker.has_gap_or_hold());
+        tracker.observe(at(0), at(0), Ok(LeaseRefresh::Healthy));
+        assert!(!tracker.has_gap_or_hold());
+
+        tracker.observe(at(100), at(300), Err("lost".into()));
+        assert!(tracker.has_gap_or_hold());
+        tracker.observe(at(400), at(500), Ok(LeaseRefresh::Reconnected));
+        assert!(!tracker.has_gap_or_hold());
+
+        tracker.observe(at(1_000), at(11_000), Err("lost".into()));
+        assert!(tracker.has_gap_or_hold());
+        tracker.observe(at(11_800), at(12_000), Ok(LeaseRefresh::Reconnected));
+        assert!(tracker.has_gap_or_hold());
+        tracker.observe(at(14_999), at(14_999), Ok(LeaseRefresh::Healthy));
+        assert!(tracker.has_gap_or_hold());
+        tracker.observe(at(15_000), at(15_000), Ok(LeaseRefresh::Healthy));
+        assert!(!tracker.has_gap_or_hold());
     }
 }

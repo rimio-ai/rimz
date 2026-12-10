@@ -614,6 +614,78 @@ fn spawn_parked_drainer_wrapper(
 }
 
 #[cfg(target_os = "linux")]
+const QUIET_WRAPPER_MAX_SWITCHES: u64 = 2;
+
+#[cfg(target_os = "linux")]
+const QUIET_WRAPPER_MAX_CPU_NS: u64 = 100_000_000;
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug)]
+struct MainThreadCounters {
+    voluntary_switches: u64,
+    cpu_ns: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl MainThreadCounters {
+    fn read(pid: u32) -> Self {
+        let status_path = format!("/proc/{pid}/task/{pid}/status");
+        let status = std::fs::read_to_string(&status_path)
+            .unwrap_or_else(|error| panic!("reading {status_path}: {error}"));
+        let voluntary_switches = status
+            .lines()
+            .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))
+            .unwrap_or_else(|| {
+                panic!("voluntary_ctxt_switches missing from {status_path}:\n{status}")
+            })
+            .trim()
+            .parse::<u64>()
+            .unwrap_or_else(|error| {
+                panic!("parsing voluntary_ctxt_switches from {status_path}: {error}")
+            });
+        let schedstat_path = format!("/proc/{pid}/task/{pid}/schedstat");
+        let schedstat = std::fs::read_to_string(&schedstat_path)
+            .unwrap_or_else(|error| panic!("reading {schedstat_path}: {error}"));
+        let cpu_ns = schedstat
+            .split_whitespace()
+            .next()
+            .unwrap_or_else(|| panic!("cpu_ns missing from {schedstat_path}:\n{schedstat}"))
+            .parse::<u64>()
+            .unwrap_or_else(|error| panic!("parsing cpu_ns from {schedstat_path}: {error}"));
+        Self {
+            voluntary_switches,
+            cpu_ns,
+        }
+    }
+
+    fn over(wrapper: &mut std::process::Child, window: std::time::Duration) -> Self {
+        let before = Self::read(wrapper.id());
+        std::thread::sleep(window);
+        assert!(
+            wrapper.try_wait().unwrap().is_none(),
+            "wrapper exited during the sampled window"
+        );
+        let after = Self::read(wrapper.id());
+        Self {
+            voluntary_switches: after.voluntary_switches - before.voluntary_switches,
+            cpu_ns: after.cpu_ns - before.cpu_ns,
+        }
+    }
+
+    #[track_caller]
+    fn assert_quiet(self, state: &str) {
+        assert!(
+            self.cpu_ns <= QUIET_WRAPPER_MAX_CPU_NS,
+            "wrapper main thread burned CPU {state}: {self:?}"
+        );
+        assert!(
+            self.voluntary_switches <= QUIET_WRAPPER_MAX_SWITCHES,
+            "wrapper main thread kept waking {state}: {self:?}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn exercise_wrapper_outage(recover: bool) {
     use rimz::diag::record::DiagEvent;
     use rimz::harness::drainer_outage::testkit;
@@ -622,7 +694,7 @@ fn exercise_wrapper_outage(recover: bool) {
     let env = Env::new();
     let mut command = drainer_lease_command(&env);
     command.env("RIMZ_TEST_HOOK_DRAINER_OUTAGE_MS", "300");
-    let wrapper = spawn_parked_drainer_wrapper(&env, command);
+    let mut wrapper = spawn_parked_drainer_wrapper(&env, command);
     let runtime = env.runtime_paths();
     let spawning =
         rimz::disk::lock::WorkspaceLock::acquire(&runtime.hook_drainer_spawn_lock()).unwrap();
@@ -653,6 +725,7 @@ fn exercise_wrapper_outage(recover: bool) {
             ..
         }]
     ));
+    let mut post_recovery = None;
     if recover {
         drop(spawning);
         wait_for_drainer("wrapper never recorded recovery", || {
@@ -667,6 +740,11 @@ fn exercise_wrapper_outage(recover: bool) {
                 },
             ] if *gap_ms >= 300 && !error.is_empty()
         ));
+        std::thread::sleep(Duration::from_millis(250));
+        post_recovery = Some(MainThreadCounters::over(
+            &mut wrapper,
+            Duration::from_millis(1600),
+        ));
     }
     std::fs::write(env.project_root.join("provider-exit"), "exit").unwrap();
     assert_drainer_silent(&wrapper.wait_with_output().unwrap());
@@ -675,6 +753,9 @@ fn exercise_wrapper_outage(recover: bool) {
         hook_drainer_diagnostics(&env).len(),
         if recover { 2 } else { 1 }
     );
+    if let Some(after_recovery) = post_recovery {
+        after_recovery.assert_quiet("after its drainer outage recovered");
+    }
 }
 
 #[test]
@@ -775,6 +856,81 @@ fn sandbox_wrapper_holds_the_same_drainer_across_the_park_handoff() {
     assert!(
         !socket.exists(),
         "the released drainer must unlink its socket"
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn sandbox_wrapper_stays_quiet_while_its_drainer_lease_is_healthy() {
+    use std::time::Duration;
+
+    let env = Env::new();
+    let exit = env.project_root.join("provider-exit");
+    let mut wrapper = spawn_parked_drainer_wrapper(&env, drainer_lease_command(&env));
+
+    std::thread::sleep(Duration::from_millis(250));
+    let idle = MainThreadCounters::over(&mut wrapper, Duration::from_millis(1600));
+
+    let socket = env.runtime_paths().hook_drainer_socket_path();
+    assert!(
+        std::os::unix::net::UnixStream::connect(&socket).is_ok(),
+        "healthy drainer lease must stay open during idle window"
+    );
+    let diagnostics = hook_drainer_diagnostics(&env);
+    assert!(
+        diagnostics.is_empty(),
+        "healthy idle lease must leave no drainer diagnostics: {diagnostics:?}"
+    );
+
+    std::fs::write(exit, "exit").unwrap();
+    let output = wrapper.wait_with_output().unwrap();
+    assert_drainer_silent(&output);
+    idle.assert_quiet("while its drainer lease was healthy");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn sandbox_wrapper_does_not_spin_during_a_fast_failing_drainer_gap() {
+    use rimz::harness::drainer_outage::testkit;
+    use std::time::Duration;
+
+    let env = Env::new();
+    let mut command = drainer_lease_command(&env);
+    command.env("RIMZ_TEST_HOOK_DRAINER_OUTAGE_MS", "300");
+    let mut wrapper = spawn_parked_drainer_wrapper(&env, command);
+    let runtime = env.runtime_paths();
+    let record_path = env.store().paths().workspace_record.clone();
+    let saved_record = std::fs::read(&record_path).unwrap();
+    std::fs::remove_file(&record_path).unwrap();
+    std::fs::create_dir(&record_path).unwrap();
+
+    let stream =
+        std::os::unix::net::UnixStream::connect(runtime.hook_drainer_socket_path()).unwrap();
+    let drainer_pid =
+        nix::sys::socket::getsockopt(&stream, nix::sys::socket::sockopt::PeerCredentials)
+            .unwrap()
+            .pid();
+    drop(stream);
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(drainer_pid),
+        nix::sys::signal::Signal::SIGKILL,
+    )
+    .unwrap();
+
+    wait_for_drainer("wrapper never published its fast-failing outage", || {
+        testkit::read(&runtime).len() == 1
+    });
+
+    let gap = MainThreadCounters::over(&mut wrapper, Duration::from_millis(650));
+
+    std::fs::remove_dir(&record_path).unwrap();
+    std::fs::write(&record_path, &saved_record).unwrap();
+    std::fs::write(env.project_root.join("provider-exit"), "exit").unwrap();
+    let output = wrapper.wait_with_output().unwrap();
+    assert_drainer_silent(&output);
+    assert!(
+        gap.cpu_ns <= QUIET_WRAPPER_MAX_CPU_NS,
+        "wrapper main thread spun through a fast-failing drainer gap: {gap:?}"
     );
 }
 
