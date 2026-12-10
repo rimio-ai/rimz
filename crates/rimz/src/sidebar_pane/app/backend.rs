@@ -17,6 +17,7 @@ use std::os::fd::OwnedFd;
 use ratatui::backend::{Backend, ClearType, CrosstermBackend, WindowSize};
 use ratatui::buffer::Cell as BufferCell;
 use ratatui::layout::{Position, Size};
+use tracing::debug;
 
 use crate::sidebar_pane::pixel::{BEGIN_SYNC, END_SYNC};
 use crate::wakeup::heartbeat::SidebarSize;
@@ -329,7 +330,12 @@ impl Backend for PaneBackend {
         if !self.sized.get() {
             return Ok(());
         }
-        CrosstermBackend::new(self).show_cursor()
+        // Ratatui's `Terminal` restores the cursor on drop and `eprintln!`s a failure to stderr,
+        // which is the host log; a pane that closed has no cursor to restore.
+        if let Err(err) = CrosstermBackend::new(self).show_cursor() {
+            debug!(error = %err, "sidebar pane cursor restore failed");
+        }
+        Ok(())
     }
 
     fn get_cursor_position(&mut self) -> io::Result<Position> {
