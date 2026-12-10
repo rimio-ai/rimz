@@ -19,11 +19,11 @@ use crate::proc::{KillScope, pump_child};
 /// Generous — a real `zellij`/`tmux` control command answers in milliseconds, so
 /// this only ever fires on a wedged child (a Zellij action client spinning
 /// against a dead server), bounding the hang instead of letting it run forever.
-pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Tight bound for `list-sessions`: a read-only local query that runs on hot
 /// paths such as room start and liveness checks.
-pub(crate) const LIST_SESSIONS_TIMEOUT: Duration = Duration::from_secs(3);
+pub(super) const LIST_SESSIONS_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// A built-up command we can run or hand back to an interactive caller.
 #[derive(Clone, Default)]
@@ -145,7 +145,7 @@ impl CommandSpec {
     /// caller's [`crate::child_process::TEMP_ROOT_KEYS_ENV`]) are dropped too,
     /// since they name the same unit. Neither save reaches the child, so a
     /// shell in the room starts its own agents fresh.
-    pub(crate) fn restore_user_tmpdir(
+    pub(super) fn restore_user_tmpdir(
         self,
         saved: Option<&str>,
         temp_root_keys: Option<&str>,
@@ -163,7 +163,7 @@ impl CommandSpec {
         }
     }
 
-    pub fn cwd(mut self, dir: impl Into<PathBuf>) -> Self {
+    pub(super) fn cwd(mut self, dir: impl Into<PathBuf>) -> Self {
         self.cwd = Some(dir.into());
         self
     }
@@ -201,7 +201,7 @@ impl CommandSpec {
     /// Run the command with raw exit status and captured output. Use this only
     /// where the caller deliberately accepts an unbounded process. Anything
     /// that can wedge on a server should use `Self::output_raw_with_timeout`.
-    pub fn output_raw(&self) -> Result<Output> {
+    pub(super) fn output_raw(&self) -> Result<Output> {
         #[cfg(test)]
         self.assert_mux_command_allowed();
         self.to_command()
