@@ -13,11 +13,11 @@ use super::options::{
     stack_hook_commands,
 };
 use super::parse::{parse_client_view, parse_floating_pane_ids, parse_pane_line};
-use super::window::{SplitAxis, TmuxPaneGeometry, sanitize_window_name};
+use super::window::{SplitAxis, TmuxPaneGeometry};
 use crate::ids::{MuxName, PaneId, WorkspaceId};
 use crate::mux::LayoutPanes;
 use crate::mux::popup::PopupSize;
-use crate::mux::tab_name::TabNameIntent;
+use crate::mux::tab_name::{TabNameIntent, tmux_window_name};
 use crate::mux::width::sidebar_width_off_spec;
 use crate::mux::{
     BackgroundViewLaunch, BackgroundViewOptions, ClientFocusOptions, ClientView, CommandSpec,
@@ -1459,7 +1459,7 @@ impl MuxBackend for TmuxBackend {
             .iter()
             .map(|tab| ResumeTabShape {
                 // The listing format writes a window name's commas as `_`.
-                name: sanitize_window_name(&tab.label).replace(',', "_"),
+                name: tmux_window_name(&tab.label).replace(',', "_"),
                 panes: tab.pane_count(),
             })
             .collect::<Vec<_>>();
@@ -1512,7 +1512,7 @@ impl MuxBackend for TmuxBackend {
     }
 
     fn show_view(&self, session: &str, name: &str) -> Result<ViewShown> {
-        let Some(window) = self.session_window_id(session, name)? else {
+        let Some(window) = self.session_window_lookup(session, name)?.matching else {
             return Ok(ViewShown::Absent);
         };
         self.cmd().args(["select-window", "-t", &window]).run()?;
