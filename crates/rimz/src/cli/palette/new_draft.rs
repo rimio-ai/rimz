@@ -493,7 +493,7 @@ impl ResolvedFields {
         Self {
             model: slots.model.map(str::to_owned),
             tier: slots.tier,
-            harness: slots.harness.map(|rt| rt.kind().to_owned()),
+            harness: slots.harness.map(|rt| rt.name().to_owned()),
             effort: slots.effort.map(str::to_owned),
             fast: slots.fast,
             mode: slots.mode,

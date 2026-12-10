@@ -536,6 +536,7 @@ pub(super) fn resolve_provider_and_fast(
     let supports_fast = if let Some(entry) = described.as_ref()
         && entry.provider.is_some()
         && harness.is_none()
+        && (switches || profile_kind.is_empty())
     {
         entry.fast
     } else if !provider.is_empty() {
@@ -652,7 +653,27 @@ pub(super) fn recent_model_aliases<'a>(
 
 /// Stable entry id for a folded recent/pinned combination row.
 pub(super) fn recent_entry_id(key: &CombinationKey) -> String {
-    format!("recent:{}", key.display_text())
+    #[derive(serde::Serialize)]
+    struct LabelledKey<'a> {
+        profile: &'a str,
+        model: Option<&'a str>,
+        tier: Option<String>,
+        harness: Option<&'a str>,
+        effort: Option<&'a str>,
+        fast: Option<bool>,
+        mode: Option<String>,
+    }
+    let labelled = LabelledKey {
+        profile: key.profile(),
+        model: key.model(),
+        tier: key.tier().map(|t| t.to_string()),
+        harness: key.harness(),
+        effort: key.effort(),
+        fast: key.fast(),
+        mode: key.mode().map(|m| format!("{m:?}")),
+    };
+    let encoded = serde_json::to_string(&labelled).unwrap_or_else(|_| key.display_text());
+    format!("recent:{encoded}")
 }
 
 /// What the `+` mode reads once when launch inputs are ready.

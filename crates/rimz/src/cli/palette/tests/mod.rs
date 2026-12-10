@@ -6770,3 +6770,223 @@ fn picker_and_field_commit_keeps_cursor_where_it_was() {
     assert_eq!(shrunk.query, "+brain");
     assert_eq!(shrunk.cursor, shrunk.query.len());
 }
+
+#[test]
+fn pin_key_preserves_harness_variant_name_and_relaunches_it() {
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
+    let mut state = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut state, "brain --harness opencode-mini --model opus");
+
+    let entries = state.entries();
+    let draft = state.resolve_new_draft(&entries).expect("ready draft");
+    let action = draft.action.as_ref().expect("launch action");
+    assert!(
+        action
+            .args
+            .windows(2)
+            .any(|pair| pair == ["--harness", "opencode-mini"]),
+        "argv must carry variant harness name: {:?}",
+        action.args
+    );
+    let pin_key = draft.pin_key.expect("pin key for harness variant");
+    assert_eq!(
+        pin_key.harness(),
+        Some("opencode-mini"),
+        "pin key must store harness name, not harness kind"
+    );
+
+    let history = FoldedHistory {
+        pins: vec![RecentRow {
+            key: pin_key.clone(),
+            member_keys: vec![pin_key],
+            pinned: true,
+            stats: None,
+        }],
+        recents: Vec::new(),
+        config_path: "~/.rimz/config.toml".to_owned(),
+        load_notice: None,
+    };
+    let mut pinned = picker_test_state(opener, history);
+    press_text(&mut pinned, "brain");
+    let pinned_entries = pinned.entries();
+    assert!(
+        pinned_entries[0].label.contains("via opencode-mini"),
+        "pinned row label must display variant harness: {}",
+        pinned_entries[0].label
+    );
+    assert_eq!(pinned_entries[0].meta, "opencode");
+    let pinned_action = pinned.selected_action().expect("pinned launch action");
+    assert!(
+        pinned_action
+            .args
+            .windows(2)
+            .any(|pair| pair == ["--harness", "opencode-mini"]),
+        "launching pin must run the pinned variant harness: {:?}",
+        pinned_action.args
+    );
+}
+
+#[test]
+fn foreign_model_on_keeping_runtime_uses_profile_fast_support() {
+    let now = fixtures::fixture_now();
+    let setup = LaunchSetup {
+        profiles: vec![
+            Profile {
+                name: "brainstormer".to_owned(),
+                kind: "claude".to_owned(),
+                brand_kind: Some("claude".to_owned()),
+                model: "opus".to_owned(),
+                tier: None,
+                effort: "high".to_owned(),
+                fast: false,
+                description: "Claude profile.".to_owned(),
+            },
+            Profile {
+                name: "oc".to_owned(),
+                kind: "opencode".to_owned(),
+                brand_kind: Some("opencode".to_owned()),
+                model: "opus".to_owned(),
+                tier: None,
+                effort: "high".to_owned(),
+                fast: false,
+                description: "OpenCode profile.".to_owned(),
+            },
+            Profile {
+                name: "pi-runner".to_owned(),
+                kind: "pi".to_owned(),
+                brand_kind: Some("pi".to_owned()),
+                model: String::new(),
+                tier: None,
+                effort: String::new(),
+                fast: false,
+                description: "Pi profile.".to_owned(),
+            },
+        ],
+        root: PathBuf::from("/workspace/main"),
+        trees: Some(Vec::new()),
+        catalog: fixtures::fixture_catalog(),
+        history: FoldedHistory::default(),
+        now,
+    };
+
+    let mut oc = launch_state(setup.clone(), Some("/workspace/main"));
+    press_text(&mut oc, "oc --model opus");
+    let oc_entries = oc.entries();
+    let oc_draft = oc.resolve_new_draft(&oc_entries).expect("oc draft");
+    assert_eq!(oc_draft.summary.effective_provider, "opencode");
+    assert!(
+        !oc_draft.summary.supports_fast,
+        "opencode keeping foreign model opus must not report fast support"
+    );
+    let fast_row = oc_draft
+        .form
+        .rows
+        .iter()
+        .find(|row| row.field == Some(FormField::Fast))
+        .expect("fast row");
+    let fast_text: String = fast_row.segments.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(fast_text, "not on opencode");
+
+    for _ in 0..5 {
+        oc.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    }
+    assert!(input_row(&mut oc, 100, 30).contains("› mode:"));
+    oc.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(
+        input_row(&mut oc, 100, 30).contains("› name:"),
+        "tab from mode on opencode must skip fast: {}",
+        input_row(&mut oc, 100, 30)
+    );
+
+    let mut oc_fast = launch_state(setup.clone(), Some("/workspace/main"));
+    press_text(&mut oc_fast, "oc --model opus --fast");
+    assert_eq!(
+        oc_fast.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "opencode has no fast mode; --fast does nothing".to_owned(),
+        })
+    );
+
+    let mut pi = launch_state(setup.clone(), Some("/workspace/main"));
+    press_text(&mut pi, "pi-runner --model neon");
+    let pi_entries = pi.entries();
+    let pi_draft = pi.resolve_new_draft(&pi_entries).expect("pi draft");
+    assert_eq!(pi_draft.summary.effective_provider, "pi");
+    assert!(
+        pi_draft.summary.supports_fast,
+        "pi keeping foreign model neon must use pi's fast support"
+    );
+
+    let mut switched = launch_state(setup, Some("/workspace/main"));
+    press_text(&mut switched, "brainstormer --model neon");
+    let sw_entries = switched.entries();
+    let sw_draft = switched
+        .resolve_new_draft(&sw_entries)
+        .expect("switched draft");
+    assert_eq!(sw_draft.summary.effective_provider, "antigravity");
+    assert!(!sw_draft.summary.supports_fast);
+}
+
+#[test]
+fn recent_entry_ids_are_distinct_for_colliding_display_text() {
+    use rimz::config::{CombinationFields, CombinationKey};
+
+    let model_high = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("high".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let effort_high = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        effort: Some("high".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    assert_ne!(model_high, effort_high);
+    assert_eq!(model_high.display_text(), effort_high.display_text());
+    assert_ne!(
+        recent_entry_id(&model_high),
+        recent_entry_id(&effort_high),
+        "distinct combination keys with equal display_text must have distinct entry ids"
+    );
+
+    let model_fast = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("fast".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let flag_fast = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        fast: Some(true),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    assert_ne!(model_fast, flag_fast);
+    assert_ne!(recent_entry_id(&model_fast), recent_entry_id(&flag_fast));
+
+    let history = FoldedHistory {
+        pins: Vec::new(),
+        recents: vec![
+            RecentRow {
+                key: model_high.clone(),
+                member_keys: vec![model_high],
+                pinned: false,
+                stats: None,
+            },
+            RecentRow {
+                key: effort_high.clone(),
+                member_keys: vec![effort_high],
+                pinned: false,
+                stats: None,
+            },
+        ],
+        config_path: "~/.rimz/config.toml".to_owned(),
+        load_notice: None,
+    };
+    let state = picker_test_state(None, history);
+    let entries = state.entries();
+    assert_ne!(entries[0].id, entries[1].id);
+}
