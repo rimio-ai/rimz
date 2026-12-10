@@ -283,7 +283,9 @@ fn add_clock_fixture(snapshot: &mut SidebarSnapshot, now: jiff::Timestamp, state
         .fold(row.last_activity, std::cmp::max);
     let mut group = worktree_group(WorktreeGroupSpec {
         key: "/srv/code/query-engine",
-        label: "sidebar-clocks",
+        label: crate::ids::LaneName::TRUNK,
+        branch: Some("sidebar-clocks"),
+        root_lane: true,
         rows: vec![row],
         ..WorktreeGroupSpec::default()
     });
@@ -308,6 +310,8 @@ fn add_clock_fixture(snapshot: &mut SidebarSnapshot, now: jiff::Timestamp, state
 struct WorktreeGroupSpec {
     key: &'static str,
     label: &'static str,
+    branch: Option<&'static str>,
+    root_lane: bool,
     rows: Vec<SidebarRow>,
     diff_added: Option<u32>,
     diff_removed: Option<u32>,
@@ -326,6 +330,8 @@ impl Default for WorktreeGroupSpec {
         Self {
             key: "",
             label: "",
+            branch: None,
+            root_lane: false,
             rows: Vec::new(),
             diff_added: None,
             diff_removed: None,
@@ -348,7 +354,7 @@ fn worktree_group(spec: WorktreeGroupSpec) -> SidebarWorktreeGroup {
         key: spec.key.to_owned(),
         label: spec.label.to_owned(),
         label_qualifier: None,
-        branch: None,
+        branch: spec.branch.map(ToOwned::to_owned),
         kind: SidebarWorktreeKind::Worktree,
         team: None,
         cohort_effort: None,
@@ -362,7 +368,7 @@ fn worktree_group(spec: WorktreeGroupSpec) -> SidebarWorktreeGroup {
         commits_behind: spec.commits_behind,
         trunk: Some("main".to_owned()),
         place: None,
-        root_lane: false,
+        root_lane: spec.root_lane,
         inactive: None,
         clean: spec.clean,
         landed: spec.landed,
@@ -466,7 +472,9 @@ fn add_not_tracked_fixture(snapshot: &mut SidebarSnapshot, now: jiff::Timestamp)
     .collect();
     snapshot.worktree_groups = vec![worktree_group(WorktreeGroupSpec {
         key: "/srv/code/query-engine",
-        label: "main",
+        label: crate::ids::LaneName::TRUNK,
+        branch: Some("main"),
+        root_lane: true,
         rows,
         ..Default::default()
     })]
@@ -552,7 +560,9 @@ fn add_fleet_fixture(snapshot: &mut SidebarSnapshot, now: jiff::Timestamp) {
     snapshot.worktree_groups = vec![
         WorktreeGroupSpec {
             key: "/srv/code/query-engine",
-            label: "main",
+            label: crate::ids::LaneName::TRUNK,
+            branch: Some("main"),
+            root_lane: true,
             rows: with_overflow(vec![claude, codex, process], 3, now),
             diff_added: Some(182),
             diff_removed: Some(47),
@@ -838,7 +848,9 @@ fn add_cockpit_fixture(snapshot: &mut SidebarSnapshot, now: jiff::Timestamp) {
     snapshot.worktree_groups = vec![
         WorktreeGroupSpec {
             key: "/srv/code/query-engine",
-            label: "main",
+            label: crate::ids::LaneName::TRUNK,
+            branch: Some("main"),
+            root_lane: true,
             rows: vec![claude, compacting, process],
             diff_added: Some(1840),
             diff_removed: Some(620),
@@ -884,6 +896,7 @@ fn add_cockpit_fixture(snapshot: &mut SidebarSnapshot, now: jiff::Timestamp) {
             pr_state: Some(WorktreePrState::Merged),
             ci: None,
             pr_number: Some(91),
+            ..WorktreeGroupSpec::default()
         },
         WorktreeGroupSpec {
             key: "/srv/code/query-engine/.rimz/worktrees/theme-tune",
@@ -1656,7 +1669,9 @@ fn add_economy_fixture(snapshot: &mut SidebarSnapshot, now: jiff::Timestamp) {
     snapshot.worktree_groups = vec![
         WorktreeGroupSpec {
             key: "/srv/code/query-engine",
-            label: "provider-store",
+            label: crate::ids::LaneName::TRUNK,
+            branch: Some("provider-store"),
+            root_lane: true,
             rows: vec![opencode, claude, pnpm],
             diff_added: Some(1580),
             diff_removed: Some(520),
@@ -1715,6 +1730,7 @@ fn add_economy_fixture(snapshot: &mut SidebarSnapshot, now: jiff::Timestamp) {
             pr_state: Some(WorktreePrState::Merged),
             ci: None,
             pr_number: Some(91),
+            ..WorktreeGroupSpec::default()
         },
     ]
     .into_iter()
@@ -2052,7 +2068,9 @@ fn add_reach_fixture(snapshot: &mut SidebarSnapshot, now: jiff::Timestamp) {
     snapshot.worktree_groups = vec![
         WorktreeGroupSpec {
             key: "/srv/code/query-engine",
-            label: "main",
+            label: crate::ids::LaneName::TRUNK,
+            branch: Some("main"),
+            root_lane: true,
             rows: vec![claude],
             diff_added: Some(720),
             diff_removed: Some(160),
@@ -2758,13 +2776,18 @@ fn spend_tally(usd: f64, tokens: u64, sessions: u32) -> crate::SpendTally {
 pub(super) fn scenario_agent(spec: &AgentSpec, ordinal: u64, now: jiff::Timestamp) -> SidebarRow {
     let pane = format!("terminal_{ordinal}");
     let id = format!("scenario:{}", spec.handle);
+    let branch = if spec.group == crate::ids::LaneName::TRUNK {
+        "main"
+    } else {
+        spec.group.trim_start_matches('#')
+    };
     let mut row = agent_row(
         AgentRowSpec {
             id: &id,
             name: spec.kind.as_str(),
             pane: &pane,
             cwd: "/srv/code/query-engine",
-            branch: spec.group.trim_start_matches('#'),
+            branch,
             handle: Some(spec.handle.clone()),
             sub_agents: Some(Vec::new()),
             ..AgentRowSpec::default()
@@ -2779,7 +2802,10 @@ pub(super) fn scenario_group(key: &str) -> SidebarWorktreeGroup {
     let mut group = worktree_group(WorktreeGroupSpec::default());
     group.key = key.to_owned();
     group.label = key.trim_start_matches('#').to_owned();
-    if key.starts_with('#') {
+    if key == crate::ids::LaneName::TRUNK {
+        group.root_lane = true;
+        group.branch = Some("main".to_owned());
+    } else if key.starts_with('#') {
         group.kind = SidebarWorktreeKind::Channel;
         group.clean = None;
         group.landed = None;

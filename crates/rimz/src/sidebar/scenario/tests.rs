@@ -177,6 +177,64 @@ fn declarations_durations_comments_and_ui_beats_are_typed() {
 }
 
 #[test]
+fn scenario_presets_and_default_group_draw_the_root_pod() {
+    const PROJECT_ROOT: &str = "/srv/code/query-engine";
+    for (name, preset) in Preset::NAMED {
+        let snapshot = parse(&format!("preset {name}")).at(Duration::ZERO);
+        let project_root = snapshot
+            .project_root
+            .as_ref()
+            .map(|path| path.to_string_lossy());
+        let root_groups: Vec<_> = snapshot
+            .worktree_groups
+            .iter()
+            .filter(|group| {
+                group.root_lane
+                    || group.key == PROJECT_ROOT
+                    || project_root.as_deref() == Some(group.key.as_str())
+            })
+            .collect();
+        let expected_branch = match preset {
+            Preset::NotTracked
+            | Preset::Fleet
+            | Preset::Provider
+            | Preset::Cockpit
+            | Preset::Reach => Some("main"),
+            Preset::Clocks | Preset::ClocksDone => Some("sidebar-clocks"),
+            Preset::Economy => Some("provider-store"),
+            Preset::Empty | Preset::Focus | Preset::Workflow | Preset::Redeem => None,
+        };
+        match expected_branch {
+            Some(branch) => {
+                let [root] = root_groups.as_slice() else {
+                    panic!(
+                        "preset {name} expected one root_lane group, got {}",
+                        root_groups.len()
+                    );
+                };
+                assert!(root.root_lane, "{name}");
+                assert_eq!(root.label, crate::ids::LaneName::TRUNK, "{name}");
+                assert_eq!(root.branch.as_deref(), Some(branch), "{name}");
+            }
+            None => {
+                assert!(
+                    root_groups.is_empty(),
+                    "preset {name} unexpectedly carries a root-lane or project-root group"
+                );
+            }
+        }
+    }
+
+    let snapshot = parse("agent @a claude\n0s @a idle").at(Duration::ZERO);
+    let [group] = snapshot.worktree_groups.as_slice() else {
+        panic!("expected one default root group");
+    };
+    assert!(group.root_lane, "default scenario group is root_lane");
+    assert_eq!(group.label, crate::ids::LaneName::TRUNK);
+    assert_eq!(group.branch.as_deref(), Some("main"));
+}
+
+#[test]
 fn model_folds_verbs_children_countdown_and_real_attention_scoring() {
     let scenario = parse(
         "agent @planner claude\nagent @coder codex\n0s @coder runs \"implement\"\n1s @coder spawns @fox claude \"review\"\n2s @coder waits 5s \"review\"\n3s @fox done \"looks good\"\n8s @coder asks \"ship it?\"\n9s @coder answered\n10s @coder fails \"network\"\n11s @coder done \"shipped\"\n12s @coder idle\n13s @coder leaves",

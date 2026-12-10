@@ -479,7 +479,12 @@ fn scenario_frames_render_decisive_markers() {
     assert_fixture_frame_contains("focus", &["planner", "coder", "reviewer", "48ms"]);
     assert_fixture_frame_contains(
         "economy",
-        &["OpenAI OAuth", "provider-store", "GPT 5.5", "pnpm serve"],
+        &[
+            "OpenAI OAuth",
+            "root · provider-store",
+            "GPT 5.5",
+            "pnpm serve",
+        ],
     );
     assert_fixture_frame_contains(
         "reach",

@@ -279,7 +279,7 @@ pub(super) fn parse(name: &str, source: &str) -> Result<Scenario, ScenarioError>
                     }
                     group.text.clone()
                 } else {
-                    "main".to_owned()
+                    crate::ids::LaneName::TRUNK.to_owned()
                 };
                 scenario.initial.declare(
                     &AgentSpec {
