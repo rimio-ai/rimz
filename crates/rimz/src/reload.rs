@@ -141,7 +141,7 @@ fn record_generation<T>(
 
 pub(crate) fn record_poll_interval() -> Duration {
     #[cfg(feature = "testkit")]
-    if let Some(interval) = std::env::var("RIMZ_TEST_SIDEBAR_RECORD_POLL_MS")
+    if let Some(interval) = crate::utils::env::var("RIMZ_TEST_SIDEBAR_RECORD_POLL_MS")
         .ok()
         .and_then(|raw| raw.parse::<u64>().ok())
     {
@@ -212,7 +212,7 @@ pub fn exec_current_args(target: &Path) -> io::Error {
     use std::os::unix::process::CommandExt;
 
     std::process::Command::new(target)
-        .args(std::env::args_os().skip(1))
+        .args(crate::utils::env::process::args_os().skip(1))
         .exec()
 }
 
@@ -284,7 +284,7 @@ fn sweep_unreferenced_builds(state_root: &Path, builds_dir: &Path, keep: &str) {
     sweep_unreferenced_builds_with(state_root, builds_dir, keep, || {
         // An agent launch may run inside a mount view or provider sandbox whose
         // process table hides host wrappers while leaving the builds dir writable.
-        if std::env::var_os(crate::harness::launch::ENV_AGENT_ID)
+        if crate::utils::env::var_os(crate::harness::launch::ENV_AGENT_ID)
             .is_some_and(|value| !value.is_empty())
         {
             return None;
@@ -410,7 +410,7 @@ pub(crate) fn reexec_target_for_workspace(
 /// Resolve the on-disk binary that should be executed after the current image
 /// may have been replaced by an atomic install.
 pub fn current_reexec_target() -> Option<PathBuf> {
-    resolve_reexec_target(std::env::current_exe().ok()?)
+    resolve_reexec_target(crate::utils::env::process::current_exe().ok()?)
 }
 
 /// Pick the live binary behind a `current_exe()` reading.

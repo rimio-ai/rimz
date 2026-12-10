@@ -195,7 +195,7 @@ fn place_replacement(
         })
         .context("opening the replacement agent pane")?;
     #[cfg(any(test, feature = "testkit"))]
-    if let Some(bind) = std::env::var_os("RIMZ_TEST_SWAP_BIND_AS_WRAPPER")
+    if let Some(bind) = crate::utils::env::var_os("RIMZ_TEST_SWAP_BIND_AS_WRAPPER")
         .filter(|value| value == "1" || value == "old")
     {
         // The integration mux shims never run the pane's command, so the
@@ -252,7 +252,7 @@ fn wait_for_swap_bind(store: &Store, identity: &AgentLaunchIdentity) -> anyhow::
 
 fn swap_bind_wait() -> Duration {
     #[cfg(any(test, feature = "testkit"))]
-    if let Some(ms) = std::env::var("RIMZ_TEST_SWAP_BIND_WAIT_MS")
+    if let Some(ms) = crate::utils::env::var("RIMZ_TEST_SWAP_BIND_WAIT_MS")
         .ok()
         .and_then(|raw| raw.parse::<u64>().ok())
     {

@@ -107,7 +107,7 @@ fn apply_command(store: &Store, frame: &HookIngress) -> Result<std::process::Com
     let mut command = std::process::Command::new(if binary.is_file() {
         binary
     } else {
-        std::env::current_exe()?
+        crate::utils::env::process::current_exe()?
     });
     command.args(["hooks", "apply"]);
     let log = crate::disk::capped_log::open(store.paths(), &store.paths().hook_drainer_log())?;
@@ -117,7 +117,9 @@ fn apply_command(store: &Store, frame: &HookIngress) -> Result<std::process::Com
         command.env(crate::config::Isolation::HOST_MNT_NS_ENV, ns);
     }
     #[cfg(feature = "testkit")]
-    if let Some(socket) = std::env::var_os("RIMZ_TEST_HOOK_DRAIN_AFTER_LOCKED_APPLY") {
+    if let Some(socket) =
+        crate::utils::env::process::var_os("RIMZ_TEST_HOOK_DRAIN_AFTER_LOCKED_APPLY")
+    {
         command.env("RIMZ_TEST_HOOK_DRAIN_AFTER_LOCKED_APPLY", socket);
     }
     Ok(command)
@@ -474,7 +476,7 @@ impl StreamChild {
 
 fn apply_run_cap() -> usize {
     #[cfg(feature = "testkit")]
-    if let Some(cap) = std::env::var("RIMZ_TEST_HOOK_APPLY_RUN_CAP")
+    if let Some(cap) = crate::utils::env::var("RIMZ_TEST_HOOK_APPLY_RUN_CAP")
         .ok()
         .and_then(|raw| raw.parse().ok())
     {
@@ -487,7 +489,7 @@ fn apply_run_cap() -> usize {
 /// run on.
 fn apply_pool_cap() -> usize {
     #[cfg(feature = "testkit")]
-    if let Some(cap) = std::env::var("RIMZ_TEST_HOOK_APPLY_POOL_CAP")
+    if let Some(cap) = crate::utils::env::var("RIMZ_TEST_HOOK_APPLY_POOL_CAP")
         .ok()
         .and_then(|raw| raw.parse().ok())
     {
@@ -511,7 +513,10 @@ fn apply_timeout() -> std::time::Duration {
 /// A product duration, replaced under `testkit` by the milliseconds in `name`.
 fn test_duration(name: &str, default: std::time::Duration) -> std::time::Duration {
     #[cfg(feature = "testkit")]
-    if let Some(ms) = std::env::var(name).ok().and_then(|raw| raw.parse().ok()) {
+    if let Some(ms) = crate::utils::env::var(name)
+        .ok()
+        .and_then(|raw| raw.parse().ok())
+    {
         return std::time::Duration::from_millis(ms);
     }
     #[cfg(not(feature = "testkit"))]
@@ -678,7 +683,7 @@ pub fn apply_stream(input: impl std::os::fd::AsFd) -> Result<()> {
         };
         #[cfg(feature = "testkit")]
         anyhow::ensure!(
-            std::env::var_os("RIMZ_TEST_HOOK_APPLY_STREAM_FAIL").is_none(),
+            crate::utils::env::var_os("RIMZ_TEST_HOOK_APPLY_STREAM_FAIL").is_none(),
             "hook apply stream failpoint refused frame {}",
             frame.event_id
         );

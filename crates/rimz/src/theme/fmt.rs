@@ -180,7 +180,7 @@ pub fn rel_until(ts: Timestamp, now: Timestamp) -> String {
 /// read at a glance. Leaves any path outside `$HOME` (or when `$HOME` is unset)
 /// untouched.
 pub fn home_relative(path: &str) -> String {
-    let home = std::env::var_os("HOME");
+    let home = crate::utils::env::var_os("HOME");
     home_relative_to(home.as_ref().and_then(|home| home.to_str()), path)
 }
 

@@ -115,7 +115,7 @@ pub(super) fn probe_cli_version_with(
     let binary = binary.as_ref();
     // Keyed on the invoked path, not its symlink target: a multicall shim
     // (Volta, mise) dispatches on `argv[0]`, so its links are distinct tools.
-    let identity = which::which(binary).ok().and_then(|path| {
+    let identity = crate::utils::env::which(binary).ok().and_then(|path| {
         let stamp = FileStamp::from_metadata(&std::fs::metadata(&path).ok()?);
         Some(StampedPath { path, stamp })
     });

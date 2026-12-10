@@ -21,7 +21,7 @@ pub(super) fn resolve(
     defaults: DefaultBackgroundPlugins,
 ) -> Option<KdlDocument> {
     resolve_with(cwd, defaults, |key| {
-        effective_env(spec, key, |key| std::env::var_os(key))
+        effective_env(spec, key, |key| crate::utils::env::var_os(key))
     })
 }
 

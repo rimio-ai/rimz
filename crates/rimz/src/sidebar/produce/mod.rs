@@ -541,7 +541,7 @@ pub fn refresh_producer_caches(
 /// consumer read defers to the produce path while a fixture stands in for the
 /// mux, so deterministic tests never read the shared pane cache.
 pub fn pane_fixture_active() -> bool {
-    std::env::var_os("RIMZ_TEST_PANE_LIST").is_some_and(|value| !value.is_empty())
+    crate::utils::env::var_os("RIMZ_TEST_PANE_LIST").is_some_and(|value| !value.is_empty())
 }
 
 fn fold_resolution_frame(
@@ -570,7 +570,8 @@ fn fold_resolution_frame(
 /// fetch worker honor it identically — one deterministic seam for the journey
 /// and integration suites.
 fn pane_list_fixture() -> Result<Option<Vec<crate::pane::PaneRef>>> {
-    let Some(path) = std::env::var_os("RIMZ_TEST_PANE_LIST").filter(|value| !value.is_empty())
+    let Some(path) =
+        crate::utils::env::var_os("RIMZ_TEST_PANE_LIST").filter(|value| !value.is_empty())
     else {
         return Ok(None);
     };

@@ -277,7 +277,7 @@ fn parse_client_size(value: &str) -> Option<(u16, u16)> {
 
 /// The connecting client's terminal size shipped across SSH, when valid.
 pub fn client_size_from_env() -> Option<(u16, u16)> {
-    std::env::var(CLIENT_SIZE_ENV)
+    crate::utils::env::var(CLIENT_SIZE_ENV)
         .ok()
         .as_deref()
         .and_then(parse_client_size)

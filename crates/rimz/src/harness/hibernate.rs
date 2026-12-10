@@ -1444,7 +1444,7 @@ struct SystemHost;
 
 impl Host for SystemHost {
     fn systemd_run(&self) -> bool {
-        which::which("systemd-run").is_ok()
+        crate::utils::env::which("systemd-run").is_ok()
     }
     fn manager(&self) -> bool {
         let mut command = std::process::Command::new("systemctl");

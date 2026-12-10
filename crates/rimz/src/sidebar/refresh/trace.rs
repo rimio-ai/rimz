@@ -89,7 +89,7 @@ pub(super) fn record<'a>(runtime: &RuntimePaths, event: impl FnOnce() -> TraceEv
 
 fn trace_path(runtime: &RuntimePaths) -> Option<PathBuf> {
     trace_path_from(
-        std::env::var_os("RIMZ_ACCOUNT_REFRESH_TRACE").as_deref(),
+        crate::utils::env::var_os("RIMZ_ACCOUNT_REFRESH_TRACE").as_deref(),
         runtime,
     )
 }

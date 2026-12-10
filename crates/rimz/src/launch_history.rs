@@ -35,7 +35,7 @@ pub enum LaunchOrigin {
 
 /// Resolve the launch origin from [`PALETTE_LAUNCH_ENV`] in the current process environment.
 pub fn origin_from_env() -> LaunchOrigin {
-    origin_from_env_value(std::env::var_os(PALETTE_LAUNCH_ENV).as_deref())
+    origin_from_env_value(crate::utils::env::var_os(PALETTE_LAUNCH_ENV).as_deref())
 }
 
 fn origin_from_env_value(value: Option<&std::ffi::OsStr>) -> LaunchOrigin {

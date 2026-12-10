@@ -57,8 +57,8 @@ pub fn serve(
     modes: &[(Capability, LoadMode)],
     runner: Arc<dyn Runner>,
 ) -> Result<(), ServeErr> {
-    let followed =
-        std::env::var(FOLLOWED_ENV).is_ok_and(|pid| pid == std::process::id().to_string());
+    let followed = crate::utils::env::process::var(FOLLOWED_ENV)
+        .is_ok_and(|pid| pid == std::process::id().to_string());
     if followed {
         crate::child_process::reap_inherited_children();
     }
@@ -514,7 +514,7 @@ impl Server {
         let handed = self.hand_over(&out);
         let err = match handed {
             Ok(()) => std::process::Command::new(target)
-                .args(std::env::args_os().skip(1))
+                .args(crate::utils::env::process::args_os().skip(1))
                 .env(FOLLOWED_ENV, std::process::id().to_string())
                 .exec(),
             Err(err) => err,

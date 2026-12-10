@@ -243,7 +243,7 @@ pub(crate) use macos::{
 
 fn git_binary() -> &'static Path {
     static GIT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    GIT.get_or_init(|| which::which("git").unwrap_or_else(|_| "git".into()))
+    GIT.get_or_init(|| crate::utils::env::which("git").unwrap_or_else(|_| "git".into()))
 }
 
 /// `git -C <worktree>` with the binary resolved once, so repeated hot-path
@@ -272,7 +272,7 @@ pub(crate) fn run_bounded_git_output(
 }
 
 fn bin_name(stem: &str) -> String {
-    format!("{stem}{}", std::env::consts::EXE_SUFFIX)
+    format!("{stem}{}", crate::utils::env::consts::EXE_SUFFIX)
 }
 
 /// The `rimz` binary to execute for self-spawns.
@@ -287,7 +287,7 @@ fn bin_name(stem: &str) -> String {
 pub fn rimz_exe() -> PathBuf {
     crate::disk::paths::env_path("RIMZ_BIN")
         .or_else(|| {
-            std::env::current_exe()
+            crate::utils::env::process::current_exe()
                 .ok()
                 .and_then(|exe| resolve_existing_or_replacement(&exe))
         })
@@ -335,7 +335,7 @@ pub fn shell_pane_name() -> String {
 }
 
 fn env_shell(key: &str) -> Option<PathBuf> {
-    std::env::var_os(key)
+    crate::utils::env::var_os(key)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
 }
@@ -369,14 +369,14 @@ fn shell_exists(shell: &Path) -> bool {
     if shell.is_absolute() {
         return shell.is_file();
     }
-    which::which(shell).is_ok()
+    crate::utils::env::which(shell).is_ok()
 }
 
 /// Distinct executable files on PATH in search order, optionally excluding one file.
 /// Each pair keeps the found path and its canonical path.
 pub fn path_copies(program: &std::ffi::OsStr, exclude: Option<&Path>) -> Vec<(PathBuf, PathBuf)> {
-    let path = std::env::var_os("PATH");
-    let cwd = std::env::current_dir().ok();
+    let path = crate::utils::env::var_os("PATH");
+    let cwd = crate::utils::env::current_dir().ok();
     path_copies_with(program, path.as_deref(), cwd.as_deref(), exclude)
 }
 
@@ -389,16 +389,8 @@ fn path_copies_with(
     let Some(path) = path else {
         return Vec::new();
     };
-    let mut lookup = which::WhichConfig::new()
-        .binary_name(program.to_owned())
-        .custom_path_list(path.to_owned())
-        .system_cwd(false);
-    if let Some(cwd) = cwd {
-        lookup = lookup.custom_cwd(cwd.to_path_buf());
-    }
     let mut seen: HashSet<_> = exclude.and_then(file_identity).into_iter().collect();
-    lookup
-        .all_results()
+    crate::utils::env::which_in_all(program, Some(path), cwd)
         .ok()
         .into_iter()
         .flatten()

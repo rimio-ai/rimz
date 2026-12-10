@@ -40,8 +40,8 @@ const REMOTE_ENVIRONMENT_KIND: &str = "bridge";
 /// Environment markers are the fast path; the bounded ancestry walk covers
 /// upstream versions that omit them.
 pub fn spawned_by_remote_control() -> bool {
-    let access_token = std::env::var_os(REMOTE_SESSION_ACCESS_TOKEN);
-    let environment_kind = std::env::var_os(ENVIRONMENT_KIND);
+    let access_token = crate::utils::env::var_os(REMOTE_SESSION_ACCESS_TOKEN);
+    let environment_kind = crate::utils::env::var_os(ENVIRONMENT_KIND);
     if remote_session_env(access_token.as_deref(), environment_kind.as_deref()) {
         return true;
     }
@@ -208,7 +208,7 @@ fn auth_conflict_sources(
 }
 
 fn env_value_present(key: &str) -> bool {
-    std::env::var_os(key).is_some_and(|value| !value.is_empty())
+    crate::utils::env::var_os(key).is_some_and(|value| !value.is_empty())
 }
 
 fn launch_traffic_switch() -> Option<&'static str> {
@@ -230,7 +230,7 @@ fn setting_value_present(value: &Value) -> bool {
 }
 
 pub(crate) fn launch_endpoint_conflict() -> bool {
-    std::env::var(ANTHROPIC_BASE_URL)
+    crate::utils::env::var(ANTHROPIC_BASE_URL)
         .ok()
         .is_some_and(|value| endpoint_is_conflicting(&value))
         || THIRD_PARTY_PROVIDER_VARS
@@ -505,7 +505,7 @@ pub fn readiness(
     if !enabled {
         return RuntimeControlReadiness::Disabled;
     }
-    if which::which("claude").is_err() {
+    if crate::utils::env::which("claude").is_err() {
         return RuntimeControlReadiness::Uninstalled(RuntimeControlIssue::new(
             "claude",
             "uninstalled",

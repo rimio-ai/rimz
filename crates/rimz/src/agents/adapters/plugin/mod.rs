@@ -851,7 +851,7 @@ fn spending_source_for_pattern(
     pattern: &str,
 ) -> Option<super::spending::SpendingSource> {
     if let Some(rest) = pattern.strip_prefix("~/")
-        && let Some(home) = std::env::var_os("HOME")
+        && let Some(home) = crate::utils::env::var_os("HOME")
     {
         return spending_source_for_relative_pattern(PathBuf::from(home), rest);
     }

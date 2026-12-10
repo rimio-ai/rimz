@@ -23,7 +23,7 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
 pub(super) fn home_dir() -> PathBuf {
-    std::env::var("HOME")
+    crate::utils::env::var("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("/"))
 }

@@ -262,7 +262,8 @@ pub(super) fn files_listing(
         .map(|pattern| escape_reminder_text(pattern.trim_start_matches('/')))
         .collect::<Vec<_>>()
         .join(" ");
-    let root = std::path::absolute(worktree).unwrap_or_else(|_| worktree.to_path_buf());
+    let root =
+        crate::utils::env::absolute_path(worktree).unwrap_or_else(|_| worktree.to_path_buf());
     let team_dir = root.join(scratch::TEAM_LINK);
     let files = if scratch.files.is_empty() {
         "(no such files)".to_owned()

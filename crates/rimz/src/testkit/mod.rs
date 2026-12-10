@@ -77,12 +77,23 @@ pub static WORK_COUNTERS: std::sync::LazyLock<WorkCounters> =
     std::sync::LazyLock::new(WorkCounters::default);
 
 pub fn rendezvous(env: &str) {
+    let Some(path) = crate::utils::env::var_os(env) else {
+        return;
+    };
+    rendezvous_at(path);
+}
+
+pub fn process_rendezvous(env: &str) {
+    let Some(path) = crate::utils::env::process::var_os(env) else {
+        return;
+    };
+    rendezvous_at(path);
+}
+
+fn rendezvous_at(path: std::ffi::OsString) {
     use std::io::Read as _;
     use std::os::unix::net::UnixStream;
 
-    let Some(path) = std::env::var_os(env) else {
-        return;
-    };
     let mut stream = UnixStream::connect(path).expect("test rendezvous socket");
     stream
         .set_read_timeout(Some(std::time::Duration::from_secs(10)))

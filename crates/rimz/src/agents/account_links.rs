@@ -463,7 +463,7 @@ fn relative_prefix(real_named: &Path, default_home: &Path, user: Option<&Path>) 
     let user = user.filter(|home| !home.as_os_str().is_empty())?;
     let real_user = user.canonicalize().ok()?;
     let below_user = real_named.strip_prefix(real_user).ok()?;
-    let configured_user = normalize_path_lexical(&std::path::absolute(user).ok()?);
+    let configured_user = normalize_path_lexical(&crate::utils::env::absolute_path(user).ok()?);
     let provider = default_home.strip_prefix(configured_user).ok()?;
     let mut prefix = PathBuf::new();
     for _ in below_user.components() {
@@ -479,10 +479,10 @@ fn reconcile_homes(
 ) -> Result<ShareReport, ShareErr> {
     let adapter = homes.adapter;
     check_distinct_homes(homes.named, homes.default)?;
-    let named_home = std::path::absolute(homes.named)
+    let named_home = crate::utils::env::absolute_path(homes.named)
         .map(|home| normalize_path_lexical(&home))
         .map_err(|error| io_err(homes.named, error))?;
-    let default_home = std::path::absolute(homes.default)
+    let default_home = crate::utils::env::absolute_path(homes.default)
         .map(|home| normalize_path_lexical(&home))
         .map_err(|error| io_err(homes.default, error))?;
     let _lock = WorkspaceLock::acquire(homes.lock)?;

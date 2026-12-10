@@ -786,7 +786,7 @@ fn rate_limits_trace_path(runtime: &RuntimePaths) -> Option<PathBuf> {
     if crate::utils::time::pinned_clock().is_some() {
         return None;
     }
-    let raw = std::env::var_os("RIMZ_RATE_LIMIT_TRACE")?;
+    let raw = crate::utils::env::var_os("RIMZ_RATE_LIMIT_TRACE")?;
     let raw = raw.to_string_lossy();
     let raw = raw.trim();
     if raw.is_empty() || raw == "1" || raw == "true" {

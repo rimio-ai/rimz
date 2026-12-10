@@ -245,10 +245,10 @@ pub(super) fn preflight() -> Result<()> {
 }
 
 pub(super) fn program() -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os(TTYD_BIN_ENV) {
+    if let Some(path) = crate::utils::env::var_os(TTYD_BIN_ENV) {
         return Ok(PathBuf::from(path));
     }
-    which::which("ttyd").map_err(|_| WebErr::MissingTtyd {
+    crate::utils::env::which("ttyd").map_err(|_| WebErr::MissingTtyd {
         minimum: MIN_TTYD_VERSION.to_string(),
     })
 }
@@ -629,7 +629,7 @@ fn spawn_gate(
     auth: &WebAuth,
     auth_users: &[String],
 ) -> Result<u32> {
-    let exe = std::env::current_exe().map_err(|source| WebErr::Io {
+    let exe = crate::utils::env::process::current_exe().map_err(|source| WebErr::Io {
         path: PathBuf::from("/proc/self/exe"),
         source,
     })?;
@@ -1011,7 +1011,7 @@ fn spawn_spec(
 ) -> Result<CommandSpec> {
     Ok(spawn_spec_for(
         program,
-        &std::env::current_exe().map_err(|source| WebErr::Io {
+        &crate::utils::env::process::current_exe().map_err(|source| WebErr::Io {
             path: PathBuf::from("/proc/self/exe"),
             source,
         })?,

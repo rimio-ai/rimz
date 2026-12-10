@@ -458,7 +458,7 @@ fn command_submit_delay_from_env() -> Duration {
 }
 
 pub fn max_delivery_attempts_from_env() -> u32 {
-    std::env::var(MAX_DELIVERY_ATTEMPTS_ENV)
+    crate::utils::env::var(MAX_DELIVERY_ATTEMPTS_ENV)
         .ok()
         .and_then(|raw| raw.parse::<u32>().ok())
         .filter(|attempts| *attempts > 0)

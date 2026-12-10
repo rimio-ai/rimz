@@ -367,7 +367,7 @@ impl RecoveryPanel {
 /// Internet checkpoint URL. Empty, `0`, or an invalid HTTP URL disables the
 /// checkpoint.
 pub fn internet_probe_from_env() -> Option<InternetProbe> {
-    match std::env::var("RIMZ_REMOTE_INTERNET_PROBE") {
+    match crate::utils::env::var("RIMZ_REMOTE_INTERNET_PROBE") {
         Ok(value) => parse_endpoint(&value),
         Err(_) => parse_endpoint(INTERNET_PROBE),
     }

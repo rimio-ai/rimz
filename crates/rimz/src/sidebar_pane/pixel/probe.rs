@@ -37,7 +37,7 @@ pub fn probe_zellij_kitty(version: Option<(u32, u32, u32)>) -> ZellijKittySuppor
     if version < MIN_PIXEL_ZELLIJ_VERSION {
         return ZellijKittySupport::BelowMinimum;
     }
-    if std::env::var_os("ZELLIJ").is_none_or(|value| value.is_empty()) {
+    if crate::utils::env::var_os("ZELLIJ").is_none_or(|value| value.is_empty()) {
         return ZellijKittySupport::NotProbed;
     }
 
@@ -388,7 +388,7 @@ impl Probe for LiveProbe {
     fn env_var(&self, key: &str) -> Option<String> {
         match (&self.tmux_pane, key) {
             (Some(pane), "TMUX_PANE") => pane.clone(),
-            _ => std::env::var(key).ok(),
+            _ => crate::utils::env::var(key).ok(),
         }
     }
 }

@@ -210,7 +210,7 @@ fn record_mapped_lifecycle_observation(
         let (seed, model) = root_identity_rollup(store, agent.spec().kind, &observation);
         rollup_model = model;
         let configured_identity = if seed.0 || seed.1 {
-            agent.configured_identity(&crate::hook_drain::login_env())
+            agent.configured_identity(&crate::agents::ambient_env())
         } else {
             (None, None)
         };
@@ -262,8 +262,7 @@ fn record_mapped_lifecycle_observation(
         };
     }
     let model_hint = observation.launch.model.clone().or(rollup_model);
-    let spawned_subagents =
-        observation.spawned_subagents(agent, None, crate::hook_drain::login_env);
+    let spawned_subagents = observation.spawned_subagents(agent, None, crate::agents::ambient_env);
     let receipt = store.append_agent_lifecycle(AgentLifecycleIntent {
         session_name: &workspace.session_name,
         agent_kind: agent.spec().kind_id(),
@@ -314,7 +313,7 @@ fn correlate_subagent_observation(
         snapshot.agents.iter(),
         &workspace.worktree_root,
         opens_native_subagent,
-        crate::hook_drain::login_env,
+        crate::agents::ambient_env,
     );
 }
 

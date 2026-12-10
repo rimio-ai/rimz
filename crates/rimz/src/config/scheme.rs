@@ -189,12 +189,12 @@ fn resolve_external_scheme_path(name_or_path: &str) -> Option<PathBuf> {
 pub(super) fn expand_home(path: &Path) -> PathBuf {
     let raw = path.as_os_str().to_string_lossy();
     if raw == "~" {
-        return std::env::var_os("HOME")
+        return crate::utils::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("~"));
     }
     if let Some(stripped) = raw.strip_prefix("~/")
-        && let Some(home) = std::env::var_os("HOME")
+        && let Some(home) = crate::utils::env::var_os("HOME")
     {
         return PathBuf::from(home).join(stripped);
     }

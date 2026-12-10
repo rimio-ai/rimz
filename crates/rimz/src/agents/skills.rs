@@ -161,7 +161,7 @@ impl SkillChain {
     }
 
     pub(crate) fn from_resolved(home: &Path, resolved: &packs::ResolvedPacks) -> Self {
-        let home = std::path::absolute(home)
+        let home = crate::utils::env::absolute_path(home)
             .map(|home| normalize_path_lexical(&home))
             .unwrap_or_else(|_| home.to_owned());
         Self {

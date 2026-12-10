@@ -50,8 +50,8 @@ pub(crate) use raw_pane::take_width_derivations;
 pub use reap::{ReapOutcome, reap_lineage_clients};
 pub use socket::{ZellijSocketHeadroom, socket_headroom, socket_preflight};
 
+use crate::utils::env;
 use std::collections::BTreeMap;
-use std::env;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -575,7 +575,7 @@ impl ZellijBackend {
                 .get_or_init(|| {
                     let program =
                         env::var("RIMZ_ZELLIJ_BIN").unwrap_or_else(|_| "zellij".to_owned());
-                    which::which(&program)
+                    env::which(&program)
                         .map(|path| path.to_string_lossy().into_owned())
                         .unwrap_or(program)
                 })

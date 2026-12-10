@@ -6,7 +6,7 @@
 //! self-close against authoritative mux truth, watches pane liveness, reaps
 //! stray children, and shows a notice while an unavailable host is retried.
 
-use std::env;
+use crate::utils::env;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -160,7 +160,7 @@ pub fn run(config: SupervisorConfig) -> Result<()> {
     // Hold the tty even when no host starts: retry notices use raw-mode lines,
     // and no mode sequence may land inside an attached host's frame.
     let modes = TerminalModeGuard::enable(MouseCapture::Stdout, Screen::Main)?;
-    let args = env::args_os().skip(1).collect::<Vec<_>>();
+    let args = env::process::args_os().skip(1).collect::<Vec<_>>();
     let mut backoff = RESPAWN_BACKOFF_INITIAL;
     let mut pane_watchdog = PaneWatchdog::from_config(&config);
     let supervisor_build = crate::build_id::current();

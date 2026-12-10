@@ -659,7 +659,7 @@ fn invalid_session_message(session: Option<&str>, rooms: &[LiveRoom]) -> String 
 
 fn web_addressable_timeout() -> Duration {
     let Some(value) =
-        std::env::var_os("RIMZ_TEST_WEB_ADDRESSABLE_MS").filter(|value| !value.is_empty())
+        crate::utils::env::var_os("RIMZ_TEST_WEB_ADDRESSABLE_MS").filter(|value| !value.is_empty())
     else {
         return WEB_ADDRESSABLE_TIMEOUT;
     };

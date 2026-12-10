@@ -460,7 +460,10 @@ pub fn resolve_target(target: &Path, project_root: &Path) -> Result<(Origin, Opt
     if mapped.is_dir() {
         require_script(&mapped)?;
     }
-    Ok((Origin::Path(std::path::absolute(&mapped)?), None))
+    Ok((
+        Origin::Path(crate::utils::env::absolute_path(&mapped)?),
+        None,
+    ))
 }
 
 /// Who starts a run, as its caller resolved it.

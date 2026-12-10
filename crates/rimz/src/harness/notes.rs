@@ -207,7 +207,7 @@ pub struct Listing {
 /// Write one note for the calling process and return its absolute path. Without `--root` or
 /// a room pin, the project is the one `dir` resolves to.
 pub fn add(request: &AddRequest, dir: &Path) -> Result<Added, NotesErr> {
-    let env = |key: &str| std::env::var(key).ok();
+    let env = |key: &str| crate::utils::env::var(key).ok();
     // `--root` names the project ahead of the room pin, the pin ahead of the cwd.
     let pin = match request.root {
         Some(_) => None,
@@ -221,7 +221,8 @@ pub fn add(request: &AddRequest, dir: &Path) -> Result<Added, NotesErr> {
         },
     };
     let facts = caller_facts(env, project);
-    let root = std::path::absolute(paths::notes_dir()).unwrap_or_else(|_| paths::notes_dir());
+    let root =
+        crate::utils::env::absolute_path(paths::notes_dir()).unwrap_or_else(|_| paths::notes_dir());
     let added = add_at(&root, request, &facts, &ZonedDateTime::now())?;
     Ok(Added {
         unresolved_project,
@@ -676,7 +677,7 @@ impl Key {
 
 fn comparable(path: &Path) -> PathBuf {
     crate::utils::path::normalize_path_lexical(
-        &std::path::absolute(path).unwrap_or_else(|_| path.to_owned()),
+        &crate::utils::env::absolute_path(path).unwrap_or_else(|_| path.to_owned()),
     )
 }
 

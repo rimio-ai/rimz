@@ -249,7 +249,7 @@ fn running_image_path() -> Option<PathBuf> {
 
 #[cfg(not(target_os = "linux"))]
 fn running_image_path() -> Option<PathBuf> {
-    std::env::current_exe().ok()
+    crate::utils::env::process::current_exe().ok()
 }
 
 #[cfg(test)]

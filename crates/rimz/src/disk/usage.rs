@@ -18,7 +18,7 @@ pub(crate) struct DiskSpace {
 )]
 pub(crate) fn disk_space(path: &Path) -> std::io::Result<DiskSpace> {
     #[cfg(any(test, feature = "testkit"))]
-    if let Ok(raw) = std::env::var("RIMZ_TEST_DISK_SPACE") {
+    if let Ok(raw) = crate::utils::env::var("RIMZ_TEST_DISK_SPACE") {
         let (free, total) = raw
             .split_once(',')
             .and_then(|(free, total)| Some((free.parse().ok()?, total.parse().ok()?)))

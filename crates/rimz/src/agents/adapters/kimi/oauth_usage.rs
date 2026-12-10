@@ -69,7 +69,7 @@ pub(super) fn probe() -> crate::agents::AccountUsageProbe {
 /// provider's configured base, then the mainland default. Only an official region
 /// base receives the managed bearer, so a custom endpoint never sees the token.
 fn official_usage_url() -> Result<&'static str, Error> {
-    let configured = std::env::var("KIMI_CODE_BASE_URL")
+    let configured = crate::utils::env::var("KIMI_CODE_BASE_URL")
         .ok()
         .filter(|value| !value.trim().is_empty())
         .or_else(|| {

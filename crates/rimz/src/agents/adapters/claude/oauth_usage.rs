@@ -693,7 +693,7 @@ fn usage_url() -> Result<String> {
     if crate::agents::credits::http_replay::is_active() {
         return resolve_usage_url(None);
     }
-    resolve_usage_url(std::env::var(URL_ENV).ok().as_deref())
+    resolve_usage_url(crate::utils::env::var(URL_ENV).ok().as_deref())
 }
 
 fn resolve_usage_url(override_url: Option<&str>) -> Result<String> {

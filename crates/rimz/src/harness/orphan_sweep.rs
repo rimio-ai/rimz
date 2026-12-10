@@ -256,7 +256,7 @@ fn spawn_request<T: Serialize>(
 
 fn orphan_grace() -> Duration {
     #[cfg(any(test, feature = "testkit"))]
-    if let Some(ms) = std::env::var(TEST_GRACE_MS_ENV)
+    if let Some(ms) = crate::utils::env::var(TEST_GRACE_MS_ENV)
         .ok()
         .and_then(|raw| raw.parse::<u64>().ok())
     {

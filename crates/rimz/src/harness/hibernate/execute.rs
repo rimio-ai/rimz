@@ -48,7 +48,7 @@ const UNLOAD_WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(2
 
 fn unload_wait_timeout() -> std::time::Duration {
     #[cfg(any(test, feature = "testkit"))]
-    if let Some(ms) = std::env::var("RIMZ_TEST_HIBERNATE_UNLOAD_TIMEOUT_MS")
+    if let Some(ms) = crate::utils::env::var("RIMZ_TEST_HIBERNATE_UNLOAD_TIMEOUT_MS")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
     {

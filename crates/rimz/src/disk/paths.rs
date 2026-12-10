@@ -1,5 +1,5 @@
+use crate::utils::env;
 use std::collections::BTreeMap;
-use std::env;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -1559,7 +1559,7 @@ fn empty_dir_root_under(home: &Path) -> PathBuf {
 pub fn rimz_home() -> PathBuf {
     #[cfg(test)]
     {
-        env_path("RIMZ_UNIT_TEST_RIMZ_HOME").unwrap_or_else(unit_test_rimz_home)
+        process_env_path("RIMZ_UNIT_TEST_RIMZ_HOME").unwrap_or_else(unit_test_rimz_home)
     }
     #[cfg(not(test))]
     {
@@ -1602,7 +1602,7 @@ pub(crate) fn is_under_root(path: &Path, root: &Path) -> bool {
 pub(crate) fn canonicalize_existing_prefix(
     path: &Path,
 ) -> std::result::Result<Option<PathBuf>, (PathBuf, io::Error)> {
-    let absolute = std::path::absolute(path).map_err(|error| (path.to_path_buf(), error))?;
+    let absolute = env::absolute_path(path).map_err(|error| (path.to_path_buf(), error))?;
     for ancestor in absolute.ancestors() {
         match fs::canonicalize(ancestor) {
             Ok(existing) => {
@@ -1626,7 +1626,7 @@ fn unit_test_rimz_home() -> PathBuf {
     use std::sync::LazyLock;
 
     static ROOT: LazyLock<PathBuf> = LazyLock::new(|| {
-        env::temp_dir().join(format!(
+        env::process::temp_dir().join(format!(
             "rimz-unit-test-home-{}-{}",
             std::process::id(),
             uuid::Uuid::now_v7().simple()
@@ -1745,7 +1745,7 @@ pub(crate) fn mcps_dir_under(home: &Path) -> PathBuf {
 pub fn runtime_home() -> PathBuf {
     #[cfg(test)]
     {
-        env_path("RIMZ_UNIT_TEST_XDG_RUNTIME_DIR").unwrap_or_else(unit_test_runtime_home)
+        process_env_path("RIMZ_UNIT_TEST_XDG_RUNTIME_DIR").unwrap_or_else(unit_test_runtime_home)
     }
     #[cfg(not(test))]
     {
@@ -1873,7 +1873,7 @@ pub(crate) fn cache_home() -> PathBuf {
 fn xdg_home(key: &str, under_home: &str) -> PathBuf {
     #[cfg(test)]
     {
-        env_path(&format!("RIMZ_UNIT_TEST_{key}"))
+        process_env_path(&format!("RIMZ_UNIT_TEST_{key}"))
             .unwrap_or_else(|| unit_test_rimz_home().join("xdg").join(under_home))
     }
     #[cfg(not(test))]
@@ -1938,6 +1938,13 @@ pub fn packs_dir(agents_home: &Path) -> PathBuf {
 
 pub fn env_path(key: &str) -> Option<PathBuf> {
     env::var_os(key)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+#[cfg(test)]
+fn process_env_path(key: &str) -> Option<PathBuf> {
+    env::process::var_os(key)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
 }

@@ -939,7 +939,13 @@ fn validate_server(
     if !select_server(root, server, config)? {
         return Ok(None);
     }
-    if which::which_in(&config.command[0], std::env::var_os("PATH"), root).is_err() {
+    if crate::utils::env::which_in(
+        &config.command[0],
+        crate::utils::env::var_os("PATH"),
+        Some(root),
+    )
+    .is_err()
+    {
         return Err(LspErr::Configuration(format!(
             "language server {server}: {} not found on PATH; install it or remove [lsp.servers.{server}]",
             config.command[0]

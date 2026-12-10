@@ -2756,7 +2756,7 @@ fn parse_cell(
 /// Last-resort cell resolution: a bare word that is executable on PATH
 /// launches as a raw command pane.
 fn path_command_cell(raw: &str) -> Option<Cell> {
-    which::which(raw).ok()?;
+    crate::utils::env::which(raw).ok()?;
     Some(Cell::Command {
         argv: vec![raw.to_owned()],
     })

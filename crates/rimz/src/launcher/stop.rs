@@ -501,7 +501,7 @@ fn stop_with_read(mut stopper: Stopper<'_>, agents: &[&AgentState]) -> Result<Ve
 /// test override, since a fixture owner ends there and a short wait loses to a loaded host.
 fn stop_owner_exit_bound() -> Duration {
     #[cfg(any(test, feature = "testkit"))]
-    if let Some(ms) = std::env::var("RIMZ_TEST_STOP_OWNER_EXIT_MS")
+    if let Some(ms) = crate::utils::env::var("RIMZ_TEST_STOP_OWNER_EXIT_MS")
         .ok()
         .and_then(|raw| raw.parse::<u64>().ok())
     {

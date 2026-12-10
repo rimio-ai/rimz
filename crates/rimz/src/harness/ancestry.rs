@@ -135,7 +135,9 @@ impl CallerIdentity {
 }
 
 fn env_string(key: &str) -> Option<String> {
-    std::env::var(key).ok().filter(|value| !value.is_empty())
+    crate::utils::env::var(key)
+        .ok()
+        .filter(|value| !value.is_empty())
 }
 
 fn from_ancestors(

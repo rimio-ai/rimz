@@ -253,7 +253,7 @@ fn skill_hop_parents(
 }
 
 fn lexical_absolute(path: &Path) -> PathBuf {
-    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let absolute = crate::utils::env::absolute_path(path).unwrap_or_else(|_| path.to_path_buf());
     crate::utils::path::normalize_path_lexical(&absolute)
 }
 

@@ -21,7 +21,7 @@ pub(super) struct TempLayoutFile {
 
 impl TempLayoutFile {
     pub(super) fn new(contents: String) -> Result<Self> {
-        let path = std::env::temp_dir().join(format!(
+        let path = crate::utils::env::temp_dir().join(format!(
             "rimz-zellij-layout-{}-{}.kdl",
             std::process::id(),
             uuid::Uuid::now_v7().simple(),

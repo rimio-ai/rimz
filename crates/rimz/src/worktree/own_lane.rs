@@ -12,7 +12,7 @@ use crate::ids::{Lane, LaneHome, LaneName};
 /// at or above the user's home, compared with links resolved, homes no foreign
 /// lane, so every directory under a dotfiles home keeps its own.
 pub fn own_lane(project_root: &Path, dir: &Path) -> Lane {
-    let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
+    let home = crate::utils::env::var_os("HOME").filter(|home| !home.is_empty());
     own_lane_at_home(project_root, dir, home.as_deref().map(Path::new))
 }
 

@@ -166,7 +166,7 @@ struct RuntimeDir(PathBuf);
 
 impl RuntimeDir {
     fn new() -> io::Result<Self> {
-        let path = std::env::temp_dir().join(format!("rzplay-{}", uuid::Uuid::now_v7()));
+        let path = crate::utils::env::temp_dir().join(format!("rzplay-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir(&path)?;
         Ok(Self(path))
     }

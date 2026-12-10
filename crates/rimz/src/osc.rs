@@ -52,9 +52,9 @@ fn local_terminal_notification_bytes_for(
 }
 
 fn detect_local_mux() -> Option<MuxName> {
-    if std::env::var_os("TMUX").is_some() {
+    if crate::utils::env::var_os("TMUX").is_some() {
         Some(MuxName::Tmux)
-    } else if std::env::var_os("ZELLIJ").is_some() {
+    } else if crate::utils::env::var_os("ZELLIJ").is_some() {
         Some(MuxName::Zellij)
     } else {
         None

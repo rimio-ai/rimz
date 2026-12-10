@@ -30,7 +30,8 @@ pub(super) struct Table {
 
 impl Table {
     pub(super) fn open(path: &Path) -> Option<Self> {
-        let mut uri = url::Url::from_file_path(std::path::absolute(path).ok()?).ok()?;
+        let mut uri =
+            url::Url::from_file_path(crate::utils::env::absolute_path(path).ok()?).ok()?;
         uri.set_query(Some("mode=ro&immutable=1"));
         let connection = Connection::open_with_flags(
             uri.as_str(),

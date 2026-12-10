@@ -51,7 +51,7 @@ pub fn current_channel(
 ) -> CurrentChannel {
     current_channel_with(
         workspace,
-        std::env::var(crate::workspace::ENV_CHANNEL).ok(),
+        crate::utils::env::var(crate::workspace::ENV_CHANNEL).ok(),
         || {
             let store = store?;
             let caller = resolve_caller(store).ok()??;
@@ -130,8 +130,8 @@ pub fn pin_channel_at(project_root: &Path, dir: &Path) -> Option<String> {
 /// The calling pane's pin: its `RIMZ_CHANNEL` adopted at the checkout its
 /// `RIMZ_WORKTREE_PATH` classifies into.
 fn pane_pin(project_root: &Path) -> Option<crate::ids::Lane> {
-    let name = std::env::var(crate::workspace::ENV_CHANNEL).ok()?;
-    let home = std::env::var_os(crate::workspace::ENV_WORKTREE_PATH)?;
+    let name = crate::utils::env::var(crate::workspace::ENV_CHANNEL).ok()?;
+    let home = crate::utils::env::var_os(crate::workspace::ENV_WORKTREE_PATH)?;
     Some(crate::worktree::own_lane(project_root, Path::new(&home)).adopt(Some(&name)))
 }
 

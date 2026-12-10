@@ -458,7 +458,9 @@ impl LoginCatalog {
     pub fn from_config(accounts: &AccountsConfig) -> Result<Self, LoginConfigErr> {
         Self::from_config_under(
             accounts,
-            std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+            crate::utils::env::var_os("HOME")
+                .map(PathBuf::from)
+                .as_deref(),
         )
     }
 
@@ -858,9 +860,7 @@ impl ProviderLogin {
 /// The process environment every login overrides. Pairs that are not UTF-8
 /// cannot name a home the adapters resolve, so they are dropped.
 pub fn ambient_env() -> BTreeMap<String, String> {
-    std::env::vars_os()
-        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
-        .collect()
+    crate::utils::env::snapshot()
 }
 
 /// A provider home's account, its adapter, and its launch environment.

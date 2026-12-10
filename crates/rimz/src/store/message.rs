@@ -1843,7 +1843,7 @@ pub fn command_validity() -> Duration {
 }
 
 pub(crate) fn env_ms(key: &str) -> Option<Duration> {
-    std::env::var(key)
+    crate::utils::env::var(key)
         .ok()?
         .parse::<u64>()
         .ok()

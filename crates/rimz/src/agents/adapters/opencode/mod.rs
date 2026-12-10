@@ -1329,7 +1329,7 @@ impl OpencodeBundle {
 
     fn resolve() -> Result<Self> {
         if let Some(raw) =
-            std::env::var_os("RIMZ_OPENCODE_PLUGIN").filter(|value| !value.is_empty())
+            crate::utils::env::var_os("RIMZ_OPENCODE_PLUGIN").filter(|value| !value.is_empty())
         {
             return Ok(Self {
                 directory: PathBuf::from(raw),
@@ -1337,8 +1337,8 @@ impl OpencodeBundle {
             });
         }
         let home = opencode_config_home(
-            std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-            std::env::var_os("HOME").as_deref(),
+            crate::utils::env::var_os("XDG_CONFIG_HOME").as_deref(),
+            crate::utils::env::var_os("HOME").as_deref(),
         )
         .ok_or_else(|| AgentErr::Install {
             agent: "opencode",

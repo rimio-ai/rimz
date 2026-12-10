@@ -340,8 +340,8 @@ impl HookCapability for MuseAdapter {
     }
 
     fn hook_ingress(&self, pid: Option<u32>) -> HookIngressDecision {
-        let root = std::env::var("MUSE_SESSION_ID").ok();
-        let thread = std::env::var("MUSE_THREAD_ID").ok();
+        let root = crate::utils::env::var("MUSE_SESSION_ID").ok();
+        let thread = crate::utils::env::var("MUSE_THREAD_ID").ok();
         if root
             .zip(thread)
             .is_some_and(|(root, thread)| root != thread)

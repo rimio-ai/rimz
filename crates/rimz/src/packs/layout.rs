@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn checkout(root: &Path, source: &InstalledSource) -> Result<PathBuf> {
     let target = checkout_target(root, source)?;
-    let root = std::path::absolute(root).map_err(|error| io_err(root, error))?;
+    let root = crate::utils::env::absolute_path(root).map_err(|error| io_err(root, error))?;
     Ok(normalize_path_lexical(&root).join(target))
 }
 
@@ -25,8 +25,8 @@ pub(super) fn maintain(root: &Path, record: &Record) -> Result<()> {
     for entry in fs::read_dir(root).map_err(|error| io_err(root, error))? {
         let entry = entry.map_err(|error| io_err(root, error))?;
         if let Ok(target) = fs::read_link(entry.path()) {
-            let target =
-                std::path::absolute(root.join(target)).map_err(|error| io_err(root, error))?;
+            let target = crate::utils::env::absolute_path(root.join(target))
+                .map_err(|error| io_err(root, error))?;
             keep.insert(normalize_path_lexical(&target));
         }
     }
@@ -61,7 +61,8 @@ pub(super) fn maintain(root: &Path, record: &Record) -> Result<()> {
     }
     let mut collected = false;
     for path in candidates {
-        let absolute = std::path::absolute(&path).map_err(|error| io_err(&path, error))?;
+        let absolute =
+            crate::utils::env::absolute_path(&path).map_err(|error| io_err(&path, error))?;
         if keep.contains(&normalize_path_lexical(&absolute)) {
             continue;
         }

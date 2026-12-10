@@ -173,8 +173,8 @@ pub fn resolve_agent_shell(shell: &Path, record_path: Option<&Path>) -> AgentShe
         .filter(|_| bare_agent_shell(shell))
         .and_then(|path| crate::workspace::record::read_optional(path).ok().flatten())
         .and_then(|record| record.agent_shell);
-    let path = std::env::var_os("PATH");
-    let cwd = std::env::current_dir().ok();
+    let path = crate::utils::env::var_os("PATH");
+    let cwd = crate::utils::env::current_dir().ok();
     resolve_agent_shell_with(shell, saved.as_ref(), path.as_deref(), cwd.as_deref())
 }
 
@@ -211,16 +211,8 @@ fn resolve_agent_shell_with(
                 ..error
             })
     } else {
-        let hit = path.and_then(|path| {
-            let mut lookup = which::WhichConfig::new()
-                .binary_name(shell.as_os_str().to_owned())
-                .custom_path_list(path.to_owned())
-                .system_cwd(false);
-            if let Some(cwd) = cwd {
-                lookup = lookup.custom_cwd(cwd.to_path_buf());
-            }
-            lookup.first_result().ok()
-        });
+        let hit = path
+            .and_then(|path| crate::utils::env::which_in(shell.as_os_str(), Some(path), cwd).ok());
         hit.ok_or_else(|| AgentShellErr {
             shell: shell.to_path_buf(),
             reason: "is not on PATH".into(),
@@ -1582,7 +1574,10 @@ fn compile_agent_process_in(
     reminders: &LaunchReminders,
 ) -> AgentProcessResult<CompiledAgentProcess> {
     if crate::config::Isolation::process_in_mount_view() {
-        let command = std::env::args().take(3).collect::<Vec<_>>().join(" ");
+        let command = crate::utils::env::process::args()
+            .take(3)
+            .collect::<Vec<_>>()
+            .join(" ");
         return Err(AgentProcessCompileErr::InMountView(
             crate::sandbox::relay::backstop_refusal(if command.is_empty() {
                 "rimz"

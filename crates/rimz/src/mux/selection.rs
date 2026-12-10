@@ -80,12 +80,12 @@ fn select_backend(
 /// The multiplexer this process runs inside, read from its `ZELLIJ*` and `TMUX*`
 /// environment, Zellij first.
 pub fn enclosing_mux() -> Option<MuxName> {
-    detect_env_mux_with(|name| std::env::var_os(name))
+    detect_env_mux_with(|name| crate::utils::env::var_os(name))
 }
 
 /// Whether `mux`'s binary resolves on `PATH`.
 pub fn is_installed(mux: MuxName) -> bool {
-    which::which(mux.as_str()).is_ok()
+    crate::utils::env::which(mux.as_str()).is_ok()
 }
 
 fn detect_env_mux_with(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<MuxName> {

@@ -4,10 +4,10 @@
 //! each plugin generation and return in topology, letting reload skip the
 //! replace-and-retire path only when a fresh writer proves both identities.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
-use std::{env, fs};
 
 use kdl::{KdlDocument, KdlNode};
 
@@ -24,6 +24,7 @@ use super::{
 use crate::disk::{atomic, paths};
 use crate::ids::PaneId;
 use crate::mux::{MuxErr, Result};
+use crate::utils::env;
 use crate::utils::time::unix_now_ms;
 
 const EMBEDDED_PRESENCE_PLUGIN: &[u8] =

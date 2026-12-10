@@ -6,7 +6,7 @@ use std::sync::Mutex;
 static INSTALLED: Mutex<Option<(StampedPath, Option<String>)>> = Mutex::new(None);
 
 pub(super) fn build() -> Option<String> {
-    let path = which::which("rimz").ok()?;
+    let path = crate::utils::env::which("rimz").ok()?;
     let stamped = StampedPath::of(&path);
     let mut cached = INSTALLED.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((previous, build)) = &*cached

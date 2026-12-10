@@ -63,8 +63,9 @@ impl Tools {
             ))
         });
         Arc::new(Self {
-            start_dir: start_dir
-                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))),
+            start_dir: start_dir.unwrap_or_else(|| {
+                crate::utils::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+            }),
             pinned_room,
             follower,
         })
@@ -255,16 +256,16 @@ pub fn restore_parent_env() {
         };
         let lacking: Vec<(String, String)> = parent
             .into_iter()
-            .filter(|(name, _)| std::env::var_os(name).is_none())
+            .filter(|(name, _)| crate::utils::env::process::var_os(name).is_none())
             .collect();
         if lacking.is_empty() {
             return;
         }
-        let err = std::env::current_exe().map_or_else(
+        let err = crate::utils::env::process::current_exe().map_or_else(
             |err| err,
             |exe| {
                 std::process::Command::new(exe)
-                    .args(std::env::args_os().skip(1))
+                    .args(crate::utils::env::process::args_os().skip(1))
                     .envs(lacking)
                     .exec()
             },

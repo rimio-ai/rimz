@@ -67,7 +67,7 @@ impl Transaction {
         installed: Option<&InstalledSource>,
     ) -> Result<Self> {
         let root = paths::packs_dir(home);
-        let root = std::path::absolute(&root).map_err(|error| io_err(&root, error))?;
+        let root = crate::utils::env::absolute_path(&root).map_err(|error| io_err(&root, error))?;
         let root = normalize_path_lexical(&root);
         let before = read_record(&root)?;
         if installed.is_some_and(|source| !before.sources.contains(source)) {

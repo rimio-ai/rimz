@@ -63,7 +63,7 @@ impl BindGuard {
                 return Ok(None);
             }
             #[cfg(feature = "testkit")]
-            if let Some(errno) = std::env::var("RIMZ_TEST_SCOPED_BIND_ARM_ERRNO")
+            if let Some(errno) = crate::utils::env::var("RIMZ_TEST_SCOPED_BIND_ARM_ERRNO")
                 .ok()
                 .and_then(|value| value.parse().ok())
             {

@@ -138,7 +138,7 @@ pub fn create_from_pr(
         );
     };
     let program = cli.program();
-    if which::which(program).is_err() {
+    if crate::utils::env::which(program).is_err() {
         let fresh = require_fresh(target)?;
         let branch = resolve_branch(None, fresh.branch.as_deref(), &fresh.name)?;
         return review_only_checkout(

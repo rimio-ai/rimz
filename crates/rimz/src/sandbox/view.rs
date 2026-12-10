@@ -65,13 +65,13 @@ impl CallerView {
         &self,
         key: &str,
         value: &std::ffi::OsStr,
-    ) -> Result<Option<OsString>, std::env::JoinPathsError> {
+    ) -> Result<Option<OsString>, crate::utils::env::JoinPathsError> {
         if key == "TMUX" {
             return Ok(None);
         }
         if key == "PATH" {
-            let joined = std::env::join_paths(
-                std::env::split_paths(value).map(|path| self.map_path(&path)),
+            let joined = crate::utils::env::join_paths(
+                crate::utils::env::split_paths(value).map(|path| self.map_path(&path)),
             )?;
             return Ok(Some(joined));
         }

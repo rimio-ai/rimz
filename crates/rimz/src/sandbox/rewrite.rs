@@ -83,7 +83,7 @@ pub(super) fn plan_ssh_config(
     source: &Path,
 ) -> Option<(PlannedCopy, PathBuf, PathBuf)> {
     let canonical = source.canonicalize().ok()?;
-    let base = std::path::absolute(source.parent()?).ok()?;
+    let base = crate::utils::env::absolute_path(source.parent()?).ok()?;
     let mut pending = vec![canonical.clone()];
     let mut visited = BTreeSet::new();
     let mut files = BTreeMap::new();

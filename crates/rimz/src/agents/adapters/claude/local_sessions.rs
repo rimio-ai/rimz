@@ -685,7 +685,7 @@ pub(super) fn project_directory_names(workspace: &Path) -> Vec<String> {
 }
 
 fn project_directory_name_override() -> Option<String> {
-    std::env::var("CLAUDE_CODE_PROJECT_DIR_NAME")
+    crate::utils::env::var("CLAUDE_CODE_PROJECT_DIR_NAME")
         .ok()
         .filter(|value| !value.is_empty())
 }

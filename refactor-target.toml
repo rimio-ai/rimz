@@ -593,6 +593,8 @@ allowed-dependencies = [
     "ids",
     "mux",
     "proc",
+    # Reads the test reload-skip switch through the frame-aware env accessor.
+    "utils::env",
     "workspace",
 ]
 surface-budget = 16
@@ -603,6 +605,8 @@ allowed-dependencies = [
     "ids",
     "mux",
     "disk::paths",
+    # Reads ZELLIJ_SESSION_NAME through the frame-aware env accessor.
+    "utils::env",
     "utils::time",
     "workspace",
 ]
@@ -681,6 +685,8 @@ allowed-dependencies = [
     # `LaunchFocus::resolve` treats forwarded requests from a scoped view as keeping focus.
     "sandbox",
     "harness::loop_task",
+    # Reads launch ancestry variables through the frame-aware env accessor.
+    "utils::env",
 ]
 surface-budget = 17
 
@@ -762,6 +768,8 @@ allowed-dependencies = [
     "proc",
     "sandbox",
     "trust",
+    # Resolves agent shells and mount-view diagnostic argv through the env accessor.
+    "utils::env",
     "workspace",
     # Launch compilation supplies linked-checkout trust roots to provider permission selection.
     "worktree",
@@ -967,6 +975,8 @@ allowed-dependencies = [
     "harness::run",
     "mux",
     "proc",
+    # Resolves command PATH and filters ambient env through the frame-aware env accessor.
+    "utils::env",
     "workspace",
 ]
 surface-budget = 21
@@ -989,6 +999,8 @@ allowed-dependencies = [
     "config",
     "harness::launch",
     "ids",
+    # Reads loop-fire variables through the frame-aware env accessor.
+    "utils::env",
 ]
 surface-budget = 7
 
@@ -1058,6 +1070,8 @@ allowed-dependencies = [
     "proc::pressure",
     "store",
     "store::runtime",
+    # Reads the test throttle wait knob through the frame-aware env accessor.
+    "utils::env",
     "utils::path",
     "utils::size",
     "utils::time",

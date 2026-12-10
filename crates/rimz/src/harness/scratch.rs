@@ -108,7 +108,7 @@ pub struct ScratchScan {
 /// Scan root-anchored patterns, returning absolute paths in sorted, deduplicated order.
 pub fn scan(root: &Path, patterns: &[String]) -> ScratchScan {
     let mut scan = ScratchScan::default();
-    let root = match std::path::absolute(root) {
+    let root = match crate::utils::env::absolute_path(root) {
         Ok(root) => root,
         Err(err) => {
             tracing::warn!(error = %err, "could not resolve team memory root");

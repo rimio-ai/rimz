@@ -7,8 +7,8 @@
 //! The hidden `rimz pricing-refresh` helper and the runtime refresh use the same
 //! projection, so release snapshots and post-release cache updates cannot drift.
 
+use crate::utils::env;
 use std::collections::BTreeMap;
-use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;

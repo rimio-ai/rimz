@@ -160,7 +160,7 @@ pub fn session_probe_retry_timeout() -> Duration {
 }
 
 fn test_session_probe_timeout() -> Option<Duration> {
-    let value = std::env::var_os(TEST_SESSION_PROBE_MS)?;
+    let value = crate::utils::env::var_os(TEST_SESSION_PROBE_MS)?;
     let value = value.to_str()?.parse::<u64>().ok()?;
     Some(Duration::from_millis(value))
 }

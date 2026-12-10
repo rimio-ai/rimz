@@ -345,7 +345,9 @@ fn classify(level: Level, target: &str) -> EventRoute {
 }
 
 fn env_nonempty(key: &str) -> Option<String> {
-    std::env::var(key).ok().filter(|value| !value.is_empty())
+    crate::utils::env::var(key)
+        .ok()
+        .filter(|value| !value.is_empty())
 }
 
 /// Resolve `(dsn, environment)` with env overriding the per-machine config.

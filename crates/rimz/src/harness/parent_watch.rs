@@ -234,7 +234,7 @@ impl ParentWatchdog {
         }
         self.next_probe = now + probe_interval();
         #[cfg(feature = "testkit")]
-        if std::env::var(TEST_WATCH_ENV).ok().as_deref() == Some("disabled") {
+        if crate::utils::env::var(TEST_WATCH_ENV).ok().as_deref() == Some("disabled") {
             return false;
         }
         let seed = &mut self.seed;
@@ -266,7 +266,7 @@ impl ParentWatchdog {
             pane_probe(&self.seed, &self.paths.workspace_id)
         };
         #[cfg(feature = "testkit")]
-        if let Some(path) = std::env::var_os("RIMZ_TEST_PARENT_PROBE_MARKER")
+        if let Some(path) = crate::utils::env::var_os("RIMZ_TEST_PARENT_PROBE_MARKER")
             && let Ok(mut file) = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -413,7 +413,7 @@ fn resolve_parent_and_child<'a>(
 
 fn probe_interval() -> Duration {
     #[cfg(any(test, feature = "testkit"))]
-    if let Some(ms) = std::env::var(TEST_PROBE_INTERVAL_MS_ENV)
+    if let Some(ms) = crate::utils::env::var(TEST_PROBE_INTERVAL_MS_ENV)
         .ok()
         .and_then(|raw| raw.parse::<u64>().ok())
     {

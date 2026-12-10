@@ -531,7 +531,7 @@ pub fn resolve_launch_prompt_file(path: Option<&Path>, flag: &str) -> Result<Opt
     let host = if mapped.is_absolute() {
         mapped
     } else {
-        std::env::current_dir()
+        crate::utils::env::current_dir()
             .context("reading the caller cwd")?
             .join(mapped)
     };

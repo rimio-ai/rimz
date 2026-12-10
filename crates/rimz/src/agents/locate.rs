@@ -41,17 +41,20 @@ pub fn locate_binary(definition: &AgentSpec) -> Option<PathBuf> {
     for name in definition.bin_names {
         if let Some(identity) = definition.ambiguous_bin_identity(name) {
             let matched = first_matching_identity(
-                which::which_all(name).ok().into_iter().flatten(),
+                crate::utils::env::which_all(name)
+                    .ok()
+                    .into_iter()
+                    .flatten(),
                 identity,
             );
             if matched.is_some() {
                 return matched;
             }
-        } else if let Ok(path) = which::which(name) {
+        } else if let Ok(path) = crate::utils::env::which(name) {
             return Some(path);
         }
     }
-    let home = PathBuf::from(std::env::var_os("HOME").filter(|value| !value.is_empty())?);
+    let home = PathBuf::from(crate::utils::env::var_os("HOME").filter(|value| !value.is_empty())?);
     binary_in_install_dirs(definition, &home)
 }
 
@@ -106,7 +109,9 @@ pub(super) fn agent_config_path(
     override_env: &str,
     rel: &Path,
 ) -> Result<PathBuf> {
-    config_path_from(agent, override_env, rel, |key| std::env::var_os(key))
+    config_path_from(agent, override_env, rel, |key| {
+        crate::utils::env::var_os(key)
+    })
 }
 
 /// [`agent_config_path`] resolved from a launch env map rather than the process env,

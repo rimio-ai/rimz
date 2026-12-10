@@ -984,7 +984,7 @@ impl ResolvedDaemonInputs {
         machine: &crate::config::MachineConfig,
     ) -> Self {
         let rimz_bin = crate::proc::rimz_exe();
-        let claude_bin = which::which("claude").ok();
+        let claude_bin = crate::utils::env::which("claude").ok();
         let codex_bin = crate::agents::runtime_control::installed_broker_bin();
         let host_envs = crate::remote_control::HostLoginEnvs::for_room(record_path, machine);
         let claude_settings = host_envs
