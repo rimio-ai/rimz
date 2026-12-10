@@ -6,6 +6,12 @@
 //! durable fired latch in `~/.rimz/loops/tasks.json` under `task_record_store::mutate`
 //! before spawning the detached `rimz loop run <name>` helper, so a hot tick or
 //! reboot does not spawn the same occurrence twice.
+//!
+//! Although this file is in the sidebar import graph, `fire_tasks` (condition fired
+//! latches) and `record_start_failed` (spawn failures) are deliberate exceptions to
+//! the read-only evaluation rule: they write `~/.rimz/loops/tasks.json` through
+//! `task_record_store::mutate` under the `loops/tasks.lock` leaf lock rather than the
+//! workspace store.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
