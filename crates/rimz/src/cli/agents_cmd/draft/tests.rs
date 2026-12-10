@@ -38,3004 +38,3017 @@ fn parse_error(query: &str) -> String {
     }
 }
 
-#[test]
-fn words_are_quoted_only_where_a_shell_would_change_them() {
-    let cases = [
-        ("", "''"),
-        ("brainstormer", "brainstormer"),
-        ("tmux:%1", "tmux:%1"),
-        ("a_b@c%d+e=f:g,h.i/j-k", "a_b@c%d+e=f:g,h.i/j-k"),
-        ("team#feat", "team#feat"),
-        ("file~1", "'file~1'"),
-        ("p=~/x", "'p=~/x'"),
-        ("#auth", "'#auth'"),
-        ("~user", "'~user'"),
-        ("=ls", "'=ls'"),
-        ("a==ls", "'a==ls'"),
-        ("a=b:=ls", "'a=b:=ls'"),
-        ("a=b=ls", "a=b=ls"),
-        ("opus[1m]", "'opus[1m]'"),
-        ("a]b", "'a]b'"),
-        ("hello world", "'hello world'"),
-        ("café", "'café'"),
-        ("it's", "'it'\\''s'"),
-        ("'", "''\\'''"),
-        ("line one\nline two", "$'line one\\nline two'"),
-        ("a\rb", "$'a\\rb'"),
-        ("a\x01b", "$'a\\x01b'"),
-        ("a\x7fb", "$'a\\x7fb'"),
-        ("a\\b\nc'd", "$'a\\\\b\\nc\\'d'"),
-        ("--model=-x", "--model=-x"),
-        ("--prompt=-x is broken", "--prompt='-x is broken'"),
-        ("--prompt=p=~/x", "--prompt='p=~/x'"),
-        ("--prompt==ls", "--prompt='=ls'"),
-        ("--prompt=-x:=ls", "--prompt='-x:=ls'"),
-        ("--prompt=-x\ny", "--prompt=$'-x\\ny'"),
-        ("--prompt=a\rb", "--prompt=$'a\\rb'"),
-    ];
+mod lex_and_quote {
+    use super::*;
 
-    let actual: Vec<(&str, String)> = cases
-        .iter()
-        .map(|(word, _)| (*word, quote_word(word)))
-        .collect();
-    let expected: Vec<(&str, String)> = cases
-        .iter()
-        .map(|(word, quoted)| (*word, (*quoted).to_owned()))
-        .collect();
-    assert_eq!(actual, expected);
-}
-
-#[test]
-fn lexer_handles_posix_quotes_escapes_and_errors() {
-    let ok_cases: &[(&str, &[&str])] = &[
-        ("", &[]),
-        ("   \t  ", &[]),
-        (
-            "brainstormer --model opus",
-            &["brainstormer", "--model", "opus"],
-        ),
-        ("brainstormer ''", &["brainstormer", ""]),
-        ("brainstormer \"\"", &["brainstormer", ""]),
-        ("brainstormer $''", &["brainstormer", ""]),
-        (
-            "brainstormer 'a b' \"c d\"",
-            &["brainstormer", "a b", "c d"],
-        ),
-        ("brainstormer 'it'\\''s'", &["brainstormer", "it's"]),
-        (
-            "brainstormer \"a\\\"b\\\\c\\$d\\`e\\xf\"",
-            &["brainstormer", "a\"b\\c$d`e\\xf"],
-        ),
-        ("brainstormer a\\ b c\\#d", &["brainstormer", "a b", "c#d"]),
-        (
-            "brainstormer #note ~dir",
-            &["brainstormer", "#note", "~dir"],
-        ),
-        (
-            "brainstormer $'line one\\nline two' $'a\\\\b\\nc\\'d'",
-            &["brainstormer", "line one\nline two", "a\\b\nc'd"],
-        ),
-        (
-            "brainstormer --prompt='-x is broken'",
-            &["brainstormer", "--prompt=-x is broken"],
-        ),
-        (
-            "brainstormer --prompt=$'-x\\ny'",
-            &["brainstormer", "--prompt=-x\ny"],
-        ),
-        (
-            "brainstormer foo$bar baz$",
-            &["brainstormer", "foo$bar", "baz$"],
-        ),
-    ];
-
-    let actual: Vec<(&str, std::result::Result<Vec<String>, LexError>)> = ok_cases
-        .iter()
-        .map(|(input, _)| (*input, lex(input)))
-        .collect();
-    let expected: Vec<(&str, std::result::Result<Vec<String>, LexError>)> = ok_cases
-        .iter()
-        .map(|(input, words)| (*input, Ok(words.iter().map(|w| (*w).to_owned()).collect())))
-        .collect();
-    assert_eq!(actual, expected);
-
-    let err_cases = [
-        ("brainstormer 'unclosed", LexError::UnclosedQuote),
-        ("brainstormer \"unclosed", LexError::UnclosedQuote),
-        ("brainstormer $'unclosed", LexError::UnclosedQuote),
-        ("brainstormer \"trailing\\", LexError::UnclosedQuote),
-        ("brainstormer $'trailing\\", LexError::UnclosedQuote),
-        ("brainstormer \\", LexError::TrailingBackslash),
-    ];
-    let actual_err: Vec<(&str, std::result::Result<Vec<String>, LexError>)> = err_cases
-        .iter()
-        .map(|(input, _)| (*input, lex(input)))
-        .collect();
-    let expected_err: Vec<(&str, std::result::Result<Vec<String>, LexError>)> = err_cases
-        .iter()
-        .map(|(input, err)| (*input, Err(err.clone())))
-        .collect();
-    assert_eq!(actual_err, expected_err);
-}
-
-#[test]
-fn lexer_decodes_ansi_c_escapes_like_bash() {
-    let cases = [
-        // Hex escapes: 1 to 2 hex digits, literal when no hex digit follows.
-        ("$'a\\x20b'", "a b"),
-        ("$'\\x7z'", "\x07z"),
-        ("$'\\x01a'", "\x01a"),
-        ("$'\\x7f'", "\x7f"),
-        ("$'\\xG'", "\\xG"),
-        // Octal escapes: 1 to 3 octal digits, masked to 8 bits.
-        ("$'\\101'", "A"),
-        ("$'\\1010'", "A0"),
-        ("$'\\7z'", "\x07z"),
-        // Unicode escapes: 1 to 4 (`\u`) and 1 to 8 (`\U`) hex digits.
-        ("$'\\u00e9'", "é"),
-        ("$'\\ue9'", "é"),
-        ("$'\\u00e9a'", "éa"),
-        ("$'\\uG'", "\\uG"),
-        ("$'\\U0001f600'", "😀"),
-        ("$'\\U000000410'", "A0"),
-        // Control escapes (`\cX`).
-        ("$'\\cA'", "\x01"),
-        ("$'\\ca'", "\x01"),
-        ("$'\\c['", "\x1b"),
-        ("$'\\c?'", "\x7f"),
-        ("$'\\c\\\\'", "\x1c"),
-        ("$'\\c\\\\x'", "\x1cx"),
-        ("$'a\\c'", "a\\c"),
-        // Documented deviations: NUL is preserved as `\0` (no C-string truncation) and
-        // non-scalar Unicode escapes decode to the replacement character.
-        ("$'a\\x00b'", "a\0b"),
-        ("$'\\uD800'", "\u{FFFD}"),
-        ("$'\\U00110000'", "\u{FFFD}"),
-    ];
-
-    let actual: Vec<(&str, std::result::Result<Vec<String>, LexError>)> = cases
-        .iter()
-        .map(|(input, _)| (*input, lex(input)))
-        .collect();
-    let expected: Vec<(&str, std::result::Result<Vec<String>, LexError>)> = cases
-        .iter()
-        .map(|(input, word)| (*input, Ok(vec![(*word).to_owned()])))
-        .collect();
-    assert_eq!(actual, expected);
-}
-
-proptest! {
     #[test]
-    fn lex_of_quote_word_round_trips_arbitrary_strings(word in any::<String>()) {
-        let quoted = quote_word(&word);
-        let lexed = lex(&quoted);
-        prop_assert_eq!(lexed, Ok(vec![word.clone()]), "quoted={:?}", quoted);
+    fn words_are_quoted_only_where_a_shell_would_change_them() {
+        let cases = [
+            ("", "''"),
+            ("brainstormer", "brainstormer"),
+            ("tmux:%1", "tmux:%1"),
+            ("a_b@c%d+e=f:g,h.i/j-k", "a_b@c%d+e=f:g,h.i/j-k"),
+            ("team#feat", "team#feat"),
+            ("file~1", "'file~1'"),
+            ("p=~/x", "'p=~/x'"),
+            ("#auth", "'#auth'"),
+            ("~user", "'~user'"),
+            ("=ls", "'=ls'"),
+            ("a==ls", "'a==ls'"),
+            ("a=b:=ls", "'a=b:=ls'"),
+            ("a=b=ls", "a=b=ls"),
+            ("opus[1m]", "'opus[1m]'"),
+            ("a]b", "'a]b'"),
+            ("hello world", "'hello world'"),
+            ("café", "'café'"),
+            ("it's", "'it'\\''s'"),
+            ("'", "''\\'''"),
+            ("line one\nline two", "$'line one\\nline two'"),
+            ("a\rb", "$'a\\rb'"),
+            ("a\x01b", "$'a\\x01b'"),
+            ("a\x7fb", "$'a\\x7fb'"),
+            ("a\\b\nc'd", "$'a\\\\b\\nc\\'d'"),
+            ("--model=-x", "--model=-x"),
+            ("--prompt=-x is broken", "--prompt='-x is broken'"),
+            ("--prompt=p=~/x", "--prompt='p=~/x'"),
+            ("--prompt==ls", "--prompt='=ls'"),
+            ("--prompt=-x:=ls", "--prompt='-x:=ls'"),
+            ("--prompt=-x\ny", "--prompt=$'-x\\ny'"),
+            ("--prompt=a\rb", "--prompt=$'a\\rb'"),
+        ];
+
+        let actual: Vec<(&str, String)> = cases
+            .iter()
+            .map(|(word, _)| (*word, quote_word(word)))
+            .collect();
+        let expected: Vec<(&str, String)> = cases
+            .iter()
+            .map(|(word, quoted)| (*word, (*quoted).to_owned()))
+            .collect();
+        assert_eq!(actual, expected);
     }
 
     #[test]
-    fn lex_of_quote_word_round_trips_adversarial_shell_strings(
-        word in proptest::string::string_regex("[\\x00-\\x1f\\x7fa-zA-Z0-9 _'\"\\\\$#~\\[\\]\\-=:./é]{0,40}")
-            .unwrap()
-    ) {
-        let quoted = quote_word(&word);
-        let lexed = lex(&quoted);
-        prop_assert_eq!(lexed, Ok(vec![word.clone()]), "quoted={:?}", quoted);
+    fn lexer_handles_posix_quotes_escapes_and_errors() {
+        let ok_cases: &[(&str, &[&str])] = &[
+            ("", &[]),
+            ("   \t  ", &[]),
+            (
+                "brainstormer --model opus",
+                &["brainstormer", "--model", "opus"],
+            ),
+            ("brainstormer ''", &["brainstormer", ""]),
+            ("brainstormer \"\"", &["brainstormer", ""]),
+            ("brainstormer $''", &["brainstormer", ""]),
+            (
+                "brainstormer 'a b' \"c d\"",
+                &["brainstormer", "a b", "c d"],
+            ),
+            ("brainstormer 'it'\\''s'", &["brainstormer", "it's"]),
+            (
+                "brainstormer \"a\\\"b\\\\c\\$d\\`e\\xf\"",
+                &["brainstormer", "a\"b\\c$d`e\\xf"],
+            ),
+            ("brainstormer a\\ b c\\#d", &["brainstormer", "a b", "c#d"]),
+            (
+                "brainstormer #note ~dir",
+                &["brainstormer", "#note", "~dir"],
+            ),
+            (
+                "brainstormer $'line one\\nline two' $'a\\\\b\\nc\\'d'",
+                &["brainstormer", "line one\nline two", "a\\b\nc'd"],
+            ),
+            (
+                "brainstormer --prompt='-x is broken'",
+                &["brainstormer", "--prompt=-x is broken"],
+            ),
+            (
+                "brainstormer --prompt=$'-x\\ny'",
+                &["brainstormer", "--prompt=-x\ny"],
+            ),
+            (
+                "brainstormer foo$bar baz$",
+                &["brainstormer", "foo$bar", "baz$"],
+            ),
+        ];
+
+        let actual: Vec<(&str, std::result::Result<Vec<String>, LexError>)> = ok_cases
+            .iter()
+            .map(|(input, _)| (*input, lex(input)))
+            .collect();
+        let expected: Vec<(&str, std::result::Result<Vec<String>, LexError>)> = ok_cases
+            .iter()
+            .map(|(input, words)| (*input, Ok(words.iter().map(|w| (*w).to_owned()).collect())))
+            .collect();
+        assert_eq!(actual, expected);
+
+        let err_cases = [
+            ("brainstormer 'unclosed", LexError::UnclosedQuote),
+            ("brainstormer \"unclosed", LexError::UnclosedQuote),
+            ("brainstormer $'unclosed", LexError::UnclosedQuote),
+            ("brainstormer \"trailing\\", LexError::UnclosedQuote),
+            ("brainstormer $'trailing\\", LexError::UnclosedQuote),
+            ("brainstormer \\", LexError::TrailingBackslash),
+        ];
+        let actual_err: Vec<(&str, std::result::Result<Vec<String>, LexError>)> = err_cases
+            .iter()
+            .map(|(input, _)| (*input, lex(input)))
+            .collect();
+        let expected_err: Vec<(&str, std::result::Result<Vec<String>, LexError>)> = err_cases
+            .iter()
+            .map(|(input, err)| (*input, Err(err.clone())))
+            .collect();
+        assert_eq!(actual_err, expected_err);
+    }
+
+    #[test]
+    fn lexer_decodes_ansi_c_escapes_like_bash() {
+        let cases = [
+            // Hex escapes: 1 to 2 hex digits, literal when no hex digit follows.
+            ("$'a\\x20b'", "a b"),
+            ("$'\\x7z'", "\x07z"),
+            ("$'\\x01a'", "\x01a"),
+            ("$'\\x7f'", "\x7f"),
+            ("$'\\xG'", "\\xG"),
+            // Octal escapes: 1 to 3 octal digits, masked to 8 bits.
+            ("$'\\101'", "A"),
+            ("$'\\1010'", "A0"),
+            ("$'\\7z'", "\x07z"),
+            // Unicode escapes: 1 to 4 (`\u`) and 1 to 8 (`\U`) hex digits.
+            ("$'\\u00e9'", "é"),
+            ("$'\\ue9'", "é"),
+            ("$'\\u00e9a'", "éa"),
+            ("$'\\uG'", "\\uG"),
+            ("$'\\U0001f600'", "😀"),
+            ("$'\\U000000410'", "A0"),
+            // Control escapes (`\cX`).
+            ("$'\\cA'", "\x01"),
+            ("$'\\ca'", "\x01"),
+            ("$'\\c['", "\x1b"),
+            ("$'\\c?'", "\x7f"),
+            ("$'\\c\\\\'", "\x1c"),
+            ("$'\\c\\\\x'", "\x1cx"),
+            ("$'a\\c'", "a\\c"),
+            // Documented deviations: NUL is preserved as `\0` (no C-string truncation) and
+            // non-scalar Unicode escapes decode to the replacement character.
+            ("$'a\\x00b'", "a\0b"),
+            ("$'\\uD800'", "\u{FFFD}"),
+            ("$'\\U00110000'", "\u{FFFD}"),
+        ];
+
+        let actual: Vec<(&str, std::result::Result<Vec<String>, LexError>)> = cases
+            .iter()
+            .map(|(input, _)| (*input, lex(input)))
+            .collect();
+        let expected: Vec<(&str, std::result::Result<Vec<String>, LexError>)> = cases
+            .iter()
+            .map(|(input, word)| (*input, Ok(vec![(*word).to_owned()])))
+            .collect();
+        assert_eq!(actual, expected);
+    }
+
+    proptest! {
+        #[test]
+        fn lex_of_quote_word_round_trips_arbitrary_strings(word in any::<String>()) {
+            let quoted = quote_word(&word);
+            let lexed = lex(&quoted);
+            prop_assert_eq!(lexed, Ok(vec![word.clone()]), "quoted={:?}", quoted);
+        }
+
+        #[test]
+        fn lex_of_quote_word_round_trips_adversarial_shell_strings(
+            word in proptest::string::string_regex("[\\x00-\\x1f\\x7fa-zA-Z0-9 _'\"\\\\$#~\\[\\]\\-=:./é]{0,40}")
+                .unwrap()
+        ) {
+            let quoted = quote_word(&word);
+            let lexed = lex(&quoted);
+            prop_assert_eq!(lexed, Ok(vec![word.clone()]), "quoted={:?}", quoted);
+        }
     }
 }
 
-#[test]
-fn parse_pending_states_cover_open_quotes_and_trailing_value_flags() {
-    let cases = [
-        ("brainstormer --prompt 'hello", Pending::Quote),
-        ("brainstormer --prompt \"hello", Pending::Quote),
-        ("brainstormer --prompt $'hello", Pending::Quote),
-        ("brainstormer --model", Pending::Value("--model".to_owned())),
-        (
-            "brainstormer --model ",
-            Pending::Value("--model".to_owned()),
-        ),
-        ("brainstormer -n", Pending::Value("-n".to_owned())),
-        ("brainstormer --name", Pending::Value("--name".to_owned())),
-        (
-            "brainstormer --prompt",
-            Pending::Value("--prompt".to_owned()),
-        ),
-        ("brainstormer --tier", Pending::Value("--tier".to_owned())),
-        // A flag with a closed value list is pending too, not an invalid empty value.
-        (
-            "brainstormer --input-format",
-            Pending::Value("--input-format".to_owned()),
-        ),
-        (
-            "brainstormer --harness",
-            Pending::Value("--harness".to_owned()),
-        ),
-        (
-            "brainstormer --budget",
-            Pending::Value("--budget".to_owned()),
-        ),
-        (
-            "brainstormer --prompt -- --model",
-            Pending::Value("--model".to_owned()),
-        ),
-        (
-            "brainstormer --report=",
-            Pending::Value("--report=".to_owned()),
-        ),
-        ("--model", Pending::Value("--model".to_owned())),
-        // Strict flag prefixes in flag position (`-` and `--` included).
-        ("brain --mod", Pending::Flag("--mod".to_owned())),
-        ("brain -", Pending::Flag("-".to_owned())),
-        ("brain --n", Pending::Flag("--n".to_owned())),
-        ("brain --", Pending::Flag("--".to_owned())),
-        ("brain --m", Pending::Flag("--m".to_owned())),
-        ("--mod", Pending::Flag("--mod".to_owned())),
-        ("-", Pending::Flag("-".to_owned())),
-        ("--", Pending::Flag("--".to_owned())),
-        ("brain --prompt 'hi' -", Pending::Flag("-".to_owned())),
-        ("brain 'fix' -", Pending::Flag("-".to_owned())),
-        ("brain --from-trunk --", Pending::Flag("--".to_owned())),
-        ("brain --prompt -- --mod", Pending::Flag("--mod".to_owned())),
-        ("brain --prompt -- --", Pending::Flag("--".to_owned())),
-        (
-            "brain --prompt --mod --mod",
-            Pending::Flag("--mod".to_owned()),
-        ),
-        ("brain -w --mod", Pending::Flag("--mod".to_owned())),
-        ("brain --report -", Pending::Flag("-".to_owned())),
-        (
-            "rimz agents launch brain --mod",
-            Pending::Flag("--mod".to_owned()),
-        ),
-    ];
+mod parse {
+    use super::*;
 
-    let actual: Vec<(&str, DraftParse)> = cases
-        .iter()
-        .map(|(query, _)| (*query, LaunchDraft::parse(query)))
-        .collect();
-    let expected: Vec<(&str, DraftParse)> = cases
-        .iter()
-        .map(|(query, pending)| (*query, DraftParse::Pending(pending.clone())))
-        .collect();
-    assert_eq!(actual, expected);
+    #[test]
+    fn parse_pending_states_cover_open_quotes_and_trailing_value_flags() {
+        let cases = [
+            ("brainstormer --prompt 'hello", Pending::Quote),
+            ("brainstormer --prompt \"hello", Pending::Quote),
+            ("brainstormer --prompt $'hello", Pending::Quote),
+            ("brainstormer --model", Pending::Value("--model".to_owned())),
+            (
+                "brainstormer --model ",
+                Pending::Value("--model".to_owned()),
+            ),
+            ("brainstormer -n", Pending::Value("-n".to_owned())),
+            ("brainstormer --name", Pending::Value("--name".to_owned())),
+            (
+                "brainstormer --prompt",
+                Pending::Value("--prompt".to_owned()),
+            ),
+            ("brainstormer --tier", Pending::Value("--tier".to_owned())),
+            // A flag with a closed value list is pending too, not an invalid empty value.
+            (
+                "brainstormer --input-format",
+                Pending::Value("--input-format".to_owned()),
+            ),
+            (
+                "brainstormer --harness",
+                Pending::Value("--harness".to_owned()),
+            ),
+            (
+                "brainstormer --budget",
+                Pending::Value("--budget".to_owned()),
+            ),
+            (
+                "brainstormer --prompt -- --model",
+                Pending::Value("--model".to_owned()),
+            ),
+            (
+                "brainstormer --report=",
+                Pending::Value("--report=".to_owned()),
+            ),
+            ("--model", Pending::Value("--model".to_owned())),
+            // Strict flag prefixes in flag position (`-` and `--` included).
+            ("brain --mod", Pending::Flag("--mod".to_owned())),
+            ("brain -", Pending::Flag("-".to_owned())),
+            ("brain --n", Pending::Flag("--n".to_owned())),
+            ("brain --", Pending::Flag("--".to_owned())),
+            ("brain --m", Pending::Flag("--m".to_owned())),
+            ("--mod", Pending::Flag("--mod".to_owned())),
+            ("-", Pending::Flag("-".to_owned())),
+            ("--", Pending::Flag("--".to_owned())),
+            ("brain --prompt 'hi' -", Pending::Flag("-".to_owned())),
+            ("brain 'fix' -", Pending::Flag("-".to_owned())),
+            ("brain --from-trunk --", Pending::Flag("--".to_owned())),
+            ("brain --prompt -- --mod", Pending::Flag("--mod".to_owned())),
+            ("brain --prompt -- --", Pending::Flag("--".to_owned())),
+            (
+                "brain --prompt --mod --mod",
+                Pending::Flag("--mod".to_owned()),
+            ),
+            ("brain -w --mod", Pending::Flag("--mod".to_owned())),
+            ("brain --report -", Pending::Flag("-".to_owned())),
+            (
+                "rimz agents launch brain --mod",
+                Pending::Flag("--mod".to_owned()),
+            ),
+        ];
 
-    // Complete flags and hyphen tokens in value or passthrough positions parse Ready, not
-    // Pending::Flag.
-    let ready_cases: &[(&str, &[&str])] = &[
-        ("brain --fast", &["agents", "launch", "brain", "--fast"]),
-        (
-            "brain --prompt -",
-            &["agents", "launch", "brain", "--prompt=-"],
-        ),
-        (
-            "brain --prompt --",
-            &["agents", "launch", "brain", "--prompt=--"],
-        ),
-        (
-            "brain --prompt --mod",
-            &["agents", "launch", "brain", "--prompt=--mod"],
-        ),
-        (
-            "brain --model -",
-            &["agents", "launch", "brain", "--model=-"],
-        ),
-        ("brain -w -", &["agents", "launch", "brain", "--worktree=-"]),
-        ("brain -- -", &["agents", "launch", "brain", "--", "-"]),
-        (
-            "brain --prompt - --bg",
-            &["agents", "launch", "brain", "--bg", "--prompt=-"],
-        ),
-        (
-            "brain -w - --bg",
-            &["agents", "launch", "brain", "--worktree=-", "--bg"],
-        ),
-        (
-            "brain -- - --bg",
-            &["agents", "launch", "brain", "--", "-", "--bg"],
-        ),
-        ("brain -- --", &["agents", "launch", "brain", "--", "--"]),
-        (
-            "brain -- --mod",
-            &["agents", "launch", "brain", "--", "--mod"],
-        ),
-    ];
-    let ready_actual: Vec<(&str, std::result::Result<Vec<String>, String>)> = ready_cases
-        .iter()
-        .map(|(query, _)| {
-            let outcome = match LaunchDraft::parse(query) {
-                DraftParse::Ready(draft) => Ok(draft.argv()),
-                other => Err(format!("{other:?}")),
-            };
-            (*query, outcome)
-        })
-        .collect();
-    let ready_expected: Vec<(&str, std::result::Result<Vec<String>, String>)> = ready_cases
-        .iter()
-        .map(|(query, argv)| (*query, Ok(argv.iter().map(|s| (*s).to_owned()).collect())))
-        .collect();
-    assert_eq!(ready_actual, ready_expected);
+        let actual: Vec<(&str, DraftParse)> = cases
+            .iter()
+            .map(|(query, _)| (*query, LaunchDraft::parse(query)))
+            .collect();
+        let expected: Vec<(&str, DraftParse)> = cases
+            .iter()
+            .map(|(query, pending)| (*query, DraftParse::Pending(pending.clone())))
+            .collect();
+        assert_eq!(actual, expected);
 
-    // A complete flag that is also a prefix of a longer flag is not a strict prefix.
-    let overlapping = clap::Command::new("launch")
-        .arg(
-            clap::Arg::new("fast")
-                .long("fast")
-                .action(ArgAction::SetTrue),
-        )
-        .arg(
-            clap::Arg::new("fast_mode")
-                .long("fast-mode")
-                .action(ArgAction::SetTrue),
+        // Complete flags and hyphen tokens in value or passthrough positions parse Ready, not
+        // Pending::Flag.
+        let ready_cases: &[(&str, &[&str])] = &[
+            ("brain --fast", &["agents", "launch", "brain", "--fast"]),
+            (
+                "brain --prompt -",
+                &["agents", "launch", "brain", "--prompt=-"],
+            ),
+            (
+                "brain --prompt --",
+                &["agents", "launch", "brain", "--prompt=--"],
+            ),
+            (
+                "brain --prompt --mod",
+                &["agents", "launch", "brain", "--prompt=--mod"],
+            ),
+            (
+                "brain --model -",
+                &["agents", "launch", "brain", "--model=-"],
+            ),
+            ("brain -w -", &["agents", "launch", "brain", "--worktree=-"]),
+            ("brain -- -", &["agents", "launch", "brain", "--", "-"]),
+            (
+                "brain --prompt - --bg",
+                &["agents", "launch", "brain", "--bg", "--prompt=-"],
+            ),
+            (
+                "brain -w - --bg",
+                &["agents", "launch", "brain", "--worktree=-", "--bg"],
+            ),
+            (
+                "brain -- - --bg",
+                &["agents", "launch", "brain", "--", "-", "--bg"],
+            ),
+            ("brain -- --", &["agents", "launch", "brain", "--", "--"]),
+            (
+                "brain -- --mod",
+                &["agents", "launch", "brain", "--", "--mod"],
+            ),
+        ];
+        let ready_actual: Vec<(&str, std::result::Result<Vec<String>, String>)> = ready_cases
+            .iter()
+            .map(|(query, _)| {
+                let outcome = match LaunchDraft::parse(query) {
+                    DraftParse::Ready(draft) => Ok(draft.argv()),
+                    other => Err(format!("{other:?}")),
+                };
+                (*query, outcome)
+            })
+            .collect();
+        let ready_expected: Vec<(&str, std::result::Result<Vec<String>, String>)> = ready_cases
+            .iter()
+            .map(|(query, argv)| (*query, Ok(argv.iter().map(|s| (*s).to_owned()).collect())))
+            .collect();
+        assert_eq!(ready_actual, ready_expected);
+
+        // A complete flag that is also a prefix of a longer flag is not a strict prefix.
+        let overlapping = clap::Command::new("launch")
+            .arg(
+                clap::Arg::new("fast")
+                    .long("fast")
+                    .action(ArgAction::SetTrue),
+            )
+            .arg(
+                clap::Arg::new("fast_mode")
+                    .long("fast-mode")
+                    .action(ArgAction::SetTrue),
+            );
+        assert!(!is_strict_flag_prefix(&overlapping, "--fast"));
+        assert!(is_strict_flag_prefix(&overlapping, "--fas"));
+        assert!(is_strict_flag_prefix(&overlapping, "--fast-"));
+    }
+
+    #[test]
+    fn parse_errors_are_one_line_and_name_the_flag() {
+        let exact_cases = [
+            (
+                "brainstormer --modle opus",
+                "--modle is not a launch flag: did you mean --model?",
+            ),
+            ("brain - --bg", "- is not a launch flag"),
+            ("brain - fix", "- is not a launch flag"),
+            ("- --bg", "- is not a launch flag"),
+            ("brain - --mod", "- is not a launch flag"),
+            ("brain - --model", "- is not a launch flag"),
+            ("brain --report - --bg", "- is not a launch flag"),
+            (
+                "brain --mod neon",
+                "--mod is not a launch flag: did you mean --model?",
+            ),
+            (
+                "brain --model --mod",
+                "--mod is not a launch flag: did you mean --model?",
+            ),
+            (
+                "brain --mod opus --mod",
+                "--mod is not a launch flag: did you mean --model?",
+            ),
+            (
+                "brain --modle opus --mod",
+                "--modle is not a launch flag: did you mean --model?",
+            ),
+            (
+                "brain --ask --yolo -",
+                "--ask and --yolo conflict: keep one",
+            ),
+            (
+                "brain --ask --yolo --",
+                "--ask and --yolo conflict: keep one",
+            ),
+            (
+                "brain --he",
+                "--he is not a launch flag: did you mean --help?",
+            ),
+            (
+                "brain --from-p",
+                "--from-p is not a launch flag: did you mean --from-pr?",
+            ),
+            ("brain --mod \\", "trailing backslash"),
+            (
+                "brainstormer --frobnicate",
+                "--frobnicate is not a launch flag",
+            ),
+            (
+                "brainstormer '--model[1]'",
+                "--model[1] is not a launch flag: did you mean --model?",
+            ),
+            (
+                "brainstormer $'--bad\\nflag'",
+                "--bad\\nflag is not a launch flag",
+            ),
+            (
+                "brainstormer --model opus --tier senior",
+                "--model and --tier conflict: keep one",
+            ),
+            (
+                "brainstormer --ask --yolo",
+                "--ask and --yolo conflict: keep one",
+            ),
+            (
+                "brainstormer --fast --no-fast",
+                "--fast and --no-fast conflict: keep one",
+            ),
+            ("brainstormer --model --yolo", "--model needs a value"),
+            ("brainstormer --model --", "--model needs a value"),
+            ("brainstormer --model --model=opus", "--model needs a value"),
+            ("brainstormer -n --name", "--name needs a value"),
+            ("brainstormer --model -- --model", "--model needs a value"),
+            (
+                "brainstormer --input-format --yolo",
+                "--input-format needs a value",
+            ),
+            // An invalid value names the flag, the value, and clap's possible values.
+            (
+                "brainstormer --report=bogus",
+                "--report: 'bogus' is not one of true, false",
+            ),
+            (
+                "brainstormer --report=$'bad\\nvalue'",
+                "--report: 'bad\\nvalue' is not one of true, false",
+            ),
+            // A value parser's refusal names the flag, the value, and the parser's reason.
+            (
+                "brainstormer --tier bogus",
+                "--tier: 'bogus': unknown tier key \"bogus\"; did you mean \"intern\"? Valid keys: intern, junior, senior, principal",
+            ),
+            (
+                "brainstormer --tier $'a\\nb'",
+                "--tier: 'a\\nb': unknown tier key \"a\\nb\"; did you mean \"intern\"? Valid keys: intern, junior, senior, principal",
+            ),
+            (
+                "brainstormer --isolation bogus",
+                "--isolation: 'bogus': isolation must be `host`, `scoped`, or `sandbox`",
+            ),
+            (
+                "brainstormer --budget nope",
+                "--budget: 'nope': invalid budget `nope`; use a non-negative dollar amount such as `5`, `$4.50`, or `20/day`",
+            ),
+            (
+                "brainstormer --stay nope",
+                "--stay: 'nope': expected `true`, `false`, or a rest such as `10m`: unknown duration unit `nope`; use s/m/h/d",
+            ),
+            (
+                "brainstormer --timeout nope",
+                "--timeout: 'nope': unknown duration unit `nope`; use s/m/h/d",
+            ),
+            // Clap's own sentence stands where "is not a launch flag" or "conflict" would
+            // misdescribe the error: retired flags, a repeated flag, a missing requirement.
+            (
+                "brainstormer --from-pr=42",
+                "unexpected argument '--from-pr [<PR>]' found; check the pull request out with `rimz worktree new --from-pr <PR>`, then launch into its tree with `-w NAME`",
+            ),
+            (
+                "brainstormer --fresh",
+                "unexpected argument '--fresh [<FRESH>]' found; use --existing to launch new sessions into an existing worktree that holds work",
+            ),
+            (
+                "brainstormer --detach",
+                "unexpected argument '--detach [<DETACH>]' found; launches send no report by default: drop --detach, or pass `--report=false` on `--stay false`",
+            ),
+            (
+                "brainstormer --agent claude",
+                "`--agent` was replaced by `--harness` with `--model` (a fresh harness needs a model)",
+            ),
+            (
+                "brainstormer --model opus --model sonnet",
+                "the argument '--model <MODEL>' cannot be used multiple times",
+            ),
+            (
+                "",
+                "the following required arguments were not provided: <SPEC>",
+            ),
+            (
+                "rimz agents launch",
+                "the following required arguments were not provided: <SPEC>",
+            ),
+            (
+                "brainstormer --from-trunk",
+                "the following required arguments were not provided: --worktree [<NAME>]",
+            ),
+            ("brainstormer --help", "--help is not a launch flag"),
+            ("brainstormer -h", "-h is not a launch flag"),
+            ("brainstormer \\", "trailing backslash"),
+            // Extra bare positional after the spec and prompt maps to the quoting hint.
+            (
+                "brain fix the footer",
+                "quote a prompt of several words, or press ⇧⇥",
+            ),
+            (
+                "brain --model opus fix the footer",
+                "quote a prompt of several words, or press ⇧⇥",
+            ),
+            (
+                "brain 'fix auth' extra",
+                "quote a prompt of several words, or press ⇧⇥",
+            ),
+            (
+                "brain fix the --mod",
+                "quote a prompt of several words, or press ⇧⇥",
+            ),
+        ];
+
+        let actual: Vec<(&str, String)> = exact_cases
+            .iter()
+            .map(|(query, _)| (*query, parse_error(query)))
+            .collect();
+        let expected: Vec<(&str, String)> = exact_cases
+            .iter()
+            .map(|(query, msg)| (*query, (*msg).to_owned()))
+            .collect();
+        assert_eq!(actual, expected);
+
+        // The harness list grows with each adapter, so its message is pinned up to the list.
+        let harness = parse_error("brainstormer --harness bogus");
+        assert!(
+            harness.starts_with(
+                "--harness: 'bogus': unknown harness `bogus`; valid harnesses: claude, "
+            ),
+            "unexpected --harness refusal: {harness:?}"
         );
-    assert!(!is_strict_flag_prefix(&overlapping, "--fast"));
-    assert!(is_strict_flag_prefix(&overlapping, "--fas"));
-    assert!(is_strict_flag_prefix(&overlapping, "--fast-"));
-}
-
-#[test]
-fn parse_errors_are_one_line_and_name_the_flag() {
-    let exact_cases = [
-        (
-            "brainstormer --modle opus",
-            "--modle is not a launch flag: did you mean --model?",
-        ),
-        ("brain - --bg", "- is not a launch flag"),
-        ("brain - fix", "- is not a launch flag"),
-        ("- --bg", "- is not a launch flag"),
-        ("brain - --mod", "- is not a launch flag"),
-        ("brain - --model", "- is not a launch flag"),
-        ("brain --report - --bg", "- is not a launch flag"),
-        (
-            "brain --mod neon",
-            "--mod is not a launch flag: did you mean --model?",
-        ),
-        (
-            "brain --model --mod",
-            "--mod is not a launch flag: did you mean --model?",
-        ),
-        (
-            "brain --mod opus --mod",
-            "--mod is not a launch flag: did you mean --model?",
-        ),
-        (
-            "brain --modle opus --mod",
-            "--modle is not a launch flag: did you mean --model?",
-        ),
-        (
-            "brain --ask --yolo -",
-            "--ask and --yolo conflict: keep one",
-        ),
-        (
-            "brain --ask --yolo --",
-            "--ask and --yolo conflict: keep one",
-        ),
-        (
-            "brain --he",
-            "--he is not a launch flag: did you mean --help?",
-        ),
-        (
-            "brain --from-p",
-            "--from-p is not a launch flag: did you mean --from-pr?",
-        ),
-        ("brain --mod \\", "trailing backslash"),
-        (
-            "brainstormer --frobnicate",
-            "--frobnicate is not a launch flag",
-        ),
-        (
-            "brainstormer '--model[1]'",
-            "--model[1] is not a launch flag: did you mean --model?",
-        ),
-        (
-            "brainstormer $'--bad\\nflag'",
-            "--bad\\nflag is not a launch flag",
-        ),
-        (
-            "brainstormer --model opus --tier senior",
-            "--model and --tier conflict: keep one",
-        ),
-        (
-            "brainstormer --ask --yolo",
-            "--ask and --yolo conflict: keep one",
-        ),
-        (
-            "brainstormer --fast --no-fast",
-            "--fast and --no-fast conflict: keep one",
-        ),
-        ("brainstormer --model --yolo", "--model needs a value"),
-        ("brainstormer --model --", "--model needs a value"),
-        ("brainstormer --model --model=opus", "--model needs a value"),
-        ("brainstormer -n --name", "--name needs a value"),
-        ("brainstormer --model -- --model", "--model needs a value"),
-        (
-            "brainstormer --input-format --yolo",
-            "--input-format needs a value",
-        ),
-        // An invalid value names the flag, the value, and clap's possible values.
-        (
-            "brainstormer --report=bogus",
-            "--report: 'bogus' is not one of true, false",
-        ),
-        (
-            "brainstormer --report=$'bad\\nvalue'",
-            "--report: 'bad\\nvalue' is not one of true, false",
-        ),
-        // A value parser's refusal names the flag, the value, and the parser's reason.
-        (
-            "brainstormer --tier bogus",
-            "--tier: 'bogus': unknown tier key \"bogus\"; did you mean \"intern\"? Valid keys: intern, junior, senior, principal",
-        ),
-        (
-            "brainstormer --tier $'a\\nb'",
-            "--tier: 'a\\nb': unknown tier key \"a\\nb\"; did you mean \"intern\"? Valid keys: intern, junior, senior, principal",
-        ),
-        (
-            "brainstormer --isolation bogus",
-            "--isolation: 'bogus': isolation must be `host`, `scoped`, or `sandbox`",
-        ),
-        (
-            "brainstormer --budget nope",
-            "--budget: 'nope': invalid budget `nope`; use a non-negative dollar amount such as `5`, `$4.50`, or `20/day`",
-        ),
-        (
-            "brainstormer --stay nope",
-            "--stay: 'nope': expected `true`, `false`, or a rest such as `10m`: unknown duration unit `nope`; use s/m/h/d",
-        ),
-        (
-            "brainstormer --timeout nope",
-            "--timeout: 'nope': unknown duration unit `nope`; use s/m/h/d",
-        ),
-        // Clap's own sentence stands where "is not a launch flag" or "conflict" would
-        // misdescribe the error: retired flags, a repeated flag, a missing requirement.
-        (
-            "brainstormer --from-pr=42",
-            "unexpected argument '--from-pr [<PR>]' found; check the pull request out with `rimz worktree new --from-pr <PR>`, then launch into its tree with `-w NAME`",
-        ),
-        (
-            "brainstormer --fresh",
-            "unexpected argument '--fresh [<FRESH>]' found; use --existing to launch new sessions into an existing worktree that holds work",
-        ),
-        (
-            "brainstormer --detach",
-            "unexpected argument '--detach [<DETACH>]' found; launches send no report by default: drop --detach, or pass `--report=false` on `--stay false`",
-        ),
-        (
-            "brainstormer --agent claude",
-            "`--agent` was replaced by `--harness` with `--model` (a fresh harness needs a model)",
-        ),
-        (
-            "brainstormer --model opus --model sonnet",
-            "the argument '--model <MODEL>' cannot be used multiple times",
-        ),
-        (
-            "",
-            "the following required arguments were not provided: <SPEC>",
-        ),
-        (
-            "rimz agents launch",
-            "the following required arguments were not provided: <SPEC>",
-        ),
-        (
-            "brainstormer --from-trunk",
-            "the following required arguments were not provided: --worktree [<NAME>]",
-        ),
-        ("brainstormer --help", "--help is not a launch flag"),
-        ("brainstormer -h", "-h is not a launch flag"),
-        ("brainstormer \\", "trailing backslash"),
-        // Extra bare positional after the spec and prompt maps to the quoting hint.
-        (
-            "brain fix the footer",
-            "quote a prompt of several words, or press ⇧⇥",
-        ),
-        (
-            "brain --model opus fix the footer",
-            "quote a prompt of several words, or press ⇧⇥",
-        ),
-        (
-            "brain 'fix auth' extra",
-            "quote a prompt of several words, or press ⇧⇥",
-        ),
-        (
-            "brain fix the --mod",
-            "quote a prompt of several words, or press ⇧⇥",
-        ),
-    ];
-
-    let actual: Vec<(&str, String)> = exact_cases
-        .iter()
-        .map(|(query, _)| (*query, parse_error(query)))
-        .collect();
-    let expected: Vec<(&str, String)> = exact_cases
-        .iter()
-        .map(|(query, msg)| (*query, (*msg).to_owned()))
-        .collect();
-    assert_eq!(actual, expected);
-
-    // The harness list grows with each adapter, so its message is pinned up to the list.
-    let harness = parse_error("brainstormer --harness bogus");
-    assert!(
-        harness
-            .starts_with("--harness: 'bogus': unknown harness `bogus`; valid harnesses: claude, "),
-        "unexpected --harness refusal: {harness:?}"
-    );
-}
-
-#[test]
-fn parse_refuses_flags_the_popup_cannot_run() {
-    let cases = [
-        (
-            "brainstormer -p hi",
-            "-p starts a supervised run; run it in a shell",
-        ),
-        (
-            "brainstormer --print hi",
-            "-p starts a supervised run; run it in a shell",
-        ),
-        (
-            "brainstormer --stay false hi",
-            "--stay false starts a supervised run; run it in a shell",
-        ),
-        (
-            "brainstormer --stdin",
-            "--stdin cannot run from the palette; run it in a shell",
-        ),
-        (
-            "brainstormer --input-format text",
-            "--input-format cannot run from the palette; run it in a shell",
-        ),
-        (
-            "brainstormer --input-format stream-json",
-            "--input-format cannot run from the palette; run it in a shell",
-        ),
-        (
-            "brainstormer --resume",
-            "--resume cannot run from the palette; run it in a shell",
-        ),
-        (
-            "brainstormer --resume sess-1",
-            "--resume cannot run from the palette; run it in a shell",
-        ),
-        (
-            "brainstormer --continue",
-            "--continue cannot run from the palette; run it in a shell",
-        ),
-        (
-            "brainstormer --keep",
-            "--keep cannot run from the palette; run it in a shell",
-        ),
-        (
-            "brainstormer --max-turns 5",
-            "--max-turns cannot run from the palette; run it in a shell",
-        ),
-        (
-            "brainstormer --root /other",
-            "--root cannot run from the palette; run it in a shell",
-        ),
-        (
-            "brainstormer --tmux --zellij",
-            "--zellij cannot run from the palette; run it in a shell",
-        ),
-        (
-            "brainstormer --tmux",
-            "--tmux cannot run from the palette; run it in a shell",
-        ),
-        (
-            "brainstormer --color always",
-            "--color cannot run from the palette; run it in a shell",
-        ),
-        (
-            "--mux tmux brainstormer",
-            "--mux cannot run from the palette; run it in a shell",
-        ),
-    ];
-
-    let actual: Vec<(&str, String)> = cases
-        .iter()
-        .map(|(query, _)| (*query, parse_error(query)))
-        .collect();
-    let expected: Vec<(&str, String)> = cases
-        .iter()
-        .map(|(query, msg)| (*query, (*msg).to_owned()))
-        .collect();
-    assert_eq!(actual, expected);
-}
-
-#[test]
-fn parse_accepts_optional_prefix_and_prompt_equivalences() {
-    let bare = parse_ready("brainstormer --model opus 'fix auth'");
-    let shorthand = parse_ready("rimz agents brainstormer --model opus --prompt 'fix auth'");
-    let full = parse_ready("rimz agents launch brainstormer --model opus --prompt 'fix auth'");
-    assert_eq!(bare, shorthand);
-    assert_eq!(shorthand, full);
-
-    // Subcommand-shaped specs and `#`/`@` specs sidestep shorthand routing.
-    for spec in ["list", "show", "launch", "#auth", "@coder"] {
-        let draft = parse_ready(spec);
-        assert_eq!(draft.argv(), vec!["agents", "launch", spec]);
     }
 
-    // Clap reads the first positional word anywhere in the tail as the spec, even after flags.
-    for query in [
-        "--model opus fix",
-        "rimz agents launch --model opus fix",
-        "--model neon fix",
-    ] {
-        let draft = parse_ready(query);
-        let slots = draft.slots();
-        assert_eq!(slots.spec, "fix", "{query}");
-        assert_eq!(slots.prompt, None, "{query}");
+    #[test]
+    fn parse_refuses_flags_the_popup_cannot_run() {
+        let cases = [
+            (
+                "brainstormer -p hi",
+                "-p starts a supervised run; run it in a shell",
+            ),
+            (
+                "brainstormer --print hi",
+                "-p starts a supervised run; run it in a shell",
+            ),
+            (
+                "brainstormer --stay false hi",
+                "--stay false starts a supervised run; run it in a shell",
+            ),
+            (
+                "brainstormer --stdin",
+                "--stdin cannot run from the palette; run it in a shell",
+            ),
+            (
+                "brainstormer --input-format text",
+                "--input-format cannot run from the palette; run it in a shell",
+            ),
+            (
+                "brainstormer --input-format stream-json",
+                "--input-format cannot run from the palette; run it in a shell",
+            ),
+            (
+                "brainstormer --resume",
+                "--resume cannot run from the palette; run it in a shell",
+            ),
+            (
+                "brainstormer --resume sess-1",
+                "--resume cannot run from the palette; run it in a shell",
+            ),
+            (
+                "brainstormer --continue",
+                "--continue cannot run from the palette; run it in a shell",
+            ),
+            (
+                "brainstormer --keep",
+                "--keep cannot run from the palette; run it in a shell",
+            ),
+            (
+                "brainstormer --max-turns 5",
+                "--max-turns cannot run from the palette; run it in a shell",
+            ),
+            (
+                "brainstormer --root /other",
+                "--root cannot run from the palette; run it in a shell",
+            ),
+            (
+                "brainstormer --tmux --zellij",
+                "--zellij cannot run from the palette; run it in a shell",
+            ),
+            (
+                "brainstormer --tmux",
+                "--tmux cannot run from the palette; run it in a shell",
+            ),
+            (
+                "brainstormer --color always",
+                "--color cannot run from the palette; run it in a shell",
+            ),
+            (
+                "--mux tmux brainstormer",
+                "--mux cannot run from the palette; run it in a shell",
+            ),
+        ];
+
+        let actual: Vec<(&str, String)> = cases
+            .iter()
+            .map(|(query, _)| (*query, parse_error(query)))
+            .collect();
+        let expected: Vec<(&str, String)> = cases
+            .iter()
+            .map(|(query, msg)| (*query, (*msg).to_owned()))
+            .collect();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn parse_accepts_optional_prefix_and_prompt_equivalences() {
+        let bare = parse_ready("brainstormer --model opus 'fix auth'");
+        let shorthand = parse_ready("rimz agents brainstormer --model opus --prompt 'fix auth'");
+        let full = parse_ready("rimz agents launch brainstormer --model opus --prompt 'fix auth'");
+        assert_eq!(bare, shorthand);
+        assert_eq!(shorthand, full);
+
+        // Subcommand-shaped specs and `#`/`@` specs sidestep shorthand routing.
+        for spec in ["list", "show", "launch", "#auth", "@coder"] {
+            let draft = parse_ready(spec);
+            assert_eq!(draft.argv(), vec!["agents", "launch", spec]);
+        }
+
+        // Clap reads the first positional word anywhere in the tail as the spec, even after flags.
+        for query in [
+            "--model opus fix",
+            "rimz agents launch --model opus fix",
+            "--model neon fix",
+        ] {
+            let draft = parse_ready(query);
+            let slots = draft.slots();
+            assert_eq!(slots.spec, "fix", "{query}");
+            assert_eq!(slots.prompt, None, "{query}");
+        }
     }
 }
 
-#[test]
-fn canonical_rendering_order_quoting_and_round_trip() {
-    let cases: &[(&str, &str)] = &[
-        ("brainstormer", "rimz agents launch brainstormer"),
-        // A full scrambled flag set renders in the canonical order.
-        (
-            "brainstormer 'fix auth' --bg --new-tab -n lead --from-trunk -w palette-m \
+mod render {
+    use super::*;
+
+    #[test]
+    fn canonical_rendering_order_quoting_and_round_trip() {
+        let cases: &[(&str, &str)] = &[
+            ("brainstormer", "rimz agents launch brainstormer"),
+            // A full scrambled flag set renders in the canonical order.
+            (
+                "brainstormer 'fix auth' --bg --new-tab -n lead --from-trunk -w palette-m \
              --yolo --fast --effort high --harness claude --model opus \
              --description 'check #1' --budget 5.123 -- --verbose 'two words'",
-            "rimz agents launch brainstormer --model opus --harness claude --effort high \
+                "rimz agents launch brainstormer --model opus --harness claude --effort high \
              --fast --yolo -w palette-m --from-trunk -n lead --new-tab --bg \
              --description 'check #1' --budget 5.123 --prompt 'fix auth' -- --verbose 'two words'",
-        ),
-        // Alternative mutually exclusive variants in their slots.
-        (
-            "brainstormer --bg --new-pane --cwd '/tmp/my dir' --ask --no-fast --tier senior",
-            "rimz agents launch brainstormer --tier senior --no-fast --ask --cwd '/tmp/my dir' --new-pane --bg",
-        ),
-        (
-            "brainstormer --auto-approve -w --from-trunk",
-            "rimz agents launch brainstormer --auto-approve -w --from-trunk",
-        ),
-        // Bare -w never renders -w ''.
-        ("brainstormer -w", "rimz agents launch brainstormer -w"),
-        (
-            "brainstormer --worktree feat --name lead",
-            "rimz agents launch brainstormer -w feat -n lead",
-        ),
-        // Explicit empty strings stay explicit.
-        (
-            "brainstormer --model ''",
-            "rimz agents launch brainstormer --model ''",
-        ),
-        (
-            "brainstormer --effort ''",
-            "rimz agents launch brainstormer --effort ''",
-        ),
-        (
-            "brainstormer --prompt ''",
-            "rimz agents launch brainstormer --prompt ''",
-        ),
-        // Hyphen-leading values use `=` form so they round-trip.
-        (
-            "brainstormer --prompt '-x is broken'",
-            "rimz agents launch brainstormer --prompt='-x is broken'",
-        ),
-        (
-            "brainstormer --model=-x --effort=-y",
-            "rimz agents launch brainstormer --model=-x --effort=-y",
-        ),
-        (
-            "brainstormer --description='-a b'",
-            "rimz agents launch brainstormer --description='-a b'",
-        ),
-        // Quoting edge cases: brackets, leading #, leading ~, multiline $'...'.
-        (
-            "brainstormer --model 'opus[1m]' --prompt '#auth'",
-            "rimz agents launch brainstormer --model 'opus[1m]' --prompt '#auth'",
-        ),
-        (
-            "brainstormer --prompt '~home'",
-            "rimz agents launch brainstormer --prompt '~home'",
-        ),
-        (
-            "brainstormer --prompt $'line one\\nline two'",
-            "rimz agents launch brainstormer --prompt $'line one\\nline two'",
-        ),
-        (
-            "brainstormer --prompt $'a\\\\b\\nc\\'d'",
-            "rimz agents launch brainstormer --prompt $'a\\\\b\\nc\\'d'",
-        ),
-        // Unmodelled flags keep typed order and raw values (no lossy BudgetSpec re-spelling).
-        (
-            "brainstormer --budget 5.123 --account work --existing",
-            "rimz agents launch brainstormer --budget 5.123 --account work --existing",
-        ),
-        (
-            "brainstormer --existing --account work --budget 5.123",
-            "rimz agents launch brainstormer --existing --account work --budget 5.123",
-        ),
-        // Interleaved repeated --append-system-prompt-file keeps exact typed order.
-        (
-            "brainstormer --append-system-prompt-file a.md --budget 5.123 --append-system-prompt-file b.md",
-            "rimz agents launch brainstormer --append-system-prompt-file a.md --budget 5.123 --append-system-prompt-file b.md",
-        ),
-        // Unmodelled stay/timeout/report/isolation/channel/subagent-profile/schema.
-        (
-            "brainstormer --stay true --timeout 10m --isolation scoped --channel docs --subagent-profile",
-            "rimz agents launch brainstormer --stay true --timeout 10m --isolation scoped --channel docs --subagent-profile",
-        ),
-        (
-            "brainstormer --stay 15m --report=false --schema string",
-            "rimz agents launch brainstormer --stay 15m --report=false --schema string",
-        ),
-        // Harness alias canonicalizes to runtime name.
-        (
-            "brainstormer --harness agy --model neon",
-            "rimz agents launch brainstormer --model neon --harness antigravity",
-        ),
-    ];
+            ),
+            // Alternative mutually exclusive variants in their slots.
+            (
+                "brainstormer --bg --new-pane --cwd '/tmp/my dir' --ask --no-fast --tier senior",
+                "rimz agents launch brainstormer --tier senior --no-fast --ask --cwd '/tmp/my dir' --new-pane --bg",
+            ),
+            (
+                "brainstormer --auto-approve -w --from-trunk",
+                "rimz agents launch brainstormer --auto-approve -w --from-trunk",
+            ),
+            // Bare -w never renders -w ''.
+            ("brainstormer -w", "rimz agents launch brainstormer -w"),
+            (
+                "brainstormer --worktree feat --name lead",
+                "rimz agents launch brainstormer -w feat -n lead",
+            ),
+            // Explicit empty strings stay explicit.
+            (
+                "brainstormer --model ''",
+                "rimz agents launch brainstormer --model ''",
+            ),
+            (
+                "brainstormer --effort ''",
+                "rimz agents launch brainstormer --effort ''",
+            ),
+            (
+                "brainstormer --prompt ''",
+                "rimz agents launch brainstormer --prompt ''",
+            ),
+            // Hyphen-leading values use `=` form so they round-trip.
+            (
+                "brainstormer --prompt '-x is broken'",
+                "rimz agents launch brainstormer --prompt='-x is broken'",
+            ),
+            (
+                "brainstormer --model=-x --effort=-y",
+                "rimz agents launch brainstormer --model=-x --effort=-y",
+            ),
+            (
+                "brainstormer --description='-a b'",
+                "rimz agents launch brainstormer --description='-a b'",
+            ),
+            // Quoting edge cases: brackets, leading #, leading ~, multiline $'...'.
+            (
+                "brainstormer --model 'opus[1m]' --prompt '#auth'",
+                "rimz agents launch brainstormer --model 'opus[1m]' --prompt '#auth'",
+            ),
+            (
+                "brainstormer --prompt '~home'",
+                "rimz agents launch brainstormer --prompt '~home'",
+            ),
+            (
+                "brainstormer --prompt $'line one\\nline two'",
+                "rimz agents launch brainstormer --prompt $'line one\\nline two'",
+            ),
+            (
+                "brainstormer --prompt $'a\\\\b\\nc\\'d'",
+                "rimz agents launch brainstormer --prompt $'a\\\\b\\nc\\'d'",
+            ),
+            // Unmodelled flags keep typed order and raw values (no lossy BudgetSpec re-spelling).
+            (
+                "brainstormer --budget 5.123 --account work --existing",
+                "rimz agents launch brainstormer --budget 5.123 --account work --existing",
+            ),
+            (
+                "brainstormer --existing --account work --budget 5.123",
+                "rimz agents launch brainstormer --existing --account work --budget 5.123",
+            ),
+            // Interleaved repeated --append-system-prompt-file keeps exact typed order.
+            (
+                "brainstormer --append-system-prompt-file a.md --budget 5.123 --append-system-prompt-file b.md",
+                "rimz agents launch brainstormer --append-system-prompt-file a.md --budget 5.123 --append-system-prompt-file b.md",
+            ),
+            // Unmodelled stay/timeout/report/isolation/channel/subagent-profile/schema.
+            (
+                "brainstormer --stay true --timeout 10m --isolation scoped --channel docs --subagent-profile",
+                "rimz agents launch brainstormer --stay true --timeout 10m --isolation scoped --channel docs --subagent-profile",
+            ),
+            (
+                "brainstormer --stay 15m --report=false --schema string",
+                "rimz agents launch brainstormer --stay 15m --report=false --schema string",
+            ),
+            // Harness alias canonicalizes to runtime name.
+            (
+                "brainstormer --harness agy --model neon",
+                "rimz agents launch brainstormer --model neon --harness antigravity",
+            ),
+        ];
 
-    let actual: Vec<(&str, String)> = cases
-        .iter()
-        .map(|(query, _)| (*query, parse_ready(query).command_line()))
-        .collect();
-    let expected: Vec<(&str, String)> = cases
-        .iter()
-        .map(|(query, rendered)| (*query, (*rendered).to_owned()))
-        .collect();
-    assert_eq!(actual, expected);
+        let actual: Vec<(&str, String)> = cases
+            .iter()
+            .map(|(query, _)| (*query, parse_ready(query).command_line()))
+            .collect();
+        let expected: Vec<(&str, String)> = cases
+            .iter()
+            .map(|(query, rendered)| (*query, (*rendered).to_owned()))
+            .collect();
+        assert_eq!(actual, expected);
 
-    // Round-trip & idempotence for every case, plus hyphen-leading -w / -n and bare --report.
-    for query in cases.iter().map(|(q, _)| *q).chain([
-        "brainstormer --worktree=-x",
-        "brainstormer --name=-x",
-        "brainstormer --report",
-        "brainstormer -- -- -v",
-    ]) {
-        let draft = parse_ready(query);
-        let rendered = draft.command_line();
-        let reparsed = LaunchDraft::parse(&rendered);
-        assert_eq!(
-            reparsed,
-            DraftParse::Ready(draft),
-            "round-trip mismatch for `{query}` via `{rendered}`"
-        );
-        let DraftParse::Ready(reparsed_draft) = reparsed else {
-            unreachable!();
-        };
-        assert_eq!(
-            reparsed_draft.command_line(),
-            rendered,
-            "rendering not idempotent for `{query}`"
-        );
+        // Round-trip & idempotence for every case, plus hyphen-leading -w / -n and bare --report.
+        for query in cases.iter().map(|(q, _)| *q).chain([
+            "brainstormer --worktree=-x",
+            "brainstormer --name=-x",
+            "brainstormer --report",
+            "brainstormer -- -- -v",
+        ]) {
+            let draft = parse_ready(query);
+            let rendered = draft.command_line();
+            let reparsed = LaunchDraft::parse(&rendered);
+            assert_eq!(
+                reparsed,
+                DraftParse::Ready(draft),
+                "round-trip mismatch for `{query}` via `{rendered}`"
+            );
+            let DraftParse::Ready(reparsed_draft) = reparsed else {
+                unreachable!();
+            };
+            assert_eq!(
+                reparsed_draft.command_line(),
+                rendered,
+                "rendering not idempotent for `{query}`"
+            );
+        }
     }
-}
 
-fn eval_command_line_in_shell(
-    shell: &Path,
-    shell_args: &[&str],
-    prelude: &str,
-    command_line: &str,
-    cwd: &Path,
-) -> Vec<String> {
-    let script = format!("{prelude}rimz() {{ printf -- '%s\\0' \"$@\"; }}\n{command_line}\n");
-    let output = std::process::Command::new(shell)
-        .args(shell_args)
-        .arg(&script)
-        .current_dir(cwd)
-        .output()
-        .unwrap_or_else(|err| panic!("failed to run {}: {err}", shell.display()));
-    assert!(
-        output.status.success(),
-        "shell {} exited {:?} on `{command_line}`\nstdout: {:?}\nstderr: {:?}",
-        shell.display(),
-        output.status.code(),
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
-    assert!(
-        output.stdout.ends_with(b"\0"),
-        "shell {} produced non-NUL-terminated stdout for `{command_line}`: {:?}",
-        shell.display(),
-        output.stdout,
-    );
-    output.stdout[..output.stdout.len() - 1]
-        .split(|&byte| byte == b'\0')
-        .map(|arg| {
-            String::from_utf8(arg.to_vec()).unwrap_or_else(|err| {
-                panic!(
-                    "shell {} emitted non-UTF-8 arg for `{command_line}`: {err}",
-                    shell.display()
+    fn eval_command_line_in_shell(
+        shell: &Path,
+        shell_args: &[&str],
+        prelude: &str,
+        command_line: &str,
+        cwd: &Path,
+    ) -> Vec<String> {
+        let script = format!("{prelude}rimz() {{ printf -- '%s\\0' \"$@\"; }}\n{command_line}\n");
+        let output = std::process::Command::new(shell)
+            .args(shell_args)
+            .arg(&script)
+            .current_dir(cwd)
+            .output()
+            .unwrap_or_else(|err| panic!("failed to run {}: {err}", shell.display()));
+        assert!(
+            output.status.success(),
+            "shell {} exited {:?} on `{command_line}`\nstdout: {:?}\nstderr: {:?}",
+            shell.display(),
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        assert!(
+            output.stdout.ends_with(b"\0"),
+            "shell {} produced non-NUL-terminated stdout for `{command_line}`: {:?}",
+            shell.display(),
+            output.stdout,
+        );
+        output.stdout[..output.stdout.len() - 1]
+            .split(|&byte| byte == b'\0')
+            .map(|arg| {
+                String::from_utf8(arg.to_vec()).unwrap_or_else(|err| {
+                    panic!(
+                        "shell {} emitted non-UTF-8 arg for `{command_line}`: {err}",
+                        shell.display()
+                    )
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    #[expect(
+        clippy::print_stderr,
+        reason = "report skipped zsh leg on hosts without zsh on PATH"
+    )]
+    fn command_line_round_trips_through_real_bash_and_zsh() {
+        // Seed files matching bracket globs so an unquoted `opus[1m]` or `-opus[1m]` would expand.
+        let dir = tempfile::tempdir().unwrap();
+        for trap in ["opus1", "-opus1"] {
+            std::fs::write(dir.path().join(trap), "").unwrap();
+        }
+
+        let queries: &[&str] = &[
+            // Model position: brackets, spaces, apostrophes, control chars, leading hyphens.
+            "brainstormer --model 'opus[1m]'",
+            "brainstormer --model \"my 'model' name\"",
+            "brainstormer --model $'opus\\x01a\\nline\\t\\x7f'",
+            "brainstormer --model=-value",
+            "brainstormer --model='-opus[1m]'",
+            "brainstormer --model=-x:=ls",
+            // Name position: brackets, spaces, apostrophes, control chars, leading hyphens.
+            "brainstormer -n 'opus[1m]'",
+            "brainstormer -n \"it's lead\"",
+            "brainstormer -n $'a\\tb\\rc\\x01d'",
+            "brainstormer --name=-lead",
+            "brainstormer --name=\"-lead '1'\"",
+            // Prompt position: brackets, spaces, apostrophes, control chars, leading hyphens,
+            // `MAGIC_EQUAL_SUBST` forms (`=ls`, `~/x`, `:=ls`), and leading `#`.
+            "brainstormer --prompt 'opus[1m]'",
+            "brainstormer --prompt \"it's a 'multi word' prompt\"",
+            "brainstormer --prompt $'line one\\nline two\\r\\t\\x01a\\x7f'",
+            "brainstormer --prompt=-value",
+            "brainstormer --prompt='-x is broken'",
+            "brainstormer --prompt=-x:=ls",
+            "brainstormer --prompt==ls",
+            "brainstormer --prompt=~/x",
+            "brainstormer --prompt=$'-x\\ny'",
+            "brainstormer --prompt '#auth'",
+            "brainstormer --prompt 'a=b:=ls'",
+            // Passthrough position: all value classes together.
+            "brainstormer -- 'opus[1m]' 'two words' \"it's\" $'a\\nb\\x01\\x7f' -value --flag=-value --flag=-x:=ls '=ls' 'a=b:=ls' '#note' '~/x'",
+        ];
+
+        let rendered: Vec<(&str, String, Vec<String>)> = queries
+            .iter()
+            .map(|&query| {
+                let draft = parse_ready(query);
+                (query, draft.command_line(), draft.argv())
+            })
+            .collect();
+
+        let bash = which::which("bash").expect("bash must be on PATH");
+        let bash_actual: Vec<(&str, String, Vec<String>)> = rendered
+            .iter()
+            .map(|(query, line, _)| {
+                (
+                    *query,
+                    line.clone(),
+                    eval_command_line_in_shell(
+                        &bash,
+                        &["--norc", "--noprofile", "-c"],
+                        "",
+                        line,
+                        dir.path(),
+                    ),
                 )
             })
-        })
-        .collect()
-}
+            .collect();
+        assert_eq!(bash_actual, rendered, "bash round-trip mismatch");
 
-#[test]
-#[expect(
-    clippy::print_stderr,
-    reason = "report skipped zsh leg on hosts without zsh on PATH"
-)]
-fn command_line_round_trips_through_real_bash_and_zsh() {
-    // Seed files matching bracket globs so an unquoted `opus[1m]` or `-opus[1m]` would expand.
-    let dir = tempfile::tempdir().unwrap();
-    for trap in ["opus1", "-opus1"] {
-        std::fs::write(dir.path().join(trap), "").unwrap();
-    }
-
-    let queries: &[&str] = &[
-        // Model position: brackets, spaces, apostrophes, control chars, leading hyphens.
-        "brainstormer --model 'opus[1m]'",
-        "brainstormer --model \"my 'model' name\"",
-        "brainstormer --model $'opus\\x01a\\nline\\t\\x7f'",
-        "brainstormer --model=-value",
-        "brainstormer --model='-opus[1m]'",
-        "brainstormer --model=-x:=ls",
-        // Name position: brackets, spaces, apostrophes, control chars, leading hyphens.
-        "brainstormer -n 'opus[1m]'",
-        "brainstormer -n \"it's lead\"",
-        "brainstormer -n $'a\\tb\\rc\\x01d'",
-        "brainstormer --name=-lead",
-        "brainstormer --name=\"-lead '1'\"",
-        // Prompt position: brackets, spaces, apostrophes, control chars, leading hyphens,
-        // `MAGIC_EQUAL_SUBST` forms (`=ls`, `~/x`, `:=ls`), and leading `#`.
-        "brainstormer --prompt 'opus[1m]'",
-        "brainstormer --prompt \"it's a 'multi word' prompt\"",
-        "brainstormer --prompt $'line one\\nline two\\r\\t\\x01a\\x7f'",
-        "brainstormer --prompt=-value",
-        "brainstormer --prompt='-x is broken'",
-        "brainstormer --prompt=-x:=ls",
-        "brainstormer --prompt==ls",
-        "brainstormer --prompt=~/x",
-        "brainstormer --prompt=$'-x\\ny'",
-        "brainstormer --prompt '#auth'",
-        "brainstormer --prompt 'a=b:=ls'",
-        // Passthrough position: all value classes together.
-        "brainstormer -- 'opus[1m]' 'two words' \"it's\" $'a\\nb\\x01\\x7f' -value --flag=-value --flag=-x:=ls '=ls' 'a=b:=ls' '#note' '~/x'",
-    ];
-
-    let rendered: Vec<(&str, String, Vec<String>)> = queries
-        .iter()
-        .map(|&query| {
-            let draft = parse_ready(query);
-            (query, draft.command_line(), draft.argv())
-        })
-        .collect();
-
-    let bash = which::which("bash").expect("bash must be on PATH");
-    let bash_actual: Vec<(&str, String, Vec<String>)> = rendered
-        .iter()
-        .map(|(query, line, _)| {
-            (
-                *query,
-                line.clone(),
-                eval_command_line_in_shell(
-                    &bash,
-                    &["--norc", "--noprofile", "-c"],
-                    "",
-                    line,
-                    dir.path(),
-                ),
-            )
-        })
-        .collect();
-    assert_eq!(bash_actual, rendered, "bash round-trip mismatch");
-
-    let Ok(zsh) = which::which("zsh") else {
-        eprintln!("skipping zsh round-trip leg: `zsh` is not on PATH");
-        return;
-    };
-    let zsh_actual: Vec<(&str, String, Vec<String>)> = rendered
-        .iter()
-        .map(|(query, line, _)| {
-            (
-                *query,
-                line.clone(),
-                eval_command_line_in_shell(
-                    &zsh,
-                    &["-f", "-c"],
-                    "setopt MAGIC_EQUAL_SUBST\n",
-                    line,
-                    dir.path(),
-                ),
-            )
-        })
-        .collect();
-    assert_eq!(
-        zsh_actual, rendered,
-        "zsh MAGIC_EQUAL_SUBST round-trip mismatch"
-    );
-}
-
-struct PreviewFixture {
-    root: tempfile::TempDir,
-    project: PathBuf,
-    machine: MachineConfig,
-    effective: LaunchAgents,
-    runtime: RuntimePaths,
-    state: StatePaths,
-}
-
-impl PreviewFixture {
-    fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let project = root.path().join("project");
-        std::fs::create_dir_all(project.join(".rimz")).unwrap();
-        std::fs::create_dir(root.path().join("agents")).unwrap();
-        std::fs::create_dir(root.path().join("teams")).unwrap();
-        for (rel, content) in [
-            (
-                "agents/claude.md",
-                "---\ndescription: Claude base\ntools: [Read]\neffort: medium\n---\nClaude house.",
-            ),
-            (
-                "agents/codex.md",
-                "---\ndescription: Codex base\ntools: [Read]\neffort: low\n---\nCodex house.",
-            ),
-            (
-                "agents/lead.md",
-                "---\ndescription: Lead\nharness: claude\nmodel: opus\neffort: high\ntools: [Read]\n---\nLead craft.",
-            ),
-            (
-                "agents/worker.md",
-                "---\ndescription: Worker\nharness: codex\nmodel: astra\ntools: [Read]\n---\nWorker craft.",
-            ),
-            (
-                "teams/duo.md",
-                "---\ndescription: Two-seat team\nleader: alpha\nstages: [Work]\nroles:\n  - profile: lead\n    role: alpha\n    owns: [Work]\n  - profile: worker\n    role: beta\n---\nTeam.\n",
-            ),
-        ] {
-            std::fs::write(root.path().join(rel), content).unwrap();
-        }
-        let config_toml = "[tiers]\nintern = ['luna', 'haiku']\njunior = ['sol', 'sonnet']\n\
-             senior = ['opus', 'astra']\nprincipal = ['fable']\n";
-        std::fs::write(root.path().join("config.toml"), config_toml).unwrap();
-
-        let machine =
-            MachineConfig::parse_text(&root.path().join("config.toml"), config_toml, root.path())
-                .unwrap();
-        let effective =
-            rimz::config::effective::load_with_roots(&machine, &project, root.path()).unwrap();
-        let id = WorkspaceId::from_project_root(&project);
-        let runtime = RuntimePaths::under(id.clone(), root.path()).unwrap();
-        let state = StatePaths::under(id, root.path()).unwrap();
-        runtime.ensure_dirs().unwrap();
-        Self {
-            root,
-            project,
-            machine,
-            effective,
-            runtime,
-            state,
-        }
-    }
-
-    fn context(&self, with_room: bool) -> PreviewContext<'_> {
-        PreviewContext {
-            snapshot: None,
-            machine: &self.machine,
-            effective: &self.effective,
-            room: with_room.then_some((&self.runtime, &self.state)),
-            lane: None,
-            cwd: &self.project,
-        }
-    }
-
-    fn exhaust_claude_opus(&self) {
-        let reset = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
-        rimz::disk::atomic::write_temp_then_rename_cache(
-            &rimz::agents::account::RateLimitsCache::shared_path(&self.runtime),
-            &rimz::agents::account::RateLimitsCache {
-                entries: [(
-                    rimz::ids::LoginKey::default_for(AgentKind::new_unchecked("claude")).into(),
-                    rimz::agents::account::RateLimitCacheEntry {
-                        limits: rimz::agents::AgentRateLimits {
-                            windows: vec![rimz::agents::RateLimitWindow {
-                                scope: Some(rimz::agents::RateLimitWindowScope {
-                                    id: "model:opus".to_owned(),
-                                    label: "opus".to_owned(),
-                                }),
-                                used_percentage: Some(100),
-                                duration_mins: Some(300),
-                                resets_at: Some(reset),
-                                ..Default::default()
-                            }],
-                        },
-                        ..Default::default()
-                    },
-                )]
-                .into(),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    }
-}
-
-#[test]
-fn preview_plain_profile_model_override_effort_source_tier_move_and_multicell_refusal() {
-    let fixture = PreviewFixture::new();
-
-    // 1. Plain profile: resolves provider, model, effort, and profile tuning source.
-    let plain = parse_ready("lead")
-        .preview(&fixture.context(false))
-        .expect("plain profile preview");
-    assert_eq!(plain.provider.as_str(), "claude");
-    assert_eq!(plain.model.as_deref(), Some("opus"));
-    assert_eq!(plain.tier, None);
-    assert_eq!(plain.effort.as_deref(), Some("high"));
-    assert_eq!(
-        plain.effort_source,
-        Some(TuningSource::Profile("lead".to_owned()))
-    );
-    assert!(
-        plain.warnings.is_empty(),
-        "unexpected warnings: {:?}",
-        plain.warnings
-    );
-
-    // 2. `--model` moves provider from claude to codex.
-    let moved = parse_ready("lead --model astra")
-        .preview(&fixture.context(false))
-        .expect("model override preview");
-    assert_eq!(moved.provider.as_str(), "codex");
-    assert_eq!(moved.model.as_deref(), Some("astra"));
-    assert_eq!(moved.tier, None);
-    assert_eq!(moved.effort.as_deref(), Some("high"));
-    assert_eq!(
-        moved.effort_source,
-        Some(TuningSource::Profile("lead".to_owned()))
-    );
-
-    // 3. `--effort` from flag vs from profile changes TuningSource.
-    let flagged_effort = parse_ready("lead --effort low")
-        .preview(&fixture.context(false))
-        .expect("effort flag preview");
-    assert_eq!(flagged_effort.effort.as_deref(), Some("low"));
-    assert_eq!(
-        flagged_effort.effort_source,
-        Some(TuningSource::Flag("--effort"))
-    );
-
-    // 4. `--tier` routing with an exhausted first choice emits TierMoved warning and stamp.
-    fixture.exhaust_claude_opus();
-    let tiered = parse_ready("lead --tier senior")
-        .preview(&fixture.context(true))
-        .expect("tier routing preview");
-    assert_eq!(tiered.provider.as_str(), "codex");
-    assert_eq!(tiered.model.as_deref(), Some("astra"));
-    let stamp = tiered.tier.as_ref().expect("tier stamp");
-    assert_eq!(stamp.tier, rimz::config::tiers::ModelTier::Senior);
-    assert_eq!(stamp.model, "astra");
-    assert!(
-        stamp.moved(),
-        "expected tier stamp to record skip: {stamp:?}"
-    );
-    assert!(
-        tiered
-            .warnings
+        let Ok(zsh) = which::which("zsh") else {
+            eprintln!("skipping zsh round-trip leg: `zsh` is not on PATH");
+            return;
+        };
+        let zsh_actual: Vec<(&str, String, Vec<String>)> = rendered
             .iter()
-            .any(|warning| matches!(warning, LaunchFinalizeWarning::TierMoved { .. })),
-        "expected TierMoved warning, got: {:?}",
-        tiered.warnings
-    );
-
-    // 5. Multi-cell team spec and inline multi-cell spec are refused; one team role resolves.
-    let role_preview = parse_ready("duo.alpha")
-        .preview(&fixture.context(false))
-        .expect("single team role preview");
-    assert_eq!(role_preview.provider.as_str(), "claude");
-    assert_eq!(role_preview.model.as_deref(), Some("opus"));
-
-    // A refusal the launch would raise is the preview's refusal: a prompt that names a profile.
-    let refused = parse_ready("lead worker")
-        .preview(&fixture.context(false))
-        .expect_err("a prompt naming a profile is refused as the launch refuses it");
-    assert_eq!(
-        refused.to_string(),
-        "prompt `worker` looks like another spec cell; did you mean `rimz agents lead,worker`?"
-    );
-
-    for multi in ["duo", "claude,codex", "term"] {
-        let err = parse_ready(multi)
-            .preview(&fixture.context(false))
-            .expect_err(&format!("multi/non-agent `{multi}` must fail preview"));
-        let msg = err.to_string();
-        assert!(
-            msg.contains("one agent"),
-            "unexpected multi-cell error for `{multi}`: {msg:?}"
+            .map(|(query, line, _)| {
+                (
+                    *query,
+                    line.clone(),
+                    eval_command_line_in_shell(
+                        &zsh,
+                        &["-f", "-c"],
+                        "setopt MAGIC_EQUAL_SUBST\n",
+                        line,
+                        dir.path(),
+                    ),
+                )
+            })
+            .collect();
+        assert_eq!(
+            zsh_actual, rendered,
+            "zsh MAGIC_EQUAL_SUBST round-trip mismatch"
         );
     }
 }
 
-#[test]
-fn preview_resolves_relative_prompt_files_against_context_cwd() {
-    let fixture = PreviewFixture::new();
-    let process_cwd = std::env::current_dir().unwrap();
-    assert_ne!(process_cwd, fixture.project);
-    assert!(
-        process_cwd.join("Cargo.toml").is_file(),
-        "expected Cargo.toml in process cwd {}",
-        process_cwd.display()
-    );
+mod preview {
+    use super::*;
 
-    std::fs::create_dir_all(fixture.project.join("prompts/dir")).unwrap();
-    std::fs::write(fixture.project.join("prompts/system.md"), "System body.").unwrap();
-    std::fs::write(fixture.project.join("prompts/append.md"), "Append body.").unwrap();
-    let outside_abs = fixture.root.path().join("outside.md");
-    std::fs::write(&outside_abs, "Outside body.").unwrap();
+    struct PreviewFixture {
+        root: tempfile::TempDir,
+        project: PathBuf,
+        machine: MachineConfig,
+        effective: LaunchAgents,
+        runtime: RuntimePaths,
+        state: StatePaths,
+    }
 
-    let ctx = fixture.context(false);
+    impl PreviewFixture {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let project = root.path().join("project");
+            std::fs::create_dir_all(project.join(".rimz")).unwrap();
+            std::fs::create_dir(root.path().join("agents")).unwrap();
+            std::fs::create_dir(root.path().join("teams")).unwrap();
+            for (rel, content) in [
+                (
+                    "agents/claude.md",
+                    "---\ndescription: Claude base\ntools: [Read]\neffort: medium\n---\nClaude house.",
+                ),
+                (
+                    "agents/codex.md",
+                    "---\ndescription: Codex base\ntools: [Read]\neffort: low\n---\nCodex house.",
+                ),
+                (
+                    "agents/lead.md",
+                    "---\ndescription: Lead\nharness: claude\nmodel: opus\neffort: high\ntools: [Read]\n---\nLead craft.",
+                ),
+                (
+                    "agents/worker.md",
+                    "---\ndescription: Worker\nharness: codex\nmodel: astra\ntools: [Read]\n---\nWorker craft.",
+                ),
+                (
+                    "teams/duo.md",
+                    "---\ndescription: Two-seat team\nleader: alpha\nstages: [Work]\nroles:\n  - profile: lead\n    role: alpha\n    owns: [Work]\n  - profile: worker\n    role: beta\n---\nTeam.\n",
+                ),
+            ] {
+                std::fs::write(root.path().join(rel), content).unwrap();
+            }
+            let config_toml = "[tiers]\nintern = ['luna', 'haiku']\njunior = ['sol', 'sonnet']\n\
+             senior = ['opus', 'astra']\nprincipal = ['fable']\n";
+            std::fs::write(root.path().join("config.toml"), config_toml).unwrap();
 
-    // Relative `--system-prompt-file` and `--append-system-prompt-file` resolve against `ctx.cwd`,
-    // and the draft keeps the typed relative spellings.
-    let draft = parse_ready(
-        "lead --system-prompt-file prompts/system.md --append-system-prompt-file prompts/append.md",
-    );
-    let preview = draft
-        .preview(&ctx)
-        .expect("relative prompt files under ctx.cwd should resolve");
-    assert_eq!(preview.provider.as_str(), "claude");
-    assert_eq!(
-        draft.slots().extras,
-        [
-            "--system-prompt-file",
-            "prompts/system.md",
-            "--append-system-prompt-file",
-            "prompts/append.md",
-        ]
-    );
+            let machine = MachineConfig::parse_text(
+                &root.path().join("config.toml"),
+                config_toml,
+                root.path(),
+            )
+            .unwrap();
+            let effective =
+                rimz::config::effective::load_with_roots(&machine, &project, root.path()).unwrap();
+            let id = WorkspaceId::from_project_root(&project);
+            let runtime = RuntimePaths::under(id.clone(), root.path()).unwrap();
+            let state = StatePaths::under(id, root.path()).unwrap();
+            runtime.ensure_dirs().unwrap();
+            Self {
+                root,
+                project,
+                machine,
+                effective,
+                runtime,
+                state,
+            }
+        }
 
-    // Absolute prompt files outside `ctx.cwd` still resolve unchanged.
-    let abs_query = format!(
-        "lead --system-prompt-file {}",
-        quote_word(&outside_abs.to_string_lossy())
-    );
-    parse_ready(&abs_query)
-        .preview(&ctx)
-        .expect("absolute prompt file should resolve");
+        fn context(&self, with_room: bool) -> PreviewContext<'_> {
+            PreviewContext {
+                snapshot: None,
+                machine: &self.machine,
+                effective: &self.effective,
+                room: with_room.then_some((&self.runtime, &self.state)),
+                lane: None,
+                cwd: &self.project,
+            }
+        }
 
-    // Missing relative files (including one present in process cwd) and directories refuse.
-    let missing_cases = [
-        (
-            "lead --system-prompt-file prompts/missing.md",
-            format!(
-                "reading --system-prompt-file `{}`",
-                fixture.project.join("prompts/missing.md").display()
-            ),
-        ),
-        (
-            "lead --append-system-prompt-file prompts/missing.md",
-            format!(
-                "reading --append-system-prompt-file `{}`",
-                fixture.project.join("prompts/missing.md").display()
-            ),
-        ),
-        (
-            "lead --system-prompt-file Cargo.toml",
-            format!(
-                "reading --system-prompt-file `{}`",
-                fixture.project.join("Cargo.toml").display()
-            ),
-        ),
-    ];
-    let missing_actual: Vec<(&str, String, Option<std::io::ErrorKind>)> = missing_cases
-        .iter()
-        .map(|(query, _)| {
-            let err = parse_ready(query)
-                .preview(&ctx)
-                .expect_err("missing relative prompt file must fail");
-            let kind = err
-                .root_cause()
-                .downcast_ref::<std::io::Error>()
-                .map(std::io::Error::kind);
-            (*query, err.to_string(), kind)
-        })
-        .collect();
-    let missing_expected: Vec<(&str, String, Option<std::io::ErrorKind>)> = missing_cases
-        .iter()
-        .map(|(query, msg)| (*query, msg.clone(), Some(std::io::ErrorKind::NotFound)))
-        .collect();
-    assert_eq!(missing_actual, missing_expected);
-
-    let dir_err = parse_ready("lead --system-prompt-file prompts/dir")
-        .preview(&ctx)
-        .expect_err("directory at relative prompt path must fail")
-        .to_string();
-    assert_eq!(
-        dir_err,
-        format!(
-            "--system-prompt-file `{}` is not a regular file",
-            fixture.project.join("prompts/dir").display()
-        )
-    );
-}
-
-#[test]
-fn modeled_arg_ids_exist_on_real_launch_command() {
-    let launch_cmd = launch_subcommand(cli_command());
-    let missing: Vec<&str> = MODELED_ARG_IDS
-        .iter()
-        .copied()
-        .filter(|id| !launch_cmd.get_arguments().any(|arg| arg.get_id() == *id))
-        .collect();
-    assert!(
-        missing.is_empty(),
-        "MODELED_ARG_IDS contains ids absent from `rimz agents launch`: {missing:?}"
-    );
-    let unmapped: Vec<&str> = MODELED_ARG_IDS
-        .iter()
-        .copied()
-        .filter(|id| !matches!(*id, "spec" | "passthrough") && Slot::from_arg_id(id).is_none())
-        .collect();
-    assert!(
-        unmapped.is_empty(),
-        "MODELED_ARG_IDS contains slot ids unmapped by Slot::from_arg_id: {unmapped:?}"
-    );
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum OwnedPlace {
-    Worktree { name: String, from_trunk: bool },
-    Cwd(PathBuf),
-}
-
-#[derive(Debug, Default, PartialEq, Eq)]
-struct OwnedSlots {
-    spec: String,
-    model: Option<String>,
-    tier: Option<ModelTier>,
-    harness: Option<Runtime>,
-    effort: Option<String>,
-    fast: Option<bool>,
-    mode: Option<PermissionMode>,
-    place: Option<OwnedPlace>,
-    placement: Option<Placement>,
-    bg: bool,
-    name: Option<String>,
-    prompt: Option<String>,
-    extras: Vec<String>,
-}
-
-impl OwnedSlots {
-    fn from_borrowed(slots: DraftSlots<'_>) -> Self {
-        Self {
-            spec: slots.spec.to_owned(),
-            model: slots.model.map(str::to_owned),
-            tier: slots.tier,
-            harness: slots.harness,
-            effort: slots.effort.map(str::to_owned),
-            fast: slots.fast,
-            mode: slots.mode,
-            place: slots.place.map(|place| match place {
-                DraftPlace::Worktree { name, from_trunk } => OwnedPlace::Worktree {
-                    name: name.to_owned(),
-                    from_trunk,
+        fn exhaust_claude_opus(&self) {
+            let reset = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
+            rimz::disk::atomic::write_temp_then_rename_cache(
+                &rimz::agents::account::RateLimitsCache::shared_path(&self.runtime),
+                &rimz::agents::account::RateLimitsCache {
+                    entries: [(
+                        rimz::ids::LoginKey::default_for(AgentKind::new_unchecked("claude")).into(),
+                        rimz::agents::account::RateLimitCacheEntry {
+                            limits: rimz::agents::AgentRateLimits {
+                                windows: vec![rimz::agents::RateLimitWindow {
+                                    scope: Some(rimz::agents::RateLimitWindowScope {
+                                        id: "model:opus".to_owned(),
+                                        label: "opus".to_owned(),
+                                    }),
+                                    used_percentage: Some(100),
+                                    duration_mins: Some(300),
+                                    resets_at: Some(reset),
+                                    ..Default::default()
+                                }],
+                            },
+                            ..Default::default()
+                        },
+                    )]
+                    .into(),
+                    ..Default::default()
                 },
-                DraftPlace::Cwd(path) => OwnedPlace::Cwd(path.to_path_buf()),
-            }),
-            placement: slots.placement,
-            bg: slots.bg,
-            name: slots.name.map(str::to_owned),
-            prompt: slots.prompt.map(str::to_owned),
-            extras: slots.extras.to_vec(),
+            )
+            .unwrap();
         }
     }
 
-    fn brainstormer() -> Self {
-        Self {
-            spec: "brainstormer".to_owned(),
-            ..Self::default()
+    #[test]
+    fn preview_plain_profile_model_override_effort_source_tier_move_and_multicell_refusal() {
+        let fixture = PreviewFixture::new();
+
+        // 1. Plain profile: resolves provider, model, effort, and profile tuning source.
+        let plain = parse_ready("lead")
+            .preview(&fixture.context(false))
+            .expect("plain profile preview");
+        assert_eq!(plain.provider.as_str(), "claude");
+        assert_eq!(plain.model.as_deref(), Some("opus"));
+        assert_eq!(plain.tier, None);
+        assert_eq!(plain.effort.as_deref(), Some("high"));
+        assert_eq!(
+            plain.effort_source,
+            Some(TuningSource::Profile("lead".to_owned()))
+        );
+        assert!(
+            plain.warnings.is_empty(),
+            "unexpected warnings: {:?}",
+            plain.warnings
+        );
+
+        // 2. `--model` moves provider from claude to codex.
+        let moved = parse_ready("lead --model astra")
+            .preview(&fixture.context(false))
+            .expect("model override preview");
+        assert_eq!(moved.provider.as_str(), "codex");
+        assert_eq!(moved.model.as_deref(), Some("astra"));
+        assert_eq!(moved.tier, None);
+        assert_eq!(moved.effort.as_deref(), Some("high"));
+        assert_eq!(
+            moved.effort_source,
+            Some(TuningSource::Profile("lead".to_owned()))
+        );
+
+        // 3. `--effort` from flag vs from profile changes TuningSource.
+        let flagged_effort = parse_ready("lead --effort low")
+            .preview(&fixture.context(false))
+            .expect("effort flag preview");
+        assert_eq!(flagged_effort.effort.as_deref(), Some("low"));
+        assert_eq!(
+            flagged_effort.effort_source,
+            Some(TuningSource::Flag("--effort"))
+        );
+
+        // 4. `--tier` routing with an exhausted first choice emits TierMoved warning and stamp.
+        fixture.exhaust_claude_opus();
+        let tiered = parse_ready("lead --tier senior")
+            .preview(&fixture.context(true))
+            .expect("tier routing preview");
+        assert_eq!(tiered.provider.as_str(), "codex");
+        assert_eq!(tiered.model.as_deref(), Some("astra"));
+        let stamp = tiered.tier.as_ref().expect("tier stamp");
+        assert_eq!(stamp.tier, rimz::config::tiers::ModelTier::Senior);
+        assert_eq!(stamp.model, "astra");
+        assert!(
+            stamp.moved(),
+            "expected tier stamp to record skip: {stamp:?}"
+        );
+        assert!(
+            tiered
+                .warnings
+                .iter()
+                .any(|warning| matches!(warning, LaunchFinalizeWarning::TierMoved { .. })),
+            "expected TierMoved warning, got: {:?}",
+            tiered.warnings
+        );
+
+        // 5. Multi-cell team spec and inline multi-cell spec are refused; one team role resolves.
+        let role_preview = parse_ready("duo.alpha")
+            .preview(&fixture.context(false))
+            .expect("single team role preview");
+        assert_eq!(role_preview.provider.as_str(), "claude");
+        assert_eq!(role_preview.model.as_deref(), Some("opus"));
+
+        // A refusal the launch would raise is the preview's refusal: a prompt that names a profile.
+        let refused = parse_ready("lead worker")
+            .preview(&fixture.context(false))
+            .expect_err("a prompt naming a profile is refused as the launch refuses it");
+        assert_eq!(
+            refused.to_string(),
+            "prompt `worker` looks like another spec cell; did you mean `rimz agents lead,worker`?"
+        );
+
+        for multi in ["duo", "claude,codex", "term"] {
+            let err = parse_ready(multi)
+                .preview(&fixture.context(false))
+                .expect_err(&format!("multi/non-agent `{multi}` must fail preview"));
+            let msg = err.to_string();
+            assert!(
+                msg.contains("one agent"),
+                "unexpected multi-cell error for `{multi}`: {msg:?}"
+            );
         }
+    }
+
+    #[test]
+    fn preview_resolves_relative_prompt_files_against_context_cwd() {
+        let fixture = PreviewFixture::new();
+        let process_cwd = std::env::current_dir().unwrap();
+        assert_ne!(process_cwd, fixture.project);
+        assert!(
+            process_cwd.join("Cargo.toml").is_file(),
+            "expected Cargo.toml in process cwd {}",
+            process_cwd.display()
+        );
+
+        std::fs::create_dir_all(fixture.project.join("prompts/dir")).unwrap();
+        std::fs::write(fixture.project.join("prompts/system.md"), "System body.").unwrap();
+        std::fs::write(fixture.project.join("prompts/append.md"), "Append body.").unwrap();
+        let outside_abs = fixture.root.path().join("outside.md");
+        std::fs::write(&outside_abs, "Outside body.").unwrap();
+
+        let ctx = fixture.context(false);
+
+        // Relative `--system-prompt-file` and `--append-system-prompt-file` resolve against
+        // `ctx.cwd`, and the draft keeps the typed relative spellings.
+        let draft = parse_ready(
+            "lead --system-prompt-file prompts/system.md --append-system-prompt-file prompts/append.md",
+        );
+        let preview = draft
+            .preview(&ctx)
+            .expect("relative prompt files under ctx.cwd should resolve");
+        assert_eq!(preview.provider.as_str(), "claude");
+        assert_eq!(
+            draft.slots().extras,
+            [
+                "--system-prompt-file",
+                "prompts/system.md",
+                "--append-system-prompt-file",
+                "prompts/append.md",
+            ]
+        );
+
+        // Absolute prompt files outside `ctx.cwd` still resolve unchanged.
+        let abs_query = format!(
+            "lead --system-prompt-file {}",
+            quote_word(&outside_abs.to_string_lossy())
+        );
+        parse_ready(&abs_query)
+            .preview(&ctx)
+            .expect("absolute prompt file should resolve");
+
+        // Missing relative files (including one present in process cwd) and directories refuse.
+        let missing_cases = [
+            (
+                "lead --system-prompt-file prompts/missing.md",
+                format!(
+                    "reading --system-prompt-file `{}`",
+                    fixture.project.join("prompts/missing.md").display()
+                ),
+            ),
+            (
+                "lead --append-system-prompt-file prompts/missing.md",
+                format!(
+                    "reading --append-system-prompt-file `{}`",
+                    fixture.project.join("prompts/missing.md").display()
+                ),
+            ),
+            (
+                "lead --system-prompt-file Cargo.toml",
+                format!(
+                    "reading --system-prompt-file `{}`",
+                    fixture.project.join("Cargo.toml").display()
+                ),
+            ),
+        ];
+        let missing_actual: Vec<(&str, String, Option<std::io::ErrorKind>)> = missing_cases
+            .iter()
+            .map(|(query, _)| {
+                let err = parse_ready(query)
+                    .preview(&ctx)
+                    .expect_err("missing relative prompt file must fail");
+                let kind = err
+                    .root_cause()
+                    .downcast_ref::<std::io::Error>()
+                    .map(std::io::Error::kind);
+                (*query, err.to_string(), kind)
+            })
+            .collect();
+        let missing_expected: Vec<(&str, String, Option<std::io::ErrorKind>)> = missing_cases
+            .iter()
+            .map(|(query, msg)| (*query, msg.clone(), Some(std::io::ErrorKind::NotFound)))
+            .collect();
+        assert_eq!(missing_actual, missing_expected);
+
+        let dir_err = parse_ready("lead --system-prompt-file prompts/dir")
+            .preview(&ctx)
+            .expect_err("directory at relative prompt path must fail")
+            .to_string();
+        assert_eq!(
+            dir_err,
+            format!(
+                "--system-prompt-file `{}` is not a regular file",
+                fixture.project.join("prompts/dir").display()
+            )
+        );
     }
 }
 
-#[test]
-fn slots_read_back_every_canonical_rendering_input() {
-    let claude = resolve_harness("claude").unwrap();
-    let antigravity = resolve_harness("antigravity").unwrap();
+mod slots_and_edit {
+    use super::*;
 
-    let cases: Vec<(&str, OwnedSlots)> = vec![
-        ("brainstormer", OwnedSlots::brainstormer()),
-        (
-            "brainstormer 'fix auth' --bg --new-tab -n lead --from-trunk -w palette-m \
+    #[test]
+    fn modeled_arg_ids_exist_on_real_launch_command() {
+        let launch_cmd = launch_subcommand(cli_command());
+        let missing: Vec<&str> = MODELED_ARG_IDS
+            .iter()
+            .copied()
+            .filter(|id| !launch_cmd.get_arguments().any(|arg| arg.get_id() == *id))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "MODELED_ARG_IDS contains ids absent from `rimz agents launch`: {missing:?}"
+        );
+        let unmapped: Vec<&str> = MODELED_ARG_IDS
+            .iter()
+            .copied()
+            .filter(|id| !matches!(*id, "spec" | "passthrough") && Slot::from_arg_id(id).is_none())
+            .collect();
+        assert!(
+            unmapped.is_empty(),
+            "MODELED_ARG_IDS contains slot ids unmapped by Slot::from_arg_id: {unmapped:?}"
+        );
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum OwnedPlace {
+        Worktree { name: String, from_trunk: bool },
+        Cwd(PathBuf),
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct OwnedSlots {
+        spec: String,
+        model: Option<String>,
+        tier: Option<ModelTier>,
+        harness: Option<Runtime>,
+        effort: Option<String>,
+        fast: Option<bool>,
+        mode: Option<PermissionMode>,
+        place: Option<OwnedPlace>,
+        placement: Option<Placement>,
+        bg: bool,
+        name: Option<String>,
+        prompt: Option<String>,
+        extras: Vec<String>,
+    }
+
+    impl OwnedSlots {
+        fn from_borrowed(slots: DraftSlots<'_>) -> Self {
+            Self {
+                spec: slots.spec.to_owned(),
+                model: slots.model.map(str::to_owned),
+                tier: slots.tier,
+                harness: slots.harness,
+                effort: slots.effort.map(str::to_owned),
+                fast: slots.fast,
+                mode: slots.mode,
+                place: slots.place.map(|place| match place {
+                    DraftPlace::Worktree { name, from_trunk } => OwnedPlace::Worktree {
+                        name: name.to_owned(),
+                        from_trunk,
+                    },
+                    DraftPlace::Cwd(path) => OwnedPlace::Cwd(path.to_path_buf()),
+                }),
+                placement: slots.placement,
+                bg: slots.bg,
+                name: slots.name.map(str::to_owned),
+                prompt: slots.prompt.map(str::to_owned),
+                extras: slots.extras.to_vec(),
+            }
+        }
+
+        fn brainstormer() -> Self {
+            Self {
+                spec: "brainstormer".to_owned(),
+                ..Self::default()
+            }
+        }
+    }
+
+    #[test]
+    fn slots_read_back_every_canonical_rendering_input() {
+        let claude = resolve_harness("claude").unwrap();
+        let antigravity = resolve_harness("antigravity").unwrap();
+
+        let cases: Vec<(&str, OwnedSlots)> = vec![
+            ("brainstormer", OwnedSlots::brainstormer()),
+            (
+                "brainstormer 'fix auth' --bg --new-tab -n lead --from-trunk -w palette-m \
              --yolo --fast --effort high --harness claude --model opus \
              --description 'check #1' --budget 5.123 -- --verbose 'two words'",
-            OwnedSlots {
-                model: Some("opus".to_owned()),
-                harness: Some(claude),
-                effort: Some("high".to_owned()),
-                fast: Some(true),
-                mode: Some(PermissionMode::Yolo),
-                place: Some(OwnedPlace::Worktree {
-                    name: "palette-m".to_owned(),
-                    from_trunk: true,
-                }),
-                placement: Some(Placement::NewTab),
-                bg: true,
-                name: Some("lead".to_owned()),
-                prompt: Some("fix auth".to_owned()),
-                extras: vec![
-                    "--description".to_owned(),
-                    "check #1".to_owned(),
-                    "--budget".to_owned(),
-                    "5.123".to_owned(),
-                ],
-                ..OwnedSlots::brainstormer()
-            },
-        ),
-        (
-            "brainstormer --bg --new-pane --cwd '/tmp/my dir' --ask --no-fast --tier senior",
-            OwnedSlots {
-                tier: Some(ModelTier::Senior),
-                fast: Some(false),
-                mode: Some(PermissionMode::Ask),
-                place: Some(OwnedPlace::Cwd(PathBuf::from("/tmp/my dir"))),
-                placement: Some(Placement::NewPane),
-                bg: true,
-                ..OwnedSlots::brainstormer()
-            },
-        ),
-        (
-            "brainstormer --auto-approve -w --from-trunk",
-            OwnedSlots {
-                mode: Some(PermissionMode::AutoApprove),
-                place: Some(OwnedPlace::Worktree {
-                    name: String::new(),
-                    from_trunk: true,
-                }),
-                ..OwnedSlots::brainstormer()
-            },
-        ),
-        (
-            "brainstormer -w",
-            OwnedSlots {
-                place: Some(OwnedPlace::Worktree {
-                    name: String::new(),
-                    from_trunk: false,
-                }),
-                ..OwnedSlots::brainstormer()
-            },
-        ),
-        (
-            "brainstormer --worktree feat --name lead",
-            OwnedSlots {
-                place: Some(OwnedPlace::Worktree {
-                    name: "feat".to_owned(),
-                    from_trunk: false,
-                }),
-                name: Some("lead".to_owned()),
-                ..OwnedSlots::brainstormer()
-            },
-        ),
-        (
-            "brainstormer --model ''",
-            OwnedSlots {
-                model: Some(String::new()),
-                ..OwnedSlots::brainstormer()
-            },
-        ),
-        (
-            "brainstormer --effort ''",
-            OwnedSlots {
-                effort: Some(String::new()),
-                ..OwnedSlots::brainstormer()
-            },
-        ),
-        (
-            "brainstormer --prompt ''",
-            OwnedSlots {
-                prompt: Some(String::new()),
-                ..OwnedSlots::brainstormer()
-            },
-        ),
-        (
-            "brainstormer --prompt '-x is broken'",
-            OwnedSlots {
-                prompt: Some("-x is broken".to_owned()),
-                ..OwnedSlots::brainstormer()
-            },
-        ),
-        (
-            "brainstormer --model=-x --effort=-y",
-            OwnedSlots {
-                model: Some("-x".to_owned()),
-                effort: Some("-y".to_owned()),
-                ..OwnedSlots::brainstormer()
-            },
-        ),
-        (
-            "brainstormer --description='-a b'",
-            OwnedSlots {
-                extras: vec!["--description=-a b".to_owned()],
-                ..OwnedSlots::brainstormer()
-            },
-        ),
-        (
-            "brainstormer --model 'opus[1m]' --prompt '#auth'",
-            OwnedSlots {
-                model: Some("opus[1m]".to_owned()),
-                prompt: Some("#auth".to_owned()),
-                ..OwnedSlots::brainstormer()
-            },
-        ),
-        (
-            "brainstormer --prompt '~home'",
-            OwnedSlots {
-                prompt: Some("~home".to_owned()),
-                ..OwnedSlots::brainstormer()
-            },
-        ),
-        (
-            "brainstormer --prompt $'line one\\nline two'",
-            OwnedSlots {
-                prompt: Some("line one\nline two".to_owned()),
-                ..OwnedSlots::brainstormer()
-            },
-        ),
-        (
-            "brainstormer --prompt $'a\\\\b\\nc\\'d'",
-            OwnedSlots {
-                prompt: Some("a\\b\nc'd".to_owned()),
-                ..OwnedSlots::brainstormer()
-            },
-        ),
-        (
-            "brainstormer --budget 5.123 --account work --existing",
-            OwnedSlots {
-                extras: vec![
-                    "--budget".to_owned(),
-                    "5.123".to_owned(),
-                    "--account".to_owned(),
-                    "work".to_owned(),
-                    "--existing".to_owned(),
-                ],
-                ..OwnedSlots::brainstormer()
-            },
-        ),
-        (
-            "brainstormer --existing --account work --budget 5.123",
-            OwnedSlots {
-                extras: vec![
-                    "--existing".to_owned(),
-                    "--account".to_owned(),
-                    "work".to_owned(),
-                    "--budget".to_owned(),
-                    "5.123".to_owned(),
-                ],
-                ..OwnedSlots::brainstormer()
-            },
-        ),
-        (
-            "brainstormer --append-system-prompt-file a.md --budget 5.123 --append-system-prompt-file b.md",
-            OwnedSlots {
-                extras: vec![
-                    "--append-system-prompt-file".to_owned(),
-                    "a.md".to_owned(),
-                    "--budget".to_owned(),
-                    "5.123".to_owned(),
-                    "--append-system-prompt-file".to_owned(),
-                    "b.md".to_owned(),
-                ],
-                ..OwnedSlots::brainstormer()
-            },
-        ),
-        (
-            "brainstormer --stay true --timeout 10m --isolation scoped --channel docs --subagent-profile",
-            OwnedSlots {
-                extras: vec![
-                    "--stay".to_owned(),
-                    "true".to_owned(),
-                    "--timeout".to_owned(),
-                    "10m".to_owned(),
-                    "--isolation".to_owned(),
-                    "scoped".to_owned(),
-                    "--channel".to_owned(),
-                    "docs".to_owned(),
-                    "--subagent-profile".to_owned(),
-                ],
-                ..OwnedSlots::brainstormer()
-            },
-        ),
-        (
-            "brainstormer --stay 15m --report=false --schema string",
-            OwnedSlots {
-                extras: vec![
-                    "--stay".to_owned(),
-                    "15m".to_owned(),
-                    "--report=false".to_owned(),
-                    "--schema".to_owned(),
-                    "string".to_owned(),
-                ],
-                ..OwnedSlots::brainstormer()
-            },
-        ),
-        (
-            "brainstormer --harness agy --model neon",
-            OwnedSlots {
-                model: Some("neon".to_owned()),
-                harness: Some(antigravity),
-                ..OwnedSlots::brainstormer()
-            },
-        ),
-        (
-            "brainstormer --worktree=-x",
-            OwnedSlots {
-                place: Some(OwnedPlace::Worktree {
-                    name: "-x".to_owned(),
-                    from_trunk: false,
-                }),
-                ..OwnedSlots::brainstormer()
-            },
-        ),
-        (
-            "brainstormer --name=-x",
-            OwnedSlots {
-                name: Some("-x".to_owned()),
-                ..OwnedSlots::brainstormer()
-            },
-        ),
-        (
-            "brainstormer --report",
-            OwnedSlots {
-                extras: vec!["--report=true".to_owned()],
-                ..OwnedSlots::brainstormer()
-            },
-        ),
-        ("brainstormer -- -- -v", OwnedSlots::brainstormer()),
-        (
-            "rimz agents launch brainstormer --model opus --prompt 'fix auth'",
-            OwnedSlots {
-                model: Some("opus".to_owned()),
-                prompt: Some("fix auth".to_owned()),
-                ..OwnedSlots::brainstormer()
-            },
-        ),
-    ];
-
-    let actual: Vec<(&str, OwnedSlots)> = cases
-        .iter()
-        .map(|(query, _)| {
+                OwnedSlots {
+                    model: Some("opus".to_owned()),
+                    harness: Some(claude),
+                    effort: Some("high".to_owned()),
+                    fast: Some(true),
+                    mode: Some(PermissionMode::Yolo),
+                    place: Some(OwnedPlace::Worktree {
+                        name: "palette-m".to_owned(),
+                        from_trunk: true,
+                    }),
+                    placement: Some(Placement::NewTab),
+                    bg: true,
+                    name: Some("lead".to_owned()),
+                    prompt: Some("fix auth".to_owned()),
+                    extras: vec![
+                        "--description".to_owned(),
+                        "check #1".to_owned(),
+                        "--budget".to_owned(),
+                        "5.123".to_owned(),
+                    ],
+                    ..OwnedSlots::brainstormer()
+                },
+            ),
             (
-                *query,
-                OwnedSlots::from_borrowed(parse_ready(query).slots()),
-            )
-        })
-        .collect();
-    assert_eq!(actual, cases);
-}
+                "brainstormer --bg --new-pane --cwd '/tmp/my dir' --ask --no-fast --tier senior",
+                OwnedSlots {
+                    tier: Some(ModelTier::Senior),
+                    fast: Some(false),
+                    mode: Some(PermissionMode::Ask),
+                    place: Some(OwnedPlace::Cwd(PathBuf::from("/tmp/my dir"))),
+                    placement: Some(Placement::NewPane),
+                    bg: true,
+                    ..OwnedSlots::brainstormer()
+                },
+            ),
+            (
+                "brainstormer --auto-approve -w --from-trunk",
+                OwnedSlots {
+                    mode: Some(PermissionMode::AutoApprove),
+                    place: Some(OwnedPlace::Worktree {
+                        name: String::new(),
+                        from_trunk: true,
+                    }),
+                    ..OwnedSlots::brainstormer()
+                },
+            ),
+            (
+                "brainstormer -w",
+                OwnedSlots {
+                    place: Some(OwnedPlace::Worktree {
+                        name: String::new(),
+                        from_trunk: false,
+                    }),
+                    ..OwnedSlots::brainstormer()
+                },
+            ),
+            (
+                "brainstormer --worktree feat --name lead",
+                OwnedSlots {
+                    place: Some(OwnedPlace::Worktree {
+                        name: "feat".to_owned(),
+                        from_trunk: false,
+                    }),
+                    name: Some("lead".to_owned()),
+                    ..OwnedSlots::brainstormer()
+                },
+            ),
+            (
+                "brainstormer --model ''",
+                OwnedSlots {
+                    model: Some(String::new()),
+                    ..OwnedSlots::brainstormer()
+                },
+            ),
+            (
+                "brainstormer --effort ''",
+                OwnedSlots {
+                    effort: Some(String::new()),
+                    ..OwnedSlots::brainstormer()
+                },
+            ),
+            (
+                "brainstormer --prompt ''",
+                OwnedSlots {
+                    prompt: Some(String::new()),
+                    ..OwnedSlots::brainstormer()
+                },
+            ),
+            (
+                "brainstormer --prompt '-x is broken'",
+                OwnedSlots {
+                    prompt: Some("-x is broken".to_owned()),
+                    ..OwnedSlots::brainstormer()
+                },
+            ),
+            (
+                "brainstormer --model=-x --effort=-y",
+                OwnedSlots {
+                    model: Some("-x".to_owned()),
+                    effort: Some("-y".to_owned()),
+                    ..OwnedSlots::brainstormer()
+                },
+            ),
+            (
+                "brainstormer --description='-a b'",
+                OwnedSlots {
+                    extras: vec!["--description=-a b".to_owned()],
+                    ..OwnedSlots::brainstormer()
+                },
+            ),
+            (
+                "brainstormer --model 'opus[1m]' --prompt '#auth'",
+                OwnedSlots {
+                    model: Some("opus[1m]".to_owned()),
+                    prompt: Some("#auth".to_owned()),
+                    ..OwnedSlots::brainstormer()
+                },
+            ),
+            (
+                "brainstormer --prompt '~home'",
+                OwnedSlots {
+                    prompt: Some("~home".to_owned()),
+                    ..OwnedSlots::brainstormer()
+                },
+            ),
+            (
+                "brainstormer --prompt $'line one\\nline two'",
+                OwnedSlots {
+                    prompt: Some("line one\nline two".to_owned()),
+                    ..OwnedSlots::brainstormer()
+                },
+            ),
+            (
+                "brainstormer --prompt $'a\\\\b\\nc\\'d'",
+                OwnedSlots {
+                    prompt: Some("a\\b\nc'd".to_owned()),
+                    ..OwnedSlots::brainstormer()
+                },
+            ),
+            (
+                "brainstormer --budget 5.123 --account work --existing",
+                OwnedSlots {
+                    extras: vec![
+                        "--budget".to_owned(),
+                        "5.123".to_owned(),
+                        "--account".to_owned(),
+                        "work".to_owned(),
+                        "--existing".to_owned(),
+                    ],
+                    ..OwnedSlots::brainstormer()
+                },
+            ),
+            (
+                "brainstormer --existing --account work --budget 5.123",
+                OwnedSlots {
+                    extras: vec![
+                        "--existing".to_owned(),
+                        "--account".to_owned(),
+                        "work".to_owned(),
+                        "--budget".to_owned(),
+                        "5.123".to_owned(),
+                    ],
+                    ..OwnedSlots::brainstormer()
+                },
+            ),
+            (
+                "brainstormer --append-system-prompt-file a.md --budget 5.123 --append-system-prompt-file b.md",
+                OwnedSlots {
+                    extras: vec![
+                        "--append-system-prompt-file".to_owned(),
+                        "a.md".to_owned(),
+                        "--budget".to_owned(),
+                        "5.123".to_owned(),
+                        "--append-system-prompt-file".to_owned(),
+                        "b.md".to_owned(),
+                    ],
+                    ..OwnedSlots::brainstormer()
+                },
+            ),
+            (
+                "brainstormer --stay true --timeout 10m --isolation scoped --channel docs --subagent-profile",
+                OwnedSlots {
+                    extras: vec![
+                        "--stay".to_owned(),
+                        "true".to_owned(),
+                        "--timeout".to_owned(),
+                        "10m".to_owned(),
+                        "--isolation".to_owned(),
+                        "scoped".to_owned(),
+                        "--channel".to_owned(),
+                        "docs".to_owned(),
+                        "--subagent-profile".to_owned(),
+                    ],
+                    ..OwnedSlots::brainstormer()
+                },
+            ),
+            (
+                "brainstormer --stay 15m --report=false --schema string",
+                OwnedSlots {
+                    extras: vec![
+                        "--stay".to_owned(),
+                        "15m".to_owned(),
+                        "--report=false".to_owned(),
+                        "--schema".to_owned(),
+                        "string".to_owned(),
+                    ],
+                    ..OwnedSlots::brainstormer()
+                },
+            ),
+            (
+                "brainstormer --harness agy --model neon",
+                OwnedSlots {
+                    model: Some("neon".to_owned()),
+                    harness: Some(antigravity),
+                    ..OwnedSlots::brainstormer()
+                },
+            ),
+            (
+                "brainstormer --worktree=-x",
+                OwnedSlots {
+                    place: Some(OwnedPlace::Worktree {
+                        name: "-x".to_owned(),
+                        from_trunk: false,
+                    }),
+                    ..OwnedSlots::brainstormer()
+                },
+            ),
+            (
+                "brainstormer --name=-x",
+                OwnedSlots {
+                    name: Some("-x".to_owned()),
+                    ..OwnedSlots::brainstormer()
+                },
+            ),
+            (
+                "brainstormer --report",
+                OwnedSlots {
+                    extras: vec!["--report=true".to_owned()],
+                    ..OwnedSlots::brainstormer()
+                },
+            ),
+            ("brainstormer -- -- -v", OwnedSlots::brainstormer()),
+            (
+                "rimz agents launch brainstormer --model opus --prompt 'fix auth'",
+                OwnedSlots {
+                    model: Some("opus".to_owned()),
+                    prompt: Some("fix auth".to_owned()),
+                    ..OwnedSlots::brainstormer()
+                },
+            ),
+        ];
 
-#[test]
-fn set_flag_replaces_appends_removes_and_preserves_other_bytes() {
-    let cases: &[(&str, &str, Slot, Option<&str>, &str)] = &[
-        // Append on empty, whitespace-only, spec-only, trailing space, and flagged queries.
-        (
-            "empty append",
-            "",
-            Slot::Model,
-            Some("neon"),
-            "--model neon",
-        ),
-        (
-            "whitespace-only append",
-            "  ",
-            Slot::Model,
-            Some("neon"),
-            "  --model neon",
-        ),
-        (
-            "spec-only append",
-            "brain",
-            Slot::Model,
-            Some("neon"),
-            "brain --model neon",
-        ),
-        (
-            "trailing space preserved on append",
-            "brain ",
-            Slot::Model,
-            Some("neon"),
-            "brain --model neon ",
-        ),
-        (
-            "append after flags",
-            "brain --effort high",
-            Slot::Model,
-            Some("neon"),
-            "brain --effort high --model neon",
-        ),
-        // Append before `--`; nothing after `--` is ever a slot token.
-        (
-            "append before passthrough",
-            "brain -- --verbose",
-            Slot::Model,
-            Some("neon"),
-            "brain --model neon -- --verbose",
-        ),
-        (
-            "append before leading passthrough",
-            "-- --verbose",
-            Slot::Model,
-            Some("neon"),
-            "--model neon -- --verbose",
-        ),
-        (
-            "passthrough decoy flag untouched on set",
-            "brain --effort high -- --model opus",
-            Slot::Model,
-            Some("neon"),
-            "brain --effort high --model neon -- --model opus",
-        ),
-        (
-            "passthrough decoy flag untouched on remove",
-            "brain -- --model opus",
-            Slot::Model,
-            None,
-            "brain -- --model opus",
-        ),
-        // Replace in place keeping exact spacing and outside bytes.
-        (
-            "replace middle keeps surrounding spacing",
-            "brain  --model  opus   --effort  high",
-            Slot::Model,
-            Some("neon"),
-            "brain  --model neon   --effort  high",
-        ),
-        (
-            "replace equals spelling",
-            "brain --model=opus --effort high",
-            Slot::Model,
-            Some("neon"),
-            "brain --model neon --effort high",
-        ),
-        (
-            "replace leading flag",
-            "--model opus --effort high",
-            Slot::Model,
-            Some("neon"),
-            "--model neon --effort high",
-        ),
-        // Remove (`None`) at start, middle, end, sole token, and absent.
-        (
-            "remove middle",
-            "brain --model opus --effort high",
-            Slot::Model,
-            None,
-            "brain --effort high",
-        ),
-        (
-            "remove end",
-            "brain --model opus",
-            Slot::Model,
-            None,
-            "brain",
-        ),
-        (
-            "remove start",
-            "--model opus --effort high",
-            Slot::Model,
-            None,
-            "--effort high",
-        ),
-        ("remove sole token", "--model opus", Slot::Model, None, ""),
-        (
-            "remove absent is no-op",
-            "brain  --effort  high",
-            Slot::Model,
-            None,
-            "brain  --effort  high",
-        ),
-        // Tier, Harness, Effort spellings.
-        (
-            "tier equals replace",
-            "brain --tier=junior --bg",
-            Slot::Tier,
-            Some("senior"),
-            "brain --tier senior --bg",
-        ),
-        (
-            "harness replace",
-            "brain --harness agy",
-            Slot::Harness,
-            Some("claude"),
-            "brain --harness claude",
-        ),
-        (
-            "effort equals remove",
-            "brain --effort=high --bg",
-            Slot::Effort,
-            None,
-            "brain --bg",
-        ),
-        // Fast flag slot (`--fast`, `--no-fast`).
-        (
-            "fast switch to no-fast",
-            "brain --fast --effort high",
-            Slot::Fast,
-            Some("--no-fast"),
-            "brain --no-fast --effort high",
-        ),
-        (
-            "no-fast remove",
-            "brain --no-fast",
-            Slot::Fast,
-            None,
-            "brain",
-        ),
-        // Mode flag slot (`--ask`, `--auto-approve`, `--yolo`).
-        (
-            "mode switch ask to yolo",
-            "brain --ask --bg",
-            Slot::Mode,
-            Some("--yolo"),
-            "brain --yolo --bg",
-        ),
-        (
-            "mode switch auto-approve to ask",
-            "brain --auto-approve",
-            Slot::Mode,
-            Some("--ask"),
-            "brain --ask",
-        ),
-        (
-            "mode remove yolo",
-            "brain --yolo --bg",
-            Slot::Mode,
-            None,
-            "brain --bg",
-        ),
-        // Place flag slot (`-w`, `--worktree`, `--from-trunk`, `--cwd`).
-        (
-            "place bare -w to named with from-trunk",
-            "brain -w --bg",
-            Slot::Place,
-            Some("-w palette-m --from-trunk"),
-            "brain -w palette-m --from-trunk --bg",
-        ),
-        (
-            "place -w named and from-trunk to cwd",
-            "brain -w palette-m --from-trunk --bg",
-            Slot::Place,
-            Some("--cwd '/tmp/my dir'"),
-            "brain --cwd '/tmp/my dir' --bg",
-        ),
-        (
-            "place separated from-trunk and -w replaced once",
-            "brain --from-trunk --bg -w feat",
-            Slot::Place,
-            Some("-w next --from-trunk"),
-            "brain -w next --from-trunk --bg",
-        ),
-        (
-            "place separated from-trunk and -w removed",
-            "brain --from-trunk --bg -w feat",
-            Slot::Place,
-            None,
-            "brain --bg",
-        ),
-        (
-            "place --worktree=feat to bare -w",
-            "brain --worktree=feat --bg",
-            Slot::Place,
-            Some("-w"),
-            "brain -w --bg",
-        ),
-        (
-            "place attached -wfeat remove",
-            "brain -wfeat --bg",
-            Slot::Place,
-            None,
-            "brain --bg",
-        ),
-        (
-            "place -w=feat replace",
-            "brain -w=feat --bg",
-            Slot::Place,
-            Some("--cwd /tmp"),
-            "brain --cwd /tmp --bg",
-        ),
-        (
-            "place --cwd=/tmp remove",
-            "brain --cwd=/tmp --bg",
-            Slot::Place,
-            None,
-            "brain --bg",
-        ),
-        (
-            "place bare -w before positional prompt avoids eating prompt",
+        let actual: Vec<(&str, OwnedSlots)> = cases
+            .iter()
+            .map(|(query, _)| {
+                (
+                    *query,
+                    OwnedSlots::from_borrowed(parse_ready(query).slots()),
+                )
+            })
+            .collect();
+        assert_eq!(actual, cases);
+    }
+
+    #[test]
+    fn set_flag_replaces_appends_removes_and_preserves_other_bytes() {
+        let cases: &[(&str, &str, Slot, Option<&str>, &str)] = &[
+            // Append on empty, whitespace-only, spec-only, trailing space, and flagged queries.
+            (
+                "empty append",
+                "",
+                Slot::Model,
+                Some("neon"),
+                "--model neon",
+            ),
+            (
+                "whitespace-only append",
+                "  ",
+                Slot::Model,
+                Some("neon"),
+                "  --model neon",
+            ),
+            (
+                "spec-only append",
+                "brain",
+                Slot::Model,
+                Some("neon"),
+                "brain --model neon",
+            ),
+            (
+                "trailing space preserved on append",
+                "brain ",
+                Slot::Model,
+                Some("neon"),
+                "brain --model neon ",
+            ),
+            (
+                "append after flags",
+                "brain --effort high",
+                Slot::Model,
+                Some("neon"),
+                "brain --effort high --model neon",
+            ),
+            // Append before `--`; nothing after `--` is ever a slot token.
+            (
+                "append before passthrough",
+                "brain -- --verbose",
+                Slot::Model,
+                Some("neon"),
+                "brain --model neon -- --verbose",
+            ),
+            (
+                "append before leading passthrough",
+                "-- --verbose",
+                Slot::Model,
+                Some("neon"),
+                "--model neon -- --verbose",
+            ),
+            (
+                "passthrough decoy flag untouched on set",
+                "brain --effort high -- --model opus",
+                Slot::Model,
+                Some("neon"),
+                "brain --effort high --model neon -- --model opus",
+            ),
+            (
+                "passthrough decoy flag untouched on remove",
+                "brain -- --model opus",
+                Slot::Model,
+                None,
+                "brain -- --model opus",
+            ),
+            // Replace in place keeping exact spacing and outside bytes.
+            (
+                "replace middle keeps surrounding spacing",
+                "brain  --model  opus   --effort  high",
+                Slot::Model,
+                Some("neon"),
+                "brain  --model neon   --effort  high",
+            ),
+            (
+                "replace equals spelling",
+                "brain --model=opus --effort high",
+                Slot::Model,
+                Some("neon"),
+                "brain --model neon --effort high",
+            ),
+            (
+                "replace leading flag",
+                "--model opus --effort high",
+                Slot::Model,
+                Some("neon"),
+                "--model neon --effort high",
+            ),
+            // Remove (`None`) at start, middle, end, sole token, and absent.
+            (
+                "remove middle",
+                "brain --model opus --effort high",
+                Slot::Model,
+                None,
+                "brain --effort high",
+            ),
+            (
+                "remove end",
+                "brain --model opus",
+                Slot::Model,
+                None,
+                "brain",
+            ),
+            (
+                "remove start",
+                "--model opus --effort high",
+                Slot::Model,
+                None,
+                "--effort high",
+            ),
+            ("remove sole token", "--model opus", Slot::Model, None, ""),
+            (
+                "remove absent is no-op",
+                "brain  --effort  high",
+                Slot::Model,
+                None,
+                "brain  --effort  high",
+            ),
+            // Tier, Harness, Effort spellings.
+            (
+                "tier equals replace",
+                "brain --tier=junior --bg",
+                Slot::Tier,
+                Some("senior"),
+                "brain --tier senior --bg",
+            ),
+            (
+                "harness replace",
+                "brain --harness agy",
+                Slot::Harness,
+                Some("claude"),
+                "brain --harness claude",
+            ),
+            (
+                "effort equals remove",
+                "brain --effort=high --bg",
+                Slot::Effort,
+                None,
+                "brain --bg",
+            ),
+            // Fast flag slot (`--fast`, `--no-fast`).
+            (
+                "fast switch to no-fast",
+                "brain --fast --effort high",
+                Slot::Fast,
+                Some("--no-fast"),
+                "brain --no-fast --effort high",
+            ),
+            (
+                "no-fast remove",
+                "brain --no-fast",
+                Slot::Fast,
+                None,
+                "brain",
+            ),
+            // Mode flag slot (`--ask`, `--auto-approve`, `--yolo`).
+            (
+                "mode switch ask to yolo",
+                "brain --ask --bg",
+                Slot::Mode,
+                Some("--yolo"),
+                "brain --yolo --bg",
+            ),
+            (
+                "mode switch auto-approve to ask",
+                "brain --auto-approve",
+                Slot::Mode,
+                Some("--ask"),
+                "brain --ask",
+            ),
+            (
+                "mode remove yolo",
+                "brain --yolo --bg",
+                Slot::Mode,
+                None,
+                "brain --bg",
+            ),
+            // Place flag slot (`-w`, `--worktree`, `--from-trunk`, `--cwd`).
+            (
+                "place bare -w to named with from-trunk",
+                "brain -w --bg",
+                Slot::Place,
+                Some("-w palette-m --from-trunk"),
+                "brain -w palette-m --from-trunk --bg",
+            ),
+            (
+                "place -w named and from-trunk to cwd",
+                "brain -w palette-m --from-trunk --bg",
+                Slot::Place,
+                Some("--cwd '/tmp/my dir'"),
+                "brain --cwd '/tmp/my dir' --bg",
+            ),
+            (
+                "place separated from-trunk and -w replaced once",
+                "brain --from-trunk --bg -w feat",
+                Slot::Place,
+                Some("-w next --from-trunk"),
+                "brain -w next --from-trunk --bg",
+            ),
+            (
+                "place separated from-trunk and -w removed",
+                "brain --from-trunk --bg -w feat",
+                Slot::Place,
+                None,
+                "brain --bg",
+            ),
+            (
+                "place --worktree=feat to bare -w",
+                "brain --worktree=feat --bg",
+                Slot::Place,
+                Some("-w"),
+                "brain -w --bg",
+            ),
+            (
+                "place attached -wfeat remove",
+                "brain -wfeat --bg",
+                Slot::Place,
+                None,
+                "brain --bg",
+            ),
+            (
+                "place -w=feat replace",
+                "brain -w=feat --bg",
+                Slot::Place,
+                Some("--cwd /tmp"),
+                "brain --cwd /tmp --bg",
+            ),
+            (
+                "place --cwd=/tmp remove",
+                "brain --cwd=/tmp --bg",
+                Slot::Place,
+                None,
+                "brain --bg",
+            ),
+            (
+                "place bare -w before positional prompt avoids eating prompt",
+                "brain -w feat --from-trunk 'fix auth'",
+                Slot::Place,
+                Some("-w"),
+                "brain --worktree= 'fix auth'",
+            ),
+            (
+                "place bare -w guard is idempotent on --worktree=",
+                "brain --worktree= 'fix auth'",
+                Slot::Place,
+                Some("-w"),
+                "brain --worktree= 'fix auth'",
+            ),
+            (
+                "place -w consumes lone hyphen value like clap",
+                "brain -w - --bg",
+                Slot::Place,
+                Some("-w feat"),
+                "brain -w feat --bg",
+            ),
+            (
+                "place empty flag string removes slot cleanly",
+                "brain -w feat --bg",
+                Slot::Place,
+                Some(""),
+                "brain --bg",
+            ),
+            (
+                "place empty flag string on absent slot is no-op",
+                "brain",
+                Slot::Place,
+                Some("   "),
+                "brain",
+            ),
+            // Placement flag slot (`--new-tab`, `--new-pane`).
+            (
+                "placement switch new-tab to new-pane",
+                "brain --new-tab --bg",
+                Slot::Placement,
+                Some("--new-pane"),
+                "brain --new-pane --bg",
+            ),
+            (
+                "placement remove new-pane",
+                "brain --new-pane",
+                Slot::Placement,
+                None,
+                "brain",
+            ),
+            // Background flag slot (`--bg`).
+            (
+                "background append",
+                "brain --model opus",
+                Slot::Background,
+                Some("--bg"),
+                "brain --model opus --bg",
+            ),
+            (
+                "background remove",
+                "brain --bg --model opus",
+                Slot::Background,
+                None,
+                "brain --model opus",
+            ),
+            // Name value slot (`-n`, `--name`, attached, equals, quoting).
+            (
+                "name -n replace",
+                "brain -n old --bg",
+                Slot::Name,
+                Some("lead"),
+                "brain -n lead --bg",
+            ),
+            (
+                "name --name=old replace with spaces",
+                "brain --name=old --bg",
+                Slot::Name,
+                Some("my agent"),
+                "brain -n 'my agent' --bg",
+            ),
+            (
+                "name attached -nold replace with hyphen value",
+                "brain -nold --bg",
+                Slot::Name,
+                Some("-x"),
+                "brain --name=-x --bg",
+            ),
+            (
+                "name -n=old remove",
+                "brain -n=old --bg",
+                Slot::Name,
+                None,
+                "brain --bg",
+            ),
+            // Prompt value slot and the first-positional spec rule (`--model neon fix` vs `brain
+            // fix`).
+            (
+                "positional prompt after filter word replaced in place",
+                "brain fix --bg",
+                Slot::Prompt,
+                Some("fix auth"),
+                "brain --prompt 'fix auth' --bg",
+            ),
+            (
+                "quoted positional prompt replaced in place",
+                "brain 'fix auth' --bg",
+                Slot::Prompt,
+                Some("new task"),
+                "brain --prompt 'new task' --bg",
+            ),
+            (
+                "filter word alone is never a prompt on set",
+                "brain",
+                Slot::Prompt,
+                Some("fix auth"),
+                "brain --prompt 'fix auth'",
+            ),
+            (
+                "filter word alone is never a prompt on remove",
+                "brain",
+                Slot::Prompt,
+                None,
+                "brain",
+            ),
+            (
+                "flag-first query keeps first positional as spec on set",
+                "--model neon fix",
+                Slot::Prompt,
+                Some("new task"),
+                "--model neon fix --prompt 'new task'",
+            ),
+            (
+                "flag-first query keeps first positional as spec on remove",
+                "--model neon fix",
+                Slot::Prompt,
+                None,
+                "--model neon fix",
+            ),
+            (
+                "flag-first unprefixed query keeps first positional as spec",
+                "--model opus fix",
+                Slot::Prompt,
+                Some("new"),
+                "--model opus fix --prompt new",
+            ),
+            (
+                "flag-first query replaces second positional as prompt",
+                "--model neon brain fix",
+                Slot::Prompt,
+                Some("new task"),
+                "--model neon brain --prompt 'new task'",
+            ),
+            (
+                "prompt flag with hyphen value consumed as prompt value",
+                "brain --prompt -x --model opus",
+                Slot::Prompt,
+                Some("hi"),
+                "brain --prompt hi --model opus",
+            ),
+            (
+                "prompt flag consumes -- as value, not passthrough separator",
+                "brain --prompt -- --model opus",
+                Slot::Model,
+                Some("neon"),
+                "brain --prompt -- --model neon",
+            ),
+            (
+                "prompt flag consumes --model as value, not Model slot",
+                "brain --prompt --model",
+                Slot::Model,
+                Some("neon"),
+                "brain --prompt --model --model neon",
+            ),
+            (
+                "prompt equals replace with leading hyphen",
+                "brain --prompt=old",
+                Slot::Prompt,
+                Some("-x is broken"),
+                "brain --prompt='-x is broken'",
+            ),
+            // Optional `rimz agents [launch]` prefix.
+            (
+                "full prefix replace model",
+                "rimz agents launch brain --model opus",
+                Slot::Model,
+                Some("neon"),
+                "rimz agents launch brain --model neon",
+            ),
+            (
+                "short prefix replace positional prompt",
+                "rimz agents brain fix",
+                Slot::Prompt,
+                Some("new"),
+                "rimz agents brain --prompt new",
+            ),
+            (
+                "full prefix flag-first keeps first positional as spec",
+                "rimz agents launch --model opus fix",
+                Slot::Prompt,
+                Some("new"),
+                "rimz agents launch --model opus fix --prompt new",
+            ),
+            (
+                "full prefix flag-first replaces second positional as prompt",
+                "rimz agents launch --model opus brain fix",
+                Slot::Prompt,
+                Some("new"),
+                "rimz agents launch --model opus brain --prompt new",
+            ),
+            (
+                "full prefix remove model leaves prefix intact",
+                "rimz agents launch --model opus",
+                Slot::Model,
+                None,
+                "rimz agents launch",
+            ),
+            (
+                "full prefix spec named launch is never a prompt",
+                "rimz agents launch launch",
+                Slot::Prompt,
+                None,
+                "rimz agents launch launch",
+            ),
+            // Pending queries (value pending, open quote, trailing flag prefix).
+            (
+                "pending value flag replaced in place",
+                "brain --model",
+                Slot::Model,
+                Some("neon"),
+                "brain --model neon",
+            ),
+            (
+                "pending value flag removed",
+                "brain --model",
+                Slot::Model,
+                None,
+                "brain",
+            ),
+            (
+                "pending value flag kept at tail when appending another slot",
+                "brain --model",
+                Slot::Effort,
+                Some("high"),
+                "brain --effort high --model",
+            ),
+            (
+                "pending prompt flag kept at tail so it does not swallow appended flag",
+                "brain --prompt",
+                Slot::Model,
+                Some("neon"),
+                "brain --model neon --prompt",
+            ),
+            (
+                "pending equals value flag replaced in place",
+                "brain --model=",
+                Slot::Model,
+                Some("neon"),
+                "brain --model neon",
+            ),
+            (
+                "open quote elsewhere preserved on replace",
+                "brain --model opus --prompt 'unclosed",
+                Slot::Model,
+                Some("neon"),
+                "brain --model neon --prompt 'unclosed",
+            ),
+            (
+                "open quote kept at tail when appending another slot",
+                "brain --prompt 'unclosed",
+                Slot::Model,
+                Some("neon"),
+                "brain --model neon --prompt 'unclosed",
+            ),
+            (
+                "open quote on target slot replaced cleanly",
+                "brain --model 'unclosed",
+                Slot::Model,
+                Some("neon"),
+                "brain --model neon",
+            ),
+            (
+                "strict flag prefix preserved when appending",
+                "brain --mod",
+                Slot::Model,
+                Some("neon"),
+                "brain --mod --model neon",
+            ),
+            (
+                "lone hyphen is not treated as positional prompt",
+                "brain -",
+                Slot::Prompt,
+                Some("hi"),
+                "brain - --prompt hi",
+            ),
+            (
+                "mid-query lone hyphen preserved when setting prompt",
+                "brain - --bg",
+                Slot::Prompt,
+                Some("fix"),
+                "brain - --bg --prompt fix",
+            ),
+            // Erroring queries (unknown flag, conflicts, missing req, trailing backslash, missing
+            // val).
+            (
+                "unknown flag preserved on append",
+                "brain --modle neon",
+                Slot::Model,
+                Some("opus"),
+                "brain --modle neon --model opus",
+            ),
+            (
+                "conflicting mode flags collapsed into first position",
+                "brain --ask --effort high --yolo",
+                Slot::Mode,
+                Some("--auto-approve"),
+                "brain --auto-approve --effort high",
+            ),
+            (
+                "conflicting fast flags collapsed",
+                "brain --fast --no-fast",
+                Slot::Fast,
+                Some("--fast"),
+                "brain --fast",
+            ),
+            (
+                "lonely --from-trunk replaced with full place",
+                "brain --from-trunk",
+                Slot::Place,
+                Some("-w feat --from-trunk"),
+                "brain -w feat --from-trunk",
+            ),
+            (
+                "trailing backslash preserved on replace",
+                "brain --model opus \\",
+                Slot::Model,
+                Some("neon"),
+                "brain --model neon \\",
+            ),
+            (
+                "standalone trailing backslash preserved on append",
+                "brain \\",
+                Slot::Model,
+                Some("neon"),
+                "brain --model neon \\",
+            ),
+            (
+                "standalone trailing backslash is not mistaken for positional prompt",
+                "brain \\",
+                Slot::Prompt,
+                None,
+                "brain \\",
+            ),
+            (
+                "missing value before passthrough replaced cleanly",
+                "brain --model -- --model opus",
+                Slot::Model,
+                Some("neon"),
+                "brain --model neon -- --model opus",
+            ),
+            // Duplicates: first replaced in place, rest removed; all removed on None.
+            (
+                "duplicate model replaced at first and second removed",
+                "brain --model opus --effort high --model sonnet",
+                Slot::Model,
+                Some("neon"),
+                "brain --model neon --effort high",
+            ),
+            (
+                "duplicate model all removed",
+                "brain --model opus --effort high --model sonnet",
+                Slot::Model,
+                None,
+                "brain --effort high",
+            ),
+            (
+                "positional and flag prompt collapsed at first",
+                "brain fix --effort high --prompt hi",
+                Slot::Prompt,
+                Some("new"),
+                "brain --prompt new --effort high",
+            ),
+            (
+                "extra bare words untouched when editing another slot",
+                "brain fix the footer",
+                Slot::Model,
+                Some("neon"),
+                "brain fix the footer --model neon",
+            ),
+            (
+                "extra bare words collapsed when setting prompt",
+                "brain fix the footer",
+                Slot::Prompt,
+                Some("fix the footer"),
+                "brain --prompt 'fix the footer'",
+            ),
+            (
+                "line continuation before flag preserved on replace",
+                "brain \\\n--model opus",
+                Slot::Model,
+                Some("neon"),
+                "brain \\\n--model neon",
+            ),
+            (
+                "line continuation before flag removed cleanly without dangling backslash",
+                "brain \\\n--model opus",
+                Slot::Model,
+                None,
+                "brain",
+            ),
+            (
+                "multibyte UTF-8 outside slot preserved verbatim",
+                "brain 'café' --model opus",
+                Slot::Model,
+                Some("neon"),
+                "brain 'café' --model neon",
+            ),
+            // Quoting: brackets, leading hyphen, multiline control chars, empty value.
+            (
+                "model quoting brackets",
+                "brain",
+                Slot::Model,
+                Some("opus[1m]"),
+                "brain --model 'opus[1m]'",
+            ),
+            (
+                "model quoting leading hyphen",
+                "brain",
+                Slot::Model,
+                Some("-x"),
+                "brain --model=-x",
+            ),
+            (
+                "prompt quoting multiline and apostrophe",
+                "brain",
+                Slot::Prompt,
+                Some("it's\nmultiline"),
+                "brain --prompt $'it\\'s\\nmultiline'",
+            ),
+            (
+                "prompt quoting empty value",
+                "brain",
+                Slot::Prompt,
+                Some(""),
+                "brain --prompt ''",
+            ),
+            // Unmodelled flags taking values are not mistaken for positional prompt, while
+            // require_equals flags like `--report` do not consume the following positional prompt.
+            (
+                "unmodelled value flags skipped and prompt after --report replaced",
+                "brain --budget 5.123 --description 'check #1' --report fix",
+                Slot::Prompt,
+                Some("new"),
+                "brain --budget 5.123 --description 'check #1' --report --prompt new",
+            ),
+            (
+                "global flag value is not mistaken for positional prompt",
+                "brain --root /other",
+                Slot::Prompt,
+                None,
+                "brain --root /other",
+            ),
+            // Removing tokens between a bare `-w`/`--worktree` and a value-shaped word guards the
+            // worktree flag with `--worktree=` so clap does not rebind the neighbour as its name.
+            (
+                "remove fast between bare -w and prompt guards worktree",
+                "brain -w --fast fix",
+                Slot::Fast,
+                None,
+                "brain --worktree= fix",
+            ),
+            (
+                "remove fast between bare --worktree and prompt guards worktree",
+                "brain --worktree --fast fix",
+                Slot::Fast,
+                None,
+                "brain --worktree= fix",
+            ),
+            (
+                "empty flag-slot value between bare -w and prompt guards worktree",
+                "brain -w --fast fix",
+                Slot::Fast,
+                Some(""),
+                "brain --worktree= fix",
+            ),
+            (
+                "remove model between bare -w and prompt guards worktree",
+                "brain -w --model opus fix",
+                Slot::Model,
+                None,
+                "brain --worktree= fix",
+            ),
+            (
+                "remove tier between bare -w and prompt guards worktree",
+                "brain -w --tier senior fix",
+                Slot::Tier,
+                None,
+                "brain --worktree= fix",
+            ),
+            (
+                "remove harness between bare -w and prompt guards worktree",
+                "brain -w --harness claude fix",
+                Slot::Harness,
+                None,
+                "brain --worktree= fix",
+            ),
+            (
+                "remove effort between bare -w and prompt guards worktree",
+                "brain -w --effort high fix",
+                Slot::Effort,
+                None,
+                "brain --worktree= fix",
+            ),
+            (
+                "remove mode between bare -w and prompt guards worktree",
+                "brain -w --yolo fix",
+                Slot::Mode,
+                None,
+                "brain --worktree= fix",
+            ),
+            (
+                "remove placement between bare -w and prompt guards worktree",
+                "brain -w --new-tab fix",
+                Slot::Placement,
+                None,
+                "brain --worktree= fix",
+            ),
+            (
+                "remove background between bare -w and prompt guards worktree",
+                "brain -w --bg fix",
+                Slot::Background,
+                None,
+                "brain --worktree= fix",
+            ),
+            (
+                "remove name between bare -w and prompt guards worktree",
+                "brain -w -n lead fix",
+                Slot::Name,
+                None,
+                "brain --worktree= fix",
+            ),
+            (
+                "duplicate model removal on replace between bare -w and prompt guards worktree",
+                "brain --model opus -w --model sonnet fix",
+                Slot::Model,
+                Some("neon"),
+                "brain --model neon --worktree= fix",
+            ),
+            (
+                "duplicate mode removal on replace between bare --worktree and prompt guards worktree",
+                "brain --ask --worktree --yolo fix",
+                Slot::Mode,
+                Some("--auto-approve"),
+                "brain --auto-approve --worktree= fix",
+            ),
+            (
+                "remove fast between bare -w and standalone backslash leaves -w bare",
+                "brain -w --fast \\",
+                Slot::Fast,
+                None,
+                "brain -w \\",
+            ),
+            (
+                "remove fast between bare -w and surviving flag leaves -w bare",
+                "brain -w --fast --bg fix",
+                Slot::Fast,
+                None,
+                "brain -w --bg fix",
+            ),
+            (
+                "remove fast between named -w and prompt leaves -w untouched",
+                "brain -w feat --fast fix",
+                Slot::Fast,
+                None,
+                "brain -w feat fix",
+            ),
+            (
+                "remove fast between bare -w and passthrough leaves -w bare",
+                "brain -w --fast -- --verbose",
+                Slot::Fast,
+                None,
+                "brain -w -- --verbose",
+            ),
+        ];
+
+        let actual: Vec<(&str, String)> = cases
+            .iter()
+            .map(|(label, query, slot, value, _)| (*label, set_flag(query, *slot, *value)))
+            .collect();
+        let expected: Vec<(&str, String)> = cases
+            .iter()
+            .map(|(label, _, _, _, expected)| (*label, (*expected).to_owned()))
+            .collect();
+        assert_eq!(actual, expected);
+
+        // Pin that the `--worktree=` guard parses back as generated worktree + preserved prompt.
+        let guarded = parse_ready(&set_flag(
             "brain -w feat --from-trunk 'fix auth'",
             Slot::Place,
             Some("-w"),
-            "brain --worktree= 'fix auth'",
-        ),
-        (
-            "place bare -w guard is idempotent on --worktree=",
-            "brain --worktree= 'fix auth'",
-            Slot::Place,
-            Some("-w"),
-            "brain --worktree= 'fix auth'",
-        ),
-        (
-            "place -w consumes lone hyphen value like clap",
-            "brain -w - --bg",
-            Slot::Place,
-            Some("-w feat"),
-            "brain -w feat --bg",
-        ),
-        (
-            "place empty flag string removes slot cleanly",
-            "brain -w feat --bg",
-            Slot::Place,
-            Some(""),
-            "brain --bg",
-        ),
-        (
-            "place empty flag string on absent slot is no-op",
-            "brain",
-            Slot::Place,
-            Some("   "),
-            "brain",
-        ),
-        // Placement flag slot (`--new-tab`, `--new-pane`).
-        (
-            "placement switch new-tab to new-pane",
-            "brain --new-tab --bg",
-            Slot::Placement,
-            Some("--new-pane"),
-            "brain --new-pane --bg",
-        ),
-        (
-            "placement remove new-pane",
-            "brain --new-pane",
-            Slot::Placement,
-            None,
-            "brain",
-        ),
-        // Background flag slot (`--bg`).
-        (
-            "background append",
-            "brain --model opus",
-            Slot::Background,
-            Some("--bg"),
-            "brain --model opus --bg",
-        ),
-        (
-            "background remove",
-            "brain --bg --model opus",
-            Slot::Background,
-            None,
-            "brain --model opus",
-        ),
-        // Name value slot (`-n`, `--name`, attached, equals, quoting).
-        (
-            "name -n replace",
-            "brain -n old --bg",
-            Slot::Name,
-            Some("lead"),
-            "brain -n lead --bg",
-        ),
-        (
-            "name --name=old replace with spaces",
-            "brain --name=old --bg",
-            Slot::Name,
-            Some("my agent"),
-            "brain -n 'my agent' --bg",
-        ),
-        (
-            "name attached -nold replace with hyphen value",
-            "brain -nold --bg",
-            Slot::Name,
-            Some("-x"),
-            "brain --name=-x --bg",
-        ),
-        (
-            "name -n=old remove",
-            "brain -n=old --bg",
-            Slot::Name,
-            None,
-            "brain --bg",
-        ),
-        // Prompt value slot and the first-positional spec rule (`--model neon fix` vs `brain
-        // fix`).
-        (
-            "positional prompt after filter word replaced in place",
-            "brain fix --bg",
-            Slot::Prompt,
-            Some("fix auth"),
-            "brain --prompt 'fix auth' --bg",
-        ),
-        (
-            "quoted positional prompt replaced in place",
-            "brain 'fix auth' --bg",
-            Slot::Prompt,
-            Some("new task"),
-            "brain --prompt 'new task' --bg",
-        ),
-        (
-            "filter word alone is never a prompt on set",
-            "brain",
-            Slot::Prompt,
-            Some("fix auth"),
-            "brain --prompt 'fix auth'",
-        ),
-        (
-            "filter word alone is never a prompt on remove",
-            "brain",
-            Slot::Prompt,
-            None,
-            "brain",
-        ),
-        (
-            "flag-first query keeps first positional as spec on set",
-            "--model neon fix",
-            Slot::Prompt,
-            Some("new task"),
-            "--model neon fix --prompt 'new task'",
-        ),
-        (
-            "flag-first query keeps first positional as spec on remove",
-            "--model neon fix",
-            Slot::Prompt,
-            None,
-            "--model neon fix",
-        ),
-        (
-            "flag-first unprefixed query keeps first positional as spec",
-            "--model opus fix",
-            Slot::Prompt,
-            Some("new"),
-            "--model opus fix --prompt new",
-        ),
-        (
-            "flag-first query replaces second positional as prompt",
-            "--model neon brain fix",
-            Slot::Prompt,
-            Some("new task"),
-            "--model neon brain --prompt 'new task'",
-        ),
-        (
-            "prompt flag with hyphen value consumed as prompt value",
-            "brain --prompt -x --model opus",
-            Slot::Prompt,
-            Some("hi"),
-            "brain --prompt hi --model opus",
-        ),
-        (
-            "prompt flag consumes -- as value, not passthrough separator",
-            "brain --prompt -- --model opus",
-            Slot::Model,
-            Some("neon"),
-            "brain --prompt -- --model neon",
-        ),
-        (
-            "prompt flag consumes --model as value, not Model slot",
-            "brain --prompt --model",
-            Slot::Model,
-            Some("neon"),
-            "brain --prompt --model --model neon",
-        ),
-        (
-            "prompt equals replace with leading hyphen",
-            "brain --prompt=old",
-            Slot::Prompt,
-            Some("-x is broken"),
-            "brain --prompt='-x is broken'",
-        ),
-        // Optional `rimz agents [launch]` prefix.
-        (
-            "full prefix replace model",
-            "rimz agents launch brain --model opus",
-            Slot::Model,
-            Some("neon"),
-            "rimz agents launch brain --model neon",
-        ),
-        (
-            "short prefix replace positional prompt",
-            "rimz agents brain fix",
-            Slot::Prompt,
-            Some("new"),
-            "rimz agents brain --prompt new",
-        ),
-        (
-            "full prefix flag-first keeps first positional as spec",
-            "rimz agents launch --model opus fix",
-            Slot::Prompt,
-            Some("new"),
-            "rimz agents launch --model opus fix --prompt new",
-        ),
-        (
-            "full prefix flag-first replaces second positional as prompt",
-            "rimz agents launch --model opus brain fix",
-            Slot::Prompt,
-            Some("new"),
-            "rimz agents launch --model opus brain --prompt new",
-        ),
-        (
-            "full prefix remove model leaves prefix intact",
-            "rimz agents launch --model opus",
-            Slot::Model,
-            None,
-            "rimz agents launch",
-        ),
-        (
-            "full prefix spec named launch is never a prompt",
-            "rimz agents launch launch",
-            Slot::Prompt,
-            None,
-            "rimz agents launch launch",
-        ),
-        // Pending queries (value pending, open quote, trailing flag prefix).
-        (
-            "pending value flag replaced in place",
-            "brain --model",
-            Slot::Model,
-            Some("neon"),
-            "brain --model neon",
-        ),
-        (
-            "pending value flag removed",
-            "brain --model",
-            Slot::Model,
-            None,
-            "brain",
-        ),
-        (
-            "pending value flag kept at tail when appending another slot",
-            "brain --model",
-            Slot::Effort,
-            Some("high"),
-            "brain --effort high --model",
-        ),
-        (
-            "pending prompt flag kept at tail so it does not swallow appended flag",
-            "brain --prompt",
-            Slot::Model,
-            Some("neon"),
-            "brain --model neon --prompt",
-        ),
-        (
-            "pending equals value flag replaced in place",
-            "brain --model=",
-            Slot::Model,
-            Some("neon"),
-            "brain --model neon",
-        ),
-        (
-            "open quote elsewhere preserved on replace",
-            "brain --model opus --prompt 'unclosed",
-            Slot::Model,
-            Some("neon"),
-            "brain --model neon --prompt 'unclosed",
-        ),
-        (
-            "open quote kept at tail when appending another slot",
-            "brain --prompt 'unclosed",
-            Slot::Model,
-            Some("neon"),
-            "brain --model neon --prompt 'unclosed",
-        ),
-        (
-            "open quote on target slot replaced cleanly",
-            "brain --model 'unclosed",
-            Slot::Model,
-            Some("neon"),
-            "brain --model neon",
-        ),
-        (
-            "strict flag prefix preserved when appending",
-            "brain --mod",
-            Slot::Model,
-            Some("neon"),
-            "brain --mod --model neon",
-        ),
-        (
-            "lone hyphen is not treated as positional prompt",
-            "brain -",
-            Slot::Prompt,
-            Some("hi"),
-            "brain - --prompt hi",
-        ),
-        (
-            "mid-query lone hyphen preserved when setting prompt",
-            "brain - --bg",
-            Slot::Prompt,
-            Some("fix"),
-            "brain - --bg --prompt fix",
-        ),
-        // Erroring queries (unknown flag, conflicts, missing req, trailing backslash, missing
-        // val).
-        (
-            "unknown flag preserved on append",
-            "brain --modle neon",
-            Slot::Model,
-            Some("opus"),
-            "brain --modle neon --model opus",
-        ),
-        (
-            "conflicting mode flags collapsed into first position",
-            "brain --ask --effort high --yolo",
-            Slot::Mode,
-            Some("--auto-approve"),
-            "brain --auto-approve --effort high",
-        ),
-        (
-            "conflicting fast flags collapsed",
-            "brain --fast --no-fast",
-            Slot::Fast,
-            Some("--fast"),
-            "brain --fast",
-        ),
-        (
-            "lonely --from-trunk replaced with full place",
-            "brain --from-trunk",
-            Slot::Place,
-            Some("-w feat --from-trunk"),
-            "brain -w feat --from-trunk",
-        ),
-        (
-            "trailing backslash preserved on replace",
-            "brain --model opus \\",
-            Slot::Model,
-            Some("neon"),
-            "brain --model neon \\",
-        ),
-        (
-            "standalone trailing backslash preserved on append",
-            "brain \\",
-            Slot::Model,
-            Some("neon"),
-            "brain --model neon \\",
-        ),
-        (
-            "standalone trailing backslash is not mistaken for positional prompt",
-            "brain \\",
-            Slot::Prompt,
-            None,
-            "brain \\",
-        ),
-        (
-            "missing value before passthrough replaced cleanly",
-            "brain --model -- --model opus",
-            Slot::Model,
-            Some("neon"),
-            "brain --model neon -- --model opus",
-        ),
-        // Duplicates: first replaced in place, rest removed; all removed on None.
-        (
-            "duplicate model replaced at first and second removed",
-            "brain --model opus --effort high --model sonnet",
-            Slot::Model,
-            Some("neon"),
-            "brain --model neon --effort high",
-        ),
-        (
-            "duplicate model all removed",
-            "brain --model opus --effort high --model sonnet",
-            Slot::Model,
-            None,
-            "brain --effort high",
-        ),
-        (
-            "positional and flag prompt collapsed at first",
-            "brain fix --effort high --prompt hi",
-            Slot::Prompt,
-            Some("new"),
-            "brain --prompt new --effort high",
-        ),
-        (
-            "extra bare words untouched when editing another slot",
-            "brain fix the footer",
-            Slot::Model,
-            Some("neon"),
-            "brain fix the footer --model neon",
-        ),
-        (
-            "extra bare words collapsed when setting prompt",
-            "brain fix the footer",
-            Slot::Prompt,
-            Some("fix the footer"),
-            "brain --prompt 'fix the footer'",
-        ),
-        (
-            "line continuation before flag preserved on replace",
-            "brain \\\n--model opus",
-            Slot::Model,
-            Some("neon"),
-            "brain \\\n--model neon",
-        ),
-        (
-            "line continuation before flag removed cleanly without dangling backslash",
-            "brain \\\n--model opus",
-            Slot::Model,
-            None,
-            "brain",
-        ),
-        (
-            "multibyte UTF-8 outside slot preserved verbatim",
-            "brain 'café' --model opus",
-            Slot::Model,
-            Some("neon"),
-            "brain 'café' --model neon",
-        ),
-        // Quoting: brackets, leading hyphen, multiline control chars, empty value.
-        (
-            "model quoting brackets",
-            "brain",
-            Slot::Model,
-            Some("opus[1m]"),
-            "brain --model 'opus[1m]'",
-        ),
-        (
-            "model quoting leading hyphen",
-            "brain",
-            Slot::Model,
-            Some("-x"),
-            "brain --model=-x",
-        ),
-        (
-            "prompt quoting multiline and apostrophe",
-            "brain",
-            Slot::Prompt,
-            Some("it's\nmultiline"),
-            "brain --prompt $'it\\'s\\nmultiline'",
-        ),
-        (
-            "prompt quoting empty value",
-            "brain",
-            Slot::Prompt,
-            Some(""),
-            "brain --prompt ''",
-        ),
-        // Unmodelled flags taking values are not mistaken for positional prompt, while
-        // require_equals flags like `--report` do not consume the following positional prompt.
-        (
-            "unmodelled value flags skipped and prompt after --report replaced",
-            "brain --budget 5.123 --description 'check #1' --report fix",
-            Slot::Prompt,
-            Some("new"),
-            "brain --budget 5.123 --description 'check #1' --report --prompt new",
-        ),
-        (
-            "global flag value is not mistaken for positional prompt",
-            "brain --root /other",
-            Slot::Prompt,
-            None,
-            "brain --root /other",
-        ),
-        // Removing tokens between a bare `-w`/`--worktree` and a value-shaped word guards the
-        // worktree flag with `--worktree=` so clap does not rebind the neighbour as its name.
-        (
-            "remove fast between bare -w and prompt guards worktree",
-            "brain -w --fast fix",
-            Slot::Fast,
-            None,
-            "brain --worktree= fix",
-        ),
-        (
-            "remove fast between bare --worktree and prompt guards worktree",
-            "brain --worktree --fast fix",
-            Slot::Fast,
-            None,
-            "brain --worktree= fix",
-        ),
-        (
-            "empty flag-slot value between bare -w and prompt guards worktree",
-            "brain -w --fast fix",
-            Slot::Fast,
-            Some(""),
-            "brain --worktree= fix",
-        ),
-        (
-            "remove model between bare -w and prompt guards worktree",
-            "brain -w --model opus fix",
-            Slot::Model,
-            None,
-            "brain --worktree= fix",
-        ),
-        (
-            "remove tier between bare -w and prompt guards worktree",
-            "brain -w --tier senior fix",
-            Slot::Tier,
-            None,
-            "brain --worktree= fix",
-        ),
-        (
-            "remove harness between bare -w and prompt guards worktree",
-            "brain -w --harness claude fix",
-            Slot::Harness,
-            None,
-            "brain --worktree= fix",
-        ),
-        (
-            "remove effort between bare -w and prompt guards worktree",
-            "brain -w --effort high fix",
-            Slot::Effort,
-            None,
-            "brain --worktree= fix",
-        ),
-        (
-            "remove mode between bare -w and prompt guards worktree",
-            "brain -w --yolo fix",
-            Slot::Mode,
-            None,
-            "brain --worktree= fix",
-        ),
-        (
-            "remove placement between bare -w and prompt guards worktree",
-            "brain -w --new-tab fix",
-            Slot::Placement,
-            None,
-            "brain --worktree= fix",
-        ),
-        (
-            "remove background between bare -w and prompt guards worktree",
-            "brain -w --bg fix",
-            Slot::Background,
-            None,
-            "brain --worktree= fix",
-        ),
-        (
-            "remove name between bare -w and prompt guards worktree",
-            "brain -w -n lead fix",
-            Slot::Name,
-            None,
-            "brain --worktree= fix",
-        ),
-        (
-            "duplicate model removal on replace between bare -w and prompt guards worktree",
-            "brain --model opus -w --model sonnet fix",
-            Slot::Model,
-            Some("neon"),
-            "brain --model neon --worktree= fix",
-        ),
-        (
-            "duplicate mode removal on replace between bare --worktree and prompt guards worktree",
-            "brain --ask --worktree --yolo fix",
-            Slot::Mode,
-            Some("--auto-approve"),
-            "brain --auto-approve --worktree= fix",
-        ),
-        (
-            "remove fast between bare -w and standalone backslash leaves -w bare",
-            "brain -w --fast \\",
-            Slot::Fast,
-            None,
-            "brain -w \\",
-        ),
-        (
-            "remove fast between bare -w and surviving flag leaves -w bare",
-            "brain -w --fast --bg fix",
-            Slot::Fast,
-            None,
-            "brain -w --bg fix",
-        ),
-        (
-            "remove fast between named -w and prompt leaves -w untouched",
-            "brain -w feat --fast fix",
-            Slot::Fast,
-            None,
-            "brain -w feat fix",
-        ),
-        (
-            "remove fast between bare -w and passthrough leaves -w bare",
-            "brain -w --fast -- --verbose",
-            Slot::Fast,
-            None,
-            "brain -w -- --verbose",
-        ),
+        ));
+        let guarded_slots = guarded.slots();
+        assert_eq!(
+            guarded_slots.place,
+            Some(DraftPlace::Worktree {
+                name: "",
+                from_trunk: false,
+            })
+        );
+        assert_eq!(guarded_slots.prompt, Some("fix auth"));
+    }
+
+    #[derive(Clone, Debug)]
+    struct PropChunk {
+        raw: &'static str,
+        slot: Option<Slot>,
+    }
+
+    const PROP_CHUNKS: &[PropChunk] = &[
+        PropChunk {
+            raw: "--model opus",
+            slot: Some(Slot::Model),
+        },
+        PropChunk {
+            raw: "--model=sonnet",
+            slot: Some(Slot::Model),
+        },
+        PropChunk {
+            raw: "--model 'opus[1m]'",
+            slot: Some(Slot::Model),
+        },
+        PropChunk {
+            raw: "--tier senior",
+            slot: Some(Slot::Tier),
+        },
+        PropChunk {
+            raw: "--harness claude",
+            slot: Some(Slot::Harness),
+        },
+        PropChunk {
+            raw: "--effort high",
+            slot: Some(Slot::Effort),
+        },
+        PropChunk {
+            raw: "--effort=low",
+            slot: Some(Slot::Effort),
+        },
+        PropChunk {
+            raw: "--fast",
+            slot: Some(Slot::Fast),
+        },
+        PropChunk {
+            raw: "--no-fast",
+            slot: Some(Slot::Fast),
+        },
+        PropChunk {
+            raw: "--ask",
+            slot: Some(Slot::Mode),
+        },
+        PropChunk {
+            raw: "--auto-approve",
+            slot: Some(Slot::Mode),
+        },
+        PropChunk {
+            raw: "--yolo",
+            slot: Some(Slot::Mode),
+        },
+        PropChunk {
+            raw: "-w",
+            slot: Some(Slot::Place),
+        },
+        PropChunk {
+            raw: "-w feat",
+            slot: Some(Slot::Place),
+        },
+        PropChunk {
+            raw: "--worktree=alt",
+            slot: Some(Slot::Place),
+        },
+        PropChunk {
+            raw: "--from-trunk",
+            slot: Some(Slot::Place),
+        },
+        PropChunk {
+            raw: "--cwd '/tmp/my dir'",
+            slot: Some(Slot::Place),
+        },
+        PropChunk {
+            raw: "--new-tab",
+            slot: Some(Slot::Placement),
+        },
+        PropChunk {
+            raw: "--new-pane",
+            slot: Some(Slot::Placement),
+        },
+        PropChunk {
+            raw: "--bg",
+            slot: Some(Slot::Background),
+        },
+        PropChunk {
+            raw: "-n lead",
+            slot: Some(Slot::Name),
+        },
+        PropChunk {
+            raw: "--name=scout",
+            slot: Some(Slot::Name),
+        },
+        PropChunk {
+            raw: "--prompt 'fix auth'",
+            slot: Some(Slot::Prompt),
+        },
+        PropChunk {
+            raw: "--prompt=-x",
+            slot: Some(Slot::Prompt),
+        },
+        PropChunk {
+            raw: "'hello world'",
+            slot: Some(Slot::Prompt),
+        },
+        PropChunk {
+            raw: "--budget 5.123",
+            slot: None,
+        },
+        PropChunk {
+            raw: "--existing",
+            slot: None,
+        },
+        PropChunk {
+            raw: "--description 'check #1'",
+            slot: None,
+        },
+        PropChunk {
+            raw: "--report",
+            slot: None,
+        },
+        PropChunk {
+            raw: "--modle",
+            slot: None,
+        },
     ];
 
-    let actual: Vec<(&str, String)> = cases
-        .iter()
-        .map(|(label, query, slot, value, _)| (*label, set_flag(query, *slot, *value)))
-        .collect();
-    let expected: Vec<(&str, String)> = cases
-        .iter()
-        .map(|(label, _, _, _, expected)| (*label, (*expected).to_owned()))
-        .collect();
-    assert_eq!(actual, expected);
+    fn arb_slot_and_value() -> impl Strategy<Value = (Slot, Option<&'static str>)> {
+        prop_oneof![
+            Just((Slot::Model, None)),
+            Just((Slot::Model, Some("neon"))),
+            Just((Slot::Model, Some("opus[1m]"))),
+            Just((Slot::Model, Some("-x"))),
+            Just((Slot::Tier, None)),
+            Just((Slot::Tier, Some("senior"))),
+            Just((Slot::Harness, None)),
+            Just((Slot::Harness, Some("claude"))),
+            Just((Slot::Harness, Some("agy"))),
+            Just((Slot::Effort, None)),
+            Just((Slot::Effort, Some("high"))),
+            Just((Slot::Effort, Some("-y"))),
+            Just((Slot::Fast, None)),
+            Just((Slot::Fast, Some("--fast"))),
+            Just((Slot::Fast, Some("--no-fast"))),
+            Just((Slot::Mode, None)),
+            Just((Slot::Mode, Some("--ask"))),
+            Just((Slot::Mode, Some("--auto-approve"))),
+            Just((Slot::Mode, Some("--yolo"))),
+            Just((Slot::Place, None)),
+            Just((Slot::Place, Some("-w"))),
+            Just((Slot::Place, Some("-w palette-m --from-trunk"))),
+            Just((Slot::Place, Some("--cwd '/tmp/my dir'"))),
+            Just((Slot::Placement, None)),
+            Just((Slot::Placement, Some("--new-tab"))),
+            Just((Slot::Placement, Some("--new-pane"))),
+            Just((Slot::Background, None)),
+            Just((Slot::Background, Some("--bg"))),
+            Just((Slot::Name, None)),
+            Just((Slot::Name, Some("lead"))),
+            Just((Slot::Name, Some("my agent"))),
+            Just((Slot::Name, Some("-x"))),
+            Just((Slot::Prompt, None)),
+            Just((Slot::Prompt, Some("fix auth"))),
+            Just((Slot::Prompt, Some("-x is broken"))),
+            Just((Slot::Prompt, Some("line1\nline2"))),
+        ]
+    }
 
-    // Pin that the `--worktree=` guard parses back as generated worktree + preserved prompt.
-    let guarded = parse_ready(&set_flag(
-        "brain -w feat --from-trunk 'fix auth'",
-        Slot::Place,
-        Some("-w"),
-    ));
-    let guarded_slots = guarded.slots();
-    assert_eq!(
-        guarded_slots.place,
-        Some(DraftPlace::Worktree {
-            name: "",
-            from_trunk: false,
-        })
-    );
-    assert_eq!(guarded_slots.prompt, Some("fix auth"));
-}
-
-#[derive(Clone, Debug)]
-struct PropChunk {
-    raw: &'static str,
-    slot: Option<Slot>,
-}
-
-const PROP_CHUNKS: &[PropChunk] = &[
-    PropChunk {
-        raw: "--model opus",
-        slot: Some(Slot::Model),
-    },
-    PropChunk {
-        raw: "--model=sonnet",
-        slot: Some(Slot::Model),
-    },
-    PropChunk {
-        raw: "--model 'opus[1m]'",
-        slot: Some(Slot::Model),
-    },
-    PropChunk {
-        raw: "--tier senior",
-        slot: Some(Slot::Tier),
-    },
-    PropChunk {
-        raw: "--harness claude",
-        slot: Some(Slot::Harness),
-    },
-    PropChunk {
-        raw: "--effort high",
-        slot: Some(Slot::Effort),
-    },
-    PropChunk {
-        raw: "--effort=low",
-        slot: Some(Slot::Effort),
-    },
-    PropChunk {
-        raw: "--fast",
-        slot: Some(Slot::Fast),
-    },
-    PropChunk {
-        raw: "--no-fast",
-        slot: Some(Slot::Fast),
-    },
-    PropChunk {
-        raw: "--ask",
-        slot: Some(Slot::Mode),
-    },
-    PropChunk {
-        raw: "--auto-approve",
-        slot: Some(Slot::Mode),
-    },
-    PropChunk {
-        raw: "--yolo",
-        slot: Some(Slot::Mode),
-    },
-    PropChunk {
-        raw: "-w",
-        slot: Some(Slot::Place),
-    },
-    PropChunk {
-        raw: "-w feat",
-        slot: Some(Slot::Place),
-    },
-    PropChunk {
-        raw: "--worktree=alt",
-        slot: Some(Slot::Place),
-    },
-    PropChunk {
-        raw: "--from-trunk",
-        slot: Some(Slot::Place),
-    },
-    PropChunk {
-        raw: "--cwd '/tmp/my dir'",
-        slot: Some(Slot::Place),
-    },
-    PropChunk {
-        raw: "--new-tab",
-        slot: Some(Slot::Placement),
-    },
-    PropChunk {
-        raw: "--new-pane",
-        slot: Some(Slot::Placement),
-    },
-    PropChunk {
-        raw: "--bg",
-        slot: Some(Slot::Background),
-    },
-    PropChunk {
-        raw: "-n lead",
-        slot: Some(Slot::Name),
-    },
-    PropChunk {
-        raw: "--name=scout",
-        slot: Some(Slot::Name),
-    },
-    PropChunk {
-        raw: "--prompt 'fix auth'",
-        slot: Some(Slot::Prompt),
-    },
-    PropChunk {
-        raw: "--prompt=-x",
-        slot: Some(Slot::Prompt),
-    },
-    PropChunk {
-        raw: "'hello world'",
-        slot: Some(Slot::Prompt),
-    },
-    PropChunk {
-        raw: "--budget 5.123",
-        slot: None,
-    },
-    PropChunk {
-        raw: "--existing",
-        slot: None,
-    },
-    PropChunk {
-        raw: "--description 'check #1'",
-        slot: None,
-    },
-    PropChunk {
-        raw: "--report",
-        slot: None,
-    },
-    PropChunk {
-        raw: "--modle",
-        slot: None,
-    },
-];
-
-fn arb_slot_and_value() -> impl Strategy<Value = (Slot, Option<&'static str>)> {
-    prop_oneof![
-        Just((Slot::Model, None)),
-        Just((Slot::Model, Some("neon"))),
-        Just((Slot::Model, Some("opus[1m]"))),
-        Just((Slot::Model, Some("-x"))),
-        Just((Slot::Tier, None)),
-        Just((Slot::Tier, Some("senior"))),
-        Just((Slot::Harness, None)),
-        Just((Slot::Harness, Some("claude"))),
-        Just((Slot::Harness, Some("agy"))),
-        Just((Slot::Effort, None)),
-        Just((Slot::Effort, Some("high"))),
-        Just((Slot::Effort, Some("-y"))),
-        Just((Slot::Fast, None)),
-        Just((Slot::Fast, Some("--fast"))),
-        Just((Slot::Fast, Some("--no-fast"))),
-        Just((Slot::Mode, None)),
-        Just((Slot::Mode, Some("--ask"))),
-        Just((Slot::Mode, Some("--auto-approve"))),
-        Just((Slot::Mode, Some("--yolo"))),
-        Just((Slot::Place, None)),
-        Just((Slot::Place, Some("-w"))),
-        Just((Slot::Place, Some("-w palette-m --from-trunk"))),
-        Just((Slot::Place, Some("--cwd '/tmp/my dir'"))),
-        Just((Slot::Placement, None)),
-        Just((Slot::Placement, Some("--new-tab"))),
-        Just((Slot::Placement, Some("--new-pane"))),
-        Just((Slot::Background, None)),
-        Just((Slot::Background, Some("--bg"))),
-        Just((Slot::Name, None)),
-        Just((Slot::Name, Some("lead"))),
-        Just((Slot::Name, Some("my agent"))),
-        Just((Slot::Name, Some("-x"))),
-        Just((Slot::Prompt, None)),
-        Just((Slot::Prompt, Some("fix auth"))),
-        Just((Slot::Prompt, Some("-x is broken"))),
-        Just((Slot::Prompt, Some("line1\nline2"))),
-    ]
-}
-
-fn find_bounded(haystack: &str, from: usize, unit: &str) -> Option<(usize, usize)> {
-    let mut offset = from;
-    while let Some(rel) = haystack[offset..].find(unit) {
-        let start = offset + rel;
-        let end = start + unit.len();
-        let left_ok = start == 0 || haystack[..start].ends_with(char::is_whitespace);
-        let right_ok = end == haystack.len() || haystack[end..].starts_with(char::is_whitespace);
-        if left_ok && right_ok {
-            return Some((start, end));
+    fn find_bounded(haystack: &str, from: usize, unit: &str) -> Option<(usize, usize)> {
+        let mut offset = from;
+        while let Some(rel) = haystack[offset..].find(unit) {
+            let start = offset + rel;
+            let end = start + unit.len();
+            let left_ok = start == 0 || haystack[..start].ends_with(char::is_whitespace);
+            let right_ok =
+                end == haystack.len() || haystack[end..].starts_with(char::is_whitespace);
+            if left_ok && right_ok {
+                return Some((start, end));
+            }
+            offset = start + 1;
+            while offset < haystack.len() && !haystack.is_char_boundary(offset) {
+                offset += 1;
+            }
         }
-        offset = start + 1;
-        while offset < haystack.len() && !haystack.is_char_boundary(offset) {
-            offset += 1;
+        None
+    }
+
+    fn expected_only_slot(slot: Slot, value: &str) -> OwnedSlots {
+        let mut expected = OwnedSlots::brainstormer();
+        match (slot, value) {
+            (Slot::Model, v) => expected.model = Some(v.to_owned()),
+            (Slot::Tier, "senior") => expected.tier = Some(ModelTier::Senior),
+            (Slot::Harness, raw) => expected.harness = Some(resolve_harness(raw).unwrap()),
+            (Slot::Effort, v) => expected.effort = Some(v.to_owned()),
+            (Slot::Fast, "--fast") => expected.fast = Some(true),
+            (Slot::Fast, "--no-fast") => expected.fast = Some(false),
+            (Slot::Mode, "--ask") => expected.mode = Some(PermissionMode::Ask),
+            (Slot::Mode, "--auto-approve") => expected.mode = Some(PermissionMode::AutoApprove),
+            (Slot::Mode, "--yolo") => expected.mode = Some(PermissionMode::Yolo),
+            (Slot::Place, "-w") => {
+                expected.place = Some(OwnedPlace::Worktree {
+                    name: String::new(),
+                    from_trunk: false,
+                });
+            }
+            (Slot::Place, "-w palette-m --from-trunk") => {
+                expected.place = Some(OwnedPlace::Worktree {
+                    name: "palette-m".to_owned(),
+                    from_trunk: true,
+                });
+            }
+            (Slot::Place, "--cwd '/tmp/my dir'") => {
+                expected.place = Some(OwnedPlace::Cwd(PathBuf::from("/tmp/my dir")));
+            }
+            (Slot::Placement, "--new-tab") => expected.placement = Some(Placement::NewTab),
+            (Slot::Placement, "--new-pane") => expected.placement = Some(Placement::NewPane),
+            (Slot::Background, "--bg") => expected.bg = true,
+            (Slot::Name, v) => expected.name = Some(v.to_owned()),
+            (Slot::Prompt, v) => expected.prompt = Some(v.to_owned()),
+            other => panic!("unexpected (slot, value) in test generator: {other:?}"),
+        }
+        expected
+    }
+
+    fn assert_slot_reads_back(slots: DraftSlots<'_>, slot: Slot, value: Option<&str>) {
+        let actual = OwnedSlots::from_borrowed(slots);
+        let expected = value.map_or_else(OwnedSlots::brainstormer, |v| expected_only_slot(slot, v));
+        match slot {
+            Slot::Model => assert_eq!(actual.model, expected.model),
+            Slot::Tier => assert_eq!(actual.tier, expected.tier),
+            Slot::Harness => assert_eq!(actual.harness, expected.harness),
+            Slot::Effort => assert_eq!(actual.effort, expected.effort),
+            Slot::Fast => assert_eq!(actual.fast, expected.fast),
+            Slot::Mode => assert_eq!(actual.mode, expected.mode),
+            Slot::Place => assert_eq!(actual.place, expected.place),
+            Slot::Placement => assert_eq!(actual.placement, expected.placement),
+            Slot::Background => assert_eq!(actual.bg, expected.bg),
+            Slot::Name => assert_eq!(actual.name, expected.name),
+            Slot::Prompt => assert_eq!(actual.prompt, expected.prompt),
         }
     }
-    None
-}
 
-fn expected_only_slot(slot: Slot, value: &str) -> OwnedSlots {
-    let mut expected = OwnedSlots::brainstormer();
-    match (slot, value) {
-        (Slot::Model, v) => expected.model = Some(v.to_owned()),
-        (Slot::Tier, "senior") => expected.tier = Some(ModelTier::Senior),
-        (Slot::Harness, raw) => expected.harness = Some(resolve_harness(raw).unwrap()),
-        (Slot::Effort, v) => expected.effort = Some(v.to_owned()),
-        (Slot::Fast, "--fast") => expected.fast = Some(true),
-        (Slot::Fast, "--no-fast") => expected.fast = Some(false),
-        (Slot::Mode, "--ask") => expected.mode = Some(PermissionMode::Ask),
-        (Slot::Mode, "--auto-approve") => expected.mode = Some(PermissionMode::AutoApprove),
-        (Slot::Mode, "--yolo") => expected.mode = Some(PermissionMode::Yolo),
-        (Slot::Place, "-w") => {
-            expected.place = Some(OwnedPlace::Worktree {
-                name: String::new(),
-                from_trunk: false,
-            });
-        }
-        (Slot::Place, "-w palette-m --from-trunk") => {
-            expected.place = Some(OwnedPlace::Worktree {
-                name: "palette-m".to_owned(),
-                from_trunk: true,
-            });
-        }
-        (Slot::Place, "--cwd '/tmp/my dir'") => {
-            expected.place = Some(OwnedPlace::Cwd(PathBuf::from("/tmp/my dir")));
-        }
-        (Slot::Placement, "--new-tab") => expected.placement = Some(Placement::NewTab),
-        (Slot::Placement, "--new-pane") => expected.placement = Some(Placement::NewPane),
-        (Slot::Background, "--bg") => expected.bg = true,
-        (Slot::Name, v) => expected.name = Some(v.to_owned()),
-        (Slot::Prompt, v) => expected.prompt = Some(v.to_owned()),
-        other => panic!("unexpected (slot, value) in test generator: {other:?}"),
-    }
-    expected
-}
-
-fn assert_slot_reads_back(slots: DraftSlots<'_>, slot: Slot, value: Option<&str>) {
-    let actual = OwnedSlots::from_borrowed(slots);
-    let expected = value.map_or_else(OwnedSlots::brainstormer, |v| expected_only_slot(slot, v));
-    match slot {
-        Slot::Model => assert_eq!(actual.model, expected.model),
-        Slot::Tier => assert_eq!(actual.tier, expected.tier),
-        Slot::Harness => assert_eq!(actual.harness, expected.harness),
-        Slot::Effort => assert_eq!(actual.effort, expected.effort),
-        Slot::Fast => assert_eq!(actual.fast, expected.fast),
-        Slot::Mode => assert_eq!(actual.mode, expected.mode),
-        Slot::Place => assert_eq!(actual.place, expected.place),
-        Slot::Placement => assert_eq!(actual.placement, expected.placement),
-        Slot::Background => assert_eq!(actual.bg, expected.bg),
-        Slot::Name => assert_eq!(actual.name, expected.name),
-        Slot::Prompt => assert_eq!(actual.prompt, expected.prompt),
-    }
-}
-
-proptest! {
-    #[test]
-    fn set_flag_preserves_outside_bytes_is_idempotent_and_round_trips_slots(
-        lead_ws in prop_oneof![Just(""), Just(" "), Just("  ")],
-        prefix in prop_oneof![Just(None), Just(Some("rimz agents")), Just(Some("rimz agents launch"))],
-        spec in prop_oneof![Just(None), Just(Some("brainstormer")), Just(Some("lead"))],
-        body_indices in proptest::collection::vec(0..PROP_CHUNKS.len(), 0..=7),
-        seps in proptest::collection::vec(prop_oneof![Just(" "), Just("  "), Just("\t")], 10..=12),
-        passthrough in prop_oneof![
-            Just(None),
-            Just(Some("-- --model decoy --bg 'two words'")),
-            Just(Some("-- -v")),
-        ],
-        trail_ws in prop_oneof![Just(""), Just(" ")],
-        (slot, value) in arb_slot_and_value(),
-    ) {
-        // Assemble ground-truth tokens so every chunk has an unambiguous role in the query:
-        // - no positional chunk when spec is absent (clap reads the first positional anywhere as
-        //   the spec, not a prompt),
-        // - no positional chunk immediately after bare `-w` (clap would read it as `-w`'s name).
-        let mut units: Vec<(Option<Slot>, &'static str)> = Vec::new();
-        if let Some(p) = prefix {
-            units.push((None, p));
-        }
-        if let Some(s) = spec {
-            units.push((None, s));
-        }
-        let mut prev_bare_worktree = false;
-        for idx in body_indices {
-            let chunk = &PROP_CHUNKS[idx];
-            let is_positional = !chunk.raw.starts_with('-');
-            if is_positional && spec.is_none() {
-                continue;
+    proptest! {
+        #[test]
+        fn set_flag_preserves_outside_bytes_is_idempotent_and_round_trips_slots(
+            lead_ws in prop_oneof![Just(""), Just(" "), Just("  ")],
+            prefix in prop_oneof![Just(None), Just(Some("rimz agents")), Just(Some("rimz agents launch"))],
+            spec in prop_oneof![Just(None), Just(Some("brainstormer")), Just(Some("lead"))],
+            body_indices in proptest::collection::vec(0..PROP_CHUNKS.len(), 0..=7),
+            seps in proptest::collection::vec(prop_oneof![Just(" "), Just("  "), Just("\t")], 10..=12),
+            passthrough in prop_oneof![
+                Just(None),
+                Just(Some("-- --model decoy --bg 'two words'")),
+                Just(Some("-- -v")),
+            ],
+            trail_ws in prop_oneof![Just(""), Just(" ")],
+            (slot, value) in arb_slot_and_value(),
+        ) {
+            // Assemble ground-truth tokens so every chunk has an unambiguous role in the query:
+            // - no positional chunk when spec is absent (clap reads the first positional anywhere
+            //   as the spec, not a prompt),
+            // - no positional chunk immediately after bare `-w` (clap would read it as `-w`'s
+            //   name).
+            let mut units: Vec<(Option<Slot>, &'static str)> = Vec::new();
+            if let Some(p) = prefix {
+                units.push((None, p));
             }
-            if is_positional && prev_bare_worktree {
-                continue;
+            if let Some(s) = spec {
+                units.push((None, s));
             }
-            units.push((chunk.slot, chunk.raw));
-            prev_bare_worktree = chunk.raw == "-w";
-        }
-        if let Some(pt) = passthrough {
-            units.push((None, pt));
-        }
-
-        let mut query = String::from(lead_ws);
-        for (i, (_, raw)) in units.iter().enumerate() {
-            if i > 0 {
-                query.push_str(seps[i % seps.len()]);
+            let mut prev_bare_worktree = false;
+            for idx in body_indices {
+                let chunk = &PROP_CHUNKS[idx];
+                let is_positional = !chunk.raw.starts_with('-');
+                if is_positional && spec.is_none() {
+                    continue;
+                }
+                if is_positional && prev_bare_worktree {
+                    continue;
+                }
+                units.push((chunk.slot, chunk.raw));
+                prev_bare_worktree = chunk.raw == "-w";
             }
-            query.push_str(raw);
-        }
-        query.push_str(trail_ws);
+            if let Some(pt) = passthrough {
+                units.push((None, pt));
+            }
 
-        let actual = set_flag(&query, slot, value);
+            let mut query = String::from(lead_ws);
+            for (i, (_, raw)) in units.iter().enumerate() {
+                if i > 0 {
+                    query.push_str(seps[i % seps.len()]);
+                }
+                query.push_str(raw);
+            }
+            query.push_str(trail_ws);
 
-        // 1. Every unit outside `slot` appears byte for byte and in order in `actual` (a bare
-        // `-w` may be spelled `--worktree=` when a cut makes it adjacent to a value-shaped word).
-        let non_slot_units: Vec<&str> = units
-            .iter()
-            .filter_map(|(unit_slot, raw)| (*unit_slot != Some(slot)).then_some(*raw))
-            .collect();
-        let mut gaps: Vec<&str> = Vec::with_capacity(non_slot_units.len() + 1);
-        let mut gap_cursor = 0;
-        for &unit in &non_slot_units {
-            let found = match (
-                find_bounded(&actual, gap_cursor, unit),
-                (unit == "-w")
-                    .then(|| find_bounded(&actual, gap_cursor, "--worktree="))
-                    .flatten(),
-            ) {
-                (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
-                (a, b) => a.or(b),
-            };
-            let Some((start, end)) = found else {
-                prop_assert!(
-                    false,
-                    "non-slot unit {:?} missing or unseparated after offset {} in actual={:?} (query={:?} slot={:?} value={:?})",
-                    unit,
-                    gap_cursor,
-                    actual,
-                    query,
-                    slot,
-                    value
-                );
-                unreachable!();
-            };
-            gaps.push(&actual[gap_cursor..start]);
-            gap_cursor = end;
-        }
-        gaps.push(&actual[gap_cursor..]);
+            let actual = set_flag(&query, slot, value);
 
-        prop_assert!(
-            actual.starts_with(lead_ws),
-            "leading whitespace altered: query={:?} actual={:?} slot={:?} value={:?}",
-            query,
-            actual,
-            slot,
-            value
-        );
-        if !units.is_empty() {
+            // 1. Every unit outside `slot` appears byte for byte and in order in `actual` (a bare
+            // `-w` may be spelled `--worktree=` when a cut makes it adjacent to a value-shaped
+            // word).
+            let non_slot_units: Vec<&str> = units
+                .iter()
+                .filter_map(|(unit_slot, raw)| (*unit_slot != Some(slot)).then_some(*raw))
+                .collect();
+            let mut gaps: Vec<&str> = Vec::with_capacity(non_slot_units.len() + 1);
+            let mut gap_cursor = 0;
+            for &unit in &non_slot_units {
+                let found = match (
+                    find_bounded(&actual, gap_cursor, unit),
+                    (unit == "-w")
+                        .then(|| find_bounded(&actual, gap_cursor, "--worktree="))
+                        .flatten(),
+                ) {
+                    (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+                    (a, b) => a.or(b),
+                };
+                let Some((start, end)) = found else {
+                    prop_assert!(
+                        false,
+                        "non-slot unit {:?} missing or unseparated after offset {} in actual={:?} (query={:?} slot={:?} value={:?})",
+                        unit,
+                        gap_cursor,
+                        actual,
+                        query,
+                        slot,
+                        value
+                    );
+                    unreachable!();
+                };
+                gaps.push(&actual[gap_cursor..start]);
+                gap_cursor = end;
+            }
+            gaps.push(&actual[gap_cursor..]);
+
             prop_assert!(
-                actual.ends_with(trail_ws),
-                "trailing whitespace altered: query={:?} actual={:?} slot={:?} value={:?}",
+                actual.starts_with(lead_ws),
+                "leading whitespace altered: query={:?} actual={:?} slot={:?} value={:?}",
                 query,
                 actual,
                 slot,
                 value
             );
-        }
-
-        // 2. What lies between non-slot units is whitespace or the slot's own rendered tokens.
-        let first_slot_unit = units
-            .iter()
-            .position(|(unit_slot, _)| *unit_slot == Some(slot));
-        let non_ws_gaps: Vec<(usize, &str)> = gaps
-            .iter()
-            .enumerate()
-            .filter(|(_, gap)| !gap.trim().is_empty())
-            .map(|(idx, gap)| (idx, *gap))
-            .collect();
-        let inserted_gap_idx = match value {
-            None => {
+            if !units.is_empty() {
                 prop_assert!(
-                    non_ws_gaps.is_empty(),
-                    "unexpected non-whitespace left after removing {:?}: gaps={:?} query={:?} actual={:?}",
-                    slot,
-                    non_ws_gaps,
+                    actual.ends_with(trail_ws),
+                    "trailing whitespace altered: query={:?} actual={:?} slot={:?} value={:?}",
                     query,
-                    actual
+                    actual,
+                    slot,
+                    value
                 );
-                None
             }
-            Some(val) => {
-                prop_assert_eq!(
-                    non_ws_gaps.len(),
-                    1,
-                    "expected one gap carrying rendered {:?} tokens, got {:?} (query={:?} value={:?} actual={:?})",
-                    slot,
-                    non_ws_gaps,
-                    query,
-                    value,
-                    actual
-                );
-                let (slot_gap_idx, slot_gap) = non_ws_gaps[0];
-                let expected_gap_idx = match first_slot_unit {
-                    Some(first_idx) => units[..first_idx]
-                        .iter()
-                        .filter(|(unit_slot, _)| *unit_slot != Some(slot))
-                        .count(),
-                    None => non_slot_units.len() - usize::from(passthrough.is_some()),
-                };
-                prop_assert_eq!(
-                    slot_gap_idx,
-                    expected_gap_idx,
-                    "rendered {:?} landed in gap {}, expected {} (query={:?} value={:?} actual={:?})",
-                    slot,
-                    slot_gap_idx,
-                    expected_gap_idx,
-                    query,
-                    value,
-                    actual
-                );
-                let rendered = slot_gap.trim();
-                let DraftParse::Ready(slot_draft) =
-                    LaunchDraft::parse(&format!("brainstormer {rendered}"))
-                else {
+
+            // 2. What lies between non-slot units is whitespace or the slot's own rendered tokens.
+            let first_slot_unit = units
+                .iter()
+                .position(|(unit_slot, _)| *unit_slot == Some(slot));
+            let non_ws_gaps: Vec<(usize, &str)> = gaps
+                .iter()
+                .enumerate()
+                .filter(|(_, gap)| !gap.trim().is_empty())
+                .map(|(idx, gap)| (idx, *gap))
+                .collect();
+            let inserted_gap_idx = match value {
+                None => {
                     prop_assert!(
-                        false,
-                        "rendered {:?} tokens {:?} failed to parse (query={:?} value={:?} actual={:?})",
+                        non_ws_gaps.is_empty(),
+                        "unexpected non-whitespace left after removing {:?}: gaps={:?} query={:?} actual={:?}",
+                        slot,
+                        non_ws_gaps,
+                        query,
+                        actual
+                    );
+                    None
+                }
+                Some(val) => {
+                    prop_assert_eq!(
+                        non_ws_gaps.len(),
+                        1,
+                        "expected one gap carrying rendered {:?} tokens, got {:?} (query={:?} value={:?} actual={:?})",
+                        slot,
+                        non_ws_gaps,
+                        query,
+                        value,
+                        actual
+                    );
+                    let (slot_gap_idx, slot_gap) = non_ws_gaps[0];
+                    let expected_gap_idx = match first_slot_unit {
+                        Some(first_idx) => units[..first_idx]
+                            .iter()
+                            .filter(|(unit_slot, _)| *unit_slot != Some(slot))
+                            .count(),
+                        None => non_slot_units.len() - usize::from(passthrough.is_some()),
+                    };
+                    prop_assert_eq!(
+                        slot_gap_idx,
+                        expected_gap_idx,
+                        "rendered {:?} landed in gap {}, expected {} (query={:?} value={:?} actual={:?})",
+                        slot,
+                        slot_gap_idx,
+                        expected_gap_idx,
+                        query,
+                        value,
+                        actual
+                    );
+                    let rendered = slot_gap.trim();
+                    let DraftParse::Ready(slot_draft) =
+                        LaunchDraft::parse(&format!("brainstormer {rendered}"))
+                    else {
+                        prop_assert!(
+                            false,
+                            "rendered {:?} tokens {:?} failed to parse (query={:?} value={:?} actual={:?})",
+                            slot,
+                            rendered,
+                            query,
+                            value,
+                            actual
+                        );
+                        unreachable!();
+                    };
+                    prop_assert_eq!(
+                        OwnedSlots::from_borrowed(slot_draft.slots()),
+                        expected_only_slot(slot, val),
+                        "rendered {:?} tokens {:?} carried unexpected slots (query={:?} value={:?} actual={:?})",
                         slot,
                         rendered,
                         query,
                         value,
                         actual
                     );
-                    unreachable!();
-                };
-                prop_assert_eq!(
-                    OwnedSlots::from_borrowed(slot_draft.slots()),
-                    expected_only_slot(slot, val),
-                    "rendered {:?} tokens {:?} carried unexpected slots (query={:?} value={:?} actual={:?})",
-                    slot,
-                    rendered,
-                    query,
-                    value,
-                    actual
-                );
-                prop_assert!(
-                    slot_draft.args.overrides.passthrough.is_empty(),
-                    "rendered {:?} tokens {:?} carried passthrough tokens (query={:?} value={:?} actual={:?})",
-                    slot,
-                    rendered,
-                    query,
-                    value,
-                    actual
-                );
-                Some(slot_gap_idx)
-            }
-        };
+                    prop_assert!(
+                        slot_draft.args.overrides.passthrough.is_empty(),
+                        "rendered {:?} tokens {:?} carried passthrough tokens (query={:?} value={:?} actual={:?})",
+                        slot,
+                        rendered,
+                        query,
+                        value,
+                        actual
+                    );
+                    Some(slot_gap_idx)
+                }
+            };
 
-        // Untouched separators between consecutive non-slot units stay byte-for-byte identical.
-        let mut non_slot_seen = usize::from(
-            units
-                .first()
-                .is_some_and(|(unit_slot, _)| *unit_slot != Some(slot)),
-        );
-        for i in 1..units.len() {
-            if units[i - 1].0 != Some(slot)
-                && units[i].0 != Some(slot)
-                && inserted_gap_idx != Some(non_slot_seen)
-            {
-                prop_assert_eq!(
-                    gaps[non_slot_seen],
-                    seps[i % seps.len()],
-                    "separator between untouched non-slot units changed at gap {} (query={:?} slot={:?} value={:?} actual={:?})",
-                    non_slot_seen,
-                    query,
-                    slot,
-                    value,
-                    actual
-                );
-            }
-            if units[i].0 != Some(slot) {
-                non_slot_seen += 1;
-            }
-        }
-
-        // 3. When the query had no token of `slot`, remove is a no-op and set then remove
-        // returns the query byte for byte.
-        if first_slot_unit.is_none() {
-            match value {
-                None => prop_assert_eq!(
-                    &actual,
-                    &query,
-                    "removing absent {:?} changed query={:?} to actual={:?}",
-                    slot,
-                    query,
-                    actual
-                ),
-                Some(_) => {
-                    let restored = set_flag(&actual, slot, None);
+            // Untouched separators between consecutive non-slot units stay byte-for-byte identical.
+            let mut non_slot_seen = usize::from(
+                units
+                    .first()
+                    .is_some_and(|(unit_slot, _)| *unit_slot != Some(slot)),
+            );
+            for i in 1..units.len() {
+                if units[i - 1].0 != Some(slot)
+                    && units[i].0 != Some(slot)
+                    && inserted_gap_idx != Some(non_slot_seen)
+                {
                     prop_assert_eq!(
-                        &restored,
-                        &query,
-                        "set then remove did not restore query={:?} for slot={:?} value={:?} (after set: actual={:?})",
+                        gaps[non_slot_seen],
+                        seps[i % seps.len()],
+                        "separator between untouched non-slot units changed at gap {} (query={:?} slot={:?} value={:?} actual={:?})",
+                        non_slot_seen,
                         query,
                         slot,
                         value,
                         actual
                     );
                 }
+                if units[i].0 != Some(slot) {
+                    non_slot_seen += 1;
+                }
+            }
+
+            // 3. When the query had no token of `slot`, remove is a no-op and set then remove
+            // returns the query byte for byte.
+            if first_slot_unit.is_none() {
+                match value {
+                    None => prop_assert_eq!(
+                        &actual,
+                        &query,
+                        "removing absent {:?} changed query={:?} to actual={:?}",
+                        slot,
+                        query,
+                        actual
+                    ),
+                    Some(_) => {
+                        let restored = set_flag(&actual, slot, None);
+                        prop_assert_eq!(
+                            &restored,
+                            &query,
+                            "set then remove did not restore query={:?} for slot={:?} value={:?} (after set: actual={:?})",
+                            query,
+                            slot,
+                            value,
+                            actual
+                        );
+                    }
+                }
+            }
+
+            // 4. Idempotence.
+            let twice = set_flag(&actual, slot, value);
+            prop_assert_eq!(
+                &twice,
+                &actual,
+                "not idempotent for query={:?} slot={:?} value={:?}",
+                query,
+                slot,
+                value
+            );
+
+            // 5. Where a draft parses before and after, `slots()` reads back the value set.
+            if let (DraftParse::Ready(_), DraftParse::Ready(after)) =
+                (LaunchDraft::parse(&query), LaunchDraft::parse(&actual))
+            {
+                assert_slot_reads_back(after.slots(), slot, value);
             }
         }
+    }
 
-        // 4. Idempotence.
-        let twice = set_flag(&actual, slot, value);
-        prop_assert_eq!(
-            &twice,
-            &actual,
-            "not idempotent for query={:?} slot={:?} value={:?}",
-            query,
-            slot,
-            value
-        );
-
-        // 5. Where a draft parses before and after, `slots()` reads back the value set.
-        if let (DraftParse::Ready(_), DraftParse::Ready(after)) =
-            (LaunchDraft::parse(&query), LaunchDraft::parse(&actual))
-        {
-            assert_slot_reads_back(after.slots(), slot, value);
+    fn clear_slot(slots: &mut OwnedSlots, slot: Slot) {
+        match slot {
+            Slot::Model => slots.model = None,
+            Slot::Tier => slots.tier = None,
+            Slot::Harness => slots.harness = None,
+            Slot::Effort => slots.effort = None,
+            Slot::Fast => slots.fast = None,
+            Slot::Mode => slots.mode = None,
+            Slot::Place => slots.place = None,
+            Slot::Placement => slots.placement = None,
+            Slot::Background => slots.bg = false,
+            Slot::Name => slots.name = None,
+            Slot::Prompt => slots.prompt = None,
         }
     }
-}
 
-fn clear_slot(slots: &mut OwnedSlots, slot: Slot) {
-    match slot {
-        Slot::Model => slots.model = None,
-        Slot::Tier => slots.tier = None,
-        Slot::Harness => slots.harness = None,
-        Slot::Effort => slots.effort = None,
-        Slot::Fast => slots.fast = None,
-        Slot::Mode => slots.mode = None,
-        Slot::Place => slots.place = None,
-        Slot::Placement => slots.placement = None,
-        Slot::Background => slots.bg = false,
-        Slot::Name => slots.name = None,
-        Slot::Prompt => slots.prompt = None,
-    }
-}
-
-fn arb_ready_query_tokens() -> impl Strategy<Value = Vec<&'static str>> {
-    (
-        prop_oneof![
-            Just(None),
-            Just(Some("--model opus")),
-            Just(Some("--tier senior")),
-        ],
-        prop_oneof![Just(None), Just(Some("--harness claude"))],
-        prop_oneof![Just(None), Just(Some("--effort high"))],
-        prop_oneof![Just(None), Just(Some("--fast")), Just(Some("--no-fast"))],
-        prop_oneof![
-            Just(None),
-            Just(Some("--ask")),
-            Just(Some("--auto-approve")),
-            Just(Some("--yolo")),
-        ],
-        prop_oneof![
-            Just(None),
-            Just(Some("-w")),
-            Just(Some("--worktree")),
-            Just(Some("-w feat")),
-            Just(Some("--cwd '/tmp/my dir'")),
-        ],
-        prop_oneof![
-            Just(None),
-            Just(Some("--new-tab")),
-            Just(Some("--new-pane")),
-        ],
-        prop_oneof![Just(None), Just(Some("--bg"))],
-        prop_oneof![Just(None), Just(Some("-n lead"))],
-        prop_oneof![
-            Just(None),
-            Just(Some("fix")),
-            Just(Some("'fix auth'")),
-            Just(Some("--prompt 'fix auth'")),
-        ],
-        prop_oneof![
-            Just(None),
-            Just(Some("--budget 5.123")),
-            Just(Some("--report")),
-        ],
-    )
-        .prop_flat_map(
-            |(
-                model_or_tier,
-                harness,
-                effort,
-                fast,
-                mode,
-                place,
-                placement,
-                bg,
-                name,
-                prompt,
-                extra,
-            )| {
-                let tokens: Vec<&'static str> = [
+    fn arb_ready_query_tokens() -> impl Strategy<Value = Vec<&'static str>> {
+        (
+            prop_oneof![
+                Just(None),
+                Just(Some("--model opus")),
+                Just(Some("--tier senior")),
+            ],
+            prop_oneof![Just(None), Just(Some("--harness claude"))],
+            prop_oneof![Just(None), Just(Some("--effort high"))],
+            prop_oneof![Just(None), Just(Some("--fast")), Just(Some("--no-fast"))],
+            prop_oneof![
+                Just(None),
+                Just(Some("--ask")),
+                Just(Some("--auto-approve")),
+                Just(Some("--yolo")),
+            ],
+            prop_oneof![
+                Just(None),
+                Just(Some("-w")),
+                Just(Some("--worktree")),
+                Just(Some("-w feat")),
+                Just(Some("--cwd '/tmp/my dir'")),
+            ],
+            prop_oneof![
+                Just(None),
+                Just(Some("--new-tab")),
+                Just(Some("--new-pane")),
+            ],
+            prop_oneof![Just(None), Just(Some("--bg"))],
+            prop_oneof![Just(None), Just(Some("-n lead"))],
+            prop_oneof![
+                Just(None),
+                Just(Some("fix")),
+                Just(Some("'fix auth'")),
+                Just(Some("--prompt 'fix auth'")),
+            ],
+            prop_oneof![
+                Just(None),
+                Just(Some("--budget 5.123")),
+                Just(Some("--report")),
+            ],
+        )
+            .prop_flat_map(
+                |(
                     model_or_tier,
                     harness,
                     effort,
@@ -3047,111 +3060,125 @@ fn arb_ready_query_tokens() -> impl Strategy<Value = Vec<&'static str>> {
                     name,
                     prompt,
                     extra,
-                ]
-                .into_iter()
-                .flatten()
-                .collect();
-                Just(tokens).prop_shuffle()
-            },
-        )
-}
-
-fn arb_edit_slot_and_value() -> impl Strategy<Value = (Slot, Option<&'static str>)> {
-    prop_oneof![
-        4 => arb_slot_and_value(),
-        1 => Just((Slot::Fast, Some(""))),
-        1 => Just((Slot::Mode, Some("   "))),
-        1 => Just((Slot::Place, Some(""))),
-        1 => Just((Slot::Placement, Some(""))),
-        1 => Just((Slot::Background, Some(""))),
-    ]
-}
-
-proptest! {
-    #[test]
-    fn set_flag_leaves_every_other_slot_unchanged(
-        tokens in arb_ready_query_tokens(),
-        passthrough in prop_oneof![Just(None), Just(Some("-- --verbose"))],
-        (slot, value) in arb_edit_slot_and_value(),
-    ) {
-        let mut parts = vec!["brainstormer"];
-        parts.extend(tokens);
-        if let Some(pt) = passthrough {
-            parts.push(pt);
-        }
-        let query = parts.join(" ");
-        let edited = set_flag(&query, slot, value);
-
-        if let (DraftParse::Ready(before), DraftParse::Ready(after)) =
-            (LaunchDraft::parse(&query), LaunchDraft::parse(&edited))
-        {
-            let mut before_other = OwnedSlots::from_borrowed(before.slots());
-            let mut after_other = OwnedSlots::from_borrowed(after.slots());
-            clear_slot(&mut before_other, slot);
-            clear_slot(&mut after_other, slot);
-            prop_assert_eq!(
-                after_other,
-                before_other,
-                "edit changed a slot other than {:?}: query={:?} value={:?} edited={:?}",
-                slot,
-                query,
-                value,
-                edited
-            );
-            prop_assert_eq!(
-                &after.args.overrides.passthrough,
-                &before.args.overrides.passthrough,
-                "edit changed passthrough: query={:?} slot={:?} value={:?} edited={:?}",
-                query,
-                slot,
-                value,
-                edited
-            );
-            let effective_value = value.filter(|raw| {
-                !matches!(
-                    slot,
-                    Slot::Fast | Slot::Mode | Slot::Place | Slot::Placement | Slot::Background
-                ) || !raw.trim().is_empty()
-            });
-            assert_slot_reads_back(after.slots(), slot, effective_value);
-        }
+                )| {
+                    let tokens: Vec<&'static str> = [
+                        model_or_tier,
+                        harness,
+                        effort,
+                        fast,
+                        mode,
+                        place,
+                        placement,
+                        bg,
+                        name,
+                        prompt,
+                        extra,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                    Just(tokens).prop_shuffle()
+                },
+            )
     }
 
-    #[test]
-    fn set_flag_value_slots_round_trip_arbitrary_strings(
-        slot in prop_oneof![
-            Just(Slot::Model),
-            Just(Slot::Effort),
-            Just(Slot::Name),
-            Just(Slot::Prompt),
-        ],
-        value in proptest::string::string_regex("[\\x00-\\x1f\\x7fa-zA-Z0-9 _'\"\\\\$#~\\[\\]\\-=:./é]{0,24}")
-            .unwrap(),
-    ) {
-        let query = "brainstormer  --budget 5.123  --bg  -- --model decoy";
-        let edited = set_flag(query, slot, Some(&value));
-        prop_assert!(
-            edited.starts_with("brainstormer  --budget 5.123  --bg "),
-            "prefix changed: edited={edited:?}"
-        );
-        prop_assert!(
-            edited.ends_with("  -- --model decoy"),
-            "passthrough changed: edited={edited:?}"
-        );
-        prop_assert_eq!(set_flag(&edited, slot, Some(&value)), edited.clone());
-        let DraftParse::Ready(draft) = LaunchDraft::parse(&edited) else {
-            prop_assert!(false, "edited query failed to parse: edited={:?}", edited);
-            unreachable!();
-        };
-        let slots = draft.slots();
-        match slot {
-            Slot::Model => prop_assert_eq!(slots.model, Some(value.as_str())),
-            Slot::Effort => prop_assert_eq!(slots.effort, Some(value.as_str())),
-            Slot::Name => prop_assert_eq!(slots.name, Some(value.as_str())),
-            Slot::Prompt => prop_assert_eq!(slots.prompt, Some(value.as_str())),
-            _ => unreachable!(),
+    fn arb_edit_slot_and_value() -> impl Strategy<Value = (Slot, Option<&'static str>)> {
+        prop_oneof![
+            4 => arb_slot_and_value(),
+            1 => Just((Slot::Fast, Some(""))),
+            1 => Just((Slot::Mode, Some("   "))),
+            1 => Just((Slot::Place, Some(""))),
+            1 => Just((Slot::Placement, Some(""))),
+            1 => Just((Slot::Background, Some(""))),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn set_flag_leaves_every_other_slot_unchanged(
+            tokens in arb_ready_query_tokens(),
+            passthrough in prop_oneof![Just(None), Just(Some("-- --verbose"))],
+            (slot, value) in arb_edit_slot_and_value(),
+        ) {
+            let mut parts = vec!["brainstormer"];
+            parts.extend(tokens);
+            if let Some(pt) = passthrough {
+                parts.push(pt);
+            }
+            let query = parts.join(" ");
+            let edited = set_flag(&query, slot, value);
+
+            if let (DraftParse::Ready(before), DraftParse::Ready(after)) =
+                (LaunchDraft::parse(&query), LaunchDraft::parse(&edited))
+            {
+                let mut before_other = OwnedSlots::from_borrowed(before.slots());
+                let mut after_other = OwnedSlots::from_borrowed(after.slots());
+                clear_slot(&mut before_other, slot);
+                clear_slot(&mut after_other, slot);
+                prop_assert_eq!(
+                    after_other,
+                    before_other,
+                    "edit changed a slot other than {:?}: query={:?} value={:?} edited={:?}",
+                    slot,
+                    query,
+                    value,
+                    edited
+                );
+                prop_assert_eq!(
+                    &after.args.overrides.passthrough,
+                    &before.args.overrides.passthrough,
+                    "edit changed passthrough: query={:?} slot={:?} value={:?} edited={:?}",
+                    query,
+                    slot,
+                    value,
+                    edited
+                );
+                let effective_value = value.filter(|raw| {
+                    !matches!(
+                        slot,
+                        Slot::Fast | Slot::Mode | Slot::Place | Slot::Placement | Slot::Background
+                    ) || !raw.trim().is_empty()
+                });
+                assert_slot_reads_back(after.slots(), slot, effective_value);
+            }
         }
-        // Removing the slot restores the original query byte-for-byte.
-        prop_assert_eq!(set_flag(&edited, slot, None), query);
+
+        #[test]
+        fn set_flag_value_slots_round_trip_arbitrary_strings(
+            slot in prop_oneof![
+                Just(Slot::Model),
+                Just(Slot::Effort),
+                Just(Slot::Name),
+                Just(Slot::Prompt),
+            ],
+            value in proptest::string::string_regex("[\\x00-\\x1f\\x7fa-zA-Z0-9 _'\"\\\\$#~\\[\\]\\-=:./é]{0,24}")
+                .unwrap(),
+        ) {
+            let query = "brainstormer  --budget 5.123  --bg  -- --model decoy";
+            let edited = set_flag(query, slot, Some(&value));
+            prop_assert!(
+                edited.starts_with("brainstormer  --budget 5.123  --bg "),
+                "prefix changed: edited={edited:?}"
+            );
+            prop_assert!(
+                edited.ends_with("  -- --model decoy"),
+                "passthrough changed: edited={edited:?}"
+            );
+            prop_assert_eq!(set_flag(&edited, slot, Some(&value)), edited.clone());
+            let DraftParse::Ready(draft) = LaunchDraft::parse(&edited) else {
+                prop_assert!(false, "edited query failed to parse: edited={:?}", edited);
+                unreachable!();
+            };
+            let slots = draft.slots();
+            match slot {
+                Slot::Model => prop_assert_eq!(slots.model, Some(value.as_str())),
+                Slot::Effort => prop_assert_eq!(slots.effort, Some(value.as_str())),
+                Slot::Name => prop_assert_eq!(slots.name, Some(value.as_str())),
+                Slot::Prompt => prop_assert_eq!(slots.prompt, Some(value.as_str())),
+                _ => unreachable!(),
+            }
+            // Removing the slot restores the original query byte-for-byte.
+            prop_assert_eq!(set_flag(&edited, slot, None), query);
+        }
     }
 }
