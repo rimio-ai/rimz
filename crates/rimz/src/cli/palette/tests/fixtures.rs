@@ -152,6 +152,11 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_commands_act_failed,
     },
     PaletteFixture {
+        name: "commands.read-error",
+        sizes: &[FixtureSize::L],
+        build: build_commands_read_error,
+    },
+    PaletteFixture {
         name: "commands.nav",
         sizes: &[FixtureSize::S],
         build: build_commands_nav,
@@ -988,6 +993,17 @@ fn build_commands_act_failed() -> PaletteState {
     state.activate(|_| {
         ChildOutcome::Failure("exit status: 1: agent pane did not accept compact".to_owned())
     });
+    state
+}
+
+fn build_commands_read_error() -> PaletteState {
+    let mut state = PaletteState::new(Mode::Commands, Some(pane(2)), SESSION);
+    state.refresh(room16(), true);
+    select_label(&mut state, "sidebar slot 4");
+    state.set_read_error(
+        "reading the room: snapshots/latest.json: unexpected end of file at line 1 column 4096"
+            .to_owned(),
+    );
     state
 }
 

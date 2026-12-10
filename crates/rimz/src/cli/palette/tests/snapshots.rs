@@ -1,4 +1,4 @@
-//! Insta text snapshots across all 34 palette fixtures plus targeted style assertions in colour
+//! Insta text snapshots across all 35 palette fixtures plus targeted style assertions in colour
 //! and no-colour renders.
 
 use std::collections::HashSet;
@@ -48,11 +48,11 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_round1_section_4_inventory() {
-    assert_eq!(FIXTURES.len(), 34);
+    assert_eq!(FIXTURES.len(), 35);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 34);
+    assert_eq!(unique.len(), 35);
     let total_renders: usize = FIXTURES.iter().map(|f| f.sizes.len()).sum();
-    assert_eq!(total_renders, 54);
+    assert_eq!(total_renders, 55);
 }
 
 #[test]
@@ -205,10 +205,13 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
         let invalid = render_fixture_buffer(fixture("new.name-invalid"), FixtureSize::L, no_color);
         let failed =
             render_fixture_buffer(fixture("commands.act-failed"), FixtureSize::L, no_color);
+        let read_err =
+            render_fixture_buffer(fixture("commands.read-error"), FixtureSize::L, no_color);
         let loading = render_fixture_buffer(fixture("new.loading"), FixtureSize::L, no_color);
         if no_color {
             assert_all_reset(&invalid);
             assert_all_reset(&failed);
+            assert_all_reset(&read_err);
             assert_all_reset(&loading);
         } else {
             let inv_footer_x = find_substring_x(&invalid, 29, "$ rimz");
@@ -220,6 +223,8 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_eq!(invalid[(warn_x, 28)].fg, warn);
             let alarm_x = find_substring_x(&failed, 28, "✗");
             assert_eq!(failed[(alarm_x, 28)].fg, alarm);
+            let read_err_x = find_substring_x(&read_err, 28, "✗");
+            assert_eq!(read_err[(read_err_x, 28)].fg, alarm);
         }
     }
 
