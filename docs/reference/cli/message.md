@@ -228,13 +228,13 @@ The last seven are final. A final record keeps its text in `audit/messages/<buck
 
 ### List messages
 
-Bare `rimz message` is `rimz message list` for the current lane. A shell at the project root lists `#main`: the messages recorded under the lane `main`. A message recorded with no lane shows in no lane view.
+Bare `rimz message` is `rimz message list` for the current lane. A shell at the project root lists `#root`: the messages recorded under the lane `root`. A message recorded with no lane shows in no lane view.
 
 | Flag | Effect |
 | --- | --- |
 | `[TARGET]` | Only messages to that agent. An inline lane (`@coder#auth`) scopes the list like `--channel auth`; with `--all`, it only selects the agent. A conflicting `--channel` is refused. |
 | `--all` | Every lane, including archived messages. |
-| `--channel <NAME>` | One known lane. `main` always selects the root lane, with or without a target; the project's directory name and the root path are ordinary lane text. An unknown explicit channel, including an inline lane, exits 1 and lists up to 20 known channels. Message history, live agents, and owned worktrees supply the names. The ambient lane is not checked. |
+| `--channel <NAME>` | One known lane. `root` always selects the root lane, with or without a target; the project's directory name and the root path are ordinary lane text. An unknown explicit channel, including an inline lane, exits 1 and lists up to 20 known channels. Message history, live agents, and owned worktrees supply the names. The ambient lane is not checked. |
 | `--status <STATUS>` | Exactly one status. Also accepts `pending`, `cancelled`, and `removed`. Selecting `archived` shows archived messages. |
 | `--system` | Include system traffic: waits, signals, subagent digests, stage notices, automatic compaction commands, and `--no-from` text. |
 | `--limit <N>` | At most N rows in human output, a folded repeat counting as one row, or N messages with `--json`, newest first. Default 200; `0` shows all. |
@@ -258,7 +258,7 @@ The limit keeps whole folded rows. Use `show <id>` to inspect an individual mess
 
 An unfiltered empty lane reports counts from other lanes, not their rows. These counts exclude archived messages and, unless `--system` is passed, system traffic. Only queued messages count as not yet delivered, so the number matches what `--status queued` lists. The hint offers `rimz message list --all --status queued` when any are undelivered, otherwise `rimz message list --all`. A target or status filter keeps the scoped empty-state line, and JSON stays an array of the selected lane's rows. A row whose text is no longer retained and has no reason or condition shows `(text no longer kept)`. An invalid status lists all accepted status names.
 
-The sender reads `user` for a user shell, the handle for an agent, `@rimz` for RimZ notices, and `rimz` for `--no-from` or workflow step-command text. A handle drops `#channel` when the list is already scoped to that channel. A final message whose text was not retained shows its terminal reason instead. With `--all`, rows group under `#channel` headers, lanes with the newest message first. Root-lane messages sit under `#main`, and a message recorded with no lane sits under no header. Previously recorded recipient addresses retain their original spelling; JSON `channel` values are the stored lane names, `main` for the root lane.
+The sender reads `user` for a user shell, the handle for an agent, `@rimz` for RimZ notices, and `rimz` for `--no-from` or workflow step-command text. A handle drops `#channel` when the list is already scoped to that channel. A final message whose text was not retained shows its terminal reason instead. With `--all`, rows group under `#channel` headers, lanes with the newest message first. Root-lane messages sit under `#root`, and a message recorded with no lane sits under no header. Previously recorded recipient addresses retain their original spelling; JSON `channel` values are the stored lane names, `root` for the root lane.
 
 Trailing lines report what the view left out:
 
@@ -266,7 +266,7 @@ Trailing lines report what the view left out:
 | --- | --- |
 | `... N older messages hidden (--limit 0 for all)` | N messages fall beyond the shown rows, counting every member of each hidden fold. At 1 it reads `message`. |
 | `... N system messages hidden (--system shows them)` | System messages matched the lane, status, and target filters. Printed even when no conversation rows remain. At 1 it reads `message`. |
-| `no messages in #cli-docs — rimz message list --all shows every channel` | Nothing matched. It reads `no messages in #main` at the project root, bare `no messages` with `--all`, and names the status with `--status` (`no queued messages …`). |
+| `no messages in #cli-docs — rimz message list --all shows every channel` | Nothing matched. It reads `no messages in #root` at the project root, bare `no messages` with `--all`, and names the status with `--status` (`no queued messages …`). |
 
 `--json` applies the same filters and prints no hidden counts. Each row carries `message_id`, `kind`, `agent_id`, `sender`, `body` (`prompt` or `command`), `gate`, `force`, `status`, `enqueued_at`, `updated_at`, `attempts`, and `unconfirmed_sends`. `gate` is `done`, `any`, or `resume` (an auto-continue or budget continuation RimZ queues for a `paused` agent, which opens only while the agent reads `paused`). When set, a row adds `about_run` (the run a subagent restart or stall notice, a subagent deadline stop, a verify re-prompt, or a signal forwarded to a workflow step's leader, is about), `address` (the recipient's handle at send time), `agent_name`, `channel`, `text`, `pane_id` (the pane a delivery attempt wrote to; a queued row carries none, so delivery writes to the pane the agent holds then), `register_by`, `last_attempt_at`, `last_error`, `delivered_at`, `not_before`, `after`, `when`, `retry_after`, `auto_compact`, `soft_compact` (`wrap_up` for the mid-turn compaction reminder an older binary steered, or `continue` for the continue queued behind a compaction command), `compacted_context_tokens`, and `premises` (each an object whose `premise` is `lifespan`, `not_prompted_since`, `stage_visit`, `provider_park`, `still_queued`, `over_hand_off_limit`, `over_ceiling`, or `still_stalled`).
 

@@ -100,8 +100,8 @@ HANDLE        NAME           PROFILE   AGENT   STATUS   MODEL         CTX  TOKEN
 @reviewer     @quiet-otter   reviewer  claude  idle     Opus 5@high    3%      6k  15m
   review the diff once coder lands
 
-main
-@claude#main  @calm-fox      -         claude  success  Opus 5@high   78%    156k   8m
+⑂ root · main
+@claude#root  @calm-fox      -         claude  success  Opus 5@high   78%    156k   8m
   store refactor
 ```
 
@@ -213,7 +213,7 @@ AGENT             NAME           STATUS     CPU     MEM    IO/S  PROCS  CTX  SPE
   └ @swift-otter  -              running  44.0%  600 MB  2 MB/s      8  62%     2M  1s
 @planner          @stable-haven  waiting   2.0%  410 MB       -      6  42%   200k  2m
 @reviewer         @quiet-otter   idle      1.0%   50 MB       -      4   3%    12k  15m
-@claude#main      @calm-fox      success      -       -       -      -  78%   240k  8m
+@claude#root      @calm-fox      success      -       -       -      -  78%   240k  8m
 ```
 
 `SPENT` is each provider session's cumulative token usage, not its current window occupancy. Children nest under their parent; here `@coder` has spent 1M and its child 2M, so `show @coder` reports 3M for the whole seat. `--all` includes the same channels as the room-wide `list` above.
