@@ -316,6 +316,37 @@ fn a_write_to_a_closed_pane_is_an_error() {
     assert_eq!(err.raw_os_error(), Some(nix::libc::EIO));
 }
 
+#[test]
+fn show_cursor_to_a_closed_pane_is_ok_while_frame_writes_still_error() {
+    let pty = Pty::open(40, 12);
+    let mut terminal = Terminal::new(PaneBackend::for_fd(pty.slave()).unwrap()).unwrap();
+    draw_held_cells(&mut terminal, 1, 1, false);
+    drop(pty);
+
+    terminal.backend_mut().show_cursor().unwrap();
+
+    terminal.backend_mut().begin_frame();
+    terminal.backend_mut().write_all(b"frame").unwrap();
+    let err = terminal.backend_mut().end_frame(false, 40).unwrap_err();
+    assert_eq!(err.raw_os_error(), Some(nix::libc::EIO));
+    let err = terminal.backend_mut().hide_cursor().unwrap_err();
+    assert_eq!(err.raw_os_error(), Some(nix::libc::EIO));
+}
+
+#[test]
+fn show_cursor_restores_the_cursor_on_a_live_pane() {
+    let mut pty = Pty::open(40, 12);
+    let mut terminal = Terminal::new(PaneBackend::for_fd(pty.slave()).unwrap()).unwrap();
+    draw_held_cells(&mut terminal, 1, 1, false);
+    pty.drain();
+
+    terminal.backend_mut().show_cursor().unwrap();
+    assert_eq!(pty.drain(), b"\x1b[?25h");
+
+    drop(terminal);
+    assert_eq!(pty.drain(), b"\x1b[?25h");
+}
+
 fn draw_held_cells(terminal: &mut Terminal<PaneBackend>, columns: u16, rows: u16, graphics: bool) {
     terminal.backend_mut().begin_frame();
     let area = terminal
