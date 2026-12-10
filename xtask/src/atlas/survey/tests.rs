@@ -1743,3 +1743,194 @@ fn shape_keys_one_view_forms_several_families_under_are_collisions() {
         )]
     );
 }
+
+#[test]
+fn survey_needs_metrics_only_for_probes_rank_and_hot() {
+    let check = |args: &[&str]| {
+        let raw = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        needs_metrics(&parse_args(&raw).unwrap().unwrap().output)
+    };
+    assert!(check(&[]));
+    assert!(check(&["--section", "probes"]));
+    assert!(check(&["--section", "rank"]));
+    assert!(check(&["--section", "hot"]));
+    assert!(check(&["--section", "footer,rank"]));
+    for section in [
+        "assemblers",
+        "debt",
+        "shapes",
+        "guards",
+        "footer",
+        "assemblers,debt,shapes,guards,footer",
+    ] {
+        assert!(!check(&["--section", section]), "--section {section}");
+    }
+}
+
+#[test]
+fn survey_non_metric_sections_build_and_render_identically_without_metrics() {
+    let root = tempfile::tempdir().unwrap();
+    git(root.path(), &["init", "-q"]);
+    std::fs::create_dir_all(root.path().join("src")).unwrap();
+    std::fs::write(
+        root.path().join("Cargo.toml"),
+        "[package]\nname = \"probe\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("src/lib.rs"),
+        "mod store;\nmod mux;\nmod lsp;\n",
+    )
+    .unwrap();
+    std::fs::write(root.path().join("src/store.rs"), "pub fn open() {}\n").unwrap();
+    // `mux` and `lsp` tie on every rank key but `cx`, so their rank order differs with metrics.
+    std::fs::write(root.path().join("src/mux.rs"), "pub fn send() {}\n").unwrap();
+    std::fs::write(root.path().join("src/lsp.rs"), "pub fn call() {}\n").unwrap();
+    git(root.path(), &["add", "."]);
+    git(root.path(), &["commit", "-qm", "base"]);
+    let base = git(root.path(), &["rev-parse", "HEAD"]);
+    let ledger_path = root.path().join(LEDGER_FILE);
+    std::fs::create_dir_all(ledger_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &ledger_path,
+        format!(
+            "## Module verdicts\n\n| module | status | sha | reopen at | note |\n| --- | --- | --- | --- | --- |\n| `store` | holds | {base} | 5 | reviewed |\n| `mux` | holds | 0000000 | 2 | unknown sha |\n| `lsp` | holds | 1111111 | 2 | unknown sha |\n"
+        ),
+    )
+    .unwrap();
+
+    let mut without_metrics = Facts::load(root.path(), Path::new("src")).unwrap();
+    without_metrics.attach_history().unwrap();
+    assert!(without_metrics.metrics.is_none());
+
+    let mut with_metrics = Facts::load(root.path(), Path::new("src")).unwrap();
+    with_metrics.attach_history().unwrap();
+    with_metrics.metrics = Some(super::super::metrics::MetricsReport {
+        module_scores: BTreeMap::from([("store".to_owned(), 12.5), ("mux".to_owned(), 4.0)]),
+        functions: vec![super::super::metrics::FunctionMetric {
+            module: "store".to_owned(),
+            path: PathBuf::from("src/store.rs"),
+            name: "open".to_owned(),
+            line: 1,
+            cyclomatic: 20.0,
+            cognitive: 30.0,
+            sloc: 80.0,
+            score: 12.5,
+        }],
+    });
+
+    let report_without = build_report(
+        root.path(),
+        &without_metrics,
+        Path::new("src"),
+        RankBy::default(),
+        false,
+    )
+    .unwrap();
+    let report_with = build_report(
+        root.path(),
+        &with_metrics,
+        Path::new("src"),
+        RankBy::default(),
+        false,
+    )
+    .unwrap();
+
+    assert!(
+        report_without
+            .footer
+            .ledger
+            .problems
+            .iter()
+            .any(|problem| problem.starts_with("`mux` holds at 0000000")),
+        "{:?}",
+        report_without.footer.ledger.problems
+    );
+    assert_eq!(report_without.footer.ledger.problems.len(), 2);
+    assert_ne!(
+        report_without
+            .rank
+            .rows
+            .iter()
+            .map(|row| &row.module)
+            .collect::<Vec<_>>(),
+        report_with
+            .rank
+            .rows
+            .iter()
+            .map(|row| &row.module)
+            .collect::<Vec<_>>(),
+        "the fixture must rank differently with metrics"
+    );
+    assert!(report_without.hot.is_empty());
+
+    for sections in ["footer", "assemblers,debt,shapes,guards,footer"] {
+        let output_args = parse_args(&["--section".to_owned(), sections.to_owned()])
+            .unwrap()
+            .unwrap()
+            .output;
+        assert_eq!(
+            render_markdown(&report_without, 20, &output_args),
+            render_markdown(&report_with, 20, &output_args),
+            "markdown differed for --section {sections}"
+        );
+        assert_eq!(
+            render_json(&report_without, &output_args).unwrap(),
+            render_json(&report_with, &output_args).unwrap(),
+            "json differed for --section {sections}"
+        );
+    }
+}
+
+#[test]
+fn survey_run_skips_metrics_for_non_metric_sections() {
+    let root = tempfile::tempdir().unwrap();
+    git(root.path(), &["init", "-q"]);
+    std::fs::create_dir_all(root.path().join("src")).unwrap();
+    std::fs::write(
+        root.path().join("Cargo.toml"),
+        "[package]\nname = \"probe\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    // Only a test file exists under `src`, so `metrics::analyze` fails even when
+    // `rust-code-analysis-cli` is installed ("no tracked Rust files") and fails
+    // on missing prerequisite when it is not.
+    std::fs::write(root.path().join("src/tests.rs"), "#[test] fn ok() {}\n").unwrap();
+    git(root.path(), &["add", "."]);
+    git(root.path(), &["commit", "-qm", "tests only"]);
+
+    let out = tempfile::tempdir().unwrap();
+    let footer_out = out.path().join("footer.md");
+    run(
+        root.path(),
+        &[
+            "--path",
+            "src",
+            "--section",
+            "footer",
+            "--out",
+            footer_out.to_str().unwrap(),
+        ]
+        .map(String::from),
+    )
+    .unwrap();
+    let rendered = std::fs::read_to_string(&footer_out).unwrap();
+    assert!(rendered.contains("## Footer"), "{rendered}");
+
+    let rank_out = out.path().join("rank.md");
+    assert!(
+        run(
+            root.path(),
+            &[
+                "--path",
+                "src",
+                "--section",
+                "rank",
+                "--out",
+                rank_out.to_str().unwrap(),
+            ]
+            .map(String::from),
+        )
+        .is_err()
+    );
+}

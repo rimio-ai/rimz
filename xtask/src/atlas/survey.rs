@@ -216,13 +216,19 @@ struct Footer {
     ledger: LedgerNote,
 }
 
+fn needs_metrics(output: &OutputArgs) -> bool {
+    output.wants("probes") || output.wants("rank") || output.wants("hot")
+}
+
 pub(super) fn run(root: &Path, raw: &[String]) -> Result<()> {
     let Some(args) = parse_args(raw)? else {
         return OutputArgs::default().emit(&format!("{}\n", usage()));
     };
     let mut facts = Facts::load(root, &args.path)?;
     facts.attach_history()?;
-    facts.attach_metrics()?;
+    if needs_metrics(&args.output) {
+        facts.attach_metrics()?;
+    }
     if args.indexed {
         facts.attach_references()?;
     }
@@ -362,11 +368,9 @@ fn build_report(
         .history
         .as_ref()
         .context("survey history facts missing")?;
-    let metrics = facts
-        .metrics
-        .as_ref()
-        .context("survey metric facts missing")?;
-    let hot = rank::hotspots(metrics, &log.file_shares(&facts.root, scope));
+    let hot = facts.metrics.as_ref().map_or_else(Vec::new, |metrics| {
+        rank::hotspots(metrics, &log.file_shares(&facts.root, scope))
+    });
     let debt = configured.as_ref().map_or_else(Debt::default, |target| {
         recorded_debt(target, ledger.as_ref(), facts, scope)
     });

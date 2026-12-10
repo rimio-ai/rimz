@@ -219,24 +219,20 @@ fn level_rows(
             pace.modules.insert("(root)".to_owned(), metrics);
         }
     }
-    let metrics = facts
-        .metrics
-        .as_ref()
-        .context("rank metric facts missing")?;
-    let mut complexity = if scope == facts.scope {
-        metrics.module_scores.clone()
-    } else {
-        BTreeMap::new()
-    };
-    if scope != facts.scope {
-        for function in metrics
-            .functions
-            .iter()
-            .filter(|function| path_in_level(&function.path, scope, include_module_file))
-        {
-            *complexity
-                .entry(module_for_level(&function.path, scope, include_module_file))
-                .or_default() += function.score;
+    let mut complexity = BTreeMap::<String, f64>::new();
+    if let Some(metrics) = &facts.metrics {
+        if scope == facts.scope {
+            complexity = metrics.module_scores.clone();
+        } else {
+            for function in metrics
+                .functions
+                .iter()
+                .filter(|function| path_in_level(&function.path, scope, include_module_file))
+            {
+                *complexity
+                    .entry(module_for_level(&function.path, scope, include_module_file))
+                    .or_default() += function.score;
+            }
         }
     }
 
