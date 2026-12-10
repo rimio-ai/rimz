@@ -10,7 +10,9 @@ use super::{
     wrap_lines_capped,
 };
 use crate::cli::palette::Mode;
-use crate::cli::palette::model::{CommandGroup, Effect, Entry, PaletteState, SelectedNewRow};
+use crate::cli::palette::model::{
+    CommandGroup, Effect, Entry, ListMessage, PaletteState, SelectedNewRow,
+};
 use crate::cli::palette::new_draft::{FormTone, NewDraftView};
 use crate::cli::palette::picker::PickerView;
 
@@ -261,13 +263,14 @@ pub(super) fn render_details_pane(
     entries: &[Entry],
     new_draft: Option<&NewDraftView>,
     picker_view: Option<&PickerView>,
+    list_message: Option<&ListMessage>,
     theme: &PaletteTheme,
 ) {
     let Some(mut cur) = PaneCursor::new(area) else {
         return;
     };
     if picker_view.is_none()
-        && (state.list_message().is_some()
+        && (list_message.is_some()
             || (state.mode() == Mode::New && state.launch_state().is_loading()))
     {
         return;
@@ -716,10 +719,11 @@ pub(super) fn render_strip(
     entries: &[Entry],
     new_draft: Option<&NewDraftView>,
     picker_view: Option<&PickerView>,
+    list_message: Option<&ListMessage>,
     theme: &PaletteTheme,
 ) {
     if picker_view.is_none()
-        && (state.list_message().is_some()
+        && (list_message.is_some()
             || (state.mode() == Mode::New && state.launch_state().is_loading()))
     {
         return;
