@@ -6,10 +6,11 @@
 //!
 //! Context persistence opens an existing room's Store handle for runtime paths,
 //! then uses short sidecar locks and atomic writes. A wrapped command adds one
-//! child. A payload whose adapter reports the agent at rest also appends a rest
-//! report to hook ingress and nudges a drainer, which decides it in log order
-//! with the hooks. No payload waits on a drainer, drains inline, takes the
-//! workspace lock, or opens the event log.
+//! child. A payload whose adapter reports a permission-pending edge or the
+//! agent at rest also appends a synthetic provider event to hook ingress and
+//! nudges a drainer, which decides it in log order with the hooks. No payload
+//! waits on a drainer, drains inline, takes the workspace lock, or opens the
+//! event log.
 //! Main-session prices load only when the adapter needs token pricing.
 //!
 //! Stdio discipline: stdout is reserved for the wrapped command's output (what
@@ -180,9 +181,10 @@ fn run_feed(source: String, subagent: bool, globals: &GlobalFlags) -> Result<()>
 }
 
 /// Parse the payload, normalize it via the agent adapter, and write the sidecar.
-/// Opens an existing Store handle for runtime paths. An observation the adapter
-/// reports at rest (`ContextObservation::provider_at_rest`) also appends its rest
-/// report (`persist_observation`).
+/// Opens an existing Store handle for runtime paths. An observation that opens
+/// or clears a provider permission confirmation (`ContextObservation::provider_permission_pending`)
+/// or reports the agent at rest (`ContextObservation::provider_at_rest`) also
+/// appends its provider event (`persist_observation`).
 fn persist_context(source: &str, stdin: &[u8], globals: &GlobalFlags) -> Result<()> {
     let payload: Value = serde_json::from_slice(stdin).context("parsing statusline payload")?;
     let agent = definition_by_kind(source)?;
@@ -200,8 +202,11 @@ fn persist_context(source: &str, stdin: &[u8], globals: &GlobalFlags) -> Result<
     persist_observation(&store, agent, &payload, observation, &env)
 }
 
-/// Write one observation to its sidecar, then append the rest report of one at rest.
-/// A report that cannot be appended or nudged warns: the context stays written.
+/// Write one observation to its sidecar under its per-record lock, appending
+/// any permission-ask edge or rest report in the same locked step and nudging
+/// the drainer after unlock. A report that cannot be appended or nudged warns:
+/// the context stays written and a failed append leaves the permission-ask flag
+/// unchanged so the next feed retries.
 pub(super) fn persist_observation(
     store: &rimz::Store,
     agent: &AgentDefinition,
@@ -212,41 +217,78 @@ pub(super) fn persist_observation(
     let runtime = store.runtime_paths();
     let prices = || pricing::cached_book(&runtime.shared_pricing_table_path());
     agent.attach_context_cost(payload, &prices, &mut observation.context);
-    rimz::store::agent_context::write(
+    let mut nudges = Vec::new();
+    let applied = rimz::store::agent_context::write_observation(
         runtime,
         agent.spec().kind,
-        observation.agent_id.as_str(),
-        &observation.context,
+        &observation,
         agent.context_owner_start(),
-        observation.turn_error_observed,
+        |event_name| {
+            match append_provider_event(
+                store,
+                agent,
+                event_name,
+                payload,
+                observation.context.observed_at,
+                env,
+            ) {
+                Ok(nudge) => {
+                    nudges.push(nudge);
+                    true
+                }
+                Err(error) => {
+                    warn!(%error, event = event_name, "statusline: the provider report was not appended");
+                    false
+                }
+            }
+        },
     )
     .context("writing agent-context sidecar")?;
-    if observation.provider_at_rest
-        && let Err(error) =
-            append_rest_report(store, agent, payload, observation.context.observed_at, env)
-    {
-        warn!(%error, "statusline: the rest report was not appended");
+    for nudge in nudges {
+        let event = nudge.event_name;
+        if let Err(error) = nudge.send(store) {
+            warn!(%error, event, "statusline: the provider report was not nudged");
+        }
     }
-    // Push the update so the `$`/token figure repaints within a wakeup rather
-    // than waiting for the sidebar's next poll tick. Best-effort, like every
-    // other wakeup: a send failure never fails the statusline render.
-    let _ = rimz::wakeup::wake_store_delta(runtime, None, None);
+    if applied {
+        // Push the update so the `$`/token figure repaints within a wakeup rather
+        // than waiting for the sidebar's next poll tick. Best-effort, like every
+        // other wakeup: a send failure never fails the statusline render.
+        let _ = rimz::wakeup::wake_store_delta(runtime, None, None);
+    }
     Ok(())
 }
 
-/// Append the provider's report that it rests, observed at `observed_at`, to hook ingress as a
-/// `rimz::agents::PROVIDER_REST_EVENT` frame stamped with that instant, so the drainer decides it
+struct PendingDrainerNudge {
+    event_name: &'static str,
+    host_drainer: Option<rimz::hook_drain::Connection>,
+    through: u64,
+}
+
+impl PendingDrainerNudge {
+    fn send(self, store: &rimz::Store) -> Result<()> {
+        match self.host_drainer {
+            Some(connection) => connection.nudge(self.through),
+            None => rimz::hook_drain::nudge(store, self.through),
+        }
+        .context("nudging the hook drainer")
+    }
+}
+
+/// Append one synthetic provider event (`PROVIDER_REST_EVENT` or `PROVIDER_PERMISSION_ASK_EVENT`),
+/// observed at `observed_at`, to hook ingress stamped with that instant, so the drainer decides it
 /// in log order against the instant the provider reported. The frame carries the provider's own
 /// payload, which its adapter decodes. Inside a scoped sandbox view it reaches the host drainer
 /// before appending, as a hook does; with no host drainer the report is dropped, since it never
 /// applies inline. It never waits on a drainer, drains inline, or takes the workspace lock.
-fn append_rest_report(
+fn append_provider_event(
     store: &rimz::Store,
     agent: &AgentDefinition,
+    event_name: &'static str,
     payload: &Value,
     observed_at: jiff::Timestamp,
     env: &BTreeMap<String, String>,
-) -> Result<()> {
+) -> Result<PendingDrainerNudge> {
     use rimz::config::Isolation;
     use rimz::hook_drain;
     let host_drainer = if Isolation::in_mount_view(env) {
@@ -266,7 +308,7 @@ fn append_rest_report(
         event_id: rimz::EventId::new(),
         ts: observed_at,
         source: agent.spec().kind_id(),
-        event: Some(rimz::agents::PROVIDER_REST_EVENT.to_owned()),
+        event: Some(event_name.to_owned()),
         payload: payload.to_string(),
         cwd: std::env::current_dir().context("reading the working directory")?,
         hook_pid: std::process::id(),
@@ -276,11 +318,11 @@ fn append_rest_report(
         let lock = rimz::disk::lock::SharedAppendLock::acquire(&store.paths().hook_ingress_lock)?;
         rimz::store::ingress::append(store.paths(), &frame, &lock)?
     };
-    match host_drainer {
-        Some(connection) => connection.nudge(through),
-        None => hook_drain::nudge(store, through),
-    }
-    .context("nudging the hook drainer")
+    Ok(PendingDrainerNudge {
+        event_name,
+        host_drainer,
+        through,
+    })
 }
 
 /// The observed child context with the transcript cursor's cost, usage, and
@@ -640,5 +682,31 @@ mod tests {
         assert_eq!(unnamed.cost_usd, Some(0.25));
         let named = with_cursor(&observed, Some(&cursor(Some("transcript-model"))));
         assert_eq!(named.model.as_deref(), Some("transcript-model"));
+    }
+
+    #[test]
+    fn subagent_statusline_feed_appends_no_permission_ask_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = rimz::StatePaths::for_project_root(dir.path()).unwrap();
+        let runtime = rimz::RuntimePaths::for_project_root(dir.path()).unwrap();
+        let store = rimz::Store::open(state, runtime).unwrap();
+        let payload = serde_json::json!({
+            "conversation_id": "sub-child-1",
+            "agent_state": "tool_use",
+            "cycle_mode": "auto",
+            "tool_confirmation_pending": true,
+        });
+        let globals = GlobalFlags {
+            mux: None,
+            zellij: false,
+            tmux: false,
+            root: Some(dir.path().to_path_buf()),
+            color: crate::cli::ColorWhen::Auto,
+        };
+        persist_subagent_context("antigravity", payload.to_string().as_bytes(), &globals).unwrap();
+        assert!(
+            !store.paths().hook_ingress_log.exists(),
+            "subagent statusline feed must append no hook ingress frame"
+        );
     }
 }

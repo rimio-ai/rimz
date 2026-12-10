@@ -830,6 +830,13 @@ fn local_observation_is_current(agent: &AgentState, observation: &LocalSessionOb
     if !matches!(observation.projection, LocalSessionProjection::Lifecycle(_)) {
         return false;
     }
+    if agent
+        .open_ask
+        .as_ref()
+        .is_some_and(|ask| observation.last_activity <= ask.since)
+    {
+        return false;
+    }
     if kind_owns_native_lifecycle(observation.kind.as_str()) {
         observation.last_activity > agent.last_activity + NATIVE_HOOK_FALLBACK_LAG
     } else {

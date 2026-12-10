@@ -4922,7 +4922,7 @@
           "applicable": 14
         },
         "asks": {
-          "supplied": 2,
+          "supplied": 3,
           "applicable": 25
         },
         "subagents": {
@@ -4980,8 +4980,7 @@
         },
         {
           "id": "answer.permission",
-          "support": "unsupported",
-          "reason": "adapter_unsupported"
+          "support": "available"
         },
         {
           "id": "answer.plan_approval",

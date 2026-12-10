@@ -101,7 +101,7 @@ upward-dependencies = [
     # and preflight caller then agrees on a worktree whatever repository root it passes.
     "worktree",
 ]
-surface-budget = 1545
+surface-budget = 1549
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"

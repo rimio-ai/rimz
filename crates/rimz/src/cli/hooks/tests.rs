@@ -536,6 +536,9 @@ fn feed_antigravity_statusline_at(
 ) -> Vec<rimz::store::ingress::HookIngress> {
     let (payload, mut observation) = observe_antigravity_statusline(agent_id, fields);
     observation.context.observed_at = observed_at;
+    if let Some(settle) = &mut observation.context.settle {
+        settle.at = observed_at;
+    }
     let from = ingress_len(store);
     persist_antigravity_statusline(store, &payload, observation, env);
     apply_antigravity_frames_from(store, from)
@@ -1324,6 +1327,1031 @@ fn an_antigravity_statusline_appends_one_rest_frame_only_when_it_reports_rest() 
     assert!(
         rimz::store::agent_context::read_one(store.runtime_paths(), "antigravity", "unlogged")
             .is_some()
+    );
+}
+
+#[test]
+fn antigravity_statusline_permission_edges_open_dedup_close_and_preserve_existing_closes() {
+    use rimz::agents::{AgentStatus, AskKind, PROVIDER_PERMISSION_ASK_EVENT, PermissionMode};
+
+    // 1. Open on absent -> true, dedup on duplicate true, close on true -> absent (working).
+    let (_dir, store) = hooks_test_store();
+    let agent_id = "perm-edges";
+    start_antigravity_turn(&store, agent_id);
+    let base = antigravity_row(&store, agent_id).last_activity;
+    let env = std::collections::BTreeMap::new();
+
+    // Baseline working frame appends nothing.
+    let t0 = base + jiff::SignedDuration::from_secs(1);
+    let initial = feed_antigravity_statusline_at(
+        &store,
+        agent_id,
+        serde_json::json!({"agent_state": "working", "cycle_mode": "auto"}),
+        &env,
+        t0,
+    );
+    assert!(initial.is_empty());
+
+    // Absent -> true opens one keyless permission ask stamped at frame time with Auto proof.
+    let t1 = base + jiff::SignedDuration::from_secs(2);
+    let opened = feed_antigravity_statusline_at(
+        &store,
+        agent_id,
+        serde_json::json!({
+            "agent_state": "tool_use",
+            "cycle_mode": "auto",
+            "tool_confirmation_pending": true,
+        }),
+        &env,
+        t1,
+    );
+    assert_eq!(opened.len(), 1);
+    assert_eq!(
+        opened[0].event.as_deref(),
+        Some(PROVIDER_PERMISSION_ASK_EVENT)
+    );
+    assert_eq!(opened[0].ts, t1);
+    let waiting = antigravity_row(&store, agent_id);
+    assert_eq!(waiting.status, AgentStatus::Waiting);
+    let ask = waiting.open_ask.as_ref().expect("open permission ask");
+    assert_eq!(ask.kind, AskKind::Permission);
+    assert_eq!(ask.native_key, None);
+    assert_eq!(ask.detail, None);
+    assert_eq!(ask.granted_mode, Some(PermissionMode::Auto));
+    assert_eq!(ask.since, t1);
+    let first_ask_id = ask.id.clone();
+
+    // `rimz answer` / `read_open_ask` routes through the shared shell offer.
+    let detail = rimz::agents::read_open_ask(store.paths(), &waiting, None)
+        .unwrap()
+        .expect("ask detail");
+    assert_eq!(detail.route, rimz::agents::AskRoute::Shell);
+    assert_eq!(detail.pane_actions, Some("deny and persistent grants"));
+    assert_eq!(detail.questions.len(), 1);
+    assert_eq!(detail.questions[0].options.len(), 1);
+    assert_eq!(detail.questions[0].options[0].label, "allow");
+
+    // Duplicate true payload appends nothing; ask keeps its AskId and `since`.
+    let t2 = base + jiff::SignedDuration::from_secs(3);
+    let dup = feed_antigravity_statusline_at(
+        &store,
+        agent_id,
+        serde_json::json!({
+            "agent_state": "tool_use",
+            "cycle_mode": "auto",
+            "tool_confirmation_pending": true,
+        }),
+        &env,
+        t2,
+    );
+    assert!(
+        dup.is_empty(),
+        "duplicate true must append no ingress frame"
+    );
+    let still_waiting = antigravity_row(&store, agent_id);
+    let still_ask = still_waiting.open_ask.as_ref().expect("ask stays open");
+    assert_eq!(still_ask.id, first_ask_id);
+    assert_eq!(still_ask.since, t1);
+
+    // True -> absent while working closes the ask via AskResolved without ending the turn.
+    let t3 = base + jiff::SignedDuration::from_secs(4);
+    let closed = feed_antigravity_statusline_at(
+        &store,
+        agent_id,
+        serde_json::json!({"agent_state": "working", "cycle_mode": "auto"}),
+        &env,
+        t3,
+    );
+    assert_eq!(closed.len(), 1);
+    assert_eq!(
+        closed[0].event.as_deref(),
+        Some(PROVIDER_PERMISSION_ASK_EVENT)
+    );
+    let running = antigravity_row(&store, agent_id);
+    assert_eq!(running.status, AgentStatus::Running);
+    assert_eq!(running.open_ask, None);
+    assert_eq!(running.turn_ended_at, None);
+    assert_eq!(
+        antigravity_signals(&store, agent_id).last(),
+        Some(&LifecycleSignal::AskResolved { native_key: None })
+    );
+
+    // 2. Non-auto cycle_mode never reads as Auto, even if the seat launched in AutoApprove.
+    let (_dir2, store2) = hooks_test_store();
+    let non_auto_id = "perm-non-auto";
+    let mut start = antigravity_payload(non_auto_id);
+    start["invocationNum"] = serde_json::json!(0);
+    let adapter = rimz::agents::definition_by_kind("antigravity").unwrap();
+    feed_antigravity(&store2, adapter, "PreInvocation", start);
+    let base2 = antigravity_row(&store2, non_auto_id).last_activity;
+    let opened_non_auto = feed_antigravity_statusline_at(
+        &store2,
+        non_auto_id,
+        serde_json::json!({
+            "agent_state": "tool_use",
+            "cycle_mode": "accept-edits",
+            "tool_confirmation_pending": true,
+        }),
+        &env,
+        base2 + jiff::SignedDuration::from_secs(1),
+    );
+    assert_eq!(opened_non_auto.len(), 1);
+    let mut non_auto_row = antigravity_row(&store2, non_auto_id);
+    non_auto_row.mode = Some(PermissionMode::AutoApprove);
+    assert_eq!(
+        non_auto_row.open_ask.as_ref().unwrap().granted_mode,
+        None,
+        "non-auto cycle_mode must not stamp granted_mode Auto"
+    );
+    assert_eq!(
+        rimz::harness::auto_approve::eligible_permission_ask(&non_auto_row),
+        None
+    );
+
+    // 3. Existing closes keep working: PostToolUse (keyless ToolUsed) closes the ask.
+    let mut post_tool = antigravity_payload(non_auto_id);
+    post_tool["toolCall"] = serde_json::json!({"name": "run_command"});
+    feed_antigravity(&store2, adapter, "PostToolUse:mutating", post_tool);
+    let after_tool = antigravity_row(&store2, non_auto_id);
+    assert_eq!(after_tool.status, AgentStatus::Running);
+    assert_eq!(after_tool.open_ask, None);
+}
+
+#[test]
+fn antigravity_clear_with_rest_emits_only_rest_so_equal_timestamp_ask_resolved_does_not_block_turn_interrupted()
+ {
+    use rimz::agents::{AgentStatus, PROVIDER_REST_EVENT};
+
+    let (_dir, store) = hooks_test_store();
+    let esc_id = "perm-esc";
+    let env = std::collections::BTreeMap::new();
+    start_antigravity_turn(&store, esc_id);
+    let base = antigravity_row(&store, esc_id).last_activity;
+    let open_esc = feed_antigravity_statusline_at(
+        &store,
+        esc_id,
+        serde_json::json!({
+            "agent_state": "tool_use",
+            "cycle_mode": "auto",
+            "tool_confirmation_pending": true,
+        }),
+        &env,
+        base + jiff::SignedDuration::from_secs(1),
+    );
+    assert_eq!(open_esc.len(), 1);
+    assert_eq!(antigravity_row(&store, esc_id).status, AgentStatus::Waiting);
+
+    let esc_frames = feed_antigravity_statusline_at(
+        &store,
+        esc_id,
+        serde_json::json!({"agent_state": "idle", "cycle_mode": "auto"}),
+        &env,
+        base + jiff::SignedDuration::from_secs(3),
+    );
+    assert_eq!(
+        esc_frames
+            .iter()
+            .map(|frame| frame.event.as_deref())
+            .collect::<Vec<_>>(),
+        vec![Some(PROVIDER_REST_EVENT)],
+        "simultaneous clear + idle sends rest report so TurnInterrupted closes both ask and turn"
+    );
+    let after_esc = antigravity_row(&store, esc_id);
+    assert_eq!(after_esc.status, AgentStatus::Idle);
+    assert_eq!(after_esc.open_ask, None);
+    assert_eq!(
+        antigravity_signals(&store, esc_id).last(),
+        Some(&LifecycleSignal::TurnInterrupted { turn_id: None })
+    );
+}
+
+#[test]
+fn antigravity_permission_ask_open_after_close_post_tool_or_stop_opens_no_ask() {
+    use rimz::agents::{AgentStatus, PROVIDER_PERMISSION_ASK_EVENT};
+
+    let adapter = rimz::agents::definition_by_kind("antigravity").unwrap();
+    let env = std::collections::BTreeMap::new();
+
+    // 1. Close edge drained before a late open at an earlier instant opens no ask.
+    let (_dir, store) = hooks_test_store();
+    let close_first_id = "late-open-after-close";
+    start_antigravity_turn(&store, close_first_id);
+    let base = antigravity_row(&store, close_first_id).last_activity;
+    let t1 = base + jiff::SignedDuration::from_secs(1);
+    let t2 = base + jiff::SignedDuration::from_secs(2);
+    feed_antigravity_in(
+        &store,
+        adapter,
+        PROVIDER_PERMISSION_ASK_EVENT,
+        serde_json::json!({
+            "conversation_id": close_first_id,
+            "agent_state": "working",
+            "cycle_mode": "auto",
+        }),
+        &env,
+        t2,
+    );
+    feed_antigravity_in(
+        &store,
+        adapter,
+        PROVIDER_PERMISSION_ASK_EVENT,
+        serde_json::json!({
+            "conversation_id": close_first_id,
+            "agent_state": "tool_use",
+            "cycle_mode": "auto",
+            "tool_confirmation_pending": true,
+        }),
+        &env,
+        t1,
+    );
+    let row = antigravity_row(&store, close_first_id);
+    assert_eq!(row.status, AgentStatus::Running);
+    assert_eq!(row.open_ask, None);
+
+    // 2. Late open drained after the tool's PostToolUse (older or equal instant) opens no ask.
+    let (_dir2, store2) = hooks_test_store();
+    let post_tool_id = "late-open-after-tool";
+    start_antigravity_turn(&store2, post_tool_id);
+    let base2 = antigravity_row(&store2, post_tool_id).last_activity;
+    let t_open = base2 + jiff::SignedDuration::from_secs(1);
+    let t_tool = base2 + jiff::SignedDuration::from_secs(2);
+    let mut post_tool = antigravity_payload(post_tool_id);
+    post_tool["toolCall"] = serde_json::json!({"name": "run_command"});
+    feed_antigravity_in(
+        &store2,
+        adapter,
+        "PostToolUse:mutating",
+        post_tool,
+        &env,
+        t_tool,
+    );
+    for stale_at in [t_open, t_tool] {
+        feed_antigravity_in(
+            &store2,
+            adapter,
+            PROVIDER_PERMISSION_ASK_EVENT,
+            serde_json::json!({
+                "conversation_id": post_tool_id,
+                "agent_state": "tool_use",
+                "cycle_mode": "auto",
+                "tool_confirmation_pending": true,
+            }),
+            &env,
+            stale_at,
+        );
+    }
+    let after_tool = antigravity_row(&store2, post_tool_id);
+    assert_eq!(after_tool.status, AgentStatus::Running);
+    assert_eq!(after_tool.open_ask, None);
+    assert_eq!(after_tool.last_activity, t_tool);
+
+    // 3. Late open after Stop (even at a newer instant) opens no ask on a finished row.
+    let (_dir3, store3) = hooks_test_store();
+    let stopped_id = "late-open-after-stop";
+    start_antigravity_turn(&store3, stopped_id);
+    let base3 = antigravity_row(&store3, stopped_id).last_activity;
+    let t_stop = base3 + jiff::SignedDuration::from_secs(2);
+    let mut stop = antigravity_payload(stopped_id);
+    stop["fullyIdle"] = serde_json::json!(true);
+    stop["terminationReason"] = serde_json::json!("STOP");
+    feed_antigravity_in(&store3, adapter, "Stop", stop, &env, t_stop);
+    for at in [
+        base3 + jiff::SignedDuration::from_secs(1),
+        base3 + jiff::SignedDuration::from_secs(3),
+    ] {
+        feed_antigravity_in(
+            &store3,
+            adapter,
+            PROVIDER_PERMISSION_ASK_EVENT,
+            serde_json::json!({
+                "conversation_id": stopped_id,
+                "agent_state": "tool_use",
+                "cycle_mode": "auto",
+                "tool_confirmation_pending": true,
+            }),
+            &env,
+            at,
+        );
+    }
+    let after_stop = antigravity_row(&store3, stopped_id);
+    assert_eq!(after_stop.status, AgentStatus::Success);
+    assert_eq!(after_stop.open_ask, None);
+    assert_eq!(after_stop.last_activity, t_stop);
+
+    // 4. Open for a session with no durable row in a turn opens nothing.
+    feed_antigravity_in(
+        &store3,
+        adapter,
+        PROVIDER_PERMISSION_ASK_EVENT,
+        serde_json::json!({
+            "conversation_id": "unseen-session",
+            "agent_state": "tool_use",
+            "cycle_mode": "auto",
+            "tool_confirmation_pending": true,
+        }),
+        &env,
+        base3 + jiff::SignedDuration::from_secs(4),
+    );
+    assert!(
+        store3
+            .snapshot()
+            .unwrap()
+            .agents
+            .iter()
+            .all(|agent| agent.agent_id != "unseen-session")
+    );
+}
+
+#[test]
+fn antigravity_older_statusline_observation_emits_no_permission_edge_or_flag_change() {
+    use rimz::agents::AgentStatus;
+
+    let (_dir, store) = hooks_test_store();
+    let agent_id = "older-obs";
+    let env = std::collections::BTreeMap::new();
+    start_antigravity_turn(&store, agent_id);
+    let base = antigravity_row(&store, agent_id).last_activity;
+    let t1 = base + jiff::SignedDuration::from_secs(1);
+    let t2 = base + jiff::SignedDuration::from_secs(2);
+    let t3 = base + jiff::SignedDuration::from_secs(3);
+
+    // Newer clear (t2) lands first; older open (t1) must emit no frame and leave the flag false.
+    let newer_clear = feed_antigravity_statusline_at(
+        &store,
+        agent_id,
+        serde_json::json!({"agent_state": "working", "cycle_mode": "auto"}),
+        &env,
+        t2,
+    );
+    assert!(newer_clear.is_empty());
+
+    let older_open = feed_antigravity_statusline_at(
+        &store,
+        agent_id,
+        serde_json::json!({
+            "agent_state": "tool_use",
+            "cycle_mode": "auto",
+            "tool_confirmation_pending": true,
+        }),
+        &env,
+        t1,
+    );
+    assert!(
+        older_open.is_empty(),
+        "older observation must emit no permission edge"
+    );
+    let row = antigravity_row(&store, agent_id);
+    assert_eq!(row.status, AgentStatus::Running);
+    assert_eq!(row.open_ask, None);
+    let stored =
+        rimz::store::agent_context::read_one(store.runtime_paths(), "antigravity", agent_id)
+            .unwrap();
+    assert_eq!(stored.rich_observed_at, Some(t2));
+    assert_eq!(
+        serde_json::to_value(&stored)
+            .unwrap()
+            .get("permission_ask_pending"),
+        None,
+        "older open must not flip permission_ask_pending true"
+    );
+
+    // Newer open (t3) opens the ask; an older clear (t2) must emit no close and keep it open.
+    let real_open = feed_antigravity_statusline_at(
+        &store,
+        agent_id,
+        serde_json::json!({
+            "agent_state": "tool_use",
+            "cycle_mode": "auto",
+            "tool_confirmation_pending": true,
+        }),
+        &env,
+        t3,
+    );
+    assert_eq!(real_open.len(), 1);
+    assert_eq!(
+        antigravity_row(&store, agent_id).status,
+        AgentStatus::Waiting
+    );
+
+    let older_clear = feed_antigravity_statusline_at(
+        &store,
+        agent_id,
+        serde_json::json!({"agent_state": "working", "cycle_mode": "auto"}),
+        &env,
+        t2,
+    );
+    assert!(
+        older_clear.is_empty(),
+        "older clear must emit no close edge"
+    );
+    assert_eq!(
+        antigravity_row(&store, agent_id).status,
+        AgentStatus::Waiting
+    );
+    let stored_after =
+        rimz::store::agent_context::read_one(store.runtime_paths(), "antigravity", agent_id)
+            .unwrap();
+    assert_eq!(
+        serde_json::to_value(&stored_after)
+            .unwrap()
+            .get("permission_ask_pending"),
+        Some(&serde_json::json!(true)),
+        "older clear must not clear permission_ask_pending"
+    );
+}
+
+#[test]
+fn antigravity_failed_permission_append_preserves_sidecar_flag_so_next_feed_retries() {
+    use rimz::agents::{AgentStatus, PROVIDER_PERMISSION_ASK_EVENT};
+
+    let env = std::collections::BTreeMap::new();
+    let failing_env = std::collections::BTreeMap::from([(
+        rimz::config::Isolation::ENV.to_owned(),
+        "scoped".to_owned(),
+    )]);
+
+    // 1. Failed open keeps flag false; next open feed retries and opens the ask.
+    let (_dir, store) = hooks_test_store();
+    let open_id = "retry-open";
+    start_antigravity_turn(&store, open_id);
+    let base = antigravity_row(&store, open_id).last_activity;
+    let t1 = base + jiff::SignedDuration::from_secs(1);
+    let t2 = base + jiff::SignedDuration::from_secs(2);
+
+    std::fs::create_dir_all(&store.paths().hook_ingress_log).unwrap();
+    let (payload, mut obs) = observe_antigravity_statusline(
+        open_id,
+        serde_json::json!({
+            "agent_state": "tool_use",
+            "cycle_mode": "auto",
+            "tool_confirmation_pending": true,
+        }),
+    );
+    obs.context.observed_at = t1;
+    persist_antigravity_statusline(&store, &payload, obs, &env);
+    let stored =
+        rimz::store::agent_context::read_one(store.runtime_paths(), "antigravity", open_id)
+            .expect("context stays written on failed append");
+    assert_eq!(
+        serde_json::to_value(&stored)
+            .unwrap()
+            .get("permission_ask_pending"),
+        None,
+        "failed open must leave permission_ask_pending false"
+    );
+
+    std::fs::remove_dir(&store.paths().hook_ingress_log).unwrap();
+    let retried_open = feed_antigravity_statusline_at(
+        &store,
+        open_id,
+        serde_json::json!({
+            "agent_state": "tool_use",
+            "cycle_mode": "auto",
+            "tool_confirmation_pending": true,
+        }),
+        &env,
+        t2,
+    );
+    assert_eq!(retried_open.len(), 1);
+    assert_eq!(
+        retried_open[0].event.as_deref(),
+        Some(PROVIDER_PERMISSION_ASK_EVENT)
+    );
+    let waiting = antigravity_row(&store, open_id);
+    assert_eq!(waiting.status, AgentStatus::Waiting);
+    assert!(waiting.open_ask.is_some());
+
+    // 2. Failed close keeps flag true; next clear feed retries and closes the ask.
+    let t3 = base + jiff::SignedDuration::from_secs(3);
+    let t4 = base + jiff::SignedDuration::from_secs(4);
+    let failed_close = feed_antigravity_statusline_at(
+        &store,
+        open_id,
+        serde_json::json!({"agent_state": "working", "cycle_mode": "auto"}),
+        &failing_env,
+        t3,
+    );
+    assert!(failed_close.is_empty());
+    let stored_mid =
+        rimz::store::agent_context::read_one(store.runtime_paths(), "antigravity", open_id)
+            .unwrap();
+    assert_eq!(
+        serde_json::to_value(&stored_mid)
+            .unwrap()
+            .get("permission_ask_pending"),
+        Some(&serde_json::json!(true)),
+        "failed close must keep permission_ask_pending true"
+    );
+    assert_eq!(
+        antigravity_row(&store, open_id).status,
+        AgentStatus::Waiting
+    );
+
+    let retried_close = feed_antigravity_statusline_at(
+        &store,
+        open_id,
+        serde_json::json!({"agent_state": "working", "cycle_mode": "auto"}),
+        &env,
+        t4,
+    );
+    assert_eq!(retried_close.len(), 1);
+    assert_eq!(
+        retried_close[0].event.as_deref(),
+        Some(PROVIDER_PERMISSION_ASK_EVENT)
+    );
+    let closed = antigravity_row(&store, open_id);
+    assert_eq!(closed.status, AgentStatus::Running);
+    assert_eq!(closed.open_ask, None);
+}
+
+#[test]
+fn antigravity_overlapping_permission_feeds_serialize_under_sidecar_lock_in_decision_order() {
+    use rimz::agents::{AgentStatus, PROVIDER_PERMISSION_ASK_EVENT};
+
+    let (_dir, store) = hooks_test_store();
+    let agent_id = "overlap-feeds";
+    start_antigravity_turn(&store, agent_id);
+    let base = antigravity_row(&store, agent_id).last_activity;
+    let t1 = base + jiff::SignedDuration::from_secs(1);
+    let t2 = base + jiff::SignedDuration::from_secs(2);
+    let from = ingress_len(&store);
+
+    let ingress_lock =
+        rimz::disk::lock::WorkspaceLock::acquire(&store.paths().hook_ingress_lock).unwrap();
+
+    let open_paths = store.paths().clone();
+    let open_runtime = store.runtime_paths().clone();
+    let open_thread = std::thread::spawn(move || {
+        let store = rimz::Store::open(open_paths, open_runtime).unwrap();
+        let (payload, mut obs) = observe_antigravity_statusline(
+            agent_id,
+            serde_json::json!({
+                "agent_state": "tool_use",
+                "cycle_mode": "auto",
+                "tool_confirmation_pending": true,
+            }),
+        );
+        obs.context.observed_at = t1;
+        persist_antigravity_statusline(&store, &payload, obs, &std::collections::BTreeMap::new());
+    });
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut sidecar_lock_held = false;
+    let mut sidecar_already_pending = false;
+    while std::time::Instant::now() < deadline {
+        if let Ok(entries) = std::fs::read_dir(&store.runtime_paths().locks_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("ctx.") && name.ends_with(".lock"))
+                    && let Ok(file) = std::fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(&path)
+                {
+                    match file.try_lock() {
+                        Err(std::fs::TryLockError::WouldBlock) => {
+                            sidecar_lock_held = true;
+                            break;
+                        }
+                        Ok(()) => {
+                            let _ = file.unlock();
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+        }
+        if rimz::store::agent_context::read_one(store.runtime_paths(), "antigravity", agent_id)
+            .is_some_and(|record| {
+                serde_json::to_value(&record)
+                    .unwrap()
+                    .get("permission_ask_pending")
+                    == Some(&serde_json::json!(true))
+            })
+        {
+            sidecar_already_pending = true;
+            break;
+        }
+        if sidecar_lock_held {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+
+    let close_paths = store.paths().clone();
+    let close_runtime = store.runtime_paths().clone();
+    let close_thread = std::thread::spawn(move || {
+        let store = rimz::Store::open(close_paths, close_runtime).unwrap();
+        let (payload, mut obs) = observe_antigravity_statusline(
+            agent_id,
+            serde_json::json!({"agent_state": "working", "cycle_mode": "auto"}),
+        );
+        obs.context.observed_at = t2;
+        persist_antigravity_statusline(&store, &payload, obs, &std::collections::BTreeMap::new());
+    });
+
+    drop(ingress_lock);
+    open_thread.join().unwrap();
+    close_thread.join().unwrap();
+
+    assert!(
+        sidecar_lock_held && !sidecar_already_pending,
+        "permission edge decision and ingress append must run atomically under the sidecar lock (lock_held={sidecar_lock_held}, already_pending={sidecar_already_pending})"
+    );
+    let frames = apply_antigravity_frames_from(&store, from);
+    assert_eq!(
+        frames
+            .iter()
+            .map(|frame| (frame.event.as_deref(), frame.ts))
+            .collect::<Vec<_>>(),
+        vec![
+            (Some(PROVIDER_PERMISSION_ASK_EVENT), t1),
+            (Some(PROVIDER_PERMISSION_ASK_EVENT), t2),
+        ],
+        "overlapping open and close feeds must append in decision order"
+    );
+    let row = antigravity_row(&store, agent_id);
+    assert_eq!(row.status, AgentStatus::Running);
+    assert_eq!(row.open_ask, None);
+}
+
+#[test]
+fn antigravity_1_5_28_relay_active_subagent_and_option_4_two_frame_cancel() {
+    use rimz::agents::{
+        AgentStatus, AskKind, PROVIDER_PERMISSION_ASK_EVENT, PROVIDER_REST_EVENT, PermissionMode,
+        TurnPhase, TurnSettleOutcome,
+    };
+
+    let env = std::collections::BTreeMap::new();
+    let adapter = rimz::agents::definition_by_kind("antigravity").unwrap();
+    let row_with_context = |store: &rimz::Store, id: &str| {
+        let mut row = antigravity_row(store, id);
+        row.context =
+            rimz::store::agent_context::read_one(store.runtime_paths(), "antigravity", id)
+                .map(|record| record.context);
+        row
+    };
+
+    // 1. agy 1.5.28 relayed subagent confirmation on a parked root opens no durable
+    // ask, offers no shell answer or delayed press, keeps display-only NativeWait,
+    // and the idle clearing frame records no TurnInterrupted on the parked root.
+    let (_dir, store) = hooks_test_store();
+    let relay_id = "relay-1-5-28";
+    start_antigravity_turn(&store, relay_id);
+    let mut invoke = antigravity_payload(relay_id);
+    invoke["toolCall"] = serde_json::json!({"name": "invoke_subagent"});
+    feed_antigravity(&store, adapter, "PostToolUse:observed", invoke);
+    let mut parked_stop = antigravity_payload(relay_id);
+    parked_stop["fullyIdle"] = serde_json::json!(false);
+    parked_stop["terminationReason"] = serde_json::json!("NO_TOOL_CALL");
+    feed_antigravity(&store, adapter, "Stop", parked_stop);
+    let parked = antigravity_row(&store, relay_id);
+    assert_eq!(
+        (parked.status, parked.phase),
+        (AgentStatus::Running, TurnPhase::Parked)
+    );
+    let base = parked.last_activity;
+
+    // Root parked idle while child runs.
+    let t1 = base + jiff::SignedDuration::from_secs(1);
+    let pre_relay = feed_antigravity_statusline_at(
+        &store,
+        relay_id,
+        serde_json::json!({
+            "version": "1.5.28",
+            "agent_state": "idle",
+            "cycle_mode": "auto",
+            "subagents": [{"name": "self", "role": "run command", "model": "Gemini 4 Neon (Low)", "status": "running"}],
+        }),
+        &env,
+        t1,
+    );
+    assert_eq!(
+        pre_relay
+            .iter()
+            .map(|f| f.event.as_deref())
+            .collect::<Vec<_>>(),
+        vec![Some(PROVIDER_REST_EVENT)]
+    );
+    let after_pre = row_with_context(&store, relay_id);
+    assert_eq!(
+        (after_pre.status, after_pre.phase),
+        (AgentStatus::Running, TurnPhase::Parked)
+    );
+    assert_eq!(after_pre.effective_status(t1), AgentStatus::Success);
+
+    // Relayed subagent confirmation sets tool_confirmation_pending: true on root.
+    let t2 = base + jiff::SignedDuration::from_secs(2);
+    let relay_open = feed_antigravity_statusline_at(
+        &store,
+        relay_id,
+        serde_json::json!({
+            "version": "1.5.28",
+            "agent_state": "idle",
+            "cycle_mode": "auto",
+            "subagents": [{"name": "self", "role": "run command", "model": "Gemini 4 Neon (Low)", "status": "waiting"}],
+            "tool_confirmation_pending": true,
+        }),
+        &env,
+        t2,
+    );
+    assert!(
+        relay_open.is_empty(),
+        "1.5.28 relay open frame must append no hook ingress frame"
+    );
+    let mut during_relay = row_with_context(&store, relay_id);
+    assert_eq!(
+        (during_relay.status, during_relay.phase),
+        (AgentStatus::Running, TurnPhase::Parked),
+        "durable root stays Running/Parked during relay"
+    );
+    assert_eq!(during_relay.open_ask, None);
+    assert!(
+        rimz::agents::read_open_ask(store.paths(), &during_relay, None)
+            .unwrap()
+            .is_none(),
+        "relay offers no shell answer"
+    );
+    during_relay.mode = Some(PermissionMode::AutoApprove);
+    assert_eq!(
+        rimz::harness::auto_approve::eligible_permission_ask(&during_relay),
+        None,
+        "relay is never eligible for delayed auto-approve"
+    );
+    assert_eq!(
+        during_relay
+            .context
+            .as_ref()
+            .and_then(|c| c.settle)
+            .map(|s| s.outcome),
+        Some(TurnSettleOutcome::NativeWait)
+    );
+    assert_eq!(during_relay.effective_status(t2), AgentStatus::Waiting);
+    assert!(during_relay.is_awaiting_input());
+
+    // Duplicate relay open frame appends nothing (no spurious AskResolved).
+    let t3 = base + jiff::SignedDuration::from_secs(3);
+    let relay_dup = feed_antigravity_statusline_at(
+        &store,
+        relay_id,
+        serde_json::json!({
+            "version": "1.5.28",
+            "agent_state": "idle",
+            "cycle_mode": "auto",
+            "subagents": [{"name": "self", "role": "run command", "model": "Gemini 4 Neon (Low)", "status": "waiting"}],
+            "tool_confirmation_pending": true,
+        }),
+        &env,
+        t3,
+    );
+    assert!(
+        relay_dup.is_empty(),
+        "duplicate relay frame must append nothing"
+    );
+
+    // Clearing frame after Ctrl+K approves the child (idle, flag absent, child running).
+    let t4 = base + jiff::SignedDuration::from_secs(4);
+    let relay_clear = feed_antigravity_statusline_at(
+        &store,
+        relay_id,
+        serde_json::json!({
+            "version": "1.5.28",
+            "agent_state": "idle",
+            "cycle_mode": "auto",
+            "subagents": [{"name": "self", "role": "run command", "model": "Gemini 4 Neon (Low)", "status": "running"}],
+        }),
+        &env,
+        t4,
+    );
+    assert_eq!(
+        relay_clear
+            .iter()
+            .map(|f| f.event.as_deref())
+            .collect::<Vec<_>>(),
+        vec![Some(PROVIDER_REST_EVENT)]
+    );
+    let after_clear = row_with_context(&store, relay_id);
+    assert_eq!(
+        (after_clear.status, after_clear.phase),
+        (AgentStatus::Running, TurnPhase::Parked),
+        "clearing frame must leave parked root Running/Parked without TurnInterrupted"
+    );
+    assert_eq!(after_clear.open_ask, None);
+    assert_eq!(after_clear.context.as_ref().and_then(|c| c.settle), None);
+    assert_eq!(after_clear.effective_status(t4), AgentStatus::Success);
+    assert!(!after_clear.is_awaiting_input());
+    assert!(
+        !antigravity_signals(&store, relay_id)
+            .iter()
+            .any(|sig| matches!(sig, LifecycleSignal::TurnInterrupted { .. })),
+        "relay clearing frame must record no TurnInterrupted on the parked root"
+    );
+
+    // Child finishes (`completed`), complete rest ends the parked turn cleanly.
+    let t5 = base + jiff::SignedDuration::from_secs(5);
+    let child_done = feed_antigravity_statusline_at(
+        &store,
+        relay_id,
+        serde_json::json!({
+            "version": "1.5.28",
+            "agent_state": "idle",
+            "cycle_mode": "auto",
+            "subagents": [{"name": "self", "role": "run command", "model": "Gemini 4 Neon (Low)", "status": "completed"}],
+        }),
+        &env,
+        t5,
+    );
+    assert_eq!(
+        child_done
+            .iter()
+            .map(|f| f.event.as_deref())
+            .collect::<Vec<_>>(),
+        vec![Some(PROVIDER_REST_EVENT)]
+    );
+    let finished = row_with_context(&store, relay_id);
+    assert_eq!(finished.status, AgentStatus::Success);
+    assert_eq!(finished.phase, TurnPhase::Idle);
+
+    // 2. Root card while a subagent is active opens no durable ask and its working clear
+    // appends no spurious AskResolved; once the subagent completes, a root card opens normally.
+    let (_dir2, store2) = hooks_test_store();
+    let active_sub_id = "root-card-active-sub";
+    start_antigravity_turn(&store2, active_sub_id);
+    let base2 = antigravity_row(&store2, active_sub_id).last_activity;
+
+    let t_open = base2 + jiff::SignedDuration::from_secs(1);
+    let blocked = feed_antigravity_statusline_at(
+        &store2,
+        active_sub_id,
+        serde_json::json!({
+            "version": "1.5.28",
+            "agent_state": "tool_use",
+            "cycle_mode": "auto",
+            "subagents": [{"name": "self", "role": "worker", "status": "running"}],
+            "tool_confirmation_pending": true,
+        }),
+        &env,
+        t_open,
+    );
+    assert!(
+        blocked.is_empty(),
+        "root card with active subagent must append nothing"
+    );
+    let mut blocked_row = row_with_context(&store2, active_sub_id);
+    assert_eq!(blocked_row.status, AgentStatus::Running);
+    assert_eq!(blocked_row.open_ask, None);
+    blocked_row.mode = Some(PermissionMode::AutoApprove);
+    assert_eq!(
+        rimz::harness::auto_approve::eligible_permission_ask(&blocked_row),
+        None
+    );
+    assert_eq!(blocked_row.effective_status(t_open), AgentStatus::Waiting);
+
+    let t_clear = base2 + jiff::SignedDuration::from_secs(2);
+    let cleared = feed_antigravity_statusline_at(
+        &store2,
+        active_sub_id,
+        serde_json::json!({
+            "version": "1.5.28",
+            "agent_state": "working",
+            "cycle_mode": "auto",
+            "subagents": [{"name": "self", "role": "worker", "status": "running"}],
+        }),
+        &env,
+        t_clear,
+    );
+    assert!(
+        cleared.is_empty(),
+        "clearing a non-ask NativeWait must append no AskResolved frame"
+    );
+    assert_eq!(
+        row_with_context(&store2, active_sub_id).effective_status(t_clear),
+        AgentStatus::Running
+    );
+
+    // After the subagent completes, a root card opens a durable Auto-granted permission ask.
+    let t_after = base2 + jiff::SignedDuration::from_secs(3);
+    let opened = feed_antigravity_statusline_at(
+        &store2,
+        active_sub_id,
+        serde_json::json!({
+            "version": "1.5.28",
+            "agent_state": "tool_use",
+            "cycle_mode": "auto",
+            "subagents": [{"name": "self", "role": "worker", "status": "completed"}],
+            "tool_confirmation_pending": true,
+        }),
+        &env,
+        t_after,
+    );
+    assert_eq!(
+        opened
+            .iter()
+            .map(|f| f.event.as_deref())
+            .collect::<Vec<_>>(),
+        vec![Some(PROVIDER_PERMISSION_ASK_EVENT)]
+    );
+    let waiting = antigravity_row(&store2, active_sub_id);
+    assert_eq!(waiting.status, AgentStatus::Waiting);
+    let ask = waiting
+        .open_ask
+        .as_ref()
+        .expect("root card after completed subagent opens ask");
+    assert_eq!(ask.kind, AskKind::Permission);
+    assert_eq!(ask.granted_mode, Some(PermissionMode::Auto));
+
+    // 3. agy 1.5.28 option-4 two-frame cancel:
+    // working without the flag closes the ask via AskResolved, then idle ends the turn via
+    // TurnInterrupted.
+    let (_dir3, store3) = hooks_test_store();
+    let opt4_id = "option-4-cancel";
+    start_antigravity_turn(&store3, opt4_id);
+    let base3 = antigravity_row(&store3, opt4_id).last_activity;
+
+    // Open root card.
+    let t_opt_open = base3 + jiff::SignedDuration::from_secs(1);
+    let opt_open = feed_antigravity_statusline_at(
+        &store3,
+        opt4_id,
+        serde_json::json!({
+            "version": "1.5.28",
+            "agent_state": "tool_use",
+            "cycle_mode": "auto",
+            "tool_confirmation_pending": true,
+        }),
+        &env,
+        t_opt_open,
+    );
+    assert_eq!(
+        opt_open
+            .iter()
+            .map(|f| f.event.as_deref())
+            .collect::<Vec<_>>(),
+        vec![Some(PROVIDER_PERMISSION_ASK_EVENT)]
+    );
+    assert_eq!(
+        antigravity_row(&store3, opt4_id).status,
+        AgentStatus::Waiting
+    );
+
+    // Working without the flag closes the ask without ending the turn.
+    let t_opt_work = base3 + jiff::SignedDuration::from_secs(2);
+    let opt_work = feed_antigravity_statusline_at(
+        &store3,
+        opt4_id,
+        serde_json::json!({
+            "version": "1.5.28",
+            "agent_state": "working",
+            "cycle_mode": "auto",
+        }),
+        &env,
+        t_opt_work,
+    );
+    assert_eq!(
+        opt_work
+            .iter()
+            .map(|f| f.event.as_deref())
+            .collect::<Vec<_>>(),
+        vec![Some(PROVIDER_PERMISSION_ASK_EVENT)]
+    );
+    let mid = antigravity_row(&store3, opt4_id);
+    assert_eq!(mid.status, AgentStatus::Running);
+    assert_eq!(mid.open_ask, None);
+    assert_eq!(mid.turn_ended_at, None);
+    assert_eq!(
+        antigravity_signals(&store3, opt4_id).last(),
+        Some(&LifecycleSignal::AskResolved { native_key: None })
+    );
+
+    // Idle ends the turn via TurnInterrupted.
+    let t_opt_idle = base3 + jiff::SignedDuration::from_secs(3);
+    let opt_idle = feed_antigravity_statusline_at(
+        &store3,
+        opt4_id,
+        serde_json::json!({
+            "version": "1.5.28",
+            "agent_state": "idle",
+            "cycle_mode": "auto",
+        }),
+        &env,
+        t_opt_idle,
+    );
+    assert_eq!(
+        opt_idle
+            .iter()
+            .map(|f| f.event.as_deref())
+            .collect::<Vec<_>>(),
+        vec![Some(PROVIDER_REST_EVENT)]
+    );
+    let ended = antigravity_row(&store3, opt4_id);
+    assert_eq!(ended.status, AgentStatus::Idle);
+    assert_eq!(ended.open_ask, None);
+    assert_eq!(
+        antigravity_signals(&store3, opt4_id).last(),
+        Some(&LifecycleSignal::TurnInterrupted { turn_id: None })
     );
 }
 

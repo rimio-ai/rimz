@@ -254,16 +254,16 @@ fn coverage_pins_agent_matrix() {
     );
 
     let antigravity = agent_cells(&matrix, "antigravity");
-    assert_eq!(count(&antigravity, MatrixCellState::Ok), 9);
-    assert_eq!(count(&antigravity, MatrixCellState::Partial), 7);
-    assert_eq!(count(&antigravity, MatrixCellState::Absent), 3);
+    assert_eq!(count(&antigravity, MatrixCellState::Ok), 11);
+    assert_eq!(count(&antigravity, MatrixCellState::Partial), 6);
+    assert_eq!(count(&antigravity, MatrixCellState::Absent), 2);
     assert_eq!(
         agent_labels(&matrix, "antigravity", MatrixCellState::Partial),
-        ["perm", "ask", "sub", "end", "idle", "spend", "tools"]
+        ["ask", "sub", "end", "idle", "spend", "tools"]
     );
     assert_eq!(
         agent_labels(&matrix, "antigravity", MatrixCellState::Absent),
-        ["plan", "answer", "remote"]
+        ["plan", "remote"]
     );
 
     let minimax = agent_cells(&matrix, "minimax");

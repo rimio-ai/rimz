@@ -1734,7 +1734,6 @@ fn auto_approve_warnings_report_yolo_group_and_stall_kinds() {
         )
     };
     let mut expected = vec![
-        ("agents/agy-aa.md".to_owned(), stall("antigravity")),
         ("agents/amp-aa.md".to_owned(), stall("amp")),
         ("agents/codex-aa.md".to_owned(), stall("codex")),
         (

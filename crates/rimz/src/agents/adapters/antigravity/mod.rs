@@ -34,8 +34,8 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use serde_json::Value;
 
-#[cfg(test)]
 use super::AgentHookClass;
+use super::answer::{DecisionOffer, DecisionOption, StaticAnswerStep};
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
     HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
@@ -43,13 +43,16 @@ use super::definition::{
     RealtimeCostReconciliation, RemoteControlCapability, RequestStartRecord, SamePaneSessionPolicy,
     ThreadKey, ToolClassification, TurnLifecycleReadiness, UserCoverage,
 };
-use super::hook_types::{HookEventSpec, PROVIDER_REST_EVENT, decode_catalog_hook};
-use super::lifecycle::{LifecycleSignal, ToolEffect};
+use super::hook_types::{
+    HookEventSpec, PROVIDER_PERMISSION_ASK_EVENT, PROVIDER_REST_EVENT, decode_catalog_hook,
+};
+use super::lifecycle::{AskKind, LifecycleSignal, ToolEffect};
 use super::{
-    AgentLifecycleObservation, AgentTurnError, BackgroundShellReport, HookOutput, HookRouting,
-    LocalSessionObservation, Result, SanitizedPrompt, SpawnedSubagent, SubagentCorrelation,
-    SubagentCorrelationInput, SubagentIdentity, SubagentSpawnInput, TranscriptMessage,
-    TurnErrorClass, non_empty_trimmed, resolve_subagent_identity, sanitize_user_prompt,
+    AgentLifecycleObservation, AgentTurnError, AnswerActions, BackgroundShellReport,
+    ClassifiedHook, HookOutput, HookRouting, LocalSessionObservation, PermissionDecision, Result,
+    SanitizedPrompt, SpawnedSubagent, SubagentCorrelation, SubagentCorrelationInput,
+    SubagentIdentity, SubagentSpawnInput, TranscriptMessage, TurnErrorClass, non_empty_trimmed,
+    resolve_subagent_identity, sanitize_user_prompt,
 };
 #[cfg(test)]
 use crate::agents::PermissionMode;
@@ -83,6 +86,21 @@ const MOUNTED_LOGIN_FILES: [MountedLoginFile; 2] = [
 /// being saved (agy 1.5.14). With no mode flag agy 1.5.7 and later start in Auto instead.
 /// `configure_launch_settings` folds it into the launch's one `--settings`.
 const ASK_SETTINGS: [&str; 2] = ["--settings", r#"{"agentMode":""}"#];
+const PERMISSION_OFFER: DecisionOffer<PermissionDecision> = DecisionOffer {
+    decision: PermissionDecision::Allow,
+    option: DecisionOption {
+        label: "allow",
+        description: None,
+        caution: None,
+    },
+    steps: &[StaticAnswerStep::Text("1")],
+    pane_actions: "deny and persistent grants",
+};
+const ANSWER_ACTIONS: AnswerActions = AnswerActions {
+    permission: Some(&PERMISSION_OFFER),
+    plan_approval: None,
+    question: None,
+};
 struct AntigravityHook {
     pub(super) hook: HookEventSpec,
     pub(super) config_event: &'static str,
@@ -294,6 +312,7 @@ static ANTIGRAVITY_DESCRIPTOR: AgentSpec = AgentSpec {
             auto: &["--mode", "auto"],
             yolo: &[SKIP_PERMISSIONS_FLAG],
             plan: &["--mode", "plan"],
+            auto_approve: super::AutoApproveSupport::DelayedPress,
             ..super::LaunchPermissionArgs::EMPTY
         },
         max_turn_flag: None,
@@ -385,9 +404,8 @@ const ANTIGRAVITY_COVERAGE: CoverageAnnotations = CoverageAnnotations {
     turn_lifecycle: ConcernCoverage::Wired {
         via: "neutral PreInvocation, PostToolUse, and Stop hooks",
     },
-    permission: ConcernCoverage::Partial {
-        via: "statusline tool_confirmation_pending routes the card to the native pane",
-        gap: "PreToolUse stays unregistered, since an empty or failed reply denies the tool (a late reply is uncaptured), so there is no durable ask or permission detail",
+    permission: ConcernCoverage::Wired {
+        via: "statusline tool_confirmation_pending edges open and close a keyless durable permission ask via RimzProviderPermissionAsk",
     },
     plan_approval: ConcernCoverage::Unsupported {
         reason: "artifact status enums and review transitions remain uncaptured",
@@ -396,8 +414,8 @@ const ANTIGRAVITY_COVERAGE: CoverageAnnotations = CoverageAnnotations {
         via: "validated local transcripts project ask_question records to a native waiting card",
         gap: "there is no durable RimZ ask or out-of-band answer API",
     },
-    answer: ConcernCoverage::Unsupported {
-        reason: "no out-of-band answer API or verified native-key planner",
+    answer: ConcernCoverage::Wired {
+        via: "native permission once-allow key (`1`, no Enter) for root confirmation cards",
     },
     compaction: ConcernCoverage::Wired {
         via: "PreInvocation opener for a bare /compact and Stop with TERMINAL_CUSTOM_HOOK",
@@ -464,8 +482,8 @@ const ANTIGRAVITY_USER_COVERAGE: UserCoverage = UserCoverage {
         note: "Gemini 5h and weekly quota windows with fill and reset, plus plan tier",
     },
     ask: CapabilityLevel::Partial {
-        shows: "the card raises Waiting and routes you to the pane",
-        limit: "the question stays in Antigravity's own UI, so rimz asks stays empty",
+        shows: "permission prompts reach rimz asks and accept allow; questions raise Waiting",
+        limit: "permission detail and questions stay in Antigravity's own UI",
     },
     subagents: CapabilityLevel::Partial {
         shows: "children nest under the parent card with name, task, and tokens",
@@ -486,8 +504,8 @@ const ANTIGRAVITY_LIFECYCLE_HOOKS: LifecycleAnnotations = LifecycleAnnotations {
         event: "PostToolUse:edit",
     },
     awaiting_input: HookCoverage::Derived {
-        via: "statusline tool_confirmation_pending marker + pulled transcript questions",
-        gap: "read-only attention projection, not a durable AwaitingInput lifecycle signal",
+        via: "statusline tool_confirmation_pending edges via RimzProviderPermissionAsk + pulled transcript questions",
+        gap: "PreToolUse stays unregistered (empty reply denies), so permission asks come from statusline edges without tool detail and questions stay read-only",
     },
     subagent_started: HookCoverage::Derived {
         via: "child PreInvocation and parent reverse pass joined to invoke_subagent transcript results or 1.5.x GENERIC acknowledgements",
@@ -543,6 +561,27 @@ impl crate::agents::capabilities::CoreCapability for AntigravityAdapter {
                 None,
             ));
         }
+        classification.push(super::ClassificationSample::new(
+            PROVIDER_PERMISSION_ASK_EVENT,
+            serde_json::json!({
+                "conversation_id": "11111111-1111-4111-8111-111111111111",
+                "agent_state": "tool_use",
+                "cycle_mode": "auto",
+                "tool_confirmation_pending": true,
+            }),
+            AgentHookClass::AwaitingUser,
+            Some(AskKind::Permission),
+        ));
+        classification.push(super::ClassificationSample::new(
+            PROVIDER_PERMISSION_ASK_EVENT,
+            serde_json::json!({
+                "conversation_id": "11111111-1111-4111-8111-111111111111",
+                "agent_state": "working",
+                "cycle_mode": "auto",
+            }),
+            AgentHookClass::Lifecycle,
+            None,
+        ));
         super::AdapterConformance {
             classification,
             spend: Some(super::SpendFixture {
@@ -601,6 +640,10 @@ impl crate::agents::capabilities::HookCapability for AntigravityAdapter {
         true
     }
 
+    fn answer_actions(&self) -> AnswerActions {
+        ANSWER_ACTIONS
+    }
+
     fn payload_hook_reply(&self, event_name: &str, _payload: &Value) -> super::HookReply {
         match event_name {
             "Stop" => super::HookReply::Json(serde_json::json!({ "decision": "" })),
@@ -630,6 +673,44 @@ impl crate::agents::capabilities::HookCapability for AntigravityAdapter {
                 if let Some(rest) = statusline.provider_rest() {
                     decoded.set_provider_rest(rest);
                 }
+            }
+            return Ok(decoded);
+        }
+        if event_name == PROVIDER_PERMISSION_ASK_EVENT {
+            if let Some(statusline) = statusline::StatuslinePayload::from_value(payload)
+                && let Some(agent_id) = statusline.conversation_id()
+            {
+                let (class, ask_kind, signal) = if statusline.root_permission_ask_pending() {
+                    (
+                        AgentHookClass::AwaitingUser,
+                        Some(AskKind::Permission),
+                        LifecycleSignal::AwaitingInput {
+                            kind: AskKind::Permission,
+                            ask_id: None,
+                            detail: None,
+                            extra_questions: 0,
+                            native_key: None,
+                            granted_mode: statusline.permission_granted_mode(),
+                        },
+                    )
+                } else {
+                    (
+                        AgentHookClass::Lifecycle,
+                        None,
+                        LifecycleSignal::AskResolved { native_key: None },
+                    )
+                };
+                let mut output = HookOutput::new(ClassifiedHook {
+                    class,
+                    ask_kind,
+                    event_name: event_name.to_owned(),
+                });
+                output.set_routing(HookRouting::session(Some(agent_id.as_str().into())));
+                output.attach_lifecycle(AgentLifecycleObservation::new(
+                    Some(agent_id.into()),
+                    signal,
+                ));
+                return Ok(output);
             }
             return Ok(decoded);
         }
@@ -1022,11 +1103,13 @@ impl crate::agents::capabilities::ContextCapability for AntigravityAdapter {
         let parsed = statusline::StatuslinePayload::from_value(payload)?;
         let agent_id = parsed.conversation_id()?;
         let at_rest = parsed.at_rest();
+        let permission_pending = parsed.root_permission_ask_pending();
         let mut observation = super::ContextObservation::new(
             agent_id,
             parsed.into_context(source, crate::agents::account::probe_now()),
         )?;
         observation.provider_at_rest = at_rest;
+        observation.provider_permission_pending = Some(permission_pending);
         Some(observation)
     }
 

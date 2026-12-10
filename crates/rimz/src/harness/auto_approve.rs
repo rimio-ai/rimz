@@ -28,10 +28,12 @@ use crate::{RuntimePaths, StatePaths};
 /// How long an eligible native permission ask must stay unattended before RimZ
 /// confirms it once (measured from the latest of the ask's open time, the
 /// room host's observation start, and the last client focus sighting on its
-/// pane at or after it opened). It outlasts Claude's own 2-minute auto-deny
-/// countdown, so Claude refuses an unattended safety-check prompt before RimZ
-/// would press it (observed on Claude Code 2.1.339); what remains is a prompt
-/// with no countdown, such as a `permissions.ask` rule match.
+/// pane at or after it opened). On Claude Code it outlasts the 2-minute
+/// auto-deny countdown, so Claude refuses an unattended safety-check prompt
+/// before RimZ would press it (observed on Claude Code 2.1.339), leaving
+/// prompts with no countdown such as a `permissions.ask` rule match; on other
+/// eligible providers such as Antigravity it gives the user a fixed 5-minute
+/// window to step in before RimZ sends once-allow.
 const AUTO_APPROVE_DELAY: Duration = Duration::from_secs(5 * 60);
 
 // A helper that declined for a transient reason (unreadable focus or typing,

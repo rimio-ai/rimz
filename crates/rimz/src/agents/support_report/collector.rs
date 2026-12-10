@@ -42,7 +42,8 @@ use crate::agents::spending;
 use crate::agents::state::{AgentState, AgentStatus};
 use crate::agents::{
     AgentHookClass, AgentLifecycleObservation, ContextObservation, HookOutput,
-    LocalContextRefreshCtx, LocalSessionObservation, PROVIDER_REST_EVENT, RefreshTrigger,
+    LocalContextRefreshCtx, LocalSessionObservation, PROVIDER_PERMISSION_ASK_EVENT,
+    PROVIDER_REST_EVENT, RefreshTrigger,
 };
 use crate::config::ContextMeterScale;
 use crate::disk::paths::{RuntimePaths, StatePaths};
@@ -346,7 +347,7 @@ pub(super) fn replay_sample_with_prices_json(
                                 normalize_context_observation(&mut obs, step_time);
                                 record_context_observation(
                                     agent,
-                                    obs,
+                                    &obs,
                                     step_time,
                                     &mut context_records,
                                 );
@@ -427,7 +428,7 @@ pub(super) fn replay_sample_with_prices_json(
                                 normalize_context_observation(&mut obs, step_time);
                                 record_context_observation(
                                     agent,
-                                    obs,
+                                    &obs,
                                     step_time,
                                     &mut context_records,
                                 );
@@ -457,26 +458,87 @@ pub(super) fn replay_sample_with_prices_json(
                                 &|| pricing::cached_book(&pricing_cache_path),
                                 &mut obs.context,
                             );
-                            let provider_at_rest = obs.provider_at_rest;
                             normalize_context_observation(&mut obs, step_time);
-                            record_context_observation(agent, obs, step_time, &mut context_records);
-                            if provider_at_rest {
-                                let decoded = agent
-                                    .decode_hook(PROVIDER_REST_EVENT, &resolved, &login_env)
-                                    .map_err(|err| {
-                                        format!("decoding hook `{PROVIDER_REST_EVENT}`: {err}")
-                                    })?;
-                                if decoded.reports_provider_rest() {
-                                    apply_provider_rest(
-                                        agent,
-                                        &workspace_id,
-                                        &paths,
-                                        &mut cursor,
-                                        &context_records,
-                                        &pricing_cache_path,
-                                        &decoded,
-                                        step_time,
-                                    )?;
+                            for event in record_context_observation(
+                                agent,
+                                &obs,
+                                step_time,
+                                &mut context_records,
+                            ) {
+                                match event {
+                                    PROVIDER_PERMISSION_ASK_EVENT => {
+                                        let mut decoded = agent
+                                            .decode_hook(
+                                                PROVIDER_PERMISSION_ASK_EVENT,
+                                                &resolved,
+                                                &login_env,
+                                            )
+                                            .map_err(|err| {
+                                                format!(
+                                                    "decoding hook `{PROVIDER_PERMISSION_ASK_EVENT}`: {err}"
+                                                )
+                                            })?;
+                                        if admit_decoded_hook(
+                                            agent.spec().capabilities.native_ask_ui,
+                                            &decoded,
+                                        ) && let Some(obs) = decoded.take_lifecycle()
+                                        {
+                                            let admitted = !matches!(
+                                                obs.signal,
+                                                LifecycleSignal::AwaitingInput { .. }
+                                            ) || {
+                                                let (_, rollup, _) =
+                                                    cursor.fold(&paths).map_err(|err| {
+                                                        format!("folding event log: {err}")
+                                                    })?;
+                                                obs.agent_id
+                                                    .as_ref()
+                                                    .and_then(|id| {
+                                                        rollup.find(agent.spec().kind, id)
+                                                    })
+                                                    .is_some_and(|row| {
+                                                        row.admits_provider_permission_ask(
+                                                            step_time,
+                                                        )
+                                                    })
+                                            };
+                                            if admitted {
+                                                append_lifecycle_observation(
+                                                    agent,
+                                                    &workspace_id,
+                                                    &paths,
+                                                    &mut cursor,
+                                                    &context_records,
+                                                    &pricing_cache_path,
+                                                    PROVIDER_PERMISSION_ASK_EVENT,
+                                                    obs,
+                                                    step_time,
+                                                )?;
+                                            }
+                                        }
+                                    }
+                                    PROVIDER_REST_EVENT => {
+                                        let decoded = agent
+                                            .decode_hook(PROVIDER_REST_EVENT, &resolved, &login_env)
+                                            .map_err(|err| {
+                                                format!(
+                                                    "decoding hook `{PROVIDER_REST_EVENT}`: {err}"
+                                                )
+                                            })?;
+                                        if decoded.reports_provider_rest() {
+                                            apply_provider_rest(
+                                                agent,
+                                                &workspace_id,
+                                                &paths,
+                                                &mut cursor,
+                                                &context_records,
+                                                &pricing_cache_path,
+                                                &decoded,
+                                                step_time,
+                                            )?;
+                                        }
+                                    }
+                                    _ => {}
                                 }
                             }
                         }
@@ -1473,11 +1535,12 @@ fn record_hook_turn_error(
 
 fn record_context_observation(
     agent: &AgentDefinition,
-    obs: ContextObservation,
+    obs: &ContextObservation,
     step_time: Timestamp,
     context_records: &mut BTreeMap<(AgentKind, AgentSessionId), AgentContextRecord>,
-) {
+) -> Vec<&'static str> {
     let key = (agent.spec().kind_id(), obs.agent_id.clone());
+    let existed = context_records.contains_key(&key);
     let record = context_records.entry(key).or_insert_with(|| {
         AgentContextRecord::new(
             agent.spec().kind,
@@ -1485,13 +1548,12 @@ fn record_context_observation(
             AgentContext::new(agent.spec().kind, step_time),
         )
     });
-    record.apply_context_refresh(
-        agent.spec().kind,
-        obs.agent_id.as_str(),
-        obs.context,
-        None,
-        obs.turn_error_observed,
-    );
+    let mut emitted = Vec::new();
+    record.apply_observation(existed, agent.spec().kind, obs, None, |event| {
+        emitted.push(event);
+        true
+    });
+    emitted
 }
 
 fn discover_local_sessions_by_mode(

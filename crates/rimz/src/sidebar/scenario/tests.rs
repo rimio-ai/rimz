@@ -521,25 +521,12 @@ fn scenario_answered_reachability_pins_every_builtin_and_plugins() {
     }
     accepted.sort_unstable();
     refused.sort_unstable();
-    assert_eq!(accepted, ["claude", "codex", "pi"]);
+    assert_eq!(accepted, ["antigravity", "claude", "codex", "pi"]);
     assert_eq!(
         refused,
         [
-            "amp",
-            "antigravity",
-            "copilot",
-            "deepseek",
-            "droid",
-            "grok",
-            "hermes",
-            "kimi",
-            "kiro",
-            "minimax",
-            "muse",
-            "omp",
-            "opencode",
-            "qoder",
-            "qwen",
+            "amp", "copilot", "deepseek", "droid", "grok", "hermes", "kimi", "kiro", "minimax",
+            "muse", "omp", "opencode", "qoder", "qwen",
         ]
     );
 

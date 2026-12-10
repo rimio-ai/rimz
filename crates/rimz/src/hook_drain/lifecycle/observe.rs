@@ -17,6 +17,29 @@ pub(super) fn record_lifecycle_observation(
     let Some(mut observation) = decoded.take_lifecycle() else {
         return Ok(None);
     };
+    if decoded.event_name() == crate::agents::PROVIDER_PERMISSION_ASK_EVENT
+        && matches!(observation.signal, LifecycleSignal::AwaitingInput { .. })
+    {
+        let admitted = observation
+            .agent_id
+            .as_ref()
+            .and_then(|agent_id| {
+                store
+                    .agent_with_context(
+                        &agent.spec().kind_id(),
+                        agent_id,
+                        crate::RuntimeScope::Audit,
+                    )
+                    .transpose()
+            })
+            .transpose()?
+            .is_some_and(|row| {
+                row.admits_provider_permission_ask(crate::hook_drain::frame_timestamp())
+            });
+        if !admitted {
+            return Ok(None);
+        }
+    }
     if let LifecycleSignal::AwaitingInput { ask_id, .. } = &mut observation.signal {
         ask_id.get_or_insert_with(crate::ids::AskId::new);
     }

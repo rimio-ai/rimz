@@ -8910,7 +8910,7 @@ fn auto_approve_child_ceiling_enforces_rank_between_auto_and_yolo() {
 }
 
 #[test]
-fn auto_approve_launch_keeps_claude_and_warns_ineligible_kinds() {
+fn auto_approve_launch_keeps_eligible_kinds_and_warns_ineligible_kinds() {
     use PermissionMode::{Auto, AutoApprove, Yolo};
 
     let dir = tempfile::tempdir().unwrap();
@@ -8944,6 +8944,36 @@ fn auto_approve_launch_keeps_claude_and_warns_ineligible_kinds() {
             .iter()
             .any(|w| matches!(w, LaunchFinalizeWarning::PermissionModeRemapped { .. })),
         "Claude should not emit remap warning: {warnings:?}"
+    );
+
+    // Antigravity, the other delayed-press kind, stamps AutoApprove with Auto argv and no remap
+    // warning.
+    let mut req = supervised_request("antigravity", "work");
+    req.permission_mode = Some(AutoApprove);
+    let (planned, warnings) = SupervisedPlan {
+        request: &req,
+        caller: None,
+        lane: None,
+        parent_isolation: None,
+        machine: &machine,
+    }
+    .run(dir.path());
+    let launch = planned.unwrap();
+    assert_eq!(planned_cell(&launch).launch.mode, Some(AutoApprove));
+    assert_eq!(
+        planned_cell(&launch).args,
+        crate::agents::find_definition("antigravity")
+            .unwrap()
+            .spec()
+            .launch
+            .permission_args(Auto)
+    );
+    assert!(!launch.yolo_sandbox);
+    assert!(
+        !warnings
+            .iter()
+            .any(|w| matches!(w, LaunchFinalizeWarning::PermissionModeRemapped { .. })),
+        "Antigravity should not emit remap warning: {warnings:?}"
     );
 
     // Yolo-group kinds record AutoApprove, render Yolo argv, and emit the runs-as-yolo notice.
@@ -8995,7 +9025,7 @@ fn auto_approve_launch_keeps_claude_and_warns_ineligible_kinds() {
     assert_eq!(group_actual, group_expected);
 
     // Unsupported kinds remap to Auto and emit the manual warning with reason.
-    for kind in ["codex", "antigravity", "grok", "droid", "amp", "minimax"] {
+    for kind in ["codex", "grok", "droid", "amp", "minimax"] {
         let mut req = supervised_request(kind, "work");
         req.permission_mode = Some(AutoApprove);
         let (planned, warnings) = SupervisedPlan {

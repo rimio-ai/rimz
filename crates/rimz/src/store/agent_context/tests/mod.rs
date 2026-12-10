@@ -546,5 +546,120 @@ fn turn_error_survives_unobserved_statusline_push_and_clears_when_observed() {
     }
 }
 
+#[test]
+fn write_observation_tracks_permission_ask_pending_independently_of_native_wait() {
+    use crate::agents::context::{ContextObservation, LocalContextPatch};
+    use crate::agents::{
+        LocalContextRefresh, PROVIDER_PERMISSION_ASK_EVENT, TurnSettle, TurnSettleOutcome,
+    };
+    use jiff::SignedDuration;
+
+    let (_dir, runtime) = runtime();
+    let t0 = Timestamp::from_second(1_700_000_000).unwrap();
+    let obs = |at: Timestamp, native_wait: bool, permission_pending: Option<bool>| {
+        let mut context = AgentContext::new("antigravity", at);
+        if native_wait {
+            context.settle = Some(TurnSettle::new(at, TurnSettleOutcome::NativeWait));
+        }
+        ContextObservation {
+            agent_id: "sess-edge".into(),
+            context,
+            provider_at_rest: false,
+            provider_permission_pending: permission_pending,
+            turn_error_observed: false,
+        }
+    };
+    let push = |observation: &ContextObservation, accept: bool| {
+        let mut emitted = Vec::new();
+        let applied = write_observation(&runtime, "antigravity", observation, None, |event| {
+            emitted.push(event);
+            accept
+        })
+        .unwrap();
+        (applied, emitted)
+    };
+
+    // Relay frame: sets display-only NativeWait without setting permission_ask_pending.
+    assert_eq!(push(&obs(t0, true, Some(false)), true), (true, vec![]));
+    let stored = read_one(&runtime, "antigravity", "sess-edge").unwrap();
+    assert!(stored.context.has_waiting_settle());
+    assert!(!stored.permission_ask_pending);
+
+    // Duplicate relay frame and non-ask clear both emit no permission edge.
+    let t1 = t0 + SignedDuration::from_secs(1);
+    assert_eq!(push(&obs(t1, true, Some(false)), true), (true, vec![]));
+
+    // A root card immediately after a relay is NOT masked by the relay's NativeWait.
+    let t2 = t0 + SignedDuration::from_secs(2);
+    assert_eq!(
+        push(&obs(t2, true, Some(true)), true),
+        (true, vec![PROVIDER_PERMISSION_ASK_EVENT])
+    );
+    assert!(
+        read_one(&runtime, "antigravity", "sess-edge")
+            .unwrap()
+            .permission_ask_pending
+    );
+
+    // An intervening local refresh keeps permission_ask_pending intact and does not block a newer
+    // rich push.
+    let t3 = t0 + SignedDuration::from_secs(3);
+    let spec = crate::agents::spec_by_kind("antigravity").unwrap();
+    merge_local_context(
+        &runtime,
+        spec,
+        "sess-edge",
+        LocalContextRefresh {
+            context: LocalContextPatch::default(),
+            transcript_path: None,
+            transcript_stat: None,
+            model_context_limits_key: None,
+            spend_fold: crate::agents::context::FieldPatch::Keep,
+        },
+        t3,
+    )
+    .unwrap();
+
+    // Duplicate root card emits no second open edge.
+    let t4 = t0 + SignedDuration::from_secs(4);
+    assert_eq!(push(&obs(t4, true, Some(true)), true), (true, vec![]));
+
+    // Older clear (t1 < t4) is rejected without emitting an edge or clearing the flag.
+    assert_eq!(push(&obs(t1, false, Some(false)), true), (false, vec![]));
+    assert!(
+        read_one(&runtime, "antigravity", "sess-edge")
+            .unwrap()
+            .permission_ask_pending
+    );
+
+    // Failed close keeps permission_ask_pending true so the next clear retries.
+    let t5 = t0 + SignedDuration::from_secs(5);
+    assert_eq!(
+        push(&obs(t5, false, Some(false)), false),
+        (true, vec![PROVIDER_PERMISSION_ASK_EVENT])
+    );
+    assert!(
+        read_one(&runtime, "antigravity", "sess-edge")
+            .unwrap()
+            .permission_ask_pending
+    );
+
+    // Clearing frame retries, emits close, and resets permission_ask_pending to false.
+    let t6 = t0 + SignedDuration::from_secs(6);
+    assert_eq!(
+        push(&obs(t6, false, Some(false)), true),
+        (true, vec![PROVIDER_PERMISSION_ASK_EVENT])
+    );
+    assert!(
+        !read_one(&runtime, "antigravity", "sess-edge")
+            .unwrap()
+            .permission_ask_pending
+    );
+
+    // Follow-up frame emits nothing.
+    let t7 = t0 + SignedDuration::from_secs(7);
+    assert_eq!(push(&obs(t7, false, Some(false)), true), (true, vec![]));
+}
+
 mod merge;
 mod mod_reading;

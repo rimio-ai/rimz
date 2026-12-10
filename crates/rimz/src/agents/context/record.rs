@@ -48,6 +48,8 @@ pub struct AgentContextRecord {
     /// statusline push leaves each as stored, whether it carries one or not.
     #[serde(default, skip_serializing_if = "ModReadings::is_empty")]
     mod_readings: ModReadings,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) permission_ask_pending: bool,
 }
 
 /// Each reading the mod owns once a report carried it: the model (id and
@@ -141,7 +143,57 @@ impl AgentContextRecord {
             model_context_limits_key: None,
             spend_fold: None,
             mod_readings: ModReadings::default(),
+            permission_ask_pending: false,
         }
+    }
+
+    pub(crate) fn apply_observation(
+        &mut self,
+        existed: bool,
+        kind: &str,
+        observation: &super::ContextObservation,
+        owner_started_at: Option<Timestamp>,
+        mut on_event: impl FnMut(&'static str) -> bool,
+    ) -> bool {
+        let observed_at = observation.context.observed_at;
+        let prior_observed_at = self.rich_observed_at.or(self
+            .permission_ask_pending
+            .then_some(self.context.observed_at));
+        if existed && prior_observed_at.is_some_and(|prior| observed_at < prior) {
+            return false;
+        }
+        let had_permission_ask = existed && self.permission_ask_pending;
+        let permission_edge = observation
+            .provider_permission_pending
+            .is_some_and(|pending| {
+                (pending && !had_permission_ask)
+                    || (!pending && had_permission_ask && !observation.provider_at_rest)
+            });
+        let permission_appended =
+            !permission_edge || on_event(crate::agents::PROVIDER_PERMISSION_ASK_EVENT);
+        let rest_appended =
+            !observation.provider_at_rest || on_event(crate::agents::PROVIDER_REST_EVENT);
+        let next_pending = match observation.provider_permission_pending {
+            Some(pending) if permission_edge => {
+                if permission_appended {
+                    pending
+                } else {
+                    had_permission_ask
+                }
+            }
+            Some(false) if had_permission_ask && observation.provider_at_rest => !rest_appended,
+            Some(pending) => pending,
+            None => false,
+        };
+        self.apply_context_refresh(
+            kind,
+            observation.agent_id.as_str(),
+            observation.context.clone(),
+            owner_started_at,
+            observation.turn_error_observed,
+        );
+        self.permission_ask_pending = next_pending;
+        true
     }
 
     pub(crate) fn apply_context_refresh(

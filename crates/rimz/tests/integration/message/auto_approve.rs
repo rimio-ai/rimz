@@ -217,6 +217,11 @@ exit 0"#,
     fn stage_hook_at(&self, mut payload: serde_json::Value, at: jiff::Timestamp) {
         payload["session_id"] = json!(self.session_id);
         payload["cwd"] = json!(self.env.project_root);
+        let event = payload["hook_event_name"].as_str().map(str::to_owned);
+        self.stage_event_at(event.as_deref(), payload, at);
+    }
+
+    fn stage_event_at(&self, event: Option<&str>, payload: serde_json::Value, at: jiff::Timestamp) {
         let mut hook_cmd = self.env.hook_command(&self.kind);
         hook_cmd.envs([
             ("RIMZ_WORKSPACE_ID", self.env.workspace_id.to_string()),
@@ -242,7 +247,7 @@ exit 0"#,
             event_id: rimz::ids::EventId::new(),
             ts: at,
             source: AgentKind::new_unchecked(&self.kind),
-            event: payload["hook_event_name"].as_str().map(str::to_owned),
+            event: event.map(str::to_owned),
             payload: payload.to_string(),
             cwd: self.env.project_root.clone(),
             hook_pid: std::process::id(),
@@ -430,7 +435,11 @@ exit 0"#,
     fn write_events(&self) -> Vec<String> {
         trace_lines(&self.trace)
             .into_iter()
-            .filter(|line| line.starts_with("send-keys ") || line.contains("action write-chars"))
+            .filter(|line| {
+                line.starts_with("send-keys ")
+                    || line.contains("action write-chars")
+                    || line.contains("action write ")
+            })
             .collect()
     }
 
@@ -1869,4 +1878,156 @@ fn auto_approve_honours_trunk_seen_request_without_pressing() {
         "later due request respects settled seen claim",
     );
     assert!(fixture.write_events().is_empty());
+}
+
+#[test]
+fn antigravity_auto_approve_presses_one_without_enter_and_ignores_non_auto_cycle_mode() {
+    use rimz::agents::PROVIDER_PERMISSION_ASK_EVENT;
+
+    // 1. Eligible Auto-mode statusline ask presses bare `1` (no Enter), confirms on statusline
+    // clear (flag omitted, agent_state working), and records assist + harness transcript.
+    for mux in [MuxName::Tmux, MuxName::Zellij] {
+        let fixture =
+            AutoApproveFixture::new(mux, "antigravity", Some(PermissionMode::AutoApprove));
+        let since = jiff::Timestamp::now() - DUE_AGE;
+        // Stage the open ask via the real synthetic permission-ask frame at DUE_AGE ago.
+        let open_payload = json!({
+            "conversation_id": fixture.session_id,
+            "agent_state": "tool_use",
+            "cycle_mode": "auto",
+            "tool_confirmation_pending": true,
+        });
+        fixture.stage_event_at(Some(PROVIDER_PERMISSION_ASK_EVENT), open_payload, since);
+        fixture.env.drain_hooks();
+
+        let ask = fixture
+            .open_permission_ask()
+            .expect("antigravity permission ask opened");
+        assert_eq!(ask.kind, AskKind::Permission);
+        assert_eq!(ask.granted_mode, Some(PermissionMode::Auto));
+        assert_eq!(ask.native_key, None);
+        assert_eq!(ask.since, since);
+
+        // Seed the sidecar as the live statusline open would have written, then configure
+        // the confirm hook to feed the clearing statusline payload + drain.
+        let mut pending_ctx = rimz::agents::AgentContext::new("antigravity", since);
+        pending_ctx.settle = Some(rimz::agents::TurnSettle::new(
+            since,
+            rimz::agents::TurnSettleOutcome::NativeWait,
+        ));
+        let pending_obs = rimz::agents::context::ContextObservation {
+            agent_id: fixture.session_id.as_str().into(),
+            context: pending_ctx,
+            provider_at_rest: false,
+            provider_permission_pending: Some(true),
+            turn_error_observed: false,
+        };
+        rimz::store::agent_context::write_observation(
+            &fixture.env.runtime_paths(),
+            "antigravity",
+            &pending_obs,
+            None,
+            |_| true,
+        )
+        .unwrap();
+
+        let close_payload = json!({
+            "conversation_id": fixture.session_id,
+            "agent_state": "working",
+            "cycle_mode": "auto",
+        });
+        let close_file = fixture.env.project_root.join("agy-close-statusline.json");
+        std::fs::write(&close_file, close_payload.to_string()).unwrap();
+        let rimz_bin = fixture.env.rimz_bin();
+        let script = format!(
+            "#!/bin/sh\nset -eu\ncd \"{}\"\n\"{}\" statusline feed --source antigravity < \"{}\"\n\"{}\" hooks drain --project-root \"{}\" --once\n",
+            fixture.env.project_root.display(),
+            rimz_bin.display(),
+            close_file.display(),
+            rimz_bin.display(),
+            fixture.env.project_root.display(),
+        );
+        std::fs::write(&fixture.confirm_hook, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&fixture.confirm_hook)
+                .unwrap()
+                .permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&fixture.confirm_hook, perms).unwrap();
+        }
+
+        let req = fixture.request(&ask.id, ask.since);
+        run_success(
+            &mut fixture.helper_cmd(&req, 5_000),
+            &format!("antigravity auto-approve ({mux:?})"),
+        );
+
+        let writes = fixture.write_events();
+        assert_eq!(
+            writes.len(),
+            1,
+            "expected exactly one keystroke ({mux:?}): {writes:?}"
+        );
+        assert!(
+            writes[0].contains('1'),
+            "expected Antigravity once-allow key `1` ({mux:?}): {writes:?}"
+        );
+        assert!(
+            !writes[0].contains("Enter"),
+            "Antigravity once-allow must not send Enter ({mux:?}): {writes:?}"
+        );
+        assert_eq!(
+            fixture.open_permission_ask(),
+            None,
+            "clearing statusline must close the ask ({mux:?})"
+        );
+        let stats = fixture.assist_stats();
+        assert_eq!(stats["rollup"]["auto_approvals"], 1, "{stats}");
+        let events: Vec<_> = stats["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["assist"] == "auto_approve")
+            .collect();
+        assert_eq!(events.len(), 1, "{stats}");
+        assert_eq!(events[0]["outcome"], "confirmed", "{stats}");
+        let answers: Vec<_> = rimz::transcript::read_all(fixture.env.store().paths())
+            .unwrap()
+            .into_iter()
+            .filter(|entry| entry.entry == TranscriptKind::Answer)
+            .collect();
+        assert_eq!(answers.len(), 1, "{answers:?}");
+        assert_eq!(answers[0].id.as_ref(), Some(&ask.id));
+        assert_eq!(answers[0].from.as_deref(), Some(HARNESS_FROM));
+        assert_eq!(answers[0].origin(), EntryOrigin::Harness);
+    }
+
+    // 2. Non-auto cycle_mode stays manual and is never pressed.
+    let fixture = AutoApproveFixture::new(
+        MuxName::Tmux,
+        "antigravity",
+        Some(PermissionMode::AutoApprove),
+    );
+    let since = jiff::Timestamp::now() - DUE_AGE;
+    let non_auto_payload = json!({
+        "conversation_id": fixture.session_id,
+        "agent_state": "tool_use",
+        "cycle_mode": "accept-edits",
+        "tool_confirmation_pending": true,
+    });
+    fixture.stage_event_at(Some(PROVIDER_PERMISSION_ASK_EVENT), non_auto_payload, since);
+    fixture.env.drain_hooks();
+
+    let ask = fixture
+        .open_permission_ask()
+        .expect("non-auto ask still opens");
+    assert_eq!(ask.granted_mode, None);
+    let req = fixture.request(&ask.id, ask.since);
+    run_success(&mut fixture.helper_cmd(&req, 500), "non-auto stays manual");
+    assert!(
+        fixture.write_events().is_empty(),
+        "non-auto cycle_mode must send no keys"
+    );
 }

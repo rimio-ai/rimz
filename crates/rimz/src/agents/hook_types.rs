@@ -95,6 +95,8 @@ pub(crate) const HOOK_ENV_EXTRA_NAMES: &[&str] = &[
 /// an unknown event.
 pub const PROVIDER_REST_EVENT: &str = "RimzProviderRest";
 
+pub const PROVIDER_PERMISSION_ASK_EVENT: &str = "RimzProviderPermissionAsk";
+
 /// What a provider's rest report ([`PROVIDER_REST_EVENT`]) establishes about its
 /// conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

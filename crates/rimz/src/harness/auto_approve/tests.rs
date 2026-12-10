@@ -156,6 +156,20 @@ fn due_permission_ask_selects_only_eligible_auto_approve_native_permission_past_
         assert_eq!(due_permission_ask(&wrong, None, due), None, "{mode:?}");
     }
 
+    // Eligible Antigravity ask with granted Auto mode is selected past the delay;
+    // without Auto proof it stays manual.
+    let mut agy = good.clone();
+    agy.kind = AgentKind::new_unchecked("antigravity");
+    agy.open_ask.as_mut().expect("ask").detail = None;
+    assert_eq!(due_permission_ask(&agy, None, before), None);
+    assert_eq!(
+        due_permission_ask(&agy, None, due).map(|a| &a.id),
+        Some(&ask_id("0000000000000001"))
+    );
+    let mut agy_manual = agy.clone();
+    agy_manual.open_ask.as_mut().expect("ask").granted_mode = None;
+    assert_eq!(due_permission_ask(&agy_manual, None, due), None);
+
     // Ineligible adapter (Codex) is never selected even if stamped AutoApprove.
     let mut codex = good.clone();
     codex.kind = AgentKind::new_unchecked("codex");
