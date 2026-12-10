@@ -706,3 +706,194 @@ fn trigger_wrap_preserves_modifiers_and_prioritizes_boundaries() {
         );
     }
 }
+
+#[test]
+fn closed_room_forge_notice_renders_per_task_without_changing_json_or_heading() {
+    let now = Timestamp::from_second(1_000).unwrap();
+    let zoned = now.to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let state = StatePaths::for_project_root_under(&repo, &dir.path().join("home")).unwrap();
+    let entry_with = |mut entry: TaskEntry| {
+        entry.root = repo.clone();
+        entry.args = vec!["true".into()];
+        entry.timeout = Some("1m".into());
+        entry
+    };
+    let seeded = rimz::config::Tasks(BTreeMap::from([
+        (
+            "blocked-pr".into(),
+            entry_with(TaskEntry {
+                when: Some(vec!["pr=open".into()]),
+                repeat: true,
+                ..TaskEntry::default()
+            }),
+        ),
+        (
+            "sweep".into(),
+            entry_with(TaskEntry {
+                when: Some(vec!["pr=merged".into()]),
+                hold: Some("3m".into()),
+                repeat: true,
+                each_worktree: true,
+                ..TaskEntry::default()
+            }),
+        ),
+        (
+            "stage".into(),
+            entry_with(TaskEntry {
+                when: Some(vec!["team.stage=Done".into()]),
+                repeat: true,
+                ..TaskEntry::default()
+            }),
+        ),
+        (
+            "clock".into(),
+            entry_with(TaskEntry {
+                cron: Some("0 * * * *".into()),
+                ..TaskEntry::default()
+            }),
+        ),
+        (
+            "ci-once".into(),
+            entry_with(TaskEntry {
+                when: Some(vec!["ci=passed".into()]),
+                ..TaskEntry::default()
+            }),
+        ),
+    ]));
+    let instances_path = state.root.join("records/loop-instances.json");
+    std::fs::create_dir_all(instances_path.parent().unwrap()).unwrap();
+    std::fs::write(&instances_path, serde_json::to_vec(&seeded).unwrap()).unwrap();
+    let catalog = TaskCatalog::load_room_lenient(&repo, &state);
+    let make_row = |name: &str, section: Section, head: &str, continuation: &str| {
+        let task = catalog.visible().get(name).expect("seeded task").clone();
+        let mut row = TaskRow::rowless(name.into(), InProgress::Locked(None), None);
+        row.section = section;
+        row.state = TaskState::Live;
+        row.in_progress = None;
+        row.head = head.into();
+        row.continuation = continuation.into();
+        row.trigger = if continuation.is_empty() {
+            head.into()
+        } else {
+            format!("{head} · {continuation}")
+        };
+        row.timing = Some(schedule::TaskTiming::evaluate(
+            task.trigger(),
+            task.source(),
+            None,
+            None,
+            &zoned,
+        ));
+        row.task = Some(task);
+        row
+    };
+
+    let mut blocked = make_row("blocked-pr", Section::NeedsYou, "when pr=open", "");
+    blocked.attention = Some(Attention::Blocked);
+    blocked.reason = "repo config not trusted".into();
+
+    let fanout_pr = make_row(
+        "sweep",
+        Section::Routine,
+        "when pr=merged",
+        "for 3m · each worktree",
+    );
+    let stage = make_row("stage", Section::Routine, "when team.stage=Done", "");
+    let clock = make_row("clock", Section::Routine, "every hour", "");
+    let waiting_ci = make_row("ci-once", Section::Waiting, "when ci=passed", "");
+
+    let mut model = ListModel {
+        rooms: vec![Room {
+            root: "/repo".into(),
+            open: false,
+            here: true,
+            spend_today_usd: 0.0,
+            tasks: vec![blocked, fanout_pr, stage, clock, waiting_ci],
+            retired: Vec::new(),
+        }],
+        caller_root: Some("/repo".into()),
+        now,
+        warnings: Vec::new(),
+        timer_active: false,
+    };
+
+    let hint =
+        "ci and pr readings come from the room's sidebar; the loop timer alone never sees them";
+    let mut out = Vec::new();
+    text::write(
+        &mut out,
+        &model,
+        &[&model.rooms[0]],
+        false,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let rendered = anstream::adapter::strip_str(std::str::from_utf8(&out).unwrap()).to_string();
+    assert_eq!(
+        rendered.matches(hint).count(),
+        3,
+        "expected one hint per forge task (needs_you, routine fan-out, waiting): {rendered}"
+    );
+    assert!(
+        rendered
+            .lines()
+            .any(|line| line.trim() == "for 3m · each worktree"),
+        "existing continuation line must stay intact: {rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "clocks and CI/PR signals wait until `rimz start` (or `rimz loop timer install` for clocks)"
+        ),
+        "closed-room heading stays untouched: {rendered}"
+    );
+
+    // Narrow width keeps every table line (below the untouched room heading) within bounds.
+    let mut narrow = Vec::new();
+    text::write(
+        &mut narrow,
+        &model,
+        &[&model.rooms[0]],
+        false,
+        Some(72),
+        None,
+        None,
+    )
+    .unwrap();
+    let narrow = anstream::adapter::strip_str(std::str::from_utf8(&narrow).unwrap()).to_string();
+    assert!(
+        narrow.lines().skip(1).all(|line| line.width() <= 72),
+        "{narrow}"
+    );
+
+    // JSON adds no new field and keeps `trigger` untouched.
+    let json = serde_json::to_value(&model.rooms[0]).unwrap();
+    let sweep = json["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "sweep")
+        .unwrap();
+    assert_eq!(sweep["trigger"], "when pr=merged · for 3m · each worktree");
+    assert!(!sweep.to_string().contains("room's sidebar"), "{sweep}");
+
+    // Open room prints no closed-room hint.
+    model.rooms[0].open = true;
+    let mut open_out = Vec::new();
+    text::write(
+        &mut open_out,
+        &model,
+        &[&model.rooms[0]],
+        false,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let open_rendered =
+        anstream::adapter::strip_str(std::str::from_utf8(&open_out).unwrap()).to_string();
+    assert!(!open_rendered.contains(hint), "{open_rendered}");
+}

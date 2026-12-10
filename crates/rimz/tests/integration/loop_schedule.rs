@@ -841,7 +841,7 @@ fn condition_add_refuses_invalid_predicates_and_options() {
         (vec!["--for", "30m"], "--when"),
         (
             vec!["--project", "--when", "ci=passed"],
-            "--project tasks cannot use --when yet",
+            "--project tasks must repeat: a repository cannot delete its own one-shot row; set --cron, or --repeat beside --when",
         ),
     ] {
         let output = env
@@ -4401,7 +4401,9 @@ fn loop_task_storage_policy_and_manual_fire_preserve_one_shots() {
         ],
     );
     assert!(
-        error.contains("--project tasks must repeat; set --cron"),
+        error.contains(
+            "--project tasks must repeat: a repository cannot delete its own one-shot row; set --cron, or --repeat beside --when"
+        ),
         "{error}"
     );
 }
@@ -7391,7 +7393,7 @@ fn loop_add_rejects_invalid_action_shapes() {
                 "--",
                 "true",
             ],
-            "--project tasks must repeat; set --cron",
+            "--project tasks must repeat: a repository cannot delete its own one-shot row; set --cron, or --repeat beside --when",
         ),
     ];
     for (args, expected) in cases {
@@ -8660,4 +8662,291 @@ fn explain_root_and_account_select_the_same_readings_as_tasks() {
         text.contains("now: unknown") && !text.contains("need --provider"),
         "{text}"
     );
+}
+
+#[test]
+fn project_condition_add_round_trips_and_closed_room_notices_cover_enable_and_list() {
+    let env = Env::new();
+    let hint =
+        "ci and pr readings come from the room's sidebar; the loop timer alone never sees them";
+
+    let added = loop_ok(
+        &env,
+        &[
+            "loop",
+            "add",
+            "review",
+            "--project",
+            "--when",
+            "pr=open",
+            "--repeat",
+            "--for",
+            "5m",
+            "--each-worktree",
+            "--",
+            "true",
+        ],
+    );
+    assert!(added.contains(hint), "{added}");
+
+    let stage = loop_ok(
+        &env,
+        &[
+            "loop",
+            "add",
+            "stage",
+            "--project",
+            "--when",
+            "team.stage=Done",
+            "--repeat",
+            "--",
+            "true",
+        ],
+    );
+    assert!(!stage.contains(hint), "{stage}");
+
+    // Written `.rimz/config.toml` rows round-trip through the project task loader.
+    let loaded = rimz::config::effective::project_tasks(&env.project_root, &env.rimz_home())
+        .expect("project tasks load")
+        .expect("project tasks present");
+    assert_eq!(loaded.state, rimz::trust::TrustState::Trusted);
+    let review = &loaded.tasks.0["review"];
+    assert_eq!(review.when.as_deref(), Some(&["pr=open".to_owned()][..]));
+    assert_eq!(review.hold.as_deref(), Some("5m"));
+    assert!(review.repeat);
+    assert!(review.each_worktree);
+    let raw_toml = std::fs::read_to_string(env.project_root.join(".rimz/config.toml")).unwrap();
+    assert!(
+        !raw_toml.contains("root =") && !raw_toml.contains("booked-by"),
+        "{raw_toml}"
+    );
+
+    // Closed room: already-enabled receipt prints the forge sidebar hint.
+    let already = loop_ok(&env, &["loop", "enable", "review"]);
+    assert!(
+        already.contains("loop `review`: already enabled") && already.contains(hint),
+        "{already}"
+    );
+
+    // Closed room: fresh enable receipt prints the forge sidebar hint.
+    loop_ok(&env, &["loop", "disable", "review"]);
+    let fresh = loop_ok(&env, &["loop", "enable", "review"]);
+    assert!(
+        fresh.contains("loop `review`: enabled") && fresh.contains(hint),
+        "{fresh}"
+    );
+
+    // Closed room: non-forge condition prints no forge sidebar hint.
+    let non_forge = loop_ok(&env, &["loop", "enable", "stage"]);
+    assert!(
+        non_forge.contains("loop `stage`: already enabled") && !non_forge.contains(hint),
+        "{non_forge}"
+    );
+
+    // Closed room: `loop list` prints the hint per forge-reading task (including `each-worktree`),
+    // leaves the heading intact, and adds no JSON field.
+    let listing = loop_ok(&env, &["loop", "list"]);
+    assert_eq!(listing.matches(hint).count(), 1, "{listing}");
+    assert!(
+        listing
+            .lines()
+            .any(|line| line.trim() == "for 5m · each worktree"),
+        "{listing}"
+    );
+    let listed_json: serde_json::Value =
+        serde_json::from_str(&loop_ok(&env, &["loop", "list", "--json"])).unwrap();
+    let review_json = listed_json["rooms"][0]["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "review")
+        .unwrap();
+    assert_eq!(
+        review_json["trigger"],
+        "when pr=open · for 5m · each worktree"
+    );
+    assert!(
+        !review_json.to_string().contains("room's sidebar"),
+        "{review_json}"
+    );
+
+    // Open room: neither `loop enable` (already-enabled or fresh) nor `loop list` prints the hint.
+    let runtime = env.runtime_paths();
+    crate::common::room::seed_sidebar_heartbeat(
+        &runtime,
+        MuxName::Zellij,
+        &env.resolve_workspace(&env.project_root).session_name,
+        "notice",
+    );
+    let open_already = loop_ok(&env, &["loop", "enable", "review"]);
+    assert!(!open_already.contains(hint), "{open_already}");
+    loop_ok(&env, &["loop", "disable", "review"]);
+    let open_fresh = loop_ok(&env, &["loop", "enable", "review"]);
+    assert!(!open_fresh.contains(hint), "{open_fresh}");
+    let open_list = loop_ok(&env, &["loop", "list"]);
+    assert!(!open_list.contains(hint), "{open_list}");
+}
+
+#[test]
+fn repo_condition_task_keeps_enablement_across_edit_stale_and_regrant() {
+    if which::which("tmux").is_err() && which::which("zellij").is_err() {
+        crate::common::skip("neither tmux nor zellij on PATH");
+        return;
+    }
+    let env = Env::new();
+    env.record(&env.project_root);
+    let board = env.project_root.join(".rimz/team/blackboard.md");
+    std::fs::create_dir_all(board.parent().unwrap()).unwrap();
+    std::fs::write(&board, "Stage: Review\n").unwrap();
+
+    let marker = env.project_root.join("r2-fired");
+    let config_for = |when: &str| {
+        format!(
+            "[tasks.watch-stage]\nargs = [\"sh\", \"-c\", \"touch {}\"]\ntimeout = \"1m\"\nwhen = [{when:?}]\nrepeat = true\n",
+            marker.display()
+        )
+    };
+    env.write_config(&env.project_root, &config_for("team.stage=Done"));
+    loop_ok(&env, &["trust", "grant"]);
+    loop_ok(&env, &["loop", "enable", "watch-stage"]);
+    let key = project_task_key(&env.project_root, "watch-stage");
+    assert!(read_loop_arming(&env)[&key].enabled);
+
+    // Arm under the initial trusted definition (`Stage: Review` does not match `Done`).
+    loop_ok(&env, &["loop", "tick"]);
+    loop_ok(&env, &["loop", "tick"]);
+    assert!(!marker.exists(), "unmet condition must not fire");
+
+    // Edit `when` in `.rimz/config.toml` so it now matches the blackboard; grant goes stale and
+    // holds the task from firing.
+    env.write_config(&env.project_root, &config_for("team.stage=Review"));
+    assert_eq!(
+        rimz::trust::status_with_roots(&env.project_root, &env.rimz_home())
+            .unwrap()
+            .state,
+        rimz::trust::TrustState::Stale
+    );
+    loop_ok(&env, &["loop", "tick"]);
+    loop_ok(&env, &["loop", "tick"]);
+    assert!(!marker.exists(), "stale repo condition task must stay held");
+    assert!(read_loop_run_records(&env).is_empty());
+
+    // Re-grant alone (no second `rimz loop enable`): enablement survives and the task fires.
+    loop_ok(&env, &["trust", "grant"]);
+    assert!(
+        read_loop_arming(&env)[&key].enabled,
+        "enablement must survive re-grant"
+    );
+    // Tick 1 re-arms after the stale tick cleared the runtime stamp; tick 2 evaluates and fires.
+    loop_ok(&env, &["loop", "tick"]);
+    loop_ok(&env, &["loop", "tick"]);
+    wait_for_path(&marker);
+    let report = wait_for_loop_report(&env, "watch-stage");
+    assert_eq!(report.result, LoopRunResult::Completed);
+    let condition = report.condition.expect("condition evidence");
+    assert_eq!(condition.when, "team.stage=Review");
+    assert_eq!(condition.readings["team.stage"].as_deref(), Some("Review"));
+}
+
+#[test]
+fn repo_each_worktree_condition_fans_out_from_closed_room_tick_without_workspace_record() {
+    if which::which("tmux").is_err() && which::which("zellij").is_err() {
+        crate::common::skip("neither tmux nor zellij on PATH");
+        return;
+    }
+    let env = Env::new();
+    let project = env.home_root.join("fanout-repo");
+    std::fs::create_dir(&project).expect("project root");
+    assert!(init_git_repo(&project));
+    assert!(
+        !env.state_path_for(&project).workspace_record.exists(),
+        "precondition: no workspace record"
+    );
+
+    let alpha = rimz::worktree::create(
+        &project,
+        &rimz::config::WorktreeConfig::default(),
+        Some("alpha"),
+        None,
+        None,
+        false,
+        rimz::worktree::LaunchBase::Configured,
+    )
+    .expect("create alpha worktree")
+    .marker
+    .worktree_path;
+    let beta = rimz::worktree::create(
+        &project,
+        &rimz::config::WorktreeConfig::default(),
+        Some("beta"),
+        None,
+        None,
+        false,
+        rimz::worktree::LaunchBase::Configured,
+    )
+    .expect("create beta worktree")
+    .marker
+    .worktree_path;
+    assert!(
+        !env.state_path_for(&project).workspace_record.exists(),
+        "creating owned worktrees must not require a workspace record"
+    );
+
+    for (dir, stage) in [(&project, "Done"), (&alpha, "Done"), (&beta, "Review")] {
+        let board = dir.join(".rimz/team/blackboard.md");
+        std::fs::create_dir_all(board.parent().unwrap()).unwrap();
+        std::fs::write(board, format!("Stage: {stage}\n")).unwrap();
+    }
+
+    env.write_config(
+        &project,
+        "[tasks.fanout]\nargs = [\"sh\", \"-c\", \"pwd > fired-cwd\"]\ntimeout = \"1m\"\nwhen = [\"team.stage=Done\"]\nrepeat = true\neach-worktree = true\n",
+    );
+    loop_ok_root(&env, &project, &["trust", "grant"]);
+    loop_ok_root(&env, &project, &["loop", "enable", "fanout"]);
+    assert!(
+        !env.state_path_for(&project).workspace_record.exists(),
+        "grant and enable must leave workspace record absent"
+    );
+
+    // Tick 1 (run from another directory so `loop_timer::task_roots` discovers `project` through
+    // trust records): `discover_owned_cached` fans out across both owned worktrees and stamps both
+    // without a workspace record.
+    loop_ok(&env, &["loop", "tick"]);
+    assert!(
+        !env.state_path_for(&project).workspace_record.exists(),
+        "arming tick must discover owned worktrees without a workspace record"
+    );
+    let runtime =
+        rimz::RuntimePaths::for_state_under(&env.state_path_for(&project), &env.runtime_root);
+    let stamps = rimz::harness::schedule::last_stamps(&runtime);
+    assert_eq!(
+        stamps.len(),
+        2,
+        "expected one arming stamp per owned worktree: {stamps:?}"
+    );
+    assert!(!alpha.join("fired-cwd").exists());
+    assert!(!beta.join("fired-cwd").exists());
+    assert!(!project.join("fired-cwd").exists());
+
+    // Tick 2 evaluates each owned worktree and fires only `alpha` (never `beta` or project root).
+    loop_ok(&env, &["loop", "tick"]);
+    let alpha_marker = alpha.join("fired-cwd");
+    wait_for_path(&alpha_marker);
+    let recorded_cwd =
+        std::path::PathBuf::from(std::fs::read_to_string(&alpha_marker).unwrap().trim());
+    assert_eq!(
+        canonical(&recorded_cwd),
+        canonical(&alpha),
+        "fire must run in the matching owned worktree"
+    );
+    assert!(
+        !beta.join("fired-cwd").exists(),
+        "unmet owned worktree must not fire"
+    );
+    assert!(
+        !project.join("fired-cwd").exists(),
+        "each-worktree task must not fire at the project root"
+    );
+    assert!(env.state_path_for(&project).workspace_record.exists());
 }

@@ -162,13 +162,64 @@ fn once_per_checkout_is_stored_on_a_repeating_row_and_refused_on_a_one_shot() {
 
 #[test]
 fn project_rows_must_repeat() {
-    assert_eq!(
-        validate_add_args(&args(&["--project", "--at", "5m", "--", "true"]))
-            .unwrap_err()
-            .to_string(),
-        "--project tasks must repeat; set --cron",
-    );
-    assert!(validate_add_args(&args(&["--project", "--cron", "0 * * * *", "--", "true"])).is_ok());
+    let expected = "--project tasks must repeat: a repository cannot delete its own one-shot row; \
+                    set --cron, or --repeat beside --when";
+    for one_shot in [
+        &["--project", "--at", "5m", "--", "true"][..],
+        &["--project", "--when", "pr=open", "--", "true"],
+        &[
+            "--project",
+            "--when",
+            "pr=open",
+            "--for",
+            "5m",
+            "--",
+            "true",
+        ],
+    ] {
+        assert_eq!(
+            validate_add_args(&args(one_shot)).unwrap_err().to_string(),
+            expected,
+            "{one_shot:?}"
+        );
+    }
+    for repeating in [
+        &["--project", "--cron", "0 * * * *", "--", "true"][..],
+        &[
+            "--project",
+            "--cron",
+            "0 * * * *",
+            "--each-worktree",
+            "--",
+            "true",
+        ],
+        &["--project", "--when", "pr=open", "--repeat", "--", "true"],
+        &[
+            "--project",
+            "--when",
+            "pr=open",
+            "--repeat",
+            "--for",
+            "5m",
+            "--each-worktree",
+            "--",
+            "true",
+        ],
+        &[
+            "--project",
+            "--when",
+            "window.5h.left>=40",
+            "--repeat",
+            "--provider",
+            "claude",
+            "--account",
+            "work",
+            "--",
+            "true",
+        ],
+    ] {
+        assert!(validate_add_args(&args(repeating)).is_ok(), "{repeating:?}");
+    }
 }
 
 #[test]
