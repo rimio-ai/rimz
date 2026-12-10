@@ -374,57 +374,15 @@ pub(super) fn installed_with_origin(
         .map(|resolved| (resolved.dir, resolved.from_repo)))
 }
 
-/// The directory of the installed script workflow `name` at `project_root`: one an installed name
-/// resolves to that holds a `workflow.js`.
-pub(super) fn installed(name: &str, project_root: &Path) -> Result<Option<PathBuf>> {
-    Ok(installed_with_origin(name, project_root)?.map(|(dir, _)| dir))
-}
-
-/// Whether `path` lands under `project_root`'s `.rimz/workflows/` directory and is admitted by
-/// project trust.
-pub(super) fn check_repo_path(
-    path: &Path,
-    project_root: &Path,
-) -> std::result::Result<bool, String> {
-    let repo = crate::trust::repo_workflows(project_root).map_err(|error| format!("{error:#}"))?;
-    let Ok(canon_path) = path.canonicalize() else {
-        return Ok(false);
-    };
-    if let Some((name, _)) = repo.folders.iter().find(|(_, folder)| {
-        folder
-            .canonicalize()
-            .is_ok_and(|canon_folder| canon_path.starts_with(&canon_folder))
-    }) {
-        if repo.state == crate::trust::TrustState::Trusted {
-            return Ok(true);
-        }
-        return Err(held_refusal(name, repo.state));
-    }
-    let in_workflows_dir = repo
-        .folders
-        .values()
-        .next()
-        .and_then(|folder| folder.parent()?.canonicalize().ok())
-        .is_some_and(|canon_parent| canon_path.starts_with(&canon_parent));
-    if in_workflows_dir {
-        return Err(format!(
-            "{}: path under .rimz/workflows/ is outside any trusted repository workflow folder",
-            crate::packs::one_line(&path.display().to_string()),
-        ));
-    }
-    Ok(false)
-}
-
-/// The script the `workflow` call `calling` names, read in place where a run reads a sealed copy
-/// of it, as a run resolves it against `calling_dir` and `project_root`; and the directory the
-/// calls that script makes read their paths against. `rimz workflow try`'s reader.
-pub fn read_called(
-    calling: &crate::harness::workflow_script::Calling<'_>,
-    calling_dir: Option<&Path>,
-    project_root: &Path,
-) -> Result<(crate::harness::workflow_script::Called, Option<PathBuf>), String> {
-    engine::read_called(calling, calling_dir, &|name| {
-        installed(name, project_root).map_err(|error| format!("{error:#}"))
+/// The reader for `rimz workflow try`: reads nested `workflow` calls in place against `base` (the
+/// root script's directory) and `project_root`, applying the same folder confinement to repository
+/// workflows reached through `workflow({ name })` as a run does.
+pub fn replay_reader(
+    base: Option<PathBuf>,
+    project_root: PathBuf,
+) -> Rc<crate::harness::workflow_script::Reader> {
+    engine::replay_reader(base, move |name| {
+        installed_with_origin(name, &project_root).map_err(|error| format!("{error:#}"))
     })
 }
 

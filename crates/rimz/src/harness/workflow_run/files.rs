@@ -220,15 +220,6 @@ enum Source {
     Text(String),
 }
 
-impl From<PathSource> for Source {
-    fn from(source: PathSource) -> Self {
-        match source {
-            PathSource::Dir(path) => Self::Dir(path),
-            PathSource::File(path) => Self::File(path),
-        }
-    }
-}
-
 fn classify_source(read_path: &Path, display_path: &Path) -> Result<PathSource, String> {
     if read_path.is_dir() {
         if crate::disk::paths::workflow_spec_file(read_path).is_file() {
@@ -293,63 +284,138 @@ fn resolve_within_rel(rel_dir: &Path, raw: &str) -> Option<PathBuf> {
     Some(resolved)
 }
 
-/// Where the `workflow` call `calling` leads, read as a run reads it: its own text, the
-/// directory an `installed` name leads to, or a path against `calling_dir`, the directory of the
-/// script that makes the call. Refused, in the sentence the call fails with, when it leads to no
-/// script.
-fn callee(
-    calling: &Calling<'_>,
-    calling_dir: Option<&Path>,
-    installed: &dyn Fn(&str) -> Result<Option<PathBuf>, String>,
-) -> Result<Source, String> {
-    let path = match calling.target {
-        WorkflowTarget::Script(text) => return Ok(Source::Text(text.to_owned())),
-        WorkflowTarget::Name(name) => {
-            installed(name)?.ok_or_else(|| format!("no installed workflow is named `{name}`"))?
-        }
-        WorkflowTarget::Path(raw) => match calling_dir {
-            _ if Path::new(raw).is_absolute() => PathBuf::from(raw),
-            Some(base) => base.join(raw),
-            None => {
-                return Err(format!(
-                    "`{raw}` is a relative path, and the script that calls it has no directory to read it against"
-                ));
-            }
-        },
+fn repo_path_refusal(raw: &str) -> String {
+    let display = crate::packs::one_line(raw);
+    if Path::new(raw).is_absolute() {
+        format!(
+            "`{display}` is an absolute path; a repository workflow may only call `workflow({{ path }})` relative to its own folder (call another installed workflow with `workflow({{ name }})`)"
+        )
+    } else {
+        format!(
+            "`{display}` leaves the repository workflow's folder; a repository workflow may only call `workflow({{ path }})` within its own folder (call another installed workflow with `workflow({{ name }})`)"
+        )
+    }
+}
+
+fn target_escapes_root(root: &Path, target: &Path) -> bool {
+    let (Ok(canon_root), Ok(canon_target)) = (root.canonicalize(), target.canonicalize()) else {
+        return false;
     };
-    classify_source(&path, &path).map(Source::from)
+    !canon_target.starts_with(&canon_root)
+}
+
+#[derive(Clone)]
+struct CalledOrigin {
+    dir: Option<PathBuf>,
+    repo_item: Option<(PathBuf, PathBuf)>,
+}
+
+type InstalledResult = Result<Option<(PathBuf, bool)>, String>;
+
+pub(crate) fn replay_reader(
+    base: Option<PathBuf>,
+    installed: impl Fn(&str) -> InstalledResult + 'static,
+) -> Rc<Reader> {
+    let origins = RefCell::new(BTreeMap::<u64, CalledOrigin>::new());
+    let root = CalledOrigin {
+        dir: base,
+        repo_item: None,
+    };
+    Rc::new(move |calling: &Calling<'_>| {
+        let parent = match calling.parent {
+            None => root.clone(),
+            Some(parent) => origins
+                .borrow()
+                .get(&parent)
+                .cloned()
+                .unwrap_or(CalledOrigin {
+                    dir: None,
+                    repo_item: None,
+                }),
+        };
+        let (called, origin) = read_called(calling, &parent, &installed)?;
+        origins.borrow_mut().insert(calling.number, origin);
+        Ok(called)
+    })
 }
 
 /// The script the `workflow` call `calling` names, read in place where a run reads the copy it
-/// seals, and the directory the calls that script makes read their paths against: the reader of
-/// a replay that starts no run.
-pub(crate) fn read_called(
+/// seals, and the origin the calls that script makes inherit.
+fn read_called(
     calling: &Calling<'_>,
-    calling_dir: Option<&Path>,
-    installed: &dyn Fn(&str) -> Result<Option<PathBuf>, String>,
-) -> Result<(Called, Option<PathBuf>), String> {
-    let installed_name = match calling.target {
-        WorkflowTarget::Name(name) => Some(name),
-        WorkflowTarget::Path(_) | WorkflowTarget::Script(_) => None,
-    };
-    let (script, dir, origin) = match callee(calling, calling_dir, installed)? {
-        Source::Text(text) => {
+    parent: &CalledOrigin,
+    installed: &dyn Fn(&str) -> InstalledResult,
+) -> Result<(Called, CalledOrigin), String> {
+    let (installed_name, path, next_repo_item) = match calling.target {
+        WorkflowTarget::Script(text) => {
             let called = Called {
                 name: "workflow.js".into(),
-                text,
+                text: text.to_owned(),
                 dir: None,
             };
-            return Ok((called, None));
+            return Ok((
+                called,
+                CalledOrigin {
+                    dir: None,
+                    repo_item: None,
+                },
+            ));
         }
-        Source::Dir(dir) => {
+        WorkflowTarget::Name(name) => {
+            let (dir, from_repo) = installed(name)?
+                .ok_or_else(|| format!("no installed workflow is named `{name}`"))?;
+            let repo_item = from_repo.then(|| (dir.clone(), PathBuf::new()));
+            (Some(name), dir, repo_item)
+        }
+        WorkflowTarget::Path(raw) => {
+            if let Some((item_root, rel_dir)) = &parent.repo_item {
+                let Some(new_rel) = resolve_within_rel(rel_dir, raw) else {
+                    return Err(repo_path_refusal(raw));
+                };
+                let target = item_root.join(&new_rel);
+                if target_escapes_root(item_root, &target) {
+                    return Err(repo_path_refusal(raw));
+                }
+                (None, target, Some((item_root.clone(), new_rel)))
+            } else {
+                let path = if Path::new(raw).is_absolute() {
+                    PathBuf::from(raw)
+                } else if let Some(base) = parent.dir.as_deref() {
+                    base.join(raw)
+                } else {
+                    return Err(format!(
+                        "`{raw}` is a relative path, and the script that calls it has no directory to read it against"
+                    ));
+                };
+                (None, path, None)
+            }
+        }
+    };
+    let (script, dir, origin) = match classify_source(&path, &path)? {
+        PathSource::Dir(dir) => {
             crate::packs::refuse_embedded_trees(&dir, installed_name)?;
-            (dir.join("workflow.js"), Some(dir.clone()), Some(dir))
+            let script = dir.join("workflow.js");
+            let origin = CalledOrigin {
+                dir: Some(dir.clone()),
+                repo_item: next_repo_item,
+            };
+            (script, Some(dir), origin)
         }
-        Source::File(path) => {
-            let origin = path.parent().map(Path::to_path_buf);
+        PathSource::File(path) => {
+            let origin = CalledOrigin {
+                dir: path.parent().map(Path::to_path_buf),
+                repo_item: next_repo_item
+                    .map(|(root, rel)| (root, rel.parent().unwrap_or(Path::new("")).to_path_buf())),
+            };
             (path, None, origin)
         }
     };
+    if let (WorkflowTarget::Path(raw), Some((item_root, _))) =
+        (calling.target, origin.repo_item.as_ref())
+        && target_escapes_root(item_root, &script)
+    {
+        return Err(repo_path_refusal(raw));
+    }
     let text = std::fs::read_to_string(&script)
         .map_err(|error| format!("reading {}: {error}", script.display()))?;
     let called = Called {
@@ -470,9 +536,7 @@ fn resolve_call(
                     None,
                 )
             } else {
-                let child_in_repo = room.check_repo_path(&live_path)?;
-                let own_key = child_in_repo.then(|| calling.number.to_string());
-                seal_path_source(&live_path, &live_path, None, None, own_key)
+                Err(repo_path_refusal(raw))
             }
         }
     }

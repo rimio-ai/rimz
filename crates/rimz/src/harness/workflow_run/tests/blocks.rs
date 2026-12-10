@@ -1829,19 +1829,27 @@ fn thrown_failure_object_with_invalid_step_records_no_step_on_ending() {
 }
 
 #[test]
-fn repo_workflow_relative_child_reads_sealed_root_and_checks_trust_when_leaving() {
+fn repo_workflow_relative_child_reads_sealed_root_and_refuses_leaving_or_absolute_path() {
     let h = Harness::new();
-    let ship = h.workflow(
-        "ship",
-        "await agent({ profile: 'opus', prompt: 'pause' })\n\
-         const land = await workflow({ path: './land' })\n\
-         let added = null\n\
-         try { await workflow({ path: './added' }) } catch (e) { added = [e.cause, e.reason] }\n\
-         let other = null\n\
-         try { await workflow({ path: '../other' }) } catch (e) { other = [e.cause, e.reason] }\n\
-         return { land, added, other }",
-    );
+    let ship = h.workflow("ship", "");
     let land = ship.join("land");
+    let abs_land = serde_json::to_string(&land.to_string_lossy().into_owned()).unwrap();
+    std::fs::write(
+        ship.join("workflow.js"),
+        module(&format!(
+            "await agent({{ profile: 'opus', prompt: 'pause' }})\n\
+             const land = await workflow({{ path: './land' }})\n\
+             let added = null\n\
+             try {{ await workflow({{ path: './added' }}) }} catch (e) {{ added = [e.cause, e.reason] }}\n\
+             let other = null\n\
+             try {{ await workflow({{ path: '../other' }}) }} catch (e) {{ other = [e.cause, e.reason] }}\n\
+             let abs = null\n\
+             try {{ await workflow({{ path: {abs_land} }}) }} catch (e) {{ abs = [e.cause, e.reason] }}\n\
+             const by_name = await workflow({{ name: 'other' }})\n\
+             return {{ land, added, other, abs, by_name }}"
+        )),
+    )
+    .unwrap();
     std::fs::create_dir_all(&land).unwrap();
     std::fs::write(
         land.join("workflow.js"),
@@ -1856,8 +1864,7 @@ fn repo_workflow_relative_child_reads_sealed_root_and_checks_trust_when_leaving(
     let other = h.workflow("other", "return 'other-live'");
 
     h.fake.install_repo("ship", &ship);
-    h.fake
-        .set_repo_path_check(|_| Err("other: repository workflow is held (stale)".to_owned()));
+    h.fake.install_repo("other", &other);
     h.start_with(h.input(Origin::Name("ship".to_owned())))
         .unwrap();
     assert_eq!(h.fake.live().len(), 1);
@@ -1871,16 +1878,101 @@ fn repo_workflow_relative_child_reads_sealed_root_and_checks_trust_when_leaving(
 
     h.fake.end("L1", completed("done"));
     h.advance();
+    let done = h.done();
+    assert_eq!(done["land"], json!({ "land": "v1", "sib": "sib-v1" }));
     assert_eq!(
-        h.done(),
-        json!({
-            "land": { "land": "v1", "sib": "sib-v1" },
-            "added": [
-                "invalid",
-                format!("{} is no workflow file or directory", ship.join("added").display()),
-            ],
-            "other": ["invalid", "other: repository workflow is held (stale)"],
-        })
+        done["added"],
+        json!([
+            "invalid",
+            format!(
+                "{} is no workflow file or directory",
+                ship.join("added").display()
+            ),
+        ])
     );
-    assert_eq!(h.fake.repo_path_checks(), vec![ship.join("../other")]);
+    assert_eq!(done["other"][0], "invalid", "{done:#}");
+    let other_reason = done["other"][1].as_str().unwrap_or_default();
+    assert!(
+        other_reason.contains("../other") && other_reason.contains("workflow({ name })"),
+        "leaving a repo workflow by path must refuse and point to workflow({{ name }}): {other_reason}"
+    );
+    assert_eq!(done["abs"][0], "invalid", "{done:#}");
+    let abs_reason = done["abs"][1].as_str().unwrap_or_default();
+    assert!(
+        abs_reason.contains(&land.display().to_string())
+            && abs_reason.contains("workflow({ name })"),
+        "absolute workflow({{ path }}) from a repo workflow must refuse even into its own item: {abs_reason}"
+    );
+    assert_eq!(done["by_name"], "other-v2", "{done:#}");
+}
+
+#[cfg(unix)]
+#[test]
+fn replay_reader_refuses_escaping_symlinks_inside_repo_workflow_folder() {
+    use std::os::unix::fs::symlink;
+
+    use super::super::files::replay_reader;
+    use crate::harness::block::WorkflowTarget;
+    use crate::harness::workflow_script::Calling;
+
+    let root = tempfile::tempdir().unwrap();
+    let outside = root.path().join("outside");
+    let repo_wf = root.path().join("repo/.rimz/workflows/ship");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(repo_wf.join("sub")).unwrap();
+    std::fs::create_dir_all(repo_wf.join("inner")).unwrap();
+    std::fs::write(
+        outside.join("workflow.js"),
+        "export default () => 'escaped';\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo_wf.join("workflow.js"),
+        "export default () => 'root';\n",
+    )
+    .unwrap();
+    std::fs::write(repo_wf.join("inner/ok.js"), "export default () => 42;\n").unwrap();
+
+    symlink(outside.join("workflow.js"), repo_wf.join("lnk_file.js")).unwrap();
+    symlink(&outside, repo_wf.join("lnk_dir")).unwrap();
+    symlink(outside.join("workflow.js"), repo_wf.join("sub/workflow.js")).unwrap();
+    symlink(repo_wf.join("inner/ok.js"), repo_wf.join("in_link.js")).unwrap();
+
+    let wf_dir = repo_wf.clone();
+    let reader = replay_reader(None, move |name| {
+        Ok((name == "ship").then(|| (wf_dir.clone(), true)))
+    });
+    let root_call = reader(&Calling {
+        number: 1,
+        parent: None,
+        target: WorkflowTarget::Name("ship"),
+        cwd: None,
+    })
+    .expect("repo workflow root loads");
+    assert_eq!(root_call.text, "export default () => 'root';\n");
+
+    for (number, target) in [(2, "./lnk_file.js"), (3, "./lnk_dir"), (4, "./sub")] {
+        let err = reader(&Calling {
+            number,
+            parent: Some(1),
+            target: WorkflowTarget::Path(target),
+            cwd: None,
+        })
+        .err()
+        .expect("escaping symlink inside repo workflow must refuse");
+        assert!(
+            err.contains("leaves the repository workflow's folder")
+                && err.contains("workflow({ name })"),
+            "{target}: {err}"
+        );
+    }
+
+    let ok = reader(&Calling {
+        number: 5,
+        parent: Some(1),
+        target: WorkflowTarget::Path("./in_link.js"),
+        cwd: None,
+    })
+    .expect("contained symlink inside repo workflow succeeds");
+    assert_eq!(ok.text, "export default () => 42;\n");
 }

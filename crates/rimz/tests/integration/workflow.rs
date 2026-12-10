@@ -3047,7 +3047,7 @@ fn repo_workflow_embedded_definitions_validate_start_by_name_refuse_by_path_and_
 }
 
 #[test]
-fn repo_workflow_relative_child_call_reads_sealed_copy_and_checks_trust_when_leaving_folder() {
+fn repo_workflow_relative_child_call_reads_sealed_copy_and_refuses_leaving_or_absolute_path() {
     let env = room();
     let sentinel = env.project_root.join(".rimz-test-go");
     let started = env.project_root.join(".rimz-test-started");
@@ -3057,7 +3057,10 @@ fn repo_workflow_relative_child_call_reads_sealed_copy_and_checks_trust_when_lea
     //      `../sub/sibling`)
     //    - `./added` (added to the live folder only while paused)
     //    - `../other` (leaves `ship`'s folder into sibling `.rimz/workflows/other/`)
+    //    - an absolute path pointing back inside `ship/land`
     let repo_ship = env.project_root.join(".rimz/workflows/ship");
+    let abs_ship_land =
+        serde_json::to_string(&repo_ship.join("land").to_string_lossy().into_owned()).unwrap();
     install_repo_workflow(
         &env.project_root,
         "ship",
@@ -3072,7 +3075,9 @@ fn repo_workflow_relative_child_call_reads_sealed_copy_and_checks_trust_when_lea
                  try {{ await workflow({{ path: './added' }}) }} catch (e) {{ added = [e.cause, e.reason] }}\n\
                  let other = null\n\
                  try {{ await workflow({{ path: '../other' }}) }} catch (e) {{ other = [e.cause, e.reason] }}\n\
-                 return {{ land, added, other }}",
+                 let abs = null\n\
+                 try {{ await workflow({{ path: {abs_ship_land} }}) }} catch (e) {{ abs = [e.cause, e.reason] }}\n\
+                 return {{ land, added, other, abs }}",
                 started.display(),
                 sentinel.display(),
             ),
@@ -3109,8 +3114,6 @@ fn repo_workflow_relative_child_call_reads_sealed_copy_and_checks_trust_when_lea
         &workflow_script("other", "Other repo workflow", None, "return 'other-v1'"),
     );
 
-    // Also install an unclaimed folder under `.rimz/workflows/` (no `workflow.js` /
-    // `workflow.toml`) and a trusted-path checker workflow.
     let unclaimed = env.project_root.join(".rimz/workflows/unclaimed");
     fs::create_dir_all(&unclaimed).unwrap();
     fs::write(
@@ -3118,19 +3121,34 @@ fn repo_workflow_relative_child_call_reads_sealed_copy_and_checks_trust_when_lea
         workflow_script("evil", "Unclaimed helper", None, "return 'evil'"),
     )
     .unwrap();
+    let repo_cross = env.project_root.join(".rimz/workflows/cross");
+    let abs_cross_inner =
+        serde_json::to_string(&repo_cross.join("inner.js").to_string_lossy().into_owned()).unwrap();
     install_repo_workflow(
         &env.project_root,
         "cross",
         &workflow_script(
             "cross",
-            "Calls sibling trusted folder and unclaimed file",
+            "Checks in-item path, leaving paths, absolute path, and named call",
             None,
-            "const other = await workflow({ path: '../other' })\n\
-             let unclaimed = null\n\
-             try { await workflow({ path: '../unclaimed/evil.js' }) } catch (e) { unclaimed = [e.cause, e.reason] }\n\
-             return { other, unclaimed }",
+            &format!(
+                "const inner = await workflow({{ path: './inner.js' }})\n\
+                 let other = null\n\
+                 try {{ await workflow({{ path: '../other' }}) }} catch (e) {{ other = [e.cause, e.reason] }}\n\
+                 let unclaimed = null\n\
+                 try {{ await workflow({{ path: '../unclaimed/evil.js' }}) }} catch (e) {{ unclaimed = [e.cause, e.reason] }}\n\
+                 let abs = null\n\
+                 try {{ await workflow({{ path: {abs_cross_inner} }}) }} catch (e) {{ abs = [e.cause, e.reason] }}\n\
+                 const named = await workflow({{ name: 'other' }})\n\
+                 return {{ inner, other, unclaimed, abs, named }}"
+            ),
         ),
     );
+    fs::write(
+        repo_cross.join("inner.js"),
+        workflow_script("inner", "In-item helper", None, "return 'inner-ok'"),
+    )
+    .unwrap();
 
     let grant = command(&env, &["trust", "grant"]);
     assert!(grant.status.success(), "{}", text(&grant));
@@ -3208,17 +3226,17 @@ fn repo_workflow_relative_child_call_reads_sealed_copy_and_checks_trust_when_lea
     assert_eq!(result["other"][0], "invalid", "{result:#}");
     let other_reason = result["other"][1].as_str().unwrap_or_default();
     assert!(
-        other_reason.contains("other")
-            && other_reason.contains("held")
-            && other_reason.contains("stale")
-            && rimz::trust::blocked_fix(rimz::trust::TrustState::Stale)
-                .lines()
-                .all(|line| other_reason.contains(line)),
-        "leaving the repo folder into .rimz/workflows/ while stale must refuse with the held fix: {other_reason}"
+        other_reason.contains("../other") && other_reason.contains("workflow({ name })"),
+        "leaving a repo folder by path must refuse and suggest workflow({{ name }}): {other_reason}"
+    );
+    assert_eq!(result["abs"][0], "invalid", "{result:#}");
+    let abs_reason = result["abs"][1].as_str().unwrap_or_default();
+    assert!(
+        abs_reason.contains(&repo_ship.join("land").display().to_string())
+            && abs_reason.contains("workflow({ name })"),
+        "absolute path into own item must still refuse: {abs_reason}"
     );
 
-    // 2. While still `stale`, a by-path hand start keeps its behavior (reads live `./land` and
-    //    `../other`).
     let by_path_id = start(&env, &repo_ship.to_string_lossy());
     let (code, waited) = wait(&env, &by_path_id, "60s");
     assert_eq!(code, Some(0), "{waited}");
@@ -3231,28 +3249,83 @@ fn repo_workflow_relative_child_call_reads_sealed_copy_and_checks_trust_when_lea
     assert_eq!(
         by_path_result["other"],
         Value::Null,
-        "by-path hand start must keep calling ../other without trust refusal: {by_path_result:#}"
+        "by-path hand start must keep calling ../other without refusal: {by_path_result:#}"
+    );
+    assert_eq!(
+        by_path_result["abs"],
+        Value::Null,
+        "by-path hand start must keep calling absolute paths without refusal: {by_path_result:#}"
     );
 
-    // 3. Re-grant trust: leaving `cross` into trusted sibling `../other` succeeds, while leaving
-    //    into unhashed `../unclaimed/evil.js` under `.rimz/workflows/` is refused.
     let regrant = command(&env, &["trust", "grant"]);
     assert!(regrant.status.success(), "{}", text(&regrant));
     let cross_id = start(&env, "cross");
     let (code, waited) = wait(&env, &cross_id, "60s");
     assert_eq!(code, Some(0), "{waited}");
     let cross_result = &show(&env, &cross_id)["record"]["ended"]["ending"]["result"];
-    assert_eq!(cross_result["other"], "other-v2", "{cross_result:#}");
-    assert_eq!(cross_result["unclaimed"][0], "invalid", "{cross_result:#}");
+    assert_eq!(cross_result["inner"], "inner-ok", "{cross_result:#}");
+    assert_eq!(cross_result["named"], "other-v2", "{cross_result:#}");
+    assert_eq!(cross_result["other"][0], "invalid", "{cross_result:#}");
+    let cross_other = cross_result["other"][1].as_str().unwrap_or_default();
     assert!(
-        cross_result["unclaimed"][1]
-            .as_str()
-            .unwrap_or_default()
-            .contains("outside any trusted repository workflow folder"),
+        cross_other.contains("../other") && cross_other.contains("workflow({ name })"),
+        "{cross_result:#}"
+    );
+    assert_eq!(cross_result["unclaimed"][0], "invalid", "{cross_result:#}");
+    let cross_unclaimed = cross_result["unclaimed"][1].as_str().unwrap_or_default();
+    assert!(
+        cross_unclaimed.contains("../unclaimed/evil.js")
+            && cross_unclaimed.contains("workflow({ name })"),
+        "{cross_result:#}"
+    );
+    assert_eq!(cross_result["abs"][0], "invalid", "{cross_result:#}");
+    let cross_abs = cross_result["abs"][1].as_str().unwrap_or_default();
+    assert!(
+        cross_abs.contains(&repo_cross.join("inner.js").display().to_string())
+            && cross_abs.contains("workflow({ name })"),
         "{cross_result:#}"
     );
 
-    // 4. Control: a home workflow keeps its live relative-call behavior after pausing.
+    // 4. `rimz workflow try` applies the same confinement when a called repo workflow invokes
+    //    `workflow({ path })`.
+    let try_caller = env.project_root.join("try-caller.js");
+    fs::write(
+        &try_caller,
+        workflow_script(
+            "try-caller",
+            "Calls repo workflow cross during try",
+            None,
+            "return await workflow({ name: 'cross' })",
+        ),
+    )
+    .unwrap();
+    let tried = command(&env, &["workflow", "try", &try_caller.to_string_lossy()]);
+    assert!(tried.status.success(), "{}", text(&tried));
+    let try_stdout = String::from_utf8_lossy(&tried.stdout);
+    let try_returns = try_stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("returns "))
+        .unwrap_or_else(|| panic!("expected returns line:\n{try_stdout}"));
+    let try_result: Value = serde_json::from_str(try_returns).unwrap();
+    assert_eq!(try_result["inner"], "inner-ok", "{try_result:#}");
+    assert_eq!(try_result["named"], "other-v2", "{try_result:#}");
+    assert_eq!(try_result["other"][0], "invalid", "{try_result:#}");
+    assert!(
+        try_result["other"][1]
+            .as_str()
+            .unwrap_or_default()
+            .contains("workflow({ name })"),
+        "{try_result:#}"
+    );
+    assert_eq!(try_result["abs"][0], "invalid", "{try_result:#}");
+    assert!(
+        try_result["abs"][1]
+            .as_str()
+            .unwrap_or_default()
+            .contains("workflow({ name })"),
+        "{try_result:#}"
+    );
+
     let home_sentinel = env.project_root.join(".rimz-home-go");
     let home_started = env.project_root.join(".rimz-home-started");
     install(
