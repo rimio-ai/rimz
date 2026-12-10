@@ -93,6 +93,7 @@ Thirteen trees under `crates/rimz/src/` carry their own `AGENTS.md` contract, wh
 | [`diag/`](../../crates/rimz/src/diag/AGENTS.md), `observability.rs`, `observability/` | [diagnostics.md](./diagnostics.md) |
 | `disk/` | [store.md § Where the code lives](./store.md#where-the-code-lives) |
 | `forge.rs`, `forge/` | [state.md § PR state](./sidebar/state.md#pr-state) |
+| `fs_watch.rs` | [lsp.md § Freshness](./lsp.md#freshness) |
 | [`harness/`](../../crates/rimz/src/harness/AGENTS.md) | [fleet.md](./harness/fleet.md), then the other [harness pages](#the-harness) |
 | `launcher/` | [fleet.md § Where the code lives](./harness/fleet.md#where-the-code-lives) |
 | `lsp/` | [lsp.md](./lsp.md) |
