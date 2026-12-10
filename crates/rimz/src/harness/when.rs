@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::agents::account::{RateLimitsCache, read_accounts_cache, read_rate_limits_cache};
-use crate::agents::{ProviderCapacity, RateLimitWindow, RoomLoginSet, WindowSpan};
+use crate::agents::{ProviderCapacity, RoomLoginSet, WindowSpan};
 use crate::forge::pr_state::{
     PrLink, PrQueueFact, PrReview, PrStateCache, SettledMergeability, UNSUPPORTED_REPO_KEY,
 };
@@ -480,13 +480,18 @@ impl<'a> WindowReadings<'a> {
         account: Option<&LoginName>,
         span: WindowSpan,
     ) -> Option<String> {
-        Some(percent_left(&self.window(kind, account, span)?)?.to_string())
+        Some(
+            self.capacity(kind, account)?
+                .window_reading(span, self.now)?
+                .remaining_percentage?
+                .to_string(),
+        )
     }
 
     /// When each window a refill can satisfy next resets: each `window.*` term of `expr` that
     /// waits for room (a `>`/`>=`, or a negated `<`/`<=`) and that `readings` read false, on
-    /// the window [`evaluate`] reads for it on `account` of `provider`. A lifted or undated
-    /// window has none.
+    /// the window [`evaluate`] reads for it on `account` of `provider`. A lifted, undated, or
+    /// longer-window-blocked window has none.
     pub fn resets(
         &self,
         expr: &WhenExpr,
@@ -503,29 +508,31 @@ impl<'a> WindowReadings<'a> {
                 term.waits_for_room(*negated) && term.truth(reading) == Some(*negated)
             })
             .filter_map(|(term, _)| {
-                let window = self.window(kind, account, window_span(&term.key)?)?;
-                let resets_at = window
-                    .resets_at
-                    .filter(|at| !window.lifted && *at > self.now)?;
+                let span = window_span(&term.key)?;
+                let capacity = self.capacity(kind, account)?;
+                let reading = capacity.window_reading(span, self.now)?;
+                let resets_at = if reading.resets_at.is_some() {
+                    reading.resets_at
+                } else if reading.remaining_percentage == Some(100) && !reading.lifted {
+                    // A synthetic short reading against a lapsed window still rolls its reset.
+                    capacity.window_of_span(span, self.now)?.resets_at
+                } else {
+                    None
+                }
+                .filter(|at| *at > self.now)?;
                 Some((term.key.clone(), resets_at))
             })
             .collect()
     }
 
-    /// The `span` window projected to now, on `account` of `kind`, else on the room's
-    /// account for it.
-    fn window(
-        &self,
-        kind: &AgentKind,
-        account: Option<&LoginName>,
-        span: WindowSpan,
-    ) -> Option<RateLimitWindow> {
+    /// Stored capacity for `account` of `kind`, else the room's account for it.
+    fn capacity(&self, kind: &AgentKind, account: Option<&LoginName>) -> Option<&ProviderCapacity> {
         let (room, capacities) = self.capacities.get_or_init(|| self.read());
         let key = match account {
             Some(name) => LoginKey::new(kind.clone(), name.clone()),
             None => room.default_key(kind)?,
         };
-        capacities.get(&key)?.window_of_span(span, self.now)
+        capacities.get(&key)
     }
 
     fn read(&self) -> (RoomLoginSet, BTreeMap<LoginKey, ProviderCapacity>) {
@@ -555,14 +562,6 @@ impl<'a> WindowReadings<'a> {
             .collect();
         (RoomLoginSet::for_runtime(runtime), capacities)
     }
-}
-
-/// Percent of a window left; a lifted window has no limit.
-pub(super) fn percent_left(window: &RateLimitWindow) -> Option<u8> {
-    if window.lifted {
-        return Some(100);
-    }
-    Some(100 - window.used_percentage?.min(100))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

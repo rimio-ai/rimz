@@ -16,12 +16,15 @@ use super::super::render::{self, KeyVals, cell};
 use super::super::spinner::Spinner;
 use super::{ListArgs, in_live_room, start_command};
 use rimz::RuntimePaths;
-use rimz::agents::account::{AccountsCache, ProviderRecord, ProviderStatus};
+use rimz::agents::account::{
+    AccountsCache, ProjectedWindows, ProviderRecord, ProviderStatus, RateLimitsCache,
+    read_rate_limits_cache,
+};
 use rimz::agents::spending::{ProviderSpendingCache, read_provider_spending_cache};
 use rimz::agents::{
     AccountStatus, BirthLoginErr, Entitlement, ExtraCredits, PlanCapacitySource,
-    ProviderAccountScope, RateLimitWindow, ResetCredits, SpendWindow, SpendWindowMode,
-    WalletBalance,
+    ProviderAccountScope, ProviderCapacity, RateLimitWindow, ResetCredits, SpendWindow,
+    SpendWindowMode, WalletBalance,
 };
 use rimz::agents::{LoginCatalog, ProviderLogin, RoomLoginSet};
 use rimz::config::{AccountHistory, AutoRedeemConfig, MachineConfig, RedeemLevel, SpendOrder};
@@ -116,6 +119,7 @@ pub(super) fn list(args: ListArgs, target: Option<&str>, globals: &GlobalFlags) 
     let accounts = with_republished_records(accounts, read_provider_accounts(&runtime));
 
     let provider_spending = read_provider_spending_cache(&runtime.shared_provider_spending_path());
+    let rate_limits = read_rate_limits_cache(&RateLimitsCache::shared_path(&runtime));
     let account_facts: BTreeMap<_, _> = logins
         .iter()
         .filter(|login| login.name().is_default())
@@ -204,6 +208,7 @@ pub(super) fn list(args: ListArgs, target: Option<&str>, globals: &GlobalFlags) 
                 .map(|day| day.timestamp().as_second().max(0) as u64),
             config: &config,
             installed: &installed,
+            rate_limits: &rate_limits,
             spend_step: &|key| {
                 SpendFacts::read(&runtime, key, now).step(&config.harness.auto_redeem, None, now)
             },
@@ -384,6 +389,7 @@ struct ProviderReport {
     metered: Option<bool>,
     version: Option<String>,
     windows: Vec<RateLimitWindow>,
+    window_readings: ProjectedWindows,
     extra_credits: Option<ExtraCredits>,
     reset_credits: Option<ResetCredits>,
     balance: Option<Vec<WalletBalance>>,
@@ -408,6 +414,7 @@ struct ReportContext<'a> {
     day_cutoff_secs: Option<u64>,
     config: &'a MachineConfig,
     installed: &'a BTreeSet<String>,
+    rate_limits: &'a RateLimitsCache,
     spend_step: &'a dyn Fn(&LoginKey) -> SpendStep,
 }
 
@@ -482,6 +489,25 @@ fn build_report(
             },
         ))
     });
+    let status = known.map_or(ProviderStatus::Unavailable, |known| known.login.into());
+    let window_readings = if undecided
+        || matches!(entitlement, Entitlement::Lapsed { .. })
+        || status == ProviderStatus::LoggedOut
+    {
+        ProjectedWindows::default()
+    } else if let Some(panel) = panel.filter(|panel| panel.metered) {
+        let floor_ms = record.and_then(|record| record.stamps.floor_at_ms);
+        let capacity = ProviderCapacity::from_rate_limits_cache(
+            context.rate_limits,
+            &login.key(),
+            &panel.account_scope,
+            floor_ms,
+        )
+        .unwrap_or_else(|| ProviderCapacity::from_windows(panel.windows.clone()));
+        capacity.window_readings(context.now)
+    } else {
+        ProjectedWindows::default()
+    };
     ProviderReport {
         account: login.key(),
         pool: login.pool(),
@@ -495,7 +521,7 @@ fn build_report(
                     .accounts
                     .provider_title(&identity.product_name, &login.key())
             }),
-        status: known.map_or(ProviderStatus::Unavailable, |known| known.login.into()),
+        status,
         login_at: known.and_then(|known| timestamp_from_millis(known.at_ms)),
         check_failed: record.is_some_and(|record| !record.ok),
         entitlement,
@@ -523,6 +549,7 @@ fn build_report(
             .and_then(|panel| panel.version.clone())
             .or_else(|| account.and_then(|account| account.version.clone())),
         windows: panel.map_or_else(Vec::new, |panel| panel.windows.clone()),
+        window_readings,
         extra_credits: panel.and_then(|panel| panel.extra_credits.clone()),
         reset_credits: panel.and_then(|panel| panel.reset_credits.clone()),
         balance: panel.and_then(|panel| panel.balance.clone()),
@@ -799,6 +826,8 @@ struct AccountRow {
     auto_redeem: Option<AutoRedeemPolicyView>,
     /// Every reported provider window, including model-scoped limits.
     windows: Vec<AccountWindowView>,
+    /// Projected unscoped 5-hour and 7-day window readings at the row's clock (JSON only).
+    window_readings: ProjectedWindows,
     /// Current 7-day quota week summary from the shared quota ledger (JSON only).
     quota_week: Option<QuotaWeekView>,
     /// Paid usage beyond the subscription.
@@ -856,6 +885,7 @@ impl AccountRow {
             .cloned()
             .map(|window| AccountWindowView::new(window, now))
             .collect();
+        self.window_readings = report.window_readings;
         self.extra_credits.clone_from(&report.extra_credits);
         self.reset_credits.clone_from(&report.reset_credits);
         self.balance.clone_from(&report.balance);
@@ -908,6 +938,14 @@ impl AccountRow {
             .cloned()
             .map(|window| AccountWindowView::new(window, now))
             .collect();
+        self.window_readings = if matches!(reading.entitlement, Entitlement::Ok)
+            && reading.metered != Some(false)
+            && reading.status != ProviderStatus::LoggedOut
+        {
+            ProviderCapacity::from_windows(reading.windows.clone()).window_readings(now)
+        } else {
+            ProjectedWindows::default()
+        };
         self.extra_credits.clone_from(&reading.extra_credits);
         self.reset_credits.clone_from(&reading.reset_credits);
         self.balance.clone_from(&reading.balance);
@@ -1047,6 +1085,7 @@ fn account_rows(
             }),
             auto_redeem: AutoRedeemPolicyView::for_kind(&config.harness.auto_redeem, kind),
             windows: Vec::new(),
+            window_readings: ProjectedWindows::default(),
             quota_week: None,
             extra_credits: None,
             reset_credits: None,

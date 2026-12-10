@@ -1828,6 +1828,7 @@ fn accounts_add_creates_a_hooked_home_and_remove_forgets_only_the_entry() {
                 "spend_order": "credits_first"
             },
             "windows": [],
+            "window_readings": {"5h": null, "7d": null},
             "quota_week": null,
             "metered": null,
             "spend_step": "subscription",
@@ -4473,5 +4474,281 @@ fn accounts_history_and_quota_week_keep_default_and_declared_homes_apart_when_ex
         find_row("codex@work")["quota_week"]["refilled_percentage"],
         50,
         "{rows}"
+    );
+}
+
+#[test]
+fn accounts_list_and_show_json_emit_projected_window_readings_without_changing_windows() {
+    use jiff::{SignedDuration, Timestamp};
+    use rimz::agents::account::{AccountUsageKey, RateLimitCacheEntry, RateLimitsCache};
+    use rimz::agents::context::WindowSource;
+    use rimz::agents::{AgentRateLimits, RateLimitWindow};
+    use rimz::ids::LoginKey;
+
+    let env = Env::new();
+    let work_claude = env.rimz_home().join("accounts/claude/work");
+    let idle_codex = env.rimz_home().join("accounts/codex/idle");
+    std::fs::create_dir_all(&work_claude).unwrap();
+    std::fs::create_dir_all(&idle_codex).unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        format!(
+            "[accounts.claude.work]\nhome = '{}'\n[accounts.codex.idle]\nhome = '{}'\n",
+            work_claude.display(),
+            idle_codex.display(),
+        ),
+    )
+    .unwrap();
+
+    let now = Timestamp::now()
+        .round(jiff::Unit::Second)
+        .expect("whole second");
+    let now_ms = now.as_millisecond().max(0) as u64;
+    let at = |secs: i64| now + SignedDuration::from_secs(secs);
+    let win = |mins, used, resets_at, observed_at| RateLimitWindow {
+        duration_mins: Some(mins),
+        used_percentage: used,
+        resets_at,
+        observed_at: Some(observed_at),
+        source: WindowSource::Authoritative,
+        ..Default::default()
+    };
+
+    let accounts_cache_path = env.runtime_paths().shared_accounts_path();
+    std::fs::create_dir_all(accounts_cache_path.parent().unwrap()).unwrap();
+    let logged_in_entry = |plan: &str| {
+        json!({
+            "probed_at_ms": now_ms,
+            "ok": true,
+            "login": "logged_in",
+            "login_at_ms": now_ms,
+            "account": { "plan": plan, "metered": true }
+        })
+    };
+    std::fs::write(
+        &accounts_cache_path,
+        serde_json::to_vec(&json!({
+            "logins": {
+                "claude@default": logged_in_entry("pro"),
+                "claude@work": logged_in_entry("max_5x"),
+                "codex@default": logged_in_entry("plus"),
+                "codex@idle": logged_in_entry("plus"),
+                "antigravity@default": logged_in_entry("pro"),
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut rl_cache = RateLimitsCache {
+        refreshed_at_ms: now_ms,
+        ..Default::default()
+    };
+    let insert = |cache: &mut RateLimitsCache, key: &str, windows: Vec<RateLimitWindow>| {
+        let login: LoginKey = key.parse().unwrap();
+        cache.entries.insert(
+            AccountUsageKey::from(login),
+            RateLimitCacheEntry {
+                limits: AgentRateLimits { windows },
+                ..Default::default()
+            },
+        );
+    };
+    let claude_5h_reset = at(2 * 3_600);
+    let claude_7d_reset = at(4 * 86_400);
+    let ag_7d_reset = at(3 * 86_400);
+    // claude@default: active running 5h + lifted 7d.
+    insert(
+        &mut rl_cache,
+        "claude@default",
+        vec![
+            win(300, Some(35), Some(claude_5h_reset), at(-60)),
+            RateLimitWindow {
+                lifted: true,
+                ..win(10_080, None, None, at(-60))
+            },
+        ],
+    );
+    // claude@work: lapsed 5h + active 7d (panel rolls 5h to `ready`, projection says `lapsed`).
+    insert(
+        &mut rl_cache,
+        "claude@work",
+        vec![
+            win(300, Some(100), Some(at(-300)), at(-3_600)),
+            win(10_080, Some(20), Some(claude_7d_reset), at(-3_600)),
+        ],
+    );
+    // codex@default: fresh not-started 5h + Codex placeholder 7d.
+    insert(
+        &mut rl_cache,
+        "codex@default",
+        vec![
+            win(300, Some(1), Some(at(-10 + 5 * 3_600)), at(-10)),
+            win(10_080, Some(99), None, at(-10)),
+        ],
+    );
+    // codex@idle: lapsed 7d wipes `windows` to `unknown`, while `window_readings` projects both.
+    insert(
+        &mut rl_cache,
+        "codex@idle",
+        vec![
+            win(300, Some(50), Some(at(-7_200)), at(-10_800)),
+            win(10_080, Some(80), Some(at(-120)), at(-10_800)),
+        ],
+    );
+    // antigravity@default: spent 7d + bare 5h.
+    insert(
+        &mut rl_cache,
+        "antigravity@default",
+        vec![
+            win(300, None, None, at(-60)),
+            win(10_080, Some(100), Some(ag_7d_reset), at(-60)),
+        ],
+    );
+    env.publish_rate_limits(&rl_cache);
+
+    let list_rows: Value =
+        serde_json::from_str(&succeeded(&accounts(&env, &["list", "--json"]))).unwrap();
+    let find_row = |rows: &Value, account: &str| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["account"] == account)
+            .unwrap_or_else(|| panic!("missing {account} in {rows}"))
+            .clone()
+    };
+
+    let cl_def = find_row(&list_rows, "claude@default");
+    let cl_work = find_row(&list_rows, "claude@work");
+    let cx_def = find_row(&list_rows, "codex@default");
+    let cx_idle = find_row(&list_rows, "codex@idle");
+    let ag_def = find_row(&list_rows, "antigravity@default");
+    let grok_def = find_row(&list_rows, "grok@default");
+
+    // Existing raw `windows` array keeps its exact contract.
+    let ag_raw_5h = ag_def["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["duration_mins"] == 300)
+        .expect("antigravity raw 5h");
+    assert_eq!(ag_raw_5h["state"], "unknown", "{ag_def}");
+    assert!(ag_raw_5h.get("remaining_percentage").is_none(), "{ag_def}");
+    let cx_idle_raw_7d = cx_idle["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["duration_mins"] == 10_080)
+        .expect("codex@idle raw 7d");
+    assert_eq!(cx_idle_raw_7d["state"], "unknown", "{cx_idle}");
+
+    assert_eq!(
+        vec![
+            ("claude@default", cl_def["window_readings"].clone()),
+            ("claude@work", cl_work["window_readings"].clone()),
+            ("codex@default", cx_def["window_readings"].clone()),
+            ("codex@idle", cx_idle["window_readings"].clone()),
+            ("antigravity@default", ag_def["window_readings"].clone()),
+            ("grok@default", grok_def["window_readings"].clone()),
+        ],
+        vec![
+            (
+                "claude@default",
+                json!({
+                    "5h": {
+                        "remaining_percentage": 65,
+                        "resets_at": claude_5h_reset.to_string(),
+                        "lifted": false,
+                        "clock": "running",
+                    },
+                    "7d": {
+                        "remaining_percentage": 100,
+                        "resets_at": null,
+                        "lifted": true,
+                        "clock": null,
+                    },
+                }),
+            ),
+            (
+                "claude@work",
+                json!({
+                    "5h": {
+                        "remaining_percentage": 100,
+                        "resets_at": null,
+                        "lifted": false,
+                        "clock": "lapsed",
+                    },
+                    "7d": {
+                        "remaining_percentage": 80,
+                        "resets_at": claude_7d_reset.to_string(),
+                        "lifted": false,
+                        "clock": "running",
+                    },
+                }),
+            ),
+            (
+                "codex@default",
+                json!({
+                    "5h": {
+                        "remaining_percentage": 100,
+                        "resets_at": null,
+                        "lifted": false,
+                        "clock": "not_started",
+                    },
+                    "7d": {
+                        "remaining_percentage": 100,
+                        "resets_at": null,
+                        "lifted": false,
+                        "clock": "not_started",
+                    },
+                }),
+            ),
+            (
+                "codex@idle",
+                json!({
+                    "5h": {
+                        "remaining_percentage": 100,
+                        "resets_at": null,
+                        "lifted": false,
+                        "clock": "lapsed",
+                    },
+                    "7d": {
+                        "remaining_percentage": 100,
+                        "resets_at": null,
+                        "lifted": false,
+                        "clock": "lapsed",
+                    },
+                }),
+            ),
+            (
+                "antigravity@default",
+                json!({
+                    "5h": {
+                        "remaining_percentage": 0,
+                        "resets_at": null,
+                        "lifted": false,
+                        "clock": null,
+                    },
+                    "7d": {
+                        "remaining_percentage": 0,
+                        "resets_at": ag_7d_reset.to_string(),
+                        "lifted": false,
+                        "clock": "running",
+                    },
+                }),
+            ),
+            ("grok@default", json!({ "5h": null, "7d": null })),
+        ]
+    );
+
+    // `rimz accounts show <account> --json` emits the same `window_readings` contract.
+    let show_rows: Value = serde_json::from_str(&succeeded(&accounts(
+        &env,
+        &["show", "antigravity@default", "--json"],
+    )))
+    .unwrap();
+    assert_eq!(
+        find_row(&show_rows, "antigravity@default")["window_readings"],
+        ag_def["window_readings"]
     );
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::agents::RateLimitWindow;
 
 #[test]
 fn pr_number_reads_only_the_scopes_cached_link() {
@@ -1129,6 +1130,148 @@ fn window_resets_name_each_dated_window_key_projected_to_now() {
     assert!(resets(&["window.5h.left>=50"], "8", Some(&claude), Some("work")).is_empty());
     assert!(resets(&["window.5h.left>=50"], "8", Some(&codex), None).is_empty());
     assert!(resets(&["window.5h.left>=50"], "8", None, None).is_empty());
+}
+
+#[test]
+fn window_terms_share_not_started_and_longer_window_exhaustion_rules() {
+    let scope = tempfile::tempdir().unwrap();
+    let now = Timestamp::now();
+    let at = |secs: i64| now + jiff::SignedDuration::from_secs(secs);
+    let win = |used, resets_at, span: WindowSpan| RateLimitWindow {
+        used_percentage: used,
+        resets_at,
+        duration_mins: Some(span.minutes()),
+        observed_at: Some(at(-30)),
+        ..RateLimitWindow::default()
+    };
+    let antigravity = AgentKind::new_unchecked("antigravity");
+    let claude = AgentKind::new_unchecked("claude");
+    let codex = AgentKind::new_unchecked("codex");
+    let windows = WindowReadings::fixed(
+        now,
+        BTreeMap::from([
+            // Antigravity: spent 7d + bare 5h reads 0% left and reports no 5h reset.
+            (
+                LoginKey::default_for(antigravity.clone()),
+                ProviderCapacity::from_windows(vec![
+                    win(None, None, WindowSpan::FiveHour),
+                    win(Some(100), Some(at(3 * 86_400)), WindowSpan::SevenDay),
+                ]),
+            ),
+            // Antigravity after 7d lapsed: bare 5h is unknown again, 7d is 100%.
+            (
+                LoginKey::new(antigravity.clone(), "lapsed".parse().unwrap()),
+                ProviderCapacity::from_windows(vec![
+                    win(None, None, WindowSpan::FiveHour),
+                    win(Some(100), Some(at(-60)), WindowSpan::SevenDay),
+                ]),
+            ),
+            // Claude: unspent 5h beside spent 7d reads 0% left and suppresses 5h's shorter reset.
+            (
+                LoginKey::default_for(claude.clone()),
+                ProviderCapacity::from_windows(vec![
+                    win(Some(20), Some(at(3_600)), WindowSpan::FiveHour),
+                    win(Some(100), Some(at(3 * 86_400)), WindowSpan::SevenDay),
+                ]),
+            ),
+            // Codex: reset-less 99% placeholder reads 100% left, fresh sliding 1% reads 100%.
+            (
+                LoginKey::default_for(codex.clone()),
+                ProviderCapacity::from_windows(vec![
+                    win(Some(99), None, WindowSpan::FiveHour),
+                    win(Some(1), Some(at(-30 + 7 * 86_400)), WindowSpan::SevenDay),
+                ]),
+            ),
+        ]),
+    );
+    let eval = |input: &str, provider: &AgentKind, account: Option<&str>| {
+        let expr = WhenExpr::parse(&[input.to_owned()]).unwrap();
+        let account: Option<LoginName> = account.map(|name| name.parse().unwrap());
+        let verdict = evaluate(
+            &expr,
+            scope.path(),
+            None,
+            Some(provider),
+            account.as_ref(),
+            &windows,
+        );
+        let resets = windows.resets(&expr, Some(provider), account.as_ref(), &verdict.readings);
+        (verdict.truth, verdict.readings, resets)
+    };
+
+    let (ag_truth, ag_readings, ag_resets) = eval("window.5h.left>=20", &antigravity, None);
+    let (ag_lapsed_truth, ag_lapsed_readings, _) = eval(
+        "window.5h.left>=20 && window.7d.left>=100",
+        &antigravity,
+        Some("lapsed"),
+    );
+    let (cl_truth, cl_readings, cl_resets) = eval("window.5h.left>=20", &claude, None);
+    let (cx_truth, cx_readings, _) =
+        eval("window.5h.left>=100 && window.7d.left>=100", &codex, None);
+
+    assert_eq!(
+        vec![
+            (
+                "antigravity_spent_7d",
+                ag_truth,
+                ag_readings["window.5h.left"].clone(),
+                ag_resets.get("window.5h.left").copied()
+            ),
+            (
+                "antigravity_lapsed_7d_5h",
+                ag_lapsed_truth,
+                ag_lapsed_readings["window.5h.left"].clone(),
+                None
+            ),
+            (
+                "antigravity_lapsed_7d_7d",
+                Some(true),
+                ag_lapsed_readings["window.7d.left"].clone(),
+                None
+            ),
+            (
+                "claude_spent_7d",
+                cl_truth,
+                cl_readings["window.5h.left"].clone(),
+                cl_resets.get("window.5h.left").copied()
+            ),
+            (
+                "codex_placeholder_5h",
+                cx_truth,
+                cx_readings["window.5h.left"].clone(),
+                None
+            ),
+            (
+                "codex_fresh_7d",
+                cx_truth,
+                cx_readings["window.7d.left"].clone(),
+                None
+            ),
+        ],
+        vec![
+            (
+                "antigravity_spent_7d",
+                Some(false),
+                Some("0".to_owned()),
+                None
+            ),
+            ("antigravity_lapsed_7d_5h", None, None, None),
+            (
+                "antigravity_lapsed_7d_7d",
+                Some(true),
+                Some("100".to_owned()),
+                None
+            ),
+            ("claude_spent_7d", Some(false), Some("0".to_owned()), None),
+            (
+                "codex_placeholder_5h",
+                Some(true),
+                Some("100".to_owned()),
+                None
+            ),
+            ("codex_fresh_7d", Some(true), Some("100".to_owned()), None),
+        ]
+    );
 }
 
 #[test]

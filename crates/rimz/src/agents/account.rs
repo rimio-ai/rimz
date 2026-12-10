@@ -818,12 +818,30 @@ impl ProviderCapacity {
         capacities
     }
 
-    pub(crate) fn from_windows(windows: Vec<RateLimitWindow>) -> Self {
+    pub fn from_windows(windows: Vec<RateLimitWindow>) -> Self {
         Self {
             windows,
             pacing_max_mins: None,
             refusals: BTreeMap::new(),
         }
+    }
+
+    /// Read one account's unprojected capacity from an already-loaded rate-limits
+    /// cache for `scope`, dropping windows observed before `floor_ms`.
+    pub fn from_rate_limits_cache(
+        rate_limits: &RateLimitsCache,
+        key: &LoginKey,
+        scope: &ProviderAccountScope,
+        floor_ms: Option<u64>,
+    ) -> Option<Self> {
+        let entry = rate_limits
+            .entries
+            .get(&AccountUsageKey::new(key.clone(), scope.clone()))
+            .filter(|entry| entry.scope == *scope)?;
+        Some(Self::from_windows(since_floor(
+            entry.limits.windows.clone(),
+            floor_ms,
+        )))
     }
 
     /// This reading with `model`'s refusal recorded at `at`, as a test fixture writes it.
@@ -882,6 +900,24 @@ impl ProviderCapacity {
             .map(move |window| window.projected_at(now))
     }
 
+    fn raw_window_of_span(&self, span: WindowSpan) -> Option<&RateLimitWindow> {
+        self.windows
+            .iter()
+            .rfind(|window| window.scope.is_none() && window.duration_mins == Some(span.minutes()))
+    }
+
+    /// Whether an enforced unscoped window longer than `span` is spent and unreset at `now`.
+    fn longer_window_spent(&self, span: WindowSpan, now: Timestamp) -> bool {
+        let mins = span.minutes();
+        self.duration_windows().any(|other| {
+            !other.lifted
+                && other
+                    .duration_mins
+                    .is_some_and(|other_mins| other_mins > mins)
+                && window_spent_unreset(other, now)
+        })
+    }
+
     /// The unscoped window of `span`, projected at `now`.
     /// Model sub-caps share their parent's duration and never match; of two
     /// unscoped windows with one span, the last is read, as the longest-window
@@ -891,11 +927,71 @@ impl ProviderCapacity {
         span: WindowSpan,
         now: Timestamp,
     ) -> Option<RateLimitWindow> {
-        self.windows
-            .iter()
-            .rfind(|window| window.scope.is_none() && window.duration_mins == Some(span.minutes()))
+        self.raw_window_of_span(span)
             .cloned()
             .map(|window| window.projected_at(now))
+    }
+
+    /// RimZ's projected reading of the unscoped window of `span` at `now`.
+    /// Built from [`Self::window_of_span`] plus the unprojected clock state and
+    /// longer-window exhaustion: a lifted window reads 100 with no clock, a
+    /// lapsed or not-started window reads 100 with distinct clock values, and a
+    /// spent longer unscoped enforced window forces a shorter unspent or bare
+    /// window to 0 with no reset time of its own.
+    pub(crate) fn window_reading(
+        &self,
+        span: WindowSpan,
+        now: Timestamp,
+    ) -> Option<ProjectedWindow> {
+        let raw = self.raw_window_of_span(span)?;
+        if raw.lifted {
+            return Some(ProjectedWindow {
+                remaining_percentage: Some(100),
+                resets_at: None,
+                lifted: true,
+                clock: None,
+            });
+        }
+        let projected = self.window_of_span(span, now)?;
+        let lapsed = raw.resets_at.is_some_and(|reset| reset <= now);
+        let clock = if lapsed {
+            Some(WindowClock::Lapsed)
+        } else if raw.clock_not_begun(now) {
+            Some(WindowClock::NotStarted)
+        } else if raw.used_percentage.is_some() && raw.resets_at.is_some() {
+            Some(WindowClock::Running)
+        } else {
+            None
+        };
+        let forced_spent = !projected.is_spent() && self.longer_window_spent(span, now);
+        let remaining_percentage = if forced_spent {
+            Some(0)
+        } else {
+            projected.remaining_percentage(now)
+        };
+        let resets_at = if forced_spent {
+            None
+        } else if lapsed {
+            raw.fixed_period.then_some(projected.resets_at).flatten()
+        } else if raw.clock_not_begun(now) {
+            None
+        } else {
+            projected.resets_at
+        };
+        Some(ProjectedWindow {
+            remaining_percentage,
+            resets_at,
+            lifted: false,
+            clock,
+        })
+    }
+
+    /// RimZ's projected readings of the unscoped 5-hour and 7-day windows at `now`.
+    pub fn window_readings(&self, now: Timestamp) -> ProjectedWindows {
+        ProjectedWindows {
+            five_hour: self.window_reading(WindowSpan::FiveHour, now),
+            seven_day: self.window_reading(WindowSpan::SevenDay, now),
+        }
     }
 
     /// Current observation of the longest duration-bearing window.
@@ -1241,6 +1337,42 @@ pub enum WindowSpan {
     SevenDay,
 }
 
+/// Clock state of a projected subscription window reading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WindowClock {
+    /// Enforced window whose clock has started and whose reset has not passed.
+    Running,
+    /// Enforced window whose clock has not yet begun.
+    NotStarted,
+    /// Enforced window whose cached reset passed at or before the read, with no
+    /// newer reading since.
+    Lapsed,
+}
+
+/// RimZ's projected reading of one unscoped subscription window at a read clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct ProjectedWindow {
+    /// Percent remaining as of the read (`0..=100`), or `None` when unknown.
+    pub(crate) remaining_percentage: Option<u8>,
+    /// Next known reset deadline ahead of the read, or `None` when lifted, not
+    /// started, sliding-lapsed, undated, or blocked by a spent longer window.
+    pub(crate) resets_at: Option<Timestamp>,
+    /// Whether the provider is not enforcing this window.
+    pub(crate) lifted: bool,
+    /// State of this window's own clock, or `None` when lifted or undated/unknown.
+    clock: Option<WindowClock>,
+}
+
+/// RimZ's projected readings of the unscoped 5-hour and 7-day windows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ProjectedWindows {
+    #[serde(rename = "5h")]
+    five_hour: Option<ProjectedWindow>,
+    #[serde(rename = "7d")]
+    seven_day: Option<ProjectedWindow>,
+}
+
 impl WindowSpan {
     pub const fn minutes(self) -> u32 {
         match self {
@@ -1485,7 +1617,7 @@ impl PendingRefill {
 }
 
 /// Read the provider capacity cache, cold-dropping corrupt or unknown versions.
-pub(crate) fn read_rate_limits_cache(path: &Path) -> RateLimitsCache {
+pub fn read_rate_limits_cache(path: &Path) -> RateLimitsCache {
     std::fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
