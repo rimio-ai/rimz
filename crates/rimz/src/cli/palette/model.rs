@@ -27,6 +27,10 @@ use super::new_draft::{
     DraftBlock, DraftParser, LaunchingSummary, NewDraftView, PreviewOutcome, PreviewRequest,
     PreviewResult, ResolveInput, resolve_new_draft,
 };
+use super::picker::{
+    ActiveField, ENABLE_SHIFT_TAB, FormField, PickerContext, PickerView, apply_choice_to_query,
+    apply_text_field_to_query, build_picker_view,
+};
 #[cfg(test)]
 pub(super) use super::score::fuzzy_score;
 use super::score::{
@@ -767,6 +771,7 @@ pub(super) struct PaletteState {
     pub(super) input_mode: InputMode,
     pub(super) notice: Option<Notice>,
     pub(super) closed: bool,
+    pub(super) field: Option<ActiveField>,
     cards: Vec<Candidate>,
     opener: Option<PaneId>,
     session: String,
@@ -791,6 +796,7 @@ impl PaletteState {
             input_mode: InputMode::Typing,
             notice: None,
             closed: false,
+            field: None,
             cards: Vec::new(),
             opener,
             session: session.to_owned(),
@@ -835,6 +841,7 @@ impl PaletteState {
     }
 
     pub(super) fn begin_launch(&mut self, summary: LaunchingSummary) {
+        self.field = None;
         self.launch_exec = LaunchExecState::Launching(LaunchingStatus {
             summary,
             elapsed: Duration::ZERO,
@@ -965,6 +972,9 @@ impl PaletteState {
         if self.mode() == Mode::New {
             self.selected = 0;
             self.scroll = 0;
+            if !matches!(self.launch, LaunchDataState::Ready(_)) {
+                self.field = None;
+            }
         }
         if self.is_direct_esc_close() {
             self.input_mode = InputMode::Typing;
@@ -1037,7 +1047,7 @@ impl PaletteState {
             .map(|card| card.label.as_str())
     }
 
-    pub(super) fn resolve_new_draft(&self, entries: &[Entry]) -> Option<NewDraftView> {
+    fn resolve_committed_new_draft(&self, entries: &[Entry]) -> Option<NewDraftView> {
         if self.mode() != Mode::New {
             return None;
         }
@@ -1055,7 +1065,73 @@ impl PaletteState {
             rest,
             preview_cache: &self.preview_results,
             parser: self.draft_parser.as_ref(),
+            active_field: None,
         }))
+    }
+
+    pub(super) fn resolve_new_draft_and_picker(
+        &self,
+        entries: &[Entry],
+    ) -> (Option<NewDraftView>, Option<PickerView>) {
+        let Some(base) = self.resolve_committed_new_draft(entries) else {
+            return (None, None);
+        };
+        let Some(active) = self.field.as_ref() else {
+            return (Some(base), None);
+        };
+        let Some(setup) = self.launch.ready() else {
+            return (Some(base), None);
+        };
+        let Some(selected) = self.selected_new_row(entries) else {
+            return (Some(base), None);
+        };
+        let Some(opener_place) = self.opener_place_option() else {
+            return (Some(base), None);
+        };
+        let ctx = PickerContext {
+            setup,
+            selected_row: &selected,
+            summary: &base.summary,
+            opener_place: &opener_place,
+            opener_known: self.opener.is_some(),
+            opener_label: self.opener_card_label(),
+            cards: &self.cards,
+        };
+        let picker = build_picker_view(&ctx, active);
+        let raw = self.query.strip_prefix('+').unwrap_or("");
+        let preview_raw = if active.kind.is_text() {
+            apply_text_field_to_query(raw, active.kind, &active.text)
+        } else if let Some(choice) = picker.selected_choice() {
+            apply_choice_to_query(raw, &ctx, choice).0
+        } else {
+            raw.to_owned()
+        };
+        let (_, preview_rest) = split_new_query(&preview_raw);
+        let mut preview = resolve_new_draft(&ResolveInput {
+            setup,
+            selected: &selected,
+            opener_place: &opener_place,
+            opener_known: self.opener.is_some(),
+            opener_label: self.opener_card_label(),
+            rest: preview_rest,
+            preview_cache: &self.preview_results,
+            parser: self.draft_parser.as_ref(),
+            active_field: Some(active.kind),
+        });
+        if (!active.kind.is_text() && picker.selectable_count() == 0)
+            || (active.kind == FormField::Name
+                && picker
+                    .notice
+                    .as_ref()
+                    .is_some_and(|n| n.tone == NoticeTone::Alarm))
+        {
+            preview.footer.enabled = false;
+        }
+        (Some(preview), Some(picker))
+    }
+
+    pub(super) fn resolve_new_draft(&self, entries: &[Entry]) -> Option<NewDraftView> {
+        self.resolve_new_draft_and_picker(entries).0
     }
 
     pub(super) fn selected_new_row(&self, entries: &[Entry]) -> Option<SelectedNewRow<'_>> {
@@ -1137,10 +1213,24 @@ impl PaletteState {
                 _ => KeyOutcome::Continue,
             };
         }
+        if self.field.is_some() {
+            return self.handle_field_key(code, modifiers, page_size);
+        }
         match (code, modifiers) {
             (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL) => KeyOutcome::Close,
             (KeyCode::Esc, _) => self.handle_esc(),
-            (KeyCode::Tab | KeyCode::BackTab, _) => KeyOutcome::Continue,
+            (KeyCode::Tab, _) => {
+                if self.mode() == Mode::New {
+                    self.open_field(FormField::Model, self.input_mode, self.input_mode);
+                }
+                KeyOutcome::Continue
+            }
+            (KeyCode::BackTab, _) => {
+                if ENABLE_SHIFT_TAB && self.mode() == Mode::New {
+                    self.open_field(FormField::Prompt, self.input_mode, InputMode::Typing);
+                }
+                KeyOutcome::Continue
+            }
             (KeyCode::Char('j' | 'k'), mods) if mods.contains(KeyModifiers::CONTROL) => {
                 self.move_selection(if code == KeyCode::Char('j') { 1 } else { -1 });
                 KeyOutcome::Continue
@@ -1220,6 +1310,399 @@ impl PaletteState {
             }
             _ => KeyOutcome::Continue,
         }
+    }
+
+    fn open_field(
+        &mut self,
+        kind: FormField,
+        return_input_mode: InputMode,
+        target_input_mode: InputMode,
+    ) {
+        let entries = self.entries();
+        let Some(base) = self.resolve_committed_new_draft(&entries) else {
+            return;
+        };
+        let initial_text = match kind {
+            FormField::Name => base.summary.name.clone().unwrap_or_default(),
+            FormField::Prompt => base.summary.prompt.clone().unwrap_or_default(),
+            _ => String::new(),
+        };
+        let mut active = ActiveField {
+            kind,
+            text: initial_text,
+            selected: 0,
+            scroll: 0,
+            input_scroll: 0,
+            return_input_mode,
+        };
+        if !kind.is_text()
+            && let (Some(setup), Some(selected), Some(opener_place)) = (
+                self.launch.ready(),
+                self.selected_new_row(&entries),
+                self.opener_place_option(),
+            )
+        {
+            let ctx = PickerContext {
+                setup,
+                selected_row: &selected,
+                summary: &base.summary,
+                opener_place: &opener_place,
+                opener_known: self.opener.is_some(),
+                opener_label: self.opener_card_label(),
+                cards: &self.cards,
+            };
+            let view = build_picker_view(&ctx, &active);
+            if let Some(checked_idx) = view.checked_index {
+                active.selected = checked_idx;
+            }
+        }
+        self.input_mode = if kind.is_text() {
+            InputMode::Typing
+        } else {
+            target_input_mode
+        };
+        self.field = Some(active);
+    }
+
+    fn commit_raw_query(&mut self, updated_raw: String, removal_notice: Option<Notice>) {
+        let new_query = format!("+{updated_raw}");
+        let old_cursor = self.cursor;
+        let old_len = self.query.len();
+        let mut new_cursor = if old_cursor >= old_len {
+            new_query.len()
+        } else {
+            old_cursor.min(new_query.len())
+        };
+        while new_cursor > 0 && !new_query.is_char_boundary(new_cursor) {
+            new_cursor -= 1;
+        }
+        self.apply_query_edit(new_query, new_cursor);
+        self.notice = removal_notice;
+    }
+
+    fn commit_active_picker_choice(&mut self) -> bool {
+        let Some(active) = self.field.clone() else {
+            return false;
+        };
+        let entries = self.entries();
+        let Some(base) = self.resolve_committed_new_draft(&entries) else {
+            return false;
+        };
+        let Some(setup) = self.launch.ready() else {
+            return false;
+        };
+        let Some(selected) = self.selected_new_row(&entries) else {
+            return false;
+        };
+        let Some(opener_place) = self.opener_place_option() else {
+            return false;
+        };
+        let ctx = PickerContext {
+            setup,
+            selected_row: &selected,
+            summary: &base.summary,
+            opener_place: &opener_place,
+            opener_known: self.opener.is_some(),
+            opener_label: self.opener_card_label(),
+            cards: &self.cards,
+        };
+        let view = build_picker_view(&ctx, &active);
+        let Some(choice) = view.selected_choice() else {
+            return false;
+        };
+        let raw = self.query.strip_prefix('+').unwrap_or("");
+        let (updated_raw, removal_notice) = apply_choice_to_query(raw, &ctx, choice);
+        self.commit_raw_query(updated_raw, removal_notice);
+        true
+    }
+
+    fn commit_active_text_field(&mut self) {
+        let Some(active) = self.field.as_ref() else {
+            return;
+        };
+        let raw = self.query.strip_prefix('+').unwrap_or("");
+        let updated_raw = apply_text_field_to_query(raw, active.kind, &active.text);
+        self.commit_raw_query(updated_raw, None);
+    }
+
+    fn move_picker_selection(&mut self, delta: isize) {
+        let entries = self.entries();
+        let (_, picker) = self.resolve_new_draft_and_picker(&entries);
+        let count = picker.as_ref().map_or(0, PickerView::selectable_count);
+        if count == 0 {
+            return;
+        }
+        if let Some(active) = self.field.as_mut() {
+            let next = active.selected.saturating_add_signed(delta).min(count - 1);
+            if next != active.selected {
+                active.selected = next;
+                self.notice = None;
+            }
+        }
+    }
+
+    fn cycle_field(&mut self, forward: bool) {
+        let Some(active) = self.field.clone() else {
+            return;
+        };
+        if active.kind.is_text() {
+            self.commit_active_text_field();
+        } else {
+            let _ = self.commit_active_picker_choice();
+        }
+        let entries = self.entries();
+        let Some(updated) = self.resolve_committed_new_draft(&entries) else {
+            self.field = None;
+            return;
+        };
+        let next_kind = active.kind.step(forward, &updated.summary);
+        let next_mode = if next_kind.is_text() {
+            InputMode::Typing
+        } else if active.kind.is_text() {
+            active.return_input_mode
+        } else {
+            self.input_mode
+        };
+        self.open_field(next_kind, active.return_input_mode, next_mode);
+    }
+
+    fn handle_field_key(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+        page_size: usize,
+    ) -> KeyOutcome {
+        let Some(active_kind) = self.field.as_ref().map(|f| f.kind) else {
+            return KeyOutcome::Continue;
+        };
+        if matches!(
+            (code, modifiers),
+            (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL)
+        ) {
+            return KeyOutcome::Close;
+        }
+        if matches!(
+            (code, modifiers),
+            (KeyCode::Char('s' | 'x'), mods) if mods.contains(KeyModifiers::CONTROL)
+        ) {
+            return KeyOutcome::Continue;
+        }
+
+        if active_kind.is_text() {
+            return match (code, modifiers) {
+                (KeyCode::Esc, _) => {
+                    self.commit_active_text_field();
+                    self.field = None;
+                    self.input_mode = InputMode::Navigating;
+                    KeyOutcome::Continue
+                }
+                (KeyCode::Tab, _) => {
+                    self.cycle_field(true);
+                    KeyOutcome::Continue
+                }
+                (KeyCode::BackTab, _) => {
+                    if ENABLE_SHIFT_TAB {
+                        self.cycle_field(false);
+                    }
+                    KeyOutcome::Continue
+                }
+                (KeyCode::Enter, _) => {
+                    let return_mode = self
+                        .field
+                        .as_ref()
+                        .map_or(InputMode::Typing, |f| f.return_input_mode);
+                    if active_kind == FormField::Name {
+                        let invalid = self.field.as_ref().is_some_and(|f| {
+                            !f.text.is_empty()
+                                && rimz::harness::plan::validate_agent_name(&f.text).is_err()
+                        });
+                        if invalid {
+                            return KeyOutcome::Continue;
+                        }
+                        self.commit_active_text_field();
+                        self.field = None;
+                        self.input_mode = return_mode;
+                        KeyOutcome::Continue
+                    } else {
+                        let entries = self.entries();
+                        let ready = self
+                            .resolve_new_draft(&entries)
+                            .and_then(|draft| draft.action)
+                            .is_some();
+                        if !ready {
+                            return KeyOutcome::Continue;
+                        }
+                        self.commit_active_text_field();
+                        self.field = None;
+                        self.input_mode = return_mode;
+                        KeyOutcome::Activate
+                    }
+                }
+                (KeyCode::Backspace, _) => {
+                    if let Some(active) = self.field.as_mut() {
+                        active.text.pop();
+                        active.input_scroll = 0;
+                    }
+                    self.notice = None;
+                    KeyOutcome::Continue
+                }
+                (KeyCode::Char('u'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                    if let Some(active) = self.field.as_mut() {
+                        active.text.clear();
+                        active.input_scroll = 0;
+                    }
+                    self.notice = None;
+                    KeyOutcome::Continue
+                }
+                (KeyCode::Char(ch), mods)
+                    if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    if let Some(active) = self.field.as_mut() {
+                        active.text.push(ch);
+                        active.input_scroll = 0;
+                    }
+                    self.notice = None;
+                    KeyOutcome::Continue
+                }
+                _ => KeyOutcome::Continue,
+            };
+        }
+
+        // Picker key handling (Model, Effort, Where, Open, Mode, Fast).
+        match (code, modifiers) {
+            (KeyCode::Up, _) => {
+                self.move_picker_selection(-1);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Down, _) => {
+                self.move_picker_selection(1);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('p' | 'k'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                self.move_picker_selection(-1);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('n' | 'j'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                self.move_picker_selection(1);
+                KeyOutcome::Continue
+            }
+            (KeyCode::PageUp, _) => {
+                self.move_picker_selection(-(page_size.max(1) as isize));
+                KeyOutcome::Continue
+            }
+            (KeyCode::PageDown, _) => {
+                self.move_picker_selection(page_size.max(1) as isize);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Esc, _) => {
+                match self.input_mode {
+                    InputMode::Typing => self.input_mode = InputMode::Navigating,
+                    InputMode::Navigating => {
+                        self.field = None;
+                        self.input_mode = InputMode::Navigating;
+                        self.notice = None;
+                    }
+                }
+                KeyOutcome::Continue
+            }
+            (KeyCode::Backspace, _) => {
+                let empty_filter = self.field.as_ref().is_some_and(|f| f.text.is_empty());
+                if empty_filter {
+                    let return_mode = self
+                        .field
+                        .take()
+                        .map_or(InputMode::Typing, |f| f.return_input_mode);
+                    self.input_mode = return_mode;
+                    self.notice = None;
+                } else {
+                    self.input_mode = InputMode::Typing;
+                    if let Some(active) = self.field.as_mut() {
+                        active.text.pop();
+                        active.selected = 0;
+                        active.scroll = 0;
+                        active.input_scroll = 0;
+                    }
+                    self.notice = None;
+                }
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('u'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                self.input_mode = InputMode::Typing;
+                if let Some(active) = self.field.as_mut() {
+                    active.text.clear();
+                    active.selected = 0;
+                    active.scroll = 0;
+                    active.input_scroll = 0;
+                }
+                self.notice = None;
+                KeyOutcome::Continue
+            }
+            (KeyCode::Enter, _) => {
+                if self.commit_active_picker_choice() {
+                    let return_mode = self
+                        .field
+                        .take()
+                        .map_or(InputMode::Typing, |f| f.return_input_mode);
+                    self.input_mode = return_mode;
+                }
+                KeyOutcome::Continue
+            }
+            (KeyCode::Tab, _) => {
+                self.cycle_field(true);
+                KeyOutcome::Continue
+            }
+            (KeyCode::BackTab, _) => {
+                if ENABLE_SHIFT_TAB {
+                    self.cycle_field(false);
+                }
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char(ch), mods)
+                if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                if self.input_mode == InputMode::Navigating {
+                    match ch {
+                        'j' => {
+                            self.move_picker_selection(1);
+                            return KeyOutcome::Continue;
+                        }
+                        'k' => {
+                            self.move_picker_selection(-1);
+                            return KeyOutcome::Continue;
+                        }
+                        _ => self.input_mode = InputMode::Typing,
+                    }
+                }
+                if let Some(active) = self.field.as_mut() {
+                    active.text.push(ch);
+                    active.selected = 0;
+                    active.scroll = 0;
+                    active.input_scroll = 0;
+                }
+                self.notice = None;
+                KeyOutcome::Continue
+            }
+            _ => KeyOutcome::Continue,
+        }
+    }
+
+    pub(super) fn clamp_scroll_for_text(editable_text: &str, avail_width: usize) -> usize {
+        if UnicodeWidthStr::width(editable_text) <= avail_width {
+            return 0;
+        }
+        let suffix_budget = avail_width.saturating_sub(1);
+        let chars: Vec<char> = editable_text.chars().collect();
+        let mut width = 0usize;
+        let mut start = chars.len();
+        for (index, &ch) in chars.iter().enumerate().rev() {
+            let ch_w = UnicodeWidthChar::width(ch).unwrap_or(0);
+            if width + ch_w > suffix_budget {
+                break;
+            }
+            width += ch_w;
+            start = index;
+        }
+        start
     }
 
     fn toggle_pin(&mut self) {
@@ -1429,9 +1912,16 @@ impl PaletteState {
         }
     }
 
-    pub(super) fn active_notice_with_draft(&self, draft: Option<&NewDraftView>) -> Option<Notice> {
+    pub(super) fn active_notice_with_draft_and_picker(
+        &self,
+        draft: Option<&NewDraftView>,
+        picker: Option<&PickerView>,
+    ) -> Option<Notice> {
         if self.is_launching() {
             return None;
+        }
+        if let Some(notice) = picker.and_then(|view| view.notice.as_ref()) {
+            return Some(notice.clone());
         }
         if self.mode() == Mode::New
             && let Some(block) = draft.and_then(|view| view.block.as_ref())
@@ -1477,10 +1967,24 @@ impl PaletteState {
     #[cfg(test)]
     pub(super) fn active_notice(&self) -> Option<Notice> {
         let entries = (self.mode() == Mode::New).then(|| self.entries());
-        let draft = entries
-            .as_deref()
-            .and_then(|list| self.resolve_new_draft(list));
-        self.active_notice_with_draft(draft.as_ref())
+        let (draft, picker) = match entries.as_deref() {
+            Some(list) => self.resolve_new_draft_and_picker(list),
+            None => (None, None),
+        };
+        self.active_notice_with_draft_and_picker(draft.as_ref(), picker.as_ref())
+    }
+
+    pub(super) fn list_message_with_picker(
+        &self,
+        picker: Option<&PickerView>,
+    ) -> Option<ListMessage> {
+        if let Some(picker) = picker {
+            return picker.empty_message.map(|text| ListMessage {
+                tone: ListMessageTone::Muted,
+                text: text.to_owned(),
+            });
+        }
+        self.list_message()
     }
 
     pub(super) fn list_message(&self) -> Option<ListMessage> {
@@ -1879,6 +2383,7 @@ impl PaletteState {
     pub(super) fn set_query(&mut self, query: String) {
         let prev_failed_row = matches!(self.launch_exec, LaunchExecState::Failed(_))
             .then(|| self.selected_entry_id());
+        self.field = None;
         self.cursor = query.len();
         self.query = query;
         self.selected = 0;

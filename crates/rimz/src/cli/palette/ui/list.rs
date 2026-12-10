@@ -16,6 +16,7 @@ use crate::cli::palette::model::{
     Candidate, CommandGroup, Entry, ListMessageTone, MatchField, MatchHighlight, NewRowRef,
     PaletteState,
 };
+use crate::cli::palette::picker::{ModelTag, PickerDisplayRow, PickerView};
 use crate::cli::palette::score::{
     CardField, ProfileField, RecentField, WorktreeField, description_excerpt,
 };
@@ -75,6 +76,7 @@ pub(super) fn render_list(
     area: Rect,
     state: &mut PaletteState,
     entries: &[Entry],
+    picker_view: Option<&PickerView>,
     theme: &PaletteTheme,
 ) {
     let viewport_h = usize::from(area.height);
@@ -82,7 +84,7 @@ pub(super) fn render_list(
         return;
     }
 
-    if let Some(message) = state.list_message() {
+    if let Some(message) = state.list_message_with_picker(picker_view) {
         let style = match message.tone {
             ListMessageTone::Muted => theme.muted(),
             ListMessageTone::Warn => theme.warn(),
@@ -103,6 +105,11 @@ pub(super) fn render_list(
                 style,
             );
         }
+        return;
+    }
+
+    if let Some(picker) = picker_view {
+        render_picker_list(buf, area, state, picker, theme);
         return;
     }
 
@@ -893,4 +900,458 @@ fn render_profile_row(
         segments.push(StyledSeg::plain(&profile.effort, muted_style));
     }
     put_styled_segments(buf, sec_x, y, sec_w, &segments, muted_style);
+}
+
+enum ExpandedPickerRow<'a> {
+    Row(&'a PickerDisplayRow),
+    WrappedInfo(String),
+    WrappedPrompt(String),
+}
+
+impl ExpandedPickerRow<'_> {
+    fn selectable_idx(&self) -> Option<usize> {
+        match self {
+            Self::Row(row) => row.selectable_idx(),
+            Self::WrappedInfo(_) | Self::WrappedPrompt(_) => None,
+        }
+    }
+
+    fn is_header(&self) -> bool {
+        matches!(self, Self::Row(row) if row.is_header())
+    }
+}
+
+fn render_picker_list(
+    buf: &mut Buffer,
+    area: Rect,
+    state: &mut PaletteState,
+    picker: &PickerView,
+    theme: &PaletteTheme,
+) {
+    let viewport_h = usize::from(area.height);
+    let new_content_w = usize::from(area.width).saturating_sub(4);
+    let wrap_w = new_content_w.saturating_sub(1).max(1);
+
+    let mut expanded: Vec<ExpandedPickerRow<'_>> = Vec::with_capacity(picker.rows.len());
+    for row in &picker.rows {
+        match row {
+            PickerDisplayRow::Info(text) => {
+                for line in wrap_lines(text, wrap_w) {
+                    expanded.push(ExpandedPickerRow::WrappedInfo(line));
+                }
+            }
+            PickerDisplayRow::PromptText(text) => {
+                for line in wrap_lines(text, wrap_w) {
+                    expanded.push(ExpandedPickerRow::WrappedPrompt(line));
+                }
+            }
+            other => expanded.push(ExpandedPickerRow::Row(other)),
+        }
+    }
+
+    let header_count = expanded.iter().filter(|row| row.is_header()).count();
+    let total_rows = expanded.len();
+    let selected_idx = picker.selected;
+    let selected_row = selected_idx.and_then(|sel| {
+        expanded
+            .iter()
+            .position(|row| row.selectable_idx() == Some(sel))
+    });
+    let prev_scroll = state.field.as_ref().map_or(0, |f| f.scroll);
+    let mut scroll =
+        PaletteState::clamped_scroll(prev_scroll, total_rows, selected_row, viewport_h);
+    if selected_idx == Some(0)
+        && let Some(sel_row) = selected_row
+        && sel_row < viewport_h
+        && expanded[..sel_row].iter().all(ExpandedPickerRow::is_header)
+    {
+        scroll = 0;
+    }
+
+    let has_above = scroll > 0;
+    let has_below = scroll + viewport_h < total_rows;
+    let gutter_x = area.right() - 1;
+
+    for (vis_idx, row) in expanded.iter().skip(scroll).take(viewport_h).enumerate() {
+        let y = area.y + vis_idx as u16;
+        let selected = selected_idx.is_some() && row.selectable_idx() == selected_idx;
+        render_picker_row(buf, area, y, row, selected, header_count >= 2, theme);
+
+        let gutter_char = if vis_idx == 0 && has_above {
+            Some('↑')
+        } else if vis_idx + 1 == viewport_h && has_below {
+            Some('↓')
+        } else {
+            None
+        };
+        if let Some(ch) = gutter_char {
+            let style = if selected {
+                theme.on_selection(theme.faint())
+            } else {
+                theme.faint()
+            };
+            put_char(buf, gutter_x, y, ch, style);
+        }
+    }
+
+    if let Some(active) = state.field.as_mut() {
+        active.scroll = scroll;
+    }
+}
+
+fn render_picker_row(
+    buf: &mut Buffer,
+    area: Rect,
+    y: u16,
+    row: &ExpandedPickerRow<'_>,
+    selected: bool,
+    show_header_counts: bool,
+    theme: &PaletteTheme,
+) {
+    if selected {
+        buf.set_style(Rect::new(area.x, y, area.width, 1), theme.selection_bg());
+        put_char(buf, area.x, y, '▶', theme.selection_primary());
+    }
+    let new_content_x = area.x + 3;
+    let new_content_w = usize::from(area.width).saturating_sub(4);
+    let row_w = new_content_w.saturating_sub(1);
+    let right_x = area.right().saturating_sub(2);
+
+    let primary_style = if selected {
+        theme.selection_primary()
+    } else {
+        theme.body()
+    };
+    let muted_style = if selected {
+        theme.on_selection(theme.muted())
+    } else {
+        theme.muted()
+    };
+    let warn_style = if selected {
+        theme.on_selection(theme.warn())
+    } else {
+        theme.warn()
+    };
+    let check_style = if selected {
+        theme.on_selection(theme.accent())
+    } else {
+        theme.accent()
+    };
+    let match_style = theme.match_style(selected);
+
+    match row {
+        ExpandedPickerRow::WrappedInfo(line) => {
+            put_truncated(buf, new_content_x, y, row_w, line, theme.muted());
+        }
+        ExpandedPickerRow::WrappedPrompt(line) => {
+            put_truncated(buf, new_content_x, y, row_w, line, theme.body());
+        }
+        ExpandedPickerRow::Row(inner) => match inner {
+            PickerDisplayRow::Header {
+                label,
+                count,
+                right_brand,
+            } => {
+                if let Some((text, brand)) = right_brand {
+                    let rw = UnicodeWidthStr::width(text.as_str());
+                    let label_max = usize::from(area.width).saturating_sub(3 + rw);
+                    put_truncated(buf, area.x + 1, y, label_max, label, theme.header());
+                    let style = brand
+                        .as_deref()
+                        .map_or_else(|| theme.muted(), |k| theme.brand(k, false));
+                    let rx = area.right().saturating_sub(2 + rw as u16);
+                    put_str(buf, rx, y, area.right() - 1, text, style);
+                } else {
+                    let count_text = show_header_counts
+                        .then_some(*count)
+                        .flatten()
+                        .map(|n| n.to_string());
+                    let right_w = count_text
+                        .as_deref()
+                        .map(|t| UnicodeWidthStr::width(t) + 1)
+                        .unwrap_or(0);
+                    let label_max = usize::from(area.width).saturating_sub(2 + right_w);
+                    put_truncated(buf, area.x + 1, y, label_max, label, theme.header());
+                    if let Some(count_text) = count_text {
+                        let cw = UnicodeWidthStr::width(count_text.as_str()) as u16;
+                        let cx = area.right().saturating_sub(2 + cw);
+                        put_str(buf, cx, y, area.right() - 1, &count_text, theme.faint());
+                    }
+                }
+            }
+            PickerDisplayRow::Model {
+                checked,
+                name,
+                name_indices,
+                tag,
+                provider,
+                ..
+            } => {
+                if *checked {
+                    put_char(buf, area.x + 1, y, '✓', check_style);
+                }
+                let prov_w = provider
+                    .as_ref()
+                    .map_or(0, |(text, _)| UnicodeWidthStr::width(text.as_str()))
+                    .min(row_w);
+                let rem = if prov_w > 0 {
+                    row_w.saturating_sub(prov_w + 1)
+                } else {
+                    row_w
+                };
+                let tag_len = match tag {
+                    Some(ModelTag::Profile) => 7,
+                    Some(ModelTag::Matched { text, .. }) => UnicodeWidthStr::width(text.as_str()),
+                    None => 0,
+                };
+                let (name_w, tag_offset, tag_w) = if tag_len > 0 && rem >= 20 {
+                    let name_actual = UnicodeWidthStr::width(name.as_str());
+                    let preferred = if rem >= 32 { 30 } else { rem / 2 };
+                    let shifted = if preferred + tag_len <= rem {
+                        preferred
+                    } else {
+                        rem.saturating_sub(tag_len + 1)
+                            .max(name_actual + 2)
+                            .min(preferred)
+                    };
+                    (
+                        shifted.saturating_sub(1),
+                        shifted,
+                        rem.saturating_sub(shifted),
+                    )
+                } else {
+                    (rem, 0, 0)
+                };
+                put_highlighted(
+                    buf,
+                    new_content_x,
+                    y,
+                    name_w,
+                    name,
+                    primary_style,
+                    match_style,
+                    name_indices,
+                );
+                if tag_w > 0
+                    && let Some(tag) = tag
+                {
+                    let tx = new_content_x + tag_offset as u16;
+                    match tag {
+                        ModelTag::Profile => {
+                            put_truncated(buf, tx, y, tag_w, "profile", muted_style);
+                        }
+                        ModelTag::Matched { text, indices } => {
+                            put_highlighted(
+                                buf,
+                                tx,
+                                y,
+                                tag_w,
+                                text,
+                                muted_style,
+                                match_style,
+                                indices,
+                            );
+                        }
+                    }
+                }
+                if prov_w > 0
+                    && let Some((prov_text, brand)) = provider
+                {
+                    let pstyle = brand
+                        .as_deref()
+                        .map_or(muted_style, |k| theme.brand(k, selected));
+                    put_truncated(
+                        buf,
+                        right_x.saturating_sub(prov_w as u16),
+                        y,
+                        prov_w,
+                        prov_text,
+                        pstyle,
+                    );
+                }
+            }
+            PickerDisplayRow::ModelUnknown {
+                filter, provider, ..
+            } => {
+                let primary = format!("+ use {filter} as written");
+                let note = "not in the catalog";
+                let note_w = UnicodeWidthStr::width(note);
+                let prov_w = provider
+                    .as_ref()
+                    .map_or(0, |(text, _)| UnicodeWidthStr::width(text.as_str()));
+                let right_block_w = if prov_w > 0 {
+                    note_w + 2 + prov_w
+                } else {
+                    note_w
+                };
+                let show_right = row_w >= right_block_w + 8;
+                let left_w = if show_right {
+                    row_w.saturating_sub(right_block_w + 1)
+                } else {
+                    row_w
+                };
+                put_truncated(buf, new_content_x, y, left_w, &primary, primary_style);
+                if show_right {
+                    let mut rx = right_x;
+                    if let Some((prov_text, brand)) = provider {
+                        let pstyle = brand
+                            .as_deref()
+                            .map_or(muted_style, |k| theme.brand(k, selected));
+                        rx = rx.saturating_sub(prov_w as u16);
+                        put_truncated(buf, rx, y, prov_w, prov_text, pstyle);
+                        rx = rx.saturating_sub(2);
+                    }
+                    put_truncated(
+                        buf,
+                        rx.saturating_sub(note_w as u16),
+                        y,
+                        note_w,
+                        note,
+                        warn_style,
+                    );
+                }
+            }
+            PickerDisplayRow::ModelReset {
+                checked,
+                label,
+                indices,
+                ..
+            } => {
+                if *checked {
+                    put_char(buf, area.x + 1, y, '✓', check_style);
+                }
+                put_highlighted(
+                    buf,
+                    new_content_x,
+                    y,
+                    row_w,
+                    label,
+                    primary_style,
+                    match_style,
+                    indices,
+                );
+            }
+            PickerDisplayRow::Effort {
+                checked,
+                level,
+                indices,
+                note,
+                ..
+            } => {
+                if *checked {
+                    put_char(buf, area.x + 1, y, '✓', check_style);
+                }
+                let level_w = if note.is_some() && row_w >= 16 {
+                    9
+                } else {
+                    row_w
+                };
+                put_highlighted(
+                    buf,
+                    new_content_x,
+                    y,
+                    level_w,
+                    level,
+                    primary_style,
+                    match_style,
+                    indices,
+                );
+                if let Some(note) = note
+                    && row_w >= 16
+                {
+                    put_truncated(
+                        buf,
+                        new_content_x + 10,
+                        y,
+                        row_w.saturating_sub(10),
+                        note,
+                        muted_style,
+                    );
+                }
+            }
+            PickerDisplayRow::Where {
+                checked,
+                label,
+                label_indices,
+                note,
+                note_indices,
+                ..
+            } => {
+                if *checked {
+                    put_char(buf, area.x + 1, y, '✓', check_style);
+                }
+                let label_w = UnicodeWidthStr::width(label.as_str());
+                let note_offset = 19.max(label_w + 2);
+                let show_note = !note.is_empty() && note_offset + 4 <= row_w;
+                let max_label_w = if show_note {
+                    note_offset.saturating_sub(1).min(row_w)
+                } else {
+                    row_w
+                };
+                put_highlighted(
+                    buf,
+                    new_content_x,
+                    y,
+                    max_label_w,
+                    label,
+                    primary_style,
+                    match_style,
+                    label_indices,
+                );
+                if show_note {
+                    let nx = new_content_x + note_offset as u16;
+                    let nw = row_w.saturating_sub(note_offset);
+                    put_highlighted(buf, nx, y, nw, note, muted_style, match_style, note_indices);
+                }
+            }
+            PickerDisplayRow::Option {
+                checked,
+                label,
+                label_indices,
+                label_warn,
+                right,
+                right_indices,
+                ..
+            } => {
+                if *checked {
+                    put_char(buf, area.x + 1, y, '✓', check_style);
+                }
+                let lbl_style = if *label_warn {
+                    warn_style
+                } else {
+                    primary_style
+                };
+                let right_w = UnicodeWidthStr::width(right.as_str());
+                let show_right = !right.is_empty() && row_w >= right_w + 10;
+                let left_w = if show_right {
+                    row_w.saturating_sub(right_w + 2)
+                } else {
+                    row_w
+                };
+                put_highlighted(
+                    buf,
+                    new_content_x,
+                    y,
+                    left_w,
+                    label,
+                    lbl_style,
+                    match_style,
+                    label_indices,
+                );
+                if show_right {
+                    put_highlighted(
+                        buf,
+                        right_x.saturating_sub(right_w as u16),
+                        y,
+                        right_w,
+                        right,
+                        muted_style,
+                        match_style,
+                        right_indices,
+                    );
+                }
+            }
+            PickerDisplayRow::Info(_) | PickerDisplayRow::PromptText(_) => {}
+        },
+    }
 }

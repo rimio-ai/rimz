@@ -4611,3 +4611,728 @@ fn detached_launch_child_captures_stderr_isolates_pgid_and_survives_drop_under_l
         "child must have its own pgid and finish writes"
     );
 }
+
+fn picker_test_state(opener: Option<PaneId>, history: FoldedHistory) -> PaletteState {
+    let mut setup = LaunchSetup {
+        profiles: vec![
+            Profile {
+                name: "antigravity".to_owned(),
+                kind: "antigravity".to_owned(),
+                brand_kind: Some("antigravity".to_owned()),
+                model: String::new(),
+                tier: None,
+                effort: String::new(),
+                fast: false,
+                description: "Antigravity default session.".to_owned(),
+            },
+            Profile {
+                name: "brainstormer".to_owned(),
+                kind: "claude".to_owned(),
+                brand_kind: Some("claude".to_owned()),
+                model: "opus".to_owned(),
+                tier: None,
+                effort: "high".to_owned(),
+                fast: false,
+                description: "Brainstormer profile.".to_owned(),
+            },
+            Profile {
+                name: "conductor".to_owned(),
+                kind: "antigravity".to_owned(),
+                brand_kind: Some("antigravity".to_owned()),
+                model: "neon".to_owned(),
+                tier: None,
+                effort: "high".to_owned(),
+                fast: false,
+                description: "Conductor profile.".to_owned(),
+            },
+            Profile {
+                name: "opus".to_owned(),
+                kind: "claude".to_owned(),
+                brand_kind: Some("claude".to_owned()),
+                model: "opus[1m]".to_owned(),
+                tier: None,
+                effort: "medium".to_owned(),
+                fast: false,
+                description: "Opus 1M profile.".to_owned(),
+            },
+        ],
+        root: PathBuf::from("/workspace/main"),
+        trees: Some(vec![
+            Tree {
+                name: "engine-dedup".to_owned(),
+                path: PathBuf::from("/workspace/worktrees/engine-dedup"),
+                branch: "engine-dedup".to_owned(),
+            },
+            Tree {
+                name: "account-facts".to_owned(),
+                path: PathBuf::from("/workspace/worktrees/account-facts"),
+                branch: "account-facts".to_owned(),
+            },
+            Tree {
+                name: "zeta-clean".to_owned(),
+                path: PathBuf::from("/workspace/worktrees/zeta-clean"),
+                branch: "feature/zeta".to_owned(),
+            },
+            Tree {
+                name: "alpha-clean".to_owned(),
+                path: PathBuf::from("/workspace/worktrees/alpha-clean"),
+                branch: "feature/alpha".to_owned(),
+            },
+        ]),
+        new_worktree: false,
+        catalog: fixtures::fixture_catalog(),
+        history,
+        now: fixtures::fixture_now(),
+    };
+    setup.profiles.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut state = PaletteState::new(Mode::New, opener.clone(), "room").with_launch(setup);
+    let make_card = |id: &str, pane_num: u32, handle: &str, agent: bool, wt: &str, root: bool| {
+        let checkout = if root {
+            PathBuf::from("/workspace/main")
+        } else {
+            PathBuf::from(format!("/workspace/worktrees/{wt}"))
+        };
+        Candidate {
+            id: id.to_owned(),
+            pane: Some(PaneId::from_parts(
+                rimz::MuxName::Tmux,
+                format!("%{pane_num}"),
+            )),
+            target: format!("{handle}#{wt}"),
+            agent,
+            compact: agent,
+            label: handle.to_owned(),
+            name: String::new(),
+            kind: if agent {
+                "claude".to_owned()
+            } else {
+                String::new()
+            },
+            status: "running".to_owned(),
+            description: String::new(),
+            worktree: wt.to_owned(),
+            branch: if root {
+                "main".to_owned()
+            } else {
+                wt.to_owned()
+            },
+            pr: None,
+            group_key: if root {
+                "root".to_owned()
+            } else {
+                format!("channel:{wt}")
+            },
+            checkout: Some(checkout),
+        }
+    };
+    state.refresh(
+        vec![
+            make_card("c2", 2, "@level-kernel", true, "root", true),
+            make_card("c3", 3, "@a-one", true, "engine-dedup", false),
+            make_card("c4", 4, "@a-two", true, "engine-dedup", false),
+            make_card("c5", 5, "@b-one", true, "account-facts", false),
+            make_card("p6", 6, "sh", false, "alpha-clean", false),
+        ],
+        true,
+    );
+    state
+}
+
+fn press_text(state: &mut PaletteState, text: &str) {
+    for ch in text.chars() {
+        state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
+    }
+}
+
+fn input_row(state: &mut PaletteState, width: u16, height: u16) -> String {
+    let buf = fixtures::render_state_buffer(state, width, height, true);
+    (0..width).map(|x| buf[(x, 1)].symbol()).collect()
+}
+
+#[test]
+fn tab_and_shift_tab_cycle_all_fields_wrap_and_skip_unavailable() {
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
+    let mut state = picker_test_state(opener.clone(), FoldedHistory::default());
+    type_text(&mut state, "brain");
+
+    // Full cycle on Claude profile (supports effort + fast).
+    let expected = [
+        "› model:",
+        "› effort:",
+        "› where:",
+        "› open:",
+        "› mode:",
+        "› fast:",
+        "› name:",
+        "› prompt:",
+        "› model:",
+    ];
+    for crumb in expected {
+        assert_eq!(
+            state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10),
+            KeyOutcome::Continue
+        );
+        let line = input_row(&mut state, 100, 30);
+        assert!(
+            line.contains(crumb),
+            "expected {crumb:?} in input line, got {line:?}"
+        );
+    }
+
+    // Reverse cycle from model wraps back to prompt -> name -> fast -> ...
+    for crumb in ["› prompt:", "› name:", "› fast:", "› mode:", "› open:"] {
+        assert_eq!(
+            state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10),
+            KeyOutcome::Continue
+        );
+        let line = input_row(&mut state, 100, 30);
+        assert!(
+            line.contains(crumb),
+            "expected {crumb:?} on Shift-Tab, got {line:?}"
+        );
+    }
+
+    // Shift-Tab from the list opens prompt directly.
+    let mut from_list = picker_test_state(opener.clone(), FoldedHistory::default());
+    type_text(&mut from_list, "brain");
+    from_list.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    assert!(
+        input_row(&mut from_list, 100, 30).contains("› prompt:"),
+        "Shift-Tab from list must open prompt"
+    );
+
+    // Antigravity model (`neon`) skips `fast`.
+    let mut no_fast = picker_test_state(opener.clone(), FoldedHistory::default());
+    type_text(&mut no_fast, "brain --model neon");
+    let mut seen = Vec::new();
+    for _ in 0..7 {
+        no_fast.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+        seen.push(input_row(&mut no_fast, 100, 30));
+    }
+    assert!(seen[0].contains("› model:"), "{seen:?}");
+    assert!(seen[1].contains("› effort:"), "{seen:?}");
+    assert!(seen[2].contains("› where:"), "{seen:?}");
+    assert!(seen[3].contains("› open:"), "{seen:?}");
+    assert!(seen[4].contains("› mode:"), "{seen:?}");
+    assert!(
+        seen[5].contains("› name:"),
+        "fast must be skipped: {seen:?}"
+    );
+    assert!(seen[6].contains("› prompt:"), "{seen:?}");
+
+    // Orchestrator model (`gemini-pro-orchestrator`) skips both `effort` and `fast`.
+    let mut no_effort = picker_test_state(opener, FoldedHistory::default());
+    type_text(&mut no_effort, "brain --model gemini-pro-orchestrator");
+    no_effort.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(input_row(&mut no_effort, 100, 30).contains("› model:"));
+    no_effort.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(
+        input_row(&mut no_effort, 100, 30).contains("› where:"),
+        "EffortAuthority::None must skip effort"
+    );
+}
+
+#[test]
+fn picker_preview_does_not_mutate_query_and_esc_or_empty_backspace_restores() {
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
+    let mut state = picker_test_state(opener, FoldedHistory::default());
+    type_text(&mut state, "brain");
+    assert_eq!(state.query, "+brain");
+
+    // Open Model picker (Typing mode), filter to `neon` so it highlights neon without taking.
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(state.input_mode, InputMode::Typing);
+    press_text(&mut state, "neon");
+    assert_eq!(
+        state.query, "+brain",
+        "browsing/filtering a picker must never mutate state.query"
+    );
+    let preview_footer = state.footer_command();
+    assert_eq!(
+        preview_footer,
+        (
+            "$ rimz agents launch brainstormer --model neon".to_owned(),
+            true
+        )
+    );
+    let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        rendered.contains("› model") && rendered.contains("neon"),
+        "details form must preview highlighted model with › marker:\n{rendered}"
+    );
+
+    // First Esc enters picker Navigating; query still untouched, footer shows `esc cancel`.
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(state.input_mode, InputMode::Navigating);
+    assert_eq!(state.query, "+brain");
+    assert!(input_row(&mut state, 100, 30).contains("j/k"));
+    assert!(footer_row(&mut state, 60, 16).contains("esc cancel"));
+
+    // Second Esc closes picker, restores previous value, lands in list Navigating.
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(state.input_mode, InputMode::Navigating);
+    assert_eq!(state.query, "+brain");
+    assert!(!input_row(&mut state, 100, 30).contains("› model:"));
+    assert_eq!(
+        state.footer_command().0,
+        "$ rimz agents launch brainstormer"
+    );
+
+    // Opening a picker from list Navigating starts in picker Navigating (j/k move at once).
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(state.input_mode, InputMode::Navigating);
+    state.handle_key(KeyCode::Char('j'), KeyModifiers::NONE, 10);
+    assert_eq!(state.query, "+brain", "j in picker nav only moves preview");
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.input_mode,
+        InputMode::Navigating,
+        "Enter restores the list Navigating mode the picker was opened from"
+    );
+    assert!(
+        state.query.contains("--model"),
+        "Enter took the highlighted model: {}",
+        state.query
+    );
+
+    // Backspace on non-empty filter erases; on empty filter closes and restores query.
+    let saved_query = state.query.clone();
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut state, "ca");
+    assert_eq!(state.input_mode, InputMode::Typing);
+    state.handle_key(KeyCode::Backspace, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Backspace, KeyModifiers::NONE, 10);
+    assert!(
+        input_row(&mut state, 100, 30).contains("› model:"),
+        "erasing last filter char keeps picker open"
+    );
+    state.handle_key(KeyCode::Backspace, KeyModifiers::NONE, 10);
+    assert!(
+        !input_row(&mut state, 100, 30).contains("› model:"),
+        "Backspace on empty filter closes picker"
+    );
+    assert_eq!(state.query, saved_query);
+
+    // Text fields: Esc keeps typed text and lands in list Navigating; Enter in Prompt launches.
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    assert_eq!(state.input_mode, InputMode::Typing);
+    press_text(&mut state, "check the diff");
+    assert_eq!(
+        state.query, saved_query,
+        "prompt typing previews before commit"
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(state.input_mode, InputMode::Navigating);
+    assert!(
+        state.query.contains("--prompt 'check the diff'"),
+        "Esc in Prompt must keep text: {}",
+        state.query
+    );
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate,
+        "Enter in Prompt must launch"
+    );
+}
+
+#[test]
+fn rule_6_1_3_picks_write_and_remove_flags_preserving_every_other_byte() {
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
+
+    // 1. Byte preservation outside the edited slot's tokens.
+    let mut messy = picker_test_state(opener.clone(), FoldedHistory::default());
+    type_text(
+        &mut messy,
+        "brain   --budget 5   --model neon   --   --raw-arg",
+    );
+    messy.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut messy, "carbon");
+    messy.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(
+        messy.query,
+        "+brain   --budget 5   --model carbon   --   --raw-arg"
+    );
+
+    // 2. Picking profile's own model on profile row removes --model.
+    let mut prof_row = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut prof_row, "brain --model neon");
+    prof_row.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut prof_row, "opus");
+    prof_row.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(prof_row.query, "+brain");
+
+    // 3. Picking profile's own model on a recent row with different model writes --model opus.
+    use rimz::config::{CombinationFields, CombinationKey};
+    let mut history = FoldedHistory::default();
+    let brain_neon_key = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("neon".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    history.recents.push(launch::RecentRow {
+        key: brain_neon_key.clone(),
+        member_keys: vec![brain_neon_key],
+        pinned: false,
+        stats: None,
+    });
+    let mut rec_row = picker_test_state(opener.clone(), history);
+    press_text(&mut rec_row, "brain");
+    rec_row.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut rec_row, "opus");
+    rec_row.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(rec_row.query, "+brain --model opus");
+
+    // 4. Effort default pick removes --effort.
+    let mut eff = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut eff, "brain --effort xhigh");
+    eff.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // model
+    eff.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // effort
+    press_text(&mut eff, "high");
+    eff.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(eff.query, "+brain");
+
+    // 5. No-model profile `↺ provider default` removes --model.
+    let mut no_model = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut no_model, "antigravity --model neon");
+    no_model.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut no_model, "provider default");
+    no_model.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(no_model.query, "+antigravity");
+
+    // 6. Where, Open, Mode, Fast, Name, and positional Prompt replacement.
+    let mut full = picker_test_state(opener, FoldedHistory::default());
+    press_text(&mut full, "brain 'old prompt'");
+    // Model -> Effort -> Where: pick engine-dedup.
+    full.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    full.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    full.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut full, "engine-dedup");
+    full.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // take where -> Open
+    // Open: pick pane beside @level-kernel, stay here (index 3).
+    full.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    full.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    full.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    full.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // take open -> Mode
+    // Mode: pick yolo.
+    press_text(&mut full, "yolo");
+    full.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // take mode -> Fast
+    // Fast: pick on.
+    press_text(&mut full, "on");
+    full.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // take fast -> Name
+    // Name: type lead-1.
+    press_text(&mut full, "lead-1");
+    full.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // take name -> Prompt
+    // Prompt starts pre-populated with "old prompt"; clear & type new.
+    full.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL, 10);
+    press_text(&mut full, "new prompt");
+    full.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    let args = full.selected_action().expect("ready action").args;
+    assert!(
+        args.windows(2).any(|w| w == ["-w", "engine-dedup"]),
+        "{args:?}"
+    );
+    assert!(args.iter().any(|a| a == "--new-pane"), "{args:?}");
+    assert!(args.iter().any(|a| a == "--bg"), "{args:?}");
+    assert!(args.iter().any(|a| a == "--yolo"), "{args:?}");
+    assert!(args.iter().any(|a| a == "--fast"), "{args:?}");
+    assert!(args.windows(2).any(|w| w == ["-n", "lead-1"]), "{args:?}");
+    assert!(
+        args.windows(2).any(|w| w == ["--prompt", "new prompt"]),
+        "{args:?}"
+    );
+    assert!(
+        !full.query.contains("old prompt"),
+        "positional prompt must be replaced: {}",
+        full.query
+    );
+}
+
+#[test]
+fn rule_6_1_4_pick_removals_and_notices() {
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
+
+    // 1. Model pick carbon removes --effort xhigh.
+    let mut eff_drop = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut eff_drop, "brain --model neon --effort xhigh");
+    eff_drop.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut eff_drop, "carbon");
+    eff_drop.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(eff_drop.query, "+brain --model carbon");
+    assert_eq!(
+        eff_drop.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "carbon does not take xhigh; effort is its default, high".to_owned(),
+        })
+    );
+
+    // 2. Model pick gemini-pro-orchestrator removes --effort high.
+    let mut eff_none = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut eff_none, "brain --effort high");
+    eff_none.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut eff_none, "gemini-pro-orchestrator");
+    eff_none.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(eff_none.query, "+brain --model gemini-pro-orchestrator");
+    assert_eq!(
+        eff_none.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "gemini-pro-orchestrator takes no effort; --effort high removed".to_owned(),
+        })
+    );
+
+    // 3. Model pick neon removes --fast.
+    let mut fast_drop = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut fast_drop, "brain --fast");
+    fast_drop.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut fast_drop, "neon");
+    fast_drop.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(fast_drop.query, "+brain --model neon");
+    assert_eq!(
+        fast_drop.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "antigravity has no fast mode; --fast removed".to_owned(),
+        })
+    );
+
+    // 4. Model pick replaces --tier senior.
+    let mut tier_drop = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut tier_drop, "brain --tier senior");
+    tier_drop.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut tier_drop, "neon");
+    tier_drop.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(tier_drop.query, "+brain --model neon");
+    assert_eq!(
+        tier_drop.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "--tier senior replaced by --model neon".to_owned(),
+        })
+    );
+
+    // 5. Where pick replaces --cwd.
+    let mut cwd_drop = picker_test_state(opener, FoldedHistory::default());
+    press_text(&mut cwd_drop, "brain --cwd /tmp/other");
+    cwd_drop.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // model
+    cwd_drop.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // effort
+    cwd_drop.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // where
+    press_text(&mut cwd_drop, "engine-dedup");
+    cwd_drop.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(cwd_drop.query, "+brain -w engine-dedup");
+    assert_eq!(
+        cwd_drop.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "--cwd replaced by -w engine-dedup".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn where_picker_uses_published_snapshot_counts_exact_match_and_worktree_validator() {
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
+    let mut state = picker_test_state(opener, FoldedHistory::default());
+    type_text(&mut state, "brain");
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // model
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // effort
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // where
+
+    let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(rendered.contains("AGENTS HERE"), "{rendered}");
+    assert!(rendered.contains("OTHER WORKTREES"), "{rendered}");
+    assert!(
+        rendered.contains("engine-dedup") && rendered.contains("2 agents"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("account-facts") && rendered.contains("1 agent"),
+        "{rendered}"
+    );
+    // `alpha-clean` holds only a non-agent process (`sh`), so it stays in OTHER WORKTREES before
+    // `zeta-clean`.
+    let engine_pos = rendered.find("engine-dedup").unwrap();
+    let account_pos = rendered.find("account-facts").unwrap();
+    let other_pos = rendered.find("OTHER WORKTREES").unwrap();
+    let alpha_pos = rendered.find("alpha-clean").unwrap();
+    let zeta_pos = rendered.find("zeta-clean").unwrap();
+    assert!(engine_pos < account_pos && account_pos < other_pos);
+    assert!(other_pos < alpha_pos && alpha_pos < zeta_pos);
+
+    // Valid new name shows `+ new worktree palette-m` first and selected.
+    press_text(&mut state, "palette-m");
+    let named = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(named.contains("+ new worktree palette-m"), "{named}");
+    assert_eq!(
+        state.footer_command().0,
+        "$ rimz agents launch brainstormer -w palette-m --from-trunk"
+    );
+
+    // Exact match hides `+ new worktree`.
+    state.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL, 10);
+    press_text(&mut state, "engine-dedup");
+    let exact = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(!exact.contains("+ new worktree"), "{exact}");
+    assert_eq!(
+        state.footer_command().0,
+        "$ rimz agents launch brainstormer -w engine-dedup"
+    );
+
+    // Invalid worktree name reuses worktree::parse_requested_name text and blocks Enter.
+    state.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL, 10);
+    press_text(&mut state, "palette m");
+    let expected_err = rimz::worktree::parse_requested_name("palette m")
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Alarm,
+            text: expected_err,
+        })
+    );
+    assert!(!state.footer_command().1, "invalid where name mutes footer");
+    assert!(footer_row(&mut state, 100, 30).contains("fix the name"));
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(
+        input_row(&mut state, 100, 30).contains("› where:"),
+        "Enter on invalid where name stays in picker"
+    );
+}
+
+#[test]
+fn name_field_reuses_launcher_validator_and_open_picker_respects_opener() {
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
+    let mut state = picker_test_state(opener, FoldedHistory::default());
+    type_text(&mut state, "brain");
+    // Prompt <- Shift-Tab, Name <- Shift-Tab.
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    assert!(input_row(&mut state, 100, 30).contains("› name:"));
+    press_text(&mut state, "brainstorm neon");
+
+    let expected_err = rimz::harness::plan::validate_agent_name("brainstorm neon")
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Alarm,
+            text: expected_err,
+        })
+    );
+    assert!(!state.footer_command().1);
+    assert!(footer_row(&mut state, 100, 30).contains("fix the name"));
+    // Enter is inert on invalid name.
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(input_row(&mut state, 100, 30).contains("› name:"));
+    // Esc keeps the text and returns to list Navigating.
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(state.input_mode, InputMode::Navigating);
+    assert_eq!(state.query, "+brain -n 'brainstorm neon'");
+
+    // Open picker without opener hides pane rows and shows muted explanation.
+    let mut no_opener = picker_test_state(None, FoldedHistory::default());
+    type_text(&mut no_opener, "brain");
+    for _ in 0..4 {
+        no_opener.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    }
+    let rendered =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut no_opener, 60, 16, true));
+    assert!(rendered.contains("no pane offered: the palette does not know its opener"));
+    assert!(
+        !rendered.contains("--new-pane"),
+        "pane rows must not appear without opener:\n{rendered}"
+    );
+    assert!(input_row(&mut no_opener, 60, 16).trim_end().ends_with(" 2"));
+}
+
+#[test]
+fn model_and_effort_pickers_handle_unlisted_variant_and_checked_filtering() {
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
+
+    // Unlisted model in Model picker shows `+ use neom as written` and `uses` notice.
+    let mut unknown = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut unknown, "brain");
+    unknown.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut unknown, "neom");
+    let rendered =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut unknown, 100, 30, true));
+    assert!(rendered.contains("+ use neom as written"), "{rendered}");
+    assert!(rendered.contains("not in the catalog"), "{rendered}");
+    assert_eq!(
+        unknown.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "neom is not a model RimZ knows: did you mean neon? Enter uses it as written"
+                .to_owned(),
+        })
+    );
+    unknown.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(unknown.query, "+brain --model neom");
+
+    // Variant `opus[1m]` on Antigravity profile `conductor` shows `→ claude` and quotes properly.
+    let mut variant = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut variant, "conductor");
+    variant.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut variant, "opus");
+    variant.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    let var_render =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut variant, 60, 16, true));
+    assert!(var_render.contains("opus[1m]"), "{var_render}");
+    assert!(var_render.contains("→ claude"), "{var_render}");
+    assert_eq!(
+        variant.footer_command().0,
+        "$ rimz agents launch conductor --model 'opus[1m]'"
+    );
+
+    // Unchecked effort (`opus`) accepts custom typed effort without warn tone.
+    let mut unchecked = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut unchecked, "brain");
+    unchecked.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // model
+    unchecked.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // effort
+    press_text(&mut unchecked, "ultra");
+    let eff_render = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut unchecked,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        eff_render.contains("+ use ultra as written"),
+        "{eff_render}"
+    );
+    assert_eq!(unchecked.active_notice(), None);
+    unchecked.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(unchecked.query, "+brain --effort ultra");
+
+    // Checked effort (`neon`) offers no as-written row when filter matches none.
+    let mut checked = picker_test_state(opener, FoldedHistory::default());
+    press_text(&mut checked, "brain --model neon");
+    checked.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // model
+    checked.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // effort
+    press_text(&mut checked, "ultra");
+    assert_eq!(
+        checked.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(
+        input_row(&mut checked, 100, 30).contains("› effort:"),
+        "Enter must be inert when checked effort has no match"
+    );
+}

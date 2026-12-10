@@ -21,6 +21,7 @@ use super::model::{
     Effect, Entry, InputMode, LaunchingStatus, NewRowRef, NoticeTone, PaletteState,
 };
 use super::new_draft::NewDraftView;
+use super::picker::{ENABLE_SHIFT_TAB, FormField, PickerView};
 use crate::cli::agents_cmd::draft::quote_word;
 use crate::cli::render::tui_color;
 use crate::cli::spinner::{SPINNER_FRAMES, format_elapsed};
@@ -204,9 +205,9 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut PaletteState, theme: &Pa
     };
 
     let entries = state.entries();
-    let new_draft = state.resolve_new_draft(&entries);
+    let (new_draft, picker_view) = state.resolve_new_draft_and_picker(&entries);
     render_tabs(buf, area, state, theme);
-    render_input(buf, area, state, &entries, theme);
+    render_input(buf, area, state, &entries, picker_view.as_ref(), theme);
 
     if layout.has_top_rule
         && let Some(sep_x) = layout.sep_x
@@ -214,7 +215,14 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut PaletteState, theme: &Pa
         render_horizontal_rule(buf, area.x, area.y + 2, area.width, sep_x, '┬', theme);
     }
 
-    list::render_list(buf, layout.list_area, state, &entries, theme);
+    list::render_list(
+        buf,
+        layout.list_area,
+        state,
+        &entries,
+        picker_view.as_ref(),
+        theme,
+    );
 
     if let (Some(sep_x), Some(details_area)) = (layout.sep_x, layout.details_area) {
         let rule_style = theme.rule();
@@ -227,11 +235,14 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut PaletteState, theme: &Pa
             state,
             &entries,
             new_draft.as_ref(),
+            picker_view.as_ref(),
             theme,
         );
     }
 
-    if let Some(notice) = state.active_notice_with_draft(new_draft.as_ref()) {
+    if let Some(notice) =
+        state.active_notice_with_draft_and_picker(new_draft.as_ref(), picker_view.as_ref())
+    {
         render_notice(buf, area.x, layout.bottom_y, area.width, &notice, theme);
     } else if layout.large
         && let Some(sep_x) = layout.sep_x
@@ -244,6 +255,7 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut PaletteState, theme: &Pa
             state,
             &entries,
             new_draft.as_ref(),
+            picker_view.as_ref(),
             theme,
         );
     }
@@ -256,6 +268,7 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut PaletteState, theme: &Pa
         state,
         &entries,
         new_draft.as_ref(),
+        picker_view.as_ref(),
         theme,
     );
 }
@@ -309,13 +322,25 @@ fn render_input(
     area: Rect,
     state: &mut PaletteState,
     entries: &[Entry],
+    picker_view: Option<&PickerView>,
     theme: &PaletteTheme,
 ) {
     let y = area.y + 1;
-    let show_count = !(state.mode() == Mode::New && state.launch_state().is_loading());
-    let count_text = show_count.then(|| entries.len().to_string());
+    let active_kind = state.field.as_ref().map(|f| f.kind);
     let launching = state.is_launching();
-    let navigating = !launching && state.input_mode == InputMode::Navigating;
+    let count_text = if let Some(kind) = active_kind {
+        (!kind.is_text()).then(|| {
+            picker_view
+                .map_or(0, PickerView::selectable_count)
+                .to_string()
+        })
+    } else {
+        let show_count = !(state.mode() == Mode::New && state.launch_state().is_loading());
+        show_count.then(|| entries.len().to_string())
+    };
+    let navigating = !launching
+        && !active_kind.is_some_and(FormField::is_text)
+        && state.input_mode == InputMode::Navigating;
 
     let right_text_w = match (navigating, &count_text) {
         (true, Some(count)) => 3 + 2 + UnicodeWidthStr::width(count.as_str()),
@@ -344,6 +369,69 @@ fn render_input(
     let right_gap = u16::from(right_text_w > 0);
     let left_limit = right_x.saturating_sub(right_gap);
     let mut x = area.x + 1;
+
+    if let Some(kind) = active_kind {
+        x = put_str(buf, x, y, left_limit, "+", theme.accent());
+        x = put_str(buf, x, y, left_limit, " ", theme.body());
+        let avail = usize::from(left_limit.saturating_sub(x));
+        let query_body = state.query.strip_prefix('+').unwrap_or("").trim();
+        let field_label = format!("{}: ", kind.label());
+        let label_w = UnicodeWidthStr::width(field_label.as_str());
+        let min_input = if avail >= 30 { 12 } else { 6 }.min(avail);
+        if !query_body.is_empty() {
+            let query_w = UnicodeWidthStr::width(query_body);
+            if query_w + 3 + label_w + min_input <= avail {
+                x = put_str(buf, x, y, left_limit, query_body, theme.muted());
+                x = put_str(buf, x, y, left_limit, " ", theme.faint());
+                x = put_str(buf, x, y, left_limit, "›", theme.faint());
+                x = put_str(buf, x, y, left_limit, " ", theme.faint());
+            } else {
+                let q_budget = avail.saturating_sub(3 + label_w + min_input);
+                if q_budget >= 3 {
+                    let cut = format!("{}…", cut_to_width(query_body.chars(), q_budget - 1));
+                    x = put_str(buf, x, y, left_limit, &cut, theme.muted());
+                    x = put_str(buf, x, y, left_limit, " ", theme.faint());
+                    x = put_str(buf, x, y, left_limit, "›", theme.faint());
+                    x = put_str(buf, x, y, left_limit, " ", theme.faint());
+                } else {
+                    x = put_str(buf, x, y, left_limit, "›", theme.faint());
+                    x = put_str(buf, x, y, left_limit, " ", theme.faint());
+                }
+            }
+        } else {
+            x = put_str(buf, x, y, left_limit, "›", theme.faint());
+            x = put_str(buf, x, y, left_limit, " ", theme.faint());
+        }
+        x = put_str(buf, x, y, left_limit, &field_label, theme.muted());
+
+        let field_avail = usize::from(left_limit.saturating_sub(x));
+        let typing = !launching && (kind.is_text() || state.input_mode == InputMode::Typing);
+        let text_style = if navigating {
+            theme.muted()
+        } else {
+            theme.body()
+        };
+        if let Some(active) = state.field.as_mut() {
+            let text_budget = if typing {
+                field_avail.saturating_sub(1)
+            } else {
+                field_avail
+            };
+            active.input_scroll = PaletteState::clamp_scroll_for_text(&active.text, text_budget);
+            if active.input_scroll > 0 && text_budget > 0 {
+                let mut visible = String::from("…");
+                visible.extend(active.text.chars().skip(active.input_scroll));
+                x = put_str(buf, x, y, x + text_budget as u16, &visible, text_style);
+            } else if text_budget > 0 {
+                x = put_str(buf, x, y, x + text_budget as u16, &active.text, text_style);
+            }
+            if typing && x < left_limit {
+                put_char(buf, x, y, '█', theme.body());
+            }
+        }
+        return;
+    }
+
     let mode_sigil = match state.mode() {
         Mode::Cards => None,
         Mode::Worktrees => Some("#"),
@@ -463,6 +551,7 @@ fn render_footer(
     state: &PaletteState,
     entries: &[Entry],
     new_draft: Option<&NewDraftView>,
+    picker_view: Option<&PickerView>,
     theme: &PaletteTheme,
 ) {
     if let Some(status) = state.launching_status() {
@@ -475,7 +564,7 @@ fn render_footer(
     } else {
         theme.muted()
     };
-    let all_hints = footer_hints(state, entries, new_draft);
+    let all_hints = footer_hints(state, entries, new_draft, picker_view);
     let prompt = footer
         .prompt
         .as_ref()
@@ -586,10 +675,64 @@ fn footer_hints(
     state: &PaletteState,
     entries: &[Entry],
     new_draft: Option<&NewDraftView>,
+    picker_view: Option<&PickerView>,
 ) -> Vec<(&'static str, Cow<'static, str>)> {
     let hint = |key: &'static str, word: &'static str| (key, Cow::Borrowed(word));
     if state.is_direct_esc_close() {
         return vec![hint("esc", "close")];
+    }
+    if let Some(active) = state.field.as_ref() {
+        match active.kind {
+            FormField::Name => {
+                let invalid = !active.text.is_empty()
+                    && rimz::harness::plan::validate_agent_name(&active.text).is_err();
+                return if invalid {
+                    vec![("", Cow::Borrowed("fix the name")), hint("esc", "done")]
+                } else {
+                    vec![hint("⏎", "done"), hint("⇥", "next"), hint("esc", "done")]
+                };
+            }
+            FormField::Prompt => {
+                if let Some(block) = new_draft.and_then(|draft| draft.block.as_ref()) {
+                    return vec![
+                        ("", Cow::Owned(block.hint().to_owned())),
+                        hint("esc", "done"),
+                    ];
+                }
+                return vec![hint("⏎", "launch"), hint("⇥", "next"), hint("esc", "done")];
+            }
+            _ => {
+                let invalid_where =
+                    picker_view.is_some_and(|p| p.invalid_where_name && p.selectable_count() == 0);
+                let empty = picker_view.is_some_and(|p| p.selectable_count() == 0);
+                if state.input_mode == InputMode::Navigating {
+                    if invalid_where {
+                        return vec![hint("esc", "cancel"), ("", Cow::Borrowed("fix the name"))];
+                    }
+                    if empty {
+                        return vec![hint("esc", "cancel"), hint("⌫", "erase")];
+                    }
+                    return vec![
+                        hint("esc", "cancel"),
+                        hint("⏎", "pick"),
+                        hint("⇥", "next"),
+                        hint("j k", "move"),
+                    ];
+                }
+                if invalid_where {
+                    return vec![("", Cow::Borrowed("fix the name")), hint("esc", "for j/k")];
+                }
+                if empty {
+                    return vec![hint("⌫", "erase"), hint("esc", "for j/k")];
+                }
+                let mut hints = vec![hint("⏎", "pick"), hint("⇥", "next")];
+                if ENABLE_SHIFT_TAB {
+                    hints.push(hint("⇧⇥", "back"));
+                }
+                hints.push(hint("esc", "for j/k"));
+                return hints;
+            }
+        }
     }
     if entries.is_empty() {
         return if state.input_mode == InputMode::Navigating {
@@ -649,13 +792,12 @@ fn footer_hints(
                 Some(NewRowRef::Pin(_) | NewRowRef::Recent(_))
             )
         });
-        let mut hints = vec![
-            hint("⏎", "launch"),
-            hint("⇥", "options"),
-            hint("⇧⇥", "prompt"),
-            hint("^s", pin_word),
-            hint("esc", "for j/k"),
-        ];
+        let mut hints = vec![hint("⏎", "launch"), hint("⇥", "options")];
+        if ENABLE_SHIFT_TAB {
+            hints.push(hint("⇧⇥", "prompt"));
+        }
+        hints.push(hint("^s", pin_word));
+        hints.push(hint("esc", "for j/k"));
         if is_recent {
             hints.push(hint("^x", "forget"));
         }

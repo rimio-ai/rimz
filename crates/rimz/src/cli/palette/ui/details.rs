@@ -12,6 +12,7 @@ use super::{
 use crate::cli::palette::Mode;
 use crate::cli::palette::model::{CommandGroup, Effect, Entry, PaletteState, SelectedNewRow};
 use crate::cli::palette::new_draft::{FormTone, NewDraftView};
+use crate::cli::palette::picker::PickerView;
 
 const NO_PANE_DETAIL: &str = "no pane · Enter reopens it in its parent's subagent zone";
 
@@ -259,13 +260,15 @@ pub(super) fn render_details_pane(
     state: &PaletteState,
     entries: &[Entry],
     new_draft: Option<&NewDraftView>,
+    picker_view: Option<&PickerView>,
     theme: &PaletteTheme,
 ) {
     let Some(mut cur) = PaneCursor::new(area) else {
         return;
     };
-    if state.list_message().is_some()
-        || (state.mode() == Mode::New && state.launch_state().is_loading())
+    if picker_view.is_none()
+        && (state.list_message().is_some()
+            || (state.mode() == Mode::New && state.launch_state().is_loading()))
     {
         return;
     }
@@ -273,7 +276,9 @@ pub(super) fn render_details_pane(
         Mode::Cards => render_agent_details(buf, &mut cur, state, entries, theme),
         Mode::Worktrees => render_worktree_details(buf, &mut cur, state, entries, theme),
         Mode::Commands => render_command_details(buf, &mut cur, state, entries, theme),
-        Mode::New => render_new_details(buf, &mut cur, state, entries, new_draft, theme),
+        Mode::New => {
+            render_new_details(buf, &mut cur, state, entries, new_draft, picker_view, theme)
+        }
     }
 }
 
@@ -406,6 +411,7 @@ fn render_new_details(
     state: &PaletteState,
     entries: &[Entry],
     new_draft: Option<&NewDraftView>,
+    picker_view: Option<&PickerView>,
     theme: &PaletteTheme,
 ) {
     let Some(setup) = state.launch_setup() else {
@@ -430,6 +436,7 @@ fn render_new_details(
     }
     cur.rule(buf, theme);
 
+    let active_label = state.field.as_ref().map(|f| f.kind.label());
     if let Some(draft) = new_draft {
         for row in &draft.form.rows {
             let segments: Vec<StyledSeg<'_>> = row
@@ -437,7 +444,15 @@ fn render_new_details(
                 .iter()
                 .map(|seg| StyledSeg::plain(&seg.text, form_tone_style(&seg.tone, theme)))
                 .collect();
-            cur.kv_form_row(buf, false, row.label, &segments, row.mark.as_deref(), theme);
+            let active = active_label == Some(row.label);
+            cur.kv_form_row(
+                buf,
+                active,
+                row.label,
+                &segments,
+                row.mark.as_deref(),
+                theme,
+            );
         }
     }
 
@@ -451,6 +466,16 @@ fn render_new_details(
         let remaining = usize::from(cur.bottom.saturating_sub(cur.y));
         if remaining > 0 {
             cur.wrapped(buf, &failure.detail, theme.body(), Some(remaining));
+        }
+        return;
+    }
+
+    if let Some(picker) = picker_view {
+        if !picker.details_extra.is_empty() {
+            cur.rule(buf, theme);
+            for line in &picker.details_extra {
+                cur.wrapped(buf, line, theme.muted(), Some(2));
+            }
         }
         return;
     }
@@ -679,10 +704,12 @@ pub(super) fn render_strip(
     state: &PaletteState,
     entries: &[Entry],
     new_draft: Option<&NewDraftView>,
+    picker_view: Option<&PickerView>,
     theme: &PaletteTheme,
 ) {
-    if state.list_message().is_some()
-        || (state.mode() == Mode::New && state.launch_state().is_loading())
+    if picker_view.is_none()
+        && (state.list_message().is_some()
+            || (state.mode() == Mode::New && state.launch_state().is_loading()))
     {
         return;
     }
