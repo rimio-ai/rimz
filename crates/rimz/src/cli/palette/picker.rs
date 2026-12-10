@@ -720,6 +720,7 @@ fn agent_count_for_tree(cards: &[Candidate], tree: &super::launch::Tree) -> usiz
 
 fn is_checked_where(ctx: &PickerContext<'_>, choice: &PickerChoice) -> bool {
     match &ctx.summary.place {
+        None if ctx.summary.opener_place_omitted => false,
         None => match (&ctx.opener_place.place, choice) {
             (Place::Root, PickerChoice::WhereRoot) => true,
             (Place::Tree(a), PickerChoice::WhereTree(b)) => a == b,
