@@ -11,7 +11,7 @@ use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -652,11 +652,39 @@ where
     Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
 
-/// Macro: define a UUIDv7-backed newtype with a fixed prefix.
+macro_rules! validated_string_id {
+    ($name:ident) => {
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = InvalidId;
+
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                Self::parse(s)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where
+                D: Deserializer<'de>,
+            {
+                let raw = String::deserialize(deserializer)?;
+                Self::parse(&raw).map_err(serde::de::Error::custom)
+            }
+        }
+    };
+}
+
 macro_rules! uuid_v7_id {
-    ($name:ident, $prefix:literal, $doc:literal) => {
-        #[doc = $doc]
-        #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    ($(#[$meta:meta])* $name:ident, $prefix:literal) => {
+        $(#[$meta])*
+        #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
+        #[serde(transparent)]
         pub struct $name(String);
 
         impl $name {
@@ -697,38 +725,7 @@ macro_rules! uuid_v7_id {
             }
         }
 
-        impl fmt::Display for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(&self.0)
-            }
-        }
-
-        impl FromStr for $name {
-            type Err = InvalidId;
-
-            fn from_str(s: &str) -> Result<Self, Self::Err> {
-                Self::parse(s)
-            }
-        }
-
-        impl Serialize for $name {
-            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-            where
-                S: Serializer,
-            {
-                serializer.serialize_str(&self.0)
-            }
-        }
-
-        impl<'de> Deserialize<'de> for $name {
-            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-            where
-                D: Deserializer<'de>,
-            {
-                let raw = String::deserialize(deserializer)?;
-                Self::parse(&raw).map_err(serde::de::Error::custom)
-            }
-        }
+        validated_string_id!($name);
     };
 }
 
@@ -755,42 +752,22 @@ fn validate_uuid_id(
     Ok(())
 }
 
-uuid_v7_id!(RunId, "run", "Per-supervised-run identifier.");
-uuid_v7_id!(WorkflowRunId, "wf", "Per-workflow-run identifier.");
-
-impl PartialOrd for WorkflowRunId {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for WorkflowRunId {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.0.cmp(&other.0)
-    }
-}
-
+uuid_v7_id!(RunId, "run");
 uuid_v7_id!(
-    TaskId,
-    "task",
-    "A loop task's identity, minted by `rimz loop add` and kept across a rename."
+    #[derive(PartialOrd, Ord)]
+    WorkflowRunId,
+    "wf"
 );
-
-impl PartialOrd for TaskId {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for TaskId {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.0.cmp(&other.0)
-    }
-}
+uuid_v7_id!(
+    #[derive(PartialOrd, Ord)]
+    TaskId,
+    "task"
+);
 
 /// One fire of a loop task: `fire_<the task's 32 hex>_<32 hex>`, so the stamp names its task
 /// with no lookup.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(transparent)]
 pub struct FireId(String);
 
 impl FireId {
@@ -838,45 +815,10 @@ impl TaskId {
     }
 }
 
-impl fmt::Display for FireId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
+validated_string_id!(FireId);
 
-impl FromStr for FireId {
-    type Err = InvalidId;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::parse(s)
-    }
-}
-
-impl Serialize for FireId {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for FireId {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = String::deserialize(deserializer)?;
-        Self::parse(&raw).map_err(serde::de::Error::custom)
-    }
-}
-
-uuid_v7_id!(EventId, "evt", "Per-event identifier in the event log.");
-uuid_v7_id!(
-    SidebarInstanceId,
-    "sb",
-    "Per-instance sidebar identifier; one per live sidebar process."
-);
+uuid_v7_id!(EventId, "evt");
+uuid_v7_id!(SidebarInstanceId, "sb");
 
 /// Per-agent queued message identifier.
 ///
@@ -884,7 +826,8 @@ uuid_v7_id!(
 /// 32-bit suffix seeded from UUIDv7 entropy and made process-monotonic. The
 /// fixed big-endian base32hex form preserves enqueue order in filenames while
 /// keeping command output compact.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(transparent)]
 pub struct MessageId(String);
 
 const MESSAGE_ID_PREFIX: &str = "msg_";
@@ -917,24 +860,13 @@ impl MessageId {
     }
 
     pub fn parse(value: &str) -> Result<Self, InvalidId> {
-        let invalid = || {
-            InvalidId::new(
-                "MessageId",
-                value,
-                "`msg_` followed by 16 lowercase base32hex characters",
-            )
-        };
-        let Some(token) = value.strip_prefix(MESSAGE_ID_PREFIX) else {
-            return Err(invalid());
-        };
-        if token.len() != MESSAGE_ID_LEN
-            || !token
-                .bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'v'))
-        {
-            return Err(invalid());
-        }
-        Ok(Self(value.to_owned()))
+        parse_short_id(
+            MESSAGE_ID_PREFIX,
+            value,
+            "MessageId",
+            "`msg_` followed by 16 lowercase base32hex characters",
+        )
+        .map(Self)
     }
 
     pub fn as_str(&self) -> &str {
@@ -992,7 +924,8 @@ impl FromStr for MessageToken {
 /// `ask_<16 base32hex chars>` has the same compact, time-sortable shape as a
 /// [`MessageId`]. It is minted when hook ingestion observes a blocking prompt
 /// and remains attached to that prompt until the lifecycle reducer clears it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(transparent)]
 pub struct AskId(String);
 
 const ASK_ID_PREFIX: &str = "ask_";
@@ -1003,24 +936,13 @@ impl AskId {
     }
 
     pub fn parse(value: &str) -> Result<Self, InvalidId> {
-        let invalid = || {
-            InvalidId::new(
-                "AskId",
-                value,
-                "`ask_` followed by 16 lowercase base32hex characters",
-            )
-        };
-        let Some(token) = value.strip_prefix(ASK_ID_PREFIX) else {
-            return Err(invalid());
-        };
-        if token.len() != MESSAGE_ID_LEN
-            || !token
-                .bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'v'))
-        {
-            return Err(invalid());
-        }
-        Ok(Self(value.to_owned()))
+        parse_short_id(
+            ASK_ID_PREFIX,
+            value,
+            "AskId",
+            "`ask_` followed by 16 lowercase base32hex characters",
+        )
+        .map(Self)
     }
 
     pub fn as_str(&self) -> &str {
@@ -1067,43 +989,31 @@ impl Default for AskId {
     }
 }
 
-impl fmt::Display for AskId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl FromStr for AskId {
-    type Err = InvalidId;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::parse(s)
-    }
-}
-
-impl Serialize for AskId {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for AskId {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = String::deserialize(deserializer)?;
-        Self::parse(&raw).map_err(serde::de::Error::custom)
-    }
-}
+validated_string_id!(AskId);
 
 const SHOWN_LEN: usize = 8;
 
 fn shown_short_id(prefix: &str, stored: &str) -> String {
     format!("{prefix}{}", &stored[stored.len() - SHOWN_LEN..])
+}
+
+fn is_base32hex(token: &str) -> bool {
+    token
+        .bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'v'))
+}
+
+fn parse_short_id(
+    prefix: &str,
+    value: &str,
+    kind: &'static str,
+    expected: &'static str,
+) -> Result<String, InvalidId> {
+    value
+        .strip_prefix(prefix)
+        .filter(|token| token.len() == MESSAGE_ID_LEN && is_base32hex(token))
+        .map(|_| value.to_owned())
+        .ok_or_else(|| InvalidId::new(kind, value, expected))
 }
 
 fn parse_short_token(
@@ -1113,12 +1023,7 @@ fn parse_short_token(
 ) -> Result<String, InvalidId> {
     value
         .strip_prefix(prefix)
-        .filter(|token| matches!(token.len(), MESSAGE_ID_LEN | SHOWN_LEN))
-        .filter(|token| {
-            token
-                .bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'v'))
-        })
+        .filter(|token| matches!(token.len(), MESSAGE_ID_LEN | SHOWN_LEN) && is_base32hex(token))
         .map(|_| value.to_owned())
         .ok_or_else(|| InvalidId::new("id", value, expected))
 }
@@ -1170,38 +1075,7 @@ impl Default for MessageId {
     }
 }
 
-impl fmt::Display for MessageId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl FromStr for MessageId {
-    type Err = InvalidId;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::parse(s)
-    }
-}
-
-impl Serialize for MessageId {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for MessageId {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = String::deserialize(deserializer)?;
-        Self::parse(&raw).map_err(serde::de::Error::custom)
-    }
-}
+validated_string_id!(MessageId);
 
 /// Agent adapter kind label (`claude`, `codex`, `pi`).
 ///
@@ -1572,29 +1446,7 @@ impl PaneId {
     }
 }
 
-impl fmt::Display for PaneId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl FromStr for PaneId {
-    type Err = InvalidId;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::parse(s)
-    }
-}
-
-impl<'de> Deserialize<'de> for PaneId {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let value = String::deserialize(deserializer)?;
-        Self::parse(&value).map_err(serde::de::Error::custom)
-    }
-}
+validated_string_id!(PaneId);
 
 /// Focus-intent token minted by RimZ.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
