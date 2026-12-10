@@ -136,7 +136,7 @@ The choreography and write classes are [store.md → The write path](./store.md#
 | Operation | Cost | Bound |
 | --- | --- | --- |
 | Hook ingress | One framed append of the payload and captured environment under the shared ingress lock, no lifecycle fold | Appenders block in the kernel and never exclude each other. Cost is payload-sized. First creation syncs the parent directory |
-| Derived lifecycle append | One ordered-batch event-log `write()` per applied frame, zero steady-state fsyncs | `store_fsync.rs` pins the zero fsyncs. `store_bytes.rs` pins one representative lifecycle turn at 1 KiB or less; the event log itself enforces no frame size |
+| Derived lifecycle append | One ordered-batch event-log `write()` per applied frame, zero steady-state fsyncs | `store_fsync.rs` pins the zero fsyncs. `store_bytes.rs` pins a registration event with no enrichment at 1 KiB or less; the event log itself enforces no frame size |
 | Lifecycle attention config | Two core-only reads per ordinary apply, without definitions, theme, loop, or the machine-config memo; a quiet core file is parsed once, and the second read is a hit in the core-only memo the dispatch default and account reads share | `AttentionConfig::load_lenient` shares the full load's torn-read guard: a 50 ms quiet window and an unchanged stamp across the read, up to three attempts, then the last quiet value cached for that file, or a final read when none is cached. Quiet files incur no sleep |
 | Drain cursor | Two cache-class publications per known same-boot frame; two durable publications for unstamped frames or an unknown drainer boot | Durable publications cost two fsyncs each; skips, earlier-boot drops and resets are cache-class, with one publication per consecutive earlier-boot run within a read. Emptying the queue retains one truncation fdatasync. The elected drainer applies frames serially in environment-scoped children |
 | Event-log durability | One group `fdatasync` per second per workspace (`LOG_SYNC_INTERVAL`) | Runs on the off-lock tail. Cursor and truncation barriers are additional |
@@ -198,7 +198,7 @@ These display-plane CPU and RAM estimates cover a fleet of 2 to 5 rooms. They ex
 | --- | --- | --- | --- | --- |
 | CPU, busy | <0.3 core | ~0.3 to 0.8 core | ~0.5 to 1.5 core | One producer per room, bursting on its git pass, never on the render thread |
 | RAM, resident | ~80 to 150 MiB | ~100 to 180 MiB | ~120 to 220 MiB | One host per room plus a small supervisor and local snapshot metadata per tab, shared rosters and rows, one spend walker, room-local rollups, prepared cell-pet grids |
-| Durable write | Event-volume dependent | Event-volume dependent | Event-volume dependent | Derived lifecycle frames, about 1 KiB per turn; ingress payload and environment; cursor publications |
+| Durable write | Event-volume dependent | Event-volume dependent | Event-volume dependent | Derived lifecycle events, measured at about 1.25 KiB each over the 23,390 in one busy room's active log on 2026-12-10; ingress payload and environment; cursor publications |
 | fsync rate | Event-volume dependent | Event-volume dependent | Event-volume dependent | Group event-log barrier, four cursor fsyncs only for unstamped or unknown-boot applications, and one fdatasync per drained queue |
 | State on disk | Tens of MiB | Tens of MiB | ~100s of MiB | Rotation-capped event log, measured ~1.6 KiB per live snapshot row in the [200-agent fixture](#live-text-hook-comparison), and the pending ingress queue, truncated after drain |
 | Network | Weekly pricing fetch, OAuth usage probes per metered (login, scope), forge open-set probes per due repo | Same | Same | Pricing is fleet-shared and single-flighted. Each credential's usage probe runs every 10 minutes (backing off to 20 and 30 minutes on consecutive non-auth failures, behind a 10-minute per-account automatic floor), every hour after a settled auth or entitlement failure, and no more often than every 3 hours for an idle account ([providers.md → Refresh cadences](./agents/providers.md#refresh-cadences)). Local datagrams carry the rest |
@@ -413,7 +413,7 @@ The deterministic gates pin exact integers, never time. They live in `crates/rim
 | Gate | What it pins |
 | --- | --- |
 | `store_fsync.rs` | Zero fsyncs on a warm append, and one group sync per interval for a write burst |
-| `store_bytes.rs` | One representative lifecycle turn at 1 KiB or less of event-log bytes |
+| `store_bytes.rs` | A registration event with no enrichment at 1 KiB or less of event-log bytes |
 | `concurrent_writers.rs` | A write burst's event-log bytes read and written stay independent of archived history |
 | `concurrent_stops.rs` | 24 concurrent Stops through `rimz hooks feed` against a live `rimz hooks drain`, on an empty and a 40-agent store: once all 24 hooks have returned, every frame is in ingress or the event log, drain-through derives exactly one lifecycle event per Stop, and the fold sees all 24 agents. Its timing guard is the [hook budget](#the-hook-budget) |
 | `produce_budget.rs` | Zero subprocess spawns for a warm fleet-scale produce with fresh inputs, and for a produce over stale or missing heavy caches. A retained refresh cycle over mixed Codex and Claude sessions and linked worktrees also spawns zero, after one cold origin lookup and no branch subprocess |
