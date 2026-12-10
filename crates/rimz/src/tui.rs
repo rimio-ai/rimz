@@ -64,39 +64,6 @@ fn end_log_capture_flush() {
     let _ = stderr.flush();
 }
 
-#[cfg(test)]
-fn captured_log_lines() -> Vec<String> {
-    let bytes = log_capture()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .bytes
-        .clone();
-    String::from_utf8_lossy(&bytes)
-        .lines()
-        .map(strip_ansi)
-        .collect()
-}
-
-#[cfg(test)]
-fn strip_ansi(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut chars = line.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            if let Some('[') = chars.next() {
-                for escaped in chars.by_ref() {
-                    if matches!(escaped, '\x40'..='\x7e') {
-                        break;
-                    }
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
 /// Tracing writer that diverts stderr into the active terminal surface.
 pub struct TuiLogWriter;
 
@@ -162,7 +129,6 @@ const DISABLE_CLICK_WHEEL_CAPTURE: &str = "\x1b[?1006l\x1b[?1000l";
 pub enum MouseCapture {
     Off,
     Stdout,
-    Stderr,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -322,7 +288,7 @@ impl TerminalModeGuard {
             restore_terminal(MouseCapture::Off, screen);
             return Err(err);
         }
-        if let Err(err) = enable_mouse(mouse) {
+        if let Err(err) = write_mouse_mode(mouse, ENABLE_CLICK_WHEEL_CAPTURE) {
             restore_terminal(mouse, screen);
             return Err(err);
         }
@@ -409,29 +375,20 @@ impl Drop for TerminalModeGuard {
     }
 }
 
-fn enable_mouse(mouse: MouseCapture) -> io::Result<()> {
+fn write_mouse_mode(mouse: MouseCapture, sequence: &str) -> io::Result<()> {
     match mouse {
         MouseCapture::Off => Ok(()),
-        MouseCapture::Stdout => execute!(io::stdout(), Print(ENABLE_CLICK_WHEEL_CAPTURE)),
-        MouseCapture::Stderr => execute!(io::stderr(), Print(ENABLE_CLICK_WHEEL_CAPTURE)),
+        MouseCapture::Stdout => execute!(io::stdout(), Print(sequence)),
     }
 }
 
-fn disable_mouse(mouse: MouseCapture) -> io::Result<()> {
-    match mouse {
-        MouseCapture::Off => Ok(()),
-        MouseCapture::Stdout => execute!(io::stdout(), Print(DISABLE_CLICK_WHEEL_CAPTURE)),
-        MouseCapture::Stderr => execute!(io::stderr(), Print(DISABLE_CLICK_WHEEL_CAPTURE)),
-    }
-}
-
-pub(crate) fn restore_terminal(mouse: MouseCapture, screen: Screen) {
+fn restore_terminal(mouse: MouseCapture, screen: Screen) {
     restore_terminal_modes(mouse, screen);
     end_log_capture_flush();
 }
 
 fn restore_terminal_modes(mouse: MouseCapture, screen: Screen) {
-    let _ = disable_mouse(mouse);
+    let _ = write_mouse_mode(mouse, DISABLE_CLICK_WHEEL_CAPTURE);
     if screen == Screen::Alternate {
         let _ = execute!(
             io::stdout(),
@@ -450,8 +407,7 @@ mod tests {
     };
     use super::{
         DISABLE_CLICK_WHEEL_CAPTURE, ENABLE_CLICK_WHEEL_CAPTURE, LOG_CAPTURE_CAP, TruecolorSignals,
-        TuiLogWriter, begin_log_capture, captured_log_lines, end_log_capture, replace_frame,
-        strip_ansi, write_crlf,
+        TuiLogWriter, begin_log_capture, end_log_capture, replace_frame, write_crlf,
     };
     use std::io::Write;
     use tracing_subscriber::fmt::MakeWriter;
@@ -562,20 +518,23 @@ mod tests {
     }
 
     #[test]
-    fn tracing_writer_captures_and_cleans_full_screen_logs() {
+    fn tracing_writer_captures_and_bounds_full_screen_logs() {
         let writer = TuiLogWriter;
         begin_log_capture();
         let mut output = writer.make_writer();
         output
             .write_all(b"\x1b[31mwarning\x1b[0m\nnext\n")
             .expect("capture log");
-        assert_eq!(captured_log_lines(), ["warning", "next"]);
         assert_eq!(
             end_log_capture().expect("drain capture"),
             b"\x1b[31mwarning\x1b[0m\nnext\n"
         );
-        assert!(captured_log_lines().is_empty());
-        assert_eq!(strip_ansi("a\x1b[1;31mb\x1b[0mc"), "abc");
+        begin_log_capture();
+        assert!(
+            end_log_capture()
+                .expect("drain capture after previous drain")
+                .is_empty()
+        );
 
         begin_log_capture();
         let oversized = vec![b'x'; LOG_CAPTURE_CAP + 1];
