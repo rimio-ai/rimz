@@ -6658,3 +6658,115 @@ fn exact_profile_filter_ranks_above_fuzzy_recent_and_renders_in_order() {
         fuzzy.entries().iter().map(|e| &e.label).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn untouched_text_field_preserves_query_in_pending_error_and_ready_states() {
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
+
+    let pending_query = "+brain --prompt 'fix the footer' --mod";
+    let mut pending = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut pending, "brain --prompt 'fix the footer' --mod");
+    assert_eq!(pending.query, pending_query);
+    pending.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    assert!(
+        pending
+            .footer_command()
+            .0
+            .contains("--prompt 'fix the footer'"),
+        "opening prompt on pending query must keep prompt in preview: {}",
+        pending.footer_command().0
+    );
+    pending.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(pending.query, pending_query);
+
+    pending.handle_key(KeyCode::Char('/'), KeyModifiers::NONE, 10);
+    pending.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    pending.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(pending.query, pending_query);
+    pending.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    pending.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    assert_eq!(pending.query, pending_query);
+    pending.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(pending.query, pending_query);
+
+    pending.handle_key(KeyCode::Char('/'), KeyModifiers::NONE, 10);
+    pending.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    press_text(&mut pending, "!");
+    pending.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert!(
+        pending.query.contains("--prompt 'fix the footer!'"),
+        "editing seeded prompt on pending query must write updated flag: {}",
+        pending.query
+    );
+
+    let error_query = "+brain -n lead --bogus";
+    let mut err_state = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut err_state, "brain -n lead --bogus");
+    assert_eq!(err_state.query, error_query);
+    err_state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    err_state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    err_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(err_state.query, error_query);
+    err_state.handle_key(KeyCode::Char('/'), KeyModifiers::NONE, 10);
+    err_state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    err_state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    err_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(err_state.query, error_query);
+
+    let ready_query = "+brain 'keep exact prompt'";
+    let mut ready = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut ready, "brain 'keep exact prompt'");
+    assert_eq!(ready.query, ready_query);
+    ready.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    ready.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(ready.query, ready_query);
+
+    let mut clear_name = picker_test_state(opener, FoldedHistory::default());
+    press_text(&mut clear_name, "brain -n lead");
+    clear_name.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    clear_name.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    clear_name.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL, 10);
+    clear_name.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(clear_name.query, "+brain");
+}
+
+#[test]
+fn picker_and_field_commit_keeps_cursor_where_it_was() {
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
+
+    let mut state = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut state, "brain");
+    assert_eq!(state.cursor, 6);
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut state, "neon");
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(state.query, "+brain --model neon");
+    assert_eq!(
+        state.cursor, 6,
+        "cursor must stay before appended flags after a picker commit"
+    );
+    state.handle_key(KeyCode::Char('s'), KeyModifiers::NONE, 10);
+    assert_eq!(state.query, "+brains --model neon");
+
+    let mut named = picker_test_state(opener.clone(), FoldedHistory::default());
+    press_text(&mut named, "brain");
+    assert_eq!(named.cursor, 6);
+    named.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    named.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    press_text(&mut named, "lead");
+    named.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(named.query, "+brain -n lead");
+    assert_eq!(
+        named.cursor, 6,
+        "cursor must stay before appended flags after a text-field commit"
+    );
+
+    let mut shrunk = picker_test_state(opener, FoldedHistory::default());
+    press_text(&mut shrunk, "brain --model neon");
+    assert_eq!(shrunk.cursor, shrunk.query.len());
+    shrunk.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut shrunk, "opus");
+    shrunk.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(shrunk.query, "+brain");
+    assert_eq!(shrunk.cursor, shrunk.query.len());
+}

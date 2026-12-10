@@ -16,7 +16,7 @@ use rimz::store::snapshot::{
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::cli::agents_cmd::draft::quote_word;
+use crate::cli::agents_cmd::draft::{DraftParse, LaunchDraft, quote_word};
 
 use super::Mode;
 use super::launch::{
@@ -1187,7 +1187,11 @@ impl PaletteState {
             let picker = build_picker_view(ctx, active);
             let raw = self.query.strip_prefix('+').unwrap_or("");
             let preview_raw = if active.kind.is_text() {
-                apply_text_field_to_query(raw, active.kind, &active.text)
+                if active.touched {
+                    apply_text_field_to_query(raw, active.kind, &active.text)
+                } else {
+                    raw.to_owned()
+                }
             } else if let Some(choice) = picker.selected_choice() {
                 apply_choice_to_query(raw, ctx, choice).0
             } else {
@@ -1415,8 +1419,28 @@ impl PaletteState {
             return;
         };
         let initial_text = match kind {
-            FormField::Name => base.summary.name.clone().unwrap_or_default(),
-            FormField::Prompt => base.summary.prompt.clone().unwrap_or_default(),
+            FormField::Name => base
+                .summary
+                .name
+                .clone()
+                .or_else(|| {
+                    base.block
+                        .is_some()
+                        .then(|| self.seed_text_field_from_blocked_query(&entries, kind))
+                        .flatten()
+                })
+                .unwrap_or_default(),
+            FormField::Prompt => base
+                .summary
+                .prompt
+                .clone()
+                .or_else(|| {
+                    base.block
+                        .is_some()
+                        .then(|| self.seed_text_field_from_blocked_query(&entries, kind))
+                        .flatten()
+                })
+                .unwrap_or_default(),
             _ => String::new(),
         };
         let mut active = ActiveField {
@@ -1445,13 +1469,7 @@ impl PaletteState {
 
     fn commit_raw_query(&mut self, updated_raw: String, removal_notice: Option<Notice>) {
         let new_query = format!("+{updated_raw}");
-        let old_cursor = self.cursor;
-        let old_len = self.query.len();
-        let mut new_cursor = if old_cursor >= old_len {
-            new_query.len()
-        } else {
-            old_cursor.min(new_query.len())
-        };
+        let mut new_cursor = self.cursor.min(new_query.len());
         while new_cursor > 0 && !new_query.is_char_boundary(new_cursor) {
             new_cursor -= 1;
         }
@@ -1481,10 +1499,42 @@ impl PaletteState {
         true
     }
 
+    fn seed_text_field_from_blocked_query(
+        &self,
+        entries: &[Entry],
+        kind: FormField,
+    ) -> Option<String> {
+        let profile = self.selected_new_row(entries)?.profile();
+        let raw = self.query.strip_prefix('+')?;
+        let (_, rest) = split_new_query(raw);
+        let (prefix, _) = rest.trim_end().rsplit_once(char::is_whitespace)?;
+        let prefix = prefix.trim_end();
+        if prefix.is_empty() {
+            return None;
+        }
+        let parse_input = format!("{} {prefix}", quote_word(&profile.name));
+        let parsed = match self.draft_parser.as_ref() {
+            Some(parser) => parser(&parse_input),
+            None => LaunchDraft::parse(&parse_input),
+        };
+        let DraftParse::Ready(draft) = parsed else {
+            return None;
+        };
+        let slots = draft.slots();
+        match kind {
+            FormField::Name => slots.name.map(str::to_owned),
+            FormField::Prompt => slots.prompt.map(str::to_owned),
+            _ => None,
+        }
+    }
+
     fn commit_active_text_field(&mut self) {
         let Some(active) = self.field.as_ref() else {
             return;
         };
+        if !active.touched {
+            return;
+        }
         let raw = self.query.strip_prefix('+').unwrap_or("");
         let updated_raw = apply_text_field_to_query(raw, active.kind, &active.text);
         self.commit_raw_query(updated_raw, None);
@@ -1594,15 +1644,20 @@ impl PaletteState {
                     }
                 }
                 (KeyCode::Backspace, _) => {
-                    if let Some(active) = self.field.as_mut() {
-                        active.text.pop();
+                    if let Some(active) = self.field.as_mut()
+                        && active.text.pop().is_some()
+                    {
+                        active.touched = true;
                     }
                     self.notice = None;
                     KeyOutcome::Continue
                 }
                 (KeyCode::Char('u'), mods) if mods.contains(KeyModifiers::CONTROL) => {
-                    if let Some(active) = self.field.as_mut() {
+                    if let Some(active) = self.field.as_mut()
+                        && !active.text.is_empty()
+                    {
                         active.text.clear();
+                        active.touched = true;
                     }
                     self.notice = None;
                     KeyOutcome::Continue
@@ -1612,6 +1667,7 @@ impl PaletteState {
                 {
                     if let Some(active) = self.field.as_mut() {
                         active.text.push(ch);
+                        active.touched = true;
                     }
                     self.notice = None;
                     KeyOutcome::Continue
