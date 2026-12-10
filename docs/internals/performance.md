@@ -149,7 +149,7 @@ The choreography and write classes are [store.md → The write path](./store.md#
 | Operation | Cost | Bound |
 | --- | --- | --- |
 | Sidebar observer | One O(rows) signature pass per committed fold, microseconds | Pure detection at every renderer's fold commit point. The host writes observer records and adds one cross-check pass per `OBSERVE_CROSSCHECK_TTL` (5 s), with per-row process probes on the [hibernated cadence](./sidebar/state.md#cadences) ([diagnostics.md](./diagnostics.md#the-frame-stream-observer)) |
-| Tick meter | Six relaxed counter loads and two clock reads per metered tick | Healthy ticks do no file IO and spawn nothing |
+| Tick meter | Six relaxed counter loads and two clock reads per metered tick, plus two spawn loads and two clock reads per named cache-refresh step | Healthy ticks do no file IO, allocate nothing for step accounting in steady state, and spawn nothing |
 | Sidebar heartbeat | Temp file plus atomic rename on creation or claim change; pathname mtime update otherwise | Each attachment renews every `HEARTBEAT_WRITE_INTERVAL` (2 s), inside the 5 s liveness TTL. A deleted record is republished in full; other failures retry without advancing the success stamp |
 | Room read marks | One stat-keyed parse per thread per record change | Full atomic-file identity of `live/read-marks/marks.json`. Pane sweeps read the current record, never an older shared cut |
 | Codex session index | One `stat()` of `session_index.jsonl` per live Codex session per refresh; one full parse per index change per process | Full file identity (length, mtime, device, inode): appends grow the file and thread deletes rewrite it ([adapter_codex.md](./agents/adapter_codex.md)) |
@@ -402,7 +402,7 @@ The fetch worker and the cache refresher each meter their ticks against budgets 
 
 Byte and spawn limits are absolute because they describe the shape of a storm, not a cadence. Fork and byte counts are attributed to the loop that caused them, so the two metered loops do not charge each other.
 
-Five consecutive over-budget ticks (`TICK_BUDGET_BREACH_TICKS`) write a `tick_budget_breach` diagnostic ([diagnostics.md](./diagnostics.md)) and emit one `warn!` through the observability bridge. The same streak window filters recovery, so one cheap tick inside a saturated episode does not flap the record. A cache-refresh record also names which refresh step the spawns came from (`spawns_by_step`), so a spawn breach points at a lane instead of at the pass. The meter only observes, and the tick's work proceeds unchanged.
+Five consecutive over-budget ticks (`TICK_BUDGET_BREACH_TICKS`) write a `tick_budget_breach` diagnostic ([diagnostics.md](./diagnostics.md)) and emit one `warn!` through the observability bridge. The same streak window filters recovery, so one cheap tick inside a saturated episode does not flap the record. A cache-refresh record also breaks down the worst-spawn pass (`spawns_by_step`) and the worst-wall pass (`wall_ms_by_step`, including each step's mux wait) by refresh step, so spawn and wall breaches point at a lane instead of at the pass. The meter only observes, and the tick's work proceeds unchanged.
 
 The budgets mirror the cost map. A change to the cost map revisits them in the same PR.
 

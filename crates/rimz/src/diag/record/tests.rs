@@ -688,6 +688,7 @@ fn tick_budget_breach(
         since_ms,
         recovered_after_ms,
         spawns_by_step: BTreeMap::new(),
+        wall_ms_by_step: BTreeMap::new(),
     }
 }
 
@@ -762,26 +763,68 @@ fn tick_budget_breach_deserializes_legacy_records_without_last_sample() {
             since_ms: 10,
             recovered_after_ms: None,
             spawns_by_step: BTreeMap::new(),
+            wall_ms_by_step: BTreeMap::new(),
         }
     );
 }
 
 #[test]
-fn tick_budget_breach_round_trips_spawns_by_step_and_omits_it_when_empty() {
+fn tick_budget_breach_round_trips_both_step_maps_and_omits_an_empty_one() {
     let mut event = tick_budget_breach(TickLoop::CacheRefresh, 10, None);
     let bare = serde_json::to_value(&event).expect("encode");
     assert!(bare.get("spawns_by_step").is_none());
+    assert!(bare.get("wall_ms_by_step").is_none());
 
     let DiagEvent::TickBudgetBreach { spawns_by_step, .. } = &mut event else {
         unreachable!("built as a breach");
     };
     *spawns_by_step = BTreeMap::from([("diff_stats".to_owned(), 40), ("other".to_owned(), 2)]);
-    let value = serde_json::to_value(&event).expect("encode");
+    let spawns_only = serde_json::to_value(&event).expect("encode");
     assert_eq!(
-        value["spawns_by_step"],
+        spawns_only["spawns_by_step"],
         serde_json::json!({"diff_stats": 40, "other": 2})
     );
-    let decoded: DiagEvent = serde_json::from_value(value).expect("decode");
+    assert!(spawns_only.get("wall_ms_by_step").is_none());
+    assert_eq!(
+        serde_json::from_value::<DiagEvent>(spawns_only).expect("decode"),
+        event
+    );
+
+    let DiagEvent::TickBudgetBreach {
+        spawns_by_step,
+        wall_ms_by_step,
+        ..
+    } = &mut event
+    else {
+        unreachable!("built as a breach");
+    };
+    spawns_by_step.clear();
+    *wall_ms_by_step = BTreeMap::from([("accounts".to_owned(), 11_400), ("other".to_owned(), 600)]);
+    let wall_only = serde_json::to_value(&event).expect("encode");
+    assert!(wall_only.get("spawns_by_step").is_none());
+    assert_eq!(
+        wall_only["wall_ms_by_step"],
+        serde_json::json!({"accounts": 11_400, "other": 600})
+    );
+    assert_eq!(
+        serde_json::from_value::<DiagEvent>(wall_only).expect("decode"),
+        event
+    );
+
+    let DiagEvent::TickBudgetBreach { spawns_by_step, .. } = &mut event else {
+        unreachable!("built as a breach");
+    };
+    *spawns_by_step = BTreeMap::from([("diff_stats".to_owned(), 40), ("other".to_owned(), 2)]);
+    let both = serde_json::to_value(&event).expect("encode");
+    assert_eq!(
+        both["spawns_by_step"],
+        serde_json::json!({"diff_stats": 40, "other": 2})
+    );
+    assert_eq!(
+        both["wall_ms_by_step"],
+        serde_json::json!({"accounts": 11_400, "other": 600})
+    );
+    let decoded: DiagEvent = serde_json::from_value(both).expect("decode");
     assert_eq!(decoded, event);
 }
 
@@ -1634,6 +1677,7 @@ fn summary_includes_frame_ref_and_tick_work() {
         since_ms: 10,
         recovered_after_ms: None,
         spawns_by_step: BTreeMap::new(),
+        wall_ms_by_step: BTreeMap::new(),
     }
     .summary();
     assert!(tick.contains("last 900ms (250ms mux)/1024B/1 spawns"));

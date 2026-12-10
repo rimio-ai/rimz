@@ -558,6 +558,11 @@ pub enum DiagEvent {
         /// `spawns`. Only the cache-refresh loop reports it.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         spawns_by_step: BTreeMap<String, u64>,
+        /// Wall time in milliseconds per refresh step for the streak's
+        /// worst-wall pass (each step's mux wait included); sums to `wall_ms`.
+        /// Only the cache-refresh loop reports it.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        wall_ms_by_step: BTreeMap<String, u64>,
     },
     FetchCycleStats {
         interval_ms: u64,

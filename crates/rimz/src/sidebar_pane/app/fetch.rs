@@ -15,7 +15,7 @@ use crate::ids::{PaneId, SidebarInstanceId};
 use crate::sidebar::consumer::RollupCursor;
 use crate::sidebar::enrich::WorkspaceSnapshot;
 use crate::sidebar::frame::PaneFrame;
-use crate::sidebar::meter::TickMeter;
+use crate::sidebar::meter::{PassSteps, TickMeter};
 use crate::sidebar::notify::{LinkAlert, LinkNotificationState, Notification, NotificationState};
 use crate::sidebar::produce::{HostInputs, PaneProducer};
 use crate::sidebar::timing::FOLD_FLOOR;
@@ -1838,7 +1838,7 @@ impl FetchWorker {
                         if let Some(event) = self.meter.finish(
                             tick,
                             crate::utils::time::unix_now_ms(),
-                            Default::default(),
+                            &PassSteps::default(),
                         ) {
                             crate::sidebar::meter::report(&self.diag, event);
                         }
