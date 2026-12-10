@@ -1477,7 +1477,7 @@ pub(super) fn show(mut args: ShowArgs, globals: &GlobalFlags) -> Result<()> {
         let capacity = list::capacity_waits(&records, id)
             .map(|(checkout, wait)| (checkout.to_path_buf(), wait))
             .collect();
-        let agents = list::RoomAgents::read(&paths);
+        let agents = step_agents_for(&paths, &records);
         let mut rows = list::WorkflowRunRow::for_show(
             &records,
             bound,
@@ -2309,17 +2309,31 @@ fn workflow_log_runs(
         .filter_map(|fire| fire.run_id.as_deref())
         .chain(blockers)
         .collect::<std::collections::BTreeSet<_>>();
-    let agents = list::RoomAgents::read(paths);
-    let mut rows = rimz::store::workflow_run::list(paths)
+    let records = rimz::store::workflow_run::list(paths)
         .unwrap_or_default()
-        .iter()
+        .into_iter()
         .filter(|record| named.contains(record.id.as_str()))
-        .map(|record| {
-            list::WorkflowRunRow::of_record(record, &agents.step_agents(), Timestamp::now())
-        })
+        .collect::<Vec<_>>();
+    let agents = step_agents_for(paths, &records);
+    let step_agents = agents.step_agents();
+    let now = Timestamp::now();
+    let mut rows = records
+        .iter()
+        .map(|record| list::WorkflowRunRow::of_record(record, &step_agents, now))
         .collect::<Vec<_>>();
     name_workflow_runs(&mut rows, root, globals);
     rows
+}
+
+fn step_agents_for(
+    paths: &StatePaths,
+    records: &[rimz::store::workflow_run::Record],
+) -> attention::RoomStepAgents {
+    if records.iter().any(|record| record.ended.is_none()) {
+        attention::RoomStepAgents::read(paths)
+    } else {
+        attention::RoomStepAgents::default()
+    }
 }
 
 /// The workflow runs of the room at `root`, listed once for every reader of the command.
