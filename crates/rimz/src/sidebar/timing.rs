@@ -103,8 +103,7 @@ pub(crate) const EVENT_PANE_TTL: Duration = Duration::from_secs(10);
 /// under `PRESENCE_PIPE_TIMEOUT` (`mux/zellij.rs`) and then waits up to this
 /// bound for a fresh cache, so a dead or muted plugin with clients attached
 /// stalls the room's shared fetch worker for up to `PRESENCE_PIPE_TIMEOUT` plus
-/// `TOPOLOGY_VERIFY_TIMEOUT` rather than
-/// [`COMMAND_TIMEOUT`](crate::mux::COMMAND_TIMEOUT).
+/// `TOPOLOGY_VERIFY_TIMEOUT` rather than `COMMAND_TIMEOUT`.
 pub(super) const TOPOLOGY_VERIFY_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Longest a published pane frame's focus holds a finished subagent's pane open.
