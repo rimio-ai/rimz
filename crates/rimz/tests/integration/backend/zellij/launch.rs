@@ -552,10 +552,13 @@ fn ensure_clean_session_births_resume_panes_under_the_pane_pin() {
 }
 
 /// Resume confirmation observes a session no client ever attached to: a
-/// planned tab is open only when its own tab holds its panes beside the sidebar.
+/// planned tab is open only when its own tab holds its panes beside the sidebar,
+/// and same-named tabs confirm all-or-nothing per name group while recording
+/// owners for every confirmed tab and focusing the first planned tab on attach.
 #[test]
 fn confirm_resume_tabs_reports_each_planned_tab_of_a_clientless_birth() {
     use rimz::mux::ResumeTabUnconfirmed;
+    use std::collections::{BTreeMap, BTreeSet};
 
     require_zellij!();
 
@@ -564,9 +567,17 @@ fn confirm_resume_tabs_reports_each_planned_tab_of_a_clientless_birth() {
     let name = room.name().to_owned();
     let cwd = TempDir::new().expect("cwd tempdir");
     let work = TempDir::new().expect("resume cwd");
-    let (_stub_dir, stub) = sidebar_command_stub();
+    let (_stub_dir, stub) = sidebar_stub_alive_for(600);
+    let coders: Vec<_> = (0..4)
+        .map(|index| {
+            super::super::one_pane_resume_tab(work.path(), "coder", &format!("coder-{index}"))
+        })
+        .collect();
     let seeded = super::super::identity_marker_tab(work.path(), "seeded", &[2]);
     let thin = super::super::identity_marker_tab(work.path(), "thin", &[1]);
+    let mut planned = coders.clone();
+    planned.push(seeded.clone());
+    planned.push(thin.clone());
     let workspace_id = WorkspaceId::from_project_root(Path::new("/tmp/rimz-resumeconfirm"));
     let opts = SidebarPaneOptions {
         runtime: rimz::RuntimePaths::for_state_under(
@@ -588,7 +599,7 @@ fn confirm_resume_tabs_reports_each_planned_tab_of_a_clientless_birth() {
         rimz_bin: stub,
         pristine_birth: false,
         config: rimz::config::MultiplexerConfig::default(),
-        resume_tabs: vec![seeded.clone(), thin.clone()],
+        resume_tabs: planned.clone(),
         refresh_ms: None,
     };
     let backend = ZellijBackend::with_runtime_dir(xdg);
@@ -618,6 +629,60 @@ fn confirm_resume_tabs_reports_each_planned_tab_of_a_clientless_birth() {
         "session birth clears old ids"
     );
     let panes = expect_list_panes(xdg, &name);
+    let mut coder_tabs: BTreeMap<u64, Vec<_>> = BTreeMap::new();
+    for pane in panes
+        .panes
+        .iter()
+        .filter(|pane| pane.is_live_terminal() && pane.tab_name.as_deref() == Some("coder"))
+    {
+        coder_tabs.entry(pane.tab_id).or_default().push(pane);
+    }
+    assert_eq!(
+        coder_tabs.len(),
+        4,
+        "expected four distinct coder tabs, got {panes:#?}",
+    );
+    let mut observed_titles = BTreeSet::new();
+    let mut first_coder_pane = None;
+    for (tab_id, tab_panes) in &coder_tabs {
+        assert_eq!(
+            tab_panes.iter().filter(|pane| pane.is_sidebar()).count(),
+            1,
+            "coder tab {tab_id} should carry one sidebar: {tab_panes:#?}",
+        );
+        let work_panes: Vec<_> = tab_panes.iter().filter(|pane| !pane.is_sidebar()).collect();
+        assert_eq!(
+            work_panes.len(),
+            1,
+            "coder tab {tab_id} should carry one work pane: {tab_panes:#?}",
+        );
+        let work_pane = work_panes[0];
+        let pane_id = PaneId::from_parts(MuxName::Zellij, format!("terminal_{}", work_pane.id));
+        if work_pane.title.as_deref() == Some("coder-0") {
+            first_coder_pane = Some(pane_id.clone());
+        }
+        if let Some(title) = work_pane.title.as_deref() {
+            observed_titles.insert(title.to_owned());
+        }
+        assert_eq!(
+            file["tabs"][tab_id.to_string()]["base"],
+            "coder",
+            "coder tab {tab_id} owner base in {file}",
+        );
+        assert_eq!(
+            file["tabs"][tab_id.to_string()]["founders"],
+            serde_json::json!([pane_id]),
+            "coder tab {tab_id} owner founders in {file}",
+        );
+    }
+    assert_eq!(
+        observed_titles,
+        ["coder-0", "coder-1", "coder-2", "coder-3"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>(),
+        "every planned namesake opened its own distinct pane",
+    );
     for (tab, count) in [(&seeded, 2), (&thin, 1)] {
         let label = tab.label.as_str();
         let tab = panes
@@ -636,23 +701,188 @@ fn confirm_resume_tabs_reports_each_planned_tab_of_a_clientless_birth() {
     }
 
     assert_eq!(
-        backend.confirm_resume_tabs(&name, &[seeded.clone(), thin]),
-        [Ok(()), Ok(())]
+        backend.confirm_resume_tabs(&name, &planned),
+        vec![Ok(()); planned.len()],
+        "every seeded namesake, seeded, and thin tab confirms",
+    );
+    let mut five_coders = coders;
+    five_coders.push(super::super::one_pane_resume_tab(
+        work.path(),
+        "coder",
+        "coder-4",
+    ));
+    assert_eq!(
+        backend.confirm_resume_tabs(&name, &five_coders),
+        vec![
+            Err(ResumeTabUnconfirmed::IncompleteNamesakes {
+                opened: 4,
+                planned: 5
+            });
+            5
+        ],
+        "a short namesake group leaves every plan of that name unconfirmed",
     );
     let absent = super::super::identity_marker_tab(work.path(), "absent", &[1]);
     let wider = super::super::identity_marker_tab(work.path(), "thin", &[2]);
     assert_eq!(
         backend.confirm_resume_tabs(&name, &[seeded.clone(), absent, seeded, wider]),
         [
-            Ok(()),
+            Err(ResumeTabUnconfirmed::IncompleteNamesakes {
+                opened: 1,
+                planned: 2
+            }),
             Err(ResumeTabUnconfirmed::Absent),
-            // One live tab answers for one planned tab.
-            Err(ResumeTabUnconfirmed::Absent),
+            // One live tab cannot confirm a two-plan name group.
+            Err(ResumeTabUnconfirmed::IncompleteNamesakes {
+                opened: 1,
+                planned: 2
+            }),
             Err(ResumeTabUnconfirmed::ShortOfPanes {
                 found: 1,
                 planned: 2
             }),
         ]
+    );
+
+    let first_coder_pane = first_coder_pane.expect("first planned coder-0 work pane");
+    let client = AttachedClient::attach(&room, 160, 40);
+    client.wait_until_focused(&first_coder_pane, "first planned namesake resume tab");
+}
+
+#[test]
+fn birth_records_tab_owners_for_surviving_namesakes_in_a_short_group() {
+    use rimz::mux::{LayoutColumn, LayoutPanes, PaneCmd, ResumeTab, ResumeTabUnconfirmed};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    require_zellij!();
+
+    let room = LiveZellijSession::new("shortowner");
+    let xdg = room.path();
+    let name = room.name().to_owned();
+    let cwd = TempDir::new().expect("cwd tempdir");
+    let work = TempDir::new().expect("resume cwd");
+
+    let (_stub_dir, stub) = sidebar_stub_alive_for(600);
+    let mut planned: Vec<_> = (0..2)
+        .map(|index| {
+            super::super::one_pane_resume_tab(work.path(), "coder", &format!("coder-{index}"))
+        })
+        .collect();
+    // Third namesake writes a byte and exits nonzero so `close_on_exit true`
+    // wakes Zellij's PTY reader and removes the pane before confirmation runs,
+    // leaving the `"coder"` group short while the other two tabs open whole.
+    planned.push(ResumeTab {
+        label: "coder".to_owned(),
+        cwd: work.path().to_path_buf(),
+        env: BTreeMap::new(),
+        layout: LayoutPanes {
+            columns: vec![LayoutColumn {
+                panes: vec![PaneCmd {
+                    argv: vec![
+                        "sh".to_owned(),
+                        "-c".to_owned(),
+                        "echo bye; exit 7".to_owned(),
+                    ],
+                    name: Some("coder-exited".to_owned().into()),
+                }],
+                stacked: false,
+            }],
+            focused_pane: 0,
+        },
+    });
+    let workspace_id = WorkspaceId::from_project_root(Path::new("/tmp/rimz-shortowner"));
+    let opts = SidebarPaneOptions {
+        runtime: rimz::RuntimePaths::for_state_under(
+            &rimz::StatePaths::under(workspace_id.clone(), cwd.path()).expect("fixture state"),
+            cwd.path(),
+        ),
+        session_name: name.clone(),
+        workspace_id,
+        project_root: cwd.path().to_path_buf(),
+        extra_env: Default::default(),
+        cwd: cwd.path().to_path_buf(),
+        target: rimz::mux::SidebarTarget {
+            share: rimz::mux::WidthPermille::from_percent(25),
+            max_cols: std::num::NonZeroU16::new(30).expect("nonzero test width"),
+            pinned: false,
+        },
+        max_percent: 50,
+        detected_view_size: None,
+        rimz_bin: stub,
+        pristine_birth: false,
+        config: rimz::config::MultiplexerConfig::default(),
+        resume_tabs: planned.clone(),
+        refresh_ms: None,
+    };
+    let backend = ZellijBackend::with_runtime_dir(xdg);
+    publish_room_bin(xdg, &opts);
+    let runtime = rimz::RuntimePaths::under(opts.workspace_id.clone(), xdg).unwrap();
+    runtime.ensure_dirs().unwrap();
+    assert_eq!(
+        backend
+            .ensure_clean_session(&opts, &[])
+            .expect("ensure_clean_session births the room with a short namesake group"),
+        SessionHealth::Reborn,
+    );
+
+    let panes = expect_list_panes(xdg, &name);
+    assert_eq!(
+        backend.confirm_resume_tabs(&name, &planned),
+        vec![
+            Err(ResumeTabUnconfirmed::IncompleteNamesakes {
+                opened: 2,
+                planned: 3
+            });
+            3
+        ],
+        "short namesake group must remain unconfirmed for pending recovery; panes: {panes:#?}",
+    );
+    let mut surviving: BTreeMap<u64, Vec<_>> = BTreeMap::new();
+    for pane in panes.panes.iter().filter(|pane| {
+        pane.is_live_terminal() && !pane.is_sidebar() && pane.tab_name.as_deref() == Some("coder")
+    }) {
+        surviving.entry(pane.tab_id).or_default().push(pane);
+    }
+    assert_eq!(
+        surviving.len(),
+        2,
+        "expected two surviving coder tabs with live work panes, got {panes:#?}",
+    );
+
+    let owner_path = runtime.lane_path("tab-owners.json");
+    let file: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&owner_path).unwrap_or_else(|err| {
+            panic!(
+                "expected tab-owners.json at {}: {err}",
+                owner_path.display()
+            )
+        }))
+        .expect("tab-owners JSON");
+    let mut observed_titles = BTreeSet::new();
+    for (tab_id, tab_panes) in &surviving {
+        assert_eq!(tab_panes.len(), 1, "tab {tab_id}: {tab_panes:#?}");
+        let work_pane = tab_panes[0];
+        let pane_id = PaneId::from_parts(MuxName::Zellij, format!("terminal_{}", work_pane.id));
+        if let Some(title) = work_pane.title.as_deref() {
+            observed_titles.insert(title.to_owned());
+        }
+        assert_eq!(
+            file["tabs"][tab_id.to_string()]["base"],
+            "coder",
+            "surviving coder tab {tab_id} must carry an owner record in {file}",
+        );
+        assert_eq!(
+            file["tabs"][tab_id.to_string()]["founders"],
+            serde_json::json!([pane_id]),
+            "surviving coder tab {tab_id} must record its work pane as founder in {file}",
+        );
+    }
+    assert_eq!(
+        observed_titles,
+        ["coder-0", "coder-1"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>(),
     );
 }
 
