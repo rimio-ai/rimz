@@ -1,10 +1,3 @@
-//! Thread-local producer lane tags plus lane-scoped observability counters.
-//!
-//! The global counters in hot-path test seams stay process-wide for perf gates.
-//! The sidebar tick meter reads these lane counters so concurrent fetch and
-//! cache-refresh work does not attribute one lane's forks or store reads to
-//! the other's tick.
-
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 

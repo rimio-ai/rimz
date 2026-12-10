@@ -1,10 +1,3 @@
-//! AF_UNIX socket path budgeting shared by every RimZ socket surface.
-//!
-//! The OS limit includes the trailing NUL byte. Public headroom values in this
-//! module therefore report bytes-used including that terminator, while
-//! `path_len` reports the path bytes themselves for callers that need to match
-//! backend diagnostics.
-
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "macos")]
@@ -12,11 +5,6 @@ pub(crate) const AF_UNIX_PATH_LIMIT: usize = 104;
 #[cfg(not(target_os = "macos"))]
 pub(crate) const AF_UNIX_PATH_LIMIT: usize = 108;
 
-/// The longest socket file name RimZ binds under a socket directory.
-///
-/// A change here moves the socket budget for every fixture that binds under
-/// `tempfile::tempdir()`; grep `tempdir()` callers that reach
-/// `validate_socket_path` and give them a short root before running the gate.
 const LONGEST_SOCKET_FILENAME: &str = "host.123456789012.wake.sock";
 pub const XDG_REMEDY: &str = "export XDG_RUNTIME_DIR=/tmp/rimz-$(id -u)";
 
@@ -87,7 +75,6 @@ pub(crate) fn validate_socket_path(path: &Path) -> Result<(), SocketPathTooLong>
     Ok(())
 }
 
-/// Removes an owned socket path when its server stops.
 #[must_use = "keep the guard alive while the socket is bound"]
 pub(crate) struct SocketGuard {
     path: PathBuf,

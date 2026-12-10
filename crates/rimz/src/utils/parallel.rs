@@ -1,5 +1,3 @@
-//! Bounded, ordered fan-out for independent work, preserving lane attribution.
-
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 

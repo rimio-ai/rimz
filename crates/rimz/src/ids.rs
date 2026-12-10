@@ -1,12 +1,3 @@
-//! Strongly-typed identifiers.
-//!
-//! Every ID that travels through the store, the host's room socket, or the agent
-//! hook protocol is a newtype. RimZ-minted long IDs (`RunId`, `EventId`,
-//! `SidebarInstanceId`) use UUIDv7, while message IDs use a shorter
-//! time-sortable token. IDs derived from external truth (`WorkspaceId`,
-//! `PaneId`) keep their natural shape. Shared classification enums (`MuxName`,
-//! `ViewKind`, `LinkTier`, `HoldKind`) travel beside them.
-
 use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
@@ -15,7 +6,6 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-/// Multiplexer backend selector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MuxName {
@@ -31,8 +21,6 @@ impl MuxName {
         }
     }
 
-    /// The other backend. A path's room is single-backend; this names the
-    /// rival to probe for a live session before a new-room birth.
     pub const fn other(self) -> Self {
         match self {
             Self::Zellij => Self::Tmux,
@@ -63,7 +51,6 @@ impl FromStr for MuxName {
     }
 }
 
-/// Backend-native identity for one attached multiplexer client.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "mux", content = "id", rename_all = "snake_case")]
 pub enum MuxClientId {
@@ -71,7 +58,6 @@ pub enum MuxClientId {
     Zellij(u32),
 }
 
-/// Whether a view is a Zellij tab or a tmux window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ViewKind {
@@ -79,7 +65,6 @@ pub enum ViewKind {
     Window,
 }
 
-/// Link-health tier for notifications, diagnostics, and CLI health output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LinkTier {
@@ -88,7 +73,6 @@ pub enum LinkTier {
     Bad,
 }
 
-/// Why an automated start is held by the throttle.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum HoldKind {
@@ -112,10 +96,6 @@ impl HoldKind {
     }
 }
 
-/// Multiplexer view identifier: Zellij tab id or tmux window id.
-///
-/// View ids are backend-owned opaque grouping keys. They are distinct from
-/// display names: `tab_15` and a tab named "Tab #15" are unrelated values.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ViewId(String);
@@ -154,18 +134,11 @@ impl InvalidId {
     }
 }
 
-/// `ws_<24 hex chars>` — SHA-256-of-canonical-project-root.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct WorkspaceId(String);
 
 impl WorkspaceId {
-    /// Hash an absolute, canonical project root into its workspace identity.
-    ///
-    /// The caller resolves the root first — [`crate::workspace`] is the one
-    /// path that does so. An empty or relative root would hash to a single
-    /// shared identity and collapse unrelated projects into one store, so
-    /// debug builds assert the precondition rather than mint that collision.
     pub fn from_project_root(project_root: &Path) -> Self {
         debug_assert!(
             project_root.is_absolute(),
@@ -178,7 +151,6 @@ impl WorkspaceId {
         Self(format!("ws_{}", &hash[..24]))
     }
 
-    /// Parse a canonical workspace identifier.
     pub fn parse(value: &str) -> Result<Self, InvalidId> {
         let invalid =
             || InvalidId::new("workspace id", value, "`ws_` followed by 24 hex characters");
@@ -195,7 +167,6 @@ impl WorkspaceId {
         &self.0
     }
 
-    /// The 24 hex digits after `ws_`.
     pub(crate) fn hex(&self) -> &str {
         &self.0[3..]
     }
@@ -215,15 +186,9 @@ impl FromStr for WorkspaceId {
     }
 }
 
-/// Minimum hex digits a workspace directory name carries.
 pub(crate) const WORKSPACE_DIR_HEX_MIN: usize = 4;
 const WORKSPACE_ID_HEX_LEN: usize = 24;
 
-/// A workspace directory name, `<slug>-<hex>`: a basename slug plus an
-/// even-length prefix (at least four digits) of its [`WorkspaceId`] hex.
-///
-/// The name is a location, never an identity: two workspaces may share a
-/// prefix, and `workspace.json` inside the directory names the full id.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct WorkspaceDirName {
     name: String,
@@ -231,7 +196,6 @@ pub struct WorkspaceDirName {
 }
 
 impl WorkspaceDirName {
-    /// Parse `<slug>-<hex>`, split at the last `-`.
     pub fn parse(value: &str) -> Option<Self> {
         let (slug, hex) = value.rsplit_once('-')?;
         let hex_ok = hex.len() >= WORKSPACE_DIR_HEX_MIN
@@ -249,8 +213,6 @@ impl WorkspaceDirName {
         })
     }
 
-    /// Name `workspace_id` with `slug` and the first `hex_len` id hex digits,
-    /// clamped to an even length between the minimum and the full id.
     pub(crate) fn mint(slug: &str, workspace_id: &WorkspaceId, hex_len: usize) -> Self {
         let hex_len = hex_len.clamp(WORKSPACE_DIR_HEX_MIN, WORKSPACE_ID_HEX_LEN) & !1;
         let slug = if slug.is_empty() { "root" } else { slug };
@@ -260,14 +222,10 @@ impl WorkspaceDirName {
         }
     }
 
-    /// The name for a workspace located without its project root: the full id
-    /// hex under the `ws` slug, so it can never shadow a minted neighbour.
     pub(crate) fn fallback(workspace_id: &WorkspaceId) -> Self {
         Self::mint("ws", workspace_id, WORKSPACE_ID_HEX_LEN)
     }
 
-    /// The slug for a project root's basename, at most `max` characters:
-    /// ASCII alphanumerics and `_` kept, every other run collapsed to one `-`.
     pub(crate) fn basename_slug(project_root: &Path, max: usize) -> String {
         let basename = project_root
             .file_name()
@@ -293,8 +251,6 @@ impl WorkspaceDirName {
         }
     }
 
-    /// Whether this name's hex is a prefix of `workspace_id`, making the
-    /// directory a candidate location for it.
     pub(crate) fn may_name(&self, workspace_id: &WorkspaceId) -> bool {
         workspace_id.hex().starts_with(self.hex())
     }
@@ -314,10 +270,6 @@ impl fmt::Display for WorkspaceDirName {
     }
 }
 
-/// A configured team in one room lane, rendered as `team#lane`.
-///
-/// A seat with no lane name at all is the `external` instance, which the
-/// string form spells `team#external`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct TeamInstanceId {
@@ -330,12 +282,8 @@ pub struct TeamInstanceId {
 pub struct InvalidTeamInstanceId(String);
 
 impl TeamInstanceId {
-    /// How the string form spells the instance of a seat without a lane.
     const EXTERNAL: &'static str = "external";
 
-    /// `team`'s instance in `lane`, or its `external` instance without one.
-    /// A lane named `external` shares the string form of the lane-less
-    /// instance, so it is that instance.
     pub fn new(team: &str, lane: Option<LaneName>) -> Result<Self, InvalidTeamInstanceId> {
         if team.is_empty() || team.contains('#') || team.chars().any(char::is_whitespace) {
             let lane = lane.as_ref().map_or(Self::EXTERNAL, LaneName::as_str);
@@ -355,13 +303,10 @@ impl TeamInstanceId {
         self.lane.as_ref()
     }
 
-    /// The part after `#`: the lane name, or `external`.
     pub fn lane_text(&self) -> &str {
         self.lane.as_ref().map_or(Self::EXTERNAL, LaneName::as_str)
     }
 
-    /// Decode a stored instance; a lane part that is no lane name is read
-    /// through [`LaneName::dashed`], as an older binary may have written one.
     fn decode(value: &str, lenient: bool) -> Result<Self, InvalidTeamInstanceId> {
         let invalid = || InvalidTeamInstanceId(value.to_owned());
         let (team, lane) = value.split_once('#').ok_or_else(invalid)?;
@@ -405,26 +350,17 @@ impl fmt::Display for TeamInstanceId {
     }
 }
 
-/// A lane's name: any non-empty text without `#` or whitespace.
-///
-/// Every lane a launch names is flat ([`LaneName::is_flat`]), but the grammar
-/// stays wide: a record an older binary wrote may carry a name outside the flat
-/// set (it decodes through [`LaneName::dashed`]), and a checkout's own lane
-/// takes its directory's name, which may hold `.`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct LaneName(String);
 
-/// A lane or lane name that does not decode.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct InvalidLane(String);
 
 impl LaneName {
-    /// Trunk's own lane's name.
     pub const TRUNK: &'static str = "root";
 
-    /// Trunk's own lane's name, as a lane name.
     pub fn trunk() -> Self {
         Self(Self::TRUNK.to_owned())
     }
@@ -433,8 +369,6 @@ impl LaneName {
         &self.0
     }
 
-    /// `raw` made a lane name: each whitespace character and `#` becomes `-`,
-    /// and empty text becomes `-`.
     pub fn dashed(raw: &str) -> Self {
         let dashed = raw.replace(|ch: char| ch.is_whitespace() || ch == '#', "-");
         Self(if dashed.is_empty() {
@@ -444,8 +378,6 @@ impl LaneName {
         })
     }
 
-    /// Whether `raw` is a flat name, as a typed `--channel` must be: non-empty
-    /// ASCII letters, digits, `_`, or `-`.
     pub fn is_flat(raw: &str) -> bool {
         !raw.is_empty()
             && raw
@@ -487,23 +419,14 @@ impl fmt::Display for LaneName {
     }
 }
 
-/// What a lane's home checkout is to the room.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum LaneHome {
-    /// The project checkout itself.
     Trunk,
-    /// A RimZ-managed worktree of the project.
     Worktree,
-    /// Any other directory.
     Foreign,
 }
 
-/// An agent's lane: a home checkout and an optional name.
-///
-/// Without a name it is the checkout's own lane; with one it is a named lane
-/// homed there. A fresh launch decides it once, the launch record stores it
-/// whole, and every relaunch copies it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "LaneWire", into = "LaneWire")]
 pub struct Lane {
@@ -549,7 +472,6 @@ impl From<Lane> for LaneWire {
 }
 
 impl Lane {
-    /// The own lane of the checkout at `path`.
     pub(crate) fn own(home: LaneHome, path: impl Into<String>) -> Self {
         Self {
             home,
@@ -558,7 +480,6 @@ impl Lane {
         }
     }
 
-    /// The named lane `name` homed at this lane's checkout.
     pub(crate) fn named(self, name: LaneName) -> Self {
         Self {
             name: Some(name),
@@ -570,7 +491,6 @@ impl Lane {
         self.home
     }
 
-    /// The home checkout's absolute path.
     pub fn path(&self) -> &str {
         &self.path
     }
@@ -579,23 +499,15 @@ impl Lane {
         self.name.as_ref()
     }
 
-    /// The home checkout's own lane.
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn own_lane(&self) -> Self {
         Self::own(self.home, self.path.clone())
     }
 
-    /// Trunk's own lane.
     pub fn is_trunk(&self) -> bool {
         self.home == LaneHome::Trunk && self.name.is_none()
     }
 
-    /// The name a launch pins and titles the lane with: `RIMZ_CHANNEL`, a tab
-    /// and a zone title (including a flat resume tab), and the row's `channel`
-    /// projection. A named lane and a worktree's own lane give their name;
-    /// trunk's and a foreign checkout's own lanes give none.
-    /// [`Lane::routing_name`] stays the lane's name everywhere a lane is
-    /// printed or matched.
     pub fn pin_name(&self) -> Option<LaneName> {
         match (&self.name, self.home) {
             (Some(name), _) => Some(name.clone()),
@@ -604,9 +516,6 @@ impl Lane {
         }
     }
 
-    /// The lane's one name, which every surface, comparison, key, and record
-    /// reads: the name, else `root` for trunk's own lane, else the home
-    /// directory's basename made a lane name.
     pub fn routing_name(&self) -> LaneName {
         match (&self.name, self.home) {
             (Some(name), _) => name.clone(),
@@ -617,11 +526,6 @@ impl Lane {
         }
     }
 
-    /// The lane a lane name read back at this lane's checkout means.
-    ///
-    /// A named lane stays as it is. No stamp, an empty one, or the checkout's
-    /// own lane's name is the own lane; any other stamp is a named lane of that
-    /// name homed here.
     pub fn adopt(self, stamp: Option<&str>) -> Self {
         if self.name.is_some() {
             return self;
@@ -643,8 +547,6 @@ impl Lane {
     }
 }
 
-/// Decode an optional lane, reading one that does not decode as absent so the
-/// record around it still decodes.
 pub(crate) fn deserialize_lane_lenient<'de, D>(deserializer: D) -> Result<Option<Lane>, D::Error>
 where
     D: Deserializer<'de>,
@@ -707,15 +609,7 @@ macro_rules! uuid_v7_id {
                 &self.0
             }
 
-            /// Last 12 hex chars of the UUID portion. Used to name AF_UNIX
-            /// sockets, where the platform path budget makes the full 32-char UUID
-            /// wasteful. The tail is the v7 UUID's random field, so two ids minted
-            /// in the same millisecond still differ — unlike the leading 48 bits,
-            /// which are the shared `now_v7` timestamp and would collide for
-            /// concurrent requests binding their own sockets.
             pub fn short(&self) -> &str {
-                // `new`/`parse` guarantee `<prefix>_<32 hex>`, so the last 12
-                // chars are always hex and this slice is always in bounds.
                 &self.0[self.0.len() - 12..]
             }
         }
@@ -765,8 +659,6 @@ uuid_v7_id!(
     "task"
 );
 
-/// One fire of a loop task: `fire_<the task's 32 hex>_<32 hex>`, so the stamp names its task
-/// with no lookup.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]
 pub struct FireId(String);
@@ -800,9 +692,7 @@ impl FireId {
         &self.0
     }
 
-    /// The task this fire belongs to.
     pub fn task(&self) -> TaskId {
-        // `new` and `parse` guarantee `fire_<32 hex>_<32 hex>`.
         TaskId(format!(
             "task_{}",
             &self.0[Self::PREFIX.len() + 1..Self::PREFIX.len() + 33]
@@ -821,12 +711,6 @@ validated_string_id!(FireId);
 uuid_v7_id!(EventId, "evt");
 uuid_v7_id!(SidebarInstanceId, "sb");
 
-/// Per-agent queued message identifier.
-///
-/// `msg_<16 base32hex chars>` encodes a 48-bit millisecond timestamp plus a
-/// 32-bit suffix seeded from UUIDv7 entropy and made process-monotonic. The
-/// fixed big-endian base32hex form preserves enqueue order in filenames while
-/// keeping command output compact.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]
 pub struct MessageId(String);
@@ -841,8 +725,6 @@ impl MessageId {
         Self(new_short_id(MESSAGE_ID_PREFIX))
     }
 
-    /// The one id of the message `key` names, ordered at `at`: a writer that delivers that
-    /// message again derives the same id, which the queue takes once.
     pub(crate) fn derived(at: jiff::Timestamp, key: &str) -> Self {
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(key.as_bytes());
@@ -853,8 +735,7 @@ impl MessageId {
     }
 
     pub(crate) fn successor(&self) -> Self {
-        // Constructors validate the 80-bit token; 48-bit milliseconds cannot wrap in the supported
-        // wall-clock range.
+        // Constructors validate the 16 base32hex digits, so this parse cannot fail.
         let value = u128::from_str_radix(&self.0[MESSAGE_ID_PREFIX.len()..], 32)
             .expect("MessageId contains 16 base32hex digits");
         Self(encode_short_id(MESSAGE_ID_PREFIX, value + 1))
@@ -874,13 +755,11 @@ impl MessageId {
         &self.0
     }
 
-    /// The form an agent reads: `msg_` and the last 8 characters of the stored token.
     pub fn shown(&self) -> String {
         shown_short_id(MESSAGE_ID_PREFIX, &self.0)
     }
 }
 
-/// A message id typed back: the stored `msg_` token or its [`MessageId::shown`] form.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessageToken(String);
 
@@ -894,8 +773,6 @@ impl MessageToken {
         .map(Self)
     }
 
-    /// The newest of `ids` this token names: a stored token names itself, a shown one every id
-    /// that ends in its 8 characters.
     pub fn newest<'a>(
         &self,
         ids: impl IntoIterator<Item = &'a MessageId>,
@@ -920,11 +797,6 @@ impl FromStr for MessageToken {
     }
 }
 
-/// Per-blocking-prompt identifier.
-///
-/// `ask_<16 base32hex chars>` has the same compact, time-sortable shape as a
-/// [`MessageId`]. It is minted when hook ingestion observes a blocking prompt
-/// and remains attached to that prompt until the lifecycle reducer clears it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]
 pub struct AskId(String);
@@ -950,13 +822,11 @@ impl AskId {
         &self.0
     }
 
-    /// The form an agent reads: `ask_` and the last 8 characters of the stored token.
     pub fn shown(&self) -> String {
         shown_short_id(ASK_ID_PREFIX, &self.0)
     }
 }
 
-/// An ask id typed back: the stored `ask_` token or its [`AskId::shown`] form.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AskToken(String);
 
@@ -970,7 +840,6 @@ impl AskToken {
         .map(Self)
     }
 
-    /// The newest of `ids` this token names, as [`MessageToken::newest`] reads one.
     pub fn newest<'a>(&self, ids: impl IntoIterator<Item = &'a AskId>) -> Option<&'a AskId> {
         ids.into_iter()
             .filter(|id| names_short_id(&self.0, &id.0))
@@ -1029,8 +898,6 @@ fn parse_short_token(
         .ok_or_else(|| InvalidId::new("id", value, expected))
 }
 
-/// Both carry the same prefix, so a stored token names only itself and a shown one every stored
-/// id that ends in its 8 characters.
 fn names_short_id(token: &str, stored: &str) -> bool {
     stored.ends_with(token.split_once('_').map_or(token, |(_, tail)| tail))
 }
@@ -1126,16 +993,6 @@ macro_rules! string_label_impls {
     };
 }
 
-/// Agent adapter kind label (`claude`, `codex`, `pi`).
-///
-/// An open set, deliberately: the registry
-/// ([`registry::all_definitions`](crate::agents::registry::all_definitions)) is the source of truth
-/// for *known* kinds — every dispatch resolves through it and an unknown kind
-/// degrades gracefully (skipped probe, title-cased panel) — while store
-/// replay and snapshot decode stay open so events from a removed adapter
-/// still fold and render. CLI boundaries validate by registry lookup
-/// (`find_definition`), which is where a typo dies; internally the kind is a
-/// label, so construction is unchecked.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct AgentKind(String);
@@ -1152,19 +1009,11 @@ impl AgentKind {
 
 string_label_impls!(AgentKind);
 
-/// Name of a provider login — the user-facing "account" of a provider kind.
-///
-/// A login is a standalone provider home: `default` is the provider's own
-/// native resolution and stores no path, every other name is a directory the
-/// user declared under `[accounts.<kind>.<name>]`. The grammar is deliberately
-/// narrow because the name appears in file names (`budget.account.<key>.json`)
-/// and in cache keys.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct LoginName(String);
 
 impl LoginName {
-    /// The provider's native home: selected when nothing else is, never declared.
     pub const DEFAULT: &'static str = "default";
 
     pub fn default_login() -> Self {
@@ -1228,18 +1077,12 @@ impl fmt::Display for LoginName {
     }
 }
 
-// Sound: `Ord`/`Eq`/`Hash` all delegate to the inner string, so a borrowed
-// `&str` keys sets and maps consistently.
 impl std::borrow::Borrow<str> for LoginName {
     fn borrow(&self) -> &str {
         &self.0
     }
 }
 
-/// A provider login across every kind: `<kind>@<name>`, e.g. `claude@work`.
-///
-/// This is the key user-scoped caches, the budget ledger and published spending
-/// windows are partitioned by, so the encoding is stable and round-trips.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct LoginKey {
@@ -1293,18 +1136,8 @@ impl fmt::Display for LoginKey {
     }
 }
 
-/// A room's defaults for future launches. A kind absent from the map defaults to `default`;
-/// existing sessions keep their own stamps.
 pub type RoomLogins = std::collections::BTreeMap<AgentKind, LoginName>;
 
-/// Agent-supplied session identifier — the `agent_id` half of the rollup key
-/// `(kind, agent_id)`.
-///
-/// Opaque by contract: each agent mints its own shape (Claude/Pi UUIDs, Codex
-/// thread ids), so the only structure RimZ can assume is "non-empty string",
-/// and the adapters enforce that at observation time. The newtype exists so a
-/// session id can never transpose with an [`AgentKind`] in a key or a
-/// signature.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct AgentSessionId(String);
@@ -1314,8 +1147,6 @@ impl AgentSessionId {
         &self.0
     }
 
-    /// A launch-time placeholder card, before a lazy agent publishes its real
-    /// session id.
     pub fn is_provisional(&self) -> bool {
         self.0.starts_with("launch_")
     }
@@ -1335,10 +1166,6 @@ impl From<&str> for AgentSessionId {
 
 string_label_impls!(AgentSessionId);
 
-/// Normalized pane identifier: `<mux>:<raw_pane_id>` (e.g. `zellij:terminal_3`).
-///
-/// Raw pane IDs stay inside backend adapters. This type is what travels in
-/// env vars and `rimz pane` CLI calls.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(transparent)]
 pub struct PaneId(String);
@@ -1348,7 +1175,6 @@ impl PaneId {
         Self(format!("{}:{}", mux.as_str(), raw.as_ref()))
     }
 
-    /// Parse a normalized pane identifier of the form `<mux>:<raw_pane_id>`.
     pub fn parse(value: &str) -> Result<Self, InvalidId> {
         let invalid = || InvalidId::new("pane id", value, "`<mux>:<raw_pane_id>`");
         let (head, tail) = value.split_once(':').ok_or_else(invalid)?;
@@ -1365,10 +1191,7 @@ impl PaneId {
         &self.0
     }
 
-    /// Multiplexer prefix this pane is scoped to.
     pub fn mux(&self) -> MuxName {
-        // Constructed only via `from_parts`/`parse`, both of which guarantee a
-        // valid prefix — the unwrap below cannot fire on a well-formed value.
         let (head, _) = self
             .0
             .split_once(':')
@@ -1377,7 +1200,6 @@ impl PaneId {
             .expect("PaneId invariant: prefix is a valid MuxName")
     }
 
-    /// Mux-native pane id (e.g. `terminal_3` for Zellij, `%3` for tmux).
     pub fn raw(&self) -> &str {
         let (_, tail) = self
             .0
@@ -1386,14 +1208,6 @@ impl PaneId {
         tail
     }
 
-    /// The pane's creation ordinal: the monotonic integer the mux assigns each pane
-    /// (`zellij:terminal_176` -> 176, `tmux:%3` -> 3), ascending in birth order. It is
-    /// the calm tiebreak — one signal both agents in a tab share, and the order the
-    /// mux itself lays panes out, so the sidebar tracks the pane order until the
-    /// panes are reordered. It replaces the former `pane_process_start`/`registered_at`
-    /// spawn key, which read a different clock for each agent (a derived process
-    /// start for one, hook registration for the other) and inverted co-launched
-    /// panes whenever the two sources disagreed.
     pub fn creation_ordinal(&self) -> Option<u64> {
         let raw = self.raw();
         let digits_start = raw
@@ -1409,7 +1223,6 @@ impl PaneId {
 
 validated_string_id!(PaneId);
 
-/// Focus-intent token minted by RimZ.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct FocusNonce(Uuid);
@@ -1426,9 +1239,6 @@ impl std::fmt::Display for FocusNonce {
     }
 }
 
-/// Decode a record's optional lane name without failing the record: an empty
-/// string is absent, and any other text an older binary stored is read through
-/// [`LaneName::dashed`]. Pair it with `#[serde(default)]`.
 pub(crate) fn lenient_lane_name<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<LaneName>, D::Error> {
@@ -1438,7 +1248,6 @@ pub(crate) fn lenient_lane_name<'de, D: Deserializer<'de>>(
         .map(|raw| LaneName::dashed(&raw)))
 }
 
-/// The worktree directory name a branch-style request maps to: `/` joins as `-`.
 pub(crate) fn dashed_name(raw: &str) -> String {
     raw.replace('/', "-")
 }

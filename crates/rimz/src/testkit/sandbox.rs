@@ -1,5 +1,3 @@
-//! Owner-death cleanup for integration-test process and filesystem namespaces.
-
 use std::ffi::OsStr;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -17,14 +15,12 @@ const RUNTIME_PREFIX: &str = "rr";
 const ZELLIJ_PREFIX: &str = "rz";
 pub const KEEP_ROOTS_BYTE: u8 = b'k';
 
-/// Roots whose environment values identify every process owned by one fixture.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct SandboxSpec {
     pub home_root: PathBuf,
     pub runtime_root: PathBuf,
 }
 
-/// Failure to allocate or arm a test sandbox.
 #[derive(Debug, thiserror::Error)]
 pub enum SandboxError {
     #[error("{action} `{path}`: {source}")]
@@ -40,11 +36,6 @@ pub enum SandboxError {
     Serialize(#[from] serde_json::Error),
 }
 
-/// Owns one fixture's cleanup lease and the independent process that reaps it.
-///
-/// The reaper's stdin is a keepalive: orderly drop and abrupt owner death both
-/// close it, so cleanup does not rely on this process reaching `Drop`. A byte
-/// written before the close asks the reaper to leave the roots on disk.
 pub struct TestSandbox {
     spec: SandboxSpec,
     reaper: Option<ReaperHandle>,
@@ -52,7 +43,6 @@ pub struct TestSandbox {
 }
 
 impl TestSandbox {
-    /// Arm cleanup for fixture-allocated roots before any child is spawned.
     pub fn arm(spec: SandboxSpec, reaper_bin: &Path) -> Result<Self, SandboxError> {
         validate(&spec)?;
         let reaper = Some(ReaperHandle::spawn(reaper_bin, &spec)?);
@@ -75,14 +65,12 @@ impl TestSandbox {
         &self.spec.runtime_root
     }
 
-    /// Stamp the identity roots onto a child that does not use the full Env builder.
     pub fn pin_identity(&self, command: &mut Command) {
         command
             .env("HOME", &self.spec.home_root)
             .env("XDG_RUNTIME_DIR", &self.spec.runtime_root);
     }
 
-    /// Reap the fixture's processes now and leave both roots on disk.
     pub fn reap_keeping_roots(mut self) {
         self.keep_roots = true;
     }
@@ -142,8 +130,6 @@ impl ReaperHandle {
             mut keepalive,
         } = self;
         if keep_roots {
-            // A reaper that already exited fails this write; its non-success
-            // status then sends the owner to the in-process fallback.
             let _ = keepalive.write_all(&[KEEP_ROOTS_BYTE]);
         }
         drop(keepalive);
@@ -164,7 +150,6 @@ impl ReaperHandle {
     }
 }
 
-/// Reject cleanup requests that do not name roots allocated by this fixture.
 pub fn validate(spec: &SandboxSpec) -> Result<(), SandboxError> {
     let temp_parent = canonical_or_owned(&std::env::temp_dir());
     validate_root(
@@ -221,7 +206,6 @@ fn validate_root(
     }
 }
 
-/// Tear down graceful mux endpoints, every marker-carrying process, then roots.
 pub fn cleanup(spec: &SandboxSpec) {
     if validate(spec).is_err() {
         return;
@@ -233,8 +217,6 @@ pub fn cleanup(spec: &SandboxSpec) {
     }
 }
 
-/// Tear down graceful mux endpoints and every marker-carrying process, leaving
-/// both roots on disk.
 pub fn reap(spec: &SandboxSpec) {
     if validate(spec).is_err() {
         return;
@@ -342,15 +324,8 @@ fn reap_sandbox_processes(spec: &SandboxSpec) {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn reap_sandbox_processes(_spec: &SandboxSpec) {
-    // Graceful endpoint teardown is portable; arbitrary descendant discovery
-    // relies on Linux `/proc/<pid>/environ`.
-}
+fn reap_sandbox_processes(_spec: &SandboxSpec) {}
 
-/// Marker-carrying processes currently owned by this sandbox. The other reaper,
-/// `xtask::sandbox::sandbox_processes`, finds processes by the same
-/// `/proc/<pid>/environ` match, so a race fix here checks that one's tests for
-/// the same read.
 #[cfg(target_os = "linux")]
 pub fn sandbox_processes(spec: &SandboxSpec) -> Vec<u32> {
     let Ok(entries) = std::fs::read_dir("/proc") else {

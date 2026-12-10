@@ -1,10 +1,3 @@
-//! Self-update mechanics.
-//!
-//! The CLI owns process I/O and presentation. This module owns install-origin
-//! detection, release download and verification, archive extraction, smoke
-//! testing, and atomic binary replacement so each filesystem step stays
-//! tempdir-testable.
-
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};

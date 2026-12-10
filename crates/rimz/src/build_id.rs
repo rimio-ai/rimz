@@ -1,45 +1,26 @@
-//! Build identity of the running executable.
-//!
-//! Durable sidebar artifacts are written by whichever process holds the role
-//! at the time, and across an upgrade old and new builds overlap inside one
-//! workspace. Stamping each published pane frame and diagnostic record with
-//! the writer's build id turns that overlap into recorded evidence. RimZ uses
-//! the linker build identity (`.note.gnu.build-id` on ELF, `LC_UUID` on
-//! Mach-O) and falls back to hashing the image bytes when the identity is not
-//! available.
-
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use sha2::{Digest, Sha256};
 
-/// Human-facing build version surfaced by CLI reports and sidebar heartbeats.
 pub const VERSION: &str = match option_env!("RIMZ_VERSION") {
     Some(version) => version,
     None => env!("CARGO_PKG_VERSION"),
 };
 
-/// Bytes of build identity RimZ stamps into runtime artifacts.
 const BUILD_ID_BYTES: usize = 6;
-/// Bytes of the image prefix scanned for the linker build id.
 const IMAGE_PREFIX_LEN: usize = 1 << 20;
 static BUILD_ID: OnceLock<Option<String>> = OnceLock::new();
 
-/// Build id of this process, computed once from the executable's linker
-/// identity; `None` when the binary cannot be read (for example replaced
-/// mid-upgrade before the re-exec lands).
 pub fn current() -> Option<&'static str> {
     BUILD_ID.get_or_init(compute).as_deref()
 }
 
-/// Return this process's build id only if a prior `warm` or [`current`] call
-/// has already computed it.
 pub fn current_if_ready() -> Option<&'static str> {
     BUILD_ID.get().and_then(Option::as_deref)
 }
 
-/// Start computing this process's build id on a background thread.
 pub(crate) fn warm() {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
@@ -53,9 +34,6 @@ fn compute() -> Option<String> {
     of_file(&running_image_path()?).ok()
 }
 
-/// Read the linker build identity at `path` into the short build id RimZ
-/// stamps into runtime artifacts. Hash the image bytes when the identity is not
-/// available.
 pub fn of_file(path: &Path) -> io::Result<String> {
     let mut file = std::fs::File::open(path)?;
     if let Some(id) = linked_build_id(&mut file)? {
@@ -65,7 +43,6 @@ pub fn of_file(path: &Path) -> io::Result<String> {
     hash_file(&mut file)
 }
 
-/// Read a build identity from an already-captured executable image.
 pub(crate) fn of_bytes(image: &[u8]) -> String {
     short_build_id(image).unwrap_or_else(|| {
         let digest = Sha256::digest(image);
