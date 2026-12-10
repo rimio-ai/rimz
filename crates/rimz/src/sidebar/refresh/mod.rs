@@ -44,6 +44,7 @@ pub mod usage;
 pub use accounts::{query_provider_accounts, read_provider_accounts};
 pub(super) use daemon_reap::read_codex_daemon_reap;
 pub use live_spend::apply_live_day_spend;
+pub use pr::{PrRefreshErr, refresh_pr_state};
 pub use sessions::{
     ForcedSessionRefresh, force_refresh_session_context,
     refresh_session_transcript_context_from_watch,
@@ -556,7 +557,9 @@ pub(super) fn refresh_heavy_lanes(
             seated.then_some(teams),
         )
     });
-    let pr_cache = steps.step("pr_states", || produce_pr_states(base, runtime, state));
+    let pr_cache = steps.step("pr_states", || {
+        produce_pr_states(base, runtime, config.sidebar.trunk.as_deref(), state)
+    });
     steps.step("trunk", || {
         trunk::produce_trunk_state(base, runtime, config.sidebar.trunk.as_deref())
     });

@@ -13,10 +13,10 @@ use std::process::Command;
 use std::time::Duration;
 
 use crate::RuntimePaths;
-use crate::disk::single_flight::{Coalesced, ProducerGuard};
+use crate::disk::single_flight::{Coalesced, Coordination, ProducerGuard};
 use crate::forge::pr_state::{
-    BranchRow, OpenPrFacts, PrLink, PrQueueFact, PrStateCache, ProbeFailureReason, RepoProbe,
-    TargetStamp, UNSUPPORTED_REPO_KEY, read_pr_state_cache,
+    BranchRow, OpenPrFacts, PrLink, PrQueueFact, PrStateCache, PrStateSnapshot, ProbeFailureReason,
+    RepoProbe, TargetStamp, UNSUPPORTED_REPO_KEY, read_pr_state_cache,
 };
 use crate::forge::{self, ForgeCli};
 use crate::sidebar::refresh::git_stats::{
@@ -31,6 +31,7 @@ mod transitions;
 
 const PR_STATE_WAIT_STEP: Duration = Duration::from_millis(20);
 const PR_STATE_WAIT_STEPS: u32 = 15;
+const FORCED_PR_STATE_WAIT: Duration = Duration::from_secs(10);
 const PR_STATE_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_PARALLEL_PR_PROBES: usize = 8;
 const GH_BULK_MAX_ALIASES: usize = 100;
@@ -46,14 +47,223 @@ fn pr_state_failure_ttl(consecutive_failures: u32, cap: Duration) -> Duration {
     Duration::from_millis(retry_ms.saturating_mul(factor).min(cap_ms))
 }
 
-pub(super) fn produce_pr_states(
+/// Failure running a forced PR-state refresh for one checkout.
+#[derive(Debug, thiserror::Error)]
+pub enum PrRefreshErr {
+    #[error("reading room snapshot for PR refresh: {0}")]
+    Snapshot(#[source] crate::store::snapshot::SnapshotErr),
+    #[error("could not read git state for {path}; retry `rimz worktree status --fresh`")]
+    Discovery { path: PathBuf },
+    #[error("could not open PR-state lock {path}; retry `rimz worktree status --fresh`")]
+    LockUnavailable { path: PathBuf },
+    #[error(
+        "timed out after {waited:?} waiting for PR-state lock {path}; another refresh is running, retry `rimz worktree status --fresh`"
+    )]
+    LockTimeout { path: PathBuf, waited: Duration },
+    #[error("writing PR-state cache {path}: {source}")]
+    CacheWrite {
+        path: PathBuf,
+        #[source]
+        source: crate::disk::atomic::AtomicErr,
+    },
+}
+
+/// Run the whole-repo PR producer pass for `checkout`'s repository in `store`'s room,
+/// forcing that repository due and preserving every cached sibling path.
+pub fn refresh_pr_state(
+    store: &crate::Store,
+    session: &str,
+    checkout: &Path,
+) -> std::result::Result<PrStateSnapshot, PrRefreshErr> {
+    let started_ms = unix_now_ms();
+    let config = crate::config::MachineConfig::load_lenient();
+    let runtime = store.runtime_paths();
+    let snapshot =
+        crate::sidebar::consumer::PublishedSnapshotReader::new(runtime.clone(), session, None)
+            .read_with_config(store.paths(), config.clone())
+            .map_err(PrRefreshErr::Snapshot)?;
+    refresh_pr_state_for_snapshot(
+        &snapshot,
+        runtime,
+        checkout,
+        config.sidebar.trunk.as_deref(),
+        started_ms,
+        FORCED_PR_STATE_WAIT,
+        PR_STATE_WAIT_STEP,
+        probe_repo_group,
+    )
+    .map(PrStateSnapshot)
+}
+
+enum ForcedLock {
+    ReusedPeer(Box<PrStateCache>),
+    Produce(ProducerGuard),
+}
+
+fn peer_pass_reusable(cache: &PrStateCache, target: &Target, started_ms: u64) -> bool {
+    let checkout_key = target.path.as_str();
+    let expected_head = target.head_sha.as_deref().unwrap_or_default();
+    cache.path_repos.get(checkout_key).map(String::as_str) == Some(target.repo_key.as_str())
+        && !cache.discovery_failures.contains_key(checkout_key)
+        && cache.target_seen.get(checkout_key) == Some(&target.stamp())
+        && cache.head_seen.get(checkout_key).map(String::as_str) == Some(expected_head)
+        && cache
+            .repos
+            .get(&target.repo_key)
+            .is_some_and(|probe| probe.refreshed_at_ms >= started_ms)
+}
+
+fn acquire_forced_pr_lock(
+    lock_path: &Path,
+    cache_path: &Path,
+    target: &Target,
+    started_ms: u64,
+    wait: Duration,
+    wait_step: Duration,
+) -> std::result::Result<ForcedLock, PrRefreshErr> {
+    let started = std::time::Instant::now();
+    let deadline = started.checked_add(wait);
+    let fresh = || {
+        let cache = read_pr_state_cache(cache_path);
+        peer_pass_reusable(&cache, target, started_ms).then_some(cache)
+    };
+    loop {
+        let remaining = deadline.map(|d| d.saturating_duration_since(std::time::Instant::now()));
+        let (step, poll_steps) = match remaining {
+            Some(rem) if rem.is_zero() => (Duration::ZERO, 0),
+            Some(rem) => (wait_step.min(rem).max(Duration::from_millis(1)), 1),
+            None => (wait_step.max(Duration::from_millis(1)), 1),
+        };
+        // `coordinate` already runs `fresh` under the lock on win, so `Produce` holds only
+        // when no reusable peer pass is cached.
+        match crate::disk::single_flight::coordinate(lock_path, step, poll_steps, fresh) {
+            Coordination::Shared(cache) => return Ok(ForcedLock::ReusedPeer(Box::new(cache))),
+            Coordination::Produce(guard) => return Ok(ForcedLock::Produce(guard)),
+            Coordination::Unavailable => {
+                return Err(PrRefreshErr::LockUnavailable {
+                    path: lock_path.to_path_buf(),
+                });
+            }
+            Coordination::ContentionTimeout => {
+                if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                    return Err(PrRefreshErr::LockTimeout {
+                        path: lock_path.to_path_buf(),
+                        waited: started.elapsed(),
+                    });
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn refresh_pr_state_for_snapshot(
     snapshot: &SidebarSnapshot,
     runtime: &RuntimePaths,
-    state: &mut super::ProducerRefreshState,
-) -> PrStateCache {
+    checkout: &Path,
+    configured_trunk: Option<&str>,
+    started_ms: u64,
+    wait: Duration,
+    wait_step: Duration,
+    probe_group: impl Fn(&str, &RepoGroup, &BTreeMap<String, PrLink>) -> RepoGroupProbe + Sync,
+) -> std::result::Result<PrStateCache, PrRefreshErr> {
+    let checkout_canon = checkout
+        .canonicalize()
+        .unwrap_or_else(|_| checkout.to_path_buf());
+    let checkout_key = checkout_canon.to_string_lossy().into_owned();
     let path = runtime.pr_state_path();
-    let cache = read_pr_state_cache(&path);
+    let diff_cache: DiffStatsCache =
+        crate::disk::atomic::read_json_cache(&runtime.diff_stats_path());
+    let mut state = super::ProducerRefreshState::default();
+    let mut reached = BTreeSet::new();
+    let forced_target = match discover_target(
+        &checkout_key,
+        &diff_cache,
+        configured_trunk,
+        &mut state,
+        &mut reached,
+    ) {
+        Ok(Discovery::Target(target)) => target,
+        Ok(Discovery::NoForge | Discovery::Detached) => return Ok(read_pr_state_cache(&path)),
+        Err(RetryableDiscovery) => {
+            return Err(PrRefreshErr::Discovery {
+                path: checkout_canon,
+            });
+        }
+    };
+
+    let lock_path = runtime.lock_path("pr-state.lock");
+    let _guard = match acquire_forced_pr_lock(
+        &lock_path,
+        &path,
+        &forced_target,
+        started_ms,
+        wait,
+        wait_step,
+    )? {
+        ForcedLock::ReusedPeer(cache) => return Ok(*cache),
+        ForcedLock::Produce(guard) => guard,
+    };
+    let forced_repo_key = forced_target.repo_key;
+
+    let prior = read_pr_state_cache(&path);
+    let diff_cache: DiffStatsCache =
+        crate::disk::atomic::read_json_cache(&runtime.diff_stats_path());
     let now_ms = unix_now_ms();
+    let (condition_scopes, needed) =
+        collect_pr_demand(snapshot, runtime, Some(&checkout_key), Some(&prior));
+    let hot = hot_worktree_paths(snapshot).into_keys().collect();
+    let focused = focused_worktree_paths(snapshot);
+    let discovered = build_targets(
+        &condition_scopes,
+        &needed,
+        &diff_cache,
+        configured_trunk,
+        &mut state,
+    );
+    let groups = group_targets(discovered.targets);
+    let due = due_repo_keys(
+        &groups,
+        &prior,
+        &hot,
+        &focused,
+        Some(&forced_repo_key),
+        now_ms,
+    );
+    let retry = DiscoveryRetry::new(
+        &prior,
+        &discovered.retryable,
+        &condition_scopes,
+        &hot,
+        &focused,
+        now_ms,
+    );
+    let (cache, write_err) = execute_pr_pass(
+        snapshot,
+        runtime,
+        &groups,
+        &due,
+        &retry,
+        &prior,
+        &needed,
+        &diff_cache,
+        &discovered.detached,
+        now_ms,
+        true,
+        &probe_group,
+    );
+    if let Some(source) = write_err {
+        return Err(PrRefreshErr::CacheWrite { path, source });
+    }
+    Ok(cache)
+}
+
+fn collect_pr_demand(
+    snapshot: &SidebarSnapshot,
+    runtime: &RuntimePaths,
+    extra_path: Option<&str>,
+    preserve_from: Option<&PrStateCache>,
+) -> (BTreeMap<String, BTreeSet<String>>, Vec<String>) {
     let mut condition_scopes =
         crate::harness::schedule::probe::probe_demand(runtime, snapshot.project_root.as_deref());
     add_booking_demand(
@@ -68,7 +278,94 @@ pub(super) fn produce_pr_states(
         )),
         snapshot.project_root.as_deref(),
     );
-    let needed = pr_demand_paths(snapshot, condition_scopes.keys().cloned().collect());
+    let mut needed = pr_demand_paths(snapshot, condition_scopes.keys().cloned().collect());
+    if let Some(extra) = extra_path
+        && Path::new(extra).is_dir()
+        && !needed.iter().any(|known| known == extra)
+    {
+        needed.push(extra.to_owned());
+    }
+    if let Some(prior) = preserve_from {
+        for cached in prior.path_repos.keys() {
+            if Path::new(cached).is_dir() && !needed.iter().any(|known| known == cached) {
+                needed.push(cached.clone());
+            }
+        }
+    }
+    (condition_scopes, needed)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_pr_pass(
+    snapshot: &SidebarSnapshot,
+    runtime: &RuntimePaths,
+    groups: &BTreeMap<String, RepoGroup>,
+    due: &BTreeSet<String>,
+    retry: &DiscoveryRetry,
+    prior: &PrStateCache,
+    needed: &[String],
+    diff_cache: &DiffStatsCache,
+    detached: &BTreeSet<String>,
+    now_ms: u64,
+    write_cache: bool,
+    probe_group: &(impl Fn(&str, &RepoGroup, &BTreeMap<String, PrLink>) -> RepoGroupProbe + Sync),
+) -> (PrStateCache, Option<crate::disk::atomic::AtomicErr>) {
+    let (mut cache, failed) = probe_due_repos_with(
+        groups,
+        due,
+        retry,
+        prior,
+        needed,
+        diff_cache,
+        now_ms,
+        probe_group,
+    );
+    mark_detached(&mut cache, detached);
+    if !write_cache {
+        return (cache, None);
+    }
+    let path = runtime.pr_state_path();
+    match write_pr_state_cache(&path, &cache) {
+        Ok(()) => {
+            if let Some(project_root) = snapshot.project_root.as_deref() {
+                emit_transitions(
+                    runtime,
+                    project_root,
+                    transitions::transitions(prior, &cache, groups, &failed),
+                );
+            }
+            (cache, None)
+        }
+        Err(err) => (cache, Some(err)),
+    }
+}
+
+pub(super) fn produce_pr_states(
+    snapshot: &SidebarSnapshot,
+    runtime: &RuntimePaths,
+    configured_trunk: Option<&str>,
+    state: &mut super::ProducerRefreshState,
+) -> PrStateCache {
+    produce_pr_states_with(
+        snapshot,
+        runtime,
+        configured_trunk,
+        state,
+        &probe_repo_group,
+    )
+}
+
+fn produce_pr_states_with(
+    snapshot: &SidebarSnapshot,
+    runtime: &RuntimePaths,
+    configured_trunk: Option<&str>,
+    state: &mut super::ProducerRefreshState,
+    probe_group: &(impl Fn(&str, &RepoGroup, &BTreeMap<String, PrLink>) -> RepoGroupProbe + Sync),
+) -> PrStateCache {
+    let path = runtime.pr_state_path();
+    let cache = read_pr_state_cache(&path);
+    let now_ms = unix_now_ms();
+    let (condition_scopes, needed) = collect_pr_demand(snapshot, runtime, None, None);
     let diff_cache: DiffStatsCache =
         crate::disk::atomic::read_json_cache(&runtime.diff_stats_path());
     let hot = hot_worktree_paths(snapshot).into_keys().collect();
@@ -86,11 +383,17 @@ pub(super) fn produce_pr_states(
         return cache;
     }
 
-    let discovered = build_targets(&condition_scopes, &needed, &diff_cache, state);
+    let discovered = build_targets(
+        &condition_scopes,
+        &needed,
+        &diff_cache,
+        configured_trunk,
+        state,
+    );
     let groups = group_targets(discovered.targets);
     let target_paths = current_target_paths(&groups);
     let due_and_reconcile = |cache: &PrStateCache, now_ms| {
-        let due = due_repo_keys(&groups, cache, &hot, &focused, now_ms);
+        let due = due_repo_keys(&groups, cache, &hot, &focused, None, now_ms);
         let retry = DiscoveryRetry::new(
             cache,
             &discovered.retryable,
@@ -137,19 +440,20 @@ pub(super) fn produce_pr_states(
     if due.is_empty() && !needs_reconcile {
         return prior;
     }
-    let (mut cache, failed) =
-        probe_due_repos(&groups, &due, &retry, &prior, &needed, &diff_cache, now_ms);
-    mark_detached(&mut cache, &discovered.detached);
-    if guard.is_some()
-        && write_pr_state_cache(&path, &cache)
-        && let Some(project_root) = snapshot.project_root.as_deref()
-    {
-        emit_transitions(
-            runtime,
-            project_root,
-            transitions::transitions(&prior, &cache, &groups, &failed),
-        );
-    }
+    let (cache, _) = execute_pr_pass(
+        snapshot,
+        runtime,
+        &groups,
+        &due,
+        &retry,
+        &prior,
+        &needed,
+        &diff_cache,
+        &discovered.detached,
+        now_ms,
+        guard.is_some(),
+        probe_group,
+    );
     cache
 }
 
@@ -276,15 +580,15 @@ fn cached_due_repo_keys(
         let has_uncached = !cache.head_seen.contains_key(path);
         let pending_ci = path_has_pending_ci(cache, path);
         let Some(repo_key) = cache.path_repos.get(path) else {
-            if has_uncached || head_nudged(&cache.head_seen, path, head_sha) {
+            if has_uncached || cached_head_nudged(&cache.head_seen, path, head_sha) {
                 return None;
             }
             continue;
         };
         let input = inputs.entry(repo_key.clone()).or_default();
         input.hot |= hot.contains(path) || focused.contains(path) || pending_ci;
-        input.nudged |=
-            repo_key != UNSUPPORTED_REPO_KEY && head_nudged(&cache.head_seen, path, head_sha);
+        input.nudged |= repo_key != UNSUPPORTED_REPO_KEY
+            && cached_head_nudged(&cache.head_seen, path, head_sha);
         input.has_uncached |= has_uncached;
     }
     Some(
@@ -316,16 +620,46 @@ fn head_nudged(head_seen: &BTreeMap<String, String>, path: &str, head_sha: Optio
     head_sha.is_some_and(|head_sha| head_seen.get(path).is_none_or(|seen| seen != head_sha))
 }
 
+/// Treat `diff-stats.json`'s head as a no-I/O hint: read the live HEAD in-process only when the
+/// hint disagrees with `head_seen`, so a stale diff-stats entry never nudges a path whose live
+/// HEAD already matches `head_seen`.
+fn cached_head_nudged(
+    head_seen: &BTreeMap<String, String>,
+    path: &str,
+    diff_head: Option<&str>,
+) -> bool {
+    if !head_nudged(head_seen, path, diff_head) {
+        return false;
+    }
+    match live_head_sha(path) {
+        Some(live_head) => head_nudged(head_seen, path, Some(&live_head)),
+        None => true,
+    }
+}
+
+fn live_head_sha(path: &str) -> Option<String> {
+    let checkout = Path::new(path)
+        .ancestors()
+        .find(|candidate| candidate.join(".git").exists())?;
+    let git_dir = crate::worktree::git_admin_dir_from_checkout_metadata(checkout).ok()??;
+    let common_dir = super::git_refs::common_dir(&git_dir)?;
+    super::git_refs::head_sha(&git_dir, &common_dir)
+}
+
 fn due_repo_keys(
     groups: &BTreeMap<String, RepoGroup>,
     cache: &PrStateCache,
     hot: &BTreeSet<String>,
     focused: &BTreeSet<String>,
+    forced_repo: Option<&str>,
     now_ms: u64,
 ) -> BTreeSet<String> {
     groups
         .iter()
         .filter_map(|(repo_key, group)| {
+            if forced_repo == Some(repo_key.as_str()) {
+                return Some(repo_key.clone());
+            }
             let repo_hot = group.targets.iter().any(|target| {
                 if target.branch_only {
                     return cache
@@ -416,6 +750,7 @@ struct Target {
     path: String,
     branch: String,
     trunk: bool,
+    trunk_ref: Option<String>,
     forge_cli: ForgeCli,
     repo_key: String,
     repo_slug: Option<String>,
@@ -589,13 +924,15 @@ fn build_targets(
     branch_demand: &BTreeMap<String, BTreeSet<String>>,
     needed: &[String],
     diff_cache: &DiffStatsCache,
+    configured_trunk: Option<&str>,
     state: &mut super::ProducerRefreshState,
 ) -> Discovered {
     let mut discovered = Discovered::default();
     let mut seen_branches = BTreeSet::new();
     let mut reached = BTreeSet::new();
     for path in needed {
-        let target = match discover_target(path, diff_cache, state, &mut reached) {
+        let target = match discover_target(path, diff_cache, configured_trunk, state, &mut reached)
+        {
             Ok(Discovery::Target(target)) => *target,
             Ok(Discovery::Detached) => {
                 discovered.detached.insert(path.clone());
@@ -607,10 +944,7 @@ fn build_targets(
                 continue;
             }
         };
-        let trunk_ref = diff_cache
-            .entries
-            .get(path)
-            .and_then(|entry| entry.trunk.as_deref());
+        let trunk_ref = target.trunk_ref.as_deref();
         for branch in branch_demand.get(path).into_iter().flatten() {
             if !seen_branches.insert((target.repo_key.clone(), branch.clone())) {
                 continue;
@@ -642,6 +976,7 @@ fn build_targets(
 fn discover_target(
     path: &str,
     diff_cache: &DiffStatsCache,
+    configured_trunk: Option<&str>,
     state: &mut super::ProducerRefreshState,
     reached: &mut BTreeSet<PathBuf>,
 ) -> Result<Discovery, RetryableDiscovery> {
@@ -670,8 +1005,9 @@ fn discover_target(
         Some(branch) => branch,
         // Git symbolic-ref names a born or unborn branch with exit 0 and exits 1
         // on a detached HEAD.
-        None => match super::git_output(worktree, &["symbolic-ref", "--short", "-q", "HEAD"]) {
-            Some(output) if output.status.success() => first_line(&output.stdout),
+        None => match super::git_output(worktree, &["symbolic-ref", "-q", "HEAD"]) {
+            Some(output) if output.status.success() => first_line(&output.stdout)
+                .and_then(|reference| reference.strip_prefix("refs/heads/").map(str::to_owned)),
             Some(output) if output.status.code() == Some(1) => None,
             _ => return Err(RetryableDiscovery),
         },
@@ -687,13 +1023,6 @@ fn discover_target(
             branch
         }
     };
-    let trunk = is_trunk_branch(
-        &branch,
-        diff_cache
-            .entries
-            .get(path)
-            .and_then(|entry| entry.trunk.as_deref()),
-    );
     let stamp = std::fs::metadata(common_dir.join("config"))
         .ok()
         .map(|meta| crate::disk::parse_cache::FileStamp::from_metadata(&meta));
@@ -725,19 +1054,23 @@ fn discover_target(
     let Some(forge_cli) = remote.forge_cli() else {
         return Ok(Discovery::NoForge);
     };
+    let diff_entry = diff_cache.entries.get(path);
+    let (head_sha, trunk_ref) = match diff_entry {
+        Some(entry) => (
+            super::git_refs::head_sha(&git_dir, &common_dir).or_else(|| entry.head_sha.clone()),
+            entry.trunk.clone(),
+        ),
+        None => resolve_fallback_refs(checkout, worktree, &git_dir, &common_dir, configured_trunk),
+    };
+    let trunk = is_trunk_branch(&branch, trunk_ref.as_deref());
     let marker = crate::worktree::read_marker_from_checkout_metadata(worktree)
         .ok()
         .flatten();
-    let head_sha = target_head_sha(diff_cache, path);
-    let inherited_head = head_sha.is_some_and(|head| {
+    let inherited_head = head_sha.as_deref().is_some_and(|head| {
         marker
             .as_ref()
             .is_some_and(|marker| marker.base_ref == head)
-            || diff_cache
-                .entries
-                .get(path)
-                .and_then(|entry| entry.merge_base.as_deref())
-                == Some(head)
+            || diff_entry.and_then(|entry| entry.merge_base.as_deref()) == Some(head)
     });
     let repo_slug = remote.repo_slug().map(str::to_owned);
     Ok(Discovery::Target(Box::new(Target {
@@ -745,17 +1078,51 @@ fn discover_target(
         path: path.to_owned(),
         branch,
         trunk,
+        trunk_ref,
         forge_cli,
         repo_key: remote.repo_key(forge_cli),
         repo_slug,
         remote,
         worktree: worktree.to_path_buf(),
-        head_sha: head_sha.map(str::to_owned),
+        head_sha,
         inherited_head,
         trunk_row: false,
         marker_created_at: marker.as_ref().map(|marker| marker.created_at),
         from_pr: marker.and_then(|marker| marker.from_pr),
     })))
+}
+
+fn resolve_fallback_refs(
+    checkout: &Path,
+    worktree: &Path,
+    git_dir: &Path,
+    common_dir: &Path,
+    configured_trunk: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    if let Some(refs) = super::git_refs::resolve(checkout, configured_trunk) {
+        return (Some(refs.head_sha), Some(refs.trunk_name));
+    }
+    let head_sha = super::git_refs::head_sha(git_dir, common_dir)
+        .or_else(|| super::git_line(worktree, &["rev-parse", "--verify", "--quiet", "HEAD"]));
+    let trunk_ref = match super::git_refs::trunk(checkout, configured_trunk) {
+        Some(super::git_refs::TrunkRefs::Files(trunk)) => trunk.map(|(name, _)| name),
+        Some(super::git_refs::TrunkRefs::Reftable { .. }) => {
+            let patterns = super::git_refs::trunk_ref_patterns(configured_trunk);
+            let mut args = vec![
+                "for-each-ref",
+                "--format=%(refname)%00%(objectname)%00%(symref)",
+            ];
+            args.extend(patterns.iter().map(String::as_str));
+            super::git_output(worktree, &args)
+                .filter(|output| output.status.success())
+                .and_then(|output| {
+                    super::git_refs::trunk_from_for_each_ref(configured_trunk, &output.stdout)
+                })
+                .map(|(name, _)| name)
+        }
+        None => None,
+    };
+    (head_sha, trunk_ref)
 }
 
 fn first_line(stdout: &[u8]) -> Option<String> {
@@ -1000,6 +1367,7 @@ fn assign_states(
     }
 }
 
+#[cfg(test)]
 fn probe_due_repos(
     groups: &BTreeMap<String, RepoGroup>,
     due: &BTreeSet<String>,
@@ -1008,6 +1376,29 @@ fn probe_due_repos(
     needed: &[String],
     diff_cache: &DiffStatsCache,
     now_ms: u64,
+) -> (PrStateCache, BTreeSet<String>) {
+    probe_due_repos_with(
+        groups,
+        due,
+        retry,
+        prior,
+        needed,
+        diff_cache,
+        now_ms,
+        &probe_repo_group,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn probe_due_repos_with(
+    groups: &BTreeMap<String, RepoGroup>,
+    due: &BTreeSet<String>,
+    retry: &DiscoveryRetry,
+    prior: &PrStateCache,
+    needed: &[String],
+    diff_cache: &DiffStatsCache,
+    now_ms: u64,
+    probe_group: &(impl Fn(&str, &RepoGroup, &BTreeMap<String, PrLink>) -> RepoGroupProbe + Sync),
 ) -> (PrStateCache, BTreeSet<String>) {
     let target_paths = current_target_paths(groups);
     let mut cache = reconcile_target_bookkeeping(
@@ -1046,12 +1437,12 @@ fn probe_due_repos(
                     states.insert(target.path.clone(), link.clone());
                 }
             }
-            probe_repo_group(repo_key, group, &states)
+            probe_group(repo_key, group, &states)
         },
     );
     let mut failed = BTreeSet::new();
     for mut result in results {
-        attach_stacks(&mut result, diff_cache);
+        attach_stacks(&mut result);
         failed.extend(
             result
                 .targets
@@ -1648,7 +2039,7 @@ fn probe_tea_repo_group_with(
     }
 }
 
-fn attach_stacks(result: &mut RepoGroupProbe, diff_cache: &DiffStatsCache) {
+fn attach_stacks(result: &mut RepoGroupProbe) {
     let Some(open) = result.open.as_deref() else {
         return;
     };
@@ -1656,10 +2047,7 @@ fn attach_stacks(result: &mut RepoGroupProbe, diff_cache: &DiffStatsCache) {
         let Some(link) = result.states.get_mut(&target.path) else {
             continue;
         };
-        let trunk = diff_cache
-            .entries
-            .get(&target.path)
-            .and_then(|entry| entry.trunk.as_deref());
+        let trunk = target.trunk_ref.as_deref();
         link.stack = match (link.state, link.number) {
             (WorktreePrState::Open, Some(number)) => forge::pr_stack(
                 number,
@@ -1939,19 +2327,18 @@ fn classify_tea_output(
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-fn write_pr_state_cache(path: &Path, cache: &PrStateCache) -> bool {
-    match crate::disk::atomic::write_temp_then_rename_cache(path, cache) {
-        Ok(()) => true,
-        Err(err) => {
-            tracing::warn!(
-                path = %path.display(),
-                tags.operation = "cache.pr_state_write",
-                error = &err as &dyn std::error::Error,
-                "sidebar PR-state cache write failed",
-            );
-            false
-        }
-    }
+fn write_pr_state_cache(
+    path: &Path,
+    cache: &PrStateCache,
+) -> std::result::Result<(), crate::disk::atomic::AtomicErr> {
+    crate::disk::atomic::write_temp_then_rename_cache(path, cache).inspect_err(|err| {
+        tracing::warn!(
+            path = %path.display(),
+            tags.operation = "cache.pr_state_write",
+            error = err as &dyn std::error::Error,
+            "sidebar PR-state cache write failed",
+        );
+    })
 }
 
 fn emit_transitions(

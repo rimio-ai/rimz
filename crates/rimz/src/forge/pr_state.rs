@@ -53,6 +53,10 @@ pub(crate) struct PrStateCache {
     pub(crate) detached: BTreeSet<String>,
 }
 
+/// Opaque snapshot of the PR-state cache produced or reused by a refresh pass.
+#[derive(Debug, Clone)]
+pub struct PrStateSnapshot(pub(crate) PrStateCache);
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct BranchRow {
     #[serde(default)]
