@@ -54,7 +54,7 @@ The format is the one direct profiles use ([profiles](./fleet.md#profiles-shape-
 
 Write the `description` for the parent, because it is how the parent chooses. The list RimZ gives the parent carries each profile's name and description and nothing else, since a model codename and an effort level do not tell it which child is cheaper or stronger. Say what the child does, what it will not do, and when to pick it.
 
-A trusted project can also ship child profiles in `[subagents.profiles]` of its [project config](./configuration.md#project-config), which win a name collision with yours.
+A trusted repository can also ship child profiles as Markdown files under `.rimz/subagents/<name>.md` ([project config](./configuration.md#project-config)), which repository callers and top-level `--subagent-profile` launches resolve ahead of home and pack definitions while machine definitions keep seeing only machine subagents.
 
 ## Decide who may delegate
 
