@@ -2023,7 +2023,7 @@ reason = "MaterializeErr::from is the `?` conversion from SandboxErr; inlining i
 [[verdict]]
 kind = "item"
 key = "agents::definition::AgentDefinition::attach_hook_context"
-reason = "The one writer of the spec-declared hook-context reply, called by the binary's lifecycle hook on a due rung; an inherent method replaces the HookCapability trait method so no adapter can restate the reply shape (pass 32a)."
+reason = "The one writer of the spec-declared hook-context reply, called by the binary's hook feed (cli::hooks::attach_context) on a due rung; an inherent method replaces the HookCapability trait method so no adapter can restate the reply shape (pass 32a)."
 
 [[verdict]]
 kind = "item"

@@ -61,7 +61,7 @@ Each block runs `RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source droid` with 
 
 ### Runtime owner
 
-The stock TUI spawns an internal `droid exec --input-format stream-jsonrpc --output-format stream-jsonrpc` worker, and both processes run the same hooks ([processes](../../externals/agent-adapter/droid-reference.md#processes)). `DroidAdapter::hook_ingress` takes the emitter pid from `cli/hooks/owner.rs::hook_agent_pid` (the `RIMZ_AGENT_PID` the hook command exports, else an ancestor walk) and classifies that process through `process::hook_process_disposition`:
+The stock TUI spawns an internal `droid exec --input-format stream-jsonrpc --output-format stream-jsonrpc` worker, and both processes run the same hooks ([processes](../../externals/agent-adapter/droid-reference.md#processes)). `DroidAdapter::hook_ingress` takes the emitter pid from `hook_drain/owner.rs::hook_agent_pid` (the `RIMZ_AGENT_PID` the hook command exports, else an ancestor walk) and classifies that process through `process::hook_process_disposition`:
 
 | Emitter | Disposition | Result |
 | --- | --- | --- |
@@ -164,7 +164,7 @@ Two paths write the card cost:
 | Path | When | What it reads |
 | --- | --- | --- |
 | `local_context_refresh` | every hook, tick, or watch refresh whose stat changed | the counters and model it already parsed, through `spend::live_cost` |
-| the turn-end fallback, `cli/hooks/lifecycle/context.rs::supplement_realtime_cost` | `Stop`, when that refresh set no cost (an unchanged stat, or no exact price) | the settings snapshot again, through `DroidAdapter::session_transcript` and `spend::parse`, which repeat the header read and the custom-model resolution |
+| the turn-end fallback, `hook_drain/lifecycle/context.rs::supplement_realtime_cost` | `Stop`, when that refresh set no cost (an unchanged stat, or no exact price) | the settings snapshot again, through `DroidAdapter::session_transcript` and `spend::parse`, which repeat the header read and the custom-model resolution |
 
 A refresh that runs without an exact price clears the card cost. A price-book change alone does not pass the stat gate, so the card keeps its old figure until the next file change or the next `Stop`, where the fallback reprices it with the current book.
 

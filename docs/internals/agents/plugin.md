@@ -90,7 +90,7 @@ The installation, runtime-control, session, and transcript capability traits are
 
 ## Hook ingest
 
-The shim runs `rimz hooks feed --source <kind> --event <event>` with one envelope on stdin. The feed treats a plugin like any adapter ([adapter.md#the-feed](./adapter.md#the-feed)): it reads and parses the payload, appends a raw frame to the room's ingress log, and prints the reply. A plugin inherits the silent `payload_hook_reply`, so hook stdout stays empty. The envelope is decoded later through `PluginAdapter::decode_hook`, which `process_frame` in [`cli/hooks.rs`](../../../crates/rimz/src/cli/hooks.rs) calls in the `rimz hooks apply` child that the drainer spawns. One exception: a feed under scoped isolation that cannot reach the host drainer calls `process_frame` inline and appends no frame.
+The shim runs `rimz hooks feed --source <kind> --event <event>` with one envelope on stdin. The feed treats a plugin like any adapter ([adapter.md#the-feed](./adapter.md#the-feed)): it reads and parses the payload, appends a raw frame to the room's ingress log, and prints the reply. A plugin inherits the silent `payload_hook_reply`, so hook stdout stays empty. The envelope is decoded later through `PluginAdapter::decode_hook`, which `process_frame` in [`hook_drain/apply.rs`](../../../crates/rimz/src/hook_drain/apply.rs) calls in the `rimz hooks apply` child that the drainer spawns. One exception: a feed under scoped isolation that cannot reach the host drainer calls `process_frame` inline and appends no frame.
 
 `decode_hook` runs these steps:
 
