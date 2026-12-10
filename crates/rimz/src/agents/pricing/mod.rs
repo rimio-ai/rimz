@@ -241,6 +241,13 @@ impl Pricing {
             self.input_above_200k
                 .map(|cost| cost * CACHE_CREATE_1H_INPUT_MULTIPLIER)
         };
+        // Sample replay reprices the same entries at standard speed, or without their cache writes,
+        // to isolate each share. The write counts are zeroed only after the long-context threshold
+        // has seen them.
+        #[cfg(test)]
+        let fast = fast && !managed_pricing_isolation::is_standard_speed_forced();
+        #[cfg(test)]
+        let exclude_cache_write = managed_pricing_isolation::is_cache_write_cost_excluded();
         let multiplier = if fast { self.fast_multiplier } else { 1.0 };
         let cost = if let Some(threshold) = self.long_context_threshold {
             let request_input = input
@@ -248,6 +255,12 @@ impl Pricing {
                 .saturating_add(cache_1h)
                 .saturating_add(cache_read);
             let long = request_input > threshold;
+            #[cfg(test)]
+            let (cache_5m, cache_1h) = if exclude_cache_write {
+                (0, 0)
+            } else {
+                (cache_5m, cache_1h)
+            };
             let rate = |base: f64, above: Option<f64>| {
                 if long { above.unwrap_or(base) } else { base }
             };
@@ -257,6 +270,12 @@ impl Pricing {
                 + cache_1h as f64 * rate(cache_1h_cost, cache_1h_above)
                 + cache_read as f64 * rate(self.cache_read, self.cache_read_above_200k)
         } else {
+            #[cfg(test)]
+            let (cache_5m, cache_1h) = if exclude_cache_write {
+                (0, 0)
+            } else {
+                (cache_5m, cache_1h)
+            };
             tiered_cost(input, self.input, self.input_above_200k)
                 + tiered_cost(output, self.output, self.output_above_200k)
                 + tiered_cost(cache_5m, self.cache_create, self.cache_create_above_200k)
@@ -790,6 +809,109 @@ fn prefix_at_boundary(want: &str, key: &str) -> bool {
     // An 8-digit date suffix (e.g. `20250514`) is allowed; any other pure-number
     // segment is a version bump and must not collapse onto the base model.
     !(is_numeric && next_segment.len() != 8)
+}
+
+/// Test-only thread-local isolation for host managed-pricing overlays (for example
+/// `/etc/claude-code/managed-settings.json`), propagated across spending parse worker threads.
+#[cfg(test)]
+pub(in crate::agents) mod managed_pricing_isolation {
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+
+    #[derive(Clone, Debug, Default)]
+    pub(in crate::agents) struct Snapshot {
+        ignore_host: bool,
+        root_override: Option<PathBuf>,
+        force_standard_speed: bool,
+        exclude_cache_write_cost: bool,
+    }
+
+    thread_local! {
+        static STATE: RefCell<Snapshot> = const { RefCell::new(Snapshot {
+            ignore_host: false,
+            root_override: None,
+            force_standard_speed: false,
+            exclude_cache_write_cost: false,
+        }) };
+    }
+
+    pub(in crate::agents) struct Guard {
+        previous: Snapshot,
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let previous = std::mem::take(&mut self.previous);
+            STATE.with(|state| {
+                *state.borrow_mut() = previous;
+            });
+        }
+    }
+
+    pub(in crate::agents) fn ignore_host() -> Guard {
+        let previous = STATE.with(|state| {
+            let mut slot = state.borrow_mut();
+            let prev = slot.clone();
+            slot.ignore_host = true;
+            prev
+        });
+        Guard { previous }
+    }
+
+    pub(in crate::agents) fn with_root_override(root: PathBuf) -> Guard {
+        let previous = STATE.with(|state| {
+            let mut slot = state.borrow_mut();
+            let prev = slot.clone();
+            slot.root_override = Some(root);
+            prev
+        });
+        Guard { previous }
+    }
+
+    pub(in crate::agents) fn force_standard_speed() -> Guard {
+        let previous = STATE.with(|state| {
+            let mut slot = state.borrow_mut();
+            let prev = slot.clone();
+            slot.force_standard_speed = true;
+            prev
+        });
+        Guard { previous }
+    }
+
+    pub(in crate::agents) fn exclude_cache_write_cost() -> Guard {
+        let previous = STATE.with(|state| {
+            let mut slot = state.borrow_mut();
+            let prev = slot.clone();
+            slot.exclude_cache_write_cost = true;
+            prev
+        });
+        Guard { previous }
+    }
+
+    pub(in crate::agents) fn is_host_ignored() -> bool {
+        STATE.with(|state| state.borrow().ignore_host)
+    }
+
+    pub(in crate::agents) fn is_standard_speed_forced() -> bool {
+        STATE.with(|state| state.borrow().force_standard_speed)
+    }
+
+    pub(in crate::agents) fn is_cache_write_cost_excluded() -> bool {
+        STATE.with(|state| state.borrow().exclude_cache_write_cost)
+    }
+
+    pub(in crate::agents) fn root_override() -> Option<PathBuf> {
+        STATE.with(|state| state.borrow().root_override.clone())
+    }
+
+    pub(in crate::agents) fn snapshot() -> Snapshot {
+        STATE.with(|state| state.borrow().clone())
+    }
+
+    pub(in crate::agents) fn install(next: Snapshot) -> Guard {
+        let previous = STATE.with(|state| std::mem::replace(&mut *state.borrow_mut(), next));
+        Guard { previous }
+    }
 }
 
 #[cfg(test)]

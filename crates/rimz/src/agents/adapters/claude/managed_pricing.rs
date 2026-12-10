@@ -71,6 +71,10 @@ impl Deref for ManagedPriceBook<'_> {
 }
 
 pub(super) fn overlay_with_fingerprint(book: &PriceBook) -> (ManagedPriceBook<'_>, Option<String>) {
+    #[cfg(test)]
+    if crate::agents::pricing::managed_pricing_isolation::is_host_ignored() {
+        return (ManagedPriceBook::Borrowed(book), None);
+    }
     MANAGED_PRICING_CACHE.overlay_with_fingerprint(book, &managed_settings_root())
 }
 
@@ -84,6 +88,10 @@ pub(super) fn combine_fingerprint(base: Option<&str>, managed: Option<&str>) -> 
 }
 
 pub(super) fn fingerprint_current() -> Option<String> {
+    #[cfg(test)]
+    if crate::agents::pricing::managed_pricing_isolation::is_host_ignored() {
+        return None;
+    }
     MANAGED_PRICING_CACHE
         .load(&managed_settings_root())
         .fingerprint
@@ -156,18 +164,26 @@ impl ManagedPricingCache {
     }
 }
 
-#[cfg(target_os = "windows")]
 pub(super) fn managed_settings_root() -> PathBuf {
+    #[cfg(test)]
+    if let Some(root) = crate::agents::pricing::managed_pricing_isolation::root_override() {
+        return root;
+    }
+    default_managed_settings_root()
+}
+
+#[cfg(target_os = "windows")]
+fn default_managed_settings_root() -> PathBuf {
     PathBuf::from(r"C:\Program Files\ClaudeCode")
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn managed_settings_root() -> PathBuf {
+fn default_managed_settings_root() -> PathBuf {
     PathBuf::from("/Library/Application Support/ClaudeCode")
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-pub(super) fn managed_settings_root() -> PathBuf {
+fn default_managed_settings_root() -> PathBuf {
     PathBuf::from("/etc/claude-code")
 }
 
