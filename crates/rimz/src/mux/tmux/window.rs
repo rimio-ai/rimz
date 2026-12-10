@@ -12,13 +12,13 @@ use crate::mux::{
     sidebar_serve_argv,
 };
 
-use super::TmuxBackend;
 use super::options::{
     RIMZ_ORIGIN_OPTION, RIMZ_TAB_BASE_OPTION, RIMZ_TAB_FOUNDERS_OPTION, RIMZ_TITLE_LEAD_OPTION,
     RIMZ_TITLE_OPTION, RIMZ_TITLE_REST_OPTION, spawn_command_is_sidebar_serve, window_option_argv,
 };
 use super::parse::parse_new_window_ids;
 use super::status::swap_window_commands;
+use super::{TmuxBackend, join_commands};
 
 /// Window options that carry a compare-and-set rename's two names into one
 /// tmux command list; see [`TmuxBackend::window_name_guarded_command`].
@@ -573,24 +573,27 @@ impl TmuxBackend {
         command: &CommandSpec,
     ) -> Result<CommandSpec> {
         let prefix = self.cmd().args.len();
-        let mut guarded = Vec::new();
-        for words in command.args[prefix..].split(|word| word == ";") {
-            let rename = words.first().is_some_and(|verb| verb == "rename-window");
-            let mut quoted = Vec::with_capacity(words.len());
-            for (index, word) in words.iter().enumerate() {
-                let word = if rename && index + 1 == words.len() {
-                    format!("#{{{RENAME_TARGET_OPTION}}}")
-                } else {
-                    word.clone()
-                };
-                quoted.push(format!("'{}'", word.replace('\'', "'\\''")));
-            }
-            guarded.push(quoted.join(" "));
-        }
+        let segments: Vec<Vec<String>> = command.args[prefix..]
+            .split(|word| word == ";")
+            .map(|words| {
+                let rename = words.first().is_some_and(|verb| verb == "rename-window");
+                words
+                    .iter()
+                    .enumerate()
+                    .map(|(index, word)| {
+                        if rename && index + 1 == words.len() {
+                            format!("#{{{RENAME_TARGET_OPTION}}}")
+                        } else {
+                            word.clone()
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
         let target = anchor.raw();
         let condition = format!("#{{==:#{{window_name}},#{{{RENAME_OBSERVED_OPTION}}}}}");
         let target_name = tmux_window_name(name);
-        let guarded = guarded.join(" ; ");
+        let guarded = join_commands(&segments);
         Ok(self.cmd().args([
             "set-option",
             "-w",

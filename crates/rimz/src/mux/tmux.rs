@@ -49,6 +49,24 @@ struct ScriptOutput {
     stderr: String,
 }
 
+fn quote_word(word: &str) -> String {
+    format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+fn join_commands(commands: &[Vec<String>]) -> String {
+    commands
+        .iter()
+        .map(|command| {
+            command
+                .iter()
+                .map(|word| quote_word(word))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join(" ; ")
+}
+
 fn parse_script_output(
     stdout: &str,
     stderr: &str,
@@ -565,9 +583,7 @@ impl TmuxBackend {
                     if word_index > 0 {
                         script.push(' ');
                     }
-                    script.push('\'');
-                    script.push_str(&word.replace('\'', "'\\''"));
-                    script.push('\'');
+                    script.push_str(&quote_word(word));
                 }
                 script.push_str(" ; ");
             }
