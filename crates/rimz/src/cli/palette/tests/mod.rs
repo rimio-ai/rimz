@@ -2559,6 +2559,95 @@ fn footer_fitting_cuts_prompt_then_drops_right_hints_then_middle_cuts_protecting
 }
 
 #[test]
+fn footer_prompt_cut_works_for_apostrophe_and_single_token_prompts() {
+    let build_prompt_state = |profile: &str, tree: &str, text: &str| {
+        let setup = LaunchSetup {
+            root: PathBuf::from("/project"),
+            trees: Some(vec![Tree {
+                name: tree.to_owned(),
+                branch: tree.to_owned(),
+                path: PathBuf::from(format!("/project/{tree}")),
+            }]),
+            new_worktree: false,
+            profiles: vec![Profile {
+                name: profile.to_owned(),
+                kind: "claude".to_owned(),
+                brand_kind: Some("claude".to_owned()),
+                model: "opus".to_owned(),
+                effort: "high".to_owned(),
+                description: "Explores problems".to_owned(),
+            }],
+        };
+        let mut state = launch_state(setup, None);
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Where
+        state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10); // -> tree
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Prompt
+        type_text(&mut state, text);
+        state
+    };
+
+    let apostrophe =
+        "don't drop the launch hint when shortening a prompt with an apostrophe for the footer";
+    let single_token = "https://example.com/very/long/single-token/prompt/without/spaces/that/exceeds/footer/width";
+
+    // Uncut footer still equals Action::command_line() (double-quoted for apostrophe, bare for
+    // single token) and the runner's args stay untouched.
+    let mut apo_state = build_prompt_state("brainstormer", "engine-dedup", apostrophe);
+    assert_eq!(
+        apo_state.footer(),
+        format!("$ rimz agents launch brainstormer -w engine-dedup --prompt \"{apostrophe}\"")
+    );
+    assert_eq!(
+        apo_state.selected_action().unwrap().args.last().unwrap(),
+        apostrophe
+    );
+    let mut tok_state = build_prompt_state("brainstormer", "engine-dedup", single_token);
+    assert_eq!(
+        tok_state.footer(),
+        format!("$ rimz agents launch brainstormer -w engine-dedup --prompt {single_token}")
+    );
+    assert_eq!(
+        tok_state.selected_action().unwrap().args.last().unwrap(),
+        single_token
+    );
+
+    // At 100x30 (review mock dimensions): profile, place, and both hints survive; prompt ends in
+    // `…` inside its quoting.
+    assert_eq!(
+        footer_row(&mut apo_state, 100, 30),
+        " $ rimz agents launch brainstormer -w engine-dedup --prompt \"don't drop the l…\"  ⏎ launch  esc back "
+    );
+    assert_eq!(
+        footer_row(&mut tok_state, 100, 30),
+        " $ rimz agents launch brainstormer -w engine-dedup --prompt 'https://example.…'  ⏎ launch  esc back "
+    );
+
+    // At 60x16 (review mock dimensions): right hint drops, prompt collapses to `'…'`, profile
+    // start and place survive, and `⏎ launch` is protected.
+    assert_eq!(
+        footer_row(&mut apo_state, 60, 16),
+        " $ rimz agents launch bra…ngine-dedup --prompt '…'  ⏎ launch"
+    );
+    assert_eq!(
+        footer_row(&mut tok_state, 60, 16),
+        " $ rimz agents launch bra…ngine-dedup --prompt '…'  ⏎ launch"
+    );
+
+    // At 60x16 with a shorter profile/place: profile and place stay completely uncut while the
+    // prompt itself shortens inside its quoting beside `⏎ launch`.
+    let mut short_apo = build_prompt_state("dev", "api", "it's a very long prompt with quotes");
+    assert_eq!(
+        footer_row(&mut short_apo, 60, 16),
+        " $ rimz agents launch dev -w api --prompt \"it's…\"  ⏎ launch "
+    );
+    let mut short_tok = build_prompt_state("dev", "api", single_token);
+    assert_eq!(
+        footer_row(&mut short_tok, 60, 16),
+        " $ rimz agents launch dev -w api --prompt 'http…'  ⏎ launch "
+    );
+}
+
+#[test]
 fn wrap_lines_keeps_backticked_span_on_one_line_when_it_fits() {
     let mut unpub = PaletteState::new(Mode::Cards, None, "room");
     unpub.refresh(Vec::new(), false);
