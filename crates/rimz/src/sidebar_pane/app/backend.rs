@@ -331,7 +331,8 @@ impl Backend for PaneBackend {
             return Ok(());
         }
         // Ratatui's `Terminal` restores the cursor on drop and `eprintln!`s a failure to stderr,
-        // which is the host log; a pane that closed has no cursor to restore.
+        // which is the host log. The restore is best-effort on every exit: the usual failure is a
+        // pane that closed, which has no cursor to restore.
         if let Err(err) = CrosstermBackend::new(self).show_cursor() {
             debug!(error = %err, "sidebar pane cursor restore failed");
         }
