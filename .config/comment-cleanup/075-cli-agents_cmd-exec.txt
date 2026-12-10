@@ -1,0 +1,2 @@
+crates/rimz/src/cli/agents_cmd/exec
+crates/rimz/src/cli/agents_cmd/exec.rs

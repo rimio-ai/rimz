@@ -1,0 +1,8 @@
+crates/rimz/src/cli/transcript
+crates/rimz/src/cli/trust.rs
+crates/rimz/src/cli/uninstall.rs
+crates/rimz/src/cli/update.rs
+crates/rimz/src/cli/usage.rs
+crates/rimz/src/cli/wait
+crates/rimz/src/cli/wake_view.rs
+crates/rimz/src/cli/web

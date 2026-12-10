@@ -1,0 +1,7 @@
+crates/rimz/tests/integration/web.rs
+crates/rimz/tests/integration/workflow
+crates/rimz/tests/integration/workflow.rs
+crates/rimz/tests/integration/workspace.rs
+crates/rimz/tests/integration/worktree.rs
+crates/rimz/tests/integration/zellij_health.rs
+crates/rimz/tests/integration/zellij_socket.rs

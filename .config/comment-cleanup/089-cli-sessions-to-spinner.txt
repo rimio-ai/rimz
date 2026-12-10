@@ -1,0 +1,5 @@
+crates/rimz/src/cli/sessions
+crates/rimz/src/cli/setup.rs
+crates/rimz/src/cli/sidebar
+crates/rimz/src/cli/sidebar.rs
+crates/rimz/src/cli/spinner.rs

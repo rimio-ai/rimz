@@ -1,0 +1,15 @@
+crates/rimz/src/harness/schedule.rs
+crates/rimz/src/harness/schedule/arm
+crates/rimz/src/harness/schedule/arm.rs
+crates/rimz/src/harness/schedule/arming.rs
+crates/rimz/src/harness/schedule/attention
+crates/rimz/src/harness/schedule/attention.rs
+crates/rimz/src/harness/schedule/backlog.rs
+crates/rimz/src/harness/schedule/backlog_store.rs
+crates/rimz/src/harness/schedule/book.rs
+crates/rimz/src/harness/schedule/catalog
+crates/rimz/src/harness/schedule/catalog.rs
+crates/rimz/src/harness/schedule/catalog_pin_tests.rs
+crates/rimz/src/harness/schedule/config_edit.rs
+crates/rimz/src/harness/schedule/fanout.rs
+crates/rimz/src/harness/schedule/tests.rs

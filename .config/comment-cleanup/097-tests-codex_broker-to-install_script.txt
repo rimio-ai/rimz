@@ -1,0 +1,13 @@
+crates/rimz/tests/integration/codex_broker.rs
+crates/rimz/tests/integration/common
+crates/rimz/tests/integration/complete.rs
+crates/rimz/tests/integration/config.rs
+crates/rimz/tests/integration/coverage.rs
+crates/rimz/tests/integration/daemon_content.rs
+crates/rimz/tests/integration/doctor.rs
+crates/rimz/tests/integration/events.rs
+crates/rimz/tests/integration/examples
+crates/rimz/tests/integration/gc.rs
+crates/rimz/tests/integration/hooks
+crates/rimz/tests/integration/hooks.rs
+crates/rimz/tests/integration/install_script.rs

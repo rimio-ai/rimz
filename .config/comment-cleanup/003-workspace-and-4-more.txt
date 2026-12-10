@@ -1,0 +1,8 @@
+crates/rimz/src/agent_activity.rs
+crates/rimz/src/pane
+crates/rimz/src/pane.rs
+crates/rimz/src/transcript
+crates/rimz/src/transcript.rs
+crates/rimz/src/wakeup
+crates/rimz/src/workspace
+crates/rimz/src/workspace.rs

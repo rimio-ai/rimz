@@ -1,0 +1,9 @@
+crates/rimz/src/cli/doctor.rs
+crates/rimz/src/cli/doctor/agents
+crates/rimz/src/cli/doctor/agents.rs
+crates/rimz/src/cli/doctor/messages.rs
+crates/rimz/src/cli/doctor/model.rs
+crates/rimz/src/cli/doctor/mux_log
+crates/rimz/src/cli/doctor/mux_log.rs
+crates/rimz/src/cli/doctor/protocol.rs
+crates/rimz/src/cli/doctor/tests.rs

@@ -1,0 +1,8 @@
+crates/rimz/tests/integration/message
+crates/rimz/tests/integration/message.rs
+crates/rimz/tests/integration/mux_command.rs
+crates/rimz/tests/integration/notes.rs
+crates/rimz/tests/integration/oauth_usage.rs
+crates/rimz/tests/integration/opencode_session_step.rs
+crates/rimz/tests/integration/opencode_session_wrapper.rs
+crates/rimz/tests/integration/output_files.rs

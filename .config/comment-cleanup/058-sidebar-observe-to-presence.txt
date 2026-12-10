@@ -1,0 +1,4 @@
+crates/rimz/src/sidebar/observe
+crates/rimz/src/sidebar/observe.rs
+crates/rimz/src/sidebar/presence
+crates/rimz/src/sidebar/presence.rs

@@ -1,0 +1,4 @@
+crates/rimz/src/agents/adapters/claude
+crates/rimz/src/agents/adapters/hermes
+crates/rimz/src/agents/adapters/omp
+crates/rimz/src/agents/adapters/qoder

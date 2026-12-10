@@ -43,7 +43,7 @@ Each fact has one home, chosen in this order:
 2. **`docs/internals/`.** Hold only what code and tests cannot: why a design beat its alternatives, accepted gaps, and rules that span modules, anchored by path and symbol. Keep one page per subsystem or topic, not per file; do not narrate call flows, list fields, or copy constant values.
 3. **`docs/externals/`.** Document upstream tool behaviour and protocol specs there, pinned to a version and a source.
 
-Write no comments in Rust source, except doc comments that clap or the MCP catalog render as user-facing text (CLI `--help`, command `about`, derived MCP tool schemas), a required one-line note naming why an impossible-state `unwrap`, `expect`, or panic cannot happen, and a required `SAFETY:` note on `unsafe`. Before adding prose to any doc, search first: if code, a test, or another page already carries the fact, link to it or write nothing.
+Write no comments in Rust source, except doc comments that clap, the MCP catalog, or `rimz workflow types` render as user-facing text (CLI `--help`, command `about`, derived schemas), a required one-line note naming why an impossible-state `unwrap`, `expect`, or panic cannot happen, a required `SAFETY:` note on `unsafe`, and the `rimz-invariant` markers `cargo xtask invariants` requires; `cargo xtask invariants` enforces this rule outside the remaining cleanup areas ([the comment check](./docs/contributing/gates.md#the-comment-check)). Before adding prose to any doc, search first: if code, a test, or another page already carries the fact, link to it or write nothing.
 
 ## Before a change
 

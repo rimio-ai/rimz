@@ -1,0 +1,13 @@
+crates/rimz/src/cli/hooks
+crates/rimz/src/cli/hooks.rs
+crates/rimz/src/cli/keys.rs
+crates/rimz/src/cli/launch_interaction
+crates/rimz/src/cli/launch_interaction.rs
+crates/rimz/src/cli/list.rs
+crates/rimz/src/cli/list_pets
+crates/rimz/src/cli/list_themes.rs
+crates/rimz/src/cli/loop_launch.rs
+crates/rimz/src/cli/loop_timer.rs
+crates/rimz/src/cli/lsp.rs
+crates/rimz/src/cli/lsp_tests.rs
+crates/rimz/src/cli/mcp.rs

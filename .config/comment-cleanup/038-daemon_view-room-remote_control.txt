@@ -1,0 +1,5 @@
+crates/rimz/src/daemon_view
+crates/rimz/src/daemon_view.rs
+crates/rimz/src/remote_control
+crates/rimz/src/remote_control.rs
+crates/rimz/src/room

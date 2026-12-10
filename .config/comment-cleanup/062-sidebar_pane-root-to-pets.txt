@@ -1,0 +1,6 @@
+crates/rimz/src/sidebar_pane/attach.rs
+crates/rimz/src/sidebar_pane/commands.rs
+crates/rimz/src/sidebar_pane/host
+crates/rimz/src/sidebar_pane/host.rs
+crates/rimz/src/sidebar_pane/mod.rs
+crates/rimz/src/sidebar_pane/pets

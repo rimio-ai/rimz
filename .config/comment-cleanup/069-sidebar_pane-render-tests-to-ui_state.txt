@@ -1,0 +1,4 @@
+crates/rimz/src/sidebar_pane/render/tests
+crates/rimz/src/sidebar_pane/render/theme
+crates/rimz/src/sidebar_pane/render/theme.rs
+crates/rimz/src/sidebar_pane/render/ui_state.rs

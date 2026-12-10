@@ -1,0 +1,12 @@
+crates/rimz/src/agents/spending/quota
+crates/rimz/src/agents/spending/quota.rs
+crates/rimz/src/agents/spending/rebuild.rs
+crates/rimz/src/agents/spending/refresh.rs
+crates/rimz/src/agents/spending/service
+crates/rimz/src/agents/spending/service.rs
+crates/rimz/src/agents/spending/session_effort.rs
+crates/rimz/src/agents/spending/session_roles.rs
+crates/rimz/src/agents/spending/tests
+crates/rimz/src/agents/spending/tests.rs
+crates/rimz/src/agents/spending/time.rs
+crates/rimz/src/agents/spending/user_input.rs

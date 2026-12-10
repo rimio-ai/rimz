@@ -1,0 +1,8 @@
+crates/rimz/src/cli/pane
+crates/rimz/src/cli/pane.rs
+crates/rimz/src/cli/paths.rs
+crates/rimz/src/cli/pricing_refresh.rs
+crates/rimz/src/cli/profile_report
+crates/rimz/src/cli/profile_report.rs
+crates/rimz/src/cli/reload
+crates/rimz/src/cli/reload.rs

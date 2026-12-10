@@ -1,0 +1,3 @@
+crates/rimz/src/cli/message
+crates/rimz/src/cli/notes.rs
+crates/rimz/src/cli/packs.rs

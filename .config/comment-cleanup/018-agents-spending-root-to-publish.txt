@@ -1,0 +1,11 @@
+crates/rimz/src/agents/spending/aggregate.rs
+crates/rimz/src/agents/spending/cache.rs
+crates/rimz/src/agents/spending/closed_days.rs
+crates/rimz/src/agents/spending/discovery.rs
+crates/rimz/src/agents/spending/effort.rs
+crates/rimz/src/agents/spending/engine
+crates/rimz/src/agents/spending/engine.rs
+crates/rimz/src/agents/spending/history
+crates/rimz/src/agents/spending/history.rs
+crates/rimz/src/agents/spending/mod.rs
+crates/rimz/src/agents/spending/publish.rs

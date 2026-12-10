@@ -1,0 +1,15 @@
+crates/rimz/src/config.rs
+crates/rimz/src/config/accounts
+crates/rimz/src/config/accounts.rs
+crates/rimz/src/config/agents.rs
+crates/rimz/src/config/animation.rs
+crates/rimz/src/config/attention.rs
+crates/rimz/src/config/auto_redeem
+crates/rimz/src/config/auto_redeem.rs
+crates/rimz/src/config/capabilities.rs
+crates/rimz/src/config/color.rs
+crates/rimz/src/config/diagnosis.rs
+crates/rimz/src/config/display.rs
+crates/rimz/src/config/loop_tests.rs
+crates/rimz/src/config/template_tests.rs
+crates/rimz/src/config/tests.rs

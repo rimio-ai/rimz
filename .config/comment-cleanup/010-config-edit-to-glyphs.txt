@@ -1,0 +1,8 @@
+crates/rimz/src/config/edit
+crates/rimz/src/config/edit.rs
+crates/rimz/src/config/effective
+crates/rimz/src/config/effective.rs
+crates/rimz/src/config/engine
+crates/rimz/src/config/engine.rs
+crates/rimz/src/config/gc.rs
+crates/rimz/src/config/glyphs.rs

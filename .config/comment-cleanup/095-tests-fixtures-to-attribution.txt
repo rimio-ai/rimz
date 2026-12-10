@@ -1,0 +1,10 @@
+crates/rimz/tests/fixtures
+crates/rimz/tests/integration/accounts.rs
+crates/rimz/tests/integration/agent_launch
+crates/rimz/tests/integration/agent_launch.rs
+crates/rimz/tests/integration/agent_plugin.rs
+crates/rimz/tests/integration/agent_selector.rs
+crates/rimz/tests/integration/agents_tune.rs
+crates/rimz/tests/integration/asks
+crates/rimz/tests/integration/asks.rs
+crates/rimz/tests/integration/attribution.rs

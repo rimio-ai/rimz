@@ -1,0 +1,5 @@
+crates/rimz/src/agents/adapters/copilot
+crates/rimz/src/agents/adapters/install_report.rs
+crates/rimz/src/agents/adapters/mod.rs
+crates/rimz/src/agents/adapters/opencode
+crates/rimz/src/agents/adapters/owned_statusline.rs

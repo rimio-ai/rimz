@@ -1,0 +1,4 @@
+crates/rimz/src/agents/adapters/amp
+crates/rimz/src/agents/adapters/codex
+crates/rimz/src/agents/adapters/minimax
+crates/rimz/src/agents/adapters/muse

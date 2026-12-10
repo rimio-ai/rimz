@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+mod comments;
+
 use crate::source_files::tracked_text_files;
 
 fn is_agent_spend_parser_path(path: &Path, agents_root: &Path) -> bool {
@@ -87,6 +89,7 @@ pub(crate) fn invariants(root: &Path) -> Result<()> {
     ensure_stable_release_dispatches_docs(root)?;
     ensure_inline_tests_stay_small(&files)?;
     ensure_deep_journeys_name_their_backend(root)?;
+    comments::ensure_no_disallowed_comments(root, &files)?;
     Ok(())
 }
 
@@ -553,12 +556,8 @@ fn ensure_agents_do_not_depend_on_sidebar(root: &Path, files: &[PathBuf]) -> Res
     Ok(())
 }
 
-/// `source` with its comments removed and every line break kept, so line numbers hold. String,
-/// raw string, and char literals stay whole: a `//` or `/*` inside one opens no comment.
-fn code_without_comments(source: &str) -> String {
+fn for_each_comment(source: &str, mut visit: impl FnMut(usize, usize)) {
     let bytes = source.as_bytes();
-    let mut code = String::with_capacity(source.len());
-    let mut kept = 0;
     let mut at = 0;
     while at < bytes.len() {
         let comment_end = match (bytes[at], bytes.get(at + 1)) {
@@ -581,11 +580,21 @@ fn code_without_comments(source: &str) -> String {
                 continue;
             }
         };
-        code.push_str(&source[kept..at]);
-        code.extend(source[at..comment_end].matches('\n'));
+        visit(at, comment_end);
         at = comment_end;
-        kept = comment_end;
     }
+}
+
+/// `source` with its comments removed and every line break kept, so line numbers hold. String,
+/// raw string, and char literals stay whole: a `//` or `/*` inside one opens no comment.
+fn code_without_comments(source: &str) -> String {
+    let mut code = String::with_capacity(source.len());
+    let mut kept = 0;
+    for_each_comment(source, |start, end| {
+        code.push_str(&source[kept..start]);
+        code.extend(source[start..end].matches('\n'));
+        kept = end;
+    });
     code.push_str(&source[kept..]);
     code
 }
@@ -648,12 +657,14 @@ fn raw_string_end(bytes: &[u8], start: usize) -> Option<usize> {
     }
     let mut at = body + 1;
     while at < bytes.len() {
-        let closing = bytes[at + 1..]
-            .iter()
-            .take_while(|byte| **byte == b'#')
-            .count();
-        if bytes[at] == b'"' && closing >= hashes {
-            return Some(at + 1 + hashes);
+        if bytes[at] == b'"' {
+            let closing = bytes[at + 1..]
+                .iter()
+                .take_while(|byte| **byte == b'#')
+                .count();
+            if closing >= hashes {
+                return Some(at + 1 + hashes);
+            }
         }
         at += 1;
     }
@@ -2200,6 +2211,33 @@ fn ensure_pane_writes_wake_first(root: &Path, files: &[PathBuf]) -> Result<()> {
     );
 }
 
+struct PaneCaptureMarker {
+    relative_path: &'static str,
+    marker: &'static str,
+}
+
+const PANE_CAPTURE_NEEDLE: &str = concat!("capture", "_pane(");
+
+const PANE_CAPTURE_MARKERS: &[PaneCaptureMarker] = &[
+    PaneCaptureMarker {
+        relative_path: "crates/rimz/src/cli/agents_cmd/show.rs",
+        marker: "// rimz-invariant: explicit-agent-show-capture",
+    },
+    PaneCaptureMarker {
+        relative_path: "crates/rimz/src/cli/supervised/pane.rs",
+        marker: "// rimz-invariant: run-failure-capture",
+    },
+    PaneCaptureMarker {
+        relative_path: "crates/rimz/src/sidebar/refresh/sessions.rs",
+        marker: "// rimz-invariant: codex-turn-death-confirmation",
+    },
+];
+
+fn line_calls_pane_primitive(line: &str, needle: &str) -> bool {
+    line.match_indices(needle)
+        .any(|(at, _)| !line[..at].trim_end().ends_with("fn"))
+}
+
 fn ensure_no_core_pane_auto_use(root: &Path, files: &[PathBuf]) -> Result<()> {
     let allowed_prefixes = [
         root.join("crates/rimz/src/cli/pane.rs"),
@@ -2208,11 +2246,8 @@ fn ensure_no_core_pane_auto_use(root: &Path, files: &[PathBuf]) -> Result<()> {
         root.join("docs"),
         root.join("xtask"),
     ];
-    let agents_show_command = "crates/rimz/src/cli/agents_cmd/show.rs";
-    let run_failure_capture = root.join("crates/rimz/src/cli/supervised/pane.rs");
-    let codex_turn_death_confirmation = "crates/rimz/src/sidebar/refresh/sessions.rs";
     for needle in [
-        concat!("capture", "_pane("),
+        PANE_CAPTURE_NEEDLE,
         concat!("send", "_keys("),
         concat!("send", "_key("),
     ] {
@@ -2229,41 +2264,15 @@ fn ensure_no_core_pane_auto_use(root: &Path, files: &[PathBuf]) -> Result<()> {
             };
             let lines: Vec<&str> = text.lines().collect();
             for (idx, line) in lines.iter().enumerate() {
-                // A declaration (a trait fake's stub) reads no pane; only a
-                // call does.
-                let calls = line
-                    .match_indices(needle)
-                    .any(|(at, _)| !line[..at].trim_end().ends_with("fn"));
-                if !calls {
+                if !line_calls_pane_primitive(line, needle) {
                     continue;
                 }
-                // `rimz agents show --capture` is an explicit user-facing pane
-                // read, wired to the same primitive as `rimz pane capture`.
-                if needle == concat!("capture", "_pane(")
-                    && path.to_string_lossy().ends_with(agents_show_command)
+                if needle == PANE_CAPTURE_NEEDLE
                     && idx > 0
-                    && lines[idx - 1].trim() == "// rimz-invariant: explicit-agent-show-capture"
-                {
-                    continue;
-                }
-                // Supervised runs explicitly capture their own transient pane
-                // tail before cleanup when a run fails.
-                if needle == concat!("capture", "_pane(")
-                    && path == run_failure_capture.as_path()
-                    && idx > 0
-                    && lines[idx - 1].trim() == "// rimz-invariant: run-failure-capture"
-                {
-                    continue;
-                }
-                // Codex capacity kills expose their warning only in the pane;
-                // the producer reads a bounded tail to refine the transcript
-                // shape marker's label.
-                if needle == concat!("capture", "_pane(")
-                    && path
-                        .to_string_lossy()
-                        .ends_with(codex_turn_death_confirmation)
-                    && idx > 0
-                    && lines[idx - 1].trim() == "// rimz-invariant: codex-turn-death-confirmation"
+                    && PANE_CAPTURE_MARKERS.iter().any(|allowed| {
+                        path == &root.join(allowed.relative_path)
+                            && lines[idx - 1].trim() == allowed.marker
+                    })
                 {
                     continue;
                 }

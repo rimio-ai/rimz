@@ -1,0 +1,3 @@
+crates/rimz/tests/integration/backend
+crates/rimz/tests/integration/budget.rs
+crates/rimz/tests/integration/channel.rs

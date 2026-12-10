@@ -1,0 +1,3 @@
+crates/rimz/src/agents/adapters/antigravity
+crates/rimz/src/agents/adapters/droid
+crates/rimz/src/agents/adapters/kiro
