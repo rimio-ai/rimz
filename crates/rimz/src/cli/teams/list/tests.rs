@@ -269,7 +269,7 @@ fn team_source_survives_an_unrelated_broken_definition() {
     );
     assert!(loaded.teams.0.contains_key("probe"), "{:?}", loaded.errors);
     assert_eq!(
-        team_source(root.path(), "probe", &loaded.sources),
+        team_source(root.path(), "probe", None, &loaded.sources),
         Some(root.path().join("teams/probe.md").display().to_string()),
     );
 }

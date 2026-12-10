@@ -8468,6 +8468,117 @@ fn resolve_launch_embedded_admission_controls_spec() {
 }
 
 #[test]
+fn repo_key_admission_and_doorway_qualification() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = crate::config::MachineConfig::default();
+    let claude_profile = crate::config::Profile {
+        agent: "claude".to_owned(),
+        ..Default::default()
+    };
+    let codex_profile = crate::config::Profile {
+        agent: "codex".to_owned(),
+        ..Default::default()
+    };
+    machine
+        .agents
+        .profiles
+        .0
+        .insert("shared".to_owned(), claude_profile.clone());
+    machine
+        .subagents
+        .profiles
+        .0
+        .insert("finder".to_owned(), claude_profile);
+    let mut launch =
+        crate::config::effective::load_with_roots(&machine, root.path(), root.path()).unwrap();
+    launch
+        .profiles
+        .0
+        .insert("~shared".to_owned(), codex_profile.clone());
+    launch
+        .subagent_profiles
+        .0
+        .insert("~finder".to_owned(), codex_profile);
+    let commands = &machine.agents.commands;
+    let selection = crate::config::Selection::default();
+
+    // Users never type `~name`: `None` and `Machine` refuse raw `~shared`.
+    for admission in [EmbeddedAdmission::None, EmbeddedAdmission::Machine] {
+        for spec in ["~shared", "claude, ~shared"] {
+            let err = super::resolve_launch(
+                &launch,
+                crate::config::effective::ProfileScope::Agents,
+                commands,
+                Some(spec),
+                &selection,
+                admission,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains("~shared"), "{admission:?} {spec}: {err}");
+        }
+    }
+
+    // Doorway (`None`) resolves bare `shared` to repo `~shared` (codex), while `Machine` and
+    // stored-key replay (`Any`) keep bare `shared` on home `shared` (claude).
+    let doorway = super::resolve_launch(
+        &launch,
+        crate::config::effective::ProfileScope::Agents,
+        commands,
+        Some("shared"),
+        &selection,
+        EmbeddedAdmission::None,
+    )
+    .unwrap();
+    let doorway_cell = doorway.layout.agent_cells().next().unwrap();
+    assert_eq!(doorway_cell.launch.profile.as_deref(), Some("~shared"));
+    assert_eq!(doorway_cell.kind.as_str(), "codex");
+
+    for admission in [EmbeddedAdmission::Machine, EmbeddedAdmission::Any] {
+        let resolved = super::resolve_launch(
+            &launch,
+            crate::config::effective::ProfileScope::Agents,
+            commands,
+            Some("shared"),
+            &selection,
+            admission,
+        )
+        .unwrap();
+        let cell = resolved.layout.agent_cells().next().unwrap();
+        assert_eq!(
+            cell.launch.profile.as_deref(),
+            Some("shared"),
+            "{admission:?}"
+        );
+        assert_eq!(cell.kind.as_str(), "claude", "{admission:?}");
+    }
+
+    // Stored-key replay (`Any`) admits `~shared` and stays on repo `~shared`.
+    let replayed = super::resolve_launch(
+        &launch,
+        crate::config::effective::ProfileScope::Agents,
+        commands,
+        Some("~shared"),
+        &selection,
+        EmbeddedAdmission::Any,
+    )
+    .unwrap();
+    let replayed_cell = replayed.layout.agent_cells().next().unwrap();
+    assert_eq!(replayed_cell.launch.profile.as_deref(), Some("~shared"));
+    assert_eq!(replayed_cell.kind.as_str(), "codex");
+
+    // `--subagent-profile` accepts bare repo subagent name and refuses raw `~finder`.
+    assert!(
+        check_subagent_profile_spec(&launch, commands, Some("finder"), EmbeddedAdmission::None,)
+            .is_ok()
+    );
+    assert!(
+        check_subagent_profile_spec(&launch, commands, Some("~finder"), EmbeddedAdmission::None,)
+            .is_err()
+    );
+}
+
+#[test]
 fn stray_file_or_unreadable_workflow_tree_never_blocks_shared_launches() {
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();

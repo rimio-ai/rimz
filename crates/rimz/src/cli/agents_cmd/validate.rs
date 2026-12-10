@@ -679,6 +679,7 @@ fn capability_errors(
         &loaded.agent_profiles,
         &loaded.subagent_profiles,
         |key| loaded.failed.contains_key(key),
+        |_| false,
     );
     let mut errors = Vec::new();
     for (row, profile) in own_rows(loaded) {
@@ -804,6 +805,7 @@ fn capability_errors(
                     &loaded.agent_profiles,
                     &loaded.subagent_profiles,
                     |key| loaded.failed.contains_key(key),
+                    |_| false,
                 )
             });
             for name in subagent_names {

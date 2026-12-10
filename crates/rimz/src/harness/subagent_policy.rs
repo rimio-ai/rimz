@@ -9,7 +9,7 @@ use crate::harness::spec::LayoutErr;
 pub struct SubagentProfile {
     pub name: String,
     /// Table key in `subagent_profiles` / `AgentSpecSources`: `<workflow>~<name>` for an embedded
-    /// subagent, equal to `name` otherwise.
+    /// subagent, `~<name>` for a repository subagent, equal to `name` otherwise.
     pub key: String,
     pub agent: Option<String>,
     pub model: Option<String>,
@@ -37,6 +37,7 @@ pub fn catalog(
     profiles: &ProfilesConfig,
     subagent_profiles: &ProfilesConfig,
     has_failed: impl Fn(&str) -> bool,
+    is_repo_workflow: impl Fn(&str) -> bool,
 ) -> SubagentCatalog {
     let allowed = allowed_specs(
         caller_profile,
@@ -49,19 +50,10 @@ pub fn catalog(
         return SubagentCatalog::NoneAllowed;
     }
 
-    let caller_workflow = caller_profile
-        .and_then(crate::config::split_embedded_profile)
-        .map(|(workflow, _)| workflow);
-    let claimed = |bare: &str| {
-        caller_workflow.is_some_and(|workflow| {
-            crate::config::workflow_claims_profile(
-                workflow,
-                bare,
-                profiles,
-                subagent_profiles,
-                &has_failed,
-            )
-        })
+    let referrer =
+        crate::config::ProfileReferrer::for_caller(caller_profile, caller_kind, is_repo_workflow);
+    let claims = |key: &str| {
+        profiles.0.contains_key(key) || subagent_profiles.0.contains_key(key) || has_failed(key)
     };
     let row = |name: &str, key: &str, profile: &crate::config::Profile| SubagentProfile {
         name: name.to_owned(),
@@ -75,20 +67,37 @@ pub fn catalog(
         effort: crate::harness::spec::listed_tuning(key, subagent_profiles).0,
         description: profile.description.clone(),
     };
-    // Shared rows whose bare name the caller's workflow claims in either tree (or as a failed
-    // definition) stay hidden; only the workflow's healthy embedded subagent rows take their place.
+    // Shared rows whose bare name a higher tier claims for `referrer` (in either tree or as a
+    // failed definition) stay hidden; only healthy higher-tier subagent rows take their place.
     let mut visible = std::collections::BTreeMap::new();
     for (key, profile) in subagent_profiles.nameable() {
-        if claimed(key) {
+        if crate::config::resolve_profile_name(referrer, key, false, claims) != key.as_str() {
             continue;
         }
         visible.insert(key.clone(), row(key, key, profile));
     }
-    for (key, profile) in &subagent_profiles.0 {
-        if let Some((owner, bare)) = crate::config::split_embedded_profile(key)
-            && caller_workflow == Some(owner)
-        {
-            visible.insert(bare.to_owned(), row(bare, key, profile));
+    if matches!(
+        referrer,
+        crate::config::ProfileReferrer::Repo | crate::config::ProfileReferrer::RepoWorkflow(_)
+    ) {
+        for (key, profile) in &subagent_profiles.0 {
+            if let Some(bare) = crate::config::split_repo_profile(key)
+                && crate::config::resolve_profile_name(referrer, bare, false, claims)
+                    == key.as_str()
+            {
+                visible.insert(bare.to_owned(), row(bare, key, profile));
+            }
+        }
+    }
+    if let crate::config::ProfileReferrer::RepoWorkflow(caller_workflow)
+    | crate::config::ProfileReferrer::MachineWorkflow(caller_workflow) = referrer
+    {
+        for (key, profile) in &subagent_profiles.0 {
+            if let Some((owner, bare)) = crate::config::split_embedded_profile(key)
+                && caller_workflow == owner
+            {
+                visible.insert(bare.to_owned(), row(bare, key, profile));
+            }
         }
     }
     let mut specs: Vec<SubagentProfile> = visible.into_values().collect();
@@ -225,12 +234,19 @@ pub fn check_allowed(
         return Ok(());
     }
     Err(LayoutErr::SubagentProfileNotAllowed {
-        caller_profile: caller
-            .profile
-            .clone()
-            .unwrap_or_else(|| caller.kind.to_string()),
-        profile: requested.to_owned(),
-        allowed: format!("[{}]", allowed.join(", ")),
+        caller_profile: caller.profile.as_deref().map_or_else(
+            || caller.kind.to_string(),
+            |name| crate::config::display_profile_name(name).to_owned(),
+        ),
+        profile: crate::config::display_profile_name(requested).to_owned(),
+        allowed: format!(
+            "[{}]",
+            allowed
+                .iter()
+                .map(|name| crate::config::display_profile_name(name))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     })
 }
 

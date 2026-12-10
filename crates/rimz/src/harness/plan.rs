@@ -256,7 +256,9 @@ impl<'a> LaunchCompactPolicy<'a> {
         ) else {
             return;
         };
-        let profile = cell.launch.profile.as_deref().unwrap_or(cell.kind.as_str());
+        let profile = crate::config::display_profile_name(
+            cell.launch.profile.as_deref().unwrap_or(cell.kind.as_str()),
+        );
         let explicit = seat
             .explicit(self.teams, self.profiles, self.subagent_profiles)
             .is_some();
@@ -810,26 +812,49 @@ pub fn check_child_permission_mode(
 /// Which workflow-embedded profile names (`<workflow>~<name>`) a launch doorway admits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EmbeddedAdmission<'a> {
-    /// No embedded name is admitted.
+    /// No embedded name is admitted; doorway bare words qualify repo-first.
     #[default]
     None,
+    /// No embedded name is admitted; machine caller stays in the machine tier only.
+    Machine,
     /// Only names embedded in this workflow (`<workflow>~<name>`).
     Workflow(&'a str),
-    /// Any stored embedded name.
+    /// Any stored key (molt replay or workflow inspection); bare words are not re-qualified.
     Any,
 }
 
-impl EmbeddedAdmission<'_> {
+impl<'a> EmbeddedAdmission<'a> {
     fn admits(self, workflow: &str) -> bool {
         match self {
-            Self::None => false,
+            Self::None | Self::Machine => false,
             Self::Workflow(allowed) => allowed == workflow,
             Self::Any => true,
         }
     }
 
-    /// Refuses `word` if it carries `~` outside what this admission value allows.
-    pub(crate) fn check_word(self, word: &str) -> std::result::Result<(), String> {
+    fn allows_repo(self, launch: &crate::config::effective::LaunchAgents) -> bool {
+        match self {
+            Self::None => true,
+            Self::Workflow(workflow) => launch.is_repo_workflow(workflow),
+            Self::Machine | Self::Any => false,
+        }
+    }
+
+    fn referrer(
+        self,
+        launch: &crate::config::effective::LaunchAgents,
+    ) -> Option<crate::config::ProfileReferrer<'a>> {
+        match self {
+            Self::None => Some(crate::config::ProfileReferrer::Repo),
+            Self::Workflow(workflow) => Some(crate::config::ProfileReferrer::for_workflow(
+                workflow,
+                |name| launch.is_repo_workflow(name),
+            )),
+            Self::Machine | Self::Any => None,
+        }
+    }
+
+    fn check_word_inner(self, word: &str, admit_repo_key: bool) -> std::result::Result<(), String> {
         let word = word.trim();
         if !word.contains('~') {
             return Ok(());
@@ -844,6 +869,9 @@ impl EmbeddedAdmission<'_> {
                  `{workflow}`'s own launches can use it"
             ));
         }
+        if admit_repo_key && crate::config::split_repo_profile(base).is_some() {
+            return Ok(());
+        }
         if matches!(self, Self::Any) {
             return Ok(());
         }
@@ -852,15 +880,30 @@ impl EmbeddedAdmission<'_> {
         ))
     }
 
-    /// Refuses any word in `spec` that carries `~` outside what this admission value allows.
-    fn check_spec(self, spec: &str) -> std::result::Result<(), String> {
+    /// Refuses any word in `spec` that carries `~` outside what this admission value allows for
+    /// raw input.
+    pub(crate) fn check_spec(self, spec: &str) -> std::result::Result<(), String> {
+        self.check_spec_inner(spec, false)
+    }
+
+    fn check_spec_for(
+        self,
+        spec: &str,
+        launch: &crate::config::effective::LaunchAgents,
+    ) -> std::result::Result<(), String> {
+        let admit_repo_key =
+            matches!(self, Self::Workflow(workflow) if launch.is_repo_workflow(workflow));
+        self.check_spec_inner(spec, admit_repo_key)
+    }
+
+    fn check_spec_inner(self, spec: &str, admit_repo_key: bool) -> std::result::Result<(), String> {
         let spec = spec.trim();
         if !spec.contains('~') {
             return Ok(());
         }
         for cell in spec.split([',', '+', '/']) {
             for token in cell.split([':', '#']) {
-                self.check_word(token)?;
+                self.check_word_inner(token, admit_repo_key)?;
             }
         }
         Ok(())
@@ -926,12 +969,13 @@ fn block_failed_spec_words(
     launch: &crate::config::effective::LaunchAgents,
     scope: crate::config::effective::ProfileScope,
     spec: Option<&str>,
+    include_repo: bool,
 ) -> std::result::Result<(), crate::config::effective::EffectiveConfigErr> {
     let Some(spec) = spec.map(str::trim).filter(|spec| !spec.is_empty()) else {
         return Ok(());
     };
     for word in spec_words(spec) {
-        launch.block_failed_reference(scope, Some(word))?;
+        launch.block_failed_reference_with_repo(scope, Some(word), include_repo)?;
     }
     Ok(())
 }
@@ -1005,10 +1049,18 @@ pub fn check_subagent_profile_spec(
 ) -> Result<()> {
     const TAKES: &str =
         "--subagent-profile takes one profile name defined under [subagents.profiles]";
-    let Some(spec) = spec.map(str::trim).filter(|spec| !spec.is_empty()) else {
+    let Some(raw_spec) = spec.map(str::trim).filter(|spec| !spec.is_empty()) else {
         bail!("{TAKES}; name one (`rimz subagents profiles` lists them)");
     };
-    embedded.check_spec(spec).map_err(anyhow::Error::msg)?;
+    embedded
+        .check_spec_for(raw_spec, launch)
+        .map_err(anyhow::Error::msg)?;
+    let qualified = match embedded.referrer(launch) {
+        Some(referrer) => crate::config::qualify_profile_spec(referrer, raw_spec, launch, commands),
+        None => Cow::Borrowed(raw_spec),
+    };
+    let spec = qualified.as_ref();
+    let display = crate::config::split_repo_profile(spec).unwrap_or(spec);
     if launch
         .subagent_profiles
         .0
@@ -1017,9 +1069,10 @@ pub fn check_subagent_profile_spec(
     {
         return Ok(());
     }
-    launch.block_failed_reference(
+    launch.block_failed_reference_with_repo(
         crate::config::effective::ProfileScope::Subagents,
         Some(spec),
+        embedded.allows_repo(launch),
     )?;
     let what = if launch.teams.0.contains_key(spec) {
         "is a team"
@@ -1034,6 +1087,7 @@ pub fn check_subagent_profile_spec(
     } else if crate::harness::spec::is_cell_word(spec, &launch.subagent_profiles, commands) {
         "is a built-in cell or a kind or profile variant, not a profile name"
     } else if crate::config::split_embedded_profile(spec).is_none()
+        && crate::config::split_repo_profile(spec).is_none()
         && !spec
             .chars()
             .all(|char| char.is_ascii_alphanumeric() || matches!(char, '-' | '_'))
@@ -1042,7 +1096,7 @@ pub fn check_subagent_profile_spec(
     } else {
         return Ok(());
     };
-    bail!("{TAKES}, and `{spec}` {what}");
+    bail!("{TAKES}, and `{display}` {what}");
 }
 
 /// Resolve effective profiles/teams without applying runtime launch options.
@@ -1088,20 +1142,26 @@ fn resolve_launch_inner(
     selection: &crate::config::Selection,
     embedded: EmbeddedAdmission<'_>,
 ) -> std::result::Result<ResolvedLaunch, ResolveLaunchError> {
-    if let Some(spec) = spec {
+    if let Some(raw_spec) = spec {
         embedded
-            .check_spec(spec)
+            .check_spec_for(raw_spec, launch)
             .map_err(ResolveLaunchError::Embedded)?;
     }
     launch.block_set_failure()?;
-    if let Some(raw) = spec.map(str::trim).filter(|raw| !raw.is_empty())
+    let include_repo = embedded.allows_repo(launch);
+    let qualified_spec = spec.map(|raw_spec| match embedded.referrer(launch) {
+        Some(referrer) => crate::config::qualify_profile_spec(referrer, raw_spec, launch, commands),
+        None => Cow::Borrowed(raw_spec),
+    });
+    let spec_ref = qualified_spec.as_deref();
+    if let Some(raw) = spec_ref.map(str::trim).filter(|raw| !raw.is_empty())
         && !commands.0.contains_key(raw)
     {
-        launch.block_failed_team(raw)?;
+        launch.block_failed_team_with_repo(raw, include_repo)?;
     }
     let profiles = launch.profiles_for(scope);
     let layout = match crate::harness::spec::resolve_spec_in_scope(
-        spec,
+        spec_ref,
         profiles,
         &launch.profiles,
         commands,
@@ -1114,14 +1174,17 @@ fn resolve_launch_inner(
         Err(err @ crate::harness::spec::LayoutErr::Harness(_)) => return Err(err.into()),
         Err(err @ crate::harness::spec::LayoutErr::UnknownSpec(_))
         | Err(err @ crate::harness::spec::LayoutErr::UnknownCell(_)) => {
-            launch.block_untrusted_reference(scope, spec, commands)?;
-            launch.block_failed_reference(scope, spec)?;
-            launch.block_failed_reference(scope, unknown_cell(&err))?;
-            if let Some(name) = spec
+            if include_repo {
+                launch.block_untrusted_reference(scope, spec, commands)?;
+            }
+            launch.block_failed_reference_with_repo(scope, spec_ref, include_repo)?;
+            launch.block_failed_reference_with_repo(scope, unknown_cell(&err), include_repo)?;
+            if let Some(name) = spec_ref
                 .map(str::trim)
                 .filter(|name| other_profiles(launch, scope).0.contains_key(*name))
             {
-                return Err(wrong_doorway(name, scope).into());
+                let display = crate::config::split_repo_profile(name).unwrap_or(name);
+                return Err(wrong_doorway(display, scope).into());
             }
             return Err(err.into());
         }
@@ -1130,11 +1193,11 @@ fn resolve_launch_inner(
         Err(err @ crate::harness::spec::LayoutErr::Engine(_))
             if selection.tier_flag().is_some() =>
         {
-            block_failed_spec_words(launch, scope, spec)?;
+            block_failed_spec_words(launch, scope, spec_ref, include_repo)?;
             return Err(err.into());
         }
         Err(err) => {
-            block_failed_spec_words(launch, scope, spec)?;
+            block_failed_spec_words(launch, scope, spec_ref, include_repo)?;
             if let Some(harness) = selection.harness_flag() {
                 launch.block_failed_harness_base(scope, harness)?;
             }
@@ -1142,7 +1205,7 @@ fn resolve_launch_inner(
             return Err(err.into());
         }
     };
-    block_failed_kind_bases(launch, scope, &layout, spec, selection.harness_flag())?;
+    block_failed_kind_bases(launch, scope, &layout, spec_ref, selection.harness_flag())?;
     if selection.tier_flag().is_some() && layout.agent_cells().next().is_none() {
         return Err(crate::harness::spec::LayoutErr::Engine(format!(
             "--tier needs an agent cell, and `{}` launches none",

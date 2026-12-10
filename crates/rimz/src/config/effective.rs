@@ -147,6 +147,7 @@ pub struct LaunchAgents {
     failed_definitions: BTreeMap<String, String>,
     failed_trees: BTreeMap<String, ProfileScope>,
     failed_teams: BTreeMap<String, String>,
+    repo_failed_teams: BTreeMap<String, String>,
     project_definition_errors: Vec<String>,
     /// Structured failure diagnostics (file or directory path and message) for trusted
     /// repository workflow embedded definitions that did not load, kept apart from
@@ -398,6 +399,7 @@ pub fn load_with_roots(
             failed_definitions,
             failed_trees,
             failed_teams: machine_failed_teams,
+            repo_failed_teams: BTreeMap::new(),
             project_definition_errors: Vec::new(),
             repo_workflow_definition_errors: Vec::new(),
             set_failure,
@@ -421,6 +423,7 @@ pub fn load_with_roots(
             failed_definitions,
             failed_trees,
             failed_teams: machine_failed_teams,
+            repo_failed_teams: BTreeMap::new(),
             project_definition_errors: Vec::new(),
             repo_workflow_definition_errors: Vec::new(),
             set_failure,
@@ -827,6 +830,7 @@ pub fn load_with_roots(
         failed_definitions,
         failed_trees,
         failed_teams,
+        repo_failed_teams: BTreeMap::new(),
         project_definition_errors,
         repo_workflow_definition_errors,
         set_failure,
@@ -926,12 +930,12 @@ pub fn project_tasks_from_value(
 }
 
 impl LaunchAgents {
-    /// Formatted failure detail for a team that failed in this project (a project team, or a
-    /// machine team with a seat or layout cell that failed here) or whose machine file failed, a
-    /// row that failed in this project, or a machine definition.
+    /// Formatted failure detail for a team that failed in this project or whose machine file
+    /// failed, a row that failed in this project, or a machine definition.
     pub fn definition_failure_for(&self, name: &str) -> Option<String> {
-        self.failed_teams
+        self.repo_failed_teams
             .get(name)
+            .or_else(|| self.failed_teams.get(name))
             .or_else(|| self.profiles.failed_rows().get(name))
             .or_else(|| self.subagent_profiles.failed_rows().get(name))
             .or_else(|| self.failed_definitions.get(name))
@@ -943,10 +947,17 @@ impl LaunchAgents {
         self.failed_definitions.contains_key(name)
             || self.profiles.failed_rows().contains_key(name)
             || self.subagent_profiles.failed_rows().contains_key(name)
+            || super::split_repo_profile(name)
+                .and_then(|bare| bare.split_once('.'))
+                .is_some_and(|(team, _)| self.repo_failed_teams.contains_key(team))
     }
 
-    /// Ordered failure messages for trusted `.rimz/config.toml` definition rows and teams that
-    /// did not load.
+    /// The trusted repository Markdown path that declared team `name`, if any.
+    pub fn team_source(&self, name: &str) -> Option<&Path> {
+        self.repo_sources.teams.get(name).map(PathBuf::as_path)
+    }
+
+    /// Ordered failure messages for trusted repository definitions that did not load.
     pub fn project_definition_errors(&self) -> &[String] {
         &self.project_definition_errors
     }
@@ -955,6 +966,11 @@ impl LaunchAgents {
     /// workflow embedded definitions that did not load.
     pub fn repo_workflow_definition_errors(&self) -> &[super::definitions::DefinitionErr] {
         &self.repo_workflow_definition_errors
+    }
+
+    /// Whether `workflow` is a trusted repository workflow in this effective load.
+    pub fn is_repo_workflow(&self, workflow: &str) -> bool {
+        self.repo_workflow_failures.contains_key(workflow)
     }
 
     /// Ordered failure details for trusted repository workflow `workflow` (per-row failures with
@@ -973,6 +989,7 @@ impl LaunchAgents {
         map.extend(self.subagent_profiles.failed_rows().clone());
         map.extend(self.profiles.failed_rows().clone());
         map.extend(self.failed_teams.clone());
+        map.extend(self.repo_failed_teams.clone());
         map
     }
 
@@ -986,12 +1003,28 @@ impl LaunchAgents {
 
     /// Refuse a bare team or `team.role` spec naming a team that failed in this project, or whose
     /// machine file failed, ahead of any profile, the built-in team, or an executable on PATH.
+    #[cfg(test)]
     pub(crate) fn block_failed_team(&self, spec: &str) -> Result<()> {
+        self.block_failed_team_with_repo(spec, true)
+    }
+
+    pub(crate) fn block_failed_team_with_repo(&self, spec: &str, include_repo: bool) -> Result<()> {
+        fn lookup<'a>(table: &'a BTreeMap<String, String>, target: &str) -> Option<&'a String> {
+            table
+                .get(target)
+                .or_else(|| target.split_once('.').and_then(|(team, _)| table.get(team)))
+        }
         let spec = spec.trim();
-        if let Some(detail) = self.failed_teams.get(spec).or_else(|| {
-            spec.split_once('.')
-                .and_then(|(team, _)| self.failed_teams.get(team))
-        }) {
+        if let Some(bare) = super::split_repo_profile(spec) {
+            if let Some(detail) = lookup(&self.repo_failed_teams, bare) {
+                return Err(EffectiveConfigErr::FailedDefinition(detail.clone()));
+            }
+            return Ok(());
+        }
+        if include_repo && let Some(detail) = lookup(&self.repo_failed_teams, spec) {
+            return Err(EffectiveConfigErr::FailedDefinition(detail.clone()));
+        }
+        if let Some(detail) = lookup(&self.failed_teams, spec) {
             return Err(EffectiveConfigErr::FailedDefinition(detail.clone()));
         }
         Ok(())
@@ -1011,7 +1044,7 @@ impl LaunchAgents {
         if let Some(detail) = profiles.failed(name) {
             return Err(EffectiveConfigErr::FailedDefinition(detail.to_owned()));
         }
-        self.block_failed_team(name)?;
+        self.block_failed_team_with_repo(name, super::split_repo_profile(name).is_some())?;
         if !profiles.0.contains_key(name) {
             if let Some(detail) = self.machine_failure(scope, name).or_else(|| {
                 name.split_once('.')
@@ -1124,6 +1157,15 @@ impl LaunchAgents {
     /// the machine failure record; a name they lack refuses with the other table's failure by that
     /// name. A launch asks this only for a name it does not resolve.
     pub fn block_failed_reference(&self, scope: ProfileScope, spec: Option<&str>) -> Result<()> {
+        self.block_failed_reference_with_repo(scope, spec, true)
+    }
+
+    pub(crate) fn block_failed_reference_with_repo(
+        &self,
+        scope: ProfileScope,
+        spec: Option<&str>,
+        include_repo: bool,
+    ) -> Result<()> {
         let spec = spec.map(str::trim).filter(|spec| !spec.is_empty());
         let spec_cell = spec.and_then(|spec| spec.split_once(':').map(|(cell, _)| cell));
         let spec_fast = spec_cell
@@ -1131,7 +1173,7 @@ impl LaunchAgents {
             .and_then(|name| name.strip_suffix("-fast"))
             .filter(|base| !base.is_empty());
         if let Some(spec) = spec {
-            self.block_failed_team(spec)?;
+            self.block_failed_team_with_repo(spec, include_repo)?;
         }
         let other = scope.other();
         for name in [spec, spec_cell, spec_fast].into_iter().flatten() {
@@ -1215,6 +1257,7 @@ impl LaunchAgents {
         sources
             .subagent_profiles
             .extend(self.repo_sources.subagent_profiles.clone());
+        sources.teams.extend(self.repo_sources.teams.clone());
     }
 
     pub fn profiles_for(&self, scope: ProfileScope) -> &ProfilesConfig {

@@ -585,12 +585,34 @@ impl Profile {
 }
 
 impl ProfilesConfig {
-    /// The rows a person can name: every row but a workflow-embedded one, which only its
-    /// workflow's own launches reach. Listings, completions, and suggestions read these.
+    /// The rows a person can name in machine listings: shared machine rows only (excluding
+    /// repository `~<name>` and workflow-embedded `<workflow>~<name>` keys).
     pub fn nameable(&self) -> impl Iterator<Item = (&String, &Profile)> {
         self.0
             .iter()
-            .filter(|(name, _)| split_embedded_profile(name).is_none())
+            .filter(|(name, _)| matches!(split_profile_key(name), ProfileKey::Machine(_)))
+    }
+
+    /// Doorway-reachable rows as `(display_name, stored_key, profile)`: repository `~<name>` rows
+    /// overlay shared machine rows of the same bare name, failed repository rows hide shadowed
+    /// machine rows, and workflow-embedded `<workflow>~<name>` rows stay hidden.
+    pub(crate) fn doorway(&self) -> Vec<(&str, &str, &Profile)> {
+        let mut rows = BTreeMap::new();
+        for (key, profile) in self.nameable() {
+            let repo_key = repo_profile_key(key);
+            if self.0.contains_key(&repo_key) || self.1.contains_key(&repo_key) {
+                continue;
+            }
+            rows.insert(key.as_str(), (key.as_str(), profile));
+        }
+        for (key, profile) in &self.0 {
+            if let Some(bare) = split_repo_profile(key) {
+                rows.insert(bare, (key.as_str(), profile));
+            }
+        }
+        rows.into_iter()
+            .map(|(bare, (key, profile))| (bare, key, profile))
+            .collect()
     }
 
     /// The row a launch word or a `harness` value names: the word itself, or for an alias with
@@ -691,6 +713,108 @@ pub(in crate::config) fn is_safe_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
+/// The tier and bare name of a stored profile key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProfileKey<'a> {
+    /// A repository Markdown definition (`~<name>`) or repository team seat (`~<team>.<role>`).
+    Repo(&'a str),
+    /// A workflow-embedded definition (`<workflow>~<name>`).
+    Workflow { workflow: &'a str, name: &'a str },
+    /// A shared machine definition (home, pack, or built-in).
+    Machine(&'a str),
+}
+
+/// Who is resolving a bare profile or subagent name, which fixes the tier search order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProfileReferrer<'a> {
+    /// A doorway user (CLI launch, task argv, subagent launch with no caller) or a repository
+    /// item (profile, subagent profile, team seat or layout cell, repo task target): repository
+    /// tier (`~<name>`), then shared machine tier (`<name>`).
+    Repo,
+    /// A repository workflow `W`'s private definition or script call: `W~<name>`, then repository
+    /// tier (`~<name>`), then shared machine tier (`<name>`).
+    RepoWorkflow(&'a str),
+    /// A home or pack workflow `W`'s private definition or script call: `W~<name>`, then shared
+    /// machine tier (`<name>`).
+    MachineWorkflow(&'a str),
+    /// A home or pack definition: shared machine tier (`<name>`) only.
+    Machine,
+}
+
+impl<'a> ProfileReferrer<'a> {
+    /// The referrer for an agent running under `(caller_profile, caller_kind)` (or a doorway user
+    /// when both are `None`), given whether a workflow name belongs to the repository.
+    pub(crate) fn for_caller(
+        caller_profile: Option<&'a str>,
+        caller_kind: Option<&str>,
+        is_repo_workflow: impl Fn(&str) -> bool,
+    ) -> Self {
+        if caller_profile.is_none() && caller_kind.is_none() {
+            return Self::Repo;
+        }
+        match caller_profile.map(split_profile_key) {
+            Some(ProfileKey::Repo(_)) => Self::Repo,
+            Some(ProfileKey::Workflow { workflow, .. }) => {
+                Self::for_workflow(workflow, is_repo_workflow)
+            }
+            Some(ProfileKey::Machine(_)) | None => Self::Machine,
+        }
+    }
+
+    /// The referrer for workflow `workflow`'s script calls or private definitions.
+    pub(crate) fn for_workflow(workflow: &'a str, is_repo_workflow: impl Fn(&str) -> bool) -> Self {
+        if is_repo_workflow(workflow) {
+            Self::RepoWorkflow(workflow)
+        } else {
+            Self::MachineWorkflow(workflow)
+        }
+    }
+
+    /// The referrer and bare name of a definition stored under `key`.
+    pub(crate) fn for_definition(
+        key: &'a str,
+        is_repo_workflow: impl Fn(&str) -> bool,
+    ) -> (Self, &'a str) {
+        match split_profile_key(key) {
+            ProfileKey::Repo(bare) => (Self::Repo, bare),
+            ProfileKey::Workflow { workflow, name } => {
+                (Self::for_workflow(workflow, is_repo_workflow), name)
+            }
+            ProfileKey::Machine(bare) => (Self::Machine, bare),
+        }
+    }
+}
+
+/// The repo-qualified stored key for bare name `bare` (`~<name>` or `~<team>.<role>`).
+pub(crate) fn repo_profile_key(bare: &str) -> String {
+    format!("~{bare}")
+}
+
+/// Splits a repository stored profile key `~<name>` or repository team seat key `~<team>.<role>`
+/// into its bare form.
+pub(crate) fn split_repo_profile(name: &str) -> Option<&str> {
+    let bare = name.strip_prefix('~')?;
+    if is_safe_name(bare) {
+        return Some(bare);
+    }
+    let (team, role) = bare.split_once('.')?;
+    (is_safe_name(team) && is_safe_name(role)).then_some(bare)
+}
+
+/// Classifies a stored profile key into repository, workflow-embedded, or shared machine tier.
+pub(crate) fn split_profile_key(name: &str) -> ProfileKey<'_> {
+    if let Some(bare) = split_repo_profile(name) {
+        ProfileKey::Repo(bare)
+    } else if let Some((workflow, bare)) = split_embedded_profile(name) {
+        ProfileKey::Workflow {
+            workflow,
+            name: bare,
+        }
+    } else {
+        ProfileKey::Machine(name)
+    }
+}
+
 /// Splits a workflow-embedded stored profile name `<workflow>~<name>` into its workflow and bare
 /// profile name when both halves pass the definition name rule.
 pub fn split_embedded_profile(name: &str) -> Option<(&str, &str)> {
@@ -698,10 +822,174 @@ pub fn split_embedded_profile(name: &str) -> Option<(&str, &str)> {
     (is_safe_name(workflow) && is_safe_name(bare)).then_some((workflow, bare))
 }
 
-/// The bare display form of any profile name: strips `<workflow>~` from an embedded stored name
-/// and leaves every other name unchanged.
+/// The bare display form of any profile name: strips `~` from a repository key and `<workflow>~`
+/// from a workflow-embedded key, leaving every other name unchanged.
 pub fn display_profile_name(name: &str) -> &str {
-    split_embedded_profile(name).map_or(name, |(_, bare)| bare)
+    match split_profile_key(name) {
+        ProfileKey::Repo(bare) | ProfileKey::Workflow { name: bare, .. } => bare,
+        ProfileKey::Machine(name) => name,
+    }
+}
+
+fn is_safe_seat_name(name: &str) -> bool {
+    name.split_once('.')
+        .is_some_and(|(team, role)| is_safe_name(team) && is_safe_name(role))
+}
+
+/// The single owner of the referrer lookup rule: resolves a bare profile, subagent, or
+/// `<team>.<role>` seat name to the first claimed tier key permitted for `referrer`, or leaves
+/// `bare` unchanged (bare machine name, `pack:name`, or already-qualified key).
+pub(crate) fn resolve_profile_name<'a>(
+    referrer: ProfileReferrer<'_>,
+    bare: &'a str,
+    skip_own_tier: bool,
+    mut claimed: impl FnMut(&str) -> bool,
+) -> std::borrow::Cow<'a, str> {
+    let safe_bare = is_safe_name(bare);
+    let safe_seat = !safe_bare && is_safe_seat_name(bare);
+    if !safe_bare && !safe_seat {
+        return std::borrow::Cow::Borrowed(bare);
+    }
+    match referrer {
+        ProfileReferrer::RepoWorkflow(workflow) => {
+            if safe_bare && !skip_own_tier && is_safe_name(workflow) {
+                let own = format!("{workflow}~{bare}");
+                if claimed(&own) {
+                    return std::borrow::Cow::Owned(own);
+                }
+            }
+            let repo = repo_profile_key(bare);
+            if claimed(&repo) {
+                return std::borrow::Cow::Owned(repo);
+            }
+        }
+        ProfileReferrer::MachineWorkflow(workflow) => {
+            if safe_bare && !skip_own_tier && is_safe_name(workflow) {
+                let own = format!("{workflow}~{bare}");
+                if claimed(&own) {
+                    return std::borrow::Cow::Owned(own);
+                }
+            }
+        }
+        ProfileReferrer::Repo => {
+            if !skip_own_tier {
+                let repo = repo_profile_key(bare);
+                if claimed(&repo) {
+                    return std::borrow::Cow::Owned(repo);
+                }
+            }
+        }
+        ProfileReferrer::Machine => {}
+    }
+    std::borrow::Cow::Borrowed(bare)
+}
+
+/// Qualifies bare profile tokens in launch spec `raw` (single word, `-fast`, inline `:role`, or
+/// multi-cell layout) through [`resolve_profile_name`] for `referrer`, preserving cell separators
+/// and leaving configured commands, `pack:name` entries, and already-qualified words intact.
+pub(crate) fn qualify_profile_spec<'a>(
+    referrer: ProfileReferrer<'_>,
+    raw: &'a str,
+    launch: &super::effective::LaunchAgents,
+    commands: &CommandsConfig,
+) -> std::borrow::Cow<'a, str> {
+    if matches!(referrer, ProfileReferrer::Machine) || raw.trim().is_empty() {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    let claims = |key: &str| {
+        launch.profiles.0.contains_key(key)
+            || launch.subagent_profiles.0.contains_key(key)
+            || launch.has_definition_failure(key)
+    };
+    let qualify_cell = |cell: &str| -> Option<String> {
+        if cell.is_empty() || cell.contains('~') {
+            return None;
+        }
+        if let std::borrow::Cow::Owned(qualified) =
+            resolve_profile_name(referrer, cell, false, claims)
+        {
+            return Some(qualified);
+        }
+        let base = cell.strip_suffix("-fast").filter(|base| !base.is_empty())?;
+        if let std::borrow::Cow::Owned(qualified) =
+            resolve_profile_name(referrer, base, false, claims)
+        {
+            return Some(format!("{qualified}-fast"));
+        }
+        None
+    };
+    let known_cell = |token: &str| {
+        commands.0.contains_key(token)
+            || launch.profiles.0.contains_key(token)
+            || launch.subagent_profiles.0.contains_key(token)
+            || launch.has_definition_failure(token)
+            || token.strip_suffix("-fast").is_some_and(|base| {
+                !base.is_empty()
+                    && (launch.profiles.0.contains_key(base)
+                        || launch.subagent_profiles.0.contains_key(base)
+                        || launch.has_definition_failure(base))
+            })
+    };
+    let qualify_segment = |segment: &str| -> Option<String> {
+        let trimmed = segment.trim();
+        if trimmed.is_empty() || trimmed.contains('~') {
+            return None;
+        }
+        if let Some(qualified) = qualify_cell(trimmed) {
+            return Some(qualified);
+        }
+        if !known_cell(trimmed)
+            && let Some((cell, role)) = trimmed.split_once(':')
+            && let Some(qualified) = qualify_cell(cell)
+        {
+            return Some(format!("{qualified}:{role}"));
+        }
+        None
+    };
+
+    if !raw.contains([',', '+', '/']) {
+        return match qualify_segment(raw) {
+            Some(qualified) => std::borrow::Cow::Owned(qualified),
+            None => std::borrow::Cow::Borrowed(raw),
+        };
+    }
+
+    let mut out = String::with_capacity(raw.len());
+    let mut changed = false;
+    let mut start = 0;
+    for (idx, ch) in raw.char_indices() {
+        if matches!(ch, ',' | '+' | '/') {
+            let segment = &raw[start..idx];
+            if let Some(qualified) = qualify_segment(segment) {
+                let leading = segment.len() - segment.trim_start().len();
+                let trailing = segment.len() - segment.trim_end().len();
+                out.push_str(&segment[..leading]);
+                out.push_str(&qualified);
+                out.push_str(&segment[segment.len() - trailing..]);
+                changed = true;
+            } else {
+                out.push_str(segment);
+            }
+            out.push(ch);
+            start = idx + ch.len_utf8();
+        }
+    }
+    let tail = &raw[start..];
+    if let Some(qualified) = qualify_segment(tail) {
+        let leading = tail.len() - tail.trim_start().len();
+        let trailing = tail.len() - tail.trim_end().len();
+        out.push_str(&tail[..leading]);
+        out.push_str(&qualified);
+        out.push_str(&tail[tail.len() - trailing..]);
+        changed = true;
+    } else {
+        out.push_str(tail);
+    }
+    if changed {
+        std::borrow::Cow::Owned(out)
+    } else {
+        std::borrow::Cow::Borrowed(raw)
+    }
 }
 
 /// Whether `workflow` claims bare name `bare`: a healthy row in `profiles` or
@@ -718,61 +1006,6 @@ pub fn workflow_claims_profile(
     }
     let key = format!("{workflow}~{bare}");
     profiles.0.contains_key(&key) || subagent_profiles.0.contains_key(&key) || has_failed(&key)
-}
-
-/// Qualifies `word` into `<workflow>~<word>` (keeping a `-fast` suffix and any inline `:role`
-/// when its cell base is claimed) when `workflow` claims it as a healthy row or failed-definition
-/// record in either profile table. A word that already names a configured command or profile
-/// (such as a `pack:name` entry) stays intact, matching inline-role splitting.
-pub fn qualify_embedded_profile<'a>(
-    word: &'a str,
-    workflow: &str,
-    launch: &super::effective::LaunchAgents,
-    commands: &CommandsConfig,
-) -> std::borrow::Cow<'a, str> {
-    let trimmed = word.trim();
-    if trimmed.is_empty() || trimmed.contains('~') || !is_safe_name(workflow) {
-        return std::borrow::Cow::Borrowed(word);
-    }
-    let claims = |bare: &str| {
-        workflow_claims_profile(
-            workflow,
-            bare,
-            &launch.profiles,
-            &launch.subagent_profiles,
-            |key| launch.has_definition_failure(key),
-        )
-    };
-    let qualify_cell = |cell: &str| -> Option<String> {
-        if claims(cell) {
-            return Some(format!("{workflow}~{cell}"));
-        }
-        cell.strip_suffix("-fast")
-            .filter(|base| !base.is_empty() && claims(base))
-            .map(|base| format!("{workflow}~{base}-fast"))
-    };
-    if let Some(qualified) = qualify_cell(trimmed) {
-        return std::borrow::Cow::Owned(qualified);
-    }
-    let known_cell = |raw: &str| {
-        commands.0.contains_key(raw)
-            || launch.profiles.0.contains_key(raw)
-            || launch.subagent_profiles.0.contains_key(raw)
-            || launch.has_definition_failure(raw)
-            || raw.strip_suffix("-fast").is_some_and(|base| {
-                !base.is_empty()
-                    && (launch.profiles.0.contains_key(base)
-                        || launch.subagent_profiles.0.contains_key(base)
-                        || launch.has_definition_failure(base))
-            })
-    };
-    if !known_cell(trimmed)
-        && let Some((cell, role)) = trimmed.split_once(':')
-        && let Some(qualified) = qualify_cell(cell)
-    {
-        return std::borrow::Cow::Owned(format!("{qualified}:{role}"));
-    }
-    std::borrow::Cow::Borrowed(word)
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -1157,6 +1390,14 @@ pub(crate) fn deserialize_optional_nonempty<'de, D: serde::Deserializer<'de>>(
 pub const DONE_STAGE: &str = "Done";
 
 impl Team {
+    /// Whether this team was loaded from the repository tier (its seats carry repo-qualified
+    /// `~<team>.<role>` keys).
+    pub(crate) fn is_repo(&self) -> bool {
+        self.roles
+            .iter()
+            .any(|binding| split_repo_profile(&binding.profile).is_some())
+    }
+
     /// Resolve each keep-warm field from role over team; explicit `off` cancels it.
     pub fn keep_warm(&self, role: Option<&str>) -> Option<super::KeepWarmFields> {
         self.keep_warm_with_default(role, super::KeepWarm::Off)

@@ -121,7 +121,8 @@ fn standalone_profile<'a>(
             .definition
             .as_ref()
             .is_some_and(|def| def.written_tier().is_some());
-    (row.agent == kind.as_str() && !row.kind_base && !tiered).then_some(profile)
+    (row.agent == kind.as_str() && !row.kind_base && !tiered)
+        .then_some(super::display_profile_name(profile))
 }
 
 /// Whether enforced skill lists resolve against the provider root under `env`, then the

@@ -354,7 +354,8 @@ impl ResolvedProfile {
         let writers = layer.definition.as_ref().map(|def| def.writers());
         let source = |writer: Option<&String>| {
             Some(TuningSource::Profile(
-                writer.cloned().unwrap_or_else(|| name.to_owned()),
+                crate::config::display_profile_name(writer.map(String::as_str).unwrap_or(name))
+                    .to_owned(),
             ))
         };
         self.variant = self.variant.or(layer.variant);
@@ -1234,7 +1235,14 @@ pub fn qualify_spec_in_channel<'a>(
     let Some(binding) = team.roles.iter().find(|binding| binding.role == trimmed) else {
         return Ok(Cow::Borrowed(raw));
     };
-    if is_cell_word(trimmed, profiles, commands) && binding.profile != trimmed {
+    let cell_conflict = is_cell_word(trimmed, profiles, commands)
+        || (team.is_repo()
+            && is_cell_word(
+                &crate::config::repo_profile_key(trimmed),
+                profiles,
+                commands,
+            ));
+    if cell_conflict && crate::config::display_profile_name(&binding.profile) != trimmed {
         return Err(LayoutErr::AmbiguousInChannel {
             spec: trimmed.to_owned(),
             channel: channel.to_owned(),
@@ -1299,14 +1307,32 @@ pub(super) fn resolve_spec_in_scope(
     let Some(raw) = arg.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(LayoutSpec::single(Cell::shell()));
     };
-    if teams.0.contains_key(raw) {
-        if !commands.0.contains_key(raw)
-            && let Some(detail) = profiles.failed(raw)
-        {
-            return Err(LayoutErr::FailedProfile(detail.to_owned()));
-        }
-        if is_cell_word(raw, profiles, commands) {
-            return Err(LayoutErr::ReservedTeamName(raw.to_owned()));
+    if let Some(team) = teams.0.get(raw) {
+        if team.is_repo() {
+            let repo_key = crate::config::repo_profile_key(raw);
+            if !commands.0.contains_key(raw)
+                && let Some(detail) = profiles.failed(&repo_key)
+            {
+                return Err(LayoutErr::FailedProfile(detail.to_owned()));
+            }
+            if commands.0.contains_key(raw)
+                || profiles.0.contains_key(&repo_key)
+                || profiles.failed(&repo_key).is_some()
+                || raw == "term"
+                || crate::agents::find_runtime(raw).is_some()
+                || virtual_agent_shape(raw)
+            {
+                return Err(LayoutErr::ReservedTeamName(raw.to_owned()));
+            }
+        } else {
+            if !commands.0.contains_key(raw)
+                && let Some(detail) = profiles.failed(raw)
+            {
+                return Err(LayoutErr::FailedProfile(detail.to_owned()));
+            }
+            if is_cell_word(raw, profiles, commands) {
+                return Err(LayoutErr::ReservedTeamName(raw.to_owned()));
+            }
         }
         return resolve_team_with_selection(raw, teams, team_profiles, commands, selection);
     }
@@ -1607,7 +1633,15 @@ fn compile_team(
         role_cells.insert(role.role, cell);
     }
     let mut layout = if let Some(raw) = prepared.team.layout.as_deref() {
-        compile_team_layout(team_name, raw, &role_cells, profiles, commands, selection)?
+        compile_team_layout(
+            team_name,
+            raw,
+            prepared.team.is_repo(),
+            &role_cells,
+            profiles,
+            commands,
+            selection,
+        )?
     } else {
         LayoutSpec {
             columns: prepared
@@ -1642,9 +1676,33 @@ fn compile_team(
     })
 }
 
+fn qualify_repo_layout_cell<'a>(cell_name: &'a str, profiles: &ProfilesConfig) -> Cow<'a, str> {
+    let claims = |key: &str| profiles.0.contains_key(key) || profiles.failed(key).is_some();
+    if let Cow::Owned(qualified) = crate::config::resolve_profile_name(
+        crate::config::ProfileReferrer::Repo,
+        cell_name,
+        false,
+        claims,
+    ) {
+        return Cow::Owned(qualified);
+    }
+    if let Some(base) = fast_suffix_base(cell_name)
+        && let Cow::Owned(qualified) = crate::config::resolve_profile_name(
+            crate::config::ProfileReferrer::Repo,
+            base,
+            false,
+            claims,
+        )
+    {
+        return Cow::Owned(format!("{qualified}-fast"));
+    }
+    Cow::Borrowed(cell_name)
+}
+
 fn compile_team_layout(
     team_name: &str,
     raw: &str,
+    is_repo: bool,
     role_cells: &BTreeMap<String, AgentCell>,
     profiles: &ProfilesConfig,
     commands: &CommandsConfig,
@@ -1662,7 +1720,12 @@ fn compile_team_layout(
                 .expect("placement map mirrors role cells") += 1;
             return Ok(Cell::Agent(cell.clone()));
         }
-        parse_cell(cell_name, profiles, commands, selection).map_err(|err| match err {
+        let target = if is_repo {
+            qualify_repo_layout_cell(cell_name, profiles)
+        } else {
+            Cow::Borrowed(cell_name)
+        };
+        parse_cell(target.as_ref(), profiles, commands, selection).map_err(|err| match err {
             LayoutErr::UnknownCell(_) => LayoutErr::UnknownRoleInLayout {
                 team: team_name.to_owned(),
                 role: cell_name.to_owned(),
@@ -1681,7 +1744,7 @@ pub fn resolve_role(binding: &RoleBinding, profiles: &ProfilesConfig) -> Result<
     let mut resolved = resolve_profile(&binding.profile, profiles)?;
     if resolved.empty_dir == Some(true) {
         return Err(LayoutErr::TeamEmptyDir {
-            definition: binding.profile.clone(),
+            definition: crate::config::display_profile_name(&binding.profile).to_owned(),
         });
     }
     resolved.apply_role(binding);
@@ -1856,6 +1919,12 @@ pub fn explain_profile_chain(
     };
     chain.names.push(chain.kind.clone());
     dedup_first(&mut chain.names);
+    for entry in &mut chain.names {
+        let bare = crate::config::display_profile_name(entry);
+        if bare != entry.as_str() {
+            *entry = bare.to_owned();
+        }
+    }
     if chain.built_in() {
         for name in &mut chain.names {
             if *name == chain.kind {
@@ -2242,7 +2311,7 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
     let label = req
         .role
         .map(|binding| binding.role.as_str())
-        .or(req.name)
+        .or_else(|| req.name.map(crate::config::display_profile_name))
         .unwrap_or_default();
     let (kind, variant, built) = if let Some(target) = req.target_kind {
         let target_rt = crate::agents::find_runtime(target);
@@ -3055,7 +3124,9 @@ fn fast_suffix_cell(
         return Ok(None);
     };
     resolved.fast = Some(crate::agents::Toggle::On);
-    resolved.sources.fast = Some(TuningSource::Target(raw.to_owned()));
+    resolved.sources.fast = Some(TuningSource::Target(
+        crate::config::display_profile_name(raw).to_owned(),
+    ));
     let Some(mode) = mode else {
         return Ok(Some(match profile_name {
             Some(name) => Cell::Agent(cell_from_profile(&name, &resolved)?),
@@ -3516,7 +3587,7 @@ fn prepare_team<'a>(
         normalize_auto_compact(&mut resolved.auto_compact, &binding.profile)?;
         if resolved.empty_dir == Some(true) {
             return Err(LayoutErr::TeamEmptyDir {
-                definition: binding.profile.clone(),
+                definition: crate::config::display_profile_name(&binding.profile).to_owned(),
             });
         }
         let rendered = render_profile_args(&binding.profile, &resolved)?;
@@ -3654,7 +3725,12 @@ fn cell_names(profiles: &ProfilesConfig, commands: &CommandsConfig) -> BTreeSet<
         }
     }
     values.extend(commands.0.keys().cloned());
-    values.extend(profiles.nameable().map(|(name, _)| name.clone()));
+    values.extend(
+        profiles
+            .doorway()
+            .into_iter()
+            .map(|(bare, _, _)| bare.to_owned()),
+    );
     values
 }
 
@@ -3663,12 +3739,14 @@ fn cell_candidates(profiles: &ProfilesConfig, commands: &CommandsConfig) -> Vec<
     for name in commands.0.keys() {
         candidates.insert(name.clone(), SpecKind::Command);
     }
-    for (name, profile) in profiles.nameable() {
+    let mut doorway_keys = BTreeMap::new();
+    for (name, key, profile) in profiles.doorway() {
+        doorway_keys.insert(name.to_owned(), key.to_owned());
         if crate::agents::find_runtime(name).is_none() {
-            candidates.entry(name.clone()).or_insert_with(|| {
+            candidates.entry(name.to_owned()).or_insert_with(|| {
                 let mut listed = profile.clone();
                 let fast;
-                (listed.effort, fast) = listed_tuning(name, profiles);
+                (listed.effort, fast) = listed_tuning(key, profiles);
                 listed.fast = fast.then_some(crate::agents::Toggle::On);
                 SpecKind::Profile(Box::new(listed))
             });
@@ -3676,13 +3754,16 @@ fn cell_candidates(profiles: &ProfilesConfig, commands: &CommandsConfig) -> Vec<
     }
     let mut cells = cell_names(profiles, commands);
     for base in cells.clone() {
-        let fast = format!("{base}-fast");
-        if fast_suffix_cell(&fast, profiles, no_flags())
+        let lookup = doorway_keys
+            .get(&base)
+            .map_or(base.as_str(), String::as_str);
+        let fast_lookup = format!("{lookup}-fast");
+        if fast_suffix_cell(&fast_lookup, profiles, no_flags())
             .ok()
             .flatten()
             .is_some()
         {
-            cells.insert(fast);
+            cells.insert(format!("{base}-fast"));
         }
     }
     for name in cells {

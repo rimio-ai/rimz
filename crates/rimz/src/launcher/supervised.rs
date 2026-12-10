@@ -218,32 +218,55 @@ fn prepare(
         checkout::anchor_caller_workspace(workspace, caller.as_ref(), context.root.as_deref())?;
     let caller_lane =
         super::context::caller_lane(&workspace.project_root, caller.as_ref(), harness_owned);
-    let caller_workflow = request
-        .subagent
-        .then(|| {
-            caller
-                .as_ref()
-                .and_then(|caller| {
-                    caller
-                        .profile
-                        .as_deref()
-                        .and_then(crate::config::split_embedded_profile)
-                })
-                .map(|(workflow, _)| workflow.to_owned())
-        })
-        .flatten();
-    let qualified_request = caller_workflow.as_deref().map(|workflow| {
-        let mut next = request.clone();
-        next.spec = crate::config::qualify_embedded_profile(
+    let subagent_referrer = request.subagent.then(|| {
+        crate::config::ProfileReferrer::for_caller(
+            caller.as_ref().and_then(|caller| caller.profile.as_deref()),
+            caller.as_ref().map(|caller| caller.kind.as_str()),
+            |workflow| effective.is_repo_workflow(workflow),
+        )
+    });
+    let caller_workflow = match subagent_referrer {
+        Some(
+            crate::config::ProfileReferrer::RepoWorkflow(workflow)
+            | crate::config::ProfileReferrer::MachineWorkflow(workflow),
+        ) => Some(workflow.to_owned()),
+        _ => None,
+    };
+    let qualified_request = if let Some(referrer) = subagent_referrer {
+        let raw_admission = caller_workflow.as_deref().map_or(
+            crate::harness::plan::EmbeddedAdmission::None,
+            crate::harness::plan::EmbeddedAdmission::Workflow,
+        );
+        raw_admission
+            .check_spec(&request.spec)
+            .map_err(anyhow::Error::msg)?;
+        let qualified = crate::config::qualify_profile_spec(
+            referrer,
             &request.spec,
-            workflow,
             &effective,
             &machine_config.agents.commands,
-        )
-        .into_owned();
-        next
-    });
+        );
+        if qualified.as_ref() != request.spec.as_str() {
+            let mut next = request.clone();
+            next.spec = qualified.into_owned();
+            Some(next)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let request = qualified_request.as_ref().unwrap_or(request);
+    let embedded = match (subagent_referrer, caller_workflow.as_deref()) {
+        (_, Some(workflow)) => crate::harness::plan::EmbeddedAdmission::Workflow(workflow),
+        (Some(crate::config::ProfileReferrer::Machine), None) => {
+            crate::harness::plan::EmbeddedAdmission::Machine
+        }
+        (Some(crate::config::ProfileReferrer::Repo), None) if request.spec.contains('~') => {
+            crate::harness::plan::EmbeddedAdmission::Any
+        }
+        _ => crate::harness::plan::EmbeddedAdmission::None,
+    };
     check_supervised_subagent_allowed(
         request,
         caller.as_ref(),
@@ -354,10 +377,6 @@ fn prepare(
                                 .map(|team| (channel, team))
                         });
                 let forecast_caller = hydrated_caller.as_ref().or(caller.as_ref());
-                let embedded = caller_workflow.as_deref().map_or(
-                    crate::harness::plan::EmbeddedAdmission::None,
-                    crate::harness::plan::EmbeddedAdmission::Workflow,
-                );
                 let cell = crate::harness::plan::forecast_supervised_cell(
                     request,
                     forecast_caller,
@@ -516,10 +535,6 @@ fn prepare(
         (layout, None, finalized.inferred_lane, leader_index)
     } else {
         let mut warnings = Vec::new();
-        let embedded = caller_workflow.as_deref().map_or(
-            crate::harness::plan::EmbeddedAdmission::None,
-            crate::harness::plan::EmbeddedAdmission::Workflow,
-        );
         if history_origin.is_some() {
             history_effective = Some(effective.clone());
         }

@@ -572,6 +572,15 @@ fn preflight_fanout_harnesses_with(
                 .harness(Some(harness))
                 .model(model.as_deref())
                 .tier(tier);
+            let embedded = if launch
+                .spec
+                .as_deref()
+                .is_some_and(|spec| rimz::config::split_embedded_profile(spec).is_some())
+            {
+                rimz::harness::plan::EmbeddedAdmission::Any
+            } else {
+                rimz::harness::plan::EmbeddedAdmission::None
+            };
             if let Err(rimz::harness::plan::ResolveLaunchError::Layout(
                 rimz::harness::spec::LayoutErr::Harness(refusal),
             )) = rimz::harness::plan::resolve_launch(
@@ -580,7 +589,7 @@ fn preflight_fanout_harnesses_with(
                 &machine.agents.commands,
                 launch.spec.as_deref(),
                 &selection,
-                rimz::harness::plan::EmbeddedAdmission::Any,
+                embedded,
             ) {
                 return Err(render::rewrite_harness_refusal_for_fanout(
                     anyhow::Error::from(*refusal),
@@ -1151,6 +1160,7 @@ fn list_profiles(json: bool, path: bool, globals: &GlobalFlags) -> Result<()> {
         &effective.profiles,
         &effective.subagent_profiles,
         |key| effective.definition_failure_for(key).is_some(),
+        |workflow| effective.is_repo_workflow(workflow),
     );
     let reports = crate::cli::profile_report::subagent_reports(
         catalog,

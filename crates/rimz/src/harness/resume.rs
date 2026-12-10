@@ -4453,7 +4453,7 @@ pub fn relaunch_spec(
     }
     match (field(team), field(role), field(profile)) {
         (Some(team), Some(role), _) => format!("{team}.{role}"),
-        (_, _, Some(profile)) => profile.to_owned(),
+        (_, _, Some(profile)) => crate::config::display_profile_name(profile).to_owned(),
         _ => kind.to_owned(),
     }
 }

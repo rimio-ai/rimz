@@ -306,7 +306,14 @@ pub(super) fn load_catalog(
             isolation: machine.agents.isolation,
             shared_dir: &ctx.store.paths().room_shared_dir,
         },
-        |name| team_source(&ctx.workspace.project_root, name, &sources),
+        |name| {
+            team_source(
+                &ctx.workspace.project_root,
+                name,
+                effective.team_source(name),
+                &sources,
+            )
+        },
     );
     Ok((reports, effective))
 }
@@ -410,10 +417,11 @@ fn definition_report(
     for role in &mut roles {
         role.keep_warm = team.keep_warm(Some(&role.role));
         let binding = team.roles.iter().find(|binding| binding.role == role.role);
+        let profile_key = binding.map_or(role.profile.as_str(), |binding| binding.profile.as_str());
         if binding.is_none_or(|binding| binding.model.is_none())
             && let Some(tier) = profiles
                 .0
-                .get(&role.profile)
+                .get(profile_key)
                 .and_then(|profile| profile.model_tier.as_ref())
         {
             role.tier = Some(tier.tier);
@@ -495,7 +503,8 @@ fn role_report(role: String, cell: &AgentCell) -> RoleReport {
         profile: cell
             .launch
             .profile
-            .clone()
+            .as_deref()
+            .map(|name| rimz::config::display_profile_name(name).to_owned())
             .unwrap_or_else(|| cell.kind.to_string()),
         kind: Some(cell.kind.to_string()),
         model: cell.launch.model.clone(),
@@ -528,7 +537,7 @@ fn unresolved_roles(team: &Team, profiles: &ProfilesConfig) -> Vec<RoleReport> {
                 tier_fallback: None,
                 signals: Vec::new(),
                 role: binding.role.clone(),
-                profile: binding.profile.clone(),
+                profile: rimz::config::display_profile_name(&binding.profile).to_owned(),
                 kind: resolved.as_ref().map(|profile| profile.kind.to_string()),
                 model: resolved
                     .as_ref()
@@ -1101,7 +1110,15 @@ pub(super) fn ci_style(ci: WorktreeCi) -> anstyle::Style {
     }
 }
 
-fn team_source(project_root: &Path, name: &str, sources: &AgentSpecSources) -> Option<String> {
+fn team_source(
+    project_root: &Path,
+    name: &str,
+    repo_source: Option<&Path>,
+    sources: &AgentSpecSources,
+) -> Option<String> {
+    if let Some(path) = repo_source {
+        return Some(path.display().to_string());
+    }
     let config_root = rimz::disk::paths::rimz_home();
     let repo = project_root.join(".rimz/config.toml");
     if rimz::trust::status_with_roots(project_root, &config_root)

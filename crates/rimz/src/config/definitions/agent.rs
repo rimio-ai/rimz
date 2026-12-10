@@ -724,7 +724,7 @@ pub(super) fn resolve_embedded_namespace(
         .tree
         .definitions
         .keys()
-        .filter(|name| name.contains('~'))
+        .filter(|name| crate::config::split_embedded_profile(name).is_some())
         .cloned()
         .collect();
     for name in names {
@@ -734,7 +734,7 @@ pub(super) fn resolve_embedded_namespace(
     let profiles = resolver
         .resolved
         .into_iter()
-        .filter(|(name, _)| name.contains('~'))
+        .filter(|(name, _)| crate::config::split_embedded_profile(name).is_some())
         .filter_map(|(name, resolved)| {
             let resolved = resolved?;
             let definition = &tree.definitions[&name];
@@ -761,7 +761,7 @@ pub(super) fn resolve_embedded_namespace(
     let row_errors = resolver
         .row_errors
         .into_iter()
-        .filter(|(name, _)| name.contains('~'))
+        .filter(|(name, _)| crate::config::split_embedded_profile(name).is_some())
         .collect();
     let foreign_errors = resolver
         .foreign_resolver
@@ -769,7 +769,7 @@ pub(super) fn resolve_embedded_namespace(
             foreign
                 .row_errors
                 .into_iter()
-                .filter(|(name, _)| name.contains('~'))
+                .filter(|(name, _)| crate::config::split_embedded_profile(name).is_some())
                 .collect()
         })
         .unwrap_or_default();
@@ -790,6 +790,7 @@ impl<'a> Resolver<'a> {
             skip_subagents: false,
             is_project: false,
             collect_row_errors: false,
+            repo_workflows: BTreeSet::new(),
             foreign_resolver: None,
             seat: None,
             seat_ancestors: Vec::new(),
@@ -805,6 +806,11 @@ impl<'a> Resolver<'a> {
     pub(super) fn with_project(mut self) -> Self {
         self.is_project = true;
         self.collect_row_errors = true;
+        self
+    }
+
+    pub(super) fn with_repo_workflows(mut self, workflows: BTreeSet<String>) -> Self {
+        self.repo_workflows = workflows;
         self
     }
 
@@ -931,6 +937,8 @@ pub(super) struct Resolver<'a> {
     is_project: bool,
     /// Record per-name resolution errors in `row_errors` (project TOML and repo workflow loads).
     collect_row_errors: bool,
+    /// Repository workflow names whose embedded definitions resolve `W~name -> ~name -> name`.
+    repo_workflows: BTreeSet<String>,
     foreign_resolver: Option<Box<Resolver<'a>>>,
     seat: Option<SeatInfo>,
     seat_ancestors: Vec<String>,
@@ -972,9 +980,16 @@ impl Resolver<'_> {
         if self.trail.iter().any(|entry| entry == name) {
             let mut trail = self.trail.clone();
             trail.push(name.to_owned());
+            let display_trail: Vec<&str> = trail
+                .iter()
+                .map(|entry| crate::config::display_profile_name(entry))
+                .collect();
             let error = DefinitionErr::new(
                 &self.tree.definitions[name].path,
-                format!("follows itself through `extends` ({})", trail.join(" -> ")),
+                format!(
+                    "follows itself through `extends` ({})",
+                    display_trail.join(" -> ")
+                ),
             );
             if self.collect_row_errors {
                 self.row_errors
@@ -1012,12 +1027,14 @@ impl Resolver<'_> {
         let foreign = self.tree;
         let is_project = self.is_project;
         let collect_row_errors = self.collect_row_errors;
+        let repo_workflows = self.repo_workflows.clone();
         self.foreign_resolver
             .get_or_insert_with(|| {
                 let mut resolver = Resolver::new(scope, "agents", [tree, foreign]);
                 resolver.skip_subagents = true;
                 resolver.is_project = is_project;
                 resolver.collect_row_errors = collect_row_errors;
+                resolver.repo_workflows = repo_workflows;
                 Box::new(resolver)
             })
             .resolve(name)
@@ -1037,24 +1054,19 @@ impl Resolver<'_> {
         )
     }
 
-    /// The key a definition named `name` resolves `raw_parent` to. An embedded definition
-    /// `<workflow>~<bare>` checks `<workflow>~<raw_parent>` first in the searchable trees
-    /// (unless `raw_parent == bare`, which inherits the shared namesake, or `raw_parent` is
-    /// pack-qualified `pack:name`), falling back to shared `raw_parent`.
+    /// The key a definition named `name` resolves `raw_parent` to via the referrer rule:
+    /// `W~name -> ~name -> name` for repo workflows, `W~name -> name` for machine workflows,
+    /// `~name -> name` for repo definitions, and bare `name` for machine definitions (skipping
+    /// the definition's own tier when `raw_parent` matches its own bare name).
     fn resolve_parent_key(&self, name: &str, raw_parent: &str) -> String {
-        let Some((workflow, bare)) = crate::config::split_embedded_profile(name) else {
-            return raw_parent.to_owned();
-        };
-        if raw_parent.is_empty() || raw_parent == bare || raw_parent.contains(':') {
-            return raw_parent.to_owned();
-        }
-        let candidate = format!("{workflow}~{raw_parent}");
-        let (in_own, in_foreign) = self.parent_trees(&candidate);
-        if in_own || in_foreign {
-            candidate
-        } else {
-            raw_parent.to_owned()
-        }
+        let (referrer, bare) = crate::config::ProfileReferrer::for_definition(name, |workflow| {
+            self.repo_workflows.contains(workflow)
+        });
+        crate::config::resolve_profile_name(referrer, raw_parent, raw_parent == bare, |candidate| {
+            let (in_own, in_foreign) = self.parent_trees(candidate);
+            in_own || in_foreign
+        })
+        .into_owned()
     }
 
     fn materialize(&mut self, name: &str) -> Result<Resolved, DefinitionErr> {
@@ -1064,7 +1076,10 @@ impl Resolver<'_> {
         if self.skip_subagents {
             fm.subagents = None;
         }
-        if let Some(workflow) = definition.workflow.as_deref()
+        let (referrer, _) = crate::config::ProfileReferrer::for_definition(name, |workflow| {
+            self.repo_workflows.contains(workflow)
+        });
+        if !matches!(referrer, crate::config::ProfileReferrer::Machine)
             && let Some(subagents) = self.scope.context.subagents.as_deref()
             && let Some(listed) = fm.subagents.as_mut()
         {
@@ -1074,21 +1089,21 @@ impl Resolver<'_> {
                     Some(rest) => (true, rest.trim()),
                     None => (false, trimmed),
                 };
-                if !bare.is_empty() && !bare.contains('~') && !bare.contains(':') {
-                    let candidate = format!("{workflow}~{bare}");
-                    if subagents.defined.contains(&candidate)
-                        || subagents.failed.contains(&candidate)
-                        || subagents.problems.contains_key(&candidate)
-                        || self.tree.definitions.contains_key(&candidate)
-                        || self.tree.failed.contains(&candidate)
-                        || self.tree.problems.contains_key(&candidate)
-                    {
-                        *entry = if plus {
-                            format!("+{candidate}")
-                        } else {
-                            candidate
-                        };
-                    }
+                let resolved =
+                    crate::config::resolve_profile_name(referrer, bare, false, |candidate| {
+                        subagents.defined.contains(candidate)
+                            || subagents.failed.contains(candidate)
+                            || subagents.problems.contains_key(candidate)
+                            || self.tree.definitions.contains_key(candidate)
+                            || self.tree.failed.contains(candidate)
+                            || self.tree.problems.contains_key(candidate)
+                    });
+                if resolved != bare {
+                    *entry = if plus {
+                        format!("+{resolved}")
+                    } else {
+                        resolved.into_owned()
+                    };
                 }
             }
         }
@@ -1221,14 +1236,12 @@ impl Resolver<'_> {
                     self.resolve_foreign(parent_name)
                 }
                 .ok_or_else(|| {
-                    DefinitionErr::new(
-                        path,
-                        format!("follows `{parent_name}`, which failed to load"),
-                    )
-                    .with_cause(DefinitionCause::DependsOnFailed {
-                        name: parent_name.to_owned(),
-                        subagent: false,
-                    })
+                    let display = crate::config::display_profile_name(parent_name);
+                    DefinitionErr::new(path, format!("follows `{display}`, which failed to load"))
+                        .with_cause(DefinitionCause::DependsOnFailed {
+                            name: parent_name.to_owned(),
+                            subagent: false,
+                        })
                 })?;
                 if !in_own {
                     let parent_fm = parent.frontmatter.clone().for_namespace(self.namespace);
@@ -1280,21 +1293,26 @@ impl Resolver<'_> {
                 }
             } else {
                 self.tree.lookup(parent_name, path)?;
-                let in_wrong_tree = self.foreign.definitions.contains_key(parent_name)
-                    || self.foreign.failed.contains(parent_name)
-                    || crate::config::split_embedded_profile(name).is_some_and(|(wf, _)| {
-                        let candidate = format!("{wf}~{parent_name}");
-                        self.foreign.definitions.contains_key(&candidate)
-                            || self.foreign.failed.contains(&candidate)
-                    });
+                let wrong_key = crate::config::resolve_profile_name(
+                    referrer,
+                    parent_name,
+                    false,
+                    |candidate| {
+                        self.foreign.definitions.contains_key(candidate)
+                            || self.foreign.failed.contains(candidate)
+                    },
+                );
+                let in_wrong_tree = self.foreign.definitions.contains_key(wrong_key.as_ref())
+                    || self.foreign.failed.contains(wrong_key.as_ref());
                 let hint = if in_wrong_tree {
                     format!("; rimz resolves `extends` within {}", self.namespace)
                 } else {
                     String::new()
                 };
+                let display = crate::config::display_profile_name(parent_name);
                 return Err(DefinitionErr::new(
                     path,
-                    format!("follows unknown profile '{parent_name}'{hint}"),
+                    format!("follows unknown profile '{display}'{hint}"),
                 ));
             }
         } else if let Some(runtime) = own_harness {
@@ -1330,7 +1348,11 @@ impl Resolver<'_> {
                 String::new()
             } else {
                 parent_name.as_deref().map_or_else(String::new, |parent| {
-                    format!(" (inherited from '{}')", self.effort_source(parent))
+                    let source = self.effort_source(parent);
+                    format!(
+                        " (inherited from '{}')",
+                        crate::config::display_profile_name(&source)
+                    )
                 })
             };
             return Err(DefinitionErr::new(
