@@ -167,7 +167,7 @@ enum SidebarSubcmd {
     #[cfg(feature = "testkit")]
     #[command(hide = true, group(clap::ArgGroup::new("headless").args(["at", "frames"])))]
     Play {
-        #[arg(long, conflicts_with_all = ["at", "frames", "motion", "ansi", "section", "height", "width", "theme_mode", "theme_scheme"])]
+        #[arg(long, conflicts_with_all = ["at", "frames", "motion", "ansi", "section", "height", "width", "theme_mode", "theme_scheme", "pixel"])]
         check: bool,
         #[arg(long, conflicts_with = "frames", value_parser = rimz::sidebar::scenario::parse_duration)]
         at: Option<std::time::Duration>,
@@ -187,6 +187,8 @@ enum SidebarSubcmd {
         theme_mode: Option<rimz::config::ThemeMode>,
         #[arg(long, requires = "headless")]
         theme_scheme: Option<String>,
+        #[arg(long, requires = "headless", value_parser = play_pixel_mode_parser())]
+        pixel: Option<rimz::config::PixelMode>,
         files: Vec<std::path::PathBuf>,
     },
     /// List live sidebar renderers.
@@ -608,6 +610,7 @@ pub fn run(args: SidebarArgs, globals: &GlobalFlags) -> Result<()> {
             width,
             theme_mode,
             theme_scheme,
+            pixel,
             files,
         } => play(
             check,
@@ -622,6 +625,7 @@ pub fn run(args: SidebarArgs, globals: &GlobalFlags) -> Result<()> {
                 width,
                 theme_mode,
                 theme_scheme,
+                pixel,
             },
         ),
         #[cfg(feature = "testkit")]
@@ -735,6 +739,18 @@ fn play_theme_mode_parser() -> impl clap::builder::TypedValueParser<Value = rimz
             "256" => ThemeMode::Indexed,
             _ => ThemeMode::Auto,
         }
+    })
+}
+
+#[cfg(feature = "testkit")]
+fn play_pixel_mode_parser() -> impl clap::builder::TypedValueParser<Value = rimz::config::PixelMode>
+{
+    use clap::builder::TypedValueParser;
+    use rimz::config::PixelMode;
+
+    clap::builder::PossibleValuesParser::new(["auto", "off"]).map(|mode| match mode.as_str() {
+        "auto" => PixelMode::Auto,
+        _ => PixelMode::Off,
     })
 }
 

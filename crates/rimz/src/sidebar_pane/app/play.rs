@@ -14,6 +14,9 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::sidebar::scenario::{Action, Scenario, ScenarioError, UiAction};
 use crate::sidebar_pane::pixel::PixelRenderCaps;
+use crate::sidebar_pane::pixel::capture::{
+    CapturedImage, CapturedImages, KittyBlockCache, PlaceholderCell, row_placeholders,
+};
 use crate::sidebar_pane::render::SectionLabel;
 use crate::{PaneId, RuntimePaths, SidebarInstanceId};
 
@@ -28,6 +31,16 @@ mod live;
 #[cfg(test)]
 mod tests;
 
+/// Cell height-to-width ratio for headless `--pixel auto` capture: matches
+/// `xtask/src/screenshot/svg.rs::CELL_HEIGHT_PX` (32) over
+/// `xtask/src/screenshot/svg.rs::CELL_WIDTH_PX` (15), which quantizes to
+/// `CellAspect` 256/120 exactly.
+const CAPTURE_CELL_ASPECT: f32 = 32.0 / 15.0;
+
+/// Wall-clock ceiling for settling cold provider logo rasterization on one
+/// headless `--pixel auto` frame.
+const LOGO_SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
+
 #[derive(Debug, Default)]
 pub struct PlayOptions {
     pub at: Option<Duration>,
@@ -39,6 +52,7 @@ pub struct PlayOptions {
     pub width: Option<u16>,
     pub theme_mode: Option<crate::config::ThemeMode>,
     pub theme_scheme: Option<String>,
+    pub pixel: Option<crate::config::PixelMode>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -94,15 +108,28 @@ pub fn play(files: &[PathBuf], options: PlayOptions) -> Result<()> {
             )));
         }
     }
+    let surface = match options.pixel.unwrap_or(crate::config::PixelMode::Off) {
+        crate::config::PixelMode::Auto => Surface::Pixel,
+        crate::config::PixelMode::Off => Surface::Text,
+    };
     if let Some(at) = options.at {
         let mut out = io::stdout().lock();
         for (scenario, _) in &scenarios {
-            let mut column = Column::new(scenario, options.height, options.motion.clone())?;
-            column.run_until(scenario, at, |_| Ok(()))?;
+            let mut column = Column::build(
+                scenario,
+                options.height,
+                options.motion.clone(),
+                surface.clone(),
+            )?;
+            column.run_until(scenario, at, None)?;
             column.warn_pet(scenario)?;
             let frame = column.capture()?;
             if options.ansi {
-                frame.write_ansi(&mut out, options.section.as_deref())?;
+                frame.write_ansi(
+                    &mut out,
+                    options.section.as_deref(),
+                    &mut KittyBlockCache::default(),
+                )?;
             } else {
                 writeln!(out, "== {} @ {}s ==", scenario.name, at.as_secs_f64())?;
                 out.write_all(frame.text(options.section.as_deref()).as_bytes())?;
@@ -115,12 +142,17 @@ pub fn play(files: &[PathBuf], options: PlayOptions) -> Result<()> {
             let dir = root.join(&scenario.name);
             std::fs::create_dir_all(&dir)?;
             let mut writer = Filmstrip::new(&dir)?;
-            let mut column = Column::new(scenario, options.height, options.motion.clone())?;
+            let mut column = Column::build(
+                scenario,
+                options.height,
+                options.motion.clone(),
+                surface.clone(),
+            )?;
             column.warn_pet(scenario)?;
             column.run_until(
                 scenario,
                 scenario.length.saturating_sub(Duration::from_millis(1)),
-                |frame| writer.push(frame),
+                Some(&mut |frame| writer.push(frame)),
             )?;
         }
         return Ok(());
@@ -165,14 +197,37 @@ struct Column {
     pet_ready: bool,
 }
 
+/// Rendering target for a scenario playback column.
 #[derive(Clone)]
 enum Surface {
+    /// Headless cell-only playback (`--pixel off`, the default).
     Text,
-    /// `slots` holds the user-wide pixel slot locks, shared with every sidebar.
+    /// Headless pixel playback (`--pixel auto`): draws kitty placeholders at
+    /// [`CAPTURE_CELL_ASPECT`] in a disposable per-column slot pool and emits
+    /// standalone image blocks into captured `.ansi` frames.
+    Pixel,
+    /// Interactive playback on the contributor's terminal; `slots` holds the
+    /// user-wide pixel slot locks shared with every sidebar.
     Live {
         caps: PixelRenderCaps,
         slots: Box<RuntimePaths>,
     },
+}
+
+impl Surface {
+    fn apply_snapshot(&self, snapshot: &mut crate::store::snapshot::SidebarSnapshot) {
+        match self {
+            Self::Text => {
+                snapshot.theme.display.pixel = crate::config::PixelMode::Off;
+            }
+            Self::Pixel => {
+                snapshot.theme.display.pixel = crate::config::PixelMode::Auto;
+                snapshot.theme.pets.cell_aspect =
+                    crate::config::CellAspect::from_ratio(CAPTURE_CELL_ASPECT);
+            }
+            Self::Live { .. } => {}
+        }
+    }
 }
 
 impl Column {
@@ -185,7 +240,7 @@ impl Column {
             self.motion.clone(),
             self.surface.clone(),
         )?;
-        self.run_until(scenario, at, |_| Ok(()))
+        self.run_until(scenario, at, None)
     }
 
     fn warn_pet(&self, scenario: &Scenario) -> Result<()> {
@@ -199,6 +254,7 @@ impl Column {
         Ok(())
     }
 
+    #[cfg(test)]
     fn new(
         scenario: &Scenario,
         height: Option<u16>,
@@ -215,9 +271,7 @@ impl Column {
     ) -> Result<Self> {
         let dir = RuntimeDir::new()?;
         let mut snapshot = scenario.at(Duration::ZERO);
-        if matches!(surface, Surface::Text) {
-            snapshot.theme.display.pixel = crate::config::PixelMode::Off;
-        }
+        surface.apply_snapshot(&mut snapshot);
         let runtime = RuntimePaths::under(snapshot.workspace_id.clone(), &dir.0)
             .map_err(super::SidebarAppErr::from)?;
         let clock = LoopClock::play(snapshot.now);
@@ -239,6 +293,13 @@ impl Column {
         };
         let (caps, slots) = match &surface {
             Surface::Text => (PixelRenderCaps::default(), runtime.clone()),
+            Surface::Pixel => (
+                PixelRenderCaps {
+                    pixel_transport: true,
+                    kitty_clients: true,
+                },
+                runtime.clone(),
+            ),
             Surface::Live { caps, slots } => (*caps, RuntimePaths::clone(slots)),
         };
         let completion: Arc<AtomicBool> = Arc::default();
@@ -255,8 +316,10 @@ impl Column {
             caps,
             slots,
         );
-        if matches!(surface, Surface::Live { .. }) {
-            state.play_on_own_screen();
+        match &surface {
+            Surface::Pixel => state.play_on_own_screen(true),
+            Surface::Live { .. } => state.play_on_own_screen(false),
+            Surface::Text => {}
         }
         let pet_ready = state.prepare_play_pet(&snapshot);
         let mut backend = PaneBackend::captured(scenario.width, height);
@@ -289,9 +352,7 @@ impl Column {
     fn send(&mut self, scenario: &Scenario) {
         self.state.pane.effects.flush();
         let mut snapshot = scenario.at(self.at);
-        if matches!(self.surface, Surface::Text) {
-            snapshot.theme.display.pixel = crate::config::PixelMode::Off;
-        }
+        self.surface.apply_snapshot(&mut snapshot);
         crate::sidebar::engine::reconcile_final_fold(&self.runtime, &mut snapshot);
         let mut views = self.state.views.registry.lock();
         views.publish(
@@ -319,18 +380,60 @@ impl Column {
             deadline = result.1;
         }
         self.pending_key |= frozen && self.state.inspect_view(|ui, _| ui.freeze.is_none());
+        self.update_next(deadline);
+        Ok(painted)
+    }
+
+    fn update_next(&mut self, deadline: Instant) {
         self.next = Duration::from_millis(self.at.as_millis() as u64)
             + deadline
                 .saturating_duration_since(self.clock.now())
                 .max(Duration::from_millis(1));
-        Ok(painted)
+    }
+
+    fn settle_logos(&mut self) -> Result<()> {
+        if !matches!(self.surface, Surface::Pixel) {
+            return Ok(());
+        }
+        const MAX_PASSES: usize = 4;
+        for _ in 0..MAX_PASSES {
+            let Some(pixels) = self.state.pane.ui.meter_pixels.as_mut() else {
+                return Ok(());
+            };
+            if !pixels.logos.loading() {
+                return Ok(());
+            }
+            if !pixels.logos.settle(LOGO_SETTLE_TIMEOUT) {
+                return Err(PlayError::Invalid(format!(
+                    "provider logos did not settle within {}s at {}s",
+                    LOGO_SETTLE_TIMEOUT.as_secs(),
+                    self.at.as_secs_f64(),
+                )));
+            }
+            let deadline = self.state.repaint_play_frame(&mut self.terminal)?;
+            self.update_next(deadline);
+        }
+        if self
+            .state
+            .pane
+            .ui
+            .meter_pixels
+            .as_ref()
+            .is_some_and(|pixels| pixels.logos.loading())
+        {
+            return Err(PlayError::Invalid(format!(
+                "provider logos did not settle after {MAX_PASSES} passes at {}s",
+                self.at.as_secs_f64(),
+            )));
+        }
+        Ok(())
     }
 
     fn run_until(
         &mut self,
         scenario: &Scenario,
         target: Duration,
-        mut emit: impl FnMut(PaintedFrame) -> Result<()>,
+        mut emit: Option<&mut dyn FnMut(PaintedFrame) -> Result<()>>,
     ) -> Result<()> {
         loop {
             let next_beat = scenario
@@ -378,6 +481,7 @@ impl Column {
                 painted = true;
             }
             if painted {
+                self.settle_logos()?;
                 if !self.pending_ui.is_empty() {
                     for index in std::mem::take(&mut self.pending_ui) {
                         let Action::Ui(action) = &scenario.beats[index].action else {
@@ -386,11 +490,16 @@ impl Column {
                         self.ui_action(action)?;
                     }
                     self.advance(scenario)?;
+                    self.settle_logos()?;
                 }
-                let frame = self.capture()?;
-                let key = frame.key;
-                emit(frame)?;
-                self.pending_key &= !key;
+                if let Some(emit) = emit.as_deref_mut() {
+                    let frame = self.capture()?;
+                    let key = frame.key;
+                    emit(frame)?;
+                    self.pending_key &= !key;
+                } else if self.pending_key && self.state.play_frame_settled() {
+                    self.pending_key = false;
+                }
             }
             if self.at >= target {
                 return Ok(());
@@ -400,7 +509,7 @@ impl Column {
 
     fn input(&mut self, wakeup: Wakeup) -> Result<()> {
         self.state.on_input(wakeup, &mut self.terminal)?;
-        Ok(())
+        self.settle_logos()
     }
 
     fn set_delegation(&mut self, row: String, open: bool) -> Result<bool> {
@@ -497,6 +606,7 @@ impl Column {
 
     fn capture(&self) -> Result<PaintedFrame> {
         let mut rows = Vec::new();
+        let mut referenced = BTreeSet::new();
         for row in self
             .state
             .pane
@@ -505,12 +615,20 @@ impl Column {
         {
             let mut ansi = Vec::new();
             row.write_ansi(&mut ansi)?;
+            let placeholders = row_placeholders(row.cells());
+            referenced.extend(placeholders.iter().map(|cell| cell.image_id));
             rows.push(PaintedRow {
                 label: row.label.clone(),
                 plain: row.plain_text(),
                 ansi,
+                placeholders,
             });
         }
+        let images = CapturedImages::from_frame(
+            &referenced,
+            self.state.pane.ui.meter_pixels.as_ref(),
+            self.state.visible_pet_image(),
+        );
         Ok(PaintedFrame {
             t_ms: self.at.as_millis() as u64,
             beat: self.next_beat.saturating_sub(1),
@@ -521,9 +639,16 @@ impl Column {
                 .as_ref()
                 .is_some_and(|range| range.contains(&self.at)),
             rows,
+            images,
         })
     }
 }
+
+type RowFingerprint<'a> = (
+    usize,
+    &'a str,
+    Vec<(PlaceholderCell, Option<&'a CapturedImage>)>,
+);
 
 struct PaintedFrame {
     t_ms: u64,
@@ -532,12 +657,14 @@ struct PaintedFrame {
     key: bool,
     motion: bool,
     rows: Vec<PaintedRow>,
+    images: CapturedImages,
 }
 
 struct PaintedRow {
     label: SectionLabel,
     plain: String,
     ansi: Vec<u8>,
+    placeholders: Vec<PlaceholderCell>,
 }
 
 impl PaintedFrame {
@@ -562,24 +689,45 @@ impl PaintedFrame {
             .collect()
     }
 
-    fn write_ansi(&self, writer: &mut impl Write, section: Option<&str>) -> io::Result<()> {
-        for row in self
+    fn write_ansi(
+        &self,
+        writer: &mut impl Write,
+        section: Option<&str>,
+        cache: &mut KittyBlockCache,
+    ) -> io::Result<()> {
+        let written: Vec<&PaintedRow> = self
             .rows
             .iter()
             .filter(|row| section.is_none_or(|section| row.label.matches(section)))
-        {
+            .collect();
+        let ids: BTreeSet<u32> = written
+            .iter()
+            .flat_map(|row| row.placeholders.iter().map(|cell| cell.image_id))
+            .collect();
+        let Some((first, rest)) = written.split_first() else {
+            return Ok(());
+        };
+        self.images.write_kitty_blocks(writer, &ids, cache)?;
+        writer.write_all(&first.ansi)?;
+        for row in rest {
             writer.write_all(&row.ansi)?;
         }
         Ok(())
     }
 
-    fn sections(&self) -> BTreeMap<&str, Vec<(usize, &str)>> {
+    fn sections(&self) -> BTreeMap<&str, Vec<RowFingerprint<'_>>> {
         let mut sections = BTreeMap::<_, Vec<_>>::new();
         for (index, row) in self.rows.iter().enumerate() {
-            sections
-                .entry(row.label.as_str())
-                .or_default()
-                .push((index, row.plain.as_str()));
+            let images = row
+                .placeholders
+                .iter()
+                .map(|cell| (*cell, self.images.get(cell.image_id)))
+                .collect();
+            sections.entry(row.label.as_str()).or_default().push((
+                index,
+                row.plain.as_str(),
+                images,
+            ));
         }
         sections
     }
@@ -591,6 +739,7 @@ struct Filmstrip<'a> {
     number: usize,
     previous: Option<PaintedFrame>,
     pending_key: bool,
+    block_cache: KittyBlockCache,
 }
 
 impl<'a> Filmstrip<'a> {
@@ -616,6 +765,7 @@ impl<'a> Filmstrip<'a> {
             number: 0,
             previous: None,
             pending_key: false,
+            block_cache: KittyBlockCache::default(),
         })
     }
 
@@ -644,7 +794,11 @@ impl<'a> Filmstrip<'a> {
         let ansi = (key || frame.motion).then(|| format!("{:04}.ansi", self.number));
         std::fs::write(self.dir.join(&text), frame.text(None))?;
         if let Some(ansi) = &ansi {
-            frame.write_ansi(&mut std::fs::File::create(self.dir.join(ansi))?, None)?;
+            frame.write_ansi(
+                &mut std::fs::File::create(self.dir.join(ansi))?,
+                None,
+                &mut self.block_cache,
+            )?;
         }
         #[derive(Serialize)]
         struct Entry<'a> {

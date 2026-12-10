@@ -50,7 +50,7 @@ impl LiveColumn {
         {
             self.seek(at, height)?;
         } else {
-            self.column.run_until(&self.scenario, local, |_| Ok(()))?;
+            self.column.run_until(&self.scenario, local, None)?;
         }
         Ok(())
     }
@@ -415,9 +415,7 @@ mod tests {
                 let scenario =
                     Scenario::parse("small", "scenario small width 10 height 8").unwrap();
                 let mut column = Column::new(&scenario, None, None).unwrap();
-                column
-                    .run_until(&scenario, Duration::ZERO, |_| Ok(()))
-                    .unwrap();
+                column.run_until(&scenario, Duration::ZERO, None).unwrap();
                 LiveColumn {
                     scenario,
                     column,

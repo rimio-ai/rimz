@@ -1,5 +1,7 @@
 //! Shared kitty graphics transport for pane-resident pixel surfaces.
 
+#[cfg(feature = "testkit")]
+pub(in crate::sidebar_pane) mod capture;
 pub(super) mod logo;
 pub(super) mod meter;
 mod pacing;
@@ -499,8 +501,7 @@ impl<K: Ord, C: Eq> ImageResidency<K, C> {
         }
 
         let png = png();
-        let mut payload = transmit_png(image_id, &png);
-        payload.extend_from_slice(&resident_place(image_id, cols, rows));
+        let payload = placeholder_image_block(image_id, cols, rows, &png);
         write_graphics(writer, &wrap_pixel_payload(&payload, self.wrap))?;
         self.images.insert(key, Resident { image_id, content });
         self.resident_ids.insert(image_id);
@@ -642,6 +643,12 @@ pub fn virtual_place(image_id: u32, cols: u16, rows: u16, quiet: u8) -> Vec<u8> 
         &format!("a=p,U=1,i={image_id},c={cols},r={rows},q={quiet}"),
         &[],
     )
+}
+
+pub(super) fn placeholder_image_block(image_id: u32, cols: u16, rows: u16, png: &[u8]) -> Vec<u8> {
+    let mut payload = transmit_png(image_id, png);
+    payload.extend_from_slice(&resident_place(image_id, cols, rows));
+    payload
 }
 
 fn resident_place(image_id: u32, cols: u16, rows: u16) -> Vec<u8> {

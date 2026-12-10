@@ -31,11 +31,16 @@ pub(in crate::sidebar_pane) enum MeterImage {
 }
 
 impl MeterImage {
-    fn width_cells(&self) -> u16 {
+    pub(super) fn width_cells(&self) -> u16 {
         match self {
             Self::Context(raster) => raster.width_cells,
             Self::Budget(raster) => raster.width_cells,
         }
+    }
+
+    pub(super) fn encode_png(&self) -> Vec<u8> {
+        let rgba = self.rasterize();
+        encode_png(rgba.width, rgba.height, &rgba.data)
     }
 
     fn rasterize(&self) -> RgbaImage {
@@ -463,10 +468,7 @@ impl MeterPainter {
                 cols,
                 rows: 1,
             },
-            || {
-                let image = Into::<MeterImage>::into(raster.clone()).rasterize();
-                std::sync::Arc::from(encode_png(image.width, image.height, &image.data))
-            },
+            || std::sync::Arc::from(Into::<MeterImage>::into(raster.clone()).encode_png()),
             permit,
         )?;
         Ok(())
@@ -490,10 +492,7 @@ impl MeterPainter {
         residency.sync(
             writer,
             &desired,
-            |_, image| {
-                let rgba = image.rasterize();
-                std::sync::Arc::from(encode_png(rgba.width, rgba.height, &rgba.data))
-            },
+            |_, image| std::sync::Arc::from(image.encode_png()),
             screen_cleared,
             force_replace,
             permit,
