@@ -164,6 +164,23 @@ fn exit_zero_ends_done_and_a_failure_or_timeout_ends_failed_with_a_strike() {
     assert_eq!(strikes.get(&machine_task_key("passes")), None);
     assert_eq!(strikes.get(&machine_task_key("fails")), Some(&1));
     assert_eq!(strikes.get(&machine_task_key("hangs")), Some(&1));
+    let locks = env.runtime_paths().locks_dir;
+    assert!(
+        locks.join("lease-gate.lock").exists(),
+        "expected lease-gate.lock in {}",
+        locks.display()
+    );
+    let leftover: Vec<_> = std::fs::read_dir(&locks)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("loop-run-"))
+        .collect();
+    assert!(
+        leftover.is_empty(),
+        "completed fires left run locks in {}: {leftover:?}",
+        locks.display()
+    );
 }
 
 #[cfg(unix)]

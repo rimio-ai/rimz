@@ -146,7 +146,7 @@ pub fn wait_for_digest_helpers_to_exit(env: &Env) {
 
 /// Waits until no process in `env`'s sandbox has every one of `words` in its argv.
 #[cfg(target_os = "linux")]
-fn wait_for_commands_to_exit(env: &Env, words: &[&str]) {
+pub fn wait_for_commands_to_exit(env: &Env, words: &[&str]) {
     let spec = rimz::testkit::sandbox::SandboxSpec {
         home_root: env.home_root.clone(),
         runtime_root: env.runtime_root.clone(),

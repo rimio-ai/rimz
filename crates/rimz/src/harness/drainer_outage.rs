@@ -56,8 +56,7 @@ impl Tracker {
             .as_ref()
             .is_some_and(|(held_opened, _)| Some(*held_opened) != opened)
         {
-            drop(self.lease.take());
-            let _ = lease::remove_if_free(&self.lease_path());
+            self.lease = None;
         }
         let Some(opened) = opened else {
             return transition;
@@ -386,8 +385,13 @@ mod tests {
             1,
             "recovery must retain the lease before drop"
         );
+        let path = tracker.lease_path();
         drop(tracker);
         assert!(read(&runtime).is_empty());
+        assert!(
+            !path.exists(),
+            "dropping a tracker must remove its outage lease file"
+        );
     }
 
     #[test]

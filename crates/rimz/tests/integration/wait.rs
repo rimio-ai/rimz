@@ -1,12 +1,12 @@
 //! Integration coverage for the agent-facing `rimz shell` and `rimz watch` doorways.
 
-#[cfg(target_os = "linux")]
-use crate::common::wait::wait_for_loop_runs_to_exit;
 use crate::common::wait::{
     agent_wait, agent_wait_at, loop_instances_path, publish_claude_5h, read_loop_run_records,
     register_agent, register_agent_with_owner, register_calling_agent, reset_minute,
     rewrite_loop_instances, seed_signal_wait, wait_instances, wait_ok,
 };
+#[cfg(target_os = "linux")]
+use crate::common::wait::{wait_for_commands_to_exit, wait_for_loop_runs_to_exit};
 use crate::common::{Env, canonical, retained_runs_refusal, zellij_trace_shim};
 use rimz::agents::{AgentLifecycleObservation, AskKind, LaunchParams, LifecycleSignal};
 use rimz::config::Tasks;
@@ -1546,6 +1546,23 @@ fn watched_failure_preserves_full_output_and_delivers_its_summary() {
     assert_eq!(wait_for_wait_messages(&env, 1).len(), 1);
 
     wait_for_no_wait_instances(&env);
+    #[cfg(target_os = "linux")]
+    {
+        let name = &records[0].task;
+        wait_for_commands_to_exit(&env, &["shell", "watcher", name]);
+        let runtime = env.runtime_paths();
+        assert!(
+            runtime.lock_path("lease-gate.lock").exists(),
+            "expected lease-gate.lock in {}",
+            runtime.locks_dir.display()
+        );
+        let watch_lock = runtime.lock_path(format!("loop-watch-{name}.lock"));
+        assert!(
+            !watch_lock.exists(),
+            "exited watcher left {} behind",
+            watch_lock.display()
+        );
+    }
 }
 
 #[test]
