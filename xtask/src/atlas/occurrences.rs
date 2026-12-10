@@ -16,7 +16,7 @@ use super::references::{
 use super::syntax::{self, SyntaxReport};
 use super::{ArgCursor, index, modules, sources, validate_scope};
 
-const USAGE: &str = "cargo xtask atlas index [--doc <path>] [--symbol <name>]";
+const USAGE: &str = "cargo xtask atlas index (--doc <path> [--symbol <name>] | --symbol <name>)";
 const SECTIONS: &[&str] = &["symbols", "occurrences"];
 
 fn usage() -> String {
@@ -683,6 +683,12 @@ mod tests {
             assert!(parsed.is_err(), "{raw:?} must be refused");
             assert!(parsed.unwrap_err().to_string().contains(message));
         }
+        assert!(
+            parse_args(&args(&[]))
+                .unwrap_err()
+                .to_string()
+                .contains("(--doc <path> [--symbol <name>] | --symbol <name>)")
+        );
         assert!(parse_args(&args(&["--help"])).unwrap().is_none());
         let parsed = parse_args(&args(&["--doc", "./a.rs", "--symbol", "open", "--json"]))
             .unwrap()

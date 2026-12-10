@@ -94,7 +94,7 @@ cargo xtask atlas conform --tighten --only crates/rimz/src/store
 
 ## `index`
 
-**Evidence.** `cargo xtask atlas index [--doc <path>] [--symbol <name>]` lists raw SCIP occurrences before atlas filters references. Compare it with `inspect`: a site listed here but absent there was filtered by atlas; a site absent from both is an index miss. At least one selector is required. `--doc` is root-relative (`./` is normalized); `--symbol` takes one bare item name, such as `open`, using the same descriptor-tail match as atlas's item join: the name must be a whole descriptor, so `ensure` does not select `should_ensure`. Use the full SCIP symbol in the output to distinguish same-named items.
+**Evidence.** `cargo xtask atlas index (--doc <path> [--symbol <name>] | --symbol <name>)` lists raw SCIP occurrences before atlas filters references. Compare it with `inspect`: a site listed here but absent there was filtered by atlas; a site absent from both is an index miss. At least one selector is required. `--doc` is root-relative (`./` is normalized); `--symbol` takes one bare item name, such as `open`, using the same descriptor-tail match as atlas's item join: the name must be a whole descriptor, so `ensure` does not select `should_ensure`. Use the full SCIP symbol in the output to distinguish same-named items.
 
 | Selectors | Selected symbols | Listed occurrences |
 | --- | --- | --- |

@@ -158,12 +158,12 @@ fn palette_latency_forwards_probe_arguments() {
 #[test]
 fn atlas_accepts_verbs_and_verb_help() {
     for argv in [
-        args(&["atlas", "rank"]),
+        args(&["atlas", "survey"]),
         args(&["atlas", "conform", "--ratchet"]),
-        args(&["atlas", "conform", "--status"]),
-        args(&["atlas", "shapes", "--help"]),
+        args(&["atlas", "conform", "--tighten"]),
+        args(&["atlas", "conform", "--help"]),
         args(&["atlas", "survey", "--help"]),
-        args(&["atlas", "brief", "--help"]),
+        args(&["atlas", "index", "--help"]),
         args(&["atlas", "diff", "--help"]),
         args(&["atlas", "inspect", "--help"]),
     ] {
