@@ -153,7 +153,94 @@ fn rewarm_uses_the_hour_tier_only_for_an_observed_hour_write() {
     .collect();
     assert_eq!(
         actual,
-        [Some(0.6), Some(0.375), Some(0.375), None, Some(0.375), None,]
+        [
+            Some(0.6),
+            Some(0.375),
+            Some(0.375),
+            Some(0.375),
+            Some(0.375),
+            Some(0.375),
+        ]
+    );
+}
+
+#[test]
+fn no_lifetime_agent_gets_assumed_hour_clock_without_automation_lifetimes() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = RuntimePaths::under(
+        crate::WorkspaceId::from_project_root(dir.path()),
+        dir.path(),
+    )
+    .unwrap();
+    runtime.ensure_dirs().unwrap();
+    crate::agents::PriceBook::write_fixture_cache(&runtime.shared_pricing_table_path());
+    let ended = Timestamp::from_second(10).unwrap();
+    let mut amp = agent("amp", "amp-1", None, Some(10));
+    let mut claude = agent("claude", "claude-1", None, Some(10));
+    let context = crate::agents::AgentContext {
+        model_id: Some("claude-sonnet-4-6".into()),
+        tokens: Some(crate::agents::AgentTokenUsage {
+            current_context_tokens: Some(100_000),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    amp.context = Some(context.clone());
+    claude.context = Some(context.clone());
+    let harness = HarnessConfig::default();
+    // The assumed one-hour ceiling is display-only: automation lifetimes stay None.
+    assert_eq!(harness.prompt_cache_lifetime(&amp), None);
+    assert_eq!(harness.ping_lifetime(&amp), None);
+
+    let mut snapshot = snapshot(&runtime, vec![amp, claude]);
+    for row in snapshot.rows_mut() {
+        row.as_agent_mut().unwrap().context = Some(context.clone());
+    }
+    let cache = KeepWarmCache {
+        version: KEEP_WARM_CACHE_VERSION,
+        horizons: BTreeMap::from([("amp:amp-1".to_owned(), 7200)]),
+    };
+    project_cache_clocks(&mut snapshot, &cache, &harness, &runtime);
+    let clock = |id: &str| {
+        snapshot
+            .rows()
+            .find(|row| row.id == id)
+            .unwrap()
+            .as_agent()
+            .unwrap()
+            .cache
+            .unwrap()
+    };
+    let amp_clock = clock("amp-1");
+    assert_eq!(
+        amp_clock,
+        CacheClock {
+            ceiling_secs: 3600,
+            last_request_at: Some(ended),
+            warm_until: None,
+            rewarm_cost_usd: Some(0.375),
+            recorded: false,
+            assumed: true,
+        }
+    );
+    let claude_clock = clock("claude-1");
+    assert!(!claude_clock.assumed, "a resolved lifetime is not assumed");
+    let encoded = serde_json::to_value(amp_clock).unwrap();
+    assert_eq!(encoded["assumed"], true);
+    assert_eq!(
+        serde_json::from_value::<CacheClock>(encoded).unwrap(),
+        amp_clock
+    );
+    let non_assumed = serde_json::to_value(claude_clock).unwrap();
+    assert!(
+        non_assumed.get("assumed").is_none(),
+        "false assumed flag is skipped on serialization"
+    );
+    assert!(
+        !serde_json::from_value::<CacheClock>(serde_json::json!({"ceiling_secs": 3600}))
+            .unwrap()
+            .assumed,
+        "omitted assumed field decodes false"
     );
 }
 
@@ -371,6 +458,7 @@ fn cache_clock_reads_the_provider_ttl_and_the_published_hold() {
             warm_until: Some(Timestamp::from_second(7210).unwrap()),
             rewarm_cost_usd: None,
             recorded: false,
+            assumed: false,
         })
     );
     assert_eq!(
@@ -381,6 +469,7 @@ fn cache_clock_reads_the_provider_ttl_and_the_published_hold() {
             warm_until: None,
             rewarm_cost_usd: None,
             recorded: false,
+            assumed: false,
         }),
         "no real turn has ended, so there is nothing to hold yet"
     );
@@ -392,12 +481,21 @@ fn cache_clock_reads_the_provider_ttl_and_the_published_hold() {
             warm_until: None,
             rewarm_cost_usd: None,
             recorded: false,
+            assumed: false,
         })
     );
+    let assumed_clock = Some(CacheClock {
+        ceiling_secs: 3600,
+        last_request_at: Some(ended),
+        warm_until: None,
+        rewarm_cost_usd: None,
+        recorded: false,
+        assumed: true,
+    });
     assert_eq!(
         clock("unknown-1"),
-        None,
-        "a kind without a provider default has no clock when fallback is off"
+        assumed_clock,
+        "a kind without a provider default gets an assumed one-hour display clock when fallback is off"
     );
     project_cache_clocks(
         &mut snapshot,
@@ -421,8 +519,9 @@ fn cache_clock_reads_the_provider_ttl_and_the_published_hold() {
             warm_until: None,
             rewarm_cost_usd: None,
             recorded: false,
+            assumed: false,
         }),
-        "an explicit fallback supplies a clock for a kind without a provider default"
+        "an explicit fallback supplies a non-assumed clock for a kind without a provider default"
     );
     project_cache_clocks(
         &mut snapshot,
@@ -438,11 +537,15 @@ fn cache_clock_reads_the_provider_ttl_and_the_published_hold() {
             .unwrap_or_else(|| panic!("{id} has a card"))
             .cache
     };
-    assert_eq!(clock("held-1"), None, "infinite stamps no card clock");
+    assert_eq!(
+        clock("held-1"),
+        assumed_clock,
+        "infinite resolves to no lifetime and stamps an assumed display clock without a hold"
+    );
     assert_eq!(
         clock("unknown-1"),
-        None,
-        "infinite fallback stamps no card clock"
+        assumed_clock,
+        "infinite fallback resolves to no lifetime and stamps an assumed display clock"
     );
 }
 
@@ -617,6 +720,7 @@ fn a_published_horizon_holds_only_an_agent_the_pings_can_maintain() {
             warm_until: None,
             rewarm_cost_usd: None,
             recorded: false,
+            assumed: false,
         })
     };
     let [done, parked, held] = clocks("");
@@ -634,7 +738,14 @@ fn a_published_horizon_holds_only_an_agent_the_pings_can_maintain() {
     );
     assert_eq!(
         clocks("[prompt_cache_ttl]\nclaude = \"infinite\"")[2],
-        None,
-        "an infinite lifetime stamps no card clock or hold"
+        Some(CacheClock {
+            ceiling_secs: 3600,
+            last_request_at: Some(Timestamp::from_second(10).unwrap()),
+            warm_until: None,
+            rewarm_cost_usd: None,
+            recorded: false,
+            assumed: true,
+        }),
+        "an infinite lifetime drops any hold and stamps an assumed display clock"
     );
 }

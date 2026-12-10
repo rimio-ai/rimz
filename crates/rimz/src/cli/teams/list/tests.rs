@@ -412,6 +412,7 @@ fn catalog_projects_cohort_observability_by_worktree() {
                     warm_until: None,
                     rewarm_cost_usd: None,
                     recorded: false,
+                    assumed: false,
                 }),
                 ..AgentCard::default()
             })),

@@ -54,6 +54,7 @@ fn timeline_idle_origin_uses_the_card_without_repointing_liveness() {
             warm_until: None,
             rewarm_cost_usd: None,
             recorded: false,
+            assumed: false,
         }),
         ..Default::default()
     });
@@ -85,6 +86,7 @@ fn timeline_idle_origin_uses_the_card_without_repointing_liveness() {
             warm_until: None,
             rewarm_cost_usd: None,
             recorded: true,
+            assumed: false,
         }),
         ..Default::default()
     });

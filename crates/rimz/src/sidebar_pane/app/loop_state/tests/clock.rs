@@ -392,6 +392,7 @@ fn a_recorded_cache_countdown_repaints_on_a_clock_only_fold() {
         warm_until: None,
         rewarm_cost_usd: None,
         recorded: true,
+        assumed: false,
     });
     let key = snapshot.worktree_groups[0].key.clone();
     rig.state.with_view_for_test(Route::READ, |_, v| {

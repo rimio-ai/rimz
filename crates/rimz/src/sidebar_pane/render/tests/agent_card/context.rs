@@ -56,6 +56,7 @@ fn half_hour_cache() -> CacheClock {
         warm_until: None,
         rewarm_cost_usd: None,
         recorded: false,
+        assumed: false,
     }
 }
 
@@ -347,6 +348,104 @@ fn selected_cache_line_counts_down_and_estimates_expiry_at_the_tier_boundary() {
             );
         }
     }
+}
+
+#[test]
+fn assumed_cache_clock_stays_muted_inside_the_hour_then_expires_with_rewarm_cost() {
+    let theme = truecolor_sidebar_theme();
+    let assumed = CacheClock {
+        ceiling_secs: 3600,
+        rewarm_cost_usd: Some(1.44),
+        assumed: true,
+        ..half_hour_cache()
+    };
+    let warm_reference = cache_meter_line(&cache_meter_snapshot(20 * 60, None), &theme);
+
+    // Inside the hour (including inside what would be the closing band): muted pin,
+    // normal meter composition, and no cache line at any width.
+    for quiet in [10 * 60, 40 * 60, 3599] {
+        let snapshot = cache_meter_snapshot(quiet, Some(assumed));
+        let meter = cache_meter_line(&snapshot, &theme);
+        assert_eq!(meter_fill(&meter), meter_fill(&warm_reference), "{quiet}s");
+        let pin = meter
+            .spans
+            .iter()
+            .find(|span| {
+                ['◔', '◑', '◕', '●']
+                    .iter()
+                    .any(|face| span.content.contains(*face))
+            })
+            .unwrap();
+        assert_eq!(pin.style, theme.muted(), "{quiet}s");
+        for width in [45, 46, 54] {
+            let text = line_texts(&group_lines_at_width(&snapshot, &theme, 0, width)).join("\n");
+            assert!(!text.contains("expire"), "{quiet}s width {width}: {text}");
+            assert!(!text.contains("re-warm"), "{quiet}s width {width}: {text}");
+        }
+    }
+
+    // Even a recorded assumed clock in its last minute (or carrying warm_until) never
+    // counts seconds or draws a countdown line.
+    let at = |stamp: &str| stamp.parse::<Timestamp>().unwrap();
+    let request = at("2026-11-11T15:44:52.830Z");
+    let mut recorded_assumed = cache_meter_snapshot(
+        0,
+        Some(CacheClock {
+            ceiling_secs: 3600,
+            last_request_at: Some(request),
+            warm_until: Some(at("2026-11-11T17:00:00Z")),
+            rewarm_cost_usd: Some(1.44),
+            recorded: true,
+            assumed: true,
+        }),
+    );
+    recorded_assumed.now = at("2026-11-11T16:44:10Z");
+    let text = line_texts(&group_lines_at_width(&recorded_assumed, &theme, 0, 54)).join("\n");
+    assert!(
+        !text.contains("expires in") && !text.contains("43s") && !text.contains("expired"),
+        "recorded assumed clock inside its last minute draws no countdown: {text}"
+    );
+
+    // At and past the hour: expired meter, expired pin, and expired cache line with
+    // re-warm cost wherever the cache line shows; compact/stale cards change tone only.
+    for width in [45, 46, 54] {
+        let wide = width >= 46;
+        let snapshot = cache_meter_snapshot(3600, Some(assumed));
+        let lines = group_lines_at_width(&snapshot, &theme, 0, width);
+        let text = line_texts(&lines).join("\n");
+        let expected_line = if wide {
+            "◉ cache expired · ◍ ~$1.40 to re-warm"
+        } else {
+            "◉ expired · ◍ ~$1.40"
+        };
+        assert!(text.contains(expected_line), "width {width}: {text}");
+        let meter = cache_meter_line(&snapshot, &theme);
+        assert_expired_meter(&meter, &theme);
+    }
+
+    // Compact unselected and stale cards show tone only, no cache line.
+    let mut stale = cache_meter_snapshot(25 * 3600, Some(assumed));
+    stale.theme.display.stale_after_secs = 600;
+    let row = stale.rows_mut().next().unwrap();
+    row.unread = false;
+    let stale_lines = group_lines_at_width(&stale, &theme, usize::MAX, 54);
+    let stale_text = line_texts(&stale_lines).join("\n");
+    assert!(!stale_text.contains("cache expired"), "{stale_text}");
+    let stale_age = stale_lines
+        .iter()
+        .flat_map(|line| &line.spans)
+        .find(|span| span.content.trim() == "1d")
+        .expect("stale age span");
+    assert_eq!(
+        stale_age.style.fg,
+        Some(theme.component(Component::CacheExpired))
+    );
+
+    // NoCache (compaction gap) keeps precedence over an assumed clock past the hour.
+    let gap = cache_meter_snapshot_with_gap(4000, Some(assumed), true);
+    let gap_text = line_texts(&group_lines_at_width(&gap, &theme, 0, 54)).join("\n");
+    assert!(!gap_text.contains("expired"), "{gap_text}");
+    assert!(!gap_text.contains("$1.40"), "{gap_text}");
 }
 
 #[test]
@@ -2232,6 +2331,7 @@ fn context_line_age_pin_reads_the_card_cache_clock() {
             warm_until: None,
             rewarm_cost_usd: None,
             recorded: false,
+            assumed: false,
         })
     };
     let held = |quiet_minutes: u64, remaining_minutes: u64| {
@@ -2241,6 +2341,7 @@ fn context_line_age_pin_reads_the_card_cache_clock() {
             warm_until: Some(fixed_now() + Duration::from_secs(remaining_minutes * 60)),
             rewarm_cost_usd: None,
             recorded: false,
+            assumed: false,
         })
     };
     let expired = Some(CacheClock {

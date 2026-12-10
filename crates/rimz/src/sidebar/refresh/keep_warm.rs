@@ -60,10 +60,17 @@ pub(super) fn publish(
     }
 }
 
+/// Display-only prompt-cache expiry ceiling assumed on sidebar cards whose
+/// agent has no resolved lifetime (`off`, `infinite`, or undeclared).
+/// Automation (keep-warm, idle compaction, hand-off withdrawal) never reads it.
+const ASSUMED_CACHE_CEILING_SECS: u32 = 3_600;
+
 /// Stamp each agent card's [`CacheClock`]: its resolved cache lifetime as
-/// the age pin's ceiling, plus the held window when keep-warm is holding the
+/// the age pin's ceiling (plus the held window when keep-warm is holding the
 /// agent under its published horizon ([`holds`]) — judged here on every fold,
-/// since status and harness settings move faster than the heavy lane.
+/// since status and harness settings move faster than the heavy lane), or
+/// [`ASSUMED_CACHE_CEILING_SECS`] with `assumed: true` and no hold when the
+/// agent has no resolved lifetime.
 /// Price the card's current context with the memoized book, without refreshing it.
 pub(in crate::sidebar) fn project_cache_clocks(
     snapshot: &mut SidebarSnapshot,
@@ -76,21 +83,32 @@ pub(in crate::sidebar) fn project_cache_clocks(
     let clocks = snapshot
         .agents
         .iter()
-        .filter_map(|agent| {
-            let ttl = harness.prompt_cache_lifetime(agent)?;
-            let published = cache.horizons.get(&horizon_key(agent));
-            let horizon = published.map(|&secs| std::time::Duration::from_secs(secs));
-            let warm_until = holds(agent, horizon, harness, now)
-                .zip(agent.turn_ended_at)
-                .and_then(|(horizon, ended)| ended.checked_add(horizon).ok());
+        .map(|agent| {
+            let key = horizon_key(agent);
+            let (ceiling_secs, warm_until, assumed) = match harness.prompt_cache_lifetime(agent) {
+                Some(ttl) => {
+                    let published = cache.horizons.get(&key);
+                    let horizon = published.map(|&secs| std::time::Duration::from_secs(secs));
+                    let warm_until = holds(agent, horizon, harness, now)
+                        .zip(agent.turn_ended_at)
+                        .and_then(|(horizon, ended)| ended.checked_add(horizon).ok());
+                    (
+                        u32::try_from(ttl.as_secs()).unwrap_or(u32::MAX),
+                        warm_until,
+                        false,
+                    )
+                }
+                None => (ASSUMED_CACHE_CEILING_SECS, None, true),
+            };
             let clock = CacheClock {
-                ceiling_secs: u32::try_from(ttl.as_secs()).unwrap_or(u32::MAX),
+                ceiling_secs,
                 last_request_at: agent.last_request_at(),
                 warm_until,
                 rewarm_cost_usd: None,
                 recorded: agent.last_request_recorded(),
+                assumed,
             };
-            Some((horizon_key(agent), clock))
+            (key, clock)
         })
         .collect::<BTreeMap<_, _>>();
     for row in snapshot.rows_mut() {

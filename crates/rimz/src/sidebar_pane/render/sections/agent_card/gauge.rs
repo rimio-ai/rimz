@@ -131,8 +131,10 @@ pub(super) fn gauge_age_width(ctx: &RowCtx<'_>, row: &SidebarRow) -> usize {
 /// until half the known TTL, or the last ten minutes if earlier, and never
 /// before the last hour ([`CACHE_WARNING_MAX_SECS`]), then warn through caution
 /// to alarm at the ceiling. Past the ceiling it wears the fixed expired-cache
-/// tone, while its age face keeps the hour scale. Unknown lifetimes stay muted
-/// without a cache line. A hollow meter or compaction since the last prompt
+/// tone, while its age face keeps the hour scale. An assumed clock (an agent
+/// with no resolved lifetime) stays muted without a countdown until its
+/// ceiling, then wears the expired tone and cache line; cards without a clock
+/// stay muted at every age. A hollow meter or compaction since the last prompt
 /// means no cache: no pin, cache line, or expired tone, even during a keep-warm
 /// hold. Other held caches keep the steady held tone ([`cache_age_pin`]).
 /// Finished cards follow the same ramp. The clock reads the agent's own cache
@@ -389,11 +391,18 @@ enum CacheAge {
     NoCache,
     /// A keep-warm horizon holds the phase, not the age origin.
     Held,
-    /// Count from the displayed idle origin (`SidebarRow::idle_since`); an unknown
-    /// TTL has no ceiling.
+    /// Count from the displayed idle origin (`SidebarRow::idle_since`); a card
+    /// without a clock (`ceiling: None`) stays [`CachePhase::Unknown`].
     Aging {
         since: jiff::Timestamp,
         ceiling: Option<i64>,
+    },
+    /// Assumed ceiling for an agent with no resolved lifetime: stays
+    /// [`CachePhase::Unknown`] until `ceiling`, then [`CachePhase::Expired`],
+    /// with no closing band, hold, or countdown.
+    Assumed {
+        since: jiff::Timestamp,
+        ceiling: i64,
     },
 }
 
@@ -412,18 +421,29 @@ enum CachePhase {
     Expired,
 }
 
+/// Cold at `since + ceiling` exactly, the instant keep-warm's hold calls cold.
+fn past_ceiling(since: jiff::Timestamp, ceiling: i64, now: jiff::Timestamp) -> bool {
+    now.duration_since(since).as_millis() >= i128::from(ceiling) * 1000
+}
+
 impl CacheAge {
     fn phase(&self, now: jiff::Timestamp) -> CachePhase {
         let (since, ceiling) = match *self {
             Self::NoCache => return CachePhase::NoCache,
             Self::Held => return CachePhase::Held,
+            Self::Assumed { since, ceiling } => {
+                return if past_ceiling(since, ceiling, now) {
+                    CachePhase::Expired
+                } else {
+                    CachePhase::Unknown
+                };
+            }
             Self::Aging { since, ceiling } => (since, ceiling),
         };
         let Some(ceiling) = ceiling else {
             return CachePhase::Unknown;
         };
-        // Cold at `request + TTL` exactly, the instant keep-warm's hold calls cold.
-        if now.duration_since(since).as_millis() >= i128::from(ceiling) * 1000 {
+        if past_ceiling(since, ceiling, now) {
             return CachePhase::Expired;
         }
         let age = age_secs(since, now);
@@ -439,7 +459,7 @@ impl CacheAge {
             amount: (age - band_start) as f32 / band as f32,
         }
     }
-    /// Past a known ceiling, never held or guessed from an unknown TTL.
+    /// Past a known or assumed ceiling, never held or without a clock.
     fn expired(&self, now: jiff::Timestamp) -> bool {
         self.phase(now) == CachePhase::Expired
     }
@@ -480,10 +500,16 @@ fn cache_age(ctx: &RowCtx<'_>, row: &SidebarRow) -> CacheAge {
         return CacheAge::NoCache;
     }
     let cache = agent.and_then(|agent| agent.cache);
-    if let Some(clock) = cache
-        && clock.warm_until.is_some_and(|until| ctx.now < until)
-    {
-        return CacheAge::Held;
+    if let Some(clock) = cache {
+        if clock.assumed {
+            return CacheAge::Assumed {
+                since: row.idle_since(),
+                ceiling: i64::from(clock.ceiling_secs),
+            };
+        }
+        if clock.warm_until.is_some_and(|until| ctx.now < until) {
+            return CacheAge::Held;
+        }
     }
     CacheAge::Aging {
         since: row.idle_since(),
@@ -500,8 +526,10 @@ pub(super) fn cache_age_style(ctx: &RowCtx<'_>, row: &SidebarRow) -> Style {
 /// and stays full past it, never ringed. Held or not, the pin counts from own
 /// activity or the last cache request. A hold stays steady `good`; otherwise
 /// tone follows the known TTL: muted until its warning band, then warn through
-/// caution to alarm. Unknown lifetimes stay muted without a warning; expired
-/// caches wear the meter's expired tone. No-cache cards have no pin, even held.
+/// caution to alarm. An assumed clock stays muted until its ceiling with no
+/// warning band, then wears the expired tone; cards without a clock stay muted.
+/// Expired caches wear the meter's expired tone. No-cache cards have no pin,
+/// even held.
 fn cache_age_pin(ctx: &RowCtx<'_>, row: &SidebarRow) -> Option<Span<'static>> {
     let theme = ctx.theme;
     let now = ctx.now;
@@ -761,6 +789,29 @@ mod tests {
             no_cache.phase(now).style(&Theme::fixed(false)),
             Theme::fixed(false).muted()
         );
+    }
+
+    #[test]
+    fn assumed_cache_phase_stays_unknown_until_ceiling_then_expires() {
+        let now = jiff::Timestamp::from_second(10_000).unwrap();
+        let phase = |age_ms: u64, ceiling: i64| {
+            CacheAge::Assumed {
+                since: now - std::time::Duration::from_millis(age_ms),
+                ceiling,
+            }
+            .phase(now)
+        };
+        // Including well inside what would be the closing band and half a second before expiry.
+        for age_ms in [0, 300_000, 1_800_000, 2_700_000, 3_599_000, 3_599_500] {
+            assert_eq!(
+                phase(age_ms, 3_600),
+                CachePhase::Unknown,
+                "assumed clock at {age_ms}ms stays Unknown"
+            );
+        }
+        assert_eq!(phase(3_600_000, 3_600), CachePhase::Expired);
+        assert_eq!(phase(3_601_000, 3_600), CachePhase::Expired);
+        assert_eq!(phase(0, 0), CachePhase::Expired);
     }
 
     #[test]
