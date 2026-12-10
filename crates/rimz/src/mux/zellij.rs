@@ -575,14 +575,7 @@ impl ZellijBackend {
         #[cfg(not(test))]
         let program = zellij_binary();
         let mut spec = CommandSpec::new(program)
-            .restore_user_tmpdir(
-                env::var(crate::child_process::USER_TMPDIR_ENV)
-                    .ok()
-                    .as_deref(),
-                env::var(crate::child_process::TEMP_ROOT_KEYS_ENV)
-                    .ok()
-                    .as_deref(),
-            )
+            .restore_process_user_tmpdir()
             .retry_refusal(RefusalRetry {
                 is_refusal: socket::refused_live_session,
                 reruns: PREDISPATCH_REFUSAL_RERUNS,
