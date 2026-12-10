@@ -233,7 +233,9 @@ pub(super) fn collect_locks(dir: &Path, sweep: &mut Sweep, report: &mut GcReport
             path: path.clone(),
             source,
         };
-        let file_type = entry.file_type().map_err(io_err)?;
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
         // Lock subdirectories stay like class roots: a waiter reopening an
         // unlinked lock recreates only the file, never its parent.
         if file_type.is_dir() {
