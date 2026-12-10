@@ -11,13 +11,13 @@ Write for one tree's reader; move content meant for another reader into that tre
 | `guide/` | A developer who found RimZ an hour ago and will not read source to fill a gap. | The daily path, taught front to back, every feature carrying its why; update the owning guide for user-visible behaviour changes. |
 | `interface/` | The same reader, at the screen. | Every drawing exactly as it renders. |
 | `reference/` | Someone already running RimZ who needs one flag, field, or exit code. | Complete facts in a fixed order; nothing taught. |
-| `internals/` | Someone who reads the code. | Design rationale, accepted gaps, and cross-module rules ([Where knowledge lives](../AGENTS.md#where-knowledge-lives)). |
+| `internals/` | Someone who reads the code. | Design rationale, accepted gaps, and cross-module rules ([Where knowledge lives](../AGENTS.md#where-knowledge-lives)). Keep one page per subsystem or topic, not per file; do not narrate call flows, list fields, or copy constant values. |
 | `externals/` | The same reader, at an upstream surface. | Upstream protocol facts pinned to version and source. |
 | `contributing/` | Someone about to change RimZ. | The workflow, the gates, and what a change must keep true. |
 
 ## One home per fact
 
-Each fact has one owning page; other pages link to it with a brief gloss. When a section grows detail another page owns, move the detail and retarget inbound links.
+Each fact has one owning page; other pages link to it with a brief gloss. Before adding prose, search first: if code, a test, or another page already carries the fact, link to it or write nothing. When a section grows detail another page owns, move the detail and retarget inbound links.
 
 Keep each `AGENTS.md` to rules every turn under its directory needs (root [AGENTS.md](../AGENTS.md) for repo-wide rules only): put tree-specific rules in that tree's `AGENTS.md`, one-kind-of-change rules in the owning `contributing/` page (linked from the tree's `AGENTS.md`), and item-level traps in tests ([Where knowledge lives](../AGENTS.md#where-knowledge-lives)).
 

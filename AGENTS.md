@@ -28,7 +28,6 @@ Every bullet here is an invariant, and a change to one is a product decision. [D
 The house style is explicit Rust ([rust-conventions.md](./docs/contributing/rust-conventions.md)).
 
 - `unwrap`, `expect`, and panics belong in tests, build scripts, and provably impossible states.
-- Source comments wrap to 100 columns through `cargo xtask fmt --fix`, never bare `cargo fmt`; wrap by hand what rustfmt skips.
 - A refactor you noticed on the way becomes a note unless it blocks you.
 - Update the [code map](#code-map) when modules move, [ARCHITECTURE.md](./ARCHITECTURE.md) when runtime shape changes, and [DESIGN.md](./DESIGN.md) only when an invariant changes.
 - Leave [CHANGELOG.md](./CHANGELOG.md) untouched in a pull request, except for moved-page link retargets ([docs/AGENTS.md](./docs/AGENTS.md)).
@@ -39,11 +38,11 @@ The house style is explicit Rust ([rust-conventions.md](./docs/contributing/rust
 
 Each fact has one home, chosen in this order:
 
-1. **Code and tests.** Carry a fact in a name, type, or constant. Pin a trap (a change that looks safe but breaks something) with a test that fails on that change, and pin observed upstream wire behaviour with a recorded sample and a test named for its version.
-2. **`docs/internals/`.** Hold only what code and tests cannot: why a design beat its alternatives, accepted gaps, and rules that span modules, anchored by path and symbol. Keep one page per subsystem or topic, not per file; do not narrate call flows, list fields, or copy constant values.
-3. **`docs/externals/`.** Document upstream tool behaviour and protocol specs there, pinned to a version and a source.
+1. **Code and tests.** Carry a fact in a name, type, or constant. Pin traps with a failing test, and observed upstream wire behaviour with a recorded sample and a test named for its version.
+2. **`docs/internals/`.** Hold only what code and tests cannot: why a design beat its alternatives, accepted gaps, and rules that span modules, anchored by path and symbol.
+3. **`docs/externals/`.** Document upstream tool behaviour and protocol specs, pinned to a version and a source.
 
-Write no comments in Rust source, except doc comments that clap, the MCP catalog, or `rimz workflow types` render as user-facing text (CLI `--help`, command `about`, derived schemas), a required one-line note naming why an impossible-state `unwrap`, `expect`, or panic cannot happen, a required `SAFETY:` note on `unsafe`, and the `rimz-invariant` markers `cargo xtask invariants` requires; `cargo xtask invariants` enforces this rule outside the remaining cleanup areas ([the comment check](./docs/contributing/gates.md#the-comment-check)). Before adding prose to any doc, search first: if code, a test, or another page already carries the fact, link to it or write nothing.
+Write no comments in Rust source except doc comments that clap, the MCP catalog, or `rimz workflow types` render as user-facing text, a required one-line note naming why an impossible-state `unwrap`, `expect`, or panic cannot happen, a required `SAFETY:` note on `unsafe`, and `rimz-invariant` markers ([the comment check](./docs/contributing/gates.md#the-comment-check)).
 
 ## Before a change
 
@@ -57,7 +56,7 @@ Write no comments in Rust source, except doc comments that clap, the MCP catalog
 
 [gates.md](./docs/contributing/gates.md) defines the gate stack and the test profiles.
 
-- While iterating, run `cargo xtask fmt --fix`, then `cargo xtask check`, then `cargo xtask lint`.
+- While iterating, run `cargo xtask fmt --fix` (never bare `cargo fmt`), then `cargo xtask check`, then `cargo xtask lint`.
 - Run `cargo xtask gate` before a PR or hand-off (with `RIMZ_XTASK_TIMEOUT=60m` on a cold or loaded tree). Escalate past it ([cross-check, journey, live, perf, externals, full CI](./docs/contributing/gates.md#past-gate)) when the change touches those surfaces, their fixtures, or shared infrastructure.
 - Run one Cargo-family command at a time in a worktree; when another worktree's Cargo process holds the lock, start yours and let it queue.
 - From a room shell, run tests only through `cargo xtask test` or `cargo xtask stress`, never bare `cargo test`, `cargo nextest run`, or a test binary (those resolve the shell's `RIMZ_HOME`/`HOME`/`XDG_*`).
