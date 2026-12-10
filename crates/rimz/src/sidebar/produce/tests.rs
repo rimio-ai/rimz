@@ -99,6 +99,7 @@ fn inspection_refolds_held_context_after_its_refresh() {
             exclude: None,
             min_pane_cache_ms: None,
         },
+        Arc::new(crate::config::MachineConfig::default()),
         |folded, _, _| {
             assert!(folded.agents[0].hibernation.is_some());
             assert_eq!(
@@ -1889,4 +1890,220 @@ fn failed_observed_wait_sidecar_write_logs_debug_without_failing_pass() {
             && !log_text.contains("WARN"),
         "level-triggered observed-wait write failure should log at debug, not warn:\n{log_text}"
     );
+}
+
+#[test]
+fn paneless_recorded_antigravity_wait_reconciles_from_pane_discovery() {
+    let agy_home = tempfile::tempdir().unwrap();
+    let owner_id = "11111111-1111-4111-8111-111111111111";
+    let paneless_id = "22222222-2222-4222-8222-222222222222";
+    let stall = default_stall_secs();
+    let t0 = fixed_epoch();
+    let t1 = t0 + Duration::from_secs(5);
+    let t2 = t1 + Duration::from_secs(5);
+    let last_hook = t0 - Duration::from_secs(stall + 120);
+    let wait_at = t0 - Duration::from_secs(10);
+    let moved_on_at = t2 - Duration::from_secs(1);
+
+    let write_agy_transcript = |id: &str, body: &str| {
+        let path = agy_home
+            .path()
+            .join("brain")
+            .join(id)
+            .join(".system_generated/logs/transcript_full.jsonl");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, body).unwrap();
+        path
+    };
+    let owner_path = write_agy_transcript(
+        owner_id,
+        &format!(
+            "{{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"{last_hook}\",\"content\":\"keep running\"}}\n"
+        ),
+    );
+    let paneless_waiting = format!(
+        concat!(
+            "{{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"{last_hook}\",\"content\":\"deploy?\"}}\n",
+            "{{\"step_index\":1,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"{wait_at}\",\"content\":\"asking\",\"tool_calls\":[{{\"name\":\"ask_question\",\"args\":{{\"questions\":[{{\"question\":\"Proceed with deploy?\"}}]}}}}]}}\n"
+        ),
+        last_hook = last_hook,
+        wait_at = wait_at,
+    );
+    let paneless_path = write_agy_transcript(paneless_id, &paneless_waiting);
+
+    let pane = test_support::pane("1", Some("agy"), Some("/repo/main"));
+    let mut owner_row = agent("antigravity", owner_id, last_hook);
+    owner_row.pane = Some(pane.clone());
+    owner_row.worktree_path = Some("/repo/main".to_owned());
+    owner_row.transcript_path = Some(owner_path.to_string_lossy().into_owned());
+
+    let mut paneless_row = agent("antigravity", paneless_id, last_hook);
+    paneless_row.pane = None;
+    paneless_row.worktree_path = Some("/repo/main".to_owned());
+    paneless_row.turn_started_at = Some(last_hook);
+    paneless_row.last_activity = last_hook;
+    paneless_row.last_seen = last_hook;
+    paneless_row.transcript_path = Some(paneless_path.to_string_lossy().into_owned());
+
+    let login_env = std::collections::BTreeMap::from([(
+        "RIMZ_ANTIGRAVITY_HOME".to_owned(),
+        agy_home.path().display().to_string(),
+    )]);
+    let adapter = crate::agents::find_definition("antigravity").expect("antigravity adapter");
+    let kind = crate::ids::AgentKind::new_unchecked("antigravity");
+    let mut rig = ProducerWaitRig::new(vec![pane.clone()]);
+
+    let discover = |rig: &ProducerWaitRig, agents: &[AgentState], now: Timestamp| {
+        let snapshot =
+            SidebarSnapshot::build_with_agents(rig.workspace.clone(), agents.to_vec(), now);
+        let inputs = LocalSessionInputs::from_panes(&rig.panes);
+        let demands = inputs.pane_demands(&snapshot, &rig.panes);
+        let agy_demands = demands
+            .get(&kind)
+            .expect("antigravity must declare PerPane demands");
+        assert!(
+            agy_demands[0]
+                .recorded
+                .iter()
+                .any(|recorded| recorded.id == paneless_id),
+            "recorded demand must include the paneless row"
+        );
+        adapter
+            .discover_pane_sessions(agy_demands, &login_env, now)
+            .expect("antigravity must implement discover_pane_sessions")
+    };
+
+    let agents = vec![owner_row, paneless_row];
+    let pass1_obs = discover(&rig, &agents, t0);
+    rig.pass(agents.clone(), pass1_obs, t0);
+    let sidecar_path =
+        crate::store::agent_context::path_for(&rig.runtime, "antigravity", paneless_id);
+    let after_pass1 =
+        crate::store::agent_context::read_one(&rig.runtime, "antigravity", paneless_id)
+            .expect("pass 1 must stamp wait_observed_at on the paneless row");
+    assert_eq!(after_pass1.context.wait_observed_at, Some(wait_at));
+    assert_eq!(after_pass1.context.wait_released_at, None);
+    let bytes_after_pass1 = std::fs::read(&sidecar_path).unwrap();
+    let stamp_after_pass1 = FileStamp::from_metadata(&std::fs::metadata(&sidecar_path).unwrap());
+
+    let pass2_obs = discover(&rig, &agents, t1);
+    rig.pass(agents.clone(), pass2_obs, t1);
+    let after_pass2 =
+        crate::store::agent_context::read_one(&rig.runtime, "antigravity", paneless_id)
+            .expect("pass 2 must keep wait_observed_at");
+    assert_eq!(after_pass2.context.wait_observed_at, Some(wait_at));
+    assert_eq!(after_pass2.context.wait_released_at, None);
+    assert_eq!(std::fs::read(&sidecar_path).unwrap(), bytes_after_pass1);
+    assert_eq!(
+        FileStamp::from_metadata(&std::fs::metadata(&sidecar_path).unwrap()),
+        stamp_after_pass1
+    );
+
+    let paneless_answered = format!(
+        concat!(
+            "{waiting}",
+            "{{\"step_index\":2,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"{moved_on_at}\",\"content\":\"yes\"}}\n",
+            "{{\"step_index\":3,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"{moved_on_at}\",\"content\":\"deployed\"}}\n"
+        ),
+        waiting = paneless_waiting,
+        moved_on_at = moved_on_at,
+    );
+    write_agy_transcript(paneless_id, &paneless_answered);
+
+    let pass3_obs = discover(&rig, &agents, t2);
+    rig.pass(agents, pass3_obs, t2);
+    let after_pass3 =
+        crate::store::agent_context::read_one(&rig.runtime, "antigravity", paneless_id)
+            .expect("pass 3 must keep sidecar with release stamp");
+    assert_eq!(after_pass3.context.wait_observed_at, None);
+    assert_eq!(after_pass3.context.wait_released_at, Some(t2));
+}
+
+#[test]
+fn oneshot_sidebar_enrich_binds_antigravity_pane_own_conversation_via_pane_demand() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace_root = dir.path().join("repo");
+    std::fs::create_dir_all(&workspace_root).unwrap();
+    let workspace_str = workspace_root.to_string_lossy().into_owned();
+    let workspace = WorkspaceId::from_project_root(&workspace_root);
+    let state = StatePaths::under(workspace.clone(), &dir.path().join("state")).unwrap();
+    let runtime = RuntimePaths::under(workspace.clone(), &dir.path().join("runtime")).unwrap();
+    state.ensure_dirs().unwrap();
+    runtime.ensure_dirs().unwrap();
+
+    let agy_home = dir.path().join("antigravity");
+    let conv_id = "11111111-1111-4111-8111-111111111111";
+    let t0 = fixed_epoch();
+    let t1 = t0 + Duration::from_secs(2);
+    let transcript_path = agy_home
+        .join("brain")
+        .join(conv_id)
+        .join(".system_generated/logs/transcript_full.jsonl");
+    std::fs::create_dir_all(transcript_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &transcript_path,
+        format!(
+            concat!(
+                "{{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"{t0}\",\"content\":\"bound via pane demand\"}}\n",
+                "{{\"step_index\":1,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"{t1}\",\"content\":\"done\"}}\n"
+            ),
+            t0 = t0,
+            t1 = t1,
+        ),
+    )
+    .unwrap();
+
+    let mut config = crate::config::MachineConfig::default();
+    let login: crate::ids::LoginName = "oneshot".parse().unwrap();
+    config.accounts.antigravity.insert(
+        login.clone(),
+        crate::config::NamedAccount {
+            home: Some(agy_home),
+            history: crate::config::AccountHistory::Standalone,
+            ..Default::default()
+        },
+    );
+    config
+        .accounts
+        .use_accounts
+        .insert(crate::ids::AgentKind::new_unchecked("antigravity"), login);
+
+    let pane = test_support::pane("1", Some("agy"), Some(&workspace_str));
+    let mut row = agent("antigravity", conv_id, t0);
+    row.pane = Some(pane.clone());
+    row.worktree_path = Some(workspace_str);
+    row.transcript_path = None;
+    row.prompt = None;
+
+    let frame = assemble_frame(vec![pane], 123, "rimz-oneshot".to_owned());
+    let refreshed = enrich_with_refresh(
+        SidebarSnapshot::build_with_agents(workspace, vec![row], t1),
+        Some(frame),
+        &state,
+        &runtime,
+        &InspectOptions {
+            target: None,
+            exclude: None,
+            min_pane_cache_ms: None,
+        },
+        Arc::new(config),
+        |_, _, _| crate::sidebar::refresh::RefreshedLanes {
+            spending: Default::default(),
+            accounts: Default::default(),
+            pr_states: Default::default(),
+            branch_ci: Default::default(),
+        },
+    );
+
+    let bound = refreshed
+        .agents
+        .iter()
+        .find(|agent| agent.agent_id == conv_id)
+        .expect("antigravity row present");
+    assert_eq!(
+        bound.transcript_path.as_deref(),
+        Some(transcript_path.to_string_lossy().as_ref()),
+        "one-shot sidebar enrich must bind the pane's own conversation through pane demand"
+    );
+    assert_eq!(bound.prompt.as_deref(), Some("bound via pane demand"));
 }

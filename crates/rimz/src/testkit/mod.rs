@@ -1165,16 +1165,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn antigravity_host_projection_fixture_drives_host_pass_and_pane_demands() {
+    fn antigravity_host_projection_fixture_publishes_only_on_change() {
         let temp = tempfile::tempdir().unwrap();
         let fixture = antigravity_host_projection_fixture(temp.path());
 
         let first = fixture.run_pass();
         assert!(first.published, "first pass writes initial publication");
-        assert!(
-            first.observations >= ANTIGRAVITY_BENCH_LIVE_ROWS,
-            "first pass should discover at least the 17 live rows, got {}",
-            first.observations
+        assert_eq!(
+            first.observations, ANTIGRAVITY_BENCH_LIVE_ROWS,
+            "the pass discovers the live rows and no account history"
         );
 
         let unchanged = fixture.run_pass();
@@ -1196,71 +1195,6 @@ mod tests {
         assert!(
             !settled.published,
             "second pass after advance skips again once last_published catches up"
-        );
-
-        // Verify the fixture's snapshot and admitted panes produce exact PerPane demands for
-        // Task 2: all 14 workspaces settled on their stamped root or launched-child session, plus
-        // 17 live recorded rows (3 paneless) in those workspaces.
-        let admitted = fixture
-            .snapshot
-            .card_admitted_live_panes(fixture.panes.clone(), None);
-        assert_eq!(admitted.len(), ANTIGRAVITY_BENCH_WORKSPACES);
-
-        let kind = crate::ids::AgentKind::new_unchecked("antigravity");
-        let workspaces: Vec<std::path::PathBuf> = (0..ANTIGRAVITY_BENCH_WORKSPACES)
-            .map(|index| {
-                crate::utils::path::normalize_path_lexical(
-                    &temp.path().join(format!("workspaces/ws-{index:02}")),
-                )
-            })
-            .collect();
-        let demands = fixture
-            .snapshot
-            .pane_session_demands(&admitted, &kind, &workspaces);
-        assert_eq!(demands.len(), ANTIGRAVITY_BENCH_WORKSPACES);
-        for (index, demand) in demands.iter().enumerate() {
-            assert_eq!(demand.workspace, workspaces[index]);
-            assert_eq!(demand.panes.len(), 1);
-            let expected_id =
-                crate::ids::AgentSessionId::from(antigravity_bench_conversation_id(index));
-            assert_eq!(demand.panes[0].own.len(), 1);
-            assert_eq!(demand.panes[0].own[0].id, expected_id);
-            assert!(
-                demand.panes[0].own[0]
-                    .transcript_path
-                    .as_deref()
-                    .is_some_and(std::path::Path::is_file),
-                "pane {index} transcript_path hint should point at its transcript file"
-            );
-            assert_eq!(
-                demand.fresh_window(|id| id == &expected_id),
-                None,
-                "pane {index} should be settled once its own session is found"
-            );
-        }
-
-        let live_rows: Vec<_> = fixture
-            .snapshot
-            .agents
-            .iter()
-            .filter(|agent| {
-                agent.kind == kind && agent.ended_at.is_none() && !agent.agent_id.is_provisional()
-            })
-            .collect();
-        assert_eq!(live_rows.len(), ANTIGRAVITY_BENCH_LIVE_ROWS);
-        assert_eq!(
-            live_rows
-                .iter()
-                .filter(|agent| agent.pane.is_none())
-                .count(),
-            3
-        );
-        assert_eq!(
-            live_rows
-                .iter()
-                .filter(|agent| agent.is_launched_child())
-                .count(),
-            6
         );
     }
 }

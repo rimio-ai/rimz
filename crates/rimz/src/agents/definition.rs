@@ -2369,7 +2369,7 @@ pub enum LocalSessionDiscovery {
     /// Scan the provider store for admitted workspaces through
     /// `SessionCapability::discover_local_sessions`.
     FullScan,
-    /// Read only what live panes can bind through
+    /// Read only what `PaneSessionDemand` names through
     /// `SessionCapability::discover_pane_sessions`. The full scan remains
     /// available to `rimz agents resume`.
     PerPane,

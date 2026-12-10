@@ -397,6 +397,7 @@ pub fn produce_snapshot_with_refresh(
         state,
         runtime,
         opts,
+        crate::config::MachineConfig::load_lenient(),
         |folded, unreaped_agents, config| {
             refresh_heavy_lanes(
                 folded,
@@ -591,13 +592,13 @@ fn enrich_with_refresh(
     state: &StatePaths,
     runtime: &RuntimePaths,
     opts: &InspectOptions,
+    config: Arc<crate::config::MachineConfig>,
     refresh: impl FnOnce(
         &SidebarSnapshot,
         &[crate::agents::AgentState],
         &crate::config::MachineConfig,
     ) -> crate::sidebar::refresh::RefreshedLanes,
 ) -> SidebarSnapshot {
-    let config = crate::config::MachineConfig::load_lenient();
     let roots = producer_roots(&snapshot, runtime, opts.min_pane_cache_ms);
     let store = Store::open_existing(state.clone(), runtime.clone());
     let diag = crate::diag::DiagSink::disabled();
