@@ -317,6 +317,7 @@ pub fn run_watcher(store: &Store, workspace: &ResolvedWorkspace, name: &str) -> 
         &workspace.project_root,
         &signal,
         true,
+        SignalRetirement::Run,
     ) {
         tracing::warn!(task = name, error = %err, "firing watched wait");
     }
@@ -362,7 +363,27 @@ pub fn fire_signal(
     project_root: &Path,
     signal: &Signal,
 ) -> Result<SignalFire, serde_json::Error> {
-    fire_signal_with_wait(runtime, project_root, signal, false)
+    fire_signal_with_wait(runtime, project_root, signal, false, SignalRetirement::Run)
+}
+
+pub(in crate::harness) fn fire_signal_after_retirement(
+    runtime: &RuntimePaths,
+    project_root: &Path,
+    signal: &Signal,
+) -> Result<SignalFire, serde_json::Error> {
+    fire_signal_with_wait(
+        runtime,
+        project_root,
+        signal,
+        false,
+        SignalRetirement::AlreadyRan,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SignalRetirement {
+    Run,
+    AlreadyRan,
 }
 
 #[derive(Debug, Default)]
@@ -379,13 +400,13 @@ fn fire_signal_with_wait(
     project_root: &Path,
     signal: &Signal,
     wait: bool,
+    retirement: SignalRetirement,
 ) -> Result<SignalFire, serde_json::Error> {
     let fired_at = jiff::Timestamp::now();
     wake_workflows(project_root, signal.source);
-    // A row pinned to a session that is durably ended must never be selected,
-    // whoever ended it: the sibling-skip branch below returns before the fire
-    // path's only liveness gate, so this is the decision point.
-    if let Err(err) = super::arm::retire_ended_sessions(project_root, || audit_agents(project_root))
+    if retirement == SignalRetirement::Run
+        && let Err(err) =
+            super::arm::retire_ended_sessions(project_root, || audit_agents(project_root))
     {
         tracing::warn!(error = %err, "loop: failed to retire ended sessions before firing");
     }
