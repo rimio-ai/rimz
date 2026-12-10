@@ -188,14 +188,29 @@ fn candidate_pane_agent_kind(pane: &PaneRef) -> Option<&'static str> {
         })
 }
 
+fn compare_observations(
+    left: &LocalSessionObservation,
+    right: &LocalSessionObservation,
+) -> std::cmp::Ordering {
+    left.kind
+        .cmp(&right.kind)
+        .then_with(|| left.workspace.cmp(&right.workspace))
+        .then_with(|| left.session_id.cmp(&right.session_id))
+        .then_with(|| left.login.cmp(&right.login))
+        .then_with(|| left.transcript_path.cmp(&right.transcript_path))
+        .then_with(|| left.created_at.cmp(&right.created_at))
+        .then_with(|| left.last_activity.cmp(&right.last_activity))
+        .then_with(|| left.first_event_at.cmp(&right.first_event_at))
+        .then_with(|| left.fresh_binding_at.cmp(&right.fresh_binding_at))
+}
+
 fn normalize_observations(observations: &mut Vec<LocalSessionObservation>) {
     for observation in observations.iter_mut() {
         observation.workspace = crate::utils::path::normalize_path_lexical(&observation.workspace);
         observation.transcript_path =
             crate::utils::path::normalize_path_lexical(&observation.transcript_path);
     }
-    observations
-        .sort_by_cached_key(|observation| serde_json::to_vec(observation).unwrap_or_default());
+    observations.sort_by(compare_observations);
     observations.dedup();
 }
 
@@ -1042,6 +1057,77 @@ mod tests {
         assert!(
             !after_install.untracked.contains_key("pi"),
             "pi must leave untracked after installing its hooks: {after_install:?}"
+        );
+    }
+
+    #[test]
+    fn normalize_observations_orders_by_comparator_dedups_and_skips_unchanged_publish() {
+        let t1 = Timestamp::from_second(1_750_000_001).expect("fixed timestamp");
+        let t2 = Timestamp::from_second(1_750_000_002).expect("fixed timestamp");
+        let base = |kind: &str, ws: &str, sid: &str| {
+            let mut obs = observation(Path::new(ws), sid);
+            obs.kind = AgentKind::new_unchecked(kind);
+            obs.transcript_path = PathBuf::from("/t/a");
+            obs.created_at = t1;
+            obs.last_activity = t1;
+            obs.first_event_at = Some(t1);
+            obs.fresh_binding_at = Some(t1);
+            obs
+        };
+        let alpha = |last: Timestamp, first: Option<Timestamp>, fresh: Option<Timestamp>| {
+            let mut obs = base("antigravity", "/ws/a", "a");
+            obs.login = Some("alpha".parse().unwrap());
+            obs.last_activity = last;
+            obs.first_event_at = first;
+            obs.fresh_binding_at = fresh;
+            obs
+        };
+        let mut no_login = base("antigravity", "/ws/a", "a");
+        no_login.transcript_path = PathBuf::from("/t/z");
+        no_login.fresh_binding_at = None;
+        let expected = vec![
+            no_login,
+            alpha(t1, Some(t2), Some(t2)),
+            alpha(t2, Some(t1), None),
+            alpha(t2, Some(t1), Some(t1)),
+            alpha(t2, Some(t2), None),
+            base("antigravity", "/ws/a", "z"),
+            base("antigravity", "/ws/b", "a"),
+            base("kiro", "/ws/a", "a"),
+        ];
+
+        let mut dup = expected[0].clone();
+        dup.workspace = PathBuf::from("/ws/a/./sub/..");
+        dup.transcript_path = PathBuf::from("/t/./z");
+        let mut forward = expected.clone();
+        forward.push(dup.clone());
+        let mut reversed: Vec<_> = expected.iter().rev().cloned().collect();
+        reversed.insert(3, dup);
+        normalize_observations(&mut forward);
+        normalize_observations(&mut reversed);
+        assert_eq!(forward, expected);
+        assert_eq!(reversed, expected);
+
+        let temp = tempfile::tempdir().unwrap();
+        let runtime =
+            RuntimePaths::under(WorkspaceId::from_project_root(temp.path()), temp.path()).unwrap();
+        runtime.ensure_dirs().unwrap();
+        let path = runtime.agent_projection_path();
+        let first_pub = AgentProjectionPublication {
+            session_name: "room".to_owned(),
+            wiring: projection("antigravity"),
+            inputs: local_inputs(temp.path()),
+            observations: forward,
+        };
+        let second_pub = AgentProjectionPublication {
+            observations: reversed,
+            ..first_pub.clone()
+        };
+        let mut last_published = None;
+        assert!(publish_with(&path, &first_pub, &mut last_published).unwrap());
+        assert!(
+            !publish_with(&path, &second_pub, &mut last_published).unwrap(),
+            "permuted equivalent observations must normalize identically and skip publish"
         );
     }
 }
