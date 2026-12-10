@@ -6,6 +6,7 @@ use std::path::Path;
 use crate::ids::{MuxName, PaneId};
 use crate::mux::PaneRect;
 use crate::mux::popup::PopupArea;
+use crate::mux::tab_name::tmux_window_name;
 use crate::mux::{
     CommandSpec, HostPane, MuxErr, Result, SidebarPaneOptions, ensure_pane_backend,
     sidebar_serve_argv,
@@ -148,23 +149,11 @@ impl SplitAxis {
     }
 }
 
-/// A tmux window name with its reserved separators neutralized. tmux parses a
-/// colon as the `session:window` boundary and a dot as the `window.pane`
-/// boundary in a target spec, so a name carrying either cannot be targeted by
-/// name (`lead_window`), and tmux 3.7 rejects it outright (`invalid window
-/// name: run: codex`; 3.7a accepts it again). Channel labels and run-pane
-/// titles are human text that can carry both, so map each to a dash before the
-/// name reaches tmux; Zellij tab names have no such constraint, so the mapping
-/// stays inside this backend.
-pub(super) fn sanitize_window_name(raw: &str) -> String {
-    crate::mux::tab_name::tmux_window_name(raw)
-}
-
 /// The sanitized stored name encoded for a tmux name argument. tmux expands
 /// formats such as `#h` in `new-window -n` and `rename-window`; `##` writes one
 /// literal hash without changing the name read back from tmux.
 pub(super) fn window_name_arg(raw: &str) -> String {
-    sanitize_window_name(raw).replace('#', "##")
+    tmux_window_name(raw).replace('#', "##")
 }
 
 impl TmuxBackend {
@@ -499,7 +488,7 @@ impl TmuxBackend {
             "-t",
             target,
             RIMZ_TAB_BASE_OPTION,
-            &sanitize_window_name(base),
+            &tmux_window_name(base),
             ";",
             "set-option",
             "-w",
@@ -600,7 +589,7 @@ impl TmuxBackend {
         }
         let target = anchor.raw();
         let condition = format!("#{{==:#{{window_name}},#{{{RENAME_OBSERVED_OPTION}}}}}");
-        let target_name = sanitize_window_name(name);
+        let target_name = tmux_window_name(name);
         let guarded = guarded.join(" ; ");
         Ok(self.cmd().args([
             "set-option",
@@ -711,7 +700,7 @@ impl TmuxBackend {
                 "-t",
                 &birth_target,
                 RIMZ_TAB_BASE_OPTION,
-                &sanitize_window_name(name),
+                &tmux_window_name(name),
                 ";",
                 "set-option",
                 "-w",
@@ -1086,7 +1075,7 @@ impl TmuxBackend {
     }
 
     /// The id of the pane at the window's left edge.
-    pub(super) fn leftmost_pane(&self, window_id: &str) -> Option<String> {
+    fn leftmost_pane(&self, window_id: &str) -> Option<String> {
         let output = self
             .cmd()
             .args([
@@ -1136,7 +1125,7 @@ impl TmuxBackend {
         session: &str,
         name: &str,
     ) -> Result<SessionWindowLookup> {
-        let sanitized = sanitize_window_name(name);
+        let sanitized = tmux_window_name(name);
         let config = crate::config::MachineConfig::load_lenient();
         let output = self
             .cmd()
@@ -1154,11 +1143,6 @@ impl TmuxBackend {
             &sanitized,
             &config.theme,
         ))
-    }
-
-    /// The id of the window named `name`, ignoring RimZ's status glyph suffix.
-    pub(super) fn session_window_id(&self, session: &str, name: &str) -> Result<Option<String>> {
-        Ok(self.session_window_lookup(session, name)?.matching)
     }
 
     /// Names of RimZ-owned windows (`@rimz_tab_base` set) in `session` — one
@@ -1188,7 +1172,7 @@ impl TmuxBackend {
     /// Best-effort: a reorder or focus hiccup never sinks an otherwise-launched
     /// view.
     pub(super) fn lead_window(&self, session: &str, name: &str) {
-        let name = sanitize_window_name(name);
+        let name = tmux_window_name(name);
         let base = self.base_index();
         let active_window = match self
             .cmd()
@@ -1281,7 +1265,7 @@ impl TmuxBackend {
             else {
                 continue;
             };
-            let label = sanitize_window_name(&tab.label);
+            let label = tmux_window_name(&tab.label);
             if let Some(remaining) = existing_counts.get_mut(&label)
                 && *remaining > 0
             {
@@ -1345,7 +1329,7 @@ impl TmuxBackend {
         }
     }
 
-    pub(super) fn split_named_printed(
+    fn split_named_printed(
         &self,
         direction: &str,
         target: &str,
@@ -1445,7 +1429,7 @@ impl TmuxBackend {
         clippy::too_many_arguments,
         reason = "shared split options plus the caller's diagnostic and pane environment"
     )]
-    pub(super) fn split_printed_with_reason(
+    fn split_printed_with_reason(
         &self,
         direction: &str,
         target: &str,
