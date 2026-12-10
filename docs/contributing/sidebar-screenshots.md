@@ -91,7 +91,7 @@ Presets are `empty`, `fleet`, `provider`, `cockpit`, `focus`, `economy`, `reach`
 
 ## Palette fixture frames
 
-The palette snapshot suite (`crates/rimz/src/cli/palette/tests/fixtures.rs`) shares one static fixture table across its insta text snapshots and `.ansi` frame export. Set `PALETTE_FRAMES_DIR` when running `export_palette_fixture_ansi_frames` to write all 54 coloured `palette-<fixture>@<size>.ansi` frames (34 fixtures across their pinned sizes) into that directory, then rasterize them with `cargo xtask screenshot frames`:
+The palette snapshot suite (`crates/rimz/src/cli/palette/tests/fixtures.rs`) shares one static fixture table across its insta text snapshots and `.ansi` frame export. Set `PALETTE_FRAMES_DIR` when running `export_palette_fixture_ansi_frames` to write all 55 coloured `palette-<fixture>@<size>.ansi` frames (35 fixtures across their pinned sizes) into that directory, then rasterize them with `cargo xtask screenshot frames`:
 
 ```sh
 PALETTE_FRAMES_DIR="$TMPDIR/palette-frames" cargo xtask test --name export_palette_fixture_ansi_frames

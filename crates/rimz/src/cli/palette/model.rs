@@ -685,6 +685,9 @@ impl PaletteState {
             self.selected = 0;
             self.scroll = 0;
         }
+        if self.is_direct_esc_close() {
+            self.input_mode = InputMode::Typing;
+        }
     }
 
     /// Transitions `Loading { slow: false }` to `Loading { slow: true }` after the 150 ms
@@ -704,8 +707,7 @@ impl PaletteState {
     }
 
     pub(super) fn set_read_error(&mut self, error: String) {
-        self.cards.clear();
-        self.room_state = RoomState::ReadError(error);
+        self.apply_room_update(Vec::new(), RoomState::ReadError(error));
     }
 
     pub(super) fn session(&self) -> &str {
@@ -956,7 +958,18 @@ impl PaletteState {
                 text: reason,
             });
         }
-        self.notice.clone()
+        if let Some(notice) = &self.notice {
+            return Some(notice.clone());
+        }
+        if self.mode() == Mode::Commands
+            && let RoomState::ReadError(error) = &self.room_state
+        {
+            return Some(Notice {
+                tone: NoticeTone::Alarm,
+                text: error.clone(),
+            });
+        }
+        None
     }
 
     pub(super) fn list_message(&self) -> Option<ListMessage> {
@@ -1386,6 +1399,15 @@ impl PaletteState {
     }
 
     pub(super) fn refresh(&mut self, cards: Vec<Candidate>, published: bool) {
+        let room_state = if published {
+            RoomState::Published
+        } else {
+            RoomState::Unpublished
+        };
+        self.apply_room_update(cards, room_state);
+    }
+
+    fn apply_room_update(&mut self, cards: Vec<Candidate>, room_state: RoomState) {
         let holds_a_choice = self.selected > 0 || !self.cards.is_empty();
         let selected = self
             .entries()
@@ -1393,11 +1415,7 @@ impl PaletteState {
             .filter(|_| holds_a_choice)
             .map(|entry| entry.id.clone());
         let previous = std::mem::replace(&mut self.cards, cards);
-        self.room_state = if published {
-            RoomState::Published
-        } else {
-            RoomState::Unpublished
-        };
+        self.room_state = room_state;
         let selected = selected.map(|id| same_card(&previous, &self.cards, &id).unwrap_or(id));
         self.card_target = self
             .card_target
@@ -1409,6 +1427,9 @@ impl PaletteState {
             .iter()
             .position(|entry| Some(&entry.id) == selected.as_ref())
             .unwrap_or(0);
+        if self.is_direct_esc_close() {
+            self.input_mode = InputMode::Typing;
+        }
     }
 
     pub(super) fn entries(&self) -> Vec<Entry> {

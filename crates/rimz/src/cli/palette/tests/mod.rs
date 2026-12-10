@@ -2757,3 +2757,130 @@ fn header_counts_appear_only_when_list_has_two_or_more_groups() {
         "two-group NEW WORKTREE + TAKEN must keep TAKEN count: {taken_header:?}"
     );
 }
+
+#[test]
+fn commands_read_error_keeps_sidebar_selection_and_shows_alarm_notice() {
+    let mut state = PaletteState::new(Mode::Commands, Some(pane(1)), "room");
+    state.refresh(cards(), true);
+    let slot_idx = state
+        .entries()
+        .iter()
+        .position(|entry| entry.label == "sidebar slot 4")
+        .expect("sidebar slot 4 should be present");
+    state.selected = slot_idx;
+    let expected_args = state.selected_action().expect("action").args;
+
+    let err = "reading the room: unexpected EOF".to_owned();
+    state.set_read_error(err.clone());
+
+    assert_eq!(
+        state
+            .selected_action()
+            .expect("action after read error")
+            .args,
+        expected_args,
+        "SIDEBAR command must stay selected after FOR rows drop on read error"
+    );
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Alarm,
+            text: err.clone(),
+        })
+    );
+    let buf = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let notice_row: String = (0..100).map(|x| buf[(x, 28)].symbol()).collect();
+    assert!(
+        notice_row.contains("✗ reading the room: unexpected EOF"),
+        "Commands notice line should show the read error: {notice_row:?}"
+    );
+
+    // Recovering on a later refresh clears the read-error notice and keeps the same command.
+    state.refresh(cards(), true);
+    assert_eq!(state.active_notice(), None);
+    assert_eq!(
+        state.selected_action().expect("action after recovery").args,
+        expected_args
+    );
+}
+
+#[test]
+fn commands_read_error_resets_lost_for_selection_and_yields_to_action_notice() {
+    let mut state = PaletteState::new(Mode::Commands, Some(pane(1)), "room");
+    state.refresh(cards(), true);
+    let restart_idx = state
+        .entries()
+        .iter()
+        .position(|entry| entry.label == "agents restart")
+        .expect("FOR target command should be present");
+    state.selected = restart_idx;
+
+    let read_err = "reading the room: corrupt snapshot".to_owned();
+    state.set_read_error(read_err.clone());
+
+    assert_eq!(state.selected, 0, "lost FOR selection should fall to row 0");
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Alarm,
+            text: read_err.clone(),
+        })
+    );
+
+    // An action failure notice takes precedence over the read error, and moving selection clears
+    // the action notice back to the active read-error notice.
+    state.activate(|_| ChildOutcome::Failure("exit status: 1: action failed".to_owned()));
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Alarm,
+            text: "exit status: 1: action failed".to_owned(),
+        })
+    );
+    state.move_selection(1);
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Alarm,
+            text: read_err,
+        })
+    );
+}
+
+#[test]
+fn navigating_returns_to_typing_when_room_update_enters_direct_close() {
+    let mut err_state = PaletteState::new(Mode::Cards, Some(pane(1)), "room");
+    err_state.refresh(cards(), true);
+    err_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(err_state.input_mode, InputMode::Navigating);
+
+    err_state.set_read_error("reading the room: permission denied".to_owned());
+    assert!(err_state.is_direct_esc_close());
+    assert_eq!(
+        err_state.input_mode,
+        InputMode::Typing,
+        "read error turning Agents into direct-close must exit Navigating"
+    );
+    let buf = fixtures::render_state_buffer(&mut err_state, 100, 30, true);
+    let input_row: String = (0..100).map(|x| buf[(x, 1)].symbol()).collect();
+    assert!(
+        !input_row.contains("j/k"),
+        "direct-close read error must not show j/k badge: {input_row:?}"
+    );
+    assert_eq!(
+        err_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Close
+    );
+
+    let mut empty_state = PaletteState::new(Mode::Cards, Some(pane(1)), "room");
+    empty_state.refresh(cards(), true);
+    empty_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(empty_state.input_mode, InputMode::Navigating);
+    empty_state.refresh(Vec::new(), true);
+    assert!(empty_state.is_direct_esc_close());
+    assert_eq!(
+        empty_state.input_mode,
+        InputMode::Typing,
+        "emptying the room in Agents must exit Navigating"
+    );
+}
