@@ -31,7 +31,7 @@ mod stamps;
 /// Opens the home-wide queue lock for write without taking it, so a command can refuse
 /// before it starts a detached launch that would fail on the same open.
 pub fn probe_queue_lock() -> Result<(), LockErr> {
-    crate::disk::lock::probe(&paths::loop_throttle_queue_lock())
+    crate::disk::lock::ensure_lock_file(&paths::loop_throttle_queue_lock())
 }
 
 const SAMPLE_EVERY_MS: u64 = 5_000;
