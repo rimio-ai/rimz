@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
 use super::ArgCursor;
@@ -16,7 +16,7 @@ use super::output::{self, OutputArgs};
 use super::references::Edge;
 use super::shapes::{self, ShapeFamily};
 use super::sources::SourceKind;
-use super::syntax::{FileSyntax, FnBody, PrivateItem};
+use super::syntax::{FileSyntax, FnBody, PrivateItem, PubItem};
 use super::target::{self, Direction, ModuleRule, TARGET_FILE, Target, Verdict, VerdictKind};
 
 mod calls;
@@ -46,8 +46,8 @@ Builds a Markdown dossier for one Rust module from exact SCIP references.
 
   --module <value>  module or root-relative Rust file/directory
   --from <value>    caller module to quote (default: heaviest caller)
-  --item <value>    public item to investigate: `Name` in the module, or
-                    `module::Name` for `Name` anywhere under `module`
+  --item <value>    item or production function to investigate: `Name` in the
+                    module, or `module::Name` for `Name` anywhere under `module`
                     (implies --module <module> when that flag is absent)
   --top <n>         rows and names shown per section (default 20)
   --all             show shape and guard families below the finding gate
@@ -233,50 +233,29 @@ pub(super) fn run(root: &Path, raw: &[String]) -> Result<()> {
         return OutputArgs::default().emit(&format!("{}\n", usage()));
     };
     let mut facts = Facts::load(root, Path::new("."))?;
-    facts.attach_references()?;
-    let module = match resolve_module(
-        root,
-        &facts.syntax.files,
-        &args.module,
-        "inspect",
-        "--module",
-    ) {
-        Ok(module) => module,
-        Err(error) => {
-            // `--item module::Owner::name` implies `module::Owner`, a type:
-            // its module is one segment up.
-            let implied = args
-                .item
-                .as_deref()
-                .and_then(|key| key.rsplit_once("::"))
-                .is_some_and(|(module, _)| module == args.module);
-            match args.module.rsplit_once("::") {
-                Some((parent, _)) if implied => {
-                    resolve_module(root, &facts.syntax.files, parent, "inspect", "--module")
-                        .map_err(|_| error)?
-                }
-                _ => return Err(error),
-            }
-        }
-    };
-    let references = facts
-        .references
-        .as_ref()
-        .expect("the required reference facet is loaded");
-    let target = target::load(&root.join(TARGET_FILE))?;
-    let callers = callers_from_edges(&references.edges, &module, &facts.syntax.files);
-    let from = args
+    let module = resolve_inspect_module(root, &facts.syntax.files, &args)?;
+    let from_override = args
         .from
         .as_deref()
         .map(|raw| resolve_module(root, &facts.syntax.files, raw, "inspect", "--from"))
-        .transpose()?
-        .or_else(|| {
-            callers.first().map(|caller| ModuleSelector {
-                module: caller.module.clone(),
-                path: None,
-                directory: false,
-            })
-        });
+        .transpose()?;
+    if let Some(key) = args.item.as_deref() {
+        resolve_item(&facts.syntax.files, &module, key)?;
+    }
+    let target = target::load(&root.join(TARGET_FILE))?;
+    facts.attach_references()?;
+    let references = facts
+        .references
+        .as_ref()
+        .context("inspect reference facts missing")?;
+    let callers = callers_from_edges(&references.edges, &module, &facts.syntax.files);
+    let from = from_override.or_else(|| {
+        callers.first().map(|caller| ModuleSelector {
+            module: caller.module.clone(),
+            path: None,
+            directory: false,
+        })
+    });
     let assembly = from.as_ref().map_or_else(Vec::new, |from| {
         assembly_functions(&references.edges, &facts.syntax.files, from, &module)
     });
@@ -760,13 +739,53 @@ fn ambiguity(key: &str, candidates: &[ItemCandidate], noun: &str) -> String {
     )
 }
 
-fn item_evidence(
+fn resolve_inspect_module(
     root: &Path,
-    facts: &Facts,
+    files: &[FileSyntax],
+    args: &Args,
+) -> Result<ModuleSelector> {
+    match resolve_module(root, files, &args.module, "inspect", "--module") {
+        Ok(module) => Ok(module),
+        Err(error) => {
+            // `--item module::Owner::name` implies `module::Owner`, a type:
+            // its module is one segment up.
+            let implied = args
+                .item
+                .as_deref()
+                .and_then(|key| key.rsplit_once("::"))
+                .is_some_and(|(module, _)| module == args.module);
+            match args.module.rsplit_once("::") {
+                Some((parent, _)) if implied => {
+                    resolve_module(root, files, parent, "inspect", "--module").map_err(|_| error)
+                }
+                _ => Err(error),
+            }
+        }
+    }
+}
+
+enum ResolvedItem<'a> {
+    Visible {
+        declared_file: &'a FileSyntax,
+        declared: &'a PubItem,
+        file: &'a FileSyntax,
+        item: &'a PubItem,
+    },
+    Function {
+        file: &'a FileSyntax,
+        function: &'a FnBody,
+    },
+    Private {
+        file: &'a FileSyntax,
+        item: &'a PrivateItem,
+    },
+}
+
+fn resolve_item<'a>(
+    files: &'a [FileSyntax],
     target: &ModuleSelector,
-    configured: Option<&Target>,
     key: &str,
-) -> Result<ItemEvidence> {
+) -> Result<ResolvedItem<'a>> {
     // A bare name searches the target; `module::Name` searches that module
     // and everything beneath it, so the key form in the doc example and
     // the bare names other sections print both resolve.
@@ -775,16 +794,14 @@ fn item_evidence(
     } else {
         format!("{}::{key}", target.module)
     };
-    let (item_module, _) = key
-        .rsplit_once("::")
-        .expect("the key was just qualified with a module");
+    let item_module = key.rsplit_once("::").map_or("", |(module, _)| module);
     if !module_is_within(item_module, &target.module) {
         bail!(
             "atlas inspect --item `{key}` is outside --module `{}`",
             target.module
         );
     }
-    let matches = modules::definitions_for_key_where(&facts.syntax.files, &key, |file| {
+    let matches = modules::definitions_for_key_where(files, &key, |file| {
         target.matches(&file.module_path, &file.path)
     });
     let definition = match matches.as_slice() {
@@ -803,17 +820,17 @@ fn item_evidence(
     let item = match definition.resolved {
         modules::Resolved::Visible(item) => item,
         modules::Resolved::Function(function) => {
-            return function_evidence(root, facts, target, configured, file, function);
+            return Ok(ResolvedItem::Function { file, function });
         }
         modules::Resolved::Private(item) => {
-            return private_item_evidence(root, facts, target, configured, file, item);
+            return Ok(ResolvedItem::Private { file, item });
         }
     };
     let (declared_file, declared) = (file, item);
     // A `pub use` has no references of its own: the evidence is the
     // definition it re-exports.
     let (file, item) = if item.kind == "use" {
-        match modules::resolve_reexport(&facts.syntax.files, item) {
+        match modules::resolve_reexport(files, item) {
             modules::ReExport::Definition(file, item) => (file, item),
             _ => bail!(
                 "atlas inspect --item `{key}` is a re-export the index does not resolve to one definition"
@@ -822,6 +839,36 @@ fn item_evidence(
     } else {
         (file, item)
     };
+    Ok(ResolvedItem::Visible {
+        declared_file,
+        declared,
+        file,
+        item,
+    })
+}
+
+fn item_evidence(
+    root: &Path,
+    facts: &Facts,
+    target: &ModuleSelector,
+    configured: Option<&Target>,
+    key: &str,
+) -> Result<ItemEvidence> {
+    let (declared_file, declared, file, item) =
+        match resolve_item(&facts.syntax.files, target, key)? {
+            ResolvedItem::Visible {
+                declared_file,
+                declared,
+                file,
+                item,
+            } => (declared_file, declared, file, item),
+            ResolvedItem::Function { file, function } => {
+                return function_evidence(root, facts, target, configured, file, function);
+            }
+            ResolvedItem::Private { file, item } => {
+                return private_item_evidence(root, facts, target, configured, file, item);
+            }
+        };
     let key = match &declared.owner {
         Some(owner) => format!("{}::{owner}::{}", declared.module, declared.name),
         None => format!("{}::{}", declared.module, declared.name),

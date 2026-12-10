@@ -823,3 +823,116 @@ fn inspect_item_resolves_private_items_with_their_referrers() {
         "{error}"
     );
 }
+
+#[test]
+fn inspect_item_rejects_outside_module_and_unresolved_reexports() {
+    let root = crate_with_files(&[
+        ("src/lib.rs", "mod store;\nmod other;\n"),
+        ("src/other.rs", "pub fn foo() {}\n"),
+        (
+            "src/store.rs",
+            "pub use std::fmt::Display;\npub use crate::other::Missing;\n",
+        ),
+    ]);
+    let facts = Facts::load(root.path(), Path::new(".")).unwrap();
+
+    assert_eq!(
+        item_evidence(root.path(), &facts, &selector("store"), None, "other::foo")
+            .unwrap_err()
+            .to_string(),
+        "atlas inspect --item `other::foo` is outside --module `store`"
+    );
+    assert_eq!(
+        item_evidence(
+            root.path(),
+            &facts,
+            &selector("store"),
+            None,
+            "store::Display"
+        )
+        .unwrap_err()
+        .to_string(),
+        "atlas inspect --item `store::Display` is a re-export the index does not resolve to one definition"
+    );
+    assert_eq!(
+        item_evidence(
+            root.path(),
+            &facts,
+            &selector("store"),
+            None,
+            "store::Missing"
+        )
+        .unwrap_err()
+        .to_string(),
+        "atlas inspect --item `store::Missing` is a re-export the index does not resolve to one definition"
+    );
+}
+
+#[test]
+fn inspect_run_validates_syntax_errors_before_scip() {
+    let root = crate_with_files(&[
+        ("src/lib.rs", "mod store;\nmod other;\n"),
+        ("src/other.rs", "pub fn foo() {}\n"),
+        (
+            "src/store.rs",
+            "pub use std::fmt::Display;\npub use crate::other::Missing;\npub struct Left;\npub struct Right;\nimpl Left {\n    pub fn shut(&self) {}\n}\nimpl Right {\n    pub fn shut(&self) {}\n}\npub struct Owner;\nimpl Owner {\n    pub fn pub_method(&self) {}\n}\n",
+        ),
+    ]);
+
+    let run_err = |args: &[&str]| {
+        let raw = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        format!("{:#}", super::run(root.path(), &raw).unwrap_err())
+    };
+
+    for (args, expected) in [
+        (
+            &["--module", "nope"][..],
+            "atlas inspect --module `nope` does not match a Rust module",
+        ),
+        (
+            &["--item", "nope::Owner::pub_method"][..],
+            "atlas inspect --module `nope::Owner` does not match a Rust module",
+        ),
+        (
+            &["--module", "store", "--from", "nope"][..],
+            "atlas inspect --from `nope` does not match a Rust module",
+        ),
+        (
+            &["--module", "store", "--item", "other::foo"][..],
+            "atlas inspect --item `other::foo` is outside --module `store`",
+        ),
+        (
+            &["--module", "store", "--item", "store::gone"][..],
+            "atlas inspect --item `store::gone` names no item or production function",
+        ),
+        (
+            &["--module", "store", "--item", "store::Display"][..],
+            "atlas inspect --item `store::Display` is a re-export the index does not resolve to one definition",
+        ),
+        (
+            &["--module", "store", "--item", "store::Missing"][..],
+            "atlas inspect --item `store::Missing` is a re-export the index does not resolve to one definition",
+        ),
+        (
+            &["--module", "src/lib.rs", "--item", "missing"][..],
+            "atlas inspect --item `missing` names no item or production function",
+        ),
+    ] {
+        let error = run_err(args);
+        assert_eq!(error, expected, "args={args:?}");
+    }
+
+    let ambiguous = run_err(&["--module", "store", "--item", "shut"]);
+    assert!(
+        ambiguous.starts_with("atlas inspect --item `store::shut` is ambiguous: 2 "),
+        "{ambiguous}"
+    );
+    assert!(!ambiguous.contains("Cargo.lock"), "{ambiguous}");
+
+    // Valid implied-owner `--item` resolves the module and item, then reaches SCIP.
+    let valid_implied = run_err(&["--item", "store::Owner::pub_method"]);
+    assert!(
+        valid_implied.contains("Cargo.lock"),
+        "expected valid implied-owner --item to reach SCIP index loading, got: {valid_implied}"
+    );
+}
