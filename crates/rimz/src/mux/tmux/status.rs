@@ -1,6 +1,6 @@
 //! Status modes, the cached compact tab strip, and its refresh hooks.
 
-use super::{ScriptOutput, TmuxBackend, parse_version};
+use super::{ScriptOutput, TmuxBackend, join_commands, parse_version, quote_word};
 use crate::config::MuxStatusBar;
 use crate::mux::{MuxErr, Result};
 
@@ -76,26 +76,8 @@ fn refresh_commands(session: Option<&str>) -> Vec<Vec<String>> {
     .collect()
 }
 
-pub(super) fn quote(word: &str) -> String {
-    format!("'{}'", word.replace('\'', "'\\''"))
-}
-
-fn command_text(commands: &[Vec<String>]) -> String {
-    commands
-        .iter()
-        .map(|command| {
-            command
-                .iter()
-                .map(|word| quote(word))
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .collect::<Vec<_>>()
-        .join(" ; ")
-}
-
 fn refresh_body(session: Option<&str>) -> String {
-    command_text(&refresh_commands(session))
+    join_commands(&refresh_commands(session))
 }
 
 /// `compact` and `off` take `status` and `status-format` over, so they clear
@@ -121,7 +103,7 @@ fn status_commands(
             "-t".into(),
             session.into(),
             "#{@rimz_status}".into(),
-            command_text(&bar),
+            join_commands(&bar),
         ]]
     } else {
         bar.to_vec()
@@ -149,7 +131,7 @@ fn status_commands(
     }
     let hook = format!(
         "if-shell -F '{COMPACT_GATE}' {}",
-        quote(&refresh_body(None))
+        quote_word(&refresh_body(None))
     );
     for event in [
         "session-window-changed",

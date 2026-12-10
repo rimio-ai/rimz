@@ -5,7 +5,7 @@ use crate::config::keys::{
     RoomKeymap,
 };
 
-use super::TmuxBackend;
+use super::{TmuxBackend, join_commands, quote_word};
 use crate::mux::Result;
 
 impl TmuxBackend {
@@ -238,16 +238,6 @@ const ON_SIDEBAR: &str =
 /// The pressed pane, as a command's `--from-pane`.
 const FROM_PANE: &str = " '--from-pane' 'tmux:#{pane_id}'";
 
-/// `command` as one command string that `if-shell` parses when it runs; it expands no
-/// formats first, so each nested command expands its own.
-fn nested(command: &[String]) -> String {
-    command
-        .iter()
-        .map(|word| super::status::quote(word))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 fn action_command(action: &KeyAction, rimz_bin: &Path, prefix: Option<KeyChord>) -> Vec<String> {
     let name = match action {
         KeyAction::Run { args } => {
@@ -272,12 +262,18 @@ fn action_command(action: &KeyAction, rimz_bin: &Path, prefix: Option<KeyChord>)
             let send: Vec<String> = std::iter::once("send-keys".to_owned())
                 .chain(prefix.and_then(|prefix| keys(prefix).into_iter().next()))
                 .collect();
-            words(&["if-shell", "-F", "#{pane_in_mode}", "", &nested(&send)])
+            words(&[
+                "if-shell",
+                "-F",
+                "#{pane_in_mode}",
+                "",
+                &join_commands(&[send]),
+            ])
         }
         KeyActionName::PaneSwap(direction) => {
             let target = format!("{{{direction}-of}}");
             let neighbour_is_sidebar = format!("#{{&&:#{{pane_format}},{ON_SIDEBAR}}}");
-            let swap = nested(&words(&["swap-pane", "-s", &target]));
+            let swap = join_commands(&[words(&["swap-pane", "-s", &target])]);
             let inner = words(&[
                 "if-shell",
                 "-F",
@@ -287,7 +283,7 @@ fn action_command(action: &KeyAction, rimz_bin: &Path, prefix: Option<KeyChord>)
                 "",
                 &swap,
             ]);
-            words(&["if-shell", "-F", ON_SIDEBAR, "", &nested(&inner)])
+            words(&["if-shell", "-F", ON_SIDEBAR, "", &join_commands(&[inner])])
         }
         KeyActionName::PaneSplit(direction) => {
             let (side, flag) = match direction {
@@ -305,8 +301,8 @@ fn action_command(action: &KeyAction, rimz_bin: &Path, prefix: Option<KeyChord>)
                 "if-shell",
                 "-F",
                 ON_SIDEBAR,
-                &nested(&child),
-                &nested(&split),
+                &join_commands(&[child]),
+                &join_commands(&[split]),
             ])
         }
         KeyActionName::PaneResize(direction) => words(&["resize-pane", direction_flag(direction)]),
@@ -364,7 +360,7 @@ fn shell_argv(rimz_bin: &Path, args: &[String]) -> String {
     std::iter::once(rimz_bin.to_string_lossy().as_ref())
         .chain(["--mux", "tmux"])
         .chain(args.iter().map(String::as_str))
-        .map(|arg| format!("'{}'", arg.replace('#', "##").replace('\'', "'\\''")))
+        .map(|arg| quote_word(&arg.replace('#', "##")))
         .collect::<Vec<_>>()
         .join(" ")
 }
