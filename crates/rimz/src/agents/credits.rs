@@ -211,7 +211,69 @@ pub(crate) fn entry_is_displayable(entry: &ProviderCreditsEntry, now_ms: u64) ->
 /// `true` when direct provider account-usage fetches are disabled for this
 /// process (tests, CI, air-gapped runs).
 pub(crate) fn oauth_usage_offline() -> bool {
+    #[cfg(test)]
+    if http_replay::is_active() || crate::proc::replay::is_active() {
+        return false;
+    }
     crate::utils::env::flag_enabled("RIMZ_OAUTH_USAGE_OFFLINE")
+}
+
+/// Test-only thread-scoped HTTP capture seam for deterministic sample replay.
+#[cfg(test)]
+pub(crate) mod http_replay {
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+
+    use super::{HttpErrKind, OAuthHttpErr, http_error, url_host};
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(crate) struct CapturedHttp {
+        pub status: u16,
+        pub body: String,
+    }
+
+    type HttpTable = BTreeMap<String, CapturedHttp>;
+
+    thread_local! {
+        static CAPTURE: RefCell<Option<HttpTable>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) struct ReplayHttpGuard {
+        previous: Option<HttpTable>,
+    }
+
+    impl Drop for ReplayHttpGuard {
+        fn drop(&mut self) {
+            CAPTURE.with(|cell| {
+                *cell.borrow_mut() = self.previous.take();
+            });
+        }
+    }
+
+    pub(crate) fn is_active() -> bool {
+        CAPTURE.with(|cell| cell.borrow().is_some())
+    }
+
+    pub(crate) fn enter(responses: HttpTable) -> ReplayHttpGuard {
+        let previous = CAPTURE.with(|cell| cell.borrow_mut().replace(responses));
+        ReplayHttpGuard { previous }
+    }
+
+    pub(super) fn try_capture(url: &str) -> Option<std::result::Result<String, OAuthHttpErr>> {
+        CAPTURE.with(|cell| {
+            let borrow = cell.borrow();
+            let table = borrow.as_ref()?;
+            Some(match table.get(url) {
+                Some(captured) if captured.status == 200 => Ok(captured.body.clone()),
+                Some(captured) => Err(OAuthHttpErr {
+                    kind: HttpErrKind::Status(captured.status),
+                    host: url_host(url).to_owned(),
+                    body: captured.body.clone(),
+                }),
+                None => Err(http_error(url, HttpErrKind::Transport)),
+            })
+        })
+    }
 }
 
 /// Why an OAuth usage HTTP probe failed, carried structured (so a status code is
@@ -382,6 +444,10 @@ fn oauth_http_request(
     );
 
     let mut result = oauth_http_request_once(url, headers, body);
+    #[cfg(test)]
+    if http_replay::is_active() {
+        return result;
+    }
     for attempt in 1..OAUTH_HTTP_ATTEMPTS {
         match &result {
             Err(error) if error.kind.is_transient() => {
@@ -400,6 +466,10 @@ fn oauth_http_request_once(
     headers: &[(&str, String)],
     body: Option<&[u8]>,
 ) -> std::result::Result<String, OAuthHttpErr> {
+    #[cfg(test)]
+    if let Some(captured) = http_replay::try_capture(url) {
+        return captured;
+    }
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(OAUTH_HTTP_TIMEOUT_SECS)))
         .max_redirects(0)

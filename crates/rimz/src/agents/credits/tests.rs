@@ -581,3 +581,59 @@ fn extra_credits_remaining_usd_left_prefers_direct_or_derives_from_limit() {
     );
     assert_eq!(ExtraCredits::Disabled.remaining_usd_left(), Some(0.0));
 }
+
+#[test]
+fn http_replay_serves_captured_responses_and_fails_unmatched_offline_without_retrying() {
+    use std::time::Instant;
+
+    assert!(!http_replay::is_active());
+    let ok_url = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1";
+    let err_url = "https://api.anthropic.com/api/oauth/profile";
+    let missing_url = "https://chatgpt.com/backend-api/wham/usage";
+    let responses = BTreeMap::from([
+        (
+            ok_url.to_owned(),
+            http_replay::CapturedHttp {
+                status: 200,
+                body: r#"{"five_hour":{"utilization":12.0}}"#.to_owned(),
+            },
+        ),
+        (
+            err_url.to_owned(),
+            http_replay::CapturedHttp {
+                status: 403,
+                body: r#"{"error":"not_entitled"}"#.to_owned(),
+            },
+        ),
+    ]);
+
+    {
+        let _guard = http_replay::enter(responses);
+        assert!(http_replay::is_active());
+        assert!(
+            !oauth_usage_offline(),
+            "replay HTTP guard must override RIMZ_OAUTH_USAGE_OFFLINE"
+        );
+        assert_eq!(
+            oauth_http_get(ok_url, &[], "test ok").expect("200 returns body"),
+            r#"{"five_hour":{"utilization":12.0}}"#
+        );
+        let status_err =
+            oauth_http_get_once(err_url, &[], "test 403").expect_err("non-200 returns Status");
+        assert_eq!(status_err.kind, HttpErrKind::Status(403));
+        assert_eq!(status_err.host, "api.anthropic.com");
+        assert_eq!(status_err.body, r#"{"error":"not_entitled"}"#);
+
+        let started = Instant::now();
+        let missing_err =
+            oauth_http_get(missing_url, &[], "test missing").expect_err("unmatched fails offline");
+        assert_eq!(missing_err.kind, HttpErrKind::Transport);
+        assert_eq!(missing_err.host, "chatgpt.com");
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "unmatched HTTP replay must fail immediately without retry sleep: {:?}",
+            started.elapsed()
+        );
+    }
+    assert!(!http_replay::is_active());
+}

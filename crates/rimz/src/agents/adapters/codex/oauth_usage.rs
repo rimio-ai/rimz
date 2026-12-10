@@ -332,7 +332,7 @@ pub(super) fn fetch_usage_with_url(
     url: &str,
     credentials: &CodexOauthCredentials,
 ) -> Result<AccountUsageSnapshot> {
-    let observed_at = Timestamp::now();
+    let observed_at = crate::agents::account::probe_now();
     let body = http_get(url, credentials)?;
     let mut snapshot = parse_usage_response(&body)?;
     snapshot.rate_limits = snapshot

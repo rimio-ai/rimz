@@ -1417,6 +1417,86 @@ pub mod testkit {
     }
 }
 
+/// Test-only thread-scoped subprocess capture seam for deterministic sample replay.
+#[cfg(test)]
+pub(crate) mod replay {
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::io;
+    use std::os::unix::process::ExitStatusExt;
+    use std::path::Path;
+    use std::process::{Command, ExitStatus};
+
+    use super::BoundedOutput;
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(crate) struct CapturedSubprocess {
+        pub exit_code: i32,
+        pub stdout: Vec<u8>,
+        pub stderr: Vec<u8>,
+    }
+
+    type SubprocessTable = BTreeMap<(String, Vec<String>), CapturedSubprocess>;
+
+    thread_local! {
+        static CAPTURE: RefCell<Option<SubprocessTable>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) struct ReplaySubprocessGuard {
+        previous: Option<SubprocessTable>,
+    }
+
+    impl Drop for ReplaySubprocessGuard {
+        fn drop(&mut self) {
+            CAPTURE.with(|cell| {
+                *cell.borrow_mut() = self.previous.take();
+            });
+        }
+    }
+
+    pub(crate) fn is_active() -> bool {
+        CAPTURE.with(|cell| cell.borrow().is_some())
+    }
+
+    pub(crate) fn enter(responses: SubprocessTable) -> ReplaySubprocessGuard {
+        let previous = CAPTURE.with(|cell| cell.borrow_mut().replace(responses));
+        ReplaySubprocessGuard { previous }
+    }
+
+    pub(crate) fn try_capture(command: &Command) -> Option<io::Result<BoundedOutput>> {
+        CAPTURE.with(|cell| {
+            let borrow = cell.borrow();
+            let table = borrow.as_ref()?;
+            let raw_program = command.get_program();
+            let program = Path::new(raw_program)
+                .file_name()
+                .unwrap_or(raw_program)
+                .to_string_lossy()
+                .into_owned();
+            let args: Vec<String> = command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            Some(match table.get(&(program.clone(), args.clone())) {
+                Some(captured) => Ok(BoundedOutput {
+                    status: ExitStatus::from_raw((captured.exit_code & 0xff) << 8),
+                    stdout: captured.stdout.clone(),
+                    stderr: captured.stderr.clone(),
+                    stdin: None,
+                    timed_out: false,
+                }),
+                None => Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!(
+                        "replay subprocess not captured: {program} {}",
+                        args.join(" ")
+                    ),
+                )),
+            })
+        })
+    }
+}
+
 /// One process's resource metrics from a **single** `/proc/<pid>/stat` read:
 /// self CPU ticks, waited-child CPU ticks, resident set size, and the raw start
 /// time. One read serves the sidebar's CPU% delta, its `M` memory figure, and

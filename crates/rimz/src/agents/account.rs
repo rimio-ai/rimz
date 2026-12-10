@@ -53,6 +53,15 @@ pub(crate) const INFORMATIONAL_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// for this same window.
 pub(crate) const ACCOUNTS_TTL: Duration = Duration::from_secs(10 * 60);
 
+/// Wall clock for account and usage probes; honors the thread-local replay clock in tests.
+pub(super) fn probe_now() -> Timestamp {
+    #[cfg(test)]
+    if let Some(now) = crate::utils::time::pinned_clock() {
+        return now;
+    }
+    Timestamp::now()
+}
+
 #[cfg(test)]
 mod tests;
 

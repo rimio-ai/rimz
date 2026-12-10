@@ -545,6 +545,48 @@ fn complete_direct_account_usage(
     complete_direct_account_usage_with_login(runtime, key, None, claim_id, probe, read_at_ms)
 }
 
+/// Force-invalidate, claim, probe, and complete one login's direct account-usage read on the
+/// calling thread at `now` without spawning helpers or writing the shared quota ledger.
+#[cfg(test)]
+pub(super) fn refresh_direct_account_usage_for_replay(
+    runtime: &RuntimePaths,
+    login: &ProviderLogin,
+    set: &RoomLoginSet,
+    sub_provider: Option<&str>,
+    scope: &ProviderAccountScope,
+    now: jiff::Timestamp,
+) -> bool {
+    let Some(adapter) = crate::agents::find_definition(login.kind().as_str()) else {
+        return false;
+    };
+    if !adapter.spec().capabilities.direct_account_usage {
+        return false;
+    }
+    let key = login.key();
+    super::credits::force_invalidate_oauth_read(
+        runtime,
+        &AccountUsageKey::new(key.clone(), scope.clone()),
+    );
+    let cached_hint = cached_account_usage_hint(runtime, &key, sub_provider)
+        .filter(|hint| hint.scope == *scope)
+        .or_else(|| {
+            (!scope.is_kind_wide()).then(|| AccountUsageIdentity {
+                scope: scope.clone(),
+                ..Default::default()
+            })
+        });
+    let CreditsWrite::Saved(claim_id) = claim_provider_account_usage(runtime, &key, cached_hint)
+    else {
+        return false;
+    };
+    let _clock = crate::utils::time::pin_clock(now);
+    let login_env = set.env(login);
+    let read_at_ms = now.as_millisecond().max(0) as u64;
+    let probe = adapter.probe_account_usage_for(&login_env, sub_provider);
+    complete_direct_account_usage_with_login(runtime, &key, None, claim_id, probe, read_at_ms)
+        .is_saved()
+}
+
 fn complete_direct_account_usage_with_login(
     runtime: &RuntimePaths,
     key: &LoginKey,

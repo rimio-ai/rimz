@@ -34,6 +34,8 @@ mod model_refusals;
 pub(super) mod pipeline;
 mod pr;
 pub(super) mod rate_limits;
+#[cfg(test)]
+pub(crate) mod replay;
 pub mod sessions;
 mod trace;
 mod trunk;

@@ -249,7 +249,7 @@ pub(super) fn probe(login_env: &BTreeMap<String, String>) -> AccountProbe {
         login_env
             .get("GROK_DISABLE_API_KEY_AUTH")
             .map(String::as_str),
-        Timestamp::now(),
+        crate::agents::account::probe_now(),
     )
 }
 

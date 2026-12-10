@@ -215,6 +215,33 @@ pub fn read_provider_accounts(runtime: &RuntimePaths) -> AccountsCache {
     read_accounts_cache(&runtime.shared_accounts_path())
 }
 
+/// Probe and merge one login directly on the calling thread for deterministic replay tests.
+#[cfg(test)]
+pub(super) fn probe_and_merge_login_for_replay(
+    snapshot: &SidebarSnapshot,
+    runtime: &RuntimePaths,
+    login: &ProviderLogin,
+    set: &RoomLoginSet,
+    probed_at_ms: u64,
+) {
+    let active_version_kinds = active_version_probe_kinds(snapshot);
+    let previous = read_accounts_cache(&runtime.shared_accounts_path());
+    let key = login.key();
+    let result = probe_one_account(
+        login,
+        set,
+        active_version_kinds.contains(login.kind().as_str()),
+        previous.logins.get(&key),
+        ProfileReadPolicy::Forced,
+        0,
+        probed_at_ms,
+    );
+    update_accounts_cache(runtime, |cache| {
+        *cache = merge_probe_results(cache, &active_version_kinds, probed_at_ms, result);
+        true
+    });
+}
+
 /// Query the requested logins through the shared account-cache single-flight.
 /// A forced query bypasses per-login TTLs and waits behind a live producer,
 /// then performs its own probes and profile reads. Only a producer outliving

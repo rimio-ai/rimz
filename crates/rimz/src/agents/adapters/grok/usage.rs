@@ -89,7 +89,7 @@ pub(super) fn probe(login_env: &BTreeMap<String, String>) -> AccountUsageProbe {
     if oauth_usage_offline() {
         return AccountUsageProbe::Failed(AccountUsageIdentity::default());
     }
-    probe_with_deadline(login_env, DEADLINE, Timestamp::now())
+    probe_with_deadline(login_env, DEADLINE, crate::agents::account::probe_now())
 }
 
 fn probe_with_deadline(
@@ -126,7 +126,7 @@ fn run_probe(
     login_env: &BTreeMap<String, String>,
     deadline: Duration,
 ) -> Result<AccountUsageSnapshot, Error> {
-    let observed_at = Timestamp::now();
+    let observed_at = crate::agents::account::probe_now();
     let mut cmd = command(binary, login_env);
     let output =
         crate::proc::run_bounded_output(&mut cmd, deadline).map_err(|_| Error::SpawnFailed)?;

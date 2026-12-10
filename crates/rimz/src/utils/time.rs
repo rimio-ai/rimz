@@ -6,11 +6,47 @@ use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn unix_now_ms() -> u64 {
+    #[cfg(test)]
+    if let Some(now) = pinned_clock() {
+        return now.as_millisecond().max(0) as u64;
+    }
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
         .min(u128::from(u64::MAX)) as u64
+}
+
+#[cfg(test)]
+thread_local! {
+    static REPLAY_CLOCK: std::cell::Cell<Option<jiff::Timestamp>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// RAII guard restoring the calling thread's replay clock on drop.
+#[cfg(test)]
+pub(crate) struct ReplayClockGuard {
+    previous: Option<jiff::Timestamp>,
+}
+
+#[cfg(test)]
+impl Drop for ReplayClockGuard {
+    fn drop(&mut self) {
+        REPLAY_CLOCK.with(|cell| cell.set(self.previous));
+    }
+}
+
+/// Pin wall-clock reads on the calling thread to `now` until the guard drops.
+#[cfg(test)]
+pub(crate) fn pin_clock(now: jiff::Timestamp) -> ReplayClockGuard {
+    let previous = REPLAY_CLOCK.with(|cell| cell.replace(Some(now)));
+    ReplayClockGuard { previous }
+}
+
+/// Currently pinned replay clock on the calling thread, if any.
+#[cfg(test)]
+pub(crate) fn pinned_clock() -> Option<jiff::Timestamp> {
+    REPLAY_CLOCK.with(std::cell::Cell::get)
 }
 
 /// Format a wall-clock timestamp in local time, including its UTC offset.
@@ -479,5 +515,31 @@ mod tests {
             weekly.resolve(&now).unwrap().to_string(),
             "2026-11-01T06:30:00Z"
         );
+    }
+
+    #[test]
+    fn replay_clock_pins_unix_now_ms_and_restores_on_drop() {
+        assert_eq!(pinned_clock(), None);
+        let pinned = "2016-04-05T06:07:08.900Z"
+            .parse::<jiff::Timestamp>()
+            .unwrap();
+        let expected_ms = pinned.as_millisecond() as u64;
+        {
+            let _guard = pin_clock(pinned);
+            assert_eq!(pinned_clock(), Some(pinned));
+            assert_eq!(unix_now_ms(), expected_ms);
+            let nested = "2036-01-02T03:04:05.000Z"
+                .parse::<jiff::Timestamp>()
+                .unwrap();
+            {
+                let _inner = pin_clock(nested);
+                assert_eq!(pinned_clock(), Some(nested));
+                assert_eq!(unix_now_ms(), nested.as_millisecond() as u64);
+            }
+            assert_eq!(pinned_clock(), Some(pinned));
+            assert_eq!(unix_now_ms(), expected_ms);
+        }
+        assert_eq!(pinned_clock(), None);
+        assert_ne!(unix_now_ms(), expected_ms);
     }
 }

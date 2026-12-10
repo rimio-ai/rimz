@@ -119,6 +119,10 @@ pub(super) fn probe_cli_version_with(
         let stamp = FileStamp::from_metadata(&std::fs::metadata(&path).ok()?);
         Some(StampedPath { path, stamp })
     });
+    // Sample replay answers the probe from captured output, which the host binary's cached streams
+    // must not stand in for.
+    #[cfg(test)]
+    let identity = identity.filter(|_| !crate::proc::replay::is_active());
     if let Some((stdout, stderr)) = identity.as_ref().and_then(|identity| {
         VERSION_OUTPUTS
             .lock()
