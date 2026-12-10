@@ -65,7 +65,7 @@ pub(crate) fn invariants(root: &Path) -> Result<()> {
     ensure_snapshot_projection_stays_quiet(root, &files)?;
     ensure_diag_writes_stay_in_diag(root, &files)?;
     ensure_provider_homes_resolve_from_login_env(root, &files)?;
-    ensure_library_uses_env_accessor(root, &files)?;
+    ensure_library_path_invariants(root, &files)?;
     ensure_provider_files_follow_symlinks(root, &files)?;
     ensure_sidebar_enrich_folds_before_live_panes(root)?;
     ensure_card_admission_predicate(root)?;
@@ -2457,9 +2457,11 @@ const PROCESS_ENV_ADMITTED_CALLERS: &[&str] = &[
     "crates/rimz/src/worktree.rs",
 ];
 
-fn ensure_library_uses_env_accessor(root: &Path, files: &[PathBuf]) -> Result<()> {
+fn collect_library_non_test_files(
+    root: &Path,
+    files: &[PathBuf],
+) -> Result<Vec<(PathBuf, syn::File)>> {
     let src = root.join("crates/rimz/src");
-    let accessor = src.join("utils/env.rs");
     let cli = src.join("cli");
     let main_rs = src.join("main.rs");
     let bin_dir = src.join("bin");
@@ -2471,7 +2473,6 @@ fn ensure_library_uses_env_accessor(root: &Path, files: &[PathBuf]) -> Result<()
     for path in files {
         if path.extension().and_then(OsStr::to_str) != Some("rs")
             || !path.starts_with(&src)
-            || path == &accessor
             || path.starts_with(&cli)
             || path == &main_rs
             || path.starts_with(&bin_dir)
@@ -2483,7 +2484,7 @@ fn ensure_library_uses_env_accessor(root: &Path, files: &[PathBuf]) -> Result<()
             continue;
         };
         let parsed = syn::parse_file(&text)
-            .with_context(|| format!("parsing {} for env accessor invariant", path.display()))?;
+            .with_context(|| format!("parsing {} for library path invariants", path.display()))?;
         collect_cfg_test_external_mods(
             path,
             &parsed.items,
@@ -2493,9 +2494,40 @@ fn ensure_library_uses_env_accessor(root: &Path, files: &[PathBuf]) -> Result<()
         parsed_files.push((path.clone(), parsed));
     }
 
+    parsed_files.retain(|(path, _)| {
+        !cfg_test_files.contains(path) && !cfg_test_dirs.iter().any(|dir| path.starts_with(dir))
+    });
+    Ok(parsed_files)
+}
+
+fn ensure_library_path_invariants(root: &Path, files: &[PathBuf]) -> Result<()> {
+    let parsed_files = collect_library_non_test_files(root, files)?;
+    check_library_uses_env_accessor(root, &parsed_files)?;
+    check_library_uses_command_constructor(root, &parsed_files)?;
+    Ok(())
+}
+
+#[cfg(test)]
+fn ensure_library_uses_env_accessor(root: &Path, files: &[PathBuf]) -> Result<()> {
+    let parsed_files = collect_library_non_test_files(root, files)?;
+    check_library_uses_env_accessor(root, &parsed_files)
+}
+
+#[cfg(test)]
+fn ensure_library_uses_command_constructor(root: &Path, files: &[PathBuf]) -> Result<()> {
+    let parsed_files = collect_library_non_test_files(root, files)?;
+    check_library_uses_command_constructor(root, &parsed_files)
+}
+
+fn check_library_uses_env_accessor(
+    root: &Path,
+    parsed_files: &[(PathBuf, syn::File)],
+) -> Result<()> {
+    let accessor = root.join("crates/rimz/src/utils/env.rs");
+
     let mut violations = Vec::new();
-    for (path, parsed) in &parsed_files {
-        if cfg_test_files.contains(path) || cfg_test_dirs.iter().any(|dir| path.starts_with(dir)) {
+    for (path, parsed) in parsed_files {
+        if path == &accessor {
             continue;
         }
         let relative = path
@@ -2504,9 +2536,9 @@ fn ensure_library_uses_env_accessor(root: &Path, files: &[PathBuf]) -> Result<()
             .and_then(Path::to_str)
             .unwrap_or_default();
         let allow_process = PROCESS_ENV_ADMITTED_CALLERS.contains(&relative);
-        let mut visitor = EnvAccessorVisitor {
+        let mut visitor = LibraryPathVisitor {
             path,
-            allow_process,
+            rule: EnvAccessorRule { allow_process },
             violations: &mut violations,
         };
         syn::visit::visit_file(&mut visitor, parsed);
@@ -2519,6 +2551,310 @@ fn ensure_library_uses_env_accessor(root: &Path, files: &[PathBuf]) -> Result<()
         "library code must read env/cwd/temp_dir/which/absolute paths through crate::utils::env (and utils::env::process only from admitted callers)\n{}",
         violations.join("\n")
     );
+}
+
+fn check_library_uses_command_constructor(
+    root: &Path,
+    parsed_files: &[(PathBuf, syn::File)],
+) -> Result<()> {
+    let constructor = root.join("crates/rimz/src/child_process.rs");
+
+    let mut violations = Vec::new();
+    for (path, parsed) in parsed_files {
+        if path == &constructor {
+            continue;
+        }
+        let mut visitor = LibraryPathVisitor {
+            path,
+            rule: CommandConstructorRule::default(),
+            violations: &mut violations,
+        };
+        syn::visit::visit_file(&mut visitor, parsed);
+    }
+
+    if violations.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "library code must construct child commands through crate::child_process::command (never direct Command::new or async process crates)\n{}",
+        violations.join("\n")
+    );
+}
+
+trait LibraryPathRule {
+    fn check_segments(&self, segments: &[&str], in_use: bool) -> Option<&'static str>;
+
+    fn on_use_rename(&mut self, _segments: &[&str], _ident: &str, _rename: &syn::Ident) {}
+
+    fn check_qself(&self, _type_ident: &str, _method_ident: &str) -> Option<&'static str> {
+        None
+    }
+}
+
+struct EnvAccessorRule {
+    allow_process: bool,
+}
+
+impl LibraryPathRule for EnvAccessorRule {
+    fn check_segments(&self, segments: &[&str], in_use: bool) -> Option<&'static str> {
+        if segments.len() >= 2 && segments[0] == "std" && segments[1] == "env" {
+            Some("direct std::env access")
+        } else if (in_use && segments == ["which"])
+            || (segments.len() >= 2 && segments[0] == "which" && segments != ["which", "Error"])
+        {
+            Some("direct which call")
+        } else if (segments.len() >= 3
+            && segments[0] == "std"
+            && segments[1] == "path"
+            && segments[2] == "absolute")
+            || segments == ["path", "absolute"]
+        {
+            Some("std::path::absolute reads process cwd")
+        } else if (in_use && segments == ["tempfile"])
+            || (segments.len() >= 2 && segments[0] == "tempfile")
+        {
+            Some("direct tempfile call reads process temp_dir")
+        } else if matches!(segments[0], "dirs" | "dirs_next" | "directories" | "home")
+            && (in_use || segments.len() >= 2)
+        {
+            Some("implicit home/env lookup crate")
+        } else if !self.allow_process && segments.windows(2).any(|pair| pair == ["env", "process"])
+        {
+            Some("utils::env::process outside admitted callers")
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Default)]
+struct CommandConstructorRule {
+    command_aliases: BTreeSet<String>,
+}
+
+impl CommandConstructorRule {
+    fn is_command_ident(&self, ident: &str) -> bool {
+        ident == "Command" || self.command_aliases.contains(ident)
+    }
+}
+
+impl LibraryPathRule for CommandConstructorRule {
+    fn check_segments(&self, segments: &[&str], in_use: bool) -> Option<&'static str> {
+        if segments.len() >= 2 && segments[0] == "tokio" && segments[1] == "process" {
+            Some("direct tokio::process access")
+        } else if (in_use && segments == ["async_process"])
+            || (segments.len() >= 2 && segments[0] == "async_process")
+        {
+            Some("direct async_process access")
+        } else if !in_use
+            && segments.len() >= 2
+            && segments[segments.len() - 1] == "new"
+            && self.is_command_ident(segments[segments.len() - 2])
+        {
+            Some("direct Command::new outside child_process::command")
+        } else {
+            None
+        }
+    }
+
+    fn on_use_rename(&mut self, segments: &[&str], ident: &str, rename: &syn::Ident) {
+        if ident == "Command" && segments.len() >= 2 && segments[segments.len() - 2] == "process" {
+            self.command_aliases.insert(rename.to_string());
+        }
+    }
+
+    fn check_qself(&self, type_ident: &str, method_ident: &str) -> Option<&'static str> {
+        (method_ident == "new" && self.is_command_ident(type_ident))
+            .then_some("direct Command::new outside child_process::command")
+    }
+}
+
+struct LibraryPathVisitor<'a, R> {
+    path: &'a Path,
+    rule: R,
+    violations: &'a mut Vec<String>,
+}
+
+impl<R: LibraryPathRule> LibraryPathVisitor<'_, R> {
+    fn check_segments(&mut self, segments: &[&str], line: usize, in_use: bool) {
+        if segments.is_empty() {
+            return;
+        }
+        if let Some(reason) = self.rule.check_segments(segments, in_use) {
+            self.violations.push(format!(
+                "{}:{line}: {reason}: {}",
+                self.path.display(),
+                segments.join("::")
+            ));
+        }
+    }
+
+    fn check_use_tree(&mut self, prefix: &mut Vec<String>, tree: &syn::UseTree) {
+        match tree {
+            syn::UseTree::Path(node) => {
+                prefix.push(node.ident.to_string());
+                self.check_use_tree(prefix, &node.tree);
+                prefix.pop();
+            }
+            syn::UseTree::Name(node) => {
+                let ident = node.ident.to_string();
+                let pushed = ident != "self";
+                if pushed {
+                    prefix.push(ident);
+                }
+                let refs: Vec<&str> = prefix.iter().map(String::as_str).collect();
+                self.check_segments(&refs, node.ident.span().start().line, true);
+                if pushed {
+                    prefix.pop();
+                }
+            }
+            syn::UseTree::Rename(node) => {
+                let ident = node.ident.to_string();
+                let pushed = ident != "self";
+                if pushed {
+                    prefix.push(ident.clone());
+                }
+                let refs: Vec<&str> = prefix.iter().map(String::as_str).collect();
+                self.rule.on_use_rename(&refs, &ident, &node.rename);
+                self.check_segments(&refs, node.ident.span().start().line, true);
+                if pushed {
+                    prefix.pop();
+                }
+            }
+            syn::UseTree::Glob(node) => {
+                let refs: Vec<&str> = prefix.iter().map(String::as_str).collect();
+                self.check_segments(&refs, node.star_token.span.start().line, true);
+            }
+            syn::UseTree::Group(group) => {
+                for item in &group.items {
+                    self.check_use_tree(prefix, item);
+                }
+            }
+        }
+    }
+
+    fn scan_token_stream(&mut self, tokens: proc_macro2::TokenStream) {
+        use proc_macro2::{Spacing, TokenTree};
+
+        let items: Vec<TokenTree> = tokens.into_iter().collect();
+        let mut idx = 0;
+        while idx < items.len() {
+            match &items[idx] {
+                TokenTree::Group(group) => {
+                    self.scan_token_stream(group.stream());
+                    idx += 1;
+                }
+                TokenTree::Ident(first) => {
+                    let line = first.span().start().line;
+                    let mut segments = vec![first.to_string()];
+                    idx += 1;
+                    while idx + 2 < items.len() {
+                        let is_colons = matches!(
+                            (&items[idx], &items[idx + 1]),
+                            (TokenTree::Punct(a), TokenTree::Punct(b))
+                                if a.as_char() == ':'
+                                    && a.spacing() == Spacing::Joint
+                                    && b.as_char() == ':'
+                        );
+                        if !is_colons {
+                            break;
+                        }
+                        if let TokenTree::Ident(next) = &items[idx + 2] {
+                            segments.push(next.to_string());
+                            idx += 3;
+                        } else {
+                            break;
+                        }
+                    }
+                    if segments.len() >= 2 {
+                        let refs: Vec<&str> = segments.iter().map(String::as_str).collect();
+                        self.check_segments(&refs, line, false);
+                    }
+                }
+                _ => idx += 1,
+            }
+        }
+    }
+}
+
+impl<'ast, R: LibraryPathRule> syn::visit::Visit<'ast> for LibraryPathVisitor<'_, R> {
+    fn visit_item(&mut self, item: &'ast syn::Item) {
+        if is_cfg_test_only(item_attrs(item)) {
+            return;
+        }
+        if let syn::Item::Use(item_use) = item {
+            let mut prefix = Vec::new();
+            self.check_use_tree(&mut prefix, &item_use.tree);
+            return;
+        }
+        syn::visit::visit_item(self, item);
+    }
+
+    fn visit_impl_item(&mut self, item: &'ast syn::ImplItem) {
+        if is_cfg_test_only(impl_item_attrs(item)) {
+            return;
+        }
+        syn::visit::visit_impl_item(self, item);
+    }
+
+    fn visit_field(&mut self, field: &'ast syn::Field) {
+        if is_cfg_test_only(&field.attrs) {
+            return;
+        }
+        syn::visit::visit_field(self, field);
+    }
+
+    fn visit_stmt(&mut self, stmt: &'ast syn::Stmt) {
+        if is_cfg_test_only(stmt_attrs(stmt)) {
+            return;
+        }
+        syn::visit::visit_stmt(self, stmt);
+    }
+
+    fn visit_expr(&mut self, expr: &'ast syn::Expr) {
+        if is_cfg_test_only(expr_attrs(expr)) {
+            return;
+        }
+        syn::visit::visit_expr(self, expr);
+    }
+
+    fn visit_expr_path(&mut self, expr: &'ast syn::ExprPath) {
+        if let Some(qself) = &expr.qself
+            && let syn::Type::Path(type_path) = qself.ty.as_ref()
+            && let Some(type_last) = type_path.path.segments.last()
+            && let Some(path_last) = expr.path.segments.last()
+            && let Some(reason) = self
+                .rule
+                .check_qself(&type_last.ident.to_string(), &path_last.ident.to_string())
+        {
+            self.violations.push(format!(
+                "{}:{}: {reason}: <{}>::{}",
+                self.path.display(),
+                path_last.ident.span().start().line,
+                type_last.ident,
+                path_last.ident
+            ));
+        }
+        syn::visit::visit_expr_path(self, expr);
+    }
+
+    fn visit_path(&mut self, path: &'ast syn::Path) {
+        if let Some(first) = path.segments.first() {
+            let owned: Vec<String> = path
+                .segments
+                .iter()
+                .map(|seg| seg.ident.to_string())
+                .collect();
+            let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+            self.check_segments(&refs, first.ident.span().start().line, false);
+        }
+        syn::visit::visit_path(self, path);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        self.visit_path(&mac.path);
+        self.scan_token_stream(mac.tokens.clone());
+    }
 }
 
 fn collect_cfg_test_external_mods(
@@ -2661,200 +2997,6 @@ fn expr_attrs(expr: &syn::Expr) -> &[syn::Attribute] {
         syn::Expr::While(e) => &e.attrs,
         syn::Expr::Yield(e) => &e.attrs,
         _ => &[],
-    }
-}
-
-struct EnvAccessorVisitor<'a> {
-    path: &'a Path,
-    allow_process: bool,
-    violations: &'a mut Vec<String>,
-}
-
-impl EnvAccessorVisitor<'_> {
-    fn check_segments(&mut self, segments: &[&str], line: usize, in_use: bool) {
-        if segments.is_empty() {
-            return;
-        }
-        let reason = if segments.len() >= 2 && segments[0] == "std" && segments[1] == "env" {
-            Some("direct std::env access")
-        } else if (in_use && segments == ["which"])
-            || (segments.len() >= 2 && segments[0] == "which" && segments != ["which", "Error"])
-        {
-            Some("direct which call")
-        } else if (segments.len() >= 3
-            && segments[0] == "std"
-            && segments[1] == "path"
-            && segments[2] == "absolute")
-            || segments == ["path", "absolute"]
-        {
-            Some("std::path::absolute reads process cwd")
-        } else if (in_use && segments == ["tempfile"])
-            || (segments.len() >= 2 && segments[0] == "tempfile")
-        {
-            Some("direct tempfile call reads process temp_dir")
-        } else if matches!(segments[0], "dirs" | "dirs_next" | "directories" | "home")
-            && (in_use || segments.len() >= 2)
-        {
-            Some("implicit home/env lookup crate")
-        } else if !self.allow_process && segments.windows(2).any(|pair| pair == ["env", "process"])
-        {
-            Some("utils::env::process outside admitted callers")
-        } else {
-            None
-        };
-        if let Some(reason) = reason {
-            self.violations.push(format!(
-                "{}:{line}: {reason}: {}",
-                self.path.display(),
-                segments.join("::")
-            ));
-        }
-    }
-
-    fn check_use_tree(&mut self, prefix: &mut Vec<String>, tree: &syn::UseTree) {
-        match tree {
-            syn::UseTree::Path(node) => {
-                prefix.push(node.ident.to_string());
-                self.check_use_tree(prefix, &node.tree);
-                prefix.pop();
-            }
-            syn::UseTree::Name(node) => {
-                let ident = node.ident.to_string();
-                let pushed = ident != "self";
-                if pushed {
-                    prefix.push(ident);
-                }
-                let refs: Vec<&str> = prefix.iter().map(String::as_str).collect();
-                self.check_segments(&refs, node.ident.span().start().line, true);
-                if pushed {
-                    prefix.pop();
-                }
-            }
-            syn::UseTree::Rename(node) => {
-                let ident = node.ident.to_string();
-                let pushed = ident != "self";
-                if pushed {
-                    prefix.push(ident);
-                }
-                let refs: Vec<&str> = prefix.iter().map(String::as_str).collect();
-                self.check_segments(&refs, node.ident.span().start().line, true);
-                if pushed {
-                    prefix.pop();
-                }
-            }
-            syn::UseTree::Glob(node) => {
-                let refs: Vec<&str> = prefix.iter().map(String::as_str).collect();
-                self.check_segments(&refs, node.star_token.span.start().line, true);
-            }
-            syn::UseTree::Group(group) => {
-                for item in &group.items {
-                    self.check_use_tree(prefix, item);
-                }
-            }
-        }
-    }
-
-    fn scan_token_stream(&mut self, tokens: proc_macro2::TokenStream) {
-        use proc_macro2::{Spacing, TokenTree};
-
-        let items: Vec<TokenTree> = tokens.into_iter().collect();
-        let mut idx = 0;
-        while idx < items.len() {
-            match &items[idx] {
-                TokenTree::Group(group) => {
-                    self.scan_token_stream(group.stream());
-                    idx += 1;
-                }
-                TokenTree::Ident(first) => {
-                    let line = first.span().start().line;
-                    let mut segments = vec![first.to_string()];
-                    idx += 1;
-                    while idx + 2 < items.len() {
-                        let is_colons = matches!(
-                            (&items[idx], &items[idx + 1]),
-                            (TokenTree::Punct(a), TokenTree::Punct(b))
-                                if a.as_char() == ':'
-                                    && a.spacing() == Spacing::Joint
-                                    && b.as_char() == ':'
-                        );
-                        if !is_colons {
-                            break;
-                        }
-                        if let TokenTree::Ident(next) = &items[idx + 2] {
-                            segments.push(next.to_string());
-                            idx += 3;
-                        } else {
-                            break;
-                        }
-                    }
-                    if segments.len() >= 2 {
-                        let refs: Vec<&str> = segments.iter().map(String::as_str).collect();
-                        self.check_segments(&refs, line, false);
-                    }
-                }
-                _ => idx += 1,
-            }
-        }
-    }
-}
-
-impl<'ast> syn::visit::Visit<'ast> for EnvAccessorVisitor<'_> {
-    fn visit_item(&mut self, item: &'ast syn::Item) {
-        if is_cfg_test_only(item_attrs(item)) {
-            return;
-        }
-        if let syn::Item::Use(item_use) = item {
-            let mut prefix = Vec::new();
-            self.check_use_tree(&mut prefix, &item_use.tree);
-            return;
-        }
-        syn::visit::visit_item(self, item);
-    }
-
-    fn visit_impl_item(&mut self, item: &'ast syn::ImplItem) {
-        if is_cfg_test_only(impl_item_attrs(item)) {
-            return;
-        }
-        syn::visit::visit_impl_item(self, item);
-    }
-
-    fn visit_field(&mut self, field: &'ast syn::Field) {
-        if is_cfg_test_only(&field.attrs) {
-            return;
-        }
-        syn::visit::visit_field(self, field);
-    }
-
-    fn visit_stmt(&mut self, stmt: &'ast syn::Stmt) {
-        if is_cfg_test_only(stmt_attrs(stmt)) {
-            return;
-        }
-        syn::visit::visit_stmt(self, stmt);
-    }
-
-    fn visit_expr(&mut self, expr: &'ast syn::Expr) {
-        if is_cfg_test_only(expr_attrs(expr)) {
-            return;
-        }
-        syn::visit::visit_expr(self, expr);
-    }
-
-    fn visit_path(&mut self, path: &'ast syn::Path) {
-        if let Some(first) = path.segments.first() {
-            let owned: Vec<String> = path
-                .segments
-                .iter()
-                .map(|seg| seg.ident.to_string())
-                .collect();
-            let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
-            self.check_segments(&refs, first.ident.span().start().line, false);
-        }
-        syn::visit::visit_path(self, path);
-    }
-
-    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        self.visit_path(&mac.path);
-        self.scan_token_stream(mac.tokens.clone());
     }
 }
 

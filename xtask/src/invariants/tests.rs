@@ -637,6 +637,104 @@ mod tests {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn library_command_constructor_rejects_direct_spawns_and_async_process() {
+    let root = temp_repo_root("command-constructor-reject");
+    let lib = root.join("crates/rimz/src/sample.rs");
+    std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+    for bad in [
+        "use std::process::Command;\nfn f() { let _ = Command::new(\"sh\"); }\n",
+        "fn f() { let _ = std::process::Command::new(\"sh\"); }\n",
+        "use std::process;\nfn f() { let _ = process::Command::new(\"sh\"); }\n",
+        "fn f() { let _ = <std::process::Command>::new(\"sh\"); }\n",
+        "use std::process::Command as RawCmd;\nfn f() { let _ = RawCmd::new(\"sh\"); }\n",
+        "fn f() { let _ = format!(\"{:?}\", std::process::Command::new(\"sh\")); }\n",
+        "fn f() { let _ = tokio::process::Command::new(\"sh\"); }\n",
+        "use tokio::process;\nfn f() {}\n",
+        "fn f() { let _ = async_process::Command::new(\"sh\"); }\n",
+        "use async_process::Command;\nfn f() {}\n",
+    ] {
+        std::fs::write(&lib, bad).unwrap();
+        let err = ensure_library_uses_command_constructor(&root, std::slice::from_ref(&lib))
+            .expect_err(&format!("expected rejection for:\n{bad}"));
+        assert!(
+            err.to_string().contains("sample.rs:"),
+            "unexpected error for {bad}: {err}"
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn library_command_constructor_allows_type_imports_exempt_paths_and_tests() {
+    let root = temp_repo_root("command-constructor-allow");
+    let src = root.join("crates/rimz/src");
+    let direct = "fn f() { let _ = std::process::Command::new(\"sh\"); }\n";
+    let exempt_paths = [
+        src.join("child_process.rs"),
+        src.join("cli/hooks.rs"),
+        src.join("main.rs"),
+        src.join("bin/extra.rs"),
+        src.join("foo/tests.rs"),
+        src.join("foo/bar_tests.rs"),
+        src.join("foo/tests/case.rs"),
+    ];
+    for path in &exempt_paths {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, direct).unwrap();
+    }
+
+    let mod_parent = src.join("foo/mod.rs");
+    let cfg_test_mod = src.join("foo/helper.rs");
+    std::fs::write(&mod_parent, "#[cfg(test)]\nmod helper;\n").unwrap();
+    std::fs::write(&cfg_test_mod, direct).unwrap();
+
+    let inline_ok = src.join("clean.rs");
+    std::fs::write(
+        &inline_ok,
+        r#"
+use std::process::Command;
+
+fn ok(cmd: &mut Command) -> Command {
+    let _ = cmd;
+    #[cfg(test)]
+    {
+        let _ = Command::new("sh");
+    }
+    // Command::new("comment")
+    let _ = "std::process::Command::new";
+    crate::child_process::command("sh")
+}
+
+#[cfg(test)]
+fn helper() {
+    let _ = std::process::Command::new("sh");
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    fn u() {
+        let _ = std::process::Command::new("sh");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+    fn t() {
+        let _ = Command::new("sh");
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let mut files = exempt_paths.to_vec();
+    files.extend([mod_parent, cfg_test_mod, inline_ok]);
+    ensure_library_uses_command_constructor(&root, &files).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
