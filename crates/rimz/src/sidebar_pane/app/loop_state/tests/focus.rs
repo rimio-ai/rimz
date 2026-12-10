@@ -845,7 +845,7 @@ fn focus_worker_reports_request_and_dispatch_errors_but_not_superseded_dispatch(
 
 fn assert_failed_dispatch_restores_baseline(mux: MuxName) {
     use crate::mux::focus_anchor::{
-        FocusActionRequest, dispatch_action, request_action_with_test_sample,
+        FocusActionRequest, dispatch_action_if_current, request_action_with_test_sample,
     };
 
     let (own, baseline, picked, client_id) = match mux {
@@ -956,13 +956,14 @@ fn assert_failed_dispatch_restores_baseline(mux: MuxName) {
         None,
         None,
         |nonce| {
-            dispatch_action(
+            dispatch_action_if_current(
                 rejecting_backend.as_ref(),
                 &rig.runtime,
                 "rimz-test",
                 &picked,
+                None,
                 nonce,
-                Default::default(),
+                || true,
             )
             .map_err(Into::into)
         },

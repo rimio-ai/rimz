@@ -393,11 +393,7 @@ fn decide(
 
 pub(super) fn pane_focus_anchor_active(runtime: &crate::RuntimePaths, pane: &PaneId) -> bool {
     crate::mux::focus_anchor::load(runtime).is_some_and(|anchor| {
-        &anchor.pane_id == pane
-            && crate::mux::focus_anchor::is_fresh(
-                anchor.applied_at_ms.unwrap_or(anchor.issued_at_ms),
-                crate::utils::time::unix_now_ms(),
-            )
+        &anchor.pane_id == pane && anchor.is_fresh_at(crate::utils::time::unix_now_ms())
     })
 }
 

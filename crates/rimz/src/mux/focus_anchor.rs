@@ -46,33 +46,43 @@ pub(crate) enum FocusOrigin {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum FocusIntentState {
+pub(crate) enum FocusIntentState {
     Requested,
     Applied,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FocusAnchor {
-    pub nonce: FocusNonce,
-    pub session_name: String,
-    pub pane_id: PaneId,
+    pub(crate) nonce: FocusNonce,
+    pub(crate) session_name: String,
+    pub(crate) pane_id: PaneId,
     pub(crate) origin: FocusOrigin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub repair_generation: Option<u64>,
+    pub(crate) repair_generation: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) input_at_ms: Option<u64>,
-    pub issued_at_ms: u64,
+    pub(crate) issued_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub applied_at_ms: Option<u64>,
-    pub state: FocusIntentState,
+    pub(crate) applied_at_ms: Option<u64>,
+    pub(crate) state: FocusIntentState,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pre_action: Vec<ClientPaneView>,
+    pub(crate) pre_action: Vec<ClientPaneView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) source_pane: Option<PaneId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) placement: Option<FocusPlacement>,
     #[serde(default)]
     pub(crate) order: Option<FrozenOrder>,
+}
+
+impl FocusAnchor {
+    pub(crate) fn stamp_ms(&self) -> u64 {
+        self.applied_at_ms.unwrap_or(self.issued_at_ms)
+    }
+
+    pub(crate) fn is_fresh_at(&self, now_ms: u64) -> bool {
+        is_fresh(self.stamp_ms(), now_ms)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,9 +161,9 @@ pub(crate) struct FocusPlacement {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct FocusDispatchRetries {
-    pub attempts: u32,
-    pub delay: Duration,
+pub(super) struct FocusDispatchRetries {
+    pub(super) attempts: u32,
+    pub(super) delay: Duration,
 }
 
 impl Default for FocusDispatchRetries {
@@ -238,7 +248,7 @@ pub(crate) fn store(runtime: &RuntimePaths, anchor: &FocusAnchor) -> atomic::Res
     atomic::write_temp_then_rename_cache(&path, &file)
 }
 
-pub fn load(runtime: &RuntimePaths) -> Option<FocusAnchor> {
+pub(crate) fn load(runtime: &RuntimePaths) -> Option<FocusAnchor> {
     #[cfg(test)]
     READS.with(|reads| reads.set(reads.get() + 1));
     let path = runtime.focus_anchor_path();
@@ -271,7 +281,7 @@ pub fn load(runtime: &RuntimePaths) -> Option<FocusAnchor> {
     Some(file.anchor)
 }
 
-pub(crate) fn is_fresh(stamp_ms: u64, now_ms: u64) -> bool {
+fn is_fresh(stamp_ms: u64, now_ms: u64) -> bool {
     now_ms.saturating_sub(stamp_ms) <= FOCUS_ANCHOR_FRESH.as_millis() as u64
 }
 
@@ -294,10 +304,11 @@ pub(crate) fn request_action(
     session_name: &str,
     request: FocusActionRequest<'_>,
 ) -> Result<FocusNonce, FocusActionError> {
-    request_action_with_client_sample(
+    request_action_if_current_with_client_sample(
         runtime,
         session_name,
         request,
+        || true,
         || live_client_sample(backend, session_name),
         crate::utils::time::unix_now_ms,
     )
@@ -339,16 +350,6 @@ pub(crate) fn request_user_action(
 
 #[cfg(test)]
 pub(crate) fn request_action_with_test_sample(
-    runtime: &RuntimePaths,
-    session_name: &str,
-    request: FocusActionRequest<'_>,
-    sample: impl FnOnce() -> Result<Vec<ClientPaneView>, FocusActionError>,
-    now_ms: impl FnOnce() -> u64,
-) -> Result<FocusNonce, FocusActionError> {
-    request_action_with_client_sample(runtime, session_name, request, sample, now_ms)
-}
-
-fn request_action_with_client_sample(
     runtime: &RuntimePaths,
     session_name: &str,
     request: FocusActionRequest<'_>,
@@ -468,7 +469,7 @@ fn request_action_if_current_with_client_sample(
     Ok(nonce)
 }
 
-pub(crate) fn dispatch_action(
+pub(super) fn dispatch_action(
     backend: &dyn MuxBackend,
     runtime: &RuntimePaths,
     session_name: &str,
@@ -476,19 +477,15 @@ pub(crate) fn dispatch_action(
     nonce: FocusNonce,
     retries: FocusDispatchRetries,
 ) -> Result<bool, FocusActionError> {
-    dispatch_action_if_current(
-        backend,
+    dispatch_action_with_focus(
         runtime,
-        session_name,
-        pane_id,
-        None,
         nonce,
         retries,
         || true,
+        || backend.focus_pane(pane_id, Some(session_name)),
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn dispatch_action_if_current(
     backend: &dyn MuxBackend,
     runtime: &RuntimePaths,
@@ -496,13 +493,12 @@ pub(crate) fn dispatch_action_if_current(
     pane_id: &PaneId,
     source_pane: Option<&PaneId>,
     nonce: FocusNonce,
-    retries: FocusDispatchRetries,
     still_current: impl Fn() -> bool,
 ) -> Result<bool, FocusActionError> {
     dispatch_action_with_focus(
         runtime,
         nonce,
-        retries,
+        FocusDispatchRetries::default(),
         still_current,
         || match source_pane {
             Some(source) => backend.focus_pane_from(pane_id, source, session_name, runtime),

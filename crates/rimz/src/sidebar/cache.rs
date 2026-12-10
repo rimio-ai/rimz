@@ -101,12 +101,7 @@ pub fn fresh_pane_focused(
         });
     frame_focused
         || crate::mux::focus_anchor::load(runtime).is_some_and(|anchor| {
-            anchor.session_name == session
-                && &anchor.pane_id == pane
-                && crate::mux::focus_anchor::is_fresh(
-                    anchor.applied_at_ms.unwrap_or(anchor.issued_at_ms),
-                    now_ms,
-                )
+            anchor.session_name == session && &anchor.pane_id == pane && anchor.is_fresh_at(now_ms)
         })
 }
 

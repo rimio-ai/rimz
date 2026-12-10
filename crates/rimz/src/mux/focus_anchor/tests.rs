@@ -244,7 +244,7 @@ fn request_broadcasts_focus_intent_before_dispatch() {
         .expect("set socket timeout");
     let pane_id = PaneId::from_parts(MuxName::Tmux, "%1");
 
-    let nonce = request_action_with_client_sample(
+    let nonce = request_action_with_test_sample(
         &runtime,
         "rimz-test",
         FocusActionRequest {
@@ -285,7 +285,7 @@ fn repair_fence_returns_the_observed_sample_without_replacing_an_intent() {
     let moved = PaneId::from_parts(MuxName::Zellij, "terminal_3");
     let expected = vec![view(1, &stranded)];
     let observed = vec![view(1, &moved)];
-    let result = request_action_with_client_sample(
+    let result = request_action_with_test_sample(
         &runtime,
         "rimz-test",
         FocusActionRequest {
@@ -317,7 +317,7 @@ fn request_action_samples_outside_focus_anchor_lock_and_fences_prior_change() {
     store(&runtime, &prior).expect("prior intent");
 
     let lock_free_during_sample = std::cell::Cell::new(false);
-    let nonce = request_action_with_client_sample(
+    let nonce = request_action_with_test_sample(
         &runtime,
         "rimz-test",
         FocusActionRequest {
@@ -352,7 +352,7 @@ fn request_action_samples_outside_focus_anchor_lock_and_fences_prior_change() {
     // When `expected_pre_action` is set, replacing the prior anchor during `sample()`
     // must fence the repair without clobbering the newer intent.
     let newer = anchor(3_000);
-    let result = request_action_with_client_sample(
+    let result = request_action_with_test_sample(
         &runtime,
         "rimz-test",
         FocusActionRequest {
@@ -836,7 +836,7 @@ fn repair_request_waits_for_in_flight_dispatch_and_sees_moved_focus() {
         let expected_ref = &expected;
         let repair_handle = scope.spawn(move || {
             repair_started_tx.send(()).unwrap();
-            request_action_with_client_sample(
+            request_action_with_test_sample(
                 rt,
                 "rimz-test",
                 FocusActionRequest {
@@ -890,7 +890,7 @@ fn slower_request_cannot_overwrite_newer_focus_request_and_superseded_landed_dis
         let rt = &runtime;
         let pane_a_clone = pane_a.clone();
         let t_a = scope.spawn(move || {
-            request_action_with_client_sample(
+            request_action_with_test_sample(
                 rt,
                 "rimz-test",
                 FocusActionRequest {
@@ -918,7 +918,7 @@ fn slower_request_cannot_overwrite_newer_focus_request_and_superseded_landed_dis
         let pane_b_clone = pane_b.clone();
         let t_b = scope.spawn(move || {
             b_started_tx.send(()).unwrap();
-            request_action_with_client_sample(
+            request_action_with_test_sample(
                 rt,
                 "rimz-test",
                 FocusActionRequest {
@@ -1017,7 +1017,7 @@ fn request_action_records_source_pane_only_on_zellij_plugin_route() {
 
     // Plugin route (Zellij + source_pane): records source_pane even when cached pre_action
     // has no client on the sidebar yet.
-    request_action_with_client_sample(
+    request_action_with_test_sample(
         &runtime,
         "rimz-test",
         FocusActionRequest {
@@ -1037,7 +1037,7 @@ fn request_action_records_source_pane_only_on_zellij_plugin_route() {
     assert_eq!(load(&runtime).unwrap().source_pane, Some(sidebar));
 
     // CLI route (Zellij + source_pane: None): leaves source_pane None.
-    request_action_with_client_sample(
+    request_action_with_test_sample(
         &runtime,
         "rimz-test",
         FocusActionRequest {
@@ -1063,7 +1063,7 @@ fn request_action_records_source_pane_only_on_zellij_plugin_route() {
         client_id: crate::ids::MuxClientId::Tmux("client-a".into()),
         pane_id: tmux_sidebar.clone(),
     }];
-    request_action_with_client_sample(
+    request_action_with_test_sample(
         &runtime,
         "rimz-test",
         FocusActionRequest {
@@ -1304,7 +1304,7 @@ fn plugin_route_with_lagged_work_pane_cache_confirms_fails_and_supersedes() {
     let ttl_ms = FOCUS_ANCHOR_FRESH.as_millis() as u64;
 
     let make_applied = |target_pane: &PaneId, pre: Vec<ClientPaneView>| {
-        request_action_with_client_sample(
+        request_action_with_test_sample(
             &runtime,
             "rimz-test",
             FocusActionRequest {
@@ -1430,7 +1430,7 @@ fn dispatch_action_stamps_applied_at_dispatch_start_for_in_flight_publish() {
     let live = [sidebar.clone(), work.clone(), target.clone()];
     let ttl_ms = FOCUS_ANCHOR_FRESH.as_millis() as u64;
 
-    let nonce = request_action_with_client_sample(
+    let nonce = request_action_with_test_sample(
         &runtime,
         "rimz-test",
         FocusActionRequest {
@@ -1499,7 +1499,7 @@ fn zellij_source_routed_repair_fences_only_on_source_pane_clients() {
     // Bystander (client 2) moved to another pane while stranded client 1 stayed on sidebar:
     // source-routed repair must proceed without PreObservationChanged.
     let expected = vec![view(1, &sidebar)];
-    let nonce = request_action_with_client_sample(
+    let nonce = request_action_with_test_sample(
         &runtime,
         "rimz-test",
         FocusActionRequest {
@@ -1525,7 +1525,7 @@ fn zellij_source_routed_repair_fences_only_on_source_pane_clients() {
     );
 
     // Stranded client 1 left sidebar: source-pane fence must refuse.
-    let refused = request_action_with_client_sample(
+    let refused = request_action_with_test_sample(
         &runtime,
         "rimz-test",
         FocusActionRequest {
