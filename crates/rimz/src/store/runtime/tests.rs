@@ -827,3 +827,220 @@ fn straggler_liveness_ignores_provider_subagents_replaced_rows_and_missing_start
         "PID-only owner without process_start must not classify as a straggler"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn project_runtime_row_matches_full_runtime_projection_and_reap() {
+    let now = Timestamp::from_second(1_700_000_000).unwrap();
+    let fresh = Timestamp::from_second(1_699_999_900).unwrap();
+    let stale_old = Timestamp::from_second(1_699_900_000).unwrap();
+    let stale_newer = Timestamp::from_second(1_699_900_100).unwrap();
+    let dead = |subject: &str| {
+        let mut owner = RuntimeOwner::new(RuntimeOwnerKind::Agent, subject, u32::MAX, None);
+        owner.ancestors = vec![10, 20];
+        Some(owner)
+    };
+
+    let mut failed_holder = agent(dead("holder"));
+    failed_holder.agent_id = "launch_holder".into();
+    failed_holder.launch_id = Some("launch-swap".into());
+    failed_holder.epoch = 1;
+    failed_holder.launch_bound = true;
+    failed_holder.status = AgentStatus::Failed;
+    failed_holder.last_activity = fresh;
+
+    let mut replaced_prev = agent(None);
+    replaced_prev.agent_id = "sess-replaced".into();
+    replaced_prev.launch_id = Some("launch-swap".into());
+    replaced_prev.last_activity = fresh;
+
+    let mut parent = agent(None);
+    parent.kind = AgentKind::new_unchecked("codex");
+    parent.agent_id = "sess-parent".into();
+    parent.launch_id = Some("launch-parent".into());
+    parent.prior_launch_ids = vec!["prior-parent".into()];
+    parent.last_activity = fresh;
+
+    let mut cross_kind_child = agent(dead("child-cross"));
+    cross_kind_child.kind = AgentKind::new_unchecked("claude");
+    cross_kind_child.agent_id = "sess-child-cross".into();
+    cross_kind_child.parent_agent_id = Some("launch-parent".into());
+    cross_kind_child.launch_depth = Some(1);
+    cross_kind_child.ended_at = Some(fresh);
+    cross_kind_child.last_activity = fresh;
+
+    let mut prior_same_kind_child = agent(dead("child-prior-same"));
+    prior_same_kind_child.kind = AgentKind::new_unchecked("codex");
+    prior_same_kind_child.agent_id = "sess-child-prior-same".into();
+    prior_same_kind_child.parent_agent_id = Some("prior-parent".into());
+    prior_same_kind_child.launch_depth = Some(1);
+    prior_same_kind_child.ended_at = Some(fresh);
+    prior_same_kind_child.last_activity = fresh;
+
+    let mut prior_other_kind_child = agent(dead("child-prior-other"));
+    prior_other_kind_child.kind = AgentKind::new_unchecked("claude");
+    prior_other_kind_child.agent_id = "sess-child-prior-other".into();
+    prior_other_kind_child.parent_agent_id = Some("prior-parent".into());
+    prior_other_kind_child.launch_depth = Some(1);
+    prior_other_kind_child.ended_at = Some(fresh);
+    prior_other_kind_child.last_activity = fresh;
+
+    let mut grandchild = agent(dead("grandchild"));
+    grandchild.kind = AgentKind::new_unchecked("codex");
+    grandchild.agent_id = "sess-grandchild".into();
+    grandchild.parent_agent_id = Some("sess-child-prior-same".into());
+    grandchild.launch_depth = Some(2);
+    grandchild.ended_at = Some(fresh);
+    grandchild.last_activity = fresh;
+
+    let mut ghost_superseded_older = agent(Some(RuntimeOwner::new(
+        RuntimeOwnerKind::Agent,
+        "live-older",
+        std::process::id(),
+        None,
+    )));
+    ghost_superseded_older.agent_id = "sess-superseded-by-ghost".into();
+    ghost_superseded_older.last_activity = stale_old;
+    ghost_superseded_older.origin = Some(crate::agents::SessionOrigin::Fresh);
+    ghost_superseded_older.pane = Some(crate::pane::PaneRef::from_id(
+        crate::ids::PaneId::from_parts(crate::ids::MuxName::Tmux, "%1"),
+    ));
+
+    let mut ghost_newer = agent(None);
+    ghost_newer.agent_id = "sess-ghost-newer".into();
+    ghost_newer.last_activity = stale_newer;
+    ghost_newer.origin = Some(crate::agents::SessionOrigin::Fresh);
+    ghost_newer.pane = Some(crate::pane::PaneRef::from_id(
+        crate::ids::PaneId::from_parts(crate::ids::MuxName::Tmux, "%1"),
+    ));
+
+    let mut survivor_over_replaced = agent(Some(RuntimeOwner::new(
+        RuntimeOwnerKind::Agent,
+        "survivor",
+        std::process::id(),
+        None,
+    )));
+    survivor_over_replaced.agent_id = "sess-survivor".into();
+    survivor_over_replaced.last_activity = stale_old;
+    survivor_over_replaced.origin = Some(crate::agents::SessionOrigin::Fresh);
+    survivor_over_replaced.pane = Some(crate::pane::PaneRef::from_id(
+        crate::ids::PaneId::from_parts(crate::ids::MuxName::Tmux, "%2"),
+    ));
+
+    let mut replaced_newer = agent(None);
+    replaced_newer.agent_id = "sess-replaced-newer".into();
+    replaced_newer.launch_id = Some("launch-swap".into());
+    replaced_newer.last_activity = fresh;
+    replaced_newer.origin = Some(crate::agents::SessionOrigin::Fresh);
+    replaced_newer.pane = Some(crate::pane::PaneRef::from_id(
+        crate::ids::PaneId::from_parts(crate::ids::MuxName::Tmux, "%2"),
+    ));
+
+    let rows = vec![
+        failed_holder,
+        replaced_prev,
+        parent,
+        cross_kind_child,
+        prior_same_kind_child,
+        prior_other_kind_child,
+        grandchild,
+        ghost_superseded_older,
+        ghost_newer,
+        survivor_over_replaced,
+        replaced_newer,
+    ];
+    let rollup = AgentRollup::from(rows.clone());
+
+    let projection = RuntimeProjection::from_parts(&rollup, RuntimeScope::Runtime, Vec::new());
+    let mut snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+        crate::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/ws-parity")),
+        projection.agents,
+        now,
+    );
+    snapshot.reap_stale_sessions();
+
+    for row in &rows {
+        let single = project_runtime_row(&rollup, &row.kind, &row.agent_id, now);
+        let full =
+            crate::store::snapshot::find_agent(&snapshot.agents, &row.kind, &row.agent_id).cloned();
+        assert_eq!(
+            single, full,
+            "parity mismatch for {}:{}",
+            row.kind, row.agent_id
+        );
+    }
+
+    assert!(
+        project_runtime_row(
+            &rollup,
+            &AgentKind::new_unchecked("claude"),
+            &AgentSessionId::from("launch_holder"),
+            now,
+        )
+        .is_some_and(|row| row
+            .runtime_owner
+            .as_ref()
+            .is_some_and(|owner| owner.ancestors.is_empty())),
+        "failed swap holder stays visible with owner ancestry cleared"
+    );
+    assert!(
+        project_runtime_row(
+            &rollup,
+            &AgentKind::new_unchecked("claude"),
+            &AgentSessionId::from("sess-child-cross"),
+            now,
+        )
+        .is_some(),
+        "cross-kind launched child stays visible via parent launch_id"
+    );
+    assert!(
+        project_runtime_row(
+            &rollup,
+            &AgentKind::new_unchecked("codex"),
+            &AgentSessionId::from("sess-child-prior-same"),
+            now,
+        )
+        .is_some(),
+        "same-kind launched child stays visible via parent prior_launch_ids"
+    );
+    assert!(
+        project_runtime_row(
+            &rollup,
+            &AgentKind::new_unchecked("claude"),
+            &AgentSessionId::from("sess-child-prior-other"),
+            now,
+        )
+        .is_none(),
+        "prior_launch_ids match stays kind-scoped"
+    );
+    assert!(
+        project_runtime_row(
+            &rollup,
+            &AgentKind::new_unchecked("claude"),
+            &AgentSessionId::from("sess-superseded-by-ghost"),
+            now,
+        )
+        .is_none(),
+        "older row superseded by a ghost newer row still drops"
+    );
+    assert!(
+        project_runtime_row(
+            &rollup,
+            &AgentKind::new_unchecked("claude"),
+            &AgentSessionId::from("sess-survivor"),
+            now,
+        )
+        .is_some(),
+        "replaced newer row never supersedes an unreplaced row"
+    );
+    assert!(
+        project_runtime_row(
+            &rollup,
+            &AgentKind::new_unchecked("claude"),
+            &AgentSessionId::from("missing"),
+            now,
+        )
+        .is_none(),
+        "missing id returns None"
+    );
+}

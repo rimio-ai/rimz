@@ -61,7 +61,7 @@ impl AuditRows {
         row: &AgentState,
         now: Timestamp,
     ) -> Option<RuntimeDropReason> {
-        if LaunchHolders::new(self.iter()).replaced(row) {
+        if row_replaced(row, self.iter()) {
             Some(RuntimeDropReason::Replaced)
         } else if session_death::runtime_superseded(row, self.iter()) {
             Some(RuntimeDropReason::Superseded)
@@ -234,14 +234,7 @@ impl RuntimeProjection {
                 expelled.insert((row.agent.kind.clone(), row.agent.agent_id.clone()));
             }
             if row.visible {
-                let mut copy = AgentState {
-                    replaced: false,
-                    ..row.agent.clone()
-                };
-                if !row.runtime_visible {
-                    drop_owner_ancestry(&mut copy);
-                }
-                kept.push(copy);
+                kept.push(project_visible_row(row.agent, row.runtime_visible));
             }
         }
         super::snapshot::count_rows_materialized(kept.len() as u64);
@@ -261,6 +254,75 @@ struct ClassifiedRow<'a> {
     runtime_visible: bool,
 }
 
+fn row_independently_visible(agent: &AgentState, replaced: bool, runtime_visible: bool) -> bool {
+    !replaced && (runtime_visible || failed_swap_holder(agent))
+}
+
+fn parent_can_keep_launched_child(parent: &AgentState, independently_visible: bool) -> bool {
+    parent.parent_agent_id.is_none() && independently_visible
+}
+
+fn project_visible_row(agent: &AgentState, runtime_visible: bool) -> AgentState {
+    let mut copy = AgentState {
+        replaced: false,
+        ..agent.clone()
+    };
+    if !runtime_visible {
+        drop_owner_ancestry(&mut copy);
+    }
+    copy
+}
+
+fn row_replaced<'a>(agent: &AgentState, agents: impl IntoIterator<Item = &'a AgentState>) -> bool {
+    let key = agent.launch_key();
+    LaunchHolders::new(agents.into_iter().filter(|other| other.launch_key() == key)).replaced(agent)
+}
+
+fn classify_single_runtime_row(
+    agent: &AgentState,
+    agents: &super::snapshot::AgentRollup,
+) -> (bool, bool) {
+    let replaced = row_replaced(agent, agents.iter());
+    let runtime_visible = agent_is_runtime_visible(agent);
+    if row_independently_visible(agent, replaced, runtime_visible) {
+        return (true, runtime_visible);
+    }
+    let child_kept_by_parent = !replaced
+        && agent.is_launched_child()
+        && agents.iter().any(|candidate| {
+            candidate.parent_agent_id.is_none()
+                && agent.parent_is(candidate)
+                && parent_can_keep_launched_child(
+                    candidate,
+                    row_independently_visible(
+                        candidate,
+                        row_replaced(candidate, agents.iter()),
+                        agent_is_runtime_visible(candidate),
+                    ),
+                )
+        });
+    (child_kept_by_parent, runtime_visible)
+}
+
+pub(super) fn project_runtime_row(
+    agents: &super::snapshot::AgentRollup,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    now: Timestamp,
+) -> Option<AgentState> {
+    let agent = agents.find(kind.as_str(), agent_id)?;
+    let (visible, runtime_visible) = classify_single_runtime_row(agent, agents);
+    if !visible || session_death::runtime_ghost(now, agent) {
+        return None;
+    }
+    if session_death::runtime_superseded_where(agent, agents.iter(), |newer| {
+        classify_single_runtime_row(newer, agents).0
+    }) {
+        return None;
+    }
+    Some(project_visible_row(agent, runtime_visible))
+}
+
 fn classify_runtime_rows<'a>(agents: &[&'a AgentState]) -> Vec<ClassifiedRow<'a>> {
     let holders = LaunchHolders::new(agents.iter().copied());
     let rows = agents
@@ -271,19 +333,19 @@ fn classify_runtime_rows<'a>(agents: &[&'a AgentState]) -> Vec<ClassifiedRow<'a>
             (
                 agent,
                 replaced,
-                !replaced && (runtime_visible || failed_swap_holder(agent)),
+                row_independently_visible(agent, replaced, runtime_visible),
                 runtime_visible,
             )
         })
         .collect::<Vec<_>>();
     let visible_parents = rows
         .iter()
-        .filter(|(agent, _, visible, _)| agent.parent_agent_id.is_none() && *visible)
+        .filter(|(agent, _, visible, _)| parent_can_keep_launched_child(agent, *visible))
         .flat_map(|(agent, ..)| agent.identity_ids().map(move |id| (&agent.kind, id)))
         .collect::<HashSet<_>>();
     let visible_parent_launches = rows
         .iter()
-        .filter(|(agent, _, visible, _)| agent.parent_agent_id.is_none() && *visible)
+        .filter(|(agent, _, visible, _)| parent_can_keep_launched_child(agent, *visible))
         .filter_map(|(agent, ..)| agent.launch_id.as_ref())
         .collect::<HashSet<_>>();
     rows.into_iter()

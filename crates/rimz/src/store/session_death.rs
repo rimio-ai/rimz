@@ -48,10 +48,20 @@ pub(super) fn runtime_ghost(now: Timestamp, agent: &AgentState) -> bool {
 
 pub(super) fn runtime_superseded<'a>(
     older: &AgentState,
+    peers: impl Iterator<Item = &'a AgentState>,
+) -> bool {
+    runtime_superseded_where(older, peers, |_| true)
+}
+
+pub(super) fn runtime_superseded_where<'a>(
+    older: &AgentState,
     mut peers: impl Iterator<Item = &'a AgentState>,
+    mut include_peer: impl FnMut(&'a AgentState) -> bool,
 ) -> bool {
     !older.is_provider_subagent()
-        && peers.any(|newer| !newer.is_provider_subagent() && supersedes(older, newer))
+        && peers.any(|newer| {
+            !newer.is_provider_subagent() && supersedes(older, newer) && include_peer(newer)
+        })
 }
 
 /// A reaper's end stamp is a liveness guess, not a failed-turn verdict.
