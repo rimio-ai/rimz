@@ -15,11 +15,11 @@ expression: buffer_text(&buffer)
    coder           claude · fable · high                  │   model   opus
    coder-slim      antigravity · neon · xhigh             │   effort  high
    codex           codex                                  │   where   main  current checkout
-   conductor       antigravity · neon · high              │   prompt  none
-   debugger        claude · opus · high                   │
-   deepseek-flash  opencode · deepseek-v4.1-flash         │
-   documenter      claude · opus · high                   │
-   fable           claude · fable · medium                │
+   conductor       antigravity · neon · high              │   open    new tab
+   debugger        claude · opus · high                   │   mode    profile default
+   deepseek-flash  opencode · deepseek-v4.1-flash         │   fast    profile default
+   documenter      claude · opus · high                   │   name    generated
+   fable           claude · fable · medium                │   prompt  none
    haiku           claude · haiku · xhigh                 │
    hydrogen        antigravity · hydrogen · xhigh         │
    luna            codex · luna · xhigh                   │

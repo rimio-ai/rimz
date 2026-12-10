@@ -1,4 +1,4 @@
-//! Insta text snapshots across all 38 palette fixtures plus targeted style assertions in colour
+//! Insta text snapshots across all 53 palette fixtures plus targeted style assertions in colour
 //! and no-colour renders.
 
 use std::collections::HashSet;
@@ -48,11 +48,11 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 38);
+    assert_eq!(FIXTURES.len(), 53);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 38);
+    assert_eq!(unique.len(), 53);
     let total_renders: usize = FIXTURES.iter().map(|f| f.sizes.len()).sum();
-    assert_eq!(total_renders, 57);
+    assert_eq!(total_renders, 75);
 }
 
 #[test]
@@ -290,6 +290,73 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
         assert_eq!(colour[(2, y)].fg, expected_fg, "{name}");
         let plain = render_fixture_buffer(fixture(name), size, true);
         assert_all_reset(&plain);
+    }
+
+    // 8. One-draft styles: blocked footers muted, draft `✗` alarm, warning `⚠` warn with accent
+    // footer, muted `not on antigravity` / `takes no effort` / unpreviewed catalog effort.
+    for no_color in [false, true] {
+        let pending = render_fixture_buffer(fixture("new.draft-pending"), FixtureSize::L, no_color);
+        let invalid = render_fixture_buffer(fixture("new.draft-invalid"), FixtureSize::L, no_color);
+        let unknown = render_fixture_buffer(fixture("new.model-unknown"), FixtureSize::L, no_color);
+        let eff_miss = render_fixture_buffer(
+            fixture("new.effort-unchecked-miss"),
+            FixtureSize::S,
+            no_color,
+        );
+        let eff_none = render_fixture_buffer(fixture("new.effort-none"), FixtureSize::L, no_color);
+        let typed = render_fixture_buffer(fixture("new.typed"), FixtureSize::L, no_color);
+        let moved = render_fixture_buffer(
+            fixture("new.recent-selected-moved"),
+            FixtureSize::L,
+            no_color,
+        );
+        if no_color {
+            assert_all_reset(&pending);
+            assert_all_reset(&invalid);
+            assert_all_reset(&unknown);
+            assert_all_reset(&eff_miss);
+            assert_all_reset(&eff_none);
+            assert_all_reset(&typed);
+            assert_all_reset(&moved);
+        } else {
+            let pend_x = find_substring_x(&pending, 29, "$ rimz");
+            assert_eq!(pending[(pend_x, 29)].fg, muted);
+            let inv_notice_x = find_substring_x(&invalid, 28, "✗");
+            assert_eq!(invalid[(inv_notice_x, 28)].fg, alarm);
+            let inv_footer_x = find_substring_x(&invalid, 29, "$ rimz");
+            assert_eq!(invalid[(inv_footer_x, 29)].fg, muted);
+
+            let unk_notice_x = find_substring_x(&unknown, 28, "⚠");
+            assert_eq!(unknown[(unk_notice_x, 28)].fg, warn);
+            let unk_footer_x = find_substring_x(&unknown, 29, "$ rimz");
+            assert_eq!(unknown[(unk_footer_x, 29)].fg, accent);
+
+            let miss_notice_x = find_substring_x(&eff_miss, 14, "⚠");
+            assert_eq!(eff_miss[(miss_notice_x, 14)].fg, warn);
+            let miss_footer_x = find_substring_x(&eff_miss, 15, "$ rimz");
+            assert_eq!(eff_miss[(miss_footer_x, 15)].fg, accent);
+
+            let none_y = (0..eff_none.area.height)
+                .find(|&row| row_text(&eff_none, row).contains("takes no effort"))
+                .expect("effort-none details must show takes no effort");
+            let none_x = find_substring_x(&eff_none, none_y, "takes no effort");
+            assert_eq!(eff_none[(none_x, none_y)].fg, muted);
+
+            let fast_y = (0..typed.area.height)
+                .find(|&row| row_text(&typed, row).contains("not on antigravity"))
+                .expect("typed details must show not on antigravity");
+            let fast_x = find_substring_x(&typed, fast_y, "not on antigravity");
+            assert_eq!(typed[(fast_x, fast_y)].fg, muted);
+
+            let eff_y = (0..moved.area.height)
+                .find(|&row| {
+                    let line = row_text(&moved, row);
+                    line.contains("effort") && line.contains("high")
+                })
+                .expect("moved recent details must show muted catalog default effort");
+            let eff_x = find_substring_x(&moved, eff_y, "high");
+            assert_eq!(moved[(eff_x, eff_y)].fg, muted);
+        }
     }
 }
 

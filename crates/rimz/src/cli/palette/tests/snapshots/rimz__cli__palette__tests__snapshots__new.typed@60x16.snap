@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                     rimz-7552
+ + brain --model neon --effort xhigh█                     3
+ RECENT                                                  2
+▶  brainstormer · neon · high        antigravity   ×9   2h
+   brainstormer · opus · high             claude   ×6   1d
+ PROFILES                                                1
+   brainstormer    claude · opus · high
+
+
+
+
+
+
+
+ ⇥ effort xhigh · main · new tab
+ $ rimz agents launch bra…odel neon --effort xhigh  ⏎ launch

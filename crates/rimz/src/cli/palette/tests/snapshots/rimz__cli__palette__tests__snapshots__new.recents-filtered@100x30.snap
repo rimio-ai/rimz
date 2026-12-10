@@ -15,14 +15,14 @@ expression: buffer_text(&buffer)
    perf            antigravity · neon · xhigh             │   model   neon  → antigravity    ← opus
    prompter        antigravity · neon · high              │   effort  high
    sprint          antigravity · neon · medium            │   where   main  current checkout
-   ui              antigravity · neon · high              │   prompt  none
+   ui              antigravity · neon · high              │   open    new tab
+                                                          │   mode    profile default
+                                                          │   fast    not on antigravity
+                                                          │   name    generated
+                                                          │   prompt  none
                                                           │ ───────────────────────────────────────
                                                           │ 9 launches · 6 palette, 3 shell
                                                           │ last 2h ago
-                                                          │
-                                                          │
-                                                          │
-                                                          │
                                                           │
                                                           │
                                                           │

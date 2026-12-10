@@ -1,8 +1,7 @@
 //! Published candidates, fuzzy ranking, and the palette's selection state.
 
-use std::borrow::Cow;
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
@@ -10,18 +9,22 @@ use rimz::address::{
     AddressContext, ChannelOrigin, addressable_agents, agent_handle, resolve_many,
 };
 use rimz::agents::{AgentState, CompactRequest, find_definition, single_line_description};
-use rimz::config::CombinationKey;
 use rimz::ids::PaneId;
 use rimz::store::snapshot::{
     ProcessState, SidebarRow, SidebarSnapshot, SidebarSubAgent, SidebarWorktreeGroup,
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use crate::cli::agents_cmd::draft::quote_word;
+
 use super::Mode;
 use super::launch::{
-    LaunchDataState, LaunchSetup, Place, PlaceOption, Profile, RecentDisplay, RecentRow,
-    canonicalize_pin_key, launch_args_for_combination, places, recent_display, recent_entry_id,
-    split_new_query,
+    LaunchDataState, LaunchSetup, PlaceOption, Profile, RecentDisplay, RecentRow,
+    canonicalize_pin_key, places, recent_display, recent_entry_id, split_new_query,
+};
+use super::new_draft::{
+    DraftBlock, DraftParser, NewDraftView, PreviewOutcome, PreviewRequest, PreviewResult,
+    ResolveInput, resolve_new_draft,
 };
 #[cfg(test)]
 pub(super) use super::score::fuzzy_score;
@@ -68,48 +71,46 @@ impl Action {
         let mut line = "rimz".to_owned();
         for word in &self.args {
             line.push(' ');
-            line.push_str(&shell_word(word));
+            line.push_str(&quote_word(word));
         }
         line
     }
 
-    /// Splits the footer command into `("$ <prefix> --prompt ", value)` when its last two args
-    /// are `["--prompt", value]`, so the footer can shorten any prompt quoting form from argv
-    /// rather than matching a single-quoted string.
+    /// Splits the footer command into `("$ <prefix> --prompt ", value)` (or `…--prompt=`) when its
+    /// trailing prompt sits at the end of argv, so the footer can shorten any prompt quoting form
+    /// from argv rather than matching a single-quoted string.
     pub(super) fn split_trailing_prompt(&self) -> Option<(String, String)> {
-        let [prefix @ .., flag, value] = self.args.as_slice() else {
-            return None;
-        };
-        if flag != "--prompt" {
-            return None;
+        if let [prefix @ .., flag, value] = self.args.as_slice()
+            && flag == "--prompt"
+        {
+            let mut head = String::from("$ rimz");
+            for word in prefix {
+                head.push(' ');
+                head.push_str(&quote_word(word));
+            }
+            head.push_str(" --prompt ");
+            return Some((head, value.clone()));
         }
-        let mut head = String::from("$ rimz");
-        for word in prefix {
-            head.push(' ');
-            head.push_str(&shell_word(word));
+        if let [prefix @ .., combined] = self.args.as_slice()
+            && let Some(value) = combined.strip_prefix("--prompt=")
+        {
+            let mut head = String::from("$ rimz");
+            for word in prefix {
+                head.push(' ');
+                head.push_str(&quote_word(word));
+            }
+            head.push_str(" --prompt=");
+            return Some((head, value.to_owned()));
         }
-        head.push_str(" --prompt ");
-        Some((head, value.clone()))
+        None
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct FooterCommand {
     pub(super) text: String,
     pub(super) prompt: Option<(String, String)>,
     pub(super) enabled: bool,
-}
-
-/// Addresses and pane ids stay as a user types them; only words a shell would read differently
-/// take quotes.
-pub(super) fn shell_word(word: &str) -> Cow<'_, str> {
-    let plain = !word.starts_with('#')
-        && word
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"@#%:_-./".contains(&byte));
-    if plain {
-        return Cow::Borrowed(word);
-    }
-    shlex::try_quote(word).unwrap_or(Cow::Borrowed(word))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -656,6 +657,7 @@ pub(super) struct ListMessage {
 #[derive(Clone)]
 pub(super) struct PaletteState {
     pub(super) query: String,
+    pub(super) cursor: usize,
     pub(super) selected: usize,
     pub(super) scroll: usize,
     pub(super) input_scroll: usize,
@@ -668,12 +670,17 @@ pub(super) struct PaletteState {
     card_target: Option<String>,
     room_state: RoomState,
     launch: LaunchDataState,
+    draft_parser: Option<DraftParser>,
+    preview_results: HashMap<String, PreviewOutcome>,
 }
 
 impl PaletteState {
     pub(super) fn new(mode: Mode, opener: Option<PaneId>, session: &str) -> Self {
+        let query = mode.prefix().to_owned();
+        let cursor = query.len();
         Self {
-            query: mode.prefix().to_owned(),
+            query,
+            cursor,
             selected: 0,
             scroll: 0,
             input_scroll: 0,
@@ -686,6 +693,8 @@ impl PaletteState {
             card_target: None,
             room_state: RoomState::Unpublished,
             launch: LaunchDataState::default(),
+            draft_parser: None,
+            preview_results: HashMap::new(),
         }
     }
 
@@ -700,11 +709,50 @@ impl PaletteState {
         self.with_launch_state(LaunchDataState::Ready(Box::new(launch)))
     }
 
+    #[cfg(test)]
+    pub(super) fn with_draft_parser(mut self, parser: DraftParser) -> Self {
+        self.draft_parser = Some(parser);
+        self
+    }
+
+    /// Seeds `-w --from-trunk` with the cursor placed ahead of the flags (`+ █ -w --from-trunk`),
+    /// so typing a profile filter inserts in front of them (round2 §9).
+    pub(super) fn seed_new_worktree(&mut self) {
+        self.query = "+ -w --from-trunk".to_owned();
+        self.cursor = 1;
+        self.input_scroll = 0;
+        self.input_mode = InputMode::Typing;
+    }
+
+    pub(super) fn preview_request_needed(&self) -> Option<PreviewRequest> {
+        if self.mode() != Mode::New {
+            return None;
+        }
+        let entries = self.entries();
+        self.resolve_new_draft(&entries)
+            .and_then(|draft| draft.preview_needed)
+    }
+
+    pub(super) fn apply_preview_result(&mut self, result: PreviewResult) -> bool {
+        let outcome = if result.ok {
+            PreviewOutcome::Resolved(result.effort)
+        } else {
+            PreviewOutcome::Failed
+        };
+        self.preview_results.insert(result.key, outcome.clone()) != Some(outcome)
+    }
+
     pub(super) fn set_launch_state(&mut self, launch: LaunchDataState) {
         let load_notice = launch
             .ready()
             .and_then(|setup| setup.history.load_notice.clone());
+        let should_seed = self.mode() == Mode::New
+            && self.query == "+"
+            && launch.ready().is_some_and(|setup| setup.new_worktree);
         self.launch = launch;
+        if should_seed {
+            self.seed_new_worktree();
+        }
         if let Some(text) = load_notice {
             self.notice = Some(Notice {
                 tone: NoticeTone::Warn,
@@ -774,11 +822,37 @@ impl PaletteState {
         places(setup, current.as_deref())
     }
 
-    pub(super) fn default_place_option(&self) -> Option<PlaceOption> {
+    pub(super) fn opener_place_option(&self) -> Option<PlaceOption> {
+        self.current_places().into_iter().next()
+    }
+
+    fn opener_card_label(&self) -> Option<&str> {
+        let opener = self.opener.as_ref()?;
+        self.cards
+            .iter()
+            .find(|card| card.pane.as_ref() == Some(opener))
+            .map(|card| card.label.as_str())
+    }
+
+    pub(super) fn resolve_new_draft(&self, entries: &[Entry]) -> Option<NewDraftView> {
+        if self.mode() != Mode::New {
+            return None;
+        }
         let setup = self.launch.ready()?;
-        let all = self.current_places();
-        let index = setup.default_place(&all);
-        all.into_iter().nth(index)
+        let selected = self.selected_new_row(entries)?;
+        let opener_place = self.opener_place_option()?;
+        let raw = self.query.strip_prefix('+').unwrap_or("");
+        let (_, rest) = split_new_query(raw);
+        Some(resolve_new_draft(&ResolveInput {
+            setup,
+            selected: &selected,
+            opener_place: &opener_place,
+            opener_known: self.opener.is_some(),
+            opener_label: self.opener_card_label(),
+            rest,
+            preview_cache: &self.preview_results,
+            parser: self.draft_parser.as_ref(),
+        }))
     }
 
     pub(super) fn selected_new_row(&self, entries: &[Entry]) -> Option<SelectedNewRow<'_>> {
@@ -809,42 +883,31 @@ impl PaletteState {
         }
     }
 
-    pub(super) fn selected_profile(&self, entries: &[Entry]) -> Option<&Profile> {
-        match self.selected_new_row(entries)? {
-            SelectedNewRow::Recent { profile, .. } | SelectedNewRow::Profile(profile) => {
-                Some(profile)
-            }
-        }
-    }
-
-    pub(super) fn is_selected_pinned(&self, entries: &[Entry]) -> bool {
+    pub(super) fn is_selected_pinned_with_draft(
+        &self,
+        entries: &[Entry],
+        draft: Option<&NewDraftView>,
+    ) -> bool {
         let Some(setup) = self.launch.ready() else {
             return false;
         };
-        let Some(entry) = entries.get(self.selected) else {
+        let Some(pin_key) = draft.and_then(|d| d.pin_key.as_ref()) else {
             return false;
         };
-        match entry.new_row {
-            Some(NewRowRef::Pin(_)) => true,
-            Some(NewRowRef::Recent(idx)) => setup.history.recents.get(idx).is_some_and(|row| {
-                setup.profile(row.key.profile()).is_some_and(|profile| {
-                    let pin_key = canonicalize_pin_key(&row.key, profile, &setup.catalog);
-                    setup.history.pins.iter().any(|pin| {
-                        pin.key == pin_key
-                            || canonicalize_pin_key(&pin.key, profile, &setup.catalog) == pin_key
-                    })
-                })
-            }),
-            Some(NewRowRef::Profile(idx)) => setup.profiles.get(idx).is_some_and(|profile| {
-                CombinationKey::for_profile(&profile.name).is_ok_and(|key| {
-                    setup.history.pins.iter().any(|pin| {
-                        pin.key == key
-                            || canonicalize_pin_key(&pin.key, profile, &setup.catalog) == key
-                    })
-                })
-            }),
-            None => false,
-        }
+        let Some(profile) = setup.profile(pin_key.profile()) else {
+            return false;
+        };
+        let _ = entries;
+        setup.history.pins.iter().any(|pin| {
+            pin.key == *pin_key
+                || canonicalize_pin_key(&pin.key, profile, &setup.catalog) == *pin_key
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_selected_pinned(&self, entries: &[Entry]) -> bool {
+        let draft = self.resolve_new_draft(entries);
+        self.is_selected_pinned_with_draft(entries, draft.as_ref())
     }
 
     pub(super) fn is_direct_esc_close(&self) -> bool {
@@ -950,34 +1013,31 @@ impl PaletteState {
 
     fn toggle_pin(&mut self) {
         let entries = self.entries();
-        let Some(row_ref) = entries.get(self.selected).and_then(|entry| entry.new_row) else {
+        let Some(entry) = entries.get(self.selected) else {
+            return;
+        };
+        let Some(row_ref) = entry.new_row else {
+            return;
+        };
+        let Some(pin_key) = self
+            .resolve_new_draft(&entries)
+            .and_then(|draft| draft.pin_key)
+        else {
             return;
         };
         let Some(setup) = self.launch.ready() else {
             return;
         };
+        let Some(profile) = setup.profile(pin_key.profile()) else {
+            return;
+        };
+        let combo = recent_display(&pin_key, profile, &setup.catalog).combo_text(&profile.name);
+        let existing_pin_idx = setup.history.pins.iter().position(|pin| {
+            pin.key == pin_key || canonicalize_pin_key(&pin.key, profile, &setup.catalog) == pin_key
+        });
 
-        enum PinOp {
-            Unpin {
-                pin_idx: usize,
-                keys: Vec<CombinationKey>,
-                combo: String,
-                kept_id: String,
-            },
-            PinRecent {
-                rec_idx: usize,
-                pin_key: CombinationKey,
-                combo: String,
-            },
-            PinProfile {
-                pin_key: CombinationKey,
-                promote_recent: Option<usize>,
-                combo: String,
-                kept_id: String,
-            },
-        }
-
-        let unique_row_keys = |row: &RecentRow| -> Vec<CombinationKey> {
+        if let Some(pin_idx) = existing_pin_idx {
+            let row = &setup.history.pins[pin_idx];
             let mut keys = Vec::with_capacity(row.member_keys.len() + 1);
             for member in &row.member_keys {
                 if !keys.contains(member) {
@@ -987,198 +1047,82 @@ impl PaletteState {
             if !keys.contains(&row.key) {
                 keys.push(row.key.clone());
             }
-            keys
-        };
+            let kept_id = entry.id.clone();
 
-        let op = match row_ref {
-            NewRowRef::Pin(pin_idx) => {
-                let Some(row) = setup.history.pins.get(pin_idx) else {
-                    return;
-                };
-                let Some(profile) = setup.profile(row.key.profile()) else {
-                    return;
-                };
-                let combo =
-                    recent_display(&row.key, profile, &setup.catalog).combo_text(&profile.name);
-                PinOp::Unpin {
-                    pin_idx,
-                    keys: unique_row_keys(row),
-                    combo,
-                    kept_id: recent_entry_id(&row.key),
-                }
-            }
-            NewRowRef::Recent(rec_idx) => {
-                let Some(row) = setup.history.recents.get(rec_idx) else {
-                    return;
-                };
-                let Some(profile) = setup.profile(row.key.profile()) else {
-                    return;
-                };
-                let pin_key = canonicalize_pin_key(&row.key, profile, &setup.catalog);
-                let combo =
-                    recent_display(&pin_key, profile, &setup.catalog).combo_text(&profile.name);
-                if let Some(pin_idx) = setup.history.pins.iter().position(|pin| {
-                    pin.key == pin_key
-                        || canonicalize_pin_key(&pin.key, profile, &setup.catalog) == pin_key
-                }) {
-                    PinOp::Unpin {
-                        pin_idx,
-                        keys: unique_row_keys(&setup.history.pins[pin_idx]),
-                        combo,
-                        kept_id: recent_entry_id(&row.key),
-                    }
-                } else {
-                    PinOp::PinRecent {
-                        rec_idx,
-                        pin_key,
-                        combo,
-                    }
-                }
-            }
-            NewRowRef::Profile(prof_idx) => {
-                let Some(profile) = setup.profiles.get(prof_idx) else {
-                    return;
-                };
-                let Ok(pin_key) = CombinationKey::for_profile(&profile.name) else {
-                    return;
-                };
-                let combo =
-                    recent_display(&pin_key, profile, &setup.catalog).combo_text(&profile.name);
-                let kept_id = format!("profile:{}", profile.name);
-                if let Some(pin_idx) = setup.history.pins.iter().position(|pin| {
-                    pin.key == pin_key
-                        || canonicalize_pin_key(&pin.key, profile, &setup.catalog) == pin_key
-                }) {
-                    PinOp::Unpin {
-                        pin_idx,
-                        keys: unique_row_keys(&setup.history.pins[pin_idx]),
-                        combo,
-                        kept_id,
-                    }
-                } else {
-                    let promote_recent = setup.history.recents.iter().position(|row| {
-                        row.key == pin_key
-                            || canonicalize_pin_key(&row.key, profile, &setup.catalog) == pin_key
-                    });
-                    PinOp::PinProfile {
-                        pin_key,
-                        promote_recent,
-                        combo,
-                        kept_id,
-                    }
-                }
-            }
-        };
-
-        match op {
-            PinOp::Unpin {
-                pin_idx,
-                keys,
-                combo,
-                kept_id,
-            } => {
-                for key in &keys {
-                    if let Err(err) = rimz::launch_history::unpin(key) {
-                        self.notice = Some(Notice {
-                            tone: NoticeTone::Alarm,
-                            text: format!("could not unpin: {err}"),
-                        });
-                        return;
-                    }
-                }
-                if let Some(setup) = self.launch.ready_mut() {
-                    let mut row = setup.history.pins.remove(pin_idx);
-                    if row.stats.is_some() {
-                        row.pinned = false;
-                        setup.history.recents.push(row);
-                        setup.history.sort_recents();
-                    }
-                }
-                let updated = self.entries();
-                self.selected = updated
-                    .iter()
-                    .position(|entry| entry.id == kept_id)
-                    .unwrap_or_else(|| self.selected.min(updated.len().saturating_sub(1)));
-                self.notice = Some(Notice {
-                    tone: NoticeTone::Muted,
-                    text: format!("unpinned {combo}"),
-                });
-            }
-            PinOp::PinRecent {
-                rec_idx,
-                pin_key,
-                combo,
-            } => {
-                if let Err(err) = rimz::launch_history::pin(&pin_key) {
+            for key in &keys {
+                if let Err(err) = rimz::launch_history::unpin(key) {
                     self.notice = Some(Notice {
                         tone: NoticeTone::Alarm,
-                        text: format!("could not pin: {err}"),
+                        text: format!("could not unpin: {err}"),
                     });
                     return;
                 }
-                let kept_id = recent_entry_id(&pin_key);
-                if let Some(setup) = self.launch.ready_mut() {
-                    let mut row = setup.history.recents.remove(rec_idx);
-                    if !row.member_keys.contains(&pin_key) {
-                        row.member_keys.push(pin_key.clone());
-                    }
-                    row.key = pin_key;
-                    row.pinned = true;
-                    setup.history.pins.push(row);
-                }
-                let updated = self.entries();
-                self.selected = updated
-                    .iter()
-                    .position(|entry| entry.id == kept_id)
-                    .unwrap_or_else(|| self.selected.min(updated.len().saturating_sub(1)));
-                self.notice = Some(Notice {
-                    tone: NoticeTone::Muted,
-                    text: format!("pinned {combo}"),
-                });
             }
-            PinOp::PinProfile {
-                pin_key,
-                promote_recent,
-                combo,
-                kept_id,
-            } => {
-                if let Err(err) = rimz::launch_history::pin(&pin_key) {
-                    self.notice = Some(Notice {
-                        tone: NoticeTone::Alarm,
-                        text: format!("could not pin: {err}"),
-                    });
-                    return;
+            if let Some(setup) = self.launch.ready_mut() {
+                let mut row = setup.history.pins.remove(pin_idx);
+                if row.stats.is_some() {
+                    row.pinned = false;
+                    setup.history.recents.push(row);
+                    setup.history.sort_recents();
                 }
-                if let Some(setup) = self.launch.ready_mut() {
-                    let row = if let Some(rec_idx) = promote_recent {
-                        let mut existing = setup.history.recents.remove(rec_idx);
-                        if !existing.member_keys.contains(&pin_key) {
-                            existing.member_keys.push(pin_key.clone());
-                        }
-                        existing.key = pin_key;
-                        existing.pinned = true;
-                        existing
-                    } else {
-                        RecentRow {
-                            key: pin_key.clone(),
-                            member_keys: vec![pin_key],
-                            pinned: true,
-                            stats: None,
-                        }
-                    };
-                    setup.history.pins.push(row);
-                }
-                let updated = self.entries();
-                self.selected = updated
-                    .iter()
-                    .position(|entry| entry.id == kept_id)
-                    .unwrap_or_else(|| self.selected.min(updated.len().saturating_sub(1)));
-                self.notice = Some(Notice {
-                    tone: NoticeTone::Muted,
-                    text: format!("pinned {combo}"),
-                });
             }
+            let updated = self.entries();
+            self.selected = updated
+                .iter()
+                .position(|item| item.id == kept_id)
+                .unwrap_or_else(|| self.selected.min(updated.len().saturating_sub(1)));
+            self.notice = Some(Notice {
+                tone: NoticeTone::Muted,
+                text: format!("unpinned {combo}"),
+            });
+            return;
         }
+
+        let promote_recent = setup.history.recents.iter().position(|row| {
+            row.key == pin_key || canonicalize_pin_key(&row.key, profile, &setup.catalog) == pin_key
+        });
+        let kept_id = match (row_ref, promote_recent) {
+            (NewRowRef::Recent(rec_idx), Some(promoted)) if rec_idx == promoted => {
+                recent_entry_id(&pin_key)
+            }
+            _ => entry.id.clone(),
+        };
+
+        if let Err(err) = rimz::launch_history::pin(&pin_key) {
+            self.notice = Some(Notice {
+                tone: NoticeTone::Alarm,
+                text: format!("could not pin: {err}"),
+            });
+            return;
+        }
+        if let Some(setup) = self.launch.ready_mut() {
+            let row = if let Some(rec_idx) = promote_recent {
+                let mut existing = setup.history.recents.remove(rec_idx);
+                if !existing.member_keys.contains(&pin_key) {
+                    existing.member_keys.push(pin_key.clone());
+                }
+                existing.key = pin_key;
+                existing.pinned = true;
+                existing
+            } else {
+                RecentRow {
+                    key: pin_key.clone(),
+                    member_keys: vec![pin_key],
+                    pinned: true,
+                    stats: None,
+                }
+            };
+            setup.history.pins.push(row);
+        }
+        let updated = self.entries();
+        self.selected = updated
+            .iter()
+            .position(|item| item.id == kept_id)
+            .unwrap_or_else(|| self.selected.min(updated.len().saturating_sub(1)));
+        self.notice = Some(Notice {
+            tone: NoticeTone::Muted,
+            text: format!("pinned {combo}"),
+        });
     }
 
     fn forget_selected_recent(&mut self) {
@@ -1271,9 +1215,28 @@ impl PaletteState {
         }
     }
 
-    pub(super) fn active_notice(&self) -> Option<Notice> {
+    pub(super) fn active_notice_with_draft(&self, draft: Option<&NewDraftView>) -> Option<Notice> {
+        if self.mode() == Mode::New
+            && let Some(block) = draft.and_then(|view| view.block.as_ref())
+        {
+            return match block {
+                DraftBlock::Error { notice, .. } => Some(Notice {
+                    tone: NoticeTone::Alarm,
+                    text: notice.clone(),
+                }),
+                DraftBlock::Pending { .. } => None,
+            };
+        }
         if let Some(notice) = &self.notice {
             return Some(notice.clone());
+        }
+        if self.mode() == Mode::New
+            && let Some(warning) = draft.and_then(|view| view.warning.as_ref())
+        {
+            return Some(Notice {
+                tone: NoticeTone::Warn,
+                text: warning.clone(),
+            });
         }
         if self.mode() == Mode::Commands
             && let RoomState::ReadError(error) = &self.room_state
@@ -1284,6 +1247,15 @@ impl PaletteState {
             });
         }
         None
+    }
+
+    #[cfg(test)]
+    pub(super) fn active_notice(&self) -> Option<Notice> {
+        let entries = (self.mode() == Mode::New).then(|| self.entries());
+        let draft = entries
+            .as_deref()
+            .and_then(|list| self.resolve_new_draft(list));
+        self.active_notice_with_draft(draft.as_ref())
     }
 
     pub(super) fn list_message(&self) -> Option<ListMessage> {
@@ -1399,7 +1371,7 @@ impl PaletteState {
         self.input_scroll = start;
     }
 
-    pub(super) fn footer_display(&self) -> FooterCommand {
+    pub(super) fn footer_display_with_draft(&self, draft: Option<&NewDraftView>) -> FooterCommand {
         if self.mode() == Mode::New {
             match &self.launch {
                 LaunchDataState::Loading { .. } => {
@@ -1416,7 +1388,16 @@ impl PaletteState {
                         enabled: false,
                     };
                 }
-                LaunchDataState::Ready(_) => {}
+                LaunchDataState::Ready(_) => {
+                    return draft.map_or_else(
+                        || FooterCommand {
+                            text: "nothing to run".to_owned(),
+                            prompt: None,
+                            enabled: false,
+                        },
+                        |view| view.footer.clone(),
+                    );
+                }
             }
         }
         self.selected_action().map_or_else(
@@ -1434,24 +1415,66 @@ impl PaletteState {
     }
 
     #[cfg(test)]
+    pub(super) fn footer_display(&self) -> FooterCommand {
+        let entries = (self.mode() == Mode::New).then(|| self.entries());
+        let draft = entries
+            .as_deref()
+            .and_then(|list| self.resolve_new_draft(list));
+        self.footer_display_with_draft(draft.as_ref())
+    }
+
+    #[cfg(test)]
     pub(super) fn footer_command(&self) -> (String, bool) {
         let display = self.footer_display();
         (display.text, display.enabled)
     }
 
+    fn apply_query_edit(&mut self, query: String, cursor: usize) {
+        let old_mode = self.mode();
+        let old_filter = (old_mode == Mode::New).then(|| {
+            let raw = self.query.strip_prefix('+').unwrap_or("");
+            split_new_query(raw).0.to_owned()
+        });
+        let new_mode = Mode::from_query(&query);
+        let same_new_filter = old_mode == Mode::New
+            && new_mode == Mode::New
+            && old_filter.as_deref()
+                == Some(split_new_query(query.strip_prefix('+').unwrap_or("")).0);
+        self.query = query;
+        self.cursor = cursor.min(self.query.len());
+        if !same_new_filter {
+            self.selected = 0;
+            self.scroll = 0;
+        }
+        self.input_scroll = 0;
+        self.notice = None;
+    }
+
     pub(super) fn type_char(&mut self, character: char) {
         let mut query = self.query.clone();
-        query.push(character);
-        self.set_query(query);
+        let pos = self.cursor.min(query.len());
+        query.insert(pos, character);
+        self.apply_query_edit(query, pos + character.len_utf8());
     }
 
     pub(super) fn backspace(&mut self) {
         if self.query.is_empty() {
             return;
         }
+        let pos = self.cursor.min(self.query.len());
+        let prefix_len = self.mode().prefix().len();
+        // When text follows the cursor right after a mode sigil (for example `+ █ -w
+        // --from-trunk`), Backspace stops at the sigil instead of dropping out of the mode
+        // while flags remain.
+        if pos == prefix_len && self.query.len() > prefix_len {
+            return;
+        }
+        let Some(prev) = self.query[..pos].char_indices().next_back().map(|(i, _)| i) else {
+            return;
+        };
         let mut query = self.query.clone();
-        query.pop();
-        self.set_query(query);
+        query.drain(prev..pos);
+        self.apply_query_edit(query, prev);
     }
 
     fn current_checkout(&self) -> Option<PathBuf> {
@@ -1467,17 +1490,6 @@ impl PaletteState {
 
         let Some(setup) = self.launch.ready() else {
             return Vec::new();
-        };
-        let current = self.current_checkout();
-        let all_places = places(setup, current.as_deref());
-        let place = all_places
-            .get(setup.default_place(&all_places))
-            .map_or(&Place::Root, |option| &option.place);
-        let launch = |args| {
-            Some(Action {
-                args,
-                effect: Effect::Launch,
-            })
         };
         let (filter, _rest) = split_new_query(raw_query);
 
@@ -1499,7 +1511,7 @@ impl PaletteState {
                     group: None,
                     new_row: Some(NewRowRef::Pin(idx)),
                     highlight: None,
-                    action: launch(launch_args_for_combination(&row.key, place)),
+                    action: None,
                 });
             }
             for (idx, row) in setup
@@ -1523,13 +1535,10 @@ impl PaletteState {
                     group: None,
                     new_row: Some(NewRowRef::Recent(idx)),
                     highlight: None,
-                    action: launch(launch_args_for_combination(&row.key, place)),
+                    action: None,
                 });
             }
             for (idx, profile) in setup.profiles.iter().enumerate() {
-                let Ok(key) = CombinationKey::for_profile(&profile.name) else {
-                    continue;
-                };
                 entries.push(Entry {
                     id: format!("profile:{}", profile.name),
                     label: profile.name.clone(),
@@ -1540,7 +1549,7 @@ impl PaletteState {
                     group: None,
                     new_row: Some(NewRowRef::Profile(idx)),
                     highlight: None,
-                    action: launch(launch_args_for_combination(&key, place)),
+                    action: None,
                 });
             }
             return entries;
@@ -1580,7 +1589,7 @@ impl PaletteState {
                     group: None,
                     new_row: Some(row_ref),
                     highlight,
-                    action: launch(launch_args_for_combination(&row.key, place)),
+                    action: None,
                 };
                 Some((rank, entry))
             })
@@ -1600,7 +1609,6 @@ impl PaletteState {
                     MatchField::Profile(matched.field),
                     matched.matched.indices,
                 );
-                let key = CombinationKey::for_profile(&profile.name).ok()?;
                 let entry = Entry {
                     id: format!("profile:{}", profile.name),
                     label: profile.name.clone(),
@@ -1611,7 +1619,7 @@ impl PaletteState {
                     group: None,
                     new_row: Some(NewRowRef::Profile(idx)),
                     highlight,
-                    action: launch(launch_args_for_combination(&key, place)),
+                    action: None,
                 };
                 Some((rank, entry))
             })
@@ -1627,6 +1635,7 @@ impl PaletteState {
     }
 
     pub(super) fn set_query(&mut self, query: String) {
+        self.cursor = query.len();
         self.query = query;
         self.selected = 0;
         self.scroll = 0;
@@ -1767,7 +1776,13 @@ impl PaletteState {
     }
 
     pub(super) fn selected_action(&self) -> Option<Action> {
-        self.entries()
+        let entries = self.entries();
+        if self.mode() == Mode::New {
+            return self
+                .resolve_new_draft(&entries)
+                .and_then(|draft| draft.action);
+        }
+        entries
             .get(self.selected)
             .and_then(|entry| entry.action.clone())
     }

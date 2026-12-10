@@ -325,6 +325,96 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_new_filter_word,
     },
     PaletteFixture {
+        name: "new.typed",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: true,
+        build: build_new_typed,
+    },
+    PaletteFixture {
+        name: "new.typed-prompt-word",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_new_typed_prompt_word,
+    },
+    PaletteFixture {
+        name: "new.draft-pending",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_new_draft_pending,
+    },
+    PaletteFixture {
+        name: "new.draft-flag-prefix",
+        sizes: &[FixtureSize::S],
+        isolated_home: true,
+        build: build_new_draft_flag_prefix,
+    },
+    PaletteFixture {
+        name: "new.draft-flag-prefix-mid",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_new_draft_flag_prefix_mid,
+    },
+    PaletteFixture {
+        name: "new.draft-invalid",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_new_draft_invalid,
+    },
+    PaletteFixture {
+        name: "new.draft-conflict",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_new_draft_conflict,
+    },
+    PaletteFixture {
+        name: "new.draft-refused",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_new_draft_refused,
+    },
+    PaletteFixture {
+        name: "new.draft-two-words",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_new_draft_two_words,
+    },
+    PaletteFixture {
+        name: "new.model-unknown",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_new_model_unknown,
+    },
+    PaletteFixture {
+        name: "new.effort-none",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_new_effort_none,
+    },
+    PaletteFixture {
+        name: "new.effort-unchecked-miss",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_new_effort_unchecked_miss,
+    },
+    PaletteFixture {
+        name: "new.also",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_new_also,
+    },
+    PaletteFixture {
+        name: "new.new-pane-no-opener",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_new_new_pane_no_opener,
+    },
+    PaletteFixture {
+        name: "new.seed-new-worktree",
+        sizes: &[FixtureSize::S],
+        isolated_home: true,
+        build: build_new_seed_new_worktree,
+    },
+    PaletteFixture {
         name: "new.filtered",
         sizes: &[FixtureSize::L],
         isolated_home: false,
@@ -1524,6 +1614,96 @@ fn build_new_filter_word() -> PaletteState {
     state
 }
 
+fn build_new_typed() -> PaletteState {
+    let mut state = build_new_recents();
+    type_chars(&mut state, "brain --model neon --effort xhigh");
+    state
+}
+
+fn build_new_typed_prompt_word() -> PaletteState {
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brain 'fix the footer'");
+    state
+}
+
+fn build_new_draft_pending() -> PaletteState {
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brain --model");
+    state
+}
+
+fn build_new_draft_flag_prefix() -> PaletteState {
+    let mut state = build_new_recents();
+    type_chars(&mut state, "brain --mod");
+    state
+}
+
+fn build_new_draft_flag_prefix_mid() -> PaletteState {
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brain --mod neon");
+    state
+}
+
+fn build_new_draft_invalid() -> PaletteState {
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brain --modle neon");
+    state
+}
+
+fn build_new_draft_conflict() -> PaletteState {
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brain --model neon --tier senior");
+    state
+}
+
+fn build_new_draft_refused() -> PaletteState {
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brain -p 'summarize the diff'");
+    state
+}
+
+fn build_new_draft_two_words() -> PaletteState {
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brain fix the footer");
+    state
+}
+
+fn build_new_model_unknown() -> PaletteState {
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brain --model neom");
+    state
+}
+
+fn build_new_effort_none() -> PaletteState {
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brain --model gemini-pro-orchestrator");
+    state
+}
+
+fn build_new_effort_unchecked_miss() -> PaletteState {
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brain --model carbon --effort xhigh");
+    state
+}
+
+fn build_new_also() -> PaletteState {
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brain --budget 5 --existing");
+    state
+}
+
+fn build_new_new_pane_no_opener() -> PaletteState {
+    let mut state = PaletteState::new(Mode::New, None, SESSION)
+        .with_launch(places8(false, FoldedHistory::default()));
+    state.refresh(room16(), true);
+    type_chars(&mut state, "brain --new-pane");
+    state
+}
+
+fn build_new_seed_new_worktree() -> PaletteState {
+    ready_new_with(true, seed_history6())
+}
+
 fn build_new_filtered() -> PaletteState {
     let mut state = ready_new_with(false, FoldedHistory::default());
     type_chars(&mut state, "brain");
@@ -1564,7 +1744,11 @@ fn build_new_config_error() -> PaletteState {
 
 fn build_new_pinned() -> PaletteState {
     let mut state = build_new_recents();
-    type_chars(&mut state, "brain");
+    type_chars(&mut state, "brain --model neon");
+    // recent 0 (brainstormer · neon · high) -> recent 1 (brainstormer · opus · high) -> profile
+    // brainstormer.
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
     press_key(&mut state, KeyCode::Char('s'), KeyModifiers::CONTROL);
     state
 }

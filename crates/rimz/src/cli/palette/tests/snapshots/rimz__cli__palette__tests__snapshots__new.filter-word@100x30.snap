@@ -15,14 +15,14 @@ expression: buffer_text(&buffer)
                                                           │   model   neon  → antigravity    ← opus
                                                           │   effort  high
                                                           │   where   main  current checkout
+                                                          │   open    new tab
+                                                          │   mode    profile default
+                                                          │   fast    not on antigravity
+                                                          │   name    generated
                                                           │   prompt  none
                                                           │ ───────────────────────────────────────
                                                           │ 9 launches · 6 palette, 3 shell
                                                           │ last 2h ago
-                                                          │
-                                                          │
-                                                          │
-                                                          │
                                                           │
                                                           │
                                                           │

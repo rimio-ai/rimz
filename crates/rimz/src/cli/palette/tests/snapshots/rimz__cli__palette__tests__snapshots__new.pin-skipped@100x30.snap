@@ -15,15 +15,15 @@ expression: buffer_text(&buffer)
    carbon          antigravity · carbon · medium          │   model   fable
    claude          claude                                 │   effort  high
    coder           claude · fable · high                  │   where   main  current checkout
-   coder-slim      antigravity · neon · xhigh             │   prompt  none
-   codex           codex                                  │ ───────────────────────────────────────
-   conductor       antigravity · neon · high              │ ★ pinned · ~/.rimz/config.toml
-   debugger        claude · opus · high                   │ 31 launches · 24 palette, 7 shell
-   deepseek-flash  opencode · deepseek-v4.1-flash         │ last 1h ago
-   documenter      claude · opus · high                   │
-   fable           claude · fable · medium                │
-   haiku           claude · haiku · xhigh                 │
-   hydrogen        antigravity · hydrogen · xhigh         │
+   coder-slim      antigravity · neon · xhigh             │   open    new tab
+   codex           codex                                  │   mode    profile default
+   conductor       antigravity · neon · high              │   fast    profile default
+   debugger        claude · opus · high                   │   name    generated
+   deepseek-flash  opencode · deepseek-v4.1-flash         │   prompt  none
+   documenter      claude · opus · high                   │ ───────────────────────────────────────
+   fable           claude · fable · medium                │ ★ pinned · ~/.rimz/config.toml
+   haiku           claude · haiku · xhigh                 │ 31 launches · 24 palette, 7 shell
+   hydrogen        antigravity · hydrogen · xhigh         │ last 1h ago
    luna            codex · luna · xhigh                   │
    neon            antigravity · neon · high              │
    opencode        opencode                               │

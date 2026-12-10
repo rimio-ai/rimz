@@ -15,14 +15,14 @@ expression: buffer_text(&buffer)
  PROFILES                                             39  │   model   neon  → antigravity    ← opus
    antigravity     antigravity                            │   effort  high
    architect       claude · opus · xhigh                  │   where   main  current checkout
-   astra           codex · astra · high                   │   prompt  none
-   brainstormer    claude · opus · high                   │ ───────────────────────────────────────
-   carbon          antigravity · carbon · medium          │ 9 launches · 6 palette, 3 shell
-   claude          claude                                 │ last 2h ago
-   coder           claude · fable · high                  │
-   coder-slim      antigravity · neon · xhigh             │
-   codex           codex                                  │
-   conductor       antigravity · neon · high              │
+   astra           codex · astra · high                   │   open    new tab
+   brainstormer    claude · opus · high                   │   mode    profile default
+   carbon          antigravity · carbon · medium          │   fast    not on antigravity
+   claude          claude                                 │   name    generated
+   coder           claude · fable · high                  │   prompt  none
+   coder-slim      antigravity · neon · xhigh             │ ───────────────────────────────────────
+   codex           codex                                  │ 9 launches · 6 palette, 3 shell
+   conductor       antigravity · neon · high              │ last 2h ago
    debugger        claude · opus · high                   │
    deepseek-flash  opencode · deepseek-v4.1-flash         │
    documenter      claude · opus · high                   │

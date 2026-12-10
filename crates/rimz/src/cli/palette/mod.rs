@@ -2,6 +2,7 @@
 
 mod launch;
 mod model;
+mod new_draft;
 mod score;
 mod ui;
 
@@ -11,6 +12,7 @@ mod tests;
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{self, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -23,12 +25,14 @@ use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use ratatui::crossterm::terminal::{self, ClearType};
 use ratatui::crossterm::{cursor, execute};
 use rimz::RuntimePaths;
+use rimz::StatePaths;
 use rimz::agents::ModelCatalog;
 use rimz::agents::login::RoomLoginSet;
 use rimz::config::{MachineConfig, ThemeConfig, ThemeMode};
 use rimz::ids::{MuxClientId, MuxName, PaneId};
 use rimz::mux::{ClientFocusOptions, ClientView, PopupRequest};
 use rimz::sidebar::consumer::{PublishedSnapshotReader, published_frame_exists};
+use rimz::store::snapshot::SidebarSnapshot;
 use rimz::tui::{MouseCapture, Screen, TerminalModeGuard};
 use rimz::workspace::ResolvedWorkspace;
 use serde::{Deserialize, Serialize};
@@ -37,6 +41,7 @@ use super::usage::UsageError;
 use super::{Ctx, GlobalFlags};
 use launch::{FoldedHistory, LaunchDataState, LaunchSetup};
 use model::{Action, ChildOutcome, Effect, KeyOutcome, PaletteState, candidates};
+use new_draft::{PreviewEnv, PreviewWorker};
 use ui::{PaletteTheme, render};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
@@ -48,9 +53,11 @@ enum LaunchLoader {
     Idle,
     Pending {
         started: Instant,
-        rx: mpsc::Receiver<LaunchDataState>,
+        rx: mpsc::Receiver<(LaunchDataState, Option<Arc<PreviewEnv>>)>,
     },
-    Done,
+    Done {
+        preview_env: Option<Arc<PreviewEnv>>,
+    },
 }
 
 impl LaunchLoader {
@@ -62,7 +69,7 @@ impl LaunchLoader {
         &mut self,
         workspace: &ResolvedWorkspace,
         runtime_paths: &RuntimePaths,
-        workspace_record: &Path,
+        state_paths: &StatePaths,
         mux: MuxName,
         new_worktree: bool,
         state: &mut PaletteState,
@@ -72,23 +79,27 @@ impl LaunchLoader {
         }
         let workspace = workspace.clone();
         let runtime_paths = runtime_paths.clone();
-        let workspace_record = workspace_record.to_path_buf();
-        self.start_with(Instant::now(), state, move || {
-            load_launch(
-                &workspace,
-                &runtime_paths,
-                &workspace_record,
-                mux,
-                new_worktree,
-            )
+        let state_paths = state_paths.clone();
+        self.start_with_env(Instant::now(), state, move || {
+            load_launch(&workspace, &runtime_paths, &state_paths, mux, new_worktree)
         });
     }
 
+    #[cfg(test)]
     fn start_with(
         &mut self,
         started: Instant,
         state: &mut PaletteState,
         work: impl FnOnce() -> LaunchDataState + Send + 'static,
+    ) {
+        self.start_with_env(started, state, move || (work(), None));
+    }
+
+    fn start_with_env(
+        &mut self,
+        started: Instant,
+        state: &mut PaletteState,
+        work: impl FnOnce() -> (LaunchDataState, Option<Arc<PreviewEnv>>) + Send + 'static,
     ) {
         let (tx, rx) = mpsc::sync_channel(1);
         match std::thread::Builder::new()
@@ -98,7 +109,7 @@ impl LaunchLoader {
             }) {
             Ok(_) => *self = Self::Pending { started, rx },
             Err(error) => {
-                *self = Self::Done;
+                *self = Self::Done { preview_env: None };
                 state.set_launch_state(LaunchDataState::ConfigError(format!(
                     "loading machine config: {error}"
                 )));
@@ -111,13 +122,13 @@ impl LaunchLoader {
             return false;
         };
         match rx.try_recv() {
-            Ok(data) => {
-                *self = Self::Done;
+            Ok((data, preview_env)) => {
+                *self = Self::Done { preview_env };
                 state.set_launch_state(data);
                 true
             }
             Err(TryRecvError::Disconnected) => {
-                *self = Self::Done;
+                *self = Self::Done { preview_env: None };
                 state.set_launch_state(LaunchDataState::ConfigError(
                     "loading machine config: launch loader stopped unexpectedly".to_owned(),
                 ));
@@ -133,10 +144,17 @@ impl LaunchLoader {
         }
     }
 
+    fn take_preview_env(&mut self) -> Option<Arc<PreviewEnv>> {
+        match self {
+            Self::Done { preview_env } => preview_env.take(),
+            Self::Idle | Self::Pending { .. } => None,
+        }
+    }
+
     fn poll_timeout(&self, default: Duration) -> Duration {
         match self {
             Self::Pending { .. } => default.min(LAUNCH_POLL_INTERVAL),
-            Self::Idle | Self::Done => default,
+            Self::Idle | Self::Done { .. } => default,
         }
     }
 }
@@ -438,10 +456,14 @@ fn run_terminal(
         && rimz::tui::truecolor();
     let theme = PaletteTheme::resolve(&theme_config, truecolor, no_color);
     let mut state = PaletteState::new(mode, opener, &ctx.workspace.session_name);
+    if mode == Mode::New && new_worktree {
+        state.seed_new_worktree();
+    }
     let mut reader =
         PublishedSnapshotReader::new(ctx.runtime().clone(), &ctx.workspace.session_name, None);
     let last_launch = ctx.runtime().palette_last_launch_path();
     let mut launch_loader = LaunchLoader::new();
+    let mut preview_worker = PreviewWorker::new();
     let mut next_refresh = Instant::now();
     // Opening in `+` draws the empty launch frame before reading the room snapshot or waiting
     // on profiles, overlapping the first snapshot read with the launch worker.
@@ -451,15 +473,21 @@ fn run_terminal(
             launch_loader.ensure_started(
                 &ctx.workspace,
                 ctx.runtime(),
-                &ctx.store.paths().workspace_record,
+                ctx.store.paths(),
                 mux,
                 new_worktree,
                 &mut state,
             );
         }
         launch_loader.poll(Instant::now(), &mut state);
+        if let Some(env) = launch_loader.take_preview_env() {
+            preview_worker.set_env(env);
+        }
+        preview_worker.poll(&mut state);
         if !defer_first_refresh && Instant::now() >= next_refresh {
-            refresh(&mut state, &mut reader, ctx);
+            if let Some(snapshot) = refresh(&mut state, &mut reader, ctx) {
+                preview_worker.set_snapshot(Some(snapshot));
+            }
             next_refresh = Instant::now() + REFRESH_INTERVAL;
         }
         let mut page_size = 1usize;
@@ -469,13 +497,26 @@ fn run_terminal(
         })?;
         if defer_first_refresh {
             defer_first_refresh = false;
-            refresh(&mut state, &mut reader, ctx);
+            if let Some(snapshot) = refresh(&mut state, &mut reader, ctx) {
+                preview_worker.set_snapshot(Some(snapshot));
+            }
             next_refresh = Instant::now() + REFRESH_INTERVAL;
-            if launch_loader.poll(Instant::now(), &mut state) {
+            let loaded = launch_loader.poll(Instant::now(), &mut state);
+            if let Some(env) = launch_loader.take_preview_env() {
+                preview_worker.set_env(env);
+            }
+            if loaded {
                 continue;
             }
         }
-        if !event::poll(launch_loader.poll_timeout(EVENT_POLL))? {
+        if let Some(req) = state.preview_request_needed() {
+            preview_worker.request(req);
+        }
+        let mut timeout = launch_loader.poll_timeout(EVENT_POLL);
+        if preview_worker.is_busy() {
+            timeout = timeout.min(LAUNCH_POLL_INTERVAL);
+        }
+        if !event::poll(timeout)? {
             continue;
         }
         let Event::Key(key) = event::read()? else {
@@ -513,14 +554,24 @@ fn run_terminal(
     }
 }
 
-fn refresh(state: &mut PaletteState, reader: &mut PublishedSnapshotReader, ctx: &Ctx) {
+fn refresh(
+    state: &mut PaletteState,
+    reader: &mut PublishedSnapshotReader,
+    ctx: &Ctx,
+) -> Option<Arc<SidebarSnapshot>> {
     if !published_frame_exists(ctx.runtime(), &ctx.workspace.session_name) {
         state.refresh(Vec::new(), false);
-        return;
+        return None;
     }
     match reader.read_with_config(ctx.store.paths(), MachineConfig::load_settings_lenient()) {
-        Ok(snapshot) => state.refresh(candidates(&snapshot), true),
-        Err(error) => state.set_read_error(format!("reading the room: {error}")),
+        Ok(snapshot) => {
+            state.refresh(candidates(&snapshot), true);
+            Some(Arc::new(snapshot))
+        }
+        Err(error) => {
+            state.set_read_error(format!("reading the room: {error}"));
+            None
+        }
     }
 }
 
@@ -529,24 +580,37 @@ fn refresh(state: &mut PaletteState, reader: &mut PublishedSnapshotReader, ctx: 
 fn load_launch(
     workspace: &ResolvedWorkspace,
     runtime_paths: &RuntimePaths,
-    workspace_record: &Path,
+    state_paths: &StatePaths,
     mux: MuxName,
     new_worktree: bool,
-) -> LaunchDataState {
+) -> (LaunchDataState, Option<Arc<PreviewEnv>>) {
     if let Err(error) = rimz::room::require_live_mux(Some(mux), workspace) {
-        return LaunchDataState::NoLiveRoom(error.to_string());
+        return (LaunchDataState::NoLiveRoom(error.to_string()), None);
     }
     match MachineConfig::load_with_agent_spec_sources() {
-        Ok((machine, sources)) => LaunchDataState::Ready(Box::new(launch_setup(
-            &machine,
-            &sources,
-            &workspace.project_root,
-            runtime_paths,
-            workspace_record,
-            new_worktree,
-            Timestamp::now(),
-        ))),
-        Err(error) => LaunchDataState::ConfigError(format!("loading machine config: {error:#}")),
+        Ok((machine, sources)) => {
+            let machine = Arc::new(machine);
+            let setup = launch_setup(
+                &machine,
+                &sources,
+                &workspace.project_root,
+                runtime_paths,
+                &state_paths.workspace_record,
+                new_worktree,
+                Timestamp::now(),
+            );
+            let preview_env = Arc::new(PreviewEnv {
+                machine,
+                project_root: workspace.project_root.clone(),
+                runtime_paths: runtime_paths.clone(),
+                state_paths: state_paths.clone(),
+            });
+            (LaunchDataState::Ready(Box::new(setup)), Some(preview_env))
+        }
+        Err(error) => (
+            LaunchDataState::ConfigError(format!("loading machine config: {error:#}")),
+            None,
+        ),
     }
 }
 

@@ -335,10 +335,35 @@ pub(super) fn canonicalize_pin_key(
     .unwrap_or_else(|_| key.clone())
 }
 
-/// Splits a New-mode query (after `+`) into its first bare filter word and the unparsed rest.
-/// A query whose first token starts with `-` has an empty filter word.
-pub(super) fn split_new_query(raw: &str) -> (&str, &str) {
+fn strip_leading_word<'a>(input: &'a str, word: &str) -> Option<&'a str> {
+    let rest = input.strip_prefix(word)?;
+    if rest.is_empty() {
+        return Some(rest);
+    }
+    rest.chars()
+        .next()
+        .is_some_and(char::is_whitespace)
+        .then(|| rest.trim_start())
+}
+
+/// Drops an optional pasted `rimz agents launch` or `rimz agents` command prefix before splitting
+/// the New-mode query into its filter word and unparsed flag rest.
+fn strip_launch_prefix(raw: &str) -> &str {
     let trimmed = raw.trim_start();
+    let Some(after_rimz) = strip_leading_word(trimmed, "rimz") else {
+        return trimmed;
+    };
+    let Some(after_agents) = strip_leading_word(after_rimz, "agents") else {
+        return trimmed;
+    };
+    strip_leading_word(after_agents, "launch").unwrap_or(after_agents)
+}
+
+/// Splits a New-mode query (after `+`) into its first bare filter word and the unparsed rest.
+/// A pasted `rimz agents [launch]` prefix is dropped first; a query whose first token starts with
+/// `-` has an empty filter word.
+pub(super) fn split_new_query(raw: &str) -> (&str, &str) {
+    let trimmed = strip_launch_prefix(raw);
     if trimmed.is_empty() || trimmed.starts_with('-') {
         return ("", trimmed);
     }
@@ -363,9 +388,6 @@ pub(super) struct RecentDisplay {
     pub(super) extras: Vec<RecentExtra>,
     pub(super) provider: String,
     pub(super) brand_key: Option<String>,
-    pub(super) switches_provider: bool,
-    pub(super) replaces_model: Option<String>,
-    pub(super) replaces_effort: Option<String>,
 }
 
 impl RecentDisplay {
@@ -401,15 +423,6 @@ pub(super) fn recent_display(
         (profile_model.into_owned(), false)
     };
 
-    let replaces_model = model_differs.then(|| {
-        let base = profile.display_model(catalog);
-        if base.is_empty() {
-            "default".to_owned()
-        } else {
-            base.into_owned()
-        }
-    });
-
     let effort = if let Some(explicit) = key.effort() {
         explicit.to_owned()
     } else if let Some(explicit_model) = key.model().filter(|_| model_differs) {
@@ -425,17 +438,6 @@ pub(super) fn recent_display(
     } else {
         profile.effort.clone()
     };
-
-    let replaces_effort = key
-        .effort()
-        .is_some_and(|explicit| explicit != profile.effort)
-        .then(|| {
-            if profile.effort.is_empty() {
-                "default".to_owned()
-            } else {
-                profile.effort.clone()
-            }
-        });
 
     let mut extras = Vec::new();
     if let Some(fast) = key.fast() {
@@ -465,29 +467,27 @@ pub(super) fn recent_display(
     }
 
     let profile_kind = profile.brand_key().unwrap_or(&profile.kind);
-    let (provider, switches_provider) = if let Some(harness) = key.harness() {
-        let kind = rimz::agents::find_runtime(harness).map_or(harness, |rt| rt.kind());
-        (kind.to_owned(), kind != profile_kind)
+    let provider = if let Some(harness) = key.harness() {
+        rimz::agents::find_runtime(harness)
+            .map_or(harness, |rt| rt.kind())
+            .to_owned()
     } else if key.tier().is_some() {
-        (profile_kind.to_owned(), false)
+        profile_kind.to_owned()
     } else if let Some(explicit_model) = key.model() {
         if let Some(runtime) = profile.brand_key().and_then(rimz::agents::find_runtime)
             && let Some(switched) = ModelCatalog::switches_provider(runtime, explicit_model)
         {
-            (switched.to_owned(), true)
+            switched.to_owned()
         } else if !profile_kind.is_empty() {
-            (profile_kind.to_owned(), false)
+            profile_kind.to_owned()
         } else {
-            (
-                catalog
-                    .describe(explicit_model)
-                    .provider
-                    .unwrap_or_default(),
-                false,
-            )
+            catalog
+                .describe(explicit_model)
+                .provider
+                .unwrap_or_default()
         }
     } else {
-        (profile_kind.to_owned(), false)
+        profile_kind.to_owned()
     };
 
     let brand_key = (!provider.is_empty() && provider != "command").then(|| provider.clone());
@@ -498,9 +498,6 @@ pub(super) fn recent_display(
         extras,
         provider,
         brand_key,
-        switches_provider,
-        replaces_model,
-        replaces_effort,
     }
 }
 
@@ -562,14 +559,6 @@ pub(super) struct LaunchSetup {
 impl LaunchSetup {
     pub(super) fn profile(&self, name: &str) -> Option<&Profile> {
         self.profiles.iter().find(|profile| profile.name == name)
-    }
-
-    /// Default checkout index: the new tree under `--new-worktree`, else the current checkout.
-    pub(super) fn default_place(&self, places: &[PlaceOption]) -> usize {
-        places
-            .iter()
-            .position(|option| self.new_worktree && option.place == Place::New)
-            .unwrap_or(0)
     }
 }
 

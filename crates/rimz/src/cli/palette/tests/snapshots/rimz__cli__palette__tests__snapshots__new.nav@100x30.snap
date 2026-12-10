@@ -15,15 +15,15 @@ expression: buffer_text(&buffer)
  PROFILES                                             39  │   model   fable
    antigravity     antigravity                            │   effort  high
    architect       claude · opus · xhigh                  │   where   main  current checkout
-   astra           codex · astra · high                   │   prompt  none
-   brainstormer    claude · opus · high                   │ ───────────────────────────────────────
-   carbon          antigravity · carbon · medium          │ ★ pinned · ~/.rimz/config.toml
-   claude          claude                                 │ 31 launches · 24 palette, 7 shell
-   coder           claude · fable · high                  │ last 1h ago
-   coder-slim      antigravity · neon · xhigh             │
-   codex           codex                                  │
-   conductor       antigravity · neon · high              │
-   debugger        claude · opus · high                   │
+   astra           codex · astra · high                   │   open    new tab
+   brainstormer    claude · opus · high                   │   mode    profile default
+   carbon          antigravity · carbon · medium          │   fast    profile default
+   claude          claude                                 │   name    generated
+   coder           claude · fable · high                  │   prompt  none
+   coder-slim      antigravity · neon · xhigh             │ ───────────────────────────────────────
+   codex           codex                                  │ ★ pinned · ~/.rimz/config.toml
+   conductor       antigravity · neon · high              │ 31 launches · 24 palette, 7 shell
+   debugger        claude · opus · high                   │ last 1h ago
    deepseek-flash  opencode · deepseek-v4.1-flash         │
    documenter      claude · opus · high                   │
    fable           claude · fable · medium                │
