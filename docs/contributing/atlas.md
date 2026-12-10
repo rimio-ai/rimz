@@ -106,7 +106,7 @@ The header names the index, selectors, and whether a requested document exists i
 
 Local symbols are omitted; a document-only query counts D's locals under `unlisted.locals`, and a `--symbol` query, which can never select one, reports 0. Selected occurrences without a line are counted under `unlisted.no_line`. Roles decode all seven SCIP bits; rust-analyzer currently sets only `definition`, with plain references carrying no bits (`[]` in JSON, `reference` in Markdown). Enclosing functions come from atlas's source syntax, not SCIP's unreliable enclosing ranges; non-production sources and files that fail to parse have no enclosing function.
 
-The verb is read-only apart from the [index cache](#index-cache) and a requested `--out`: a miss builds the current tree's index, while a hit refreshes its timestamp and participates in keeping the two newest indexes. It does not accept a foreign index or base revision.
+The verb is read-only apart from the [index cache](#index-cache) and a requested `--out`: a miss builds the current tree's index, while a hit refreshes its timestamp and participates in keeping the four newest indexes. It does not accept a foreign index or base revision.
 
 ## Output flags
 
@@ -118,7 +118,7 @@ cargo xtask atlas inspect --module crates/rimz/src/store --json --section verdic
 
 ## Index cache
 
-`inspect`, `index`, `diff`, and `survey --indexed` read a rust-analyzer SCIP index of the whole workspace, cached under `target/atlas/index-<key>.scip` where the key hashes every Rust source, workspace `Cargo.toml` manifests, `Cargo.lock`, and the `rust-analyzer --version` string. The first run after any of those inputs changes generates it, which takes several minutes and says so on stderr, so an agent runs a cold one under `rimz shell` rather than in the foreground; later runs on the same tree reuse it and print `atlas: reusing cached SCIP index <key>` on stderr. `diff` indexes `--base` in a temporary checkout under the same cache, so its first run generates twice. `atlas` runs under xtask's 45-minute budget, which covers a cold `diff` (two exports, about 24 minutes on a loaded host); raise `RIMZ_XTASK_TIMEOUT` only when a host needs longer. The two newest indexes are kept. Default `survey` and `conform` never build one.
+`inspect`, `index`, `diff` (exploratory runs and `--expect` contracts with `[[assembly]]` rows), and `survey --indexed` read a rust-analyzer SCIP index of the whole workspace, cached under `target/atlas/index-<key>.scip` where the key hashes every Rust source, workspace `Cargo.toml` manifests, `Cargo.lock`, and the `rust-analyzer --version` string. The first run after any of those inputs changes generates it, which takes several minutes and says so on stderr, so an agent runs a cold one under `rimz shell` rather than in the foreground; later runs on the same tree reuse it and print `atlas: reusing cached SCIP index <key>` on stderr. `diff` indexes `--base` in a temporary checkout under the same cache before the working tree, so its first run generates twice. `atlas` runs under xtask's 45-minute budget, which covers a cold `diff` (two exports, about 24 minutes on a loaded host); raise `RIMZ_XTASK_TIMEOUT` only when a host needs longer. The four newest indexes are kept. Default `survey`, `conform`, and `diff --expect` contracts without `[[assembly]]` rows never build one.
 
 ## Pass contract v2
 
