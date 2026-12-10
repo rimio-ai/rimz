@@ -278,7 +278,7 @@ surface-budget = 77
 
 [[module]]
 path = "crates/rimz/src/launcher"
-surface-budget = 247
+surface-budget = 252
 
 [[module]]
 path = "crates/rimz/src/main.rs"

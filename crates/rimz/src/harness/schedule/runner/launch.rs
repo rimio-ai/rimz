@@ -16,6 +16,7 @@ impl Fire<'_> {
         &mut self,
         launch: &mut Launch,
         before_launch: &mut dyn FnMut(&Path) -> Result<()>,
+        notify_disabled: &mut dyn FnMut(&str, &Path, u32),
     ) -> Result<TaskFirePlan> {
         if let Some(plan) = self.before_lease()? {
             return Ok(plan);
@@ -34,7 +35,7 @@ impl Fire<'_> {
             return Ok(TaskFirePlan::Done(self.record_hand_started(&run)));
         }
         let trigger = self.effect_prompt(String::new());
-        let (fire, displaced) = self.open_fire()?;
+        let (fire, displaced) = self.open_fire(notify_disabled)?;
         let checkout = self.fire_dir();
         let start = workflow.then(|| self.starter(&fire, &trigger));
         let booked_by = self.entry.booked_by.clone();

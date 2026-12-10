@@ -16,7 +16,7 @@ This page owns the push path: who decides a notification, who delivers it on eac
 | [`osc.rs`](../../../crates/rimz/src/osc.rs) | OSC 777 and BEL bytes, the tmux DCS wrap, and the terminal-local variant for processes outside a sidebar pane |
 | [`config/notifications.rs`](../../../crates/rimz/src/config/notifications.rs) | `NotificationsPrefs`, `NotificationKind`, handler conditions, template rendering and validation |
 | [`diag/notify.rs`](../../../crates/rimz/src/diag/notify.rs) | The `audit/notify.log.jsonl` record schema |
-| [`cli/remote/supervisor.rs`](../../../crates/rimz/src/cli/remote/supervisor.rs), [`cli/loop_cmd/run.rs`](../../../crates/rimz/src/cli/loop_cmd/run.rs), [`cli/room_notice.rs`](../../../crates/rimz/src/cli/room_notice.rs), [`cli/sidebar.rs`](../../../crates/rimz/src/cli/sidebar.rs) | The CLI emitters: remote link alerts, `loop_disabled`, and `notify-test`; `room_notice.rs` sends the two room notices that name no agent |
+| [`cli/remote/supervisor.rs`](../../../crates/rimz/src/cli/remote/supervisor.rs), [`cli/loop_cmd/run.rs`](../../../crates/rimz/src/cli/loop_cmd/run.rs), [`launcher/task_fire.rs`](../../../crates/rimz/src/launcher/task_fire.rs), [`cli/sidebar.rs`](../../../crates/rimz/src/cli/sidebar.rs) | The CLI emitters: remote link alerts, `loop_disabled`, and `notify-test`; `room_notice.rs` sends the two room notices that name no agent |
 
 ## Channels
 

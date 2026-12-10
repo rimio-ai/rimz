@@ -44,7 +44,6 @@ mod remote;
 mod render;
 mod reset;
 mod room;
-mod room_notice;
 mod select;
 mod send;
 mod sessions;
@@ -367,7 +366,7 @@ fn is_passthrough_launch(cmd: &clap::Command) -> bool {
 
 /// Entry point used by `main.rs`.
 pub(super) fn dispatch(preparsed: Option<Cli>) -> Result<()> {
-    loop_cmd::register_loop_notices();
+    loop_cmd::register_project_task_auto_approve_check();
     reject_removed_top_level_tokens()?;
     let preparsed = preparsed
         .map(|cli| ("hooks".to_owned(), cli))

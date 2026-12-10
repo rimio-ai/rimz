@@ -101,12 +101,8 @@ pub(super) fn run_one(
     // before the fire decides, so it reads the strikes, the consumed `--until` row and the launch
     // memory they leave.
     if let Some(task) = catalog.for_run(name)
-        && (rimz::harness::schedule::run_log::collect_task_runs(
-            &task.entry().resolved_root(),
-            name,
-        ) | (rimz::harness::schedule::run_log::settle_open_fires(
-            &task.entry().resolved_root(),
-        ) > 0))
+        && (rimz::launcher::task_fire::collect_task_runs(&task.entry().resolved_root(), name)
+            | (rimz::launcher::task_fire::settle_open_fires(&task.entry().resolved_root()) > 0))
     {
         catalog = task_catalog(globals)?;
     }
@@ -216,7 +212,7 @@ pub(super) fn run_one(
             return record_task_error(&mut fire, name, &entry, error).map(|_| ());
         }
     }
-    let plan = fire.prepare(&mut |root| {
+    let plan = rimz::launcher::task_fire::prepare(&mut fire, &mut |root| {
         // A command's room is born here, so its birth keeps the fire's shell persistence; a
         // launch in the command then finds it open.
         if matches!(action, TaskAction::Deliver(_)) {
@@ -384,20 +380,8 @@ pub(super) fn handle_run_transition(name: &str, root: &Path, transition: RunTran
             ui::out(),
             "loop `{name}`: disabled after {strikes} consecutive failed fires; enable with `rimz loop enable {name}`"
         );
-        notify_loop_disabled(name, root, strikes);
+        rimz::launcher::task_fire::notify_loop_disabled(name, root, strikes);
     }
-}
-
-/// The strike-out notice: a desktop notification and a sidebar toast.
-pub(super) fn notify_loop_disabled(name: &str, root: &Path, count: u32) {
-    super::super::room_notice::send(
-        root,
-        rimz::sidebar::notify::NotificationKind::LoopDisabled,
-        format!("RimZ: loop {name} disabled"),
-        format!(
-            "{count} consecutive failed fires; inspect with `rimz loop show {name}`, enable with `rimz loop enable {name}`"
-        ),
-    );
 }
 
 fn present_finished(

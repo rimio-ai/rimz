@@ -398,13 +398,10 @@ fn resolve_caller_workspace() -> Result<rimz::ResolvedWorkspace> {
         .with_context(|| format!("resolving the caller's checkout `{checkout}`"))
 }
 
-/// Let a run report from any process send the strike-out notice, and a shell fire start its
-/// command's run.
-pub(super) fn register_loop_notices() {
-    rimz::harness::schedule::run_log::on_loop_disabled(run_tasks::notify_loop_disabled);
-    rimz::harness::schedule::shell_task::on_task_command(
-        rimz::launcher::workflow_start::start_task_command,
-    );
+/// Register the one CLI-to-library callback that stays at dispatch: project task validation in
+/// `config::effective` parses persisted raw task tails with the binary's clap grammar
+/// (`cli::try_parse_cli_from`), which lives only in the binary crate.
+pub(super) fn register_project_task_auto_approve_check() {
     rimz::config::effective::on_project_task_auto_approve_check(
         crate::cli::loop_launch::task_entry_uses_auto_approve,
     );
@@ -483,7 +480,7 @@ pub fn run(args: LoopArgs, globals: &GlobalFlags) -> Result<()> {
         LoopSubcmd::Run(args) => run_tasks::run_one(args, LoopRunMode::Scheduled, None, globals),
         LoopSubcmd::Settle => {
             if let Some(root) = project_root_for_globals(globals) {
-                rimz::harness::schedule::run_log::settle_open_fires(&root);
+                rimz::launcher::task_fire::settle_open_fires(&root);
             }
             Ok(())
         }

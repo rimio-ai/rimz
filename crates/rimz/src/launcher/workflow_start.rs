@@ -691,7 +691,7 @@ const TASK_COMMAND: &str = include_str!("task_command.js");
 
 /// Start the run of a shell loop task's fire, which `start` names: the built-in script of its
 /// one command, in its checkout, then wake it.
-pub fn start_task_command(
+pub(crate) fn start_task_command(
     start: &crate::harness::schedule::shell_task::TaskCommand,
 ) -> Result<WorkflowRunId> {
     let id = WorkflowRunId::new();
@@ -749,7 +749,11 @@ fn try_deliver(state: &StatePaths, id: &WorkflowRunId) -> Result<()> {
             let guard = crate::disk::lock::WorkspaceLock::acquire(&state.workspace_lock)?;
             engine::strike_report(state, id, &guard).map(drop)
         }
-        Starter::Task { .. } => crate::harness::schedule::run_log::collect_script_run(state, id),
+        Starter::Task { .. } => crate::harness::schedule::run_log::collect_script_run(
+            state,
+            id,
+            &mut super::task_fire::notify_loop_disabled,
+        ),
     }
 }
 
