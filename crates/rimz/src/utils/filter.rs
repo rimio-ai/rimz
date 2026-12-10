@@ -9,7 +9,7 @@ use winnow::{ModalResult, Parser};
 
 /// A comparison operator; `=` and `!=` take a value list, the rest one value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Op {
+pub(crate) enum Op {
     Eq,
     Ne,
     Gt,
@@ -31,11 +31,11 @@ impl Op {
         .parse_next(input)
     }
 
-    pub const fn ordered(self) -> bool {
+    pub(crate) const fn ordered(self) -> bool {
         matches!(self, Self::Gt | Self::Ge | Self::Lt | Self::Le)
     }
 
-    pub fn compares<T: PartialOrd>(self, have: T, want: T) -> bool {
+    pub(crate) fn compares<T: PartialOrd>(self, have: T, want: T) -> bool {
         match self {
             Self::Eq => have == want,
             Self::Ne => have != want,
@@ -47,7 +47,7 @@ impl Op {
     }
 
     /// `=` holds when any value passes `test`, `!=` when none does.
-    pub fn holds<V>(self, values: &[V], test: impl Fn(&V) -> bool) -> bool {
+    pub(crate) fn holds<V>(self, values: &[V], test: impl Fn(&V) -> bool) -> bool {
         let any = values.iter().any(test);
         if self == Self::Ne { !any } else { any }
     }
@@ -57,7 +57,7 @@ impl Op {
 /// words. Quoting makes `"none"` plain text; a quoted `"*"` is text too, which
 /// a field that matches through [`glob()`] still reads as a wildcard.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Word {
+pub(crate) enum Word {
     Any,
     None,
     Text(String),
@@ -65,11 +65,11 @@ pub enum Word {
 
 /// One lexed term: its text as written, the field name, operator and values.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Term<'a> {
-    pub text: &'a str,
-    pub field: &'a str,
-    pub op: Op,
-    pub values: Vec<Word>,
+pub(crate) struct Term<'a> {
+    pub(crate) text: &'a str,
+    pub(crate) field: &'a str,
+    pub(crate) op: Op,
+    pub(crate) values: Vec<Word>,
 }
 
 /// A term the grammar refuses before any field table reads it.
@@ -89,7 +89,7 @@ pub enum TermError {
 
 /// The next term of `input` past any leading whitespace, or `None` at its end.
 /// A field name is ASCII letters, digits, `_` and `-`.
-pub fn next_term<'a>(input: &mut &'a str) -> Option<Result<Term<'a>, TermError>> {
+pub(crate) fn next_term<'a>(input: &mut &'a str) -> Option<Result<Term<'a>, TermError>> {
     *input = input.trim_start();
     (!input.is_empty()).then(|| lex_term(input))
 }
@@ -153,7 +153,7 @@ fn lex_value(input: &mut &str, term: &str) -> Result<Word, TermError> {
 }
 
 /// Whole-text match where each `*` stands for any run of characters.
-pub fn glob(pattern: &str, text: &str) -> bool {
+pub(crate) fn glob(pattern: &str, text: &str) -> bool {
     let mut parts = pattern.split('*');
     let Some(rest) = text.strip_prefix(parts.next().unwrap_or_default()) else {
         return false;

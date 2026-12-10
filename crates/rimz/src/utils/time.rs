@@ -271,7 +271,7 @@ pub enum TimeInputErr {
     InvalidClockTime { value: String },
 }
 
-pub type Result<T> = std::result::Result<T, TimeInputErr>;
+pub(crate) type Result<T> = std::result::Result<T, TimeInputErr>;
 
 /// Parse `<n><unit>` against the units accepted by one input boundary.
 pub fn parse_duration_units(raw: &str, allowed: &[DurationUnit]) -> Result<Duration> {
