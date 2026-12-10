@@ -123,7 +123,7 @@ The `+` mode is a single screen: a list on the left, a live launch form derived 
 
 ### List, recents, pins, and filtering
 
-New mode groups rows under `RECENT` and `PROFILES` headers with content aligned at column 3 (leaving column 1 for `★` on pins and `✓` in pickers) and each header's row count right-aligned. When a filter matches a profile name exactly, that profile's exact recents and profile row appear first, so `RECENT` and `PROFILES` headers repeat for fuzzy matches below them:
+New mode groups rows under `RECENT` and `PROFILES` headers with content aligned at column 3 (leaving column 1 for `★` on pins and `✓` in pickers) and row counts right-aligned on the headers when more than one header shows. When a filter matches a profile name exactly, that profile's exact recents and profile row appear first, so `RECENT` and `PROFILES` headers repeat for fuzzy matches below them:
 
 - **`RECENT`** lists pinned combinations from `[[palette.pins]]` in config order marked with `★`, followed by the top 5 unpinned combinations by frecency when the filter word is empty (or every matching recent while filtering). Each row shows `<profile> · <model> · <effort>` (plus non-default `fast`, `mode`, or `harness` tokens) on the left and provider, launch count (`×N`), and short age on the right (dropping age, then count on narrow panes). Unambiguous model aliases from the catalog fold into one row at read time, summing launch counts and origin breakdowns and keeping the newest timestamp; an alias shared by two catalog entries is left unfolded.
 - **`PROFILES`** lists standalone profiles (`rimz agents profiles`, excluding team roles) with `<kind> · <catalog model> · <effort>` (or a framed description excerpt when a match wins on description).
