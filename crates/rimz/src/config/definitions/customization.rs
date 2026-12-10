@@ -358,11 +358,7 @@ impl<'a> PackOverride<'a> {
         }
         impl frontmatter::Frontmatter for Description {}
         let description: Description = frontmatter::parse(&self.item.path, yaml)?;
-        frontmatter::description(
-            &self.item.path,
-            description.description.as_deref(),
-            frontmatter::KeySyntax::Yaml,
-        )?;
+        frontmatter::description(&self.item.path, description.description.as_deref())?;
         let mut entries = vec![
             ("extends".to_owned(), serde_json::json!(self.key())),
             (

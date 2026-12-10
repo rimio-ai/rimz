@@ -11,7 +11,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::str::FromStr;
 
 use crate::agents::PermissionMode;
@@ -250,7 +250,9 @@ impl TuningSource {
 impl std::fmt::Display for TuningSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Profile(name) => write!(f, "profile {name}"),
+            Self::Profile(name) => {
+                write!(f, "profile {}", crate::config::display_profile_name(name))
+            }
             Self::Role(role) => write!(f, "role {role}"),
             Self::KindBase(kind) => write!(f, "harness base {kind}"),
             Self::BuiltInKindBase(kind) => write!(f, "built-in harness base {kind}"),
@@ -683,7 +685,7 @@ pub enum LayoutErr {
     #[error("{0}")]
     UnknownSpec(Box<UnknownSpec>),
     #[error(
-        "profile `{name}` is defined under [{defined_in}.profiles], but {command} resolves [{expected_in}.profiles]; {}move or copy the profile to the expected section",
+        "profile `{name}` is defined in `{defined_in}/`, but {command} resolves `{expected_in}/`; {}move or copy the definition to `{expected_in}/`",
         subagent_profile_hint(.name, *.names_flag)
     )]
     ProfileWrongDoorway {
@@ -844,30 +846,6 @@ pub enum LayoutErr {
     #[error("profile `{profile}` references unknown base `{base}`")]
     UnknownProfileBase { profile: String, base: String },
     #[error(
-        "repo profile `{profile}` references machine-only profile `{base}`; repo profiles may inherit only repo profiles or built-in agent kinds"
-    )]
-    RepoProfileEscapesTrust { profile: String, base: String },
-    #[error(
-        "repo profile `{profile}` sets isolation; declare it in ~/.rimz/agents/<name>.md or pass --isolation"
-    )]
-    RepoProfileSetsIsolation { profile: String },
-    #[error(
-        "repo profile `{profile}` sets mode `auto-approve`; declare it in ~/.rimz/agents/<name>.md or pass --auto-approve"
-    )]
-    RepoProfileSetsAutoApprove { profile: String },
-    #[error(
-        "repo subagent profile `{profile}` sets mode `auto-approve`; declare it in ~/.rimz/subagents/<name>.md or pass --auto-approve"
-    )]
-    RepoSubagentProfileSetsAutoApprove { profile: String },
-    #[error(
-        "repo team `{team}` role `{role}` sets mode `auto-approve`; declare it in a local profile or pass --auto-approve"
-    )]
-    RepoTeamRoleSetsAutoApprove { team: String, role: String },
-    #[error(
-        "repo team `{team}` layout cell `{cell}` sets `auto-approve`; declare it in a local profile or pass --auto-approve"
-    )]
-    RepoTeamLayoutSetsAutoApprove { team: String, cell: String },
-    #[error(
         "invalid profile name `{name}`; profiles cannot be empty or contain whitespace, `,`, `+`, `/`, `(`, or `)`"
     )]
     InvalidProfileName { name: String },
@@ -906,7 +884,7 @@ pub enum LayoutErr {
     #[error("command name `{name}` is reserved for `rimz agents`")]
     ReservedCommandName { name: String },
     #[error(
-        "`[subagents.profiles.{profile}]` sets `subagents`, but a subagent cannot launch; remove the field"
+        "subagent profile `{profile}` sets `subagents`, but a subagent cannot launch; remove the field"
     )]
     SubagentAllowlistOnSubagentProfile { profile: String },
     #[error(
@@ -933,65 +911,6 @@ pub enum LayoutErr {
 
 pub(crate) type Result<T> = std::result::Result<T, LayoutErr>;
 
-/// Resolve agent prompt files against the directory of the config source that
-/// declared them. `~` expands to the home directory and a relative path roots
-/// at that source directory, not the agent's launch cwd. Call this before
-/// combining config sources so a drop-in `team.toml` keeps paths relative to
-/// its own directory. Pure — the file's existence is checked at the launch
-/// entry point, so a moved prompt never breaks an unrelated config read.
-pub(crate) fn resolve_prompt_paths(
-    profiles: &mut ProfilesConfig,
-    teams: &mut TeamsConfig,
-    source_dir: &Path,
-) {
-    resolve_profile_prompt_paths(profiles, source_dir);
-    for team in teams.0.values_mut() {
-        for binding in &mut team.roles {
-            if let Some(crate::config::PromptSource::File(path)) =
-                binding.system_prompt_file.as_mut()
-            {
-                *path = resolve_prompt_path(path, source_dir);
-            }
-            for source in &mut binding.append_system_prompt_files {
-                if let crate::config::PromptSource::File(path) = source {
-                    *path = resolve_prompt_path(path, source_dir);
-                }
-            }
-        }
-        if let Some(path) = team.consensus_file.as_mut() {
-            *path = resolve_prompt_path(path, source_dir);
-        }
-        for source in &mut team.append_system_prompt_files {
-            if let crate::config::PromptSource::File(path) = source {
-                *path = resolve_prompt_path(path, source_dir);
-            }
-        }
-    }
-}
-
-/// Resolve prompt files declared by profiles against their config source.
-pub(crate) fn resolve_profile_prompt_paths(profiles: &mut ProfilesConfig, source_dir: &Path) {
-    for profile in profiles.0.values_mut() {
-        if let Some(crate::config::PromptSource::File(path)) = profile.system_prompt_file.as_mut() {
-            *path = resolve_prompt_path(path, source_dir);
-        }
-        for source in &mut profile.append_system_prompt_files {
-            if let crate::config::PromptSource::File(path) = source {
-                *path = resolve_prompt_path(path, source_dir);
-            }
-        }
-    }
-}
-
-fn resolve_prompt_path(path: &Path, config_dir: &Path) -> PathBuf {
-    let expanded = crate::agents::transcript_fs::expand_tilde(&path.to_string_lossy());
-    if expanded.is_absolute() {
-        expanded
-    } else {
-        config_dir.join(expanded)
-    }
-}
-
 pub(crate) fn validate_config(
     profiles: &ProfilesConfig,
     commands: &CommandsConfig,
@@ -1000,44 +919,6 @@ pub(crate) fn validate_config(
     validate_profile_namespace(profiles, commands, teams)?;
     for (name, team) in &teams.0 {
         validate_team(name, team, profiles, commands)?;
-    }
-    Ok(())
-}
-
-/// Validate team structure that does not depend on resolving seat profiles.
-pub(crate) fn validate_team_structure(
-    name: &str,
-    team: &Team,
-    declared_profiles: &ProfilesConfig,
-    commands: &CommandsConfig,
-) -> Result<()> {
-    validate_team_names(std::iter::once(name))?;
-    if is_cell_word(name, declared_profiles, commands) {
-        return Err(LayoutErr::ReservedTeamName(name.to_owned()));
-    }
-    validate_team_header(name, team)?;
-    if let Some(raw) = team.layout.as_deref() {
-        let structure = parse_layout_structure(raw)?;
-        let mut placements: BTreeMap<&str, usize> = team
-            .roles
-            .iter()
-            .map(|binding| (binding.role.as_str(), 0usize))
-            .collect();
-        for cell_name in structure.cells() {
-            if let Some(count) = placements.get_mut(cell_name) {
-                *count += 1;
-                continue;
-            }
-            if !is_cell_word(cell_name, declared_profiles, commands)
-                && path_command_cell(cell_name).is_none()
-            {
-                return Err(LayoutErr::UnknownRoleInLayout {
-                    team: name.to_owned(),
-                    role: cell_name.to_owned(),
-                });
-            }
-        }
-        check_role_placements(name, placements)?;
     }
     Ok(())
 }
@@ -1085,6 +966,31 @@ pub(crate) fn validate_team_name(
 ) -> Result<()> {
     validate_team_names(std::iter::once(name))?;
     if is_cell_word(name, profiles, commands) {
+        return Err(LayoutErr::ReservedTeamName(name.to_owned()));
+    }
+    Ok(())
+}
+
+/// The name check a repository team must pass: never collide with a machine command, `"term"`,
+/// a provider runtime, a virtual agent shape, or a repository profile (`~<name>`). A repository
+/// team may shadow a machine profile of the same bare name.
+pub(crate) fn validate_repo_team_name(
+    name: &str,
+    profiles: &ProfilesConfig,
+    subagents: &ProfilesConfig,
+    commands: &CommandsConfig,
+) -> Result<()> {
+    validate_team_names(std::iter::once(name))?;
+    let repo_key = crate::config::repo_profile_key(name);
+    if commands.0.contains_key(name)
+        || profiles.0.contains_key(&repo_key)
+        || profiles.failed(&repo_key).is_some()
+        || subagents.0.contains_key(&repo_key)
+        || subagents.failed(&repo_key).is_some()
+        || name == "term"
+        || crate::agents::find_runtime(name).is_some()
+        || virtual_agent_shape(name)
+    {
         return Err(LayoutErr::ReservedTeamName(name.to_owned()));
     }
     Ok(())
@@ -1199,7 +1105,8 @@ pub(super) fn spec_team<'a>(spec: &'a str, teams: &TeamsConfig) -> Option<&'a st
     if teams.0.contains_key(spec) {
         return Some(spec);
     }
-    let (team, _) = spec.split_once('.')?;
+    let bare = crate::config::split_repo_profile(spec).unwrap_or(spec);
+    let (team, _) = bare.split_once('.')?;
     teams.0.contains_key(team).then_some(team)
 }
 
@@ -1336,7 +1243,11 @@ pub(super) fn resolve_spec_in_scope(
         }
         return resolve_team_with_selection(raw, teams, team_profiles, commands, selection);
     }
-    if let Some((team, role)) = teams.role_spec(raw) {
+    if let Some((team, role)) = teams.role_spec(raw).or_else(|| {
+        crate::config::split_repo_profile(raw)
+            .and_then(|bare| teams.role_spec(bare))
+            .filter(|(team, _)| teams.0.get(*team).is_some_and(Team::is_repo))
+    }) {
         return resolve_team_role(team, role, teams, team_profiles, commands, selection);
     }
     if is_inline_spec(raw, profiles, commands) {
@@ -1433,7 +1344,13 @@ pub fn prompt_leader(layout: &LayoutSpec) -> Result<usize> {
 }
 
 fn prompt_leader_token(cell: &AgentCell) -> Option<&str> {
-    Some(cell.launch.profile.as_deref().unwrap_or(cell.kind.as_str()))
+    Some(
+        cell.launch
+            .profile
+            .as_deref()
+            .map(crate::config::display_profile_name)
+            .unwrap_or(cell.kind.as_str()),
+    )
 }
 
 /// A layout word's token as written: the profile of the cell it builds, else its kind, read with
@@ -1475,6 +1392,7 @@ pub(crate) fn default_role_leader<'a>(
 /// first declared role when no layout is written or none of its cells parse as a role), or for a
 /// roleless team the first agent cell's [`written_token`]. Returns `Ok(None)` when a team has
 /// neither roles nor an agent cell in its layout.
+#[cfg(test)]
 pub(crate) fn default_team_leader(
     roles: &[RoleBinding],
     layout: Option<&str>,
@@ -1511,7 +1429,14 @@ fn mark_team_leader(
         // `validate_team_header` refuses a team with neither roles nor a layout.
         parse_layout_structure(team.layout.as_deref().unwrap_or_default())?
             .cells()
-            .map(|word| Ok(written_token(word, profiles, commands)?.as_deref() == Some(leader)))
+            .map(|word| {
+                let target = if team.is_repo() {
+                    qualify_repo_layout_cell(word, profiles, commands)
+                } else {
+                    Cow::Borrowed(word)
+                };
+                Ok(written_token(target.as_ref(), profiles, commands)?.as_deref() == Some(leader))
+            })
             .collect::<Result<Vec<_>>>()?
     } else {
         layout
@@ -1676,25 +1601,42 @@ fn compile_team(
     })
 }
 
-fn qualify_repo_layout_cell<'a>(cell_name: &'a str, profiles: &ProfilesConfig) -> Cow<'a, str> {
-    let claims = |key: &str| profiles.0.contains_key(key) || profiles.failed(key).is_some();
-    if let Cow::Owned(qualified) = crate::config::resolve_profile_name(
-        crate::config::ProfileReferrer::Repo,
-        cell_name,
-        false,
-        claims,
-    ) {
-        return Cow::Owned(qualified);
+fn qualify_repo_layout_cell<'a>(
+    cell_name: &'a str,
+    profiles: &ProfilesConfig,
+    commands: &CommandsConfig,
+) -> Cow<'a, str> {
+    if commands.0.contains_key(cell_name) {
+        return Cow::Borrowed(cell_name);
     }
-    if let Some(base) = fast_suffix_base(cell_name)
-        && let Cow::Owned(qualified) = crate::config::resolve_profile_name(
+    let claims = |key: &str| profiles.0.contains_key(key) || profiles.failed(key).is_some();
+    let qualify_word = |word: &str| -> Option<String> {
+        if let Cow::Owned(qualified) = crate::config::resolve_profile_name(
+            crate::config::ProfileReferrer::Repo,
+            word,
+            false,
+            claims,
+        ) {
+            return Some(qualified);
+        }
+        let base = fast_suffix_base(word)?;
+        if let Cow::Owned(qualified) = crate::config::resolve_profile_name(
             crate::config::ProfileReferrer::Repo,
             base,
             false,
             claims,
-        )
+        ) {
+            return Some(format!("{qualified}-fast"));
+        }
+        None
+    };
+    if let Some(qualified) = qualify_word(cell_name) {
+        return Cow::Owned(qualified);
+    }
+    if let Some((word, role)) = cell_name.split_once(':')
+        && let Some(qualified) = qualify_word(word)
     {
-        return Cow::Owned(format!("{qualified}-fast"));
+        return Cow::Owned(format!("{qualified}:{role}"));
     }
     Cow::Borrowed(cell_name)
 }
@@ -1721,7 +1663,7 @@ fn compile_team_layout(
             return Ok(Cell::Agent(cell.clone()));
         }
         let target = if is_repo {
-            qualify_repo_layout_cell(cell_name, profiles)
+            qualify_repo_layout_cell(cell_name, profiles, commands)
         } else {
             Cow::Borrowed(cell_name)
         };

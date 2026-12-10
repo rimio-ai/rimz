@@ -643,12 +643,27 @@ fn replacement_posture(
             &effective.profiles,
             &effective.subagent_profiles,
         );
-    let spec = match (agent.team.as_deref(), agent.role.as_deref()) {
-        (Some(team), Some(role)) => format!("{team}.{role}"),
-        _ => agent
-            .profile
-            .clone()
-            .unwrap_or_else(|| agent.kind.to_string()),
+    let (spec, embedded) = match (agent.team.as_deref(), agent.role.as_deref()) {
+        (Some(team), Some(role)) => {
+            let repo_team = agent
+                .profile
+                .as_deref()
+                .is_some_and(|p| crate::config::split_repo_profile(p).is_some())
+                || !effective.machine_teams.0.contains_key(team);
+            let admission = if repo_team {
+                crate::harness::plan::EmbeddedAdmission::None
+            } else {
+                crate::harness::plan::EmbeddedAdmission::Machine
+            };
+            (format!("{team}.{role}"), admission)
+        }
+        _ => (
+            agent
+                .profile
+                .clone()
+                .unwrap_or_else(|| agent.kind.to_string()),
+            crate::harness::plan::EmbeddedAdmission::Any,
+        ),
     };
     let finalized = resolve::resolve_finalized_layout(
         None,
@@ -673,7 +688,7 @@ fn replacement_posture(
         None,
         true,
         room,
-        crate::harness::plan::EmbeddedAdmission::Any,
+        embedded,
     )?;
     for warning in &finalized.warnings {
         report(warning.to_string())?;

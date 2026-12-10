@@ -1461,17 +1461,15 @@ fn resume_resolved_refuses_ended_child_with_failed_project_profile_detail() {
     .unwrap();
 
     let project = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(project.path().join(".rimz")).unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/subagents")).unwrap();
     std::fs::write(
-        project.path().join(".rimz/config.toml"),
-        "\
-[subagents.profiles.broken]
-harness = \"claude\"
-
-[subagents.profiles.worker]
-description = \"Worker\"
-extends = \"broken\"
-",
+        project.path().join(".rimz/subagents/broken.md"),
+        "---\nharness: claude\n---\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join(".rimz/subagents/worker.md"),
+        "---\ndescription: Worker\nextends: broken\n---\n",
     )
     .unwrap();
     crate::trust::grant_with_roots(project.path(), &home).unwrap();
@@ -1515,7 +1513,14 @@ extends = \"broken\"
     };
     let mut interaction = crate::launcher::Unattended;
 
-    let config_prefix = format!("{}: ", project.path().join(".rimz/config.toml").display());
+    let broken_prefix = format!(
+        "{}: ",
+        project.path().join(".rimz/subagents/broken.md").display()
+    );
+    let worker_prefix = format!(
+        "{}: ",
+        project.path().join(".rimz/subagents/worker.md").display()
+    );
     let mut refuse = |profile: &str| {
         child.profile = Some(profile.into());
         let err = resume_resolved(
@@ -1527,7 +1532,7 @@ extends = \"broken\"
             &mut interaction,
         )
         .err()
-        .expect("ended child with failing project row must be refused");
+        .expect("ended child with failing repo subagent must be refused");
         match err.downcast_ref::<crate::config::effective::EffectiveConfigErr>() {
             Some(crate::config::effective::EffectiveConfigErr::FailedDefinition(detail)) => {
                 detail.clone()
@@ -1536,22 +1541,19 @@ extends = \"broken\"
         }
     };
 
-    let direct_detail = refuse("broken");
+    let direct_detail = refuse("~broken");
     assert!(
-        direct_detail.starts_with(&config_prefix)
-            && direct_detail.contains("[subagents.profiles.broken]")
-            && direct_detail.contains("description"),
-        "expected direct failed-row detail, got: {direct_detail}"
+        direct_detail.starts_with(&broken_prefix) && direct_detail.contains("description"),
+        "expected direct failed-definition detail, got: {direct_detail}"
     );
 
-    let chained_detail = refuse("worker");
+    let chained_detail = refuse("~worker");
     assert!(
-        chained_detail.starts_with(&config_prefix)
-            && chained_detail.contains("[subagents.profiles.worker]")
+        chained_detail.starts_with(&worker_prefix)
             && chained_detail.contains("caused by:")
-            && chained_detail.contains("[subagents.profiles.broken]")
+            && chained_detail.contains(&broken_prefix)
             && chained_detail.contains("description"),
-        "expected caused-by failed-row detail, got: {chained_detail}"
+        "expected caused-by failed-definition detail, got: {chained_detail}"
     );
 }
 

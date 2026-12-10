@@ -705,9 +705,9 @@ fn idle() -> AgentState {
     agent
 }
 
-/// Load trusted project `[profiles.*]` rows through the real definition loader
+/// Load trusted repository `.rimz/agents/*.md` definitions through the real definition loader
 /// against Claude and Codex harness bases.
-fn loaded_project_profiles(project_toml: &str) -> crate::config::ProfilesConfig {
+fn loaded_project_profiles(defs: &[(&str, &str)]) -> crate::config::ProfilesConfig {
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("agents")).unwrap();
@@ -718,8 +718,14 @@ fn loaded_project_profiles(project_toml: &str) -> crate::config::ProfilesConfig 
         )
         .unwrap();
     }
-    std::fs::create_dir_all(project.path().join(".rimz")).unwrap();
-    std::fs::write(project.path().join(".rimz/config.toml"), project_toml).unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/agents")).unwrap();
+    for (name, frontmatter) in defs {
+        std::fs::write(
+            project.path().join(format!(".rimz/agents/{name}.md")),
+            format!("---\n{frontmatter}---\n"),
+        )
+        .unwrap();
+    }
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
     let machine =
         crate::config::MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path())
@@ -736,15 +742,16 @@ fn loaded_project_profiles(project_toml: &str) -> crate::config::ProfilesConfig 
 
 fn profile(keep_warm: Option<KeepWarm>) -> Profile {
     let keep_warm_line = match keep_warm {
-        Some(KeepWarm::Off) => "keep-warm = \"off\"\n".to_owned(),
-        Some(KeepWarm::For(duration)) => format!("keep-warm = \"{}s\"\n", duration.as_secs()),
+        Some(KeepWarm::Off) => "keep-warm: 'off'\n".to_owned(),
+        Some(KeepWarm::For(duration)) => format!("keep-warm: {}s\n", duration.as_secs()),
         None => String::new(),
     };
-    loaded_project_profiles(&format!(
-        "[profiles.warm]\ndescription = \"Warm\"\nharness = \"claude\"\n{keep_warm_line}"
-    ))
+    loaded_project_profiles(&[(
+        "warm",
+        &format!("description: Warm\nharness: claude\n{keep_warm_line}"),
+    )])
     .0
-    .remove("warm")
+    .remove("~warm")
     .unwrap()
 }
 
@@ -772,44 +779,36 @@ fn policy(solo: Option<KeepWarm>, role: Option<KeepWarm>) -> SeatPolicy {
 #[test]
 fn keep_warm_global_default_yields_to_the_profile_chain_and_excludes_children() {
     let held = SeatPolicy {
-        profiles: loaded_project_profiles(
-            r#"
-[profiles.base]
-description = 'Base'
-harness = 'claude'
-[profiles.warm]
-description = 'Warm'
-extends = 'base'
-keep-warm = '1h'
-[profiles.inherited]
-description = 'Inherited'
-extends = 'warm'
-[profiles.cold]
-description = 'Cold'
-extends = 'warm'
-keep-warm = 'off'
-[profiles.inherited-cold]
-description = 'Inherited cold'
-extends = 'cold'
-[profiles.nearest]
-description = 'Nearest'
-extends = 'cold'
-keep-warm = '1h'
-"#,
-        ),
+        profiles: loaded_project_profiles(&[
+            ("base", "description: Base\nharness: claude\n"),
+            ("warm", "description: Warm\nextends: base\nkeep-warm: 1h\n"),
+            ("inherited", "description: Inherited\nextends: warm\n"),
+            (
+                "cold",
+                "description: Cold\nextends: warm\nkeep-warm: 'off'\n",
+            ),
+            (
+                "inherited-cold",
+                "description: Inherited cold\nextends: cold\n",
+            ),
+            (
+                "nearest",
+                "description: Nearest\nextends: cold\nkeep-warm: 1h\n",
+            ),
+        ]),
         ..SeatPolicy::default()
     };
     let harness = toml::from_str("keep_warm = '2h'").unwrap();
     let mut agent = idle();
     let actual: Vec<_> = [
         None,
-        Some("base"),
+        Some("~base"),
         Some("unlisted"),
-        Some("warm"),
-        Some("inherited"),
-        Some("cold"),
-        Some("inherited-cold"),
-        Some("nearest"),
+        Some("~warm"),
+        Some("~inherited"),
+        Some("~cold"),
+        Some("~inherited-cold"),
+        Some("~nearest"),
     ]
     .into_iter()
     .map(|profile| {
@@ -1132,36 +1131,30 @@ fn keep_warm_horizon_follows_role_or_profile_and_ttl_admission() {
 fn keep_warm_follows_a_project_profile_chain_and_skips_launched_children() {
     let config = HarnessConfig::default();
     let held = SeatPolicy {
-        profiles: loaded_project_profiles(
-            r#"
-[profiles.warm]
-description = 'Warm'
-harness = 'claude'
-keep-warm = '2h'
-[profiles.child]
-description = 'Child'
-extends = 'warm'
-[profiles.grandchild]
-description = 'Grandchild'
-extends = 'child'
-[profiles.cold]
-description = 'Cold'
-extends = 'warm'
-keep-warm = 'off'
-"#,
-        ),
+        profiles: loaded_project_profiles(&[
+            (
+                "warm",
+                "description: Warm\nharness: claude\nkeep-warm: 2h\n",
+            ),
+            ("child", "description: Child\nextends: warm\n"),
+            ("grandchild", "description: Grandchild\nextends: child\n"),
+            (
+                "cold",
+                "description: Cold\nextends: warm\nkeep-warm: 'off'\n",
+            ),
+        ]),
         ..SeatPolicy::default()
     };
     let mut agent = idle();
     for (profile, expected) in [
-        ("child", Some(TWO_HOURS)),
-        ("grandchild", Some(TWO_HOURS)),
-        ("cold", None),
+        ("~child", Some(TWO_HOURS)),
+        ("~grandchild", Some(TWO_HOURS)),
+        ("~cold", None),
     ] {
         agent.profile = Some(profile.into());
         assert_eq!(held.horizon(&agent, &config), expected, "{profile}");
     }
-    agent.profile = Some("warm".into());
+    agent.profile = Some("~warm".into());
     agent.launch_depth = Some(1);
     assert_eq!(
         held.horizon(&agent, &config),
@@ -1180,28 +1173,24 @@ keep-warm = 'off'
 fn idle_compact_floor_follows_role_then_profile_chain_then_harness() {
     let harness: HarnessConfig = toml::from_str("idle_compact = \"100k\"").unwrap();
     let mut policy = policy(None, None);
-    policy.profiles = loaded_project_profiles(
-        r#"
-[profiles.warm]
-description = 'Warm'
-harness = 'claude'
-idle-compact = '30k'
-[profiles.child]
-description = 'Child'
-extends = 'warm'
-[profiles.cold]
-description = 'Cold'
-extends = 'warm'
-idle-compact = 'off'
-"#,
-    );
+    policy.profiles = loaded_project_profiles(&[
+        (
+            "warm",
+            "description: Warm\nharness: claude\nidle-compact: 30k\n",
+        ),
+        ("child", "description: Child\nextends: warm\n"),
+        (
+            "cold",
+            "description: Cold\nextends: warm\nidle-compact: 'off'\n",
+        ),
+    ]);
     policy.teams.0.get_mut("forge").unwrap().roles[0].idle_compact =
         Some(IdleCompact::Tokens(200_000));
     let mut agent = idle();
     for (profile, expected) in [
-        ("warm", Some(30_000)),
-        ("child", Some(30_000)),
-        ("cold", None),
+        ("~warm", Some(30_000)),
+        ("~child", Some(30_000)),
+        ("~cold", None),
         ("unlisted", Some(100_000)),
     ] {
         agent.profile = Some(profile.into());
@@ -1212,7 +1201,7 @@ idle-compact = 'off'
         );
     }
 
-    agent.profile = Some("warm".into());
+    agent.profile = Some("~warm".into());
     agent.team = Some("forge".into());
     agent.role = Some("coder".into());
     assert_eq!(

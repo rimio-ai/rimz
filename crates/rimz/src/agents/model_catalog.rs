@@ -453,7 +453,7 @@ fn collect_model_pins(
 
 fn collect_profile_models(profiles: &[&ProfilesConfig], work: &mut Vec<WorkEntry>) {
     for table in profiles {
-        for (_, profile) in table.nameable() {
+        for (_, _, profile) in table.doorway() {
             if profile.model_tier.is_some() {
                 continue;
             }

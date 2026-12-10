@@ -1,7 +1,7 @@
 //! Team rosters, stage matrices, and fully materialized seat profiles.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::agents;
 use crate::config::engine;
@@ -11,14 +11,17 @@ use crate::store::message::AutoCompact;
 
 use super::frontmatter::{RoleFrontmatter, SignalFrontmatter, TeamFrontmatter};
 use super::{
-    Definition, DefinitionCause, DefinitionErr, LoadScope, LoadedDefinitions, Namespace, agent,
-    catalog, frontmatter, traits,
+    Definition, DefinitionCause, DefinitionErr, LoadScope, LoadedDefinitions, Namespace,
+    ProfilesConfig, TextRead, agent, catalog, frontmatter, traits,
 };
 
 struct SeatLoader<'a> {
     scope: LoadScope<'a>,
+    machine_traits: Option<&'a BTreeMap<String, crate::packs::ClaimResolution>>,
+    read_trait: Option<&'a dyn Fn(&Path) -> TextRead>,
     agents: &'a Namespace,
     subagents: &'a Namespace,
+    is_repo: bool,
 }
 
 struct SeatTeam<'a> {
@@ -26,6 +29,29 @@ struct SeatTeam<'a> {
     team: &'a Team,
     traits: &'a [String],
     reflects: bool,
+}
+
+pub(super) struct RepoTeamsInput<'a> {
+    pub scope: LoadScope<'a>,
+    pub machine_traits: &'a BTreeMap<String, crate::packs::ClaimResolution>,
+    pub agents: &'a Namespace,
+    pub subagents: &'a Namespace,
+    pub resolved_profiles: &'a ProfilesConfig,
+    pub resolved_subagents: &'a ProfilesConfig,
+    pub commands: &'a super::CommandsConfig,
+    pub files: &'a [(String, PathBuf)],
+    pub pre_failed: BTreeMap<String, DefinitionErr>,
+    pub read_text: &'a dyn Fn(&Path) -> TextRead,
+}
+
+pub(super) struct RepoTeamsOutput {
+    pub teams: BTreeMap<String, Team>,
+    pub team_sources: BTreeMap<String, PathBuf>,
+    pub seat_profiles: BTreeMap<String, Profile>,
+    pub seat_sources: BTreeMap<String, PathBuf>,
+    pub failed_teams: BTreeMap<String, DefinitionErr>,
+    pub failed_seats: BTreeMap<String, DefinitionErr>,
+    pub errors: Vec<DefinitionErr>,
 }
 
 pub(super) fn load(
@@ -37,9 +63,13 @@ pub(super) fn load(
 ) {
     let seats = SeatLoader {
         scope,
+        machine_traits: None,
+        read_trait: None,
         agents,
         subagents,
+        is_repo: false,
     };
+    let read_text = |path: &Path| scope.context.shared.skills.read_text(path);
     let mut names = BTreeMap::new();
     for item in sources
         .items
@@ -69,7 +99,7 @@ pub(super) fn load(
                     format!("unsafe team name {name:?}"),
                 ));
             }
-            let roster = roster(scope, &path, &name, &fm, body);
+            let roster = roster(scope, &path, &name, &fm, body, false, &read_text);
             if let Ok((team, _)) = &roster {
                 role_names.extend(team.roles.iter().map(|binding| binding.profile.clone()));
             }
@@ -109,7 +139,7 @@ pub(super) fn load(
             let mut profiles = Vec::new();
             let mut errors = Vec::new();
             for (role, binding) in fm.roles.iter().zip(&team.roles) {
-                match seats.load(&path, role, &seat_team, loaded) {
+                match seats.load(&path, role, &seat_team, &loaded.agent_profiles) {
                     Ok(profile) => profiles.push((binding, profile)),
                     Err(error) => errors.push(error),
                 }
@@ -161,6 +191,217 @@ pub(super) fn load(
         }
     }
     check_teams(sources, agents, commands, loaded);
+}
+
+/// Load repository `.rimz/teams/*.md` files against `repo > home > pack` definitions and traits,
+/// storing each loaded seat at `~<team>.<role>` so home team seats remain isolated.
+pub(super) fn load_repo(input: RepoTeamsInput<'_>) -> RepoTeamsOutput {
+    let seats = SeatLoader {
+        scope: input.scope,
+        machine_traits: Some(input.machine_traits),
+        read_trait: Some(input.read_text),
+        agents: input.agents,
+        subagents: input.subagents,
+        is_repo: true,
+    };
+    let mut names: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut teams: BTreeMap<String, Team> = BTreeMap::new();
+    let mut team_sources: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut seat_profiles: BTreeMap<String, Profile> = BTreeMap::new();
+    let mut seat_sources: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut failed_teams = input.pre_failed;
+    let mut failed_seats: BTreeMap<String, DefinitionErr> = BTreeMap::new();
+    let mut errors: Vec<DefinitionErr> = Vec::new();
+
+    for (stem, path) in input.files {
+        let mut name = stem.clone();
+        let mut role_names = Vec::new();
+        let mut reserved = false;
+        let result = (|| -> Result<(), DefinitionErr> {
+            let text = (input.read_text)(path)
+                .map_err(|error| DefinitionErr::new(path, error.to_string()))?;
+            let (yaml, body) = frontmatter::split(path, &text)?;
+            let fm: TeamFrontmatter = frontmatter::parse(path, yaml)?;
+            name = fm.name.clone().unwrap_or_else(|| name.clone());
+            if !super::is_safe_name(&name) {
+                return Err(DefinitionErr::new(
+                    path,
+                    format!("unsafe team name {name:?}"),
+                ));
+            }
+            let built_roster = roster(input.scope, path, &name, &fm, body, true, input.read_text);
+            if let Ok((team, _)) = &built_roster {
+                role_names.extend(team.roles.iter().map(|binding| binding.profile.clone()));
+            }
+            if let Some(previous) = names.insert(name.clone(), path.clone()) {
+                let err = DefinitionErr::new(path, format!("team '{name}' is declared twice"));
+                if let Some(old_team) = teams.remove(&name) {
+                    team_sources.remove(&name);
+                    for binding in &old_team.roles {
+                        seat_profiles.remove(&binding.profile);
+                        seat_sources.remove(&binding.profile);
+                        failed_seats.insert(binding.profile.clone(), err.clone());
+                    }
+                }
+                return Err(err);
+            }
+            if let Err(err) = crate::harness::spec::validate_repo_team_name(
+                &name,
+                input.resolved_profiles,
+                input.resolved_subagents,
+                input.commands,
+            ) {
+                reserved = true;
+                return Err(DefinitionErr::new(path, err.to_string()));
+            }
+            let (team, reflects) = built_roster?;
+            let seat_team = SeatTeam {
+                name: &name,
+                team: &team,
+                traits: fm.traits.as_deref().unwrap_or(&[]),
+                reflects,
+            };
+            let mut profiles = Vec::new();
+            let mut seat_errs = Vec::new();
+            for (role, binding) in fm.roles.iter().zip(&team.roles) {
+                match seats.load(path, role, &seat_team, input.resolved_profiles) {
+                    Ok(profile) => profiles.push((binding, profile)),
+                    Err(error) => seat_errs.push(error),
+                }
+            }
+            if !seat_errs.is_empty() {
+                let first = seat_errs[0].clone();
+                errors.extend(seat_errs);
+                failed_teams
+                    .entry(name.clone())
+                    .or_insert_with(|| first.clone());
+                for seat_key in &role_names {
+                    failed_seats
+                        .entry(seat_key.clone())
+                        .or_insert_with(|| first.clone());
+                }
+                return Ok(());
+            }
+            for (binding, profile) in profiles {
+                seat_profiles.insert(binding.profile.clone(), profile);
+                seat_sources.insert(binding.profile.clone(), path.clone());
+            }
+            team_sources.insert(name.clone(), path.clone());
+            teams.insert(name.clone(), team);
+            Ok(())
+        })();
+        if let Err(error) = result {
+            errors.push(error.clone());
+            if !reserved && super::is_safe_name(&name) {
+                failed_teams.insert(name.clone(), error.clone());
+                for seat_key in &role_names {
+                    failed_seats.insert(seat_key.clone(), error.clone());
+                }
+            }
+        }
+    }
+
+    check_repo_teams(
+        input.agents,
+        input.resolved_profiles,
+        input.commands,
+        &mut teams,
+        &mut team_sources,
+        &mut seat_profiles,
+        &mut seat_sources,
+        &mut failed_teams,
+        &mut failed_seats,
+        &mut errors,
+    );
+
+    RepoTeamsOutput {
+        teams,
+        team_sources,
+        seat_profiles,
+        seat_sources,
+        failed_teams,
+        failed_seats,
+        errors,
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "fixpoint team roster validation over mutable repo team and seat outputs"
+)]
+fn check_repo_teams(
+    agents: &Namespace,
+    resolved_profiles: &ProfilesConfig,
+    commands: &super::CommandsConfig,
+    teams: &mut BTreeMap<String, Team>,
+    team_sources: &mut BTreeMap<String, PathBuf>,
+    seat_profiles: &mut BTreeMap<String, Profile>,
+    seat_sources: &mut BTreeMap<String, PathBuf>,
+    failed_teams: &mut BTreeMap<String, DefinitionErr>,
+    failed_seats: &mut BTreeMap<String, DefinitionErr>,
+    errors: &mut Vec<DefinitionErr>,
+) {
+    loop {
+        let mut table = resolved_profiles.clone();
+        table.0.extend(seat_profiles.clone());
+        let mut failed_rows = BTreeMap::new();
+        for key in agents.failed.iter().chain(
+            agents
+                .definitions
+                .keys()
+                .filter(|key| !key.contains(':') && !table.0.contains_key(*key)),
+        ) {
+            if crate::agents::find_runtime(key).is_none() {
+                failed_rows.insert(key.clone(), key.clone());
+            }
+        }
+        for key in resolved_profiles.failed_rows().keys() {
+            failed_rows.insert(key.clone(), key.clone());
+        }
+        for key in failed_seats.keys() {
+            failed_rows.insert(key.clone(), key.clone());
+        }
+        table.set_failed_rows(failed_rows);
+
+        let failures: Vec<_> = teams
+            .iter()
+            .filter_map(|(name, team)| {
+                let error =
+                    crate::harness::spec::validate_team_roster(name, team, &table, commands)
+                        .err()?;
+                Some((name.clone(), error))
+            })
+            .collect();
+        if failures.is_empty() {
+            return;
+        }
+        for (name, error) in failures {
+            let (Some(team), Some(path)) = (teams.remove(&name), team_sources.remove(&name)) else {
+                continue;
+            };
+            let error = match error {
+                crate::harness::spec::LayoutErr::FailedProfile(failed) => {
+                    let display = crate::config::display_profile_name(&failed);
+                    DefinitionErr::new(
+                        &path,
+                        format!("team '{name}' layout names failed definition '{display}'"),
+                    )
+                    .with_cause(DefinitionCause::DependsOnFailed {
+                        name: failed,
+                        subagent: false,
+                    })
+                }
+                error => DefinitionErr::new(&path, error.to_string()),
+            };
+            errors.push(error.clone());
+            failed_teams.insert(name, error.clone());
+            for binding in &team.roles {
+                seat_profiles.remove(&binding.profile);
+                seat_sources.remove(&binding.profile);
+                failed_seats.insert(binding.profile.clone(), error.clone());
+            }
+        }
+    }
 }
 
 /// The name checks the set-wide namespace checks make of a team, against the agents and the
@@ -277,6 +518,8 @@ fn roster(
     name: &str,
     fm: &TeamFrontmatter,
     body: &str,
+    is_repo: bool,
+    read_text: &(impl Fn(&Path) -> TextRead + ?Sized),
 ) -> Result<(Team, bool), DefinitionErr> {
     let fail = |message: String| DefinitionErr::new(path, format!("team '{name}' {message}"));
     if body.trim().is_empty() {
@@ -316,9 +559,14 @@ fn roster(
                 )));
             }
         }
+        let seat_profile = if is_repo {
+            crate::config::repo_profile_key(&format!("{name}.{handle}"))
+        } else {
+            format!("{name}.{handle}")
+        };
         roles.push(RoleBinding {
             role: handle.to_owned(),
-            profile: format!("{name}.{handle}"),
+            profile: seat_profile,
             flip_compact: role
                 .flip_compact
                 .as_deref()
@@ -388,11 +636,7 @@ fn roster(
         &consensus,
         &stages,
         |path| {
-            scope
-                .context
-                .shared
-                .skills
-                .read_text(path)
+            read_text(path)
                 .map(|text| text.to_string())
                 .map_err(|error| error.to_string())
         },
@@ -447,43 +691,60 @@ impl SeatLoader<'_> {
         path: &Path,
         role: &RoleFrontmatter,
         seat_team: &SeatTeam<'_>,
-        loaded: &LoadedDefinitions,
+        resolved_profiles: &ProfilesConfig,
     ) -> Result<Profile, DefinitionErr> {
         let name = seat_team.name;
-        let definition = self.agents.lookup(&role.profile, path)?
-            .filter(|_| loaded.agent_profiles.0.contains_key(&role.profile))
-            .ok_or_else(|| {
-                let handle = role.role.as_deref().unwrap_or(&role.profile);
-                if self.agents.definitions.contains_key(&role.profile)
-                    || self.agents.failed.contains(&role.profile)
-                {
-                    return DefinitionErr::new(
-                        path,
-                        format!(
-                            "team '{name}' role '{handle}' selects failed profile '{}'",
-                            role.profile
-                        ),
-                    )
-                    .with_cause(DefinitionCause::DependsOnFailed {
-                        name: role.profile.clone(),
-                        subagent: false,
-                    });
-                }
-                DefinitionErr::new(
-                    path,
-                    format!(
-                        "team '{name}' role '{handle}' selects unknown profile '{}'; team roles can select definitions from agents only",
-                        role.profile
-                    ),
-                )
-            })?;
-        let original = &loaded.agent_profiles.0[&role.profile];
+        let handle = role.role.as_deref().unwrap_or(&role.profile);
+        let resolved_key = if self.is_repo {
+            crate::config::resolve_profile_name(
+                crate::config::ProfileReferrer::Repo,
+                &role.profile,
+                false,
+                |candidate| {
+                    self.agents.definitions.contains_key(candidate)
+                        || self.agents.failed.contains(candidate)
+                        || self.agents.problems.contains_key(candidate)
+                        || resolved_profiles.0.contains_key(candidate)
+                        || resolved_profiles.failed(candidate).is_some()
+                },
+            )
+            .into_owned()
+        } else {
+            role.profile.clone()
+        };
+        let display = crate::config::display_profile_name(&resolved_key);
+        let failed_profile_err = || {
+            DefinitionErr::new(
+                path,
+                format!("team '{name}' role '{handle}' selects failed profile '{display}'"),
+            )
+            .with_cause(DefinitionCause::DependsOnFailed {
+                name: resolved_key.clone(),
+                subagent: false,
+            })
+        };
+        let Some(definition) = self.agents.lookup(&resolved_key, path)? else {
+            if self.agents.failed.contains(&resolved_key)
+                || resolved_profiles.failed(&resolved_key).is_some()
+            {
+                return Err(failed_profile_err());
+            }
+            return Err(DefinitionErr::new(
+                path,
+                format!(
+                    "team '{name}' role '{handle}' selects unknown profile '{}'; team roles can select definitions from agents only",
+                    role.profile
+                ),
+            ));
+        };
+        let Some(original) = resolved_profiles.0.get(&resolved_key) else {
+            return Err(failed_profile_err());
+        };
         if role
             .model
             .as_deref()
             .is_some_and(crate::config::is_inherit_model)
         {
-            let handle = role.role.as_deref().unwrap_or(&role.profile);
             return Err(DefinitionErr::new(
                 path,
                 format!(
@@ -493,9 +754,40 @@ impl SeatLoader<'_> {
             ));
         }
         let mut fm = role.overlay();
+        if self.is_repo
+            && let Some(subagents) = self.scope.context.subagents.as_deref()
+            && let Some(listed) = fm.subagents.as_mut()
+        {
+            for entry in listed.iter_mut() {
+                let trimmed = entry.trim();
+                let (plus, bare) = match trimmed.strip_prefix('+') {
+                    Some(rest) => (true, rest.trim()),
+                    None => (false, trimmed),
+                };
+                let resolved = crate::config::resolve_profile_name(
+                    crate::config::ProfileReferrer::Repo,
+                    bare,
+                    false,
+                    |candidate| {
+                        subagents.defined.contains(candidate)
+                            || subagents.failed.contains(candidate)
+                            || subagents.problems.contains_key(candidate)
+                            || self.agents.definitions.contains_key(candidate)
+                            || self.agents.failed.contains(candidate)
+                            || self.agents.problems.contains_key(candidate)
+                    },
+                );
+                if resolved != bare {
+                    *entry = if plus {
+                        format!("+{resolved}")
+                    } else {
+                        resolved.into_owned()
+                    };
+                }
+            }
+        }
         let role_overlay = fm.clone();
         fm.check_plus().map_err(|message| {
-            let handle = role.role.as_deref().unwrap_or(&role.profile);
             DefinitionErr::new(path, format!("team '{name}' role '{handle}' {message}"))
         })?;
         // Overlay onto the selected profile's already-resolved pre-base frontmatter so both-keys
@@ -545,13 +837,17 @@ impl SeatLoader<'_> {
             }
         }
         fm.traits = Some(traits);
-        let handle = role.role.as_deref().unwrap_or(&role.profile);
+        let seat_profile_name = if self.is_repo {
+            crate::config::repo_profile_key(&format!("{name}.{handle}"))
+        } else {
+            format!("{name}.{handle}")
+        };
         let seat_info = agent::SeatInfo {
             edits: agent::SeatEdits::for_seat(seat_team.team, handle, seat_team.reflects),
             team: name.to_owned(),
             role: handle.to_owned(),
-            agent: role.profile.clone(),
-            profile_name: format!("{name}.{handle}"),
+            agent: resolved_key.clone(),
+            profile_name: seat_profile_name.clone(),
         };
         let ancestor_crafts: Vec<_> = original
             .append_system_prompt_files
@@ -563,7 +859,7 @@ impl SeatLoader<'_> {
             .definition
             .as_ref()
             .map(|source| source.chain().to_vec())
-            .unwrap_or_else(|| vec![role.profile.clone()]);
+            .unwrap_or_else(|| vec![resolved_key.clone()]);
         let mut seat_writers = original
             .definition
             .as_ref()
@@ -572,38 +868,41 @@ impl SeatLoader<'_> {
         seat_writers.overlay_from(&role_overlay, &seat_info.profile_name, path);
         // Resolve the overlaid leaf through the standalone checks/defaults with its
         // already-rendered ancestor crafts in place, so the load-time seat and on-demand
-        // builds share one path.
+        // builds share one path. Key by `seat_profile_name` so repo seats resolve repo-first
+        // traits while machine seats resolve machine traits.
         let tree = Namespace {
             definitions: BTreeMap::from([(
-                role.profile.clone(),
+                seat_profile_name.clone(),
                 Definition {
                     path: path.to_owned(),
                     pack: None,
                     workflow: None,
                     body: definition.body.clone(),
                     frontmatter: fm,
-                    extras: super::TomlExtras::default(),
                 },
             )]),
             failed: BTreeSet::new(),
             ..Namespace::default()
         };
+        let mut resolver = agent::Resolver::new(self.scope, "agents", [&tree, self.subagents])
+            .with_seat(seat_info, ancestor_chain, ancestor_crafts, seat_writers);
+        if let Some(machine_traits) = self.machine_traits {
+            resolver = resolver.with_machine_traits(machine_traits);
+        }
+        if let Some(read_trait) = self.read_trait {
+            resolver = resolver.with_trait_reader(read_trait);
+        }
         let mut seat = LoadedDefinitions::default();
-        agent::resolve_namespace(
-            agent::Resolver::new(self.scope, "agents", [&tree, self.subagents]).with_seat(
-                seat_info,
-                ancestor_chain,
-                ancestor_crafts,
-                seat_writers,
-            ),
-            &mut seat,
-        );
+        agent::resolve_namespace(resolver, &mut seat);
         if let Some(error) = seat.errors.into_iter().next() {
             return Err(error);
         }
-        seat.agent_profiles.0.remove(&role.profile).ok_or_else(|| {
-            DefinitionErr::new(path, format!("seat '{}' failed to resolve", role.profile))
-        })
+        seat.agent_profiles
+            .0
+            .remove(&seat_profile_name)
+            .ok_or_else(|| {
+                DefinitionErr::new(path, format!("seat '{}' failed to resolve", role.profile))
+            })
     }
 }
 

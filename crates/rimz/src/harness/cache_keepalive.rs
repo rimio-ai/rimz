@@ -94,10 +94,10 @@ impl SeatPolicy {
         Some(horizon)
     }
 
-    /// The token floor at which this seat is compacted while idle (`None` is off): a TOML team
-    /// role's override, else the first value up the seat's profile chain (a Markdown role's
-    /// value lives on its `<team>.<role>` profile), else `harness.idle_compact`. A
-    /// `rimz subagents` child has no configured floor, but honours an explicit session override.
+    /// The token floor at which this seat is compacted while idle (`None` is off): a team role's
+    /// override, else the first value up the seat's profile chain (a Markdown role's value lives on
+    /// its `<team>.<role>` profile), else `harness.idle_compact`. A `rimz subagents` child has no
+    /// configured floor, but honours an explicit session override.
     pub fn idle_compact_floor(&self, agent: &AgentState, harness: &HarnessConfig) -> Option<u64> {
         agent.tune.idle_compact().unwrap_or_else(|| {
             crate::config::effective::IdleCompactSeat::from(agent).resolve(

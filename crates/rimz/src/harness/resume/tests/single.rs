@@ -136,10 +136,10 @@ fn recorded_model_override_refuses_a_tier_name_and_another_provider_model() {
 #[test]
 fn recorded_model_override_takes_the_effort_of_the_build_under_the_recorded_agent() {
     for agent in [None, Some("low")] {
-        let mut profiles = project_profiles(
-            "[profiles.planner]\ndescription = 'Planner'\nharness = 'claude'\n\
-             [profiles.low]\ndescription = 'Low'\nharness = 'claude'\neffort = 'low'\n",
-        );
+        let mut profiles = project_profiles(&[
+            ("planner", "description: Planner\nharness: claude\n"),
+            ("low", "description: Low\nharness: claude\neffort: low\n"),
+        ]);
         let mut base = profile("claude");
         base.kind_base = true;
         base.effort = Some("medium".into());
@@ -272,10 +272,13 @@ fn recorded_permission_override_replaces_saved_mode_and_provider_args() {
 
 #[test]
 fn recorded_harness_override_switches_variant_without_touching_model() {
-    let profiles = project_profiles(
-        "[profiles.worker]\ndescription = 'Worker'\nharness = 'opencode'\n\
-         [profiles.mini_worker]\ndescription = 'Mini worker'\nharness = 'opencode-mini'\n",
-    );
+    let profiles = project_profiles(&[
+        ("worker", "description: Worker\nharness: opencode\n"),
+        (
+            "mini_worker",
+            "description: Mini worker\nharness: opencode-mini\n",
+        ),
+    ]);
     let mini = crate::agents::resolve_harness("opencode-mini").unwrap();
     let full = crate::agents::resolve_harness("opencode").unwrap();
     let repo = tempfile::tempdir().unwrap();
@@ -515,21 +518,26 @@ fn recorded_tier_override_keeps_machine_kind_base_effort_despite_kind_named_proj
         std::fs::write(root.path().join(format!("agents/{name}.md")), text).unwrap();
     }
     let project = tempfile::tempdir().unwrap();
-    std::fs::create_dir(project.path().join(".rimz")).unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/agents")).unwrap();
     std::fs::write(
-        project.path().join(".rimz/config.toml"),
-        "[profiles.claude]\ndescription = \"Shadow\"\nharness = \"claude\"\neffort = \"low\"\n\
-         system-prompt-file = \"base.md\"\n",
+        project.path().join(".rimz/agents/claude.md"),
+        "---\ndescription: Shadow\nharness: claude\neffort: low\n---\nHouse.\n",
     )
     .unwrap();
-    std::fs::write(project.path().join("base.md"), "House.\n").unwrap();
     crate::trust::grant_with_roots(project.path(), root.path()).unwrap();
     let machine =
         crate::config::MachineConfig::parse_text(&root.path().join("config.toml"), "", root.path())
             .unwrap();
     let launch =
         crate::config::effective::load_with_roots(&machine, project.path(), root.path()).unwrap();
-    assert!(launch.definition_failure_for("claude").is_some());
+    assert!(
+        launch.project_definition_errors().iter().any(|err| {
+            err.contains("harness base for claude cannot be declared in a repository")
+        }),
+        "{:?}",
+        launch.project_definition_errors()
+    );
+    assert!(launch.definition_failure_for("claude").is_none());
     let fresh = crate::harness::spec::resolve_profile("planner", &launch.profiles).unwrap();
     assert_eq!(fresh.launch.effort.as_deref(), Some("high"));
 
@@ -556,10 +564,10 @@ fn recorded_tier_override_keeps_machine_kind_base_effort_despite_kind_named_proj
 /// name in `record.agent` under D6.
 #[test]
 fn recorded_tier_override_rebuilds_under_the_recorded_agent() {
-    let profiles = project_profiles(
-        "[profiles.planner]\ndescription = 'Planner'\nharness = 'claude'\n\
-         [profiles.low]\ndescription = 'Low'\nharness = 'claude'\neffort = 'low'\n",
-    );
+    let profiles = project_profiles(&[
+        ("planner", "description: Planner\nharness: claude\n"),
+        ("low", "description: Low\nharness: claude\neffort: low\n"),
+    ]);
     let mut saved = saved();
     saved.record.as_mut().unwrap().agent = Some("low".into());
     let tiers = crate::config::tiers::TierConfig::default();
@@ -824,8 +832,7 @@ fn opencode_effort_only_resume_warns_and_keeps_the_saved_level() {
 #[test]
 fn opencode_model_and_harness_resume_overrides_follow_model_step_rule() {
     let mini = crate::agents::resolve_harness("opencode-mini").unwrap();
-    let profiles =
-        project_profiles("[profiles.worker]\ndescription = 'Worker'\nharness = 'opencode'\n");
+    let profiles = project_profiles(&[("worker", "description: Worker\nharness: opencode\n")]);
     let make_saved = || {
         let mut saved = agent("opencode", "saved", "/repo", 0);
         saved.profile = Some("worker".into());
@@ -1517,10 +1524,12 @@ fn project_row_replay_passes_when_valid_and_degrades_like_failed_markdown_when_b
     std::fs::write(&cfg_path, "").unwrap();
     let machine = crate::config::MachineConfig::parse_text(&cfg_path, "", home.path()).unwrap();
 
-    // Valid project row replays without degradation.
+    // Valid repository Markdown definition replays without degradation.
+    std::fs::create_dir_all(project.path().join(".rimz/agents")).unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/subagents")).unwrap();
     std::fs::write(
-        project.path().join(".rimz/config.toml"),
-        "[profiles.worker]\ndescription = 'Worker.'\nharness = 'claude'\neffort = 'high'\n",
+        project.path().join(".rimz/agents/worker.md"),
+        "---\ndescription: Worker.\nharness: claude\neffort: high\n---\nWork.\n",
     )
     .unwrap();
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
@@ -1534,7 +1543,7 @@ fn project_row_replay_passes_when_valid_and_degrades_like_failed_markdown_when_b
     let ok_posture = resolve_posture(
         PostureRequest {
             record: Some(&record),
-            profile: Some("worker"),
+            profile: Some("~worker"),
             kind: &crate::ids::AgentKind::new_unchecked("claude"),
             stamped_mode: None,
             stamped_tier: None,
@@ -1544,25 +1553,38 @@ fn project_row_replay_passes_when_valid_and_degrades_like_failed_markdown_when_b
     );
     assert!(ok_posture.degraded.is_none(), "{:?}", ok_posture.degraded);
 
-    // Broken project rows (agent row, subagent row shadowing machine, kind-named row, and
-    // failing subagent override) degrade through `LaneRestoreConfig::load_with_roots`.
+    // Broken repository Markdown definitions (agent definition, subagent definition shadowing
+    // machine, D4 kind-named definition claiming nothing, and failing subagent override) behave
+    // consistently through `LaneRestoreConfig::load_with_roots`.
     std::fs::write(
-        project.path().join(".rimz/config.toml"),
-        "[profiles.worker]\nharness = 'claude'\n\
-         [profiles.codex]\ndescription = 'Kind named'\nharness = 'codex'\n\
-         [subagents.profiles.sub_worker]\nharness = 'claude'\n\
-         [subagents.profiles.ov]\nharness = 'claude'\n",
+        project.path().join(".rimz/agents/worker.md"),
+        "---\nharness: claude\n---\nBroken worker.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join(".rimz/agents/codex.md"),
+        "---\ndescription: Kind named\nharness: codex\n---\nShadow.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join(".rimz/subagents/sub_worker.md"),
+        "---\nharness: claude\n---\nBroken sub.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join(".rimz/subagents/ov.md"),
+        "---\nharness: claude\n---\nBroken ov.\n",
     )
     .unwrap();
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
     let restore =
         LaneRestoreConfig::load_with_roots(&machine, project.path(), home.path(), |_, _, _| None)
             .unwrap();
-    assert!(!restore.profiles.0.contains_key("worker"));
+    assert!(!restore.profiles.0.contains_key("~worker"));
     let bad_posture = resolve_posture(
         PostureRequest {
             record: Some(&record),
-            profile: Some("worker"),
+            profile: Some("~worker"),
             kind: &crate::ids::AgentKind::new_unchecked("claude"),
             stamped_mode: None,
             stamped_tier: None,
@@ -1573,16 +1595,16 @@ fn project_row_replay_passes_when_valid_and_degrades_like_failed_markdown_when_b
     let reason = bad_posture
         .degraded
         .as_ref()
-        .expect("broken project row must degrade with reason")
+        .expect("broken repository definition must degrade with reason")
         .to_string();
     assert!(
-        reason.contains("[profiles.worker]") && reason.contains("description"),
+        reason.contains("worker.md") && reason.contains("description"),
         "{reason}"
     );
 
     let mut sub_worker =
         crate::testkit::agent_state("claude", "sub-worker", jiff::Timestamp::UNIX_EPOCH);
-    sub_worker.profile = Some("sub_worker".into());
+    sub_worker.profile = Some("~sub_worker".into());
     sub_worker.profile_scope = Some(crate::config::effective::ProfileScope::Subagents);
     sub_worker.worktree_path = Some(project.path().display().to_string());
     sub_worker.record = Some(Box::default());
@@ -1612,12 +1634,14 @@ fn project_row_replay_passes_when_valid_and_degrades_like_failed_markdown_when_b
     let state = crate::StatePaths::for_project_root(&workspace.project_root).unwrap();
     let runtime = crate::RuntimePaths::for_state(&state).unwrap();
     let options = SingleResumeOptions::default();
-    for (label, agent, expect_degrade) in [
-        ("sub_worker", &sub_worker, true),
-        ("kind_named", &kind_named, true),
+    for (label, agent, expect_degrade, expect_discarded) in [
+        ("sub_worker", &sub_worker, true, None),
+        // D4: `.rimz/agents/codex.md` claims nothing, so machine `agents/codex.md` replays
+        // cleanly.
+        ("kind_named", &kind_named, false, None),
         // Legacy profile `record.agent = "ov"` is discarded under D6 rather than degrading on
-        // `[subagents.profiles.ov]`.
-        ("failed_ov", &failed_ov, false),
+        // `.rimz/subagents/ov.md`.
+        ("failed_ov", &failed_ov, false, Some("ov")),
     ] {
         let (plan, _) = plan_recorded_resume(
             agent,
@@ -1647,11 +1671,11 @@ fn project_row_replay_passes_when_valid_and_degrades_like_failed_markdown_when_b
         } else {
             assert!(
                 plan.warnings.is_empty(),
-                "{label}: expected clean D6 replay, got {:?}",
+                "{label}: expected clean replay, got {:?}",
                 plan.warnings
             );
             let request = decode_exec_request(&single_pane_argv(&plan));
-            assert_eq!(request.discarded_legacy_agent.as_deref(), Some("ov"));
+            assert_eq!(request.discarded_legacy_agent.as_deref(), expect_discarded);
         }
     }
 }

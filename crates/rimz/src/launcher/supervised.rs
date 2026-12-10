@@ -242,6 +242,7 @@ fn prepare(
             .map_err(anyhow::Error::msg)?;
         let qualified = crate::config::qualify_profile_spec(
             referrer,
+            crate::config::effective::ProfileScope::Subagents,
             &request.spec,
             &effective,
             &machine_config.agents.commands,

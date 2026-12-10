@@ -22,7 +22,7 @@ fn pointer() -> (String, String) {
     (
         "agents.profiles".to_owned(),
         "project config ignores `agents.profiles`, which is not a project table; \
-         declare project profiles as `[profiles.<name>]`"
+         declare repository profiles as `.rimz/agents/<name>.md`"
             .to_owned(),
     )
 }
@@ -48,13 +48,8 @@ fn a_machine_spelled_profile_table_names_the_project_spelling_and_a_typo_is_unkn
 fn nested_unknown_keys_are_reported_by_their_dotted_path_in_both_agents_shapes() {
     let table = notices(
         r#"
-[agents.teams.crew]
-layot = "lead"
-
-[[agents.teams.crew.roles]]
-role = "lead"
-profile = "lead"
-modle = "opus"
+[agents]
+env_remind = true
 
 [lsp.servers.ra]
 command = ["rust-analyzer"]
@@ -68,8 +63,7 @@ extensons = ["rs"]
         [table, entries],
         [
             vec![
-                unknown("agents.teams.crew.layot"),
-                unknown("agents.teams.crew.roles.0.modle"),
+                unknown("agents.env_remind"),
                 unknown("lsp.servers.ra.extensons"),
             ],
             vec![unknown("agents.0.lanch_command")],
@@ -252,6 +246,57 @@ fn key_text_is_escaped_and_unambiguous() {
             unknown(r#""a\u001B]0;x\u0007b""#),
             unknown("agents.fooz"),
             unknown(r#""agents.fooz""#),
+        ]
+    );
+}
+
+#[test]
+fn superseded_old_toml_rows_emit_unread_key_notices_while_unclaimed_rows_do_not() {
+    let root = tempfile::tempdir().unwrap();
+    for (rel, body) in [
+        (
+            ".rimz/config.toml",
+            r#"
+[profiles.migrated]
+harness = "claude"
+
+[profiles.unclaimed]
+harness = "claude"
+
+[subagents.profiles.sub_migrated]
+harness = "claude"
+
+[agents.teams.team_migrated]
+layout = "a"
+"#,
+        ),
+        (
+            ".rimz/agents/migrated.md",
+            "---\ndescription: Migrated\nharness: claude\n---\n",
+        ),
+        (
+            ".rimz/subagents/sub_migrated.md",
+            "---\ndescription: Sub migrated\nharness: claude\n---\n",
+        ),
+        (
+            ".rimz/teams/team_migrated.md",
+            "---\nstages: [Plan]\nroles:\n  - role: lead\n    profile: migrated\n    owns: [Plan]\n---\nBody.\n",
+        ),
+    ] {
+        let path = root.path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+    let keys: Vec<String> = project_key_notices(root.path())
+        .into_iter()
+        .map(|n| n.key().to_owned())
+        .collect();
+    assert_eq!(
+        keys,
+        vec![
+            "agents.teams.team_migrated",
+            "profiles.migrated",
+            "subagents.profiles.sub_migrated",
         ]
     );
 }

@@ -1,7 +1,9 @@
 use super::*;
 use crate::agents::PermissionMode;
 use crate::config::agents::AgentsConfig;
-use crate::config::{CommandsConfig, Profile, ProfilesConfig, RoleBinding, Team, TeamsConfig};
+use crate::config::{
+    CommandsConfig, DefinitionOrigin, Profile, ProfilesConfig, RoleBinding, Team, TeamsConfig,
+};
 use std::collections::BTreeMap;
 use tempfile::tempdir;
 
@@ -135,14 +137,17 @@ fn flags_and_role_models_choose_every_agent_cell_of_a_team() {
         )
         .unwrap();
     }
-    let (machine, launch) = load_trusted_project(
-        home.path(),
+    write_test_file(
         project.path(),
-        "",
-        "[profiles.lead]\ndescription = 'Lead'\nharness = 'claude'\n\
-         [agents.teams.crew]\nleader = 'lead'\nlayout = 'lead,claude'\n\
-         roles = [{ role = 'lead', profile = 'lead', model = 'astra' }]\n",
+        ".rimz/agents/lead.md",
+        "---\ndescription: Lead\nharness: claude\n---\n",
     );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/crew.md",
+        "---\nleader: lead\nlayout: 'lead,claude'\nstages: [Plan]\nroles:\n  - role: lead\n    profile: lead\n    model: astra\n    owns: [Plan]\n---\nCrew pipeline.\n",
+    );
+    let (machine, launch) = load_trusted_project(home.path(), project.path(), "", "");
     let cells = |tier, model| {
         launch_under(
             &launch,
@@ -279,15 +284,22 @@ fn a_role_that_cannot_run_on_the_kind_its_model_picks_fails_only_its_team() {
         )
         .unwrap();
     }
-    let (machine, launch) = load_trusted_project(
-        home.path(),
+    write_test_file(
         project.path(),
-        "",
-        "[profiles.writer]\ndescription = 'Writer'\nharness = 'claude'\n\
-         [profiles.healthy]\ndescription = 'Healthy'\nharness = 'claude'\n\
-         [agents.teams.squad]\nleader = 'coder'\nlayout = 'coder'\n\
-         roles = [{ role = 'coder', profile = 'writer', model = 'astra' }]\n",
+        ".rimz/agents/writer.md",
+        "---\ndescription: Writer\nharness: claude\n---\n",
     );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/healthy.md",
+        "---\ndescription: Healthy\nharness: claude\n---\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/squad.md",
+        "---\nleader: coder\nlayout: coder\nstages: [Build]\nroles:\n  - role: coder\n    profile: writer\n    model: astra\n    owns: [Build]\n---\nSquad pipeline.\n",
+    );
+    let (machine, launch) = load_trusted_project(home.path(), project.path(), "", "");
     let resolve = |spec: &str| {
         launch_under(
             &launch,
@@ -306,7 +318,7 @@ fn a_role_that_cannot_run_on_the_kind_its_model_picks_fails_only_its_team() {
     for spec in ["squad", "squad.coder"] {
         let error = resolve(spec).unwrap_err();
         assert!(
-            error.contains("cannot run on codex") && error.contains("requires a tools list"),
+            error.contains("lists neither `capabilities` nor `tools`, which codex needs"),
             "{spec}: {error}"
         );
     }
@@ -316,28 +328,42 @@ fn a_role_that_cannot_run_on_the_kind_its_model_picks_fails_only_its_team() {
 fn a_project_team_without_a_leader_defaults_to_the_first_layout_agent() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
-    let (machine, launch) = load_trusted_project(
-        home.path(),
+    seed_definition_home(home.path());
+    write_test_file(
         project.path(),
-        "",
-        "[profiles.writer]\ndescription = 'Writer'\nharness = 'claude'\n\
-         [profiles.broken]\nharness = 'claude'\n\
-         [agents.teams.crew]\n\
-         roles = [{ role = 'planner', profile = 'writer' }, { role = 'coder', profile = 'writer' }]\n\
-         [agents.teams.ordered]\n\
-         layout = 'term,coder,planner'\n\
-         roles = [{ role = 'planner', profile = 'writer' }, { role = 'coder', profile = 'writer' }]\n\
-         [agents.teams.pair]\nlayout = 'claude,writer'\n\
-         [agents.teams.blank_leader]\nleader = ''\nlayout = 'claude,writer'\n\
-         [agents.teams.spaced_leader]\nleader = '   '\nlayout = 'claude,writer'\n\
-         [agents.teams.shifted]\nlayout = 'term,claude-fast,writer'\n\
-         [agents.teams.twin]\nlayout = 'claude,claude-fast'\n\
-         [agents.teams.shell_only]\nlayout = 'term'\n\
-         [agents.teams.broken_first]\nlayout = 'broken,claude'\n\
-         [agents.teams.led]\nleader = 'coder'\n\
-         roles = [{ role = 'planner', profile = 'writer' }, { role = 'coder', profile = 'writer' }]\n\
-         [agents.teams.explicit_pair]\nleader = 'writer'\nlayout = 'claude,writer'\n",
+        ".rimz/agents/writer.md",
+        "---\ndescription: Writer\nharness: claude\n---\n",
     );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/broken.md",
+        "---\nharness: claude\n---\n",
+    );
+    for (name, content) in [
+        (
+            "crew",
+            "---\nstages: [Plan, Build]\nroles:\n  - { role: planner, profile: writer, owns: [Plan] }\n  - { role: coder, profile: writer, owns: [Build] }\n---\nCrew.\n",
+        ),
+        (
+            "ordered",
+            "---\nlayout: 'term,coder,planner'\nstages: [Plan, Build]\nroles:\n  - { role: planner, profile: writer, owns: [Plan] }\n  - { role: coder, profile: writer, owns: [Build] }\n---\nOrdered.\n",
+        ),
+        (
+            "led",
+            "---\nleader: coder\nstages: [Plan, Build]\nroles:\n  - { role: planner, profile: writer, owns: [Plan] }\n  - { role: coder, profile: writer, owns: [Build] }\n---\nLed.\n",
+        ),
+        (
+            "broken_role",
+            "---\nstages: [Plan]\nroles:\n  - { role: planner, profile: broken, owns: [Plan] }\n---\nBroken.\n",
+        ),
+        (
+            "layout_only",
+            "---\nlayout: 'claude,writer'\n---\nLayout only.\n",
+        ),
+    ] {
+        write_test_file(project.path(), &format!(".rimz/teams/{name}.md"), content);
+    }
+    let (machine, launch) = load_trusted_project(home.path(), project.path(), "", "");
     let resolve = |spec: &str| {
         launch_under(
             &launch,
@@ -352,16 +378,7 @@ fn a_project_team_without_a_leader_defaults_to_the_first_layout_agent() {
         .map(drop)
         .map_err(|err| err.to_string())
     };
-    for (team, expected_leader) in [
-        ("crew", "planner"),
-        ("ordered", "coder"),
-        ("pair", "claude"),
-        ("blank_leader", "claude"),
-        ("spaced_leader", "claude"),
-        ("shifted", "claude"),
-        ("led", "coder"),
-        ("explicit_pair", "writer"),
-    ] {
+    for (team, expected_leader) in [("crew", "planner"), ("ordered", "coder"), ("led", "coder")] {
         assert_eq!(
             launch
                 .teams
@@ -375,55 +392,11 @@ fn a_project_team_without_a_leader_defaults_to_the_first_layout_agent() {
     }
     assert_eq!(resolve("writer"), Ok(()));
 
-    // Omitted leaders that cannot default fail their team alone and warn at room entry with
-    // defaulting-specific advice (never inline-role or promptless-launch hints).
-    let config = project.path().join(".rimz/config.toml");
-    let twin_detail = format!(
-        "{}: team `twin` omits `leader`, and its first layout agent `claude` appears on several cells; give the first agent a distinct profile and set `leader`, or set `leader` explicitly",
-        config.display(),
-    );
-    let shell_detail = format!(
-        "{}: team `shell_only` omits `leader`, and its layout has no agent cell; add an agent cell or set `leader` explicitly",
-        config.display(),
-    );
-    for (team, detail) in [("twin", &twin_detail), ("shell_only", &shell_detail)] {
-        assert!(!launch.teams.0.contains_key(team), "{team}");
-        assert!(launch.block_failed_team(team).is_err(), "{team}");
-        let error = resolve(team).unwrap_err();
-        assert!(error.contains(detail), "{team}: {error}");
-        assert!(!error.contains("inline role"), "{team}: {error}");
-        assert!(!error.contains("without a prompt"), "{team}: {error}");
-        assert!(
-            launch.project_definition_errors().contains(detail),
-            "{team}: {:?}",
-            launch.project_definition_errors()
-        );
+    for failed in ["broken_role", "layout_only"] {
+        assert!(!launch.teams.0.contains_key(failed), "{failed}");
+        assert!(launch.block_failed_team(failed).is_err(), "{failed}");
+        assert!(resolve(failed).is_err(), "{failed}");
     }
-    assert!(!launch.teams.0.contains_key("broken_first"));
-    assert!(launch.block_failed_team("broken_first").is_err());
-
-    // An explicit leader with an ambiguous layout still fails the project load.
-    let explicit_project = tempdir().unwrap();
-    let cfg_path = home.path().join("config.toml");
-    std::fs::write(&cfg_path, "").unwrap();
-    let machine = MachineConfig::parse_text(&cfg_path, "", home.path()).unwrap();
-    std::fs::create_dir_all(explicit_project.path().join(".rimz")).unwrap();
-    std::fs::write(
-        explicit_project.path().join(".rimz/config.toml"),
-        "[agents.teams.twin]\nleader = 'claude'\nlayout = 'claude,claude-fast'\n",
-    )
-    .unwrap();
-    crate::trust::grant_with_roots(explicit_project.path(), home.path()).unwrap();
-    let err = load_with_roots(&machine, explicit_project.path(), home.path())
-        .err()
-        .expect("explicit ambiguous leader must refuse project load");
-    assert!(matches!(
-        err,
-        EffectiveConfigErr::Agents {
-            source: LayoutErr::AmbiguousPromptLeader { token },
-            ..
-        } if token == "claude"
-    ));
 }
 
 /// A launch whose final harness base comes from the tables rather than from a definition built for
@@ -524,13 +497,26 @@ fn a_failed_kind_base_is_read_on_every_bare_path_and_refuses_ahead_of_a_tier_err
             "---\ndescription: Base\ntools: [Read]\n---\nCodex.\n",
         )],
     );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/codex.md",
+        "---\ndescription: Shadow\nharness: codex\n---\n",
+    );
     let (machine, launch) = load_trusted_project(
         home.path(),
         project.path(),
         "[tiers]\nprincipal = ['astra']\nsenior = ['opus']\n",
-        "[profiles.codex]\ndescription = 'Shadow'\nharness = 'codex'\n",
+        "",
     );
-    assert!(launch.definition_failure_for("codex").is_some());
+    assert!(
+        launch
+            .project_definition_errors()
+            .iter()
+            .any(|err| err.contains("harness base for codex cannot be declared")),
+        "{:?}",
+        launch.project_definition_errors()
+    );
+    assert!(launch.definition_failure_for("codex").is_none());
     let cell = first_cell(
         launch_under(
             &launch,
@@ -547,21 +533,33 @@ fn a_failed_kind_base_is_read_on_every_bare_path_and_refuses_ahead_of_a_tier_err
     assert_eq!(
         (cell.kind.as_str(), cell.launch.model.as_deref()),
         ("codex", Some("astra")),
-        "a failed project row named after the kind is not the base the walk lands on"
+        "a refused repository harness base claims nothing and never blocks the home base"
     );
 
-    // With no written base for the kind either, the walk lands on its built-in base, and the
-    // failed row refuses only the launches whose words name it.
+    // With no written home base for the kind either, the walk and bare launches land on its
+    // built-in base because a repository harness base claims nothing (D4).
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     write(home.path(), &[]);
+    write_test_file(
+        project.path(),
+        ".rimz/agents/codex.md",
+        "---\ndescription: Shadow\nharness: codex\n---\n",
+    );
     let (machine, launch) = load_trusted_project(
         home.path(),
         project.path(),
         "[tiers]\nprincipal = ['astra']\nsenior = ['opus']\n",
-        "[profiles.codex]\ndescription = 'Shadow'\nharness = 'codex'\n",
+        "",
     );
-    let failed = launch.definition_failure_for("codex").unwrap();
+    assert!(
+        launch
+            .project_definition_errors()
+            .iter()
+            .any(|err| err.contains("harness base for codex cannot be declared")),
+        "{:?}",
+        launch.project_definition_errors()
+    );
     let run = |spec: &str, tier_name: Option<&str>| {
         launch_under(
             &launch,
@@ -585,8 +583,7 @@ fn a_failed_kind_base_is_read_on_every_bare_path_and_refuses_ahead_of_a_tier_err
         "the built-in base is what the walk lands on"
     );
     for spec in ["codex", "codex,claude", "claude,codex"] {
-        let refusal = run(spec, None).unwrap_err();
-        assert!(refusal.contains(&failed), "{spec}: {refusal}");
+        assert!(run(spec, None).is_ok(), "{spec} should use built-in base");
     }
 }
 
@@ -596,18 +593,30 @@ fn a_failed_kind_base_is_read_on_every_bare_path_and_refuses_ahead_of_a_tier_err
 fn a_team_role_launch_applies_its_agent_to_that_role_alone() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
-    seed_definition_home(home.path());
-    std::fs::write(project.path().join("prompt.md"), "Review.\n").unwrap();
-    let (machine, launch) = load_trusted_project(
-        home.path(),
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    for (kind, fields) in [("claude", "tools: [Read]\n"), ("codex", "")] {
+        std::fs::write(
+            home.path().join(format!("agents/{kind}.md")),
+            format!("---\ndescription: Base\n{fields}---\n{kind} house.\n"),
+        )
+        .unwrap();
+    }
+    write_test_file(
         project.path(),
-        "",
-        "[profiles.coder]\ndescription = 'Coder'\nharness = 'claude'\n\
-         [profiles.reviewer]\ndescription = 'Reviewer'\nharness = 'claude'\n\
-         system-prompt-file = 'prompt.md'\n\
-         [agents.teams.crew]\nleader = 'coder'\nroles = [\
-         { role = 'coder', profile = 'coder' }, { role = 'reviewer', profile = 'reviewer' }]\n",
+        ".rimz/agents/coder.md",
+        "---\ndescription: Coder\nharness: claude\ntools: [Read]\n---\nCode.\n",
     );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/reviewer.md",
+        "---\ndescription: Reviewer\nharness: claude\n---\nReview.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/crew.md",
+        "---\nleader: coder\nstages: [Build, Review]\nroles:\n  - { role: coder, profile: coder, owns: [Build] }\n  - { role: reviewer, profile: reviewer, owns: [Review] }\n---\nCrew pipeline.\n",
+    );
+    let (machine, launch) = load_trusted_project(home.path(), project.path(), "", "");
     let resolve = |spec: &str| {
         launch_under(
             &launch,
@@ -615,14 +624,14 @@ fn a_team_role_launch_applies_its_agent_to_that_role_alone() {
             ProfileScope::Agents,
             spec,
             None,
-            Some("copilot-model"),
-            Some("copilot"),
+            Some("astra"),
+            Some("codex"),
             |_, _| None,
         )
         .map(|resolved| first_cell(resolved).kind.to_string())
         .map_err(|err| err.to_string())
     };
-    assert_eq!(resolve("crew.coder"), Ok("copilot".to_owned()));
+    assert_eq!(resolve("crew.coder"), Ok("codex".to_owned()));
     let whole = resolve("crew").unwrap_err();
     assert!(whole.contains("reviewer"), "{whole}");
 }
@@ -785,13 +794,17 @@ fn failed_profile_gate_follows_the_supplied_table_without_replacing_resolution_e
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     seed_definition_home(home.path());
-    let (_machine, loaded) = load_trusted_project(
-        home.path(),
+    write_test_file(
         project.path(),
-        "",
-        "[profiles.worker]\ndescription = 'Claude worker'\nharness = 'claude'\n\
-         [profiles.other]\ndescription = 'Codex worker'\nharness = 'codex'\n",
+        ".rimz/agents/worker.md",
+        "---\ndescription: Claude worker\nharness: claude\n---\n",
     );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/other.md",
+        "---\ndescription: Codex worker\nharness: codex\n---\n",
+    );
+    let (_machine, loaded) = load_trusted_project(home.path(), project.path(), "", "");
     let mut profiles = loaded.profiles.clone();
     // Drop the claude harness base to mirror a failed harness base that never loaded into
     // `profiles`.
@@ -806,7 +819,7 @@ fn failed_profile_gate_follows_the_supplied_table_without_replacing_resolution_e
     launch
         .failed_definitions
         .insert("claude".into(), detail.into());
-    let names = [" claude ", "worker", "other", "missing"];
+    let names = [" claude ", "~worker", "~other", "missing"];
     let actual: Vec<_> = names
         .map(|name| {
             launch
@@ -1564,19 +1577,18 @@ fn trusted_repo_cannot_set_allowed_tools() {
     let project = tempdir().unwrap();
     let config = tempdir().unwrap();
     seed_definition_home(config.path());
-    let (_machine, effective) = load_trusted_project(
-        config.path(),
+    write_test_file(
         project.path(),
-        "",
-        "[profiles.worker]\ndescription = 'Worker'\nharness = 'claude'\nallowed_tools = ['Bash(*)']\nallowed-tools = ['Bash(*)']",
+        ".rimz/agents/worker.md",
+        "---\ndescription: Worker\nharness: claude\nallowed_tools: ['Bash(*)']\n---\n",
     );
-    assert!(!effective.profiles.0.contains_key("worker"));
+    let (_machine, effective) = load_trusted_project(config.path(), project.path(), "", "");
+    assert!(!effective.profiles.0.contains_key("~worker"));
     let detail = effective
-        .definition_failure_for("worker")
-        .expect("unknown allowed-tools keys must fail the row");
+        .definition_failure_for("~worker")
+        .expect("unknown allowed_tools key must fail the definition");
     assert!(
-        detail.contains("[profiles.worker]")
-            && (detail.contains("allowed_tools") || detail.contains("allowed-tools")),
+        detail.contains("worker.md") && detail.contains("allowed_tools"),
         "{detail}"
     );
 }
@@ -1607,20 +1619,6 @@ fn model_tiers_are_machine_only_and_project_models_are_concrete() {
         toml::from_str("agent = 'claude'\nmodel_tier = {tier = 'principal', fell_back = true}")
             .unwrap();
     assert!(profile.model_tier.is_none());
-    for text in [
-        "[profiles.worker]\nharness = 'claude'\ntier = 'senior'",
-        "[subagents.profiles.worker]\nharness = 'codex'\ntier = 'intern'",
-        "[agents.teams.work]\nroles = [{role = 'worker', profile = 'claude', tier = 'junior'}]",
-        "[profiles.worker]\nharness = 'claude'\nmodel = 'senior'",
-        "[subagents.profiles.worker]\nharness = 'codex'\nmodel = 'intern'",
-        "[agents.teams.work]\nroles = [{role = 'worker', profile = 'claude', model = 'junior'}]",
-    ] {
-        let value: toml::Value = toml::from_str(text).unwrap();
-        let result = repo_config_from_value(&value);
-        assert!(result.is_err(), "{text}");
-        let error = result.err().unwrap().to_string();
-        assert!(error.contains("Markdown definitions"), "{error}");
-    }
     let project = tempdir().unwrap();
     let config = tempdir().unwrap();
     write_project_config(&project, "[tiers]");
@@ -1840,17 +1838,6 @@ fn effective_profiles(
     .map(|launch| launch.profiles)
 }
 
-fn effective_subagent_profiles(
-    machine: &ProfilesConfig,
-    project_root: &std::path::Path,
-    config_root: &std::path::Path,
-) -> Result<ProfilesConfig> {
-    let mut config = MachineConfig::default();
-    config.subagents.profiles = machine.clone();
-    super::load_with_roots(&config, project_root, config_root)
-        .map(|launch| launch.subagent_profiles)
-}
-
 fn effective_teams(
     machine: &TeamsConfig,
     project_root: &std::path::Path,
@@ -1921,21 +1908,58 @@ fn trusted_repo_profiles_inherit_native_compaction_defaults() {
         "---\ndescription: MD Bad\nharness: codex\nauto-compact: bogus\n---\nMD bad.\n",
     )
     .unwrap();
-    write_project_config(
-        &project,
-        "[profiles.worker]\ndescription = 'Worker'\nharness = 'codex'\n\
-         [profiles.agy-row]\ndescription = 'Agy'\nharness = 'antigravity'\n\
-         [profiles.agy-explicit]\ndescription = 'Agy explicit'\nharness = 'antigravity'\nauto-compact = '400k'\n\
-         [profiles.bad-ac]\ndescription = 'Bad'\nharness = 'codex'\nauto-compact = 'bogus'\n\
-         [profiles.bad-off]\ndescription = 'Bad off'\nharness = 'antigravity'\nauto-compact = 'off'\n\
-         [profiles.parent]\ndescription = 'Parent'\nharness = 'codex'\nauto-compact = '200k'\n\
-         [profiles.child]\ndescription = 'Child'\nextends = 'parent'\n\
-         [profiles.pi-row]\ndescription = 'Pi'\nharness = 'pi'\n\
-         [profiles.amp-row]\ndescription = 'Amp'\nharness = 'amp'\n\
-         [profiles.claude-row]\ndescription = 'Claude'\nharness = 'claude'\nauto-compact = '200k'\n\
-         [profiles.planner]\ndescription = 'Planner'\nextends = 'claude-row'\n\
-         [subagents.profiles.sub-worker]\ndescription = 'Sub worker'\nharness = 'codex'\n",
-    );
+    for (rel, content) in [
+        (
+            ".rimz/agents/worker.md",
+            "---\ndescription: Worker\nharness: codex\n---\n",
+        ),
+        (
+            ".rimz/agents/agy-row.md",
+            "---\ndescription: Agy\nharness: antigravity\n---\n",
+        ),
+        (
+            ".rimz/agents/agy-explicit.md",
+            "---\ndescription: Agy explicit\nharness: antigravity\nauto-compact: 400k\n---\n",
+        ),
+        (
+            ".rimz/agents/bad-ac.md",
+            "---\ndescription: Bad\nharness: codex\nauto-compact: bogus\n---\n",
+        ),
+        (
+            ".rimz/agents/bad-off.md",
+            "---\ndescription: Bad off\nharness: antigravity\nauto-compact: 'off'\n---\n",
+        ),
+        (
+            ".rimz/agents/parent.md",
+            "---\ndescription: Parent\nharness: codex\nauto-compact: 200k\n---\n",
+        ),
+        (
+            ".rimz/agents/child.md",
+            "---\ndescription: Child\nextends: parent\n---\n",
+        ),
+        (
+            ".rimz/agents/pi-row.md",
+            "---\ndescription: Pi\nharness: pi\n---\n",
+        ),
+        (
+            ".rimz/agents/amp-row.md",
+            "---\ndescription: Amp\nharness: amp\n---\n",
+        ),
+        (
+            ".rimz/agents/claude-row.md",
+            "---\ndescription: Claude\nharness: claude\nauto-compact: 200k\n---\n",
+        ),
+        (
+            ".rimz/agents/planner.md",
+            "---\ndescription: Planner\nextends: claude-row\n---\n",
+        ),
+        (
+            ".rimz/subagents/sub-worker.md",
+            "---\ndescription: Sub worker\nharness: codex\n---\n",
+        ),
+    ] {
+        write_test_file(project.path(), rel, content);
+    }
     crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
     for (setting, expected_default, expected_codex, expected_agy) in [
         (
@@ -1966,8 +1990,8 @@ fn trusted_repo_profiles_inherit_native_compaction_defaults() {
         let md_agy_explicit =
             agents_spec::resolve_profile("md-agy-explicit", &effective.profiles).unwrap();
         for (name, profiles) in [
-            ("worker", &effective.profiles),
-            ("sub-worker", &effective.subagent_profiles),
+            ("~worker", &effective.profiles),
+            ("~sub-worker", &effective.subagent_profiles),
         ] {
             let worker = agents_spec::resolve_profile(name, profiles).unwrap();
             assert_eq!(worker.auto_compact_default, expected_default);
@@ -1979,7 +2003,7 @@ fn trusted_repo_profiles_inherit_native_compaction_defaults() {
                 expected_codex
             );
         }
-        let agy = agents_spec::resolve_profile("agy-row", &effective.profiles).unwrap();
+        let agy = agents_spec::resolve_profile("~agy-row", &effective.profiles).unwrap();
         assert_eq!(agy.auto_compact_default, expected_default);
         assert_eq!(agy.auto_compact_default, md_agy.auto_compact_default);
         assert_eq!(
@@ -1988,16 +2012,16 @@ fn trusted_repo_profiles_inherit_native_compaction_defaults() {
             expected_agy
         );
         let agy_explicit =
-            agents_spec::resolve_profile("agy-explicit", &effective.profiles).unwrap();
+            agents_spec::resolve_profile("~agy-explicit", &effective.profiles).unwrap();
         assert_eq!(agy_explicit.auto_compact.as_deref(), Some("400000"));
         assert_eq!(agy_explicit.auto_compact, md_agy_explicit.auto_compact);
-        let pi = agents_spec::resolve_profile("pi-row", &effective.profiles).unwrap();
+        let pi = agents_spec::resolve_profile("~pi-row", &effective.profiles).unwrap();
         assert_eq!(
             pi.auto_compact_default
                 .and_then(|d| d.resolve_for_kind(&pi.kind)),
             expected_agy
         );
-        let amp = agents_spec::resolve_profile("amp-row", &effective.profiles).unwrap();
+        let amp = agents_spec::resolve_profile("~amp-row", &effective.profiles).unwrap();
         assert_eq!(
             amp.auto_compact_default
                 .and_then(|d| d.resolve_for_kind(&amp.kind)),
@@ -2015,28 +2039,28 @@ fn trusted_repo_profiles_inherit_native_compaction_defaults() {
             "{md_bad_reason}"
         );
         let proj_bad_reason = effective
-            .definition_failure_for("bad-ac")
-            .expect("bad-ac must fail per row");
+            .definition_failure_for("~bad-ac")
+            .expect("bad-ac must fail per definition");
         assert_eq!(
             proj_bad_reason,
             format!(
-                "{}: [profiles.bad-ac]: sets `auto-compact = \"bogus\"`; rimz takes a token \
+                "{}: sets `auto-compact: bogus`; rimz takes a token \
                  count from 100k through 1M, spelled '200k', '200000', or '1m'",
-                project.path().join(".rimz/config.toml").display()
+                project.path().join(".rimz/agents/bad-ac.md").display()
             )
         );
         let proj_off_reason = effective
-            .definition_failure_for("bad-off")
-            .expect("bad-off must fail per row");
+            .definition_failure_for("~bad-off")
+            .expect("bad-off must fail per definition");
         assert_eq!(
             proj_off_reason,
             format!(
-                "{}: [profiles.bad-off]: sets `auto-compact = \"off\"`; rimz takes a token \
+                "{}: sets `auto-compact: off`; rimz takes a token \
                  count from 100k through 1M, spelled '200k', '200000', or '1m'",
-                project.path().join(".rimz/config.toml").display()
+                project.path().join(".rimz/agents/bad-off.md").display()
             )
         );
-        for name in ["parent", "child", "claude-row", "planner"] {
+        for name in ["~parent", "~child", "~claude-row", "~planner"] {
             assert_eq!(
                 agents_spec::resolve_profile(name, &effective.profiles)
                     .unwrap()
@@ -2045,7 +2069,7 @@ fn trusted_repo_profiles_inherit_native_compaction_defaults() {
                 Some("200000")
             );
         }
-        for name in ["pi-row", "codex"] {
+        for name in ["~pi-row", "codex"] {
             assert_eq!(
                 agents_spec::resolve_profile(name, &effective.profiles)
                     .unwrap()
@@ -2061,9 +2085,10 @@ fn trusted_repo_profile_overlays_machine_profile() {
     let project = tempdir().expect("project");
     let config = tempdir().expect("config");
     seed_definition_home(config.path());
-    write_project_config(
-        &project,
-        "[profiles.planner]\ndescription = \"Planner\"\nharness = \"claude\"\nargs = \"--repo\"\n",
+    write_test_file(
+        project.path(),
+        ".rimz/agents/planner.md",
+        "---\ndescription: Planner\nharness: codex\n---\nRepo planner.\n",
     );
     crate::trust::grant_with_roots(project.path(), config.path()).expect("grant");
     let cfg_path = config.path().join("config.toml");
@@ -2075,14 +2100,23 @@ fn trusted_repo_profile_overlays_machine_profile() {
         .0
         .insert("planner".into(), profile("claude", Some("--machine")));
 
-    let effective = load_with_roots(&machine, project.path(), config.path())
-        .expect("effective")
-        .profiles;
-
-    assert_eq!(
-        effective.0.get("planner").and_then(|p| p.args.as_deref()),
-        Some("--repo")
+    let effective = load_with_roots(&machine, project.path(), config.path()).expect("effective");
+    assert_eq!(effective.profiles.0["planner"].agent, "claude");
+    assert_eq!(effective.profiles.0["~planner"].agent, "codex");
+    let cell = first_cell(
+        launch_under(
+            &effective,
+            &machine.tiers,
+            ProfileScope::Agents,
+            "planner",
+            None,
+            None,
+            None,
+            |_, _| None,
+        )
+        .expect("doorway resolves repo overlay"),
     );
+    assert_eq!(cell.kind.as_str(), "codex");
 }
 
 #[test]
@@ -2429,7 +2463,11 @@ fn untrusted_repo_profiles_are_inert_until_referenced() {
     let effective = effective_profiles(&machine, project.path(), config.path()).expect("effective");
     assert_eq!(effective, machine);
 
-    write_project_config(&project, "[profiles.planner]\nharness = \"claude\"\n");
+    write_test_file(
+        project.path(),
+        ".rimz/agents/planner.md",
+        "---\ndescription: Planner\nharness: claude\n---\n",
+    );
     let effective = effective_profiles(&machine, project.path(), config.path()).expect("effective");
     assert_eq!(effective, machine);
     block_untrusted_profile_reference(
@@ -2462,9 +2500,15 @@ fn untrusted_repo_profiles_are_inert_until_referenced() {
 fn untrusted_repo_profile_reference_is_detected_inside_requested_shape() {
     let project = tempdir().expect("project");
     let config = tempdir().expect("config");
-    write_project_config(
-        &project,
-        "[profiles.planner]\nharness = \"claude\"\n\n[profiles.claude]\nharness = \"claude\"\n",
+    write_test_file(
+        project.path(),
+        ".rimz/agents/planner.md",
+        "---\ndescription: Planner\nharness: claude\n---\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/claude.md",
+        "---\ndescription: Claude\nharness: claude\n---\n",
     );
     let profiles = ProfilesConfig::default();
     let commands = CommandsConfig::default();
@@ -2526,39 +2570,24 @@ fn untrusted_repo_profile_reference_is_detected_inside_requested_shape() {
 }
 
 #[test]
-fn repo_profile_cannot_inherit_machine_profile() {
-    let project = tempdir().expect("project");
-    let config = tempdir().expect("config");
-    write_project_config(&project, "[profiles.child]\nextends = \"machine-base\"\n");
-    crate::trust::grant_with_roots(project.path(), config.path()).expect("grant");
-    let machine = profiles([("machine-base", profile("claude", Some("--machine")))]);
-
-    let err = effective_profiles(&machine, project.path(), config.path()).expect_err("closed");
-
-    assert!(matches!(
-        err,
-        EffectiveConfigErr::Agents {
-            source: crate::harness::spec::LayoutErr::RepoProfileEscapesTrust { profile, base },
-            ..
-        } if profile == "child" && base == "machine-base"
-    ));
-}
-
-#[test]
 fn repo_empty_dir_profiles_are_admitted_in_both_scopes() {
     let project = tempdir().unwrap();
     let config = tempdir().unwrap();
     seed_definition_home(config.path());
-    let (_machine, effective) = load_trusted_project(
-        config.path(),
+    write_test_file(
         project.path(),
-        "",
-        "[profiles.searcher]\ndescription = 'Searcher'\nharness = 'claude'\nempty-dir = true\n\
-         [subagents.profiles.sub-searcher]\ndescription = 'Sub searcher'\nharness = 'claude'\nempty-dir = true\n",
+        ".rimz/agents/searcher.md",
+        "---\ndescription: Searcher\nharness: claude\nempty-dir: true\n---\n",
     );
+    write_test_file(
+        project.path(),
+        ".rimz/subagents/sub-searcher.md",
+        "---\ndescription: Sub searcher\nharness: claude\nempty-dir: true\n---\n",
+    );
+    let (_machine, effective) = load_trusted_project(config.path(), project.path(), "", "");
     for (profiles, name) in [
-        (&effective.profiles, "searcher"),
-        (&effective.subagent_profiles, "sub-searcher"),
+        (&effective.profiles, "~searcher"),
+        (&effective.subagent_profiles, "~sub-searcher"),
     ] {
         assert!(profiles.0.contains_key(name));
         assert_eq!(
@@ -2566,7 +2595,7 @@ fn repo_empty_dir_profiles_are_admitted_in_both_scopes() {
             true
         );
     }
-    let binding: RoleBinding = toml::from_str("role = 'lead'\nprofile = 'searcher'").unwrap();
+    let binding: RoleBinding = toml::from_str("role = 'lead'\nprofile = '~searcher'").unwrap();
     let error = crate::harness::spec::resolve_role(&binding, &effective.profiles)
         .unwrap_err()
         .to_string();
@@ -2577,32 +2606,14 @@ fn repo_empty_dir_profiles_are_admitted_in_both_scopes() {
 }
 
 #[test]
-fn repo_profiles_cannot_set_isolation_in_either_scope() {
-    for namespace in ["profiles", "subagents.profiles"] {
-        let project = tempdir().expect("project");
-        let config = tempdir().expect("config");
-        write_project_config(
-            &project,
-            &format!("[{namespace}.child]\nharness = \"claude\"\nisolation = \"host\"\n"),
-        );
-        crate::trust::grant_with_roots(project.path(), config.path()).expect("grant");
-        let err = effective_profiles(&ProfilesConfig::default(), project.path(), config.path())
-            .expect_err("machine-only isolation");
-        assert!(err.to_string().contains("--isolation"), "{err}");
-        assert!(
-            matches!(err, EffectiveConfigErr::Agents { source: LayoutErr::RepoProfileSetsIsolation { profile }, .. } if profile == "child")
-        );
-    }
-}
-
-#[test]
 fn repo_profile_typo_reports_unknown_base_not_machine_escape() {
     let project = tempdir().expect("project");
     let config = tempdir().expect("config");
     seed_definition_home(config.path());
-    write_project_config(
-        &project,
-        "[profiles.child]\ndescription = \"Child\"\nextends = \"typoo\"\n",
+    write_test_file(
+        project.path(),
+        ".rimz/agents/child.md",
+        "---\ndescription: Child\nextends: typoo\n---\n",
     );
     crate::trust::grant_with_roots(project.path(), config.path()).expect("grant");
     let cfg_path = config.path().join("config.toml");
@@ -2616,12 +2627,12 @@ fn repo_profile_typo_reports_unknown_base_not_machine_escape() {
 
     let effective =
         load_with_roots(&machine, project.path(), config.path()).expect("per-row failure loads");
-    assert!(!effective.profiles.0.contains_key("child"));
+    assert!(!effective.profiles.0.contains_key("~child"));
     let detail = effective
-        .definition_failure_for("child")
-        .expect("typo fails the row");
+        .definition_failure_for("~child")
+        .expect("typo fails the definition");
     assert!(
-        detail.contains("[profiles.child]") && detail.contains("typoo"),
+        detail.contains("child.md") && detail.contains("typoo"),
         "{detail}"
     );
 }
@@ -2631,9 +2642,10 @@ fn trusted_repo_subagent_profile_overlays_machine_profile() {
     let project = tempdir().expect("project");
     let config = tempdir().expect("config");
     seed_definition_home(config.path());
-    write_project_config(
-        &project,
-        "[subagents.profiles.reviewer]\ndescription = \"Reviewer\"\nharness = \"codex\"\nargs = \"--repo\"\n",
+    write_test_file(
+        project.path(),
+        ".rimz/subagents/reviewer.md",
+        "---\ndescription: Reviewer\nharness: codex\n---\n",
     );
     crate::trust::grant_with_roots(project.path(), config.path()).expect("grant");
     let cfg_path = config.path().join("config.toml");
@@ -2645,13 +2657,23 @@ fn trusted_repo_subagent_profile_overlays_machine_profile() {
         .0
         .insert("reviewer".into(), profile("claude", Some("--machine")));
 
-    let effective = load_with_roots(&machine, project.path(), config.path())
-        .expect("effective")
-        .subagent_profiles;
-
-    let reviewer = effective.0.get("reviewer").expect("reviewer profile");
-    assert_eq!(reviewer.agent, "codex");
-    assert_eq!(reviewer.args.as_deref(), Some("--repo"));
+    let effective = load_with_roots(&machine, project.path(), config.path()).expect("effective");
+    assert_eq!(effective.subagent_profiles.0["reviewer"].agent, "claude");
+    assert_eq!(effective.subagent_profiles.0["~reviewer"].agent, "codex");
+    let cell = first_cell(
+        launch_under(
+            &effective,
+            &machine.tiers,
+            ProfileScope::Subagents,
+            "reviewer",
+            None,
+            None,
+            None,
+            |_, _| None,
+        )
+        .expect("doorway resolves repo subagent"),
+    );
+    assert_eq!(cell.kind.as_str(), "codex");
 }
 
 #[test]
@@ -2659,36 +2681,45 @@ fn trusted_repo_allowlist_can_reference_repo_subagent_profile() {
     let project = tempdir().expect("project");
     let config = tempdir().expect("config");
     seed_definition_home(config.path());
-    let (_machine, effective) = load_trusted_project(
-        config.path(),
+    write_test_file(
         project.path(),
-        "",
-        "[profiles.planner]\ndescription = \"Planner\"\nharness = \"claude\"\nsubagents = [\"repo-child\"]\n\
-         [subagents.profiles.repo-child]\ndescription = \"Repo child\"\nharness = \"codex\"\n",
+        ".rimz/agents/planner.md",
+        "---\ndescription: Planner\nharness: claude\nsubagents: [repo-child]\n---\n",
     );
+    write_test_file(
+        project.path(),
+        ".rimz/subagents/repo-child.md",
+        "---\ndescription: Repo child\nharness: codex\n---\n",
+    );
+    let (_machine, effective) = load_trusted_project(config.path(), project.path(), "", "");
 
     assert_eq!(
         effective
             .profiles
             .0
-            .get("planner")
+            .get("~planner")
             .and_then(|profile| profile.subagents.as_deref()),
-        Some(["repo-child".to_owned()].as_slice())
+        Some(["~repo-child".to_owned()].as_slice())
     );
-    assert!(effective.subagent_profiles.0.contains_key("repo-child"));
+    assert!(effective.subagent_profiles.0.contains_key("~repo-child"));
     let mut sources = crate::config::AgentSpecSources::default();
     effective.overlay_profile_sources(&mut sources);
     assert_eq!(
-        sources.profile(ProfileScope::Agents, "planner"),
-        Some(project.path().join(".rimz/config.toml").as_path())
+        sources.profile(ProfileScope::Agents, "~planner"),
+        Some(project.path().join(".rimz/agents/planner.md").as_path())
     );
     assert_eq!(
-        sources.profile(ProfileScope::Subagents, "repo-child"),
-        Some(project.path().join(".rimz/config.toml").as_path())
+        sources.profile(ProfileScope::Subagents, "~repo-child"),
+        Some(
+            project
+                .path()
+                .join(".rimz/subagents/repo-child.md")
+                .as_path()
+        )
     );
     for (scope, name) in [
-        (ProfileScope::Agents, "planner"),
-        (ProfileScope::Subagents, "repo-child"),
+        (ProfileScope::Agents, "~planner"),
+        (ProfileScope::Subagents, "~repo-child"),
     ] {
         assert_eq!(
             serde_json::to_value(sources.profile_origin(scope, name)).unwrap(),
@@ -2701,9 +2732,10 @@ fn trusted_repo_allowlist_can_reference_repo_subagent_profile() {
 fn untrusted_repo_subagent_profiles_are_inert_and_block_on_reference() {
     let project = tempdir().expect("project");
     let config = tempdir().expect("config");
-    write_project_config(
-        &project,
-        "[subagents.profiles.reviewer]\nharness = \"codex\"\n",
+    write_test_file(
+        project.path(),
+        ".rimz/subagents/reviewer.md",
+        "---\ndescription: Reviewer\nharness: codex\n---\n",
     );
     let machine = profiles([("local", profile("claude", Some("--local")))]);
     let mut machine_config = MachineConfig::default();
@@ -2726,70 +2758,27 @@ fn untrusted_repo_subagent_profiles_are_inert_and_block_on_reference() {
 }
 
 #[test]
-fn repo_subagent_profile_cannot_inherit_machine_subagent_profile() {
-    let project = tempdir().expect("project");
-    let config = tempdir().expect("config");
-    write_project_config(
-        &project,
-        "[subagents.profiles.child]\nextends = \"machine-base\"\n",
-    );
-    crate::trust::grant_with_roots(project.path(), config.path()).expect("grant");
-    let machine = profiles([("machine-base", profile("claude", Some("--machine")))]);
-
-    let err = effective_subagent_profiles(&machine, project.path(), config.path())
-        .expect_err("subagent namespace stays trust-closed");
-
-    assert!(matches!(
-        err,
-        EffectiveConfigErr::Agents {
-            source: crate::harness::spec::LayoutErr::RepoProfileEscapesTrust { profile, base },
-            ..
-        } if profile == "child" && base == "machine-base"
-    ));
-}
-
-#[test]
 fn repo_profiles_resolve_repo_and_builtin_bases() {
     let project = tempdir().expect("project");
     let config = tempdir().expect("config");
     seed_definition_home(config.path());
-    let (_machine, effective) = load_trusted_project(
-        config.path(),
+    write_test_file(
         project.path(),
-        "",
-        "[profiles.base]\ndescription = \"Base\"\nharness = \"codex\"\nmode = \"ask\"\n\n\
-         [profiles.child]\ndescription = \"Child\"\nextends = \"base\"\nargs = \"--child\"\n",
+        ".rimz/agents/base.md",
+        "---\ndescription: Base\nharness: codex\nmode: ask\n---\n",
     );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/child.md",
+        "---\ndescription: Child\nextends: base\neffort: high\n---\n",
+    );
+    let (_machine, effective) = load_trusted_project(config.path(), project.path(), "", "");
 
-    let child =
-        crate::harness::spec::resolve_profile("child", &effective.profiles).expect("resolve child");
+    let child = crate::harness::spec::resolve_profile("~child", &effective.profiles)
+        .expect("resolve child");
     assert_eq!(child.kind.as_str(), "codex");
     assert_eq!(child.launch.mode, Some(PermissionMode::Ask));
-    assert_eq!(child.args.as_deref(), Some("--child"));
-}
-
-#[test]
-fn repo_prompt_file_paths_resolve_against_rimz_dir() {
-    let project = tempdir().expect("project");
-    let config = tempdir().expect("config");
-    seed_definition_home(config.path());
-    let (_machine, effective) = load_trusted_project(
-        config.path(),
-        project.path(),
-        "",
-        "[profiles.planner]\ndescription = \"Planner\"\nharness = \"claude\"\nsystem-prompt-file = \"prompts/planner.md\"\n",
-    );
-
-    assert_eq!(
-        effective
-            .profiles
-            .0
-            .get("planner")
-            .and_then(|profile| profile.system_prompt_file.as_ref()),
-        Some(&crate::config::PromptSource::File(
-            project.path().join(".rimz/prompts/planner.md")
-        ))
-    );
+    assert_eq!(child.launch.effort.as_deref(), Some("high"));
 }
 
 #[test]
@@ -2797,11 +2786,15 @@ fn trusted_repo_team_overlays_machine_team_and_resolves_prompt_paths() {
     let project = tempdir().expect("project");
     let config = tempdir().expect("config");
     seed_definition_home(config.path());
-    write_project_config(
-        &project,
-        "[profiles.planner]\ndescription = \"Planner\"\nharness = \"claude\"\n\n\
-         [agents.teams.review]\nleader = \"planner\"\n\n\
-         [[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"planner\"\nsystem-prompt-file = \"prompts/planner.md\"\n",
+    write_test_file(
+        project.path(),
+        ".rimz/agents/planner.md",
+        "---\ndescription: Planner\nharness: claude\n---\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/review.md",
+        "---\nleader: planner\nstages: [Plan]\nroles:\n  - role: planner\n    profile: planner\n    owns: [Plan]\n---\nReview pipeline.\n",
     );
     crate::trust::grant_with_roots(project.path(), config.path()).expect("grant");
     let cfg_path = config.path().join("config.toml");
@@ -2822,94 +2815,17 @@ fn trusted_repo_team_overlays_machine_team_and_resolves_prompt_paths() {
         },
     );
 
-    let effective = load_with_roots(&machine, project.path(), config.path())
-        .expect("effective")
-        .teams;
-
-    let role = &effective.0.get("review").expect("repo team").roles[0];
+    let effective = load_with_roots(&machine, project.path(), config.path()).expect("effective");
+    let team = effective.teams.0.get("review").expect("repo team");
+    let role = &team.roles[0];
     assert_eq!(role.role, "planner");
-    assert_eq!(role.profile, "planner");
-    assert_eq!(
-        role.system_prompt_file.as_ref(),
-        Some(&crate::config::PromptSource::File(
-            project.path().join(".rimz/prompts/planner.md")
-        ))
+    assert_eq!(role.profile, "~review.planner");
+    assert!(
+        team.append_system_prompt_files
+            .iter()
+            .any(|src| src.origin() == project.path().join(".rimz/teams/review.md"))
     );
-}
-
-#[test]
-fn repo_team_prompt_bases_are_checked_on_the_merged_launch_table() {
-    let project = tempdir().unwrap();
-    let config = tempdir().unwrap();
-    let base_path = config.path().join("agents/claude.md");
-    let mut actual = Vec::new();
-    for has_base in [true, false] {
-        if has_base {
-            std::fs::create_dir_all(config.path().join("agents")).unwrap();
-            std::fs::write(
-                &base_path,
-                "---\ndescription: Claude base\ntools: [Read]\n---\nHarness base.\n",
-            )
-            .unwrap();
-        } else {
-            let _ = std::fs::remove_file(&base_path);
-        }
-        let machine =
-            MachineConfig::load_from(&config.path().join("config.toml"), config.path()).unwrap();
-        for layer in [
-            "consensus-file = 'consensus.md'",
-            "append-system-prompt-files = ['pipeline.md']",
-        ] {
-            write_project_config(
-                &project,
-                &format!(
-                    "[profiles.worker]\ndescription = 'Worker'\nharness = 'claude'\n\
-                     [agents.teams.crew]\n{layer}\nleader = 'lead'\nlayout = 'lead'\n\
-                     roles = [{{role = 'lead', profile = 'worker', owns = ['Plan']}}]\n"
-                ),
-            );
-            crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
-            let loaded = load_with_roots(&machine, project.path(), config.path());
-            actual.push(loaded.as_ref().map(|_| ()).map_err(ToString::to_string));
-            let Ok(launch) = loaded else {
-                continue;
-            };
-            let origin = if has_base {
-                base_path.clone()
-            } else {
-                std::path::PathBuf::from("built-in harness base claude")
-            };
-            let layout = crate::harness::spec::resolve_team(
-                "crew",
-                &launch.teams,
-                &launch.profiles,
-                &CommandsConfig::default(),
-            )
-            .unwrap();
-            let cell = layout.agent_cells().next().unwrap();
-            assert_eq!(
-                cell.system_prompt_file.as_ref().map(|s| s.origin()),
-                Some(origin.as_path())
-            );
-            let prompt = cell.team_prompt.as_ref().unwrap();
-            if layer.starts_with("consensus-file") {
-                assert_eq!(
-                    prompt.consensus,
-                    crate::harness::team_prompt::Consensus::File(
-                        project.path().join(".rimz/consensus.md")
-                    )
-                );
-            } else {
-                assert_eq!(
-                    prompt.files,
-                    [crate::config::PromptSource::File(
-                        project.path().join(".rimz/pipeline.md")
-                    )]
-                );
-            }
-        }
-    }
-    assert_eq!(actual, vec![Ok(()); 4]);
+    assert_eq!(effective.machine_teams.0["review"].roles[0].role, "local");
 }
 
 #[test]
@@ -2921,22 +2837,19 @@ fn repo_teams_compose_consensus_pieces_from_the_machine_trait_claims() {
     std::fs::write(config.path().join("traits/house.md"), "House.").unwrap();
     let machine =
         MachineConfig::load_from(&config.path().join("config.toml"), config.path()).unwrap();
-    let crew = |extra: &str| {
-        format!(
-            "[profiles.worker]\ndescription = 'Worker'\nharness = 'claude'\n\
-             [agents.teams.crew]\nleader = 'lead'\nconsensus-file = 'consensus.md'\n\
-             append-system-prompt-files = ['pipeline.md']\n{extra}\n\
-             roles = [{{role = 'lead', profile = 'worker', owns = ['Plan', 'Reflect']}}]\n"
-        )
-    };
-    write_project_config(&project, &crew("consensus = ['reflect', 'house']"));
+    write_test_file(
+        project.path(),
+        ".rimz/agents/worker.md",
+        "---\ndescription: Worker\nharness: claude\n---\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/crew.md",
+        "---\nleader: lead\nstages: [Plan, Reflect]\nconsensus: [reflect, house]\nroles:\n  - role: lead\n    profile: worker\n    owns: [Plan, Reflect]\n---\nPipeline.\n",
+    );
     crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
     let launch = load_with_roots(&machine, project.path(), config.path()).unwrap();
     let team = &launch.teams.0["crew"];
-    assert_eq!(
-        team.consensus_file.as_deref(),
-        Some(project.path().join(".rimz/consensus.md").as_path())
-    );
     assert_eq!(
         team.append_system_prompt_files,
         [
@@ -2950,61 +2863,57 @@ fn repo_teams_compose_consensus_pieces_from_the_machine_trait_claims() {
                 origin: config.path().join("traits/house.md"),
                 text: "House.".to_owned(),
             },
-            crate::config::PromptSource::File(project.path().join(".rimz/pipeline.md")),
+            crate::config::PromptSource::Text {
+                origin: project.path().join(".rimz/teams/crew.md"),
+                text: "Pipeline.".to_owned(),
+            },
         ]
     );
-    write_project_config(
-        &project,
-        &crew("consensus = ['reflect']").replace(", 'Reflect'", ""),
+    // Repo trait overrides home trait for repo teams.
+    write_test_file(project.path(), ".rimz/traits/house.md", "Repo house.");
+    crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
+    let launch = load_with_roots(&machine, project.path(), config.path()).unwrap();
+    assert!(
+        launch.teams.0["crew"]
+            .append_system_prompt_files
+            .iter()
+            .any(|src| matches!(
+                src,
+                crate::config::PromptSource::Text { origin, text }
+                    if origin == &project.path().join(".rimz/traits/house.md") && text == "Repo house."
+            ))
+    );
+    // Dropping Reflect stage fails only `crew`, never the whole project.
+    write_test_file(
+        project.path(),
+        ".rimz/teams/crew.md",
+        "---\nleader: lead\nstages: [Plan]\nconsensus: [reflect]\nroles:\n  - role: lead\n    profile: worker\n    owns: [Plan]\n---\nPipeline.\n",
     );
     crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
-    let Err(refused) = load_with_roots(&machine, project.path(), config.path()) else {
-        panic!("a shipped reflect piece without a Reflect stage loaded");
-    };
-    assert_eq!(
-        refused.to_string(),
-        format!(
-            "invalid project agents config at {}: team 'crew' lists the shipped `reflect` \
-             consensus piece but declares no `Reflect` stage; add a `Reflect` stage, or drop \
-             `reflect` from `consensus`",
-            project.path().join(".rimz/config.toml").display()
-        )
+    let launch = load_with_roots(&machine, project.path(), config.path()).unwrap();
+    assert!(!launch.teams.0.contains_key("crew"));
+    let detail = launch
+        .definition_failure_for("crew")
+        .expect("reflect without Reflect stage fails crew per-team");
+    assert!(
+        detail.contains("crew.md") && detail.contains("Reflect"),
+        "{detail}"
     );
-}
-
-#[test]
-fn repo_team_roles_require_repo_profiles_even_for_builtin_kinds() {
-    let project = tempdir().expect("project");
-    let config = tempdir().expect("config");
-    write_project_config(
-        &project,
-        "[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"claude\"\n",
-    );
-    crate::trust::grant_with_roots(project.path(), config.path()).expect("grant");
-
-    let err = effective_teams(&TeamsConfig::default(), project.path(), config.path())
-        .expect_err("repo team stays closed over repo profiles");
-
-    assert!(matches!(
-        err,
-        EffectiveConfigErr::Agents {
-            source: crate::harness::spec::LayoutErr::UnknownRoleProfile {
-                team,
-                role,
-                profile,
-            },
-            ..
-        } if team == "review" && role == "planner" && profile == "claude"
-    ));
 }
 
 #[test]
 fn untrusted_repo_team_reference_is_blocked() {
     let project = tempdir().expect("project");
     let config = tempdir().expect("config");
-    write_project_config(
-        &project,
-        "[profiles.planner]\nharness = \"claude\"\n\n[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"planner\"\n",
+    write_test_file(
+        project.path(),
+        ".rimz/agents/planner.md",
+        "---\ndescription: Planner\nharness: claude\n---\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/review.md",
+        "---\nleader: planner\nstages: [Plan]\nroles:\n  - role: planner\n    profile: planner\n    owns: [Plan]\n---\nReview.\n",
     );
 
     assert_eq!(
@@ -3043,10 +2952,14 @@ fn untrusted_repo_team_reference_is_blocked() {
 }
 
 #[test]
-fn untrusted_repo_profile_inside_machine_team_layout_is_blocked() {
+fn untrusted_repo_profile_inside_machine_team_layout_is_not_blocked() {
     let project = tempdir().expect("project");
     let config = tempdir().expect("config");
-    write_project_config(&project, "[profiles.planner]\nharness = \"claude\"\n");
+    write_test_file(
+        project.path(),
+        ".rimz/agents/planner.md",
+        "---\ndescription: Planner\nharness: claude\n---\n",
+    );
     let machine_profiles = profiles([("local", profile("codex", None))]);
     let machine_teams = TeamsConfig(BTreeMap::from([(
         "review".to_owned(),
@@ -3063,27 +2976,28 @@ fn untrusted_repo_profile_inside_machine_team_layout_is_blocked() {
         },
     )]));
 
-    assert!(matches!(
-        block_untrusted_profile_reference(
-            Some("review"),
-            &machine_profiles,
-            &CommandsConfig::default(),
-            &machine_teams,
-            project.path(),
-            config.path(),
-        ),
-        Err(EffectiveConfigErr::Blocked {
-            state: "untrusted",
-            ..
-        })
-    ));
+    // Under D3, machine teams never resolve repository profiles, so an untrusted repository
+    // `.rimz/agents/planner.md` does not block launching machine team `review`.
+    block_untrusted_profile_reference(
+        Some("review"),
+        &machine_profiles,
+        &CommandsConfig::default(),
+        &machine_teams,
+        project.path(),
+        config.path(),
+    )
+    .expect("machine team never resolves repo definitions");
 }
 
 #[test]
 fn untrusted_layout_trust_uses_shared_structural_cells_and_inline_precedence() {
     let project = tempdir().expect("project");
     let config = tempdir().expect("config");
-    write_project_config(&project, "[profiles.planner]\nharness = \"claude\"\n");
+    write_test_file(
+        project.path(),
+        ".rimz/agents/planner.md",
+        "---\ndescription: Planner\nharness: claude\n---\n",
+    );
 
     for spec in [
         "planner:lead+claude,codex/term",
@@ -3336,581 +3250,6 @@ fn load_trusted_project(
     (machine, launch)
 }
 
-fn assert_row_refused(
-    machine: &MachineConfig,
-    launch: &LaunchAgents,
-    scope: ProfileScope,
-    project: &std::path::Path,
-    table: &str,
-    name: &str,
-    expected_fragment: &str,
-) {
-    let err = crate::harness::plan::resolve_launch(
-        launch,
-        scope,
-        &machine.agents.commands,
-        Some(name),
-        &crate::config::Selection::default(),
-        crate::harness::plan::EmbeddedAdmission::None,
-    )
-    .expect_err(&format!("{table}.{name} must refuse"));
-    let text = err.to_string();
-    let cfg = project.join(".rimz/config.toml").display().to_string();
-    assert!(
-        text.contains(&cfg),
-        "{table}.{name}: missing config path {cfg} in: {text}"
-    );
-    assert!(
-        text.contains(&format!("[{table}.{name}]")),
-        "{table}.{name}: missing section [{table}.{name}] in: {text}"
-    );
-    assert!(
-        text.contains(expected_fragment),
-        "{table}.{name}: missing `{expected_fragment}` in: {text}"
-    );
-}
-
-#[test]
-fn project_rows_1_through_15_refuse_per_row_with_contract_details() {
-    // Rows 1, 4, 6, 10, 11, 12, 13, 14 (unknown skill & promptless prompt), 15, plus per-row
-    // checks.
-    let home = tempdir().unwrap();
-    let project = tempdir().unwrap();
-    seed_definition_home(home.path());
-    std::os::unix::fs::symlink("gone", home.path().join("skills/not-installed")).unwrap();
-    let mut deep = String::new();
-    deep.push_str("[profiles.d0]\ndescription = 'd0'\nharness = 'claude'\n");
-    for i in 1..=16 {
-        deep.push_str(&format!(
-            "[profiles.d{i}]\ndescription = 'd{i}'\nextends = 'd{}'\n",
-            i - 1
-        ));
-    }
-    let config = format!(
-        r#"
-[profiles.ok]
-description = "Passing sibling."
-harness = "claude"
-
-[profiles.r1_missing]
-harness = "claude"
-
-[profiles.r1_multiline]
-description = "line one\nline two"
-harness = "claude"
-
-[profiles.r4_foreign]
-description = "Foreign model."
-harness = "claude"
-model = "sol"
-
-[profiles.r6_rel]
-description = "Relative effort."
-harness = "claude"
-effort = "+1"
-
-[profiles.r10_manual]
-description = "User-only skill."
-harness = "claude"
-skills = ["manual-only"]
-
-[subagents.profiles.r11_idle]
-description = "Idle compact on subagent."
-harness = "claude"
-idle-compact = "100k"
-
-[subagents.profiles.r11_sub]
-description = "Subagents on subagent."
-harness = "claude"
-subagents = ["codex"]
-
-[profiles.empty_sub]
-description = "Empty subagent name."
-harness = "claude"
-subagents = [""]
-
-[profiles.r12_yolo]
-description = "Cell word yolo."
-harness = "claude"
-subagents = ["codex-yolo"]
-
-[profiles.r12_fast]
-description = "Cell word fast."
-harness = "claude"
-subagents = ["codex-fast"]
-
-[profiles.r12_general]
-description = "Row 12 undefined general"
-harness = "claude"
-subagents = ["general"]
-
-[profiles.r12_mini]
-description = "Cell word mini."
-harness = "claude"
-subagents = ["opencode-mini"]
-
-[profiles.r12_term]
-description = "Cell word term."
-harness = "claude"
-subagents = ["term"]
-
-[profiles.r13_unknown]
-description = "Unknown tools key."
-harness = "claude"
-tools = ["Read"]
-
-[profiles.r14_skill]
-description = "Broken skill link."
-harness = "claude"
-skills = ["not-installed"]
-
-[profiles.r14_promptless]
-description = "Prompt file on amp."
-harness = "amp"
-system-prompt-file = "prompt.md"
-
-[profiles."r15.dot"]
-description = "Dotted name."
-harness = "claude"
-
-[profiles.claude]
-description = "Provider kind name."
-harness = "claude"
-
-[profiles.agy]
-description = "Provider alias name."
-harness = "claude"
-
-[profiles.opencode-mini]
-description = "Provider variant name."
-harness = "claude"
-
-[profiles.r15_both]
-description = "In both tables."
-harness = "claude"
-
-[subagents.profiles.r15_both]
-description = "In both tables."
-harness = "claude"
-
-[profiles.cyc_a]
-description = "Cycle A."
-extends = "cyc_b"
-
-[profiles.cyc_b]
-description = "Cycle B."
-extends = "cyc_a"
-
-[profiles.unk_base]
-description = "Unknown base."
-extends = "no-such-parent"
-
-[profiles.droid_model]
-description = "Droid model."
-harness = "droid"
-model = "custom-model"
-
-[profiles.bad_budget]
-description = "Bad budget."
-harness = "claude"
-budget = "not-a-budget"
-
-[profiles.bad_compact]
-description = "Bad compact."
-harness = "claude"
-auto-compact = "10k"
-
-[profiles.bad_args]
-description = "Bad args."
-harness = "claude"
-args = "--flag 'unclosed"
-
-[profiles.bad_warm]
-description = "Keep warm while."
-harness = "claude"
-keep-warm = {{ max = "1h", while = "team.stage!=Done" }}
-
-[profiles.plus_sub]
-description = "Plus subagent."
-harness = "claude"
-subagents = ["+codex"]
-
-{deep}
-"#
-    );
-    let (machine, launch) = load_trusted_project(home.path(), project.path(), "", &config);
-    // Passing sibling still launches!
-    crate::harness::plan::resolve_launch(
-        &launch,
-        ProfileScope::Agents,
-        &machine.agents.commands,
-        Some("ok"),
-        &crate::config::Selection::default(),
-        crate::harness::plan::EmbeddedAdmission::None,
-    )
-    .expect("passing sibling launches");
-
-    for (scope, table, name, fragment) in [
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "r1_missing",
-            "has no non-empty `description =`",
-        ),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "r1_multiline",
-            "has a multi-line `description =`; keep it to one line",
-        ),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "r4_foreign",
-            "runs on 'codex'",
-        ),
-        (ProfileScope::Agents, "profiles", "r6_rel", "relative"),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "r10_manual",
-            "drop it from `skills =` or remove the marker",
-        ),
-        (
-            ProfileScope::Subagents,
-            "subagents.profiles",
-            "r11_idle",
-            "sets `idle-compact =`, which a subagent never needs; remove it",
-        ),
-        (
-            ProfileScope::Subagents,
-            "subagents.profiles",
-            "r11_sub",
-            "sets `subagents =`, which only a direct profile takes; a child cannot launch again",
-        ),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "empty_sub",
-            "sets `subagents =` to something other than a list of names",
-        ),
-        (ProfileScope::Agents, "profiles", "r12_yolo", "codex-yolo"),
-        (ProfileScope::Agents, "profiles", "r12_fast", "codex-fast"),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "r12_mini",
-            "opencode-mini",
-        ),
-        (ProfileScope::Agents, "profiles", "r12_term", "term"),
-        (ProfileScope::Agents, "profiles", "r13_unknown", "tools"),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "r14_skill",
-            "remove it from the `skills =` that lists it",
-        ),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "r14_promptless",
-            "takes no system prompt",
-        ),
-        (ProfileScope::Agents, "profiles", "r15.dot", "unsafe"),
-        (ProfileScope::Agents, "profiles", "claude", "agent runtime"),
-        (ProfileScope::Agents, "profiles", "agy", "agent runtime"),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "opencode-mini",
-            "agent runtime",
-        ),
-        (ProfileScope::Agents, "profiles", "r15_both", "both"),
-        (
-            ProfileScope::Subagents,
-            "subagents.profiles",
-            "r15_both",
-            "both",
-        ),
-        (ProfileScope::Agents, "profiles", "cyc_a", "follows itself"),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "unk_base",
-            "unknown profile",
-        ),
-        (ProfileScope::Agents, "profiles", "d16", "16"),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "droid_model",
-            "does not support profile field `model`",
-        ),
-        (ProfileScope::Agents, "profiles", "bad_budget", "budget"),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "bad_compact",
-            "sets `auto-compact = \"10k\"`; rimz takes a token count from 100k through 1M, spelled '200k', '200000', or '1m'",
-        ),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "bad_args",
-            "shell quoting",
-        ),
-        (ProfileScope::Agents, "profiles", "bad_warm", "keep-warm"),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "plus_sub",
-            "Markdown definitions only",
-        ),
-    ] {
-        assert_row_refused(
-            &machine,
-            &launch,
-            scope,
-            project.path(),
-            table,
-            name,
-            fragment,
-        );
-    }
-    let cfg = project.path().join(".rimz/config.toml");
-    for (name, expected) in [
-        (
-            "r1_missing",
-            format!(
-                "{}: [profiles.r1_missing]: has no non-empty `description =`",
-                cfg.display()
-            ),
-        ),
-        (
-            "r1_multiline",
-            format!(
-                "{}: [profiles.r1_multiline]: has a multi-line `description =`; keep it to one line",
-                cfg.display()
-            ),
-        ),
-        (
-            "r11_idle",
-            format!(
-                "{}: [subagents.profiles.r11_idle]: sets `idle-compact =`, which a subagent never needs; remove it",
-                cfg.display()
-            ),
-        ),
-        (
-            "r11_sub",
-            format!(
-                "{}: [subagents.profiles.r11_sub]: sets `subagents =`, which only a direct profile takes; a child cannot launch again",
-                cfg.display()
-            ),
-        ),
-        (
-            "bad_compact",
-            format!(
-                "{}: [profiles.bad_compact]: sets `auto-compact = \"10k\"`; rimz takes a token count from 100k through 1M, spelled '200k', '200000', or '1m'",
-                cfg.display()
-            ),
-        ),
-        (
-            "empty_sub",
-            format!(
-                "{}: [profiles.empty_sub]: sets `subagents =` to something other than a list of names",
-                cfg.display()
-            ),
-        ),
-    ] {
-        let detail = launch
-            .definition_failure_for(name)
-            .unwrap_or_else(|| panic!("{name} must record failure"));
-        assert_eq!(detail, expected, "{name}");
-    }
-    // Depth 16 itself (`d15`, chain length 16) loads.
-    assert!(launch.profiles.0.contains_key("d15"));
-    assert_row_refused(
-        &machine,
-        &launch,
-        ProfileScope::Agents,
-        project.path(),
-        "profiles",
-        "r12_general",
-        &format!(
-            "allows unknown subagent profile(s) `general`; add it as a \
-             `[subagents.profiles.general]` row in {} or as {}, or remove it from the \
-             `subagents` list that names it",
-            project.path().join(".rimz/config.toml").display(),
-            home.path().join("subagents/general.md").display()
-        ),
-    );
-
-    // Row 2: machine harness base exists without tools/capabilities (claude, codex, antigravity).
-    let home2 = tempdir().unwrap();
-    let project2 = tempdir().unwrap();
-    std::fs::create_dir_all(home2.path().join("agents")).unwrap();
-    for kind in ["claude", "codex", "antigravity"] {
-        std::fs::write(
-            home2.path().join(format!("agents/{kind}.md")),
-            format!("---\ndescription: {kind} base\n---\n{kind} house.\n"),
-        )
-        .unwrap();
-    }
-    let (m2, l2) = load_trusted_project(
-        home2.path(),
-        project2.path(),
-        "",
-        "[profiles.c]\ndescription = 'c'\nharness = 'claude'\n\
-         [profiles.x]\ndescription = 'x'\nharness = 'codex'\n\
-         [profiles.a]\ndescription = 'a'\nharness = 'antigravity'\n",
-    );
-    for (name, kind) in [("c", "claude"), ("x", "codex"), ("a", "antigravity")] {
-        let base_path = home2.path().join(format!("agents/{kind}.md"));
-        assert_row_refused(
-            &m2,
-            &l2,
-            ProfileScope::Agents,
-            project2.path(),
-            "profiles",
-            name,
-            &format!("machine harness base {}", base_path.display()),
-        );
-    }
-
-    // Row 3: with no machine harness base, the row takes its tools from the built-in one.
-    let home3 = tempdir().unwrap();
-    let project3 = tempdir().unwrap();
-    let (m3, l3) = load_trusted_project(
-        home3.path(),
-        project3.path(),
-        "",
-        "[profiles.a]\ndescription = 'a'\nharness = 'claude'\n",
-    );
-    crate::harness::plan::resolve_launch(
-        &l3,
-        ProfileScope::Agents,
-        &m3.agents.commands,
-        Some("a"),
-        &crate::config::Selection::new(&m3.tiers),
-        crate::harness::plan::EmbeddedAdmission::None,
-    )
-    .expect("a row on the built-in claude base launches");
-
-    // Rows 8, 9, and 14 (RimZ capability in skills beside capabilities base).
-    let home4 = tempdir().unwrap();
-    let project4 = tempdir().unwrap();
-    std::fs::create_dir_all(home4.path().join("agents")).unwrap();
-    std::fs::create_dir_all(home4.path().join("skills/review")).unwrap();
-    std::fs::write(
-        home4.path().join("skills/review/SKILL.md"),
-        "---\nname: review\ndescription: Review\n---\nBody.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        home4.path().join("agents/claude.md"),
-        "---\ndescription: Claude base\ntools: [Read, Agent]\n---\nHouse.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        home4.path().join("agents/codex.md"),
-        "---\ndescription: Codex base\ncapabilities: [read, write, bash]\n---\nHouse.\n",
-    )
-    .unwrap();
-    let (m4, l4) = load_trusted_project(
-        home4.path(),
-        project4.path(),
-        "",
-        "[profiles.r8]\ndescription = 'No Skill tool'\nharness = 'claude'\nskills = ['review']\n\
-         [profiles.r9]\ndescription = 'Agent tool + subagents'\nharness = 'claude'\nsubagents = ['codex']\n\
-         [profiles.r9_mcp]\ndescription = 'Agent tool + mcps'\nharness = 'claude'\nmcps = ['rimz-subagents']\n\
-         [profiles.r14_cap]\ndescription = 'Cap in skills'\nharness = 'codex'\nskills = ['rimz-watch']\n\
-         [profiles.r14_cap_mcp]\ndescription = 'Cap in mcps'\nharness = 'codex'\nmcps = ['rimz-lsp']\n",
-    );
-    let cfg4 = project4.path().join(".rimz/config.toml");
-    let claude_base = home4.path().join("agents/claude.md");
-    assert_eq!(
-        l4.definition_failure_for("r8").as_deref(),
-        Some(
-            format!(
-                "{}: [profiles.r8]: sets `skills =` and lists no Skill tool; the list governs \
-                 which skills that tool reaches on its own",
-                cfg4.display()
-            )
-            .as_str()
-        )
-    );
-    assert_eq!(
-        l4.definition_failure_for("r9").as_deref(),
-        Some(
-            format!(
-                "{}: [profiles.r9]: lists `Agent` in `tools:` of {} and sets `subagents =`; each \
-                 says how this seat delegates, so keep the one it uses: remove `Agent` from \
-                 `tools:` in {}, or drop `subagents =` from {}",
-                cfg4.display(),
-                claude_base.display(),
-                claude_base.display(),
-                cfg4.display(),
-            )
-            .as_str()
-        )
-    );
-    assert_eq!(
-        l4.definition_failure_for("r9_mcp").as_deref(),
-        Some(
-            format!(
-                "{}: [profiles.r9_mcp]: lists `Agent` in `tools:` of {} and names \
-                 `rimz-subagents` in `mcps =`; each says how this seat delegates, so keep the one \
-                 it uses: remove `Agent` from `tools:` in {}, or remove `rimz-subagents` from \
-                 `mcps =` in {}",
-                cfg4.display(),
-                claude_base.display(),
-                claude_base.display(),
-                cfg4.display(),
-            )
-            .as_str()
-        )
-    );
-    assert_eq!(
-        l4.definition_failure_for("r14_cap").as_deref(),
-        Some(
-            format!(
-                "{}: [profiles.r14_cap]: sets `capabilities:`, and its `skills =` lists \
-                 `rimz-watch`; beside `capabilities:` RimZ's MCP capabilities go only in \
-                 `capabilities:`, so list them there instead",
-                cfg4.display()
-            )
-            .as_str()
-        )
-    );
-    assert_eq!(
-        l4.definition_failure_for("r14_cap_mcp").as_deref(),
-        Some(
-            format!(
-                "{}: [profiles.r14_cap_mcp]: sets `capabilities:`, and its `mcps =` lists \
-                 `rimz-lsp`; beside `capabilities:` RimZ's MCP capabilities go only in \
-                 `capabilities:`, so list them there instead",
-                cfg4.display()
-            )
-            .as_str()
-        )
-    );
-    for (name, fragment) in [
-        ("r8", "sets `skills =` and lists no Skill tool"),
-        ("r9", "sets `subagents =`"),
-        ("r14_cap", "and its `skills =` lists `rimz-watch`"),
-    ] {
-        assert_row_refused(
-            &m4,
-            &l4,
-            ProfileScope::Agents,
-            project4.path(),
-            "profiles",
-            name,
-            fragment,
-        );
-    }
-}
-
 #[test]
 fn project_rows_5_7_16_17_18_and_tier_resolve_as_definitions() {
     let home = tempdir().unwrap();
@@ -3933,64 +3272,57 @@ fn project_rows_5_7_16_17_18_and_tier_resolve_as_definitions() {
         "---\nname: other\ndescription: Other\n---\nOther.\n",
     )
     .unwrap();
+    for (rel, content) in [
+        (
+            ".rimz/agents/parent.md",
+            "---\ndescription: Claude parent.\nharness: claude\nsubagents: [codex]\nidle-compact: 120k\nkeep-warm: 1h\n---\n",
+        ),
+        (
+            ".rimz/agents/r5_child.md",
+            "---\ndescription: Follows codex model.\nextends: parent\nmodel: sol\n---\n",
+        ),
+        (
+            ".rimz/agents/r7_effort.md",
+            "---\ndescription: Default effort.\nharness: claude\n---\n",
+        ),
+        (
+            ".rimz/agents/r16_x.md",
+            "---\ndescription: Project X.\nharness: claude\nmode: ask\nskills: [other]\nmcps: [rimz-watch]\nsubagents: []\nbudget: '5'\nidle-compact: 180k\nsmart-compact: 150k\n---\n",
+        ),
+        (
+            ".rimz/agents/r18_chain.md",
+            "---\ndescription: Chained auto-compact default.\nextends: parent\n---\n",
+        ),
+        (
+            ".rimz/subagents/r17_sub.md",
+            "---\ndescription: Subagent inheriting direct row.\nextends: parent\n---\n",
+        ),
+        (
+            ".rimz/teams/proj_team.md",
+            "---\nleader: lead\nstages: [Plan]\nroles:\n  - role: lead\n    profile: r7_effort\n    model: sonnet\n    owns: [Plan]\n---\nProj team.\n",
+        ),
+    ] {
+        write_test_file(project.path(), rel, content);
+    }
     let (machine, launch) = load_trusted_project(
         home.path(),
         project.path(),
         "[tiers]\nsenior = ['opus', 'astra']\n",
-        r#"
-[profiles.parent]
-description = "Claude parent."
-harness = "claude"
-subagents = ["codex"]
-idle-compact = "120k"
-keep-warm = "1h"
-
-[profiles.r5_child]
-description = "Follows codex model."
-extends = "parent"
-model = "sol"
-
-[profiles.r7_effort]
-description = "Default effort."
-harness = "claude"
-
-[profiles.r16_x]
-description = "Project X."
-harness = "claude"
-mode = "ask"
-skills = ["other"]
-mcps = ["rimz-watch"]
-subagents = []
-budget = "5"
-idle-compact = "180k"
-smart-compact = "150k"
-
-[profiles.r18_chain]
-description = "Chained auto-compact default."
-extends = "parent"
-
-[subagents.profiles.r17_sub]
-description = "Subagent inheriting direct row."
-extends = "parent"
-
-[agents.teams.proj_team]
-leader = "lead"
-roles = [{ role = "lead", profile = "r7_effort", model = "sonnet" }]
-"#,
+        "",
     );
 
     // Row 5: child on claude parent with codex model runs on codex.
-    let r5 = agents_spec::resolve_profile("r5_child", &launch.profiles).unwrap();
+    let r5 = agents_spec::resolve_profile("~r5_child", &launch.profiles).unwrap();
     assert_eq!(r5.kind.as_str(), "codex");
     assert_eq!(r5.launch.model.as_deref(), Some("sol"));
 
     // Row 7: unset effort gets built-in default (`xhigh`).
-    let r7 = agents_spec::resolve_profile("r7_effort", &launch.profiles).unwrap();
+    let r7 = agents_spec::resolve_profile("~r7_effort", &launch.profiles).unwrap();
     assert_eq!(r7.launch.effort.as_deref(), Some("xhigh"));
 
-    // Row 16: project row beats provider base on mode, skills, mcps, subagents, budget, and
+    // Row 16: repo definition beats provider base on mode, skills, mcps, subagents, budget, and
     // compaction settings.
-    let r16 = agents_spec::resolve_profile("r16_x", &launch.profiles).unwrap();
+    let r16 = agents_spec::resolve_profile("~r16_x", &launch.profiles).unwrap();
     assert_eq!(r16.launch.mode, Some(PermissionMode::Ask));
     assert_eq!(
         r16.skills
@@ -4015,7 +3347,7 @@ roles = [{ role = "lead", profile = "r7_effort", model = "sonnet" }]
         SmartCompactSeat {
             team: None,
             role: None,
-            profile: Some("r16_x"),
+            profile: Some("~r16_x"),
             kind: Some("claude"),
             scope: ProfileScope::Agents,
         }
@@ -4028,7 +3360,7 @@ roles = [{ role = "lead", profile = "r7_effort", model = "sonnet" }]
         IdleCompactSeat {
             team: None,
             role: None,
-            profile: Some("r16_x"),
+            profile: Some("~r16_x"),
             kind: Some("claude"),
             scope: ProfileScope::Agents,
             launched_child: false,
@@ -4043,7 +3375,7 @@ roles = [{ role = "lead", profile = "r7_effort", model = "sonnet" }]
     );
     assert_eq!(
         crate::harness::subagent_policy::catalog(
-            Some("r16_x"),
+            Some("~r16_x"),
             Some("claude"),
             ProfileScope::Agents,
             &launch.profiles,
@@ -4054,15 +3386,15 @@ roles = [{ role = "lead", profile = "r7_effort", model = "sonnet" }]
         crate::harness::subagent_policy::SubagentCatalog::NoneAllowed
     );
 
-    // Row 17: subagent inherits project [profiles] row, dropping direct-only fields.
-    let r17_row = &launch.subagent_profiles.0["r17_sub"];
+    // Row 17: subagent inherits repo agents definition, dropping direct-only fields.
+    let r17_row = &launch.subagent_profiles.0["~r17_sub"];
     assert_eq!(r17_row.agent, "claude");
     assert_eq!(r17_row.subagents, None);
     assert_eq!(r17_row.idle_compact, None);
     assert_eq!(r17_row.keep_warm, None);
 
-    // Row 18: auto-compact default applied on chained row.
-    let r18 = agents_spec::resolve_profile("r18_chain", &launch.profiles).unwrap();
+    // Row 18: auto-compact default applied on chained definition.
+    let r18 = agents_spec::resolve_profile("~r18_chain", &launch.profiles).unwrap();
     assert_eq!(
         r18.auto_compact_default,
         Some(crate::config::AutoCompactDefault::BuiltIn)
@@ -4073,7 +3405,7 @@ roles = [{ role = "lead", profile = "r7_effort", model = "sonnet" }]
         Some(272_000)
     );
 
-    // `--tier` on a project team with TOML role `model`.
+    // `--tier` on a repo team with role `model`.
 
     let team_resolved = launch_under(
         &launch,
@@ -4096,123 +3428,28 @@ roles = [{ role = "lead", profile = "r7_effort", model = "sonnet" }]
 }
 
 #[test]
-fn project_row_and_markdown_with_same_lines_produce_identical_launch() {
-    let home = tempdir().unwrap();
-    let project = tempdir().unwrap();
-    seed_definition_home(home.path());
-    std::fs::write(
-        home.path().join("agents/md_same.md"),
-        "---\ndescription: Same lines.\nharness: claude\nmodel: opus\neffort: high\nmode: ask\n\
-         budget: 9\nfast: on\nskills: [review]\nmcps: [rimz-lsp]\n---\n",
-    )
-    .unwrap();
-    std::fs::write(
-        home.path().join("agents/md_other.md"),
-        "---\ndescription: Other.\nharness: codex\nmodel: sol\neffort: low\nmode: plan\n---\n",
-    )
-    .unwrap();
-    let (machine, launch) = load_trusted_project(
-        home.path(),
-        project.path(),
-        "",
-        r#"
-[profiles.toml_same]
-description = "Same lines."
-harness = "claude"
-model = "opus"
-effort = "high"
-mode = "ask"
-budget = "9"
-fast = "on"
-skills = ["review"]
-mcps = ["rimz-lsp"]
-
-[agents.teams.t_toml]
-leader = "lead"
-roles = [{ role = "lead", profile = "toml_same" }]
-"#,
-    );
-    let mut teams = launch.teams.clone();
-    let mut md_team = teams.0["t_toml"].clone();
-    md_team.roles[0].profile = "md_same".to_owned();
-    teams.0.insert("t_md".to_owned(), md_team);
-
-    let compare = |spec_a: &str,
-                   harness_a: Option<crate::agents::Runtime>,
-                   spec_b: &str,
-                   harness_b: Option<crate::agents::Runtime>| {
-        let mut launch_cmp = launch.clone();
-        launch_cmp.teams = teams.clone();
-        let a = crate::harness::plan::resolve_launch(
-            &launch_cmp,
-            ProfileScope::Agents,
-            &machine.agents.commands,
-            Some(spec_a),
-            &crate::config::Selection::default()
-                .harness(harness_a)
-                .model(harness_a.map(|_| "opus")),
-            crate::harness::plan::EmbeddedAdmission::None,
-        )
-        .unwrap();
-        let b = crate::harness::plan::resolve_launch(
-            &launch_cmp,
-            ProfileScope::Agents,
-            &machine.agents.commands,
-            Some(spec_b),
-            &crate::config::Selection::default()
-                .harness(harness_b)
-                .model(harness_b.map(|_| "opus")),
-            crate::harness::plan::EmbeddedAdmission::None,
-        )
-        .unwrap();
-        let ca = a.layout.agent_cells().next().unwrap();
-        let cb = b.layout.agent_cells().next().unwrap();
-        assert_eq!(ca.kind, cb.kind);
-        assert_eq!(ca.args, cb.args);
-        assert_eq!(ca.system_prompt_file, cb.system_prompt_file);
-        assert_eq!(ca.append_system_prompt_files, cb.append_system_prompt_files);
-        assert_eq!(ca.launch.model, cb.launch.model);
-        assert_eq!(ca.launch.effort, cb.launch.effort);
-        assert_eq!(ca.launch.mode, cb.launch.mode);
-        assert_eq!(ca.launch.budget, cb.launch.budget);
-        assert_eq!(ca.skills, cb.skills);
-        assert_eq!(ca.mcps, cb.mcps);
-        assert_eq!(ca.tools, cb.tools);
-    };
-
-    // As L, under `--harness pi`, and as a team seat.
-    let pi = crate::agents::resolve_harness("pi").unwrap();
-    compare("toml_same", None, "md_same", None);
-    compare("toml_same", Some(pi), "md_same", Some(pi));
-    compare("t_toml", None, "t_md", None);
-}
-
-#[test]
 fn project_row_failure_is_isolated_from_passing_rows_and_unrelated_teams() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     seed_definition_home(home.path());
-    let (machine, launch) = load_trusted_project(
-        home.path(),
-        project.path(),
-        "",
-        r#"
-[profiles.good]
-description = "Good profile."
-harness = "claude"
-
-[profiles.bad]
-harness = "claude"
-
-[agents.teams.good_team]
-leader = "lead"
-roles = [{ role = "lead", profile = "good" }]
-
-[agents.teams.bad_team]
-leader = "lead"
-roles = [{ role = "lead", profile = "bad" }]
-"#,
-    );
+    for (rel, content) in [
+        (
+            ".rimz/agents/good.md",
+            "---\ndescription: Good profile.\nharness: claude\n---\n",
+        ),
+        (".rimz/agents/bad.md", "---\nharness: claude\n---\n"),
+        (
+            ".rimz/teams/good_team.md",
+            "---\nleader: lead\nstages: [Plan]\nroles:\n  - { role: lead, profile: good, owns: [Plan] }\n---\nGood.\n",
+        ),
+        (
+            ".rimz/teams/bad_team.md",
+            "---\nleader: lead\nstages: [Plan]\nroles:\n  - { role: lead, profile: bad, owns: [Plan] }\n---\nBad.\n",
+        ),
+    ] {
+        write_test_file(project.path(), rel, content);
+    }
+    let (machine, launch) = load_trusted_project(home.path(), project.path(), "", "");
     crate::harness::plan::resolve_launch(
         &launch,
         ProfileScope::Agents,
@@ -4243,7 +3480,7 @@ roles = [{ role = "lead", profile = "bad" }]
         )
         .expect_err(&format!("spec={spec:?} must refuse"));
         let text = err.to_string();
-        assert!(text.contains("[profiles.bad]"), "{text}");
+        assert!(text.contains("bad.md"), "{text}");
         assert!(text.contains("description"), "{text}");
     }
 }
@@ -4263,24 +3500,43 @@ fn failed_project_row_shadows_machine_namesake_and_kind_row_keeps_machine_defs_w
         "---\ndescription: Machine child\nharness: claude\n---\nChild craft.\n",
     )
     .unwrap();
-    let (machine, launch) = load_trusted_project(
-        home.path(),
+    write_test_file(
         project.path(),
-        "",
-        "[profiles.shared]\nharness = 'claude'\n\
-         [profiles.claude]\ndescription = 'Shadow kind'\nharness = 'claude'\n",
+        ".rimz/agents/shared.md",
+        "---\nharness: claude\n---\n",
     );
-    assert_row_refused(
-        &machine,
+    write_test_file(
+        project.path(),
+        ".rimz/agents/claude.md",
+        "---\ndescription: Shadow kind\nharness: claude\n---\n",
+    );
+    let (machine, launch) = load_trusted_project(home.path(), project.path(), "", "");
+    let shared_err = crate::harness::plan::resolve_launch(
         &launch,
         ProfileScope::Agents,
-        project.path(),
-        "profiles",
-        "shared",
-        "description",
+        &machine.agents.commands,
+        Some("shared"),
+        &crate::config::Selection::default(),
+        crate::harness::plan::EmbeddedAdmission::None,
+    )
+    .expect_err("failed repo shared must shadow doorway launch")
+    .to_string();
+    assert!(
+        shared_err.contains("shared.md") && shared_err.contains("description"),
+        "{shared_err}"
     );
-    for spec in [Some("claude"), Some("claude-yolo")] {
-        let err = crate::harness::plan::resolve_launch(
+    // D4: repo harness base is refused with a notice and claims nothing, so bare `claude`,
+    // `claude-yolo`, and machine definitions on `claude` all keep working.
+    assert!(
+        launch
+            .project_definition_errors()
+            .iter()
+            .any(|e| e.contains("harness base for claude cannot be declared")),
+        "{:?}",
+        launch.project_definition_errors()
+    );
+    for spec in [Some("claude"), Some("claude-yolo"), Some("md_child")] {
+        crate::harness::plan::resolve_launch(
             &launch,
             ProfileScope::Agents,
             &machine.agents.commands,
@@ -4288,108 +3544,30 @@ fn failed_project_row_shadows_machine_namesake_and_kind_row_keeps_machine_defs_w
             &crate::config::Selection::default(),
             crate::harness::plan::EmbeddedAdmission::None,
         )
-        .expect_err(&format!("spec={spec:?} must refuse"));
-        assert!(err.to_string().contains("[profiles.claude]"), "{err}");
+        .unwrap_or_else(|err| panic!("spec={spec:?} stays unaffected under D4: {err}"));
     }
-    // Machine Markdown definitions on `claude` still work!
-    crate::harness::plan::resolve_launch(
-        &launch,
-        ProfileScope::Agents,
-        &machine.agents.commands,
-        Some("md_child"),
-        &crate::config::Selection::default(),
-        crate::harness::plan::EmbeddedAdmission::None,
-    )
-    .expect("machine definition on claude stays unaffected");
-}
-
-#[test]
-fn project_toml_only_keys_preserve_prompt_order_and_drop_args_on_kind_switch() {
-    let home = tempdir().unwrap();
-    let project = tempdir().unwrap();
-    seed_definition_home(home.path());
-    let (machine, launch) = load_trusted_project(
-        home.path(),
-        project.path(),
-        "",
-        r#"
-[profiles.parent]
-description = "Parent."
-harness = "claude"
-system-prompt-file = "p-base.md"
-append-system-prompt-files = ["p-app.md"]
-args = "--parent-claude"
-
-[profiles.child]
-description = "Child."
-extends = "parent"
-append-system-prompt-files = ["c-app.md"]
-"#,
-    );
-    let same = crate::harness::plan::resolve_launch(
-        &launch,
-        ProfileScope::Agents,
-        &machine.agents.commands,
-        Some("child"),
-        &crate::config::Selection::default(),
-        crate::harness::plan::EmbeddedAdmission::None,
-    )
-    .unwrap();
-    let cell = same.layout.agent_cells().next().unwrap();
-    assert_eq!(
-        cell.system_prompt_file,
-        Some(crate::config::PromptSource::File(
-            project.path().join(".rimz/p-base.md")
-        ))
-    );
-    assert_eq!(
-        cell.append_system_prompt_files,
-        vec![
-            crate::config::PromptSource::File(project.path().join(".rimz/p-app.md")),
-            crate::config::PromptSource::File(project.path().join(".rimz/c-app.md")),
-        ]
-    );
-    assert!(
-        cell.args.iter().any(|a| a == "--parent-claude"),
-        "{:?}",
-        cell.args
-    );
-
-    let switched = crate::harness::plan::resolve_launch(
-        &launch,
-        ProfileScope::Agents,
-        &machine.agents.commands,
-        Some("child"),
-        &crate::config::Selection::default()
-            .harness(Some(crate::agents::resolve_harness("codex").unwrap()))
-            .model(Some("gpt-5.4")),
-        crate::harness::plan::EmbeddedAdmission::None,
-    )
-    .unwrap();
-    let switched_cell = switched.layout.agent_cells().next().unwrap();
-    assert_eq!(switched_cell.kind.as_str(), "codex");
-    assert!(
-        !switched_cell.args.iter().any(|a| a == "--parent-claude"),
-        "{:?}",
-        switched_cell.args
-    );
 }
 
 #[test]
 fn project_config_loads_without_machine_load_contexts() {
     let project = tempdir().unwrap();
     let config = tempdir().unwrap();
-    write_project_config(
-        &project,
-        "[profiles.promptless]\ndescription = 'Amp row.'\nharness = 'amp'\n\
-         [profiles.needs_base]\ndescription = 'Claude row.'\nharness = 'claude'\n",
+    write_test_file(
+        project.path(),
+        ".rimz/agents/promptless.md",
+        "---\ndescription: Amp def.\nharness: amp\n---\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/needs_base.md",
+        "---\ndescription: Claude def.\nharness: claude\n---\n",
     );
     crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
     let machine = MachineConfig::default();
     assert!(machine.definition_contexts.is_none());
     let launch = load_with_roots(&machine, project.path(), config.path()).unwrap();
-    assert!(launch.profiles.0.contains_key("promptless"));
-    assert_eq!(launch.profiles.0["needs_base"].tools, None);
+    assert!(launch.profiles.0.contains_key("~promptless"));
+    assert_eq!(launch.profiles.0["~needs_base"].tools, None);
 }
 
 #[test]
@@ -4405,164 +3583,27 @@ fn machine_definition_under_edited_project_child_never_serves_stale_memo() {
     let cfg_path = home.path().join("config.toml");
     let machine = MachineConfig::parse_text(&cfg_path, "", home.path()).unwrap();
 
-    // First project config: child sets effort = low.
-    write_project_config(
-        &project,
-        "[profiles.px]\ndescription = 'X v1'\nharness = 'claude'\neffort = 'low'\n",
+    // First repo definition: child sets effort = low.
+    write_test_file(
+        project.path(),
+        ".rimz/agents/px.md",
+        "---\ndescription: X v1\nharness: claude\neffort: low\n---\n",
     );
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
     let launch1 = load_with_roots(&machine, project.path(), home.path()).unwrap();
-    let r1 = agents_spec::resolve_profile("px", &launch1.profiles).unwrap();
+    let r1 = agents_spec::resolve_profile("~px", &launch1.profiles).unwrap();
     assert_eq!(r1.launch.effort.as_deref(), Some("low"));
 
-    // Second project config in the same process sharing `machine`: child sets effort = high.
-    write_project_config(
-        &project,
-        "[profiles.px]\ndescription = 'X v2'\nharness = 'claude'\neffort = 'high'\n",
+    // Second repo definition in the same process sharing `machine`: child sets effort = high.
+    write_test_file(
+        project.path(),
+        ".rimz/agents/px.md",
+        "---\ndescription: X v2\nharness: claude\neffort: high\n---\n",
     );
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
     let launch2 = load_with_roots(&machine, project.path(), home.path()).unwrap();
-    let r2 = agents_spec::resolve_profile("px", &launch2.profiles).unwrap();
+    let r2 = agents_spec::resolve_profile("~px", &launch2.profiles).unwrap();
     assert_eq!(r2.launch.effort.as_deref(), Some("high"));
-}
-
-#[test]
-fn team_role_args_drop_on_provider_switch_for_model_and_tier_on_fresh_and_replay() {
-    let home = tempdir().unwrap();
-    let project = tempdir().unwrap();
-    seed_definition_home(home.path());
-    std::fs::write(
-        home.path().join("agents/antigravity.md"),
-        "---\ndescription: Antigravity base.\ntools: [Read]\n---\nAntigravity house.\n",
-    )
-    .unwrap();
-    let machine_toml = "\
-        [tiers]\n\
-        senior = [\"gpt-5.5\"]\n\
-        junior = [\"sonnet\"]\n";
-    let project_toml = "\
-        [profiles.ok]\n\
-        description = \"Project Claude row.\"\n\
-        harness = \"claude\"\n\
-        \n\
-        [agents.teams.crew]\n\
-        leader = \"lead\"\n\
-        roles = [{ role = \"lead\", profile = \"ok\", args = \"--role-claude-flag\" }]\n";
-    let (machine, base_launch) =
-        load_trusted_project(home.path(), project.path(), machine_toml, project_toml);
-    let cases = [
-        // A provider switch drops role args.
-        (None, Some("gpt-5.5"), "codex", false),
-        (
-            Some(crate::config::tiers::ModelTier::Senior),
-            None,
-            "codex",
-            false,
-        ),
-        // Non-tier provider switch exercises the definition rebuild on replay as well.
-        (None, Some("neon"), "antigravity", false),
-        // The same provider keeps role args.
-        (None, Some("opus"), "claude", true),
-        (
-            Some(crate::config::tiers::ModelTier::Junior),
-            None,
-            "claude",
-            true,
-        ),
-    ];
-
-    for (tier, model, expected_kind, expect_role_arg) in cases {
-        let spec = "crew.lead";
-        let mut resolved = launch_under(
-            &base_launch,
-            &machine.tiers,
-            ProfileScope::Agents,
-            spec,
-            tier,
-            model,
-            None,
-            |_, _| None,
-        )
-        .unwrap_or_else(|err| panic!("{spec} tier={tier:?} model={model:?}: {err}"));
-        let preset = crate::agents::LaunchPreset {
-            model: model.map(str::to_owned),
-            ..Default::default()
-        };
-        crate::harness::plan::finalize_launch_layout(
-            &mut resolved.layout,
-            crate::harness::plan::LaunchFinalizeOptions {
-                smart_compact: None,
-                harness: None,
-                permission_mode: None,
-                isolation: None,
-                preset: &preset,
-                passthrough: &[],
-                budget: None,
-                max_turns: None,
-                machine_config: None,
-            },
-        )
-        .unwrap_or_else(|err| panic!("finalize {spec} tier={tier:?} model={model:?}: {err}"));
-        let fresh = resolved.layout.agent_cells().next().unwrap();
-        assert_eq!(
-            fresh.kind.as_str(),
-            expected_kind,
-            "fresh kind for {spec} tier={tier:?} model={model:?}"
-        );
-        assert_eq!(
-            fresh.args.iter().any(|arg| arg == "--role-claude-flag"),
-            expect_role_arg,
-            "fresh args for {spec} tier={tier:?} model={model:?}: {:?}",
-            fresh.args
-        );
-
-        let record = crate::agents::LaunchRecord {
-            model: fresh.launch.model.clone(),
-            effort: fresh.launch.effort.clone(),
-            fast: fresh.launch.fast,
-            ..Default::default()
-        };
-        let replay = crate::harness::resume::resolve_member_posture(
-            crate::harness::resume::PostureRequest {
-                record: Some(&record),
-                profile: Some("ok"),
-                kind: &fresh.kind,
-                stamped_mode: fresh.launch.mode,
-                stamped_tier: fresh.launch.tier.as_deref(),
-            },
-            &base_launch.profiles,
-            None,
-            &base_launch.teams,
-            Some("crew"),
-            Some("lead"),
-        );
-        assert!(
-            replay.degraded.is_none(),
-            "replay degraded for {spec} tier={tier:?} model={model:?}: {:?}",
-            replay.degraded
-        );
-        assert_eq!(
-            replay
-                .launch
-                .args
-                .iter()
-                .any(|arg| arg == "--role-claude-flag"),
-            expect_role_arg,
-            "replay args for {spec} tier={tier:?} model={model:?}: {:?}",
-            replay.launch.args
-        );
-        let mut fresh_sorted = fresh.args.clone();
-        fresh_sorted.sort();
-        let mut replay_sorted = replay.launch.args.clone();
-        replay_sorted.sort();
-        assert_eq!(
-            replay_sorted, fresh_sorted,
-            "replay argv must match fresh argv for {spec} tier={tier:?} model={model:?}"
-        );
-        assert_eq!(replay.launch.model, fresh.launch.model);
-        assert_eq!(replay.launch.effort, fresh.launch.effort);
-        assert_eq!(replay.launch.tier, fresh.launch.tier);
-    }
 }
 
 #[test]
@@ -4570,43 +3611,41 @@ fn mutual_agent_and_subagent_failure_reports_root_cause_for_both() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     seed_definition_home(home.path());
-    let project_toml = "\
-        [profiles.a]\n\
-        description = \"Broken agent\"\n\
-        harness = \"claude\"\n\
-        budget = \"garbage\"\n\
-        subagents = [\"s\"]\n\
-        \n\
-        [subagents.profiles.s]\n\
-        description = \"Child following a\"\n\
-        extends = \"a\"\n\
-        \n\
-        [profiles.chain_base]\n\
-        description = \"Broken chain root\"\n\
-        harness = \"claude\"\n\
-        budget = \"garbage\"\n\
-        \n\
-        [profiles.chain_mid]\n\
-        description = \"Mid depending on broken root\"\n\
-        extends = \"chain_base\"\n\
-        subagents = [\"chain_sub\"]\n\
-        \n\
-        [subagents.profiles.chain_sub]\n\
-        description = \"Sub following mid\"\n\
-        extends = \"chain_mid\"\n\
-        \n\
-        [profiles.good_parent]\n\
-        description = \"Healthy parent\"\n\
-        harness = \"claude\"\n\
-        subagents = [\"bad_child\"]\n\
-        \n\
-        [subagents.profiles.bad_child]\n\
-        description = \"Broken child\"\n\
-        extends = \"good_parent\"\n\
-        budget = \"garbage\"\n";
-    let (_machine, launch) = load_trusted_project(home.path(), project.path(), "", project_toml);
+    for (rel, content) in [
+        (
+            ".rimz/agents/a.md",
+            "---\ndescription: Broken agent\nharness: claude\nbudget: garbage\nsubagents: [s]\n---\n",
+        ),
+        (
+            ".rimz/subagents/s.md",
+            "---\ndescription: Child following a\nextends: a\n---\n",
+        ),
+        (
+            ".rimz/agents/chain_base.md",
+            "---\ndescription: Broken chain root\nharness: claude\nbudget: garbage\n---\n",
+        ),
+        (
+            ".rimz/agents/chain_mid.md",
+            "---\ndescription: Mid depending on broken root\nextends: chain_base\nsubagents: [chain_sub]\n---\n",
+        ),
+        (
+            ".rimz/subagents/chain_sub.md",
+            "---\ndescription: Sub following mid\nextends: chain_mid\n---\n",
+        ),
+        (
+            ".rimz/agents/good_parent.md",
+            "---\ndescription: Healthy parent\nharness: claude\nsubagents: [bad_child]\n---\n",
+        ),
+        (
+            ".rimz/subagents/bad_child.md",
+            "---\ndescription: Broken child\nextends: good_parent\nbudget: garbage\n---\n",
+        ),
+    ] {
+        write_test_file(project.path(), rel, content);
+    }
+    let (_machine, launch) = load_trusted_project(home.path(), project.path(), "", "");
 
-    let detail_a = launch.definition_failure_for("a").expect("a must fail");
+    let detail_a = launch.definition_failure_for("~a").expect("a must fail");
     assert!(
         detail_a.contains("garbage"),
         "a must name its own budget error, got: {detail_a}"
@@ -4615,7 +3654,7 @@ fn mutual_agent_and_subagent_failure_reports_root_cause_for_both() {
         !detail_a.contains("allows subagent"),
         "a must report its own budget error rather than cycling through s, got: {detail_a}"
     );
-    let detail_s = launch.definition_failure_for("s").expect("s must fail");
+    let detail_s = launch.definition_failure_for("~s").expect("s must fail");
     assert!(
         detail_s.contains("follows `a`")
             && detail_s.contains("caused by:")
@@ -4624,14 +3663,14 @@ fn mutual_agent_and_subagent_failure_reports_root_cause_for_both() {
     );
 
     let detail_mid = launch
-        .definition_failure_for("chain_mid")
+        .definition_failure_for("~chain_mid")
         .expect("chain_mid must fail");
     assert!(
         detail_mid.contains("garbage"),
         "chain_mid must end at chain_base's budget error, got: {detail_mid}"
     );
     let detail_sub = launch
-        .definition_failure_for("chain_sub")
+        .definition_failure_for("~chain_sub")
         .expect("chain_sub must fail");
     assert!(
         detail_sub.contains("garbage"),
@@ -4639,14 +3678,14 @@ fn mutual_agent_and_subagent_failure_reports_root_cause_for_both() {
     );
 
     let detail_bad_child = launch
-        .definition_failure_for("bad_child")
+        .definition_failure_for("~bad_child")
         .expect("bad_child must fail");
     assert!(
         detail_bad_child.contains("garbage"),
         "bad_child must name its budget error, got: {detail_bad_child}"
     );
     let detail_good_parent = launch
-        .definition_failure_for("good_parent")
+        .definition_failure_for("~good_parent")
         .expect("good_parent must fail");
     assert!(
         detail_good_parent.contains("allows subagent 'bad_child'")
@@ -4689,39 +3728,26 @@ fn failed_project_row_and_team_never_fall_through_to_other_readings() {
     )
     .unwrap();
 
-    let project_toml = "\
-        [profiles.ok]\n\
-        description = \"Healthy\"\n\
-        harness = \"claude\"\n\
-        \n\
-        [profiles.claude-yolo]\n\
-        harness = \"claude\"\n\
-        \n\
-        [profiles.claude-fast]\n\
-        harness = \"claude\"\n\
-        \n\
-        [profiles.git]\n\
-        harness = \"claude\"\n\
-        \n\
-        [profiles.peer]\n\
-        harness = \"claude\"\n\
-        \n\
-        [profiles.agy]\n\
-        harness = \"antigravity\"\n\
-        \n\
-        [profiles.work]\n\
-        harness = \"claude\"\n\
-        \n\
-        [profiles.shared]\n\
-        harness = \"claude\"\n\
-        \n\
-        [agents.teams.foo]\n\
-        leader = \"lead\"\n\
-        layout = \"lead\"\n\
-        [[agents.teams.foo.roles]]\n\
-        role = \"lead\"\n\
-        profile = \"work\"\n";
-    let (machine, launch) = load_trusted_project(home.path(), project.path(), "", project_toml);
+    for (rel, content) in [
+        (
+            ".rimz/agents/ok.md",
+            "---\ndescription: Healthy\nharness: claude\n---\n",
+        ),
+        (".rimz/agents/claude-yolo.md", "---\nharness: claude\n---\n"),
+        (".rimz/agents/claude-fast.md", "---\nharness: claude\n---\n"),
+        (".rimz/agents/git.md", "---\nharness: claude\n---\n"),
+        (".rimz/agents/peer.md", "---\nharness: claude\n---\n"),
+        (".rimz/agents/agy.md", "---\nharness: antigravity\n---\n"),
+        (".rimz/agents/work.md", "---\nharness: claude\n---\n"),
+        (".rimz/agents/shared.md", "---\nharness: claude\n---\n"),
+        (
+            ".rimz/teams/foo.md",
+            "---\nleader: lead\nlayout: lead\nstages: [Build]\nroles:\n  - { role: lead, profile: work, owns: [Build] }\n---\nFoo.\n",
+        ),
+    ] {
+        write_test_file(project.path(), rel, content);
+    }
+    let (machine, launch) = load_trusted_project(home.path(), project.path(), "", "");
 
     for (spec, expected) in [
         ("claude-yolo", "description"),
@@ -4730,12 +3756,8 @@ fn failed_project_row_and_team_never_fall_through_to_other_readings() {
         ("git,ok", "description"),
         ("git:lead", "description"),
         ("peer", "description"),
-        ("agy", "takes the name of an agent runtime"),
-        ("agy-fast", "takes the name of an agent runtime"),
-        ("agy-yolo", "takes the name of an agent runtime"),
         ("foo", "description"),
         ("foo.lead", "description"),
-        ("mteam", "description"),
         ("sh", "layout token `ghost`"),
         ("sh.lead", "layout token `ghost`"),
     ] {
@@ -4754,8 +3776,29 @@ fn failed_project_row_and_team_never_fall_through_to_other_readings() {
             "{spec} must report `{expected}`, got: {msg}"
         );
     }
+    // D4: `.rimz/agents/agy.md` refuses with a notice and claims nothing, so `agy` variants keep
+    // launching on home `antigravity.md`. D3: home team `mteam` stays on home `shared.md`.
+    assert!(
+        launch
+            .project_definition_errors()
+            .iter()
+            .any(|e| e.contains("harness base for antigravity cannot be declared")),
+        "{:?}",
+        launch.project_definition_errors()
+    );
+    for spec in ["agy", "agy-fast", "agy-yolo", "mteam"] {
+        crate::harness::plan::resolve_launch(
+            &launch,
+            ProfileScope::Agents,
+            &machine.agents.commands,
+            Some(spec),
+            &crate::config::Selection::default(),
+            crate::harness::plan::EmbeddedAdmission::None,
+        )
+        .unwrap_or_else(|err| panic!("{spec} stays unaffected under D3/D4: {err}"));
+    }
 
-    // An `[agents.commands]` entry keeps winning over a same-named failed project row.
+    // An `[agents.commands]` entry keeps winning over a same-named failed repo definition.
     let mut commands = machine.agents.commands.clone();
     commands.0.insert("git".to_owned(), "git status".to_owned());
     let resolved = crate::harness::plan::resolve_launch(
@@ -4766,7 +3809,7 @@ fn failed_project_row_and_team_never_fall_through_to_other_readings() {
         &crate::config::Selection::default(),
         crate::harness::plan::EmbeddedAdmission::None,
     )
-    .expect("[agents.commands] git must still win over failed project [profiles.git]");
+    .expect("[agents.commands] git must still win over failed repo git.md");
     assert!(
         resolved.layout.agent_cells().next().is_none(),
         "git command cell should not resolve as an agent"
@@ -4789,23 +3832,22 @@ fn failed_project_row_in_team_layout_variant_fails_only_that_team() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     seed_definition_home(home.path());
-    let project_toml = "\
-        [profiles.ok]\n\
-        description = \"Healthy\"\n\
-        harness = \"claude\"\n\
-        \n\
-        [profiles.work]\n\
-        harness = \"claude\"\n\
-        \n\
-        [agents.teams.tc]\n\
-        leader = \"lead\"\n\
-        layout = \"lead,work-fast\"\n\
-        [[agents.teams.tc.roles]]\n\
-        role = \"lead\"\n\
-        profile = \"ok\"\n";
-    let (machine, launch) = load_trusted_project(home.path(), project.path(), "", project_toml);
+    for (rel, content) in [
+        (
+            ".rimz/agents/ok.md",
+            "---\ndescription: Healthy\nharness: claude\n---\n",
+        ),
+        (".rimz/agents/work.md", "---\nharness: claude\n---\n"),
+        (
+            ".rimz/teams/tc.md",
+            "---\nleader: lead\nlayout: 'lead,work-fast'\nstages: [Plan]\nroles:\n  - { role: lead, profile: ok, owns: [Plan] }\n---\nTc.\n",
+        ),
+    ] {
+        write_test_file(project.path(), rel, content);
+    }
+    let (machine, launch) = load_trusted_project(home.path(), project.path(), "", "");
 
-    // Healthy rows still launch.
+    // Healthy definitions still launch.
     crate::harness::plan::resolve_launch(
         &launch,
         ProfileScope::Agents,
@@ -4814,9 +3856,9 @@ fn failed_project_row_in_team_layout_variant_fails_only_that_team() {
         &crate::config::Selection::default(),
         crate::harness::plan::EmbeddedAdmission::None,
     )
-    .expect("healthy row ok must still launch");
+    .expect("healthy definition ok must still launch");
 
-    // Only the team citing the failed row fails.
+    // Only the team citing the failed definition fails.
     for spec in ["tc", "tc.lead"] {
         let err = crate::harness::plan::resolve_launch(
             &launch,
@@ -4845,22 +3887,20 @@ fn tier_refuses_failed_project_row_team_and_markdown_ahead_of_eligibility() {
         "---\nharness: claude\n---\nMissing description.\n",
     )
     .unwrap();
-    let project_toml = "\
-        [profiles.ok]\n\
-        description = \"Healthy\"\n\
-        harness = \"claude\"\n\
-        \n\
-        [profiles.bad]\n\
-        harness = \"claude\"\n\
-        \n\
-        [agents.teams.broken_team]\n\
-        leader = \"lead\"\n\
-        layout = \"lead\"\n\
-        [[agents.teams.broken_team.roles]]\n\
-        role = \"lead\"\n\
-        profile = \"bad\"\n";
-    let (machine, base_launch) =
-        load_trusted_project(home.path(), project.path(), "", project_toml);
+    for (rel, content) in [
+        (
+            ".rimz/agents/ok.md",
+            "---\ndescription: Healthy\nharness: claude\n---\n",
+        ),
+        (".rimz/agents/bad.md", "---\nharness: claude\n---\n"),
+        (
+            ".rimz/teams/broken_team.md",
+            "---\nleader: lead\nlayout: lead\nstages: [Plan]\nroles:\n  - { role: lead, profile: bad, owns: [Plan] }\n---\nBroken.\n",
+        ),
+    ] {
+        write_test_file(project.path(), rel, content);
+    }
+    let (machine, base_launch) = load_trusted_project(home.path(), project.path(), "", "");
 
     for target in [
         "bad",
@@ -4911,27 +3951,28 @@ fn failed_subagent_kind_named_and_override_never_bypass_guard_on_replay_or_seat_
     )
     .unwrap();
 
-    let project_toml = "\
-        [profiles.codex]\n\
-        description = \"Illegal kind-named agent\"\n\
-        harness = \"codex\"\n\
-        \n\
-        [subagents.profiles.worker]\n\
-        harness = \"claude\"\n\
-        \n\
-        [subagents.profiles.claude]\n\
-        description = \"Illegal kind-named subagent\"\n\
-        harness = \"claude\"\n\
-        \n\
-        [subagents.profiles.ov]\n\
-        harness = \"claude\"\n";
-    let (machine, launch) = load_trusted_project(home.path(), project.path(), "", project_toml);
+    for (rel, content) in [
+        (
+            ".rimz/agents/codex.md",
+            "---\ndescription: Illegal kind-named agent\nharness: codex\n---\n",
+        ),
+        (".rimz/subagents/worker.md", "---\nharness: claude\n---\n"),
+        (
+            ".rimz/subagents/claude.md",
+            "---\ndescription: Illegal kind-named subagent\nharness: claude\n---\n",
+        ),
+        (".rimz/subagents/ov.md", "---\nharness: claude\n---\n"),
+    ] {
+        write_test_file(project.path(), rel, content);
+    }
+    let (machine, launch) = load_trusted_project(home.path(), project.path(), "", "");
 
-    // 1. Failing [subagents.profiles.worker] with machine agents/worker.md must NOT resolve to
-    //    machine worker on replay or seat settings.
+    // 1. Failing `.rimz/subagents/worker.md` (`~worker`) with machine `agents/worker.md` must NOT
+    //    resolve to machine worker on replay or seat settings. D4: `.rimz/agents/codex.md` claims
+    //    nothing, so bare `codex` stays healthy.
     let mut sub_worker =
         crate::testkit::agent_state("claude", "sub-worker", jiff::Timestamp::UNIX_EPOCH);
-    sub_worker.profile = Some("worker".into());
+    sub_worker.profile = Some("~worker".into());
     sub_worker.profile_scope = Some(ProfileScope::Subagents);
     sub_worker.worktree_path = Some(project.path().display().to_string());
     sub_worker.record = Some(Box::default());
@@ -4963,9 +4004,7 @@ fn failed_subagent_kind_named_and_override_never_bypass_guard_on_replay_or_seat_
     let options = crate::harness::resume::SingleResumeOptions::default();
     for (label, agent, expect_degrade) in [
         ("sub_worker", &sub_worker, true),
-        ("kind_named", &kind_named, true),
-        // Legacy `record.agent` naming a profile is discarded under D6 rather than degrading on
-        // the failed `[subagents.profiles.ov]` row.
+        ("kind_named", &kind_named, false),
         ("failed_ov", &failed_ov, false),
     ] {
         let (plan, _) = crate::harness::resume::plan_recorded_resume(
@@ -4995,36 +4034,29 @@ fn failed_subagent_kind_named_and_override_never_bypass_guard_on_replay_or_seat_
         if expect_degrade {
             assert!(
                 plan.warnings.iter().any(|w| w.contains("resuming bare")),
-                "{label}: failed project row must degrade with reason instead of silently falling back, got warnings: {:?}",
+                "{label}: failed repo subagent must degrade with reason instead of silently falling back, got warnings: {:?}",
                 plan.warnings
             );
         } else {
             assert!(
                 plan.warnings.is_empty(),
-                "{label}: legacy record.agent must be discarded cleanly, got warnings: {:?}",
+                "{label}: expected clean resume, got warnings: {:?}",
                 plan.warnings
             );
         }
     }
 
-    // Child resume gate (`block_failed_launch` via `profiles_for_launch`) refuses failing
-    // `[subagents.profiles.worker]` and kind-named `[subagents.profiles.claude]`, and ignores
-    // legacy `record.agent` under D6.
+    // Child resume gate refuses failing `~worker`, leaves D4-refused `claude` healthy, and ignores
+    // legacy `record.agent`.
     for (label, kind, profile, record_agent, expected) in [
         (
             "child_worker",
             "claude",
-            Some("worker"),
+            Some("~worker"),
             None,
             Some("description"),
         ),
-        (
-            "child_claude",
-            "claude",
-            Some("claude"),
-            None,
-            Some("takes the name of an agent runtime"),
-        ),
+        ("child_claude", "claude", Some("claude"), None, None),
         (
             "child_failed_ov",
             "claude",
@@ -5051,13 +4083,13 @@ fn failed_subagent_kind_named_and_override_never_bypass_guard_on_replay_or_seat_
                     "{label} must report `{expected}`, got: {err}"
                 );
             }
-            None => assert!(result.is_ok(), "{label} must pass under D6: {result:?}"),
+            None => assert!(result.is_ok(), "{label} must pass: {result:?}"),
         }
     }
 
-    // Seat settings must NOT read machine agents/worker.md for failing [subagents.profiles.worker].
+    // Seat settings must NOT read machine agents/worker.md for failing `~worker`.
     let kw_worker = resolve_seat_setting(
-        Some("worker"),
+        Some("~worker"),
         Some("claude"),
         ProfileScope::Subagents,
         &launch.profiles,
@@ -5066,32 +4098,12 @@ fn failed_subagent_kind_named_and_override_never_bypass_guard_on_replay_or_seat_
     );
     assert!(
         kw_worker.is_none(),
-        "failed [subagents.profiles.worker] must not read machine worker keep-warm: {kw_worker:?}"
-    );
-    // Kind-named failing [profiles.codex] must not read retained harness base codex.
-    let mut launch_with_base_kw = launch.clone();
-    launch_with_base_kw
-        .profiles
-        .0
-        .get_mut("codex")
-        .unwrap()
-        .keep_warm = launch.profiles.0["worker"].keep_warm.clone();
-    let kw_codex = resolve_seat_setting(
-        Some("codex"),
-        Some("codex"),
-        ProfileScope::Agents,
-        &launch_with_base_kw.profiles,
-        &launch_with_base_kw.subagent_profiles,
-        |p| p.keep_warm.clone(),
-    );
-    assert!(
-        kw_codex.is_none(),
-        "failed [profiles.codex] must not read retained harness base keep-warm: {kw_codex:?}"
+        "failed repo subagent ~worker must not read machine worker keep-warm: {kw_worker:?}"
     );
 }
 
 #[test]
-fn subagent_launch_with_harness_refuses_failed_subagent_kind_named_row() {
+fn subagent_launch_with_harness_ignores_refused_repo_kind_named_subagent() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     seed_definition_home(home.path());
@@ -5101,13 +4113,22 @@ fn subagent_launch_with_harness_refuses_failed_subagent_kind_named_row() {
         "---\ndescription: Healthy subagent.\nharness: claude\n---\nOk sub.\n",
     )
     .unwrap();
-    let project_toml = "\
-        [subagents.profiles.claude]\n\
-        description = \"Illegal kind-named subagent\"\n\
-        harness = \"claude\"\n";
-    let (machine, launch) = load_trusted_project(home.path(), project.path(), "", project_toml);
+    write_test_file(
+        project.path(),
+        ".rimz/subagents/claude.md",
+        "---\ndescription: Illegal kind-named subagent\nharness: claude\n---\n",
+    );
+    let (machine, launch) = load_trusted_project(home.path(), project.path(), "", "");
+    assert!(
+        launch
+            .project_definition_errors()
+            .iter()
+            .any(|e| e.contains("takes the name of an agent runtime")),
+        "{:?}",
+        launch.project_definition_errors()
+    );
     let claude = crate::agents::resolve_harness("claude").unwrap();
-    let err = crate::harness::plan::resolve_launch(
+    crate::harness::plan::resolve_launch(
         &launch,
         ProfileScope::Subagents,
         &machine.agents.commands,
@@ -5117,14 +4138,7 @@ fn subagent_launch_with_harness_refuses_failed_subagent_kind_named_row() {
             .model(Some("sonnet")),
         crate::harness::plan::EmbeddedAdmission::None,
     )
-    .expect_err(
-        "subagent launch with --harness claude must refuse failed [subagents.profiles.claude]",
-    )
-    .to_string();
-    assert!(
-        err.contains("takes the name of an agent runtime"),
-        "expected failed [subagents.profiles.claude] refusal, got: {err}"
-    );
+    .expect("D4: repo .rimz/subagents/claude.md claims nothing, so home ok_sub --harness claude succeeds");
 }
 
 #[test]
@@ -5149,16 +4163,17 @@ fn project_subagent_validation_isolates_machine_definitions_and_legacy_replay() 
     )
     .unwrap();
 
-    let project_toml = "\
-        [subagents.profiles.kid]\n\
-        description = \"Project subagent\"\n\
-        harness = \"claude\"\n\
-        \n\
-        [profiles.x]\n\
-        description = \"Project profile\"\n\
-        harness = \"claude\"\n\
-        subagents = [\"kid\"]\n";
-    let (machine, launch) = load_trusted_project(home.path(), project.path(), "", project_toml);
+    write_test_file(
+        project.path(),
+        ".rimz/subagents/kid.md",
+        "---\ndescription: Project subagent\nharness: claude\n---\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/x.md",
+        "---\ndescription: Project profile\nharness: claude\nsubagents: [kid]\n---\n",
+    );
+    let (machine, launch) = load_trusted_project(home.path(), project.path(), "", "");
 
     // Project profile listing project subagent `kid` launches cleanly.
     let resolved = crate::harness::plan::resolve_launch(
@@ -5228,185 +4243,60 @@ fn project_subagent_validation_isolates_machine_definitions_and_legacy_replay() 
 }
 
 #[test]
-fn project_prompt_pieces_keep_trunk_order_and_repeats_across_direct_harness_and_replay() {
-    let home = tempdir().unwrap();
-    let project = tempdir().unwrap();
-    seed_definition_home(home.path());
-    std::fs::write(
-        home.path().join("agents/md_base.md"),
-        "---\ndescription: MD base.\nharness: claude\n---\nMD_BASE\n",
-    )
-    .unwrap();
-    std::fs::write(
-        home.path().join("agents/md_kid.md"),
-        "---\ndescription: MD kid.\nextends: md_base\n---\nMD_KID\n",
-    )
-    .unwrap();
-    std::fs::write(
-        home.path().join("agents/md_top.md"),
-        "---\ndescription: MD top.\nextends: md_kid\n---\nMD_TOP\n",
-    )
-    .unwrap();
-
-    std::fs::create_dir_all(project.path().join(".rimz")).unwrap();
-    std::fs::write(project.path().join(".rimz/a.md"), "AAA\n").unwrap();
-    std::fs::write(project.path().join(".rimz/b.md"), "BBB\n").unwrap();
-    std::fs::write(project.path().join(".rimz/c.md"), "CCC\n").unwrap();
-
-    let project_toml = "\
-        [profiles.base]\n\
-        description = \"Base\"\n\
-        harness = \"claude\"\n\
-        append-system-prompt-files = [\"a.md\"]\n\
-        \n\
-        [profiles.kid]\n\
-        description = \"Kid\"\n\
-        extends = \"base\"\n\
-        append-system-prompt-files = [\"b.md\", \"a.md\"]\n\
-        \n\
-        [profiles.rep]\n\
-        description = \"Rep\"\n\
-        harness = \"claude\"\n\
-        append-system-prompt-files = [\"b.md\", \"a.md\", \"b.md\"]\n\
-        \n\
-        [profiles.one]\n\
-        description = \"One\"\n\
-        extends = \"base\"\n\
-        append-system-prompt-files = [\"c.md\"]\n\
-        \n\
-        [profiles.top]\n\
-        description = \"Top\"\n\
-        extends = \"kid\"\n\
-        append-system-prompt-files = [\"c.md\"]\n";
-    let (machine, launch) = load_trusted_project(home.path(), project.path(), "", project_toml);
-
-    let read_pieces = |sources: &[crate::config::PromptSource]| -> Vec<String> {
-        sources
-            .iter()
-            .map(|src| match src {
-                crate::config::PromptSource::Text { text, .. } => text.trim().to_owned(),
-                crate::config::PromptSource::File(path) => {
-                    std::fs::read_to_string(path).unwrap().trim().to_owned()
-                }
-            })
-            .collect()
-    };
-
-    let pieces_for = |spec: &str, harness: Option<crate::agents::Runtime>| {
-        let resolved = crate::harness::plan::resolve_launch(
-            &launch,
-            ProfileScope::Agents,
-            &machine.agents.commands,
-            Some(spec),
-            &crate::config::Selection::default()
-                .harness(harness)
-                .model(harness.map(|_| "gpt-5.4")),
-            crate::harness::plan::EmbeddedAdmission::None,
-        )
-        .unwrap_or_else(|e| panic!("resolve {spec} harness={harness:?}: {e}"));
-        let cell = resolved.layout.agent_cells().next().unwrap();
-        read_pieces(&cell.append_system_prompt_files)
-    };
-
-    let codex = crate::agents::resolve_harness("codex").unwrap();
-    assert_eq!(pieces_for("kid", None), vec!["AAA", "BBB", "AAA"]);
-    assert_eq!(pieces_for("kid", Some(codex)), vec!["AAA", "BBB", "AAA"]);
-    assert_eq!(pieces_for("rep", None), vec!["BBB", "AAA", "BBB"]);
-    assert_eq!(
-        pieces_for("md_top", Some(codex)),
-        vec!["MD_BASE", "MD_KID", "MD_TOP"]
-    );
-
-    // Replay of legacy `record.agent` naming a profile discards the legacy word under D6 and keeps
-    // the launched profile's own prompt pieces in trunk order.
-    for (profile, ov, expected) in [
-        ("one", "kid", vec!["AAA", "CCC"]),
-        ("base", "top", vec!["AAA"]),
-    ] {
-        let record = crate::agents::LaunchRecord {
-            agent: Some(ov.to_owned()),
-            ..Default::default()
-        };
-        let replay = crate::harness::resume::resolve_posture(
-            crate::harness::resume::PostureRequest {
-                record: Some(&record),
-                profile: Some(profile),
-                kind: &crate::ids::AgentKind::new_unchecked("claude"),
-                stamped_mode: None,
-                stamped_tier: None,
-            },
-            &launch.profiles,
-            None,
-        );
-        assert!(replay.degraded.is_none(), "{:?}", replay.degraded);
-        assert_eq!(
-            replay.launch.discarded_legacy_agent.as_deref(),
-            Some(ov),
-            "replay {profile} record.agent={ov}"
-        );
-        assert_eq!(
-            read_pieces(&replay.launch.append_system_prompt_files),
-            expected,
-            "replay {profile} record.agent={ov}"
-        );
-    }
-}
-
-#[test]
 fn advisory_project_subagent_shadow_and_kind_named_cause_chain() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     seed_definition_home(home.path());
     std::fs::create_dir_all(home.path().join("subagents")).unwrap();
-    // Broken machine subagent (frontmatter problem) shadowed by a broken project subagent.
+    // Broken machine subagent (frontmatter problem) shadowed by a broken repo subagent.
     std::fs::write(home.path().join("subagents/dup.md"), "invalid frontmatter").unwrap();
 
-    let project_toml = "\
-        [subagents.profiles.dup]\n\
-        harness = \"claude\"\n\
-        \n\
-        [profiles.caller_dup]\n\
-        description = \"Calls dup\"\n\
-        harness = \"claude\"\n\
-        subagents = [\"dup\"]\n\
-        \n\
-        [subagents.profiles.codex]\n\
-        description = \"Kind-named subagent\"\n\
-        harness = \"codex\"\n\
-        \n\
-        [profiles.caller_k]\n\
-        description = \"Calls codex subagent\"\n\
-        harness = \"claude\"\n\
-        subagents = [\"codex\"]\n";
-    let (_machine, launch) = load_trusted_project(home.path(), project.path(), "", project_toml);
+    for (rel, content) in [
+        (".rimz/subagents/dup.md", "---\nharness: claude\n---\n"),
+        (
+            ".rimz/agents/caller_dup.md",
+            "---\ndescription: Calls dup\nharness: claude\nsubagents: [dup]\n---\n",
+        ),
+        (
+            ".rimz/subagents/codex.md",
+            "---\ndescription: Kind-named subagent\nharness: codex\n---\n",
+        ),
+        (
+            ".rimz/agents/caller_k.md",
+            "---\ndescription: Calls codex subagent\nharness: claude\nsubagents: [codex]\n---\n",
+        ),
+    ] {
+        write_test_file(project.path(), rel, content);
+    }
+    let (_machine, launch) = load_trusted_project(home.path(), project.path(), "", "");
 
     let detail_dup = launch
-        .definition_failure_for("caller_dup")
+        .definition_failure_for("~caller_dup")
         .expect("caller_dup must fail");
     assert!(
         detail_dup.contains("description") && !detail_dup.contains("frontmatter"),
-        "caller_dup must trace to project dup's error, not machine dup's problem: {detail_dup}"
+        "caller_dup must trace to repo dup's error, not machine dup's problem: {detail_dup}"
     );
-
-    let detail_k = launch
-        .definition_failure_for("caller_k")
-        .expect("caller_k must fail");
+    // D4: repo `.rimz/subagents/codex.md` claims nothing, so `~caller_k` allowing `codex` succeeds.
+    assert!(launch.profiles.0.contains_key("~caller_k"));
     assert!(
-        detail_k.contains("caused by:") && detail_k.contains("[subagents.profiles.codex]"),
-        "caller_k must keep caused-by chain to kind-named failed subagent row: {detail_k}"
+        launch
+            .project_definition_errors()
+            .iter()
+            .any(|e| e.contains("codex.md") && e.contains("takes the name of an agent runtime")),
+        "{:?}",
+        launch.project_definition_errors()
     );
 }
 
-/// A machine definition whose `subagents:` list allows a subagent that fails to load in a trusted
-/// project fails in that project, whatever the list's form, and every gate that reads the failure
-/// record refuses it; the same rows outside the project, and rows that do not allow the name,
-/// launch as before.
+/// Under D3, machine definitions whose `subagents:` list allows `shd` stay on home
+/// `subagents/shd.md` even when the trusted repository carries a broken `.rimz/subagents/shd.md`,
+/// while repository definitions, repository teams, and the `rimz subagents shd` doorway refuse with
+/// the repo failure.
 #[test]
-fn machine_definition_allowing_a_failed_project_subagent_fails_in_that_project() {
+fn machine_definition_allowing_a_failed_project_subagent_stays_on_home_while_repo_referrers_fail() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
-    let untrusted = tempdir().unwrap();
-    let outside = tempdir().unwrap();
     seed_definition_home(home.path());
     std::fs::create_dir_all(home.path().join("teams")).unwrap();
     for (file, fields) in [
@@ -5417,12 +4307,8 @@ fn machine_definition_allowing_a_failed_project_subagent_fails_in_that_project()
         ("agents/m2.md", "harness: claude\nsubagents: [+shd]"),
         ("agents/both.md", "harness: claude\nsubagents: [good, shd]"),
         ("agents/plain.md", "harness: claude"),
-        ("agents/m_ok.md", "harness: claude\nsubagents: [ok, good]"),
         ("agents/codex.md", "tools: [Read, Skill]\nsubagents: [shd]"),
         ("agents/on_codex.md", "harness: codex"),
-        ("agents/codex_own.md", "harness: codex\nsubagents: [good]"),
-        ("agents/pi.md", "subagents: [+shd]"),
-        ("agents/opencode.md", "subagents: [shd]"),
     ] {
         std::fs::write(
             home.path().join(file),
@@ -5431,238 +4317,63 @@ fn machine_definition_allowing_a_failed_project_subagent_fails_in_that_project()
         .unwrap();
     }
     std::fs::write(
-        home.path().join("teams/lay.md"),
-        "---\nleader: lead\nstages: [Build]\nlayout: \"lead,m1\"\nroles:\n  - role: lead\n    \
-         profile: plain\n    owns: [Build]\n---\nBuild.\n",
+        home.path().join("teams/crew.md"),
+        "---\nleader: lead\nstages: [Build]\nroles:\n  - role: lead\n    profile: plain\n    \
+         owns: [Build]\n    subagents: [shd]\n---\nBuild.\n",
     )
     .unwrap();
-    for (team, seat) in [("crew", "\n    subagents: [shd]"), ("calm", "")] {
-        std::fs::write(
-            home.path().join(format!("teams/{team}.md")),
-            format!(
-                "---\nleader: lead\nstages: [Build]\nroles:\n  - role: lead\n    profile: plain\n    \
-                 owns: [Build]{seat}\n---\nBuild.\n"
-            ),
-        )
-        .unwrap();
+    for (rel, content) in [
+        (
+            ".rimz/subagents/kid.md",
+            "---\ndescription: K\nharness: claude\n---\n",
+        ),
+        (".rimz/subagents/shd.md", "---\nharness: claude\n---\n"),
+        (
+            ".rimz/agents/x.md",
+            "---\ndescription: X\nharness: claude\nsubagents: [kid]\n---\n",
+        ),
+        (
+            ".rimz/agents/r_shd.md",
+            "---\ndescription: Repo allows shd\nharness: claude\nsubagents: [shd]\n---\n",
+        ),
+        (
+            ".rimz/teams/r_crew.md",
+            "---\nleader: lead\nstages: [Build]\nroles:\n  - role: lead\n    profile: x\n    owns: [Build]\n    subagents: [shd]\n---\nRepo build.\n",
+        ),
+    ] {
+        write_test_file(project.path(), rel, content);
     }
-    let project_toml = "\
-        [profiles.x]\n\
-        description = \"X\"\n\
-        harness = \"claude\"\n\
-        subagents = [\"kid\"]\n\
-        [profiles.y]\n\
-        description = \"Y\"\n\
-        harness = \"claude\"\n\
-        [subagents.profiles.kid]\n\
-        description = \"K\"\n\
-        harness = \"claude\"\n\
-        [subagents.profiles.ok]\n\
-        description = \"Project ok\"\n\
-        harness = \"claude\"\n\
-        [subagents.profiles.shd]\n\
-        harness = \"claude\"\n";
-    // Every tier runs only codex, whose base lists `shd`, so a walk has no other model.
-    let machine_toml = "[tiers]\nintern = [\"gpt-5.4\"]\njunior = [\"gpt-5.1-codex\"]\n\
-                        senior = [\"gpt-5.5\"]\nprincipal = [\"gpt-5\"]\n";
-    let (machine, launch) =
-        load_trusted_project(home.path(), project.path(), machine_toml, project_toml);
+    let (machine, launch) = load_trusted_project(home.path(), project.path(), "", "");
     let commands = &machine.agents.commands;
-    let resolve = |launch: &LaunchAgents, spec: &str, harness: Option<crate::agents::Runtime>| {
-        let selection = crate::config::Selection::new(&machine.tiers)
-            .harness(harness)
-            .model(harness.map(|_| "opus"));
+    let resolve = |scope: ProfileScope, spec: &str| {
         crate::harness::plan::resolve_launch(
-            launch,
-            ProfileScope::Agents,
+            &launch,
+            scope,
             commands,
             Some(spec),
-            &selection,
+            &crate::config::Selection::new(&machine.tiers),
             crate::harness::plan::EmbeddedAdmission::None,
         )
         .map(drop)
         .map_err(|err| err.to_string())
     };
-    let routed = |spec: &str, tier: Option<super::super::tiers::ModelTier>, model: Option<&str>| {
-        launch_under(
-            &launch,
-            &machine.tiers,
-            ProfileScope::Agents,
-            spec,
-            tier,
-            model,
-            None,
-            |_, _| None,
-        )
-        .map(drop)
-        .map_err(|err| err.to_string())
-    };
-    let cause = format!(
-        "\ncaused by: {}: [subagents.profiles.shd]: has no non-empty `description =`",
-        project.path().join(".rimz/config.toml").display()
-    );
-    let refusal = |file: &str| {
-        format!(
-            "{}: allows subagent 'shd', which failed to load{cause}",
-            home.path().join(file).display()
-        )
-    };
-    let refused =
-        |launch: &LaunchAgents, spec: &str, harness: Option<crate::agents::Runtime>, file: &str| {
-            resolve(launch, spec, harness)
-                .err()
-                .filter(|text| text.contains(&refusal(file)))
-                .map(|_| ())
-                .ok_or_else(|| {
-                    format!(
-                        "{spec} --harness {harness:?}: {:?}",
-                        resolve(launch, spec, harness)
-                    )
-                })
-        };
-    let opencode_mini = crate::agents::resolve_harness("opencode-mini").unwrap();
-    let cases = [
-        ("m1", None, "agents/m1.md"),
-        ("m2", None, "agents/m2.md"),
-        ("both", None, "agents/both.md"),
-        ("codex", None, "agents/codex.md"),
-        ("on_codex", None, "agents/on_codex.md"),
-        ("crew", None, "teams/crew.md"),
-        ("pi", None, "agents/pi.md"),
-        ("opencode-mini", None, "agents/opencode.md"),
-        ("plain", Some(opencode_mini), "agents/opencode.md"),
-    ];
-    assert_eq!(
-        cases
-            .iter()
-            .map(|(spec, harness, file)| refused(&launch, spec, *harness, file))
-            .collect::<Vec<_>>(),
-        vec![Ok(()); cases.len()],
-    );
-    let launches = [
-        ("plain", None),
-        ("m_ok", None),
-        ("codex_own", None),
-        ("calm", None),
-        ("x", None),
-    ];
-    assert_eq!(
-        launches
-            .iter()
-            .map(|(spec, harness)| resolve(&launch, spec, *harness))
-            .collect::<Vec<_>>(),
-        vec![Ok(()); launches.len()],
-    );
-    let intern = Some(super::super::tiers::ModelTier::Intern);
-    let codex_model = Some("gpt-5.1-codex");
-    let routes = [
-        ("plain", None, codex_model, "agents/plain.md"),
-        ("plain", intern, None, "agents/plain.md"),
-        ("claude", None, codex_model, "agents/codex.md"),
-        ("claude", intern, None, "agents/codex.md"),
-    ];
-    assert_eq!(
-        routes
-            .iter()
-            .map(|(spec, tier, model, file)| {
-                routed(spec, *tier, *model)
-                    .err()
-                    .filter(|text| text.contains(&refusal(file)))
-                    .map(drop)
-                    .ok_or_else(|| {
-                        format!(
-                            "{spec} {tier:?} {model:?}: {:?}",
-                            routed(spec, *tier, *model)
-                        )
-                    })
-            })
-            .collect::<Vec<_>>(),
-        vec![Ok(()); routes.len()],
-    );
-    assert_eq!(routed("codex_own", None, codex_model), Ok(()));
-    let shd = crate::harness::plan::resolve_launch(
-        &launch,
-        ProfileScope::Subagents,
-        commands,
-        Some("shd"),
-        &crate::config::Selection::new(&machine.tiers),
-        crate::harness::plan::EmbeddedAdmission::None,
-    )
-    .map(drop)
-    .map_err(|err| err.to_string());
-    assert!(
-        shd.as_ref()
-            .is_err_and(|text| text.contains("[subagents.profiles.shd]")),
-        "{shd:?}"
-    );
-    assert_eq!(
-        launch.project_definition_errors().len(),
-        1,
-        "{:?}",
-        launch.project_definition_errors()
-    );
-    // A machine team with a failed seat leaves the team table, as a project team does, so every
-    // gate that takes a team name refuses it through its failure record.
-    // So does one whose layout cell rests on a failed row, the built-in `peer` (`claude,codex`)
-    // over the failed `codex` base among them.
-    assert_eq!(
-        ["crew", "calm", "lay", "peer"].map(|team| (
-            launch.teams.0.contains_key(team),
-            launch.definition_failure_for(team),
-        )),
-        [
-            (false, Some(refusal("teams/crew.md"))),
-            (true, None),
-            (false, Some(refusal("agents/m1.md"))),
-            (false, Some(refusal("agents/codex.md"))),
-        ],
-    );
-
-    // Fork, restart, child resume, and the exec wrapper refuse failed launched profiles and actual
-    // harness bases through `block_failed_launch`; legacy `record.agent` words are ignored under
-    // D6.
-    let claude = crate::ids::AgentKind::new_unchecked("claude");
-    let opencode = crate::ids::AgentKind::new_unchecked("opencode");
-    for (kind, profile, agent, expect_err) in [
-        (&claude, Some("m1"), None, true),
-        (&claude, Some("y"), Some("m1"), false),
-        (&claude, Some("m2"), None, true),
-        (&claude, Some("opencode-mini"), None, true),
-        (&claude, Some("plain"), Some("opencode-mini"), false),
-        (&opencode, Some("plain"), Some("opencode-mini"), true),
-    ] {
-        let record = crate::agents::LaunchRecord {
-            agent: agent.map(str::to_owned),
-            ..Default::default()
-        };
-        let gate = launch
-            .block_failed_launch(kind, profile, Some(&record), ProfileScope::Agents)
-            .map_err(|err| err.to_string());
-        if expect_err {
-            assert!(
-                gate.as_ref().is_err_and(|text| text.contains(&cause)),
-                "{kind} {profile:?} record.agent={agent:?}: {gate:?}"
-            );
-        } else {
-            assert!(
-                gate.is_ok(),
-                "{kind} {profile:?} legacy record.agent={agent:?} must be ignored: {gate:?}"
-            );
-        }
+    // D3: home definitions and home teams keep launching cleanly on home `shd`.
+    for spec in ["m1", "m2", "both", "codex", "on_codex", "crew", "peer", "x"] {
+        assert_eq!(resolve(ProfileScope::Agents, spec), Ok(()), "{spec}");
     }
-
-    std::fs::create_dir_all(untrusted.path().join(".rimz")).unwrap();
-    std::fs::write(untrusted.path().join(".rimz/config.toml"), project_toml).unwrap();
-    for root in [untrusted.path(), outside.path()] {
-        let elsewhere = load_with_roots(&machine, root, home.path()).unwrap();
-        assert!(elsewhere.teams.0.contains_key("crew"), "{}", root.display());
-        assert_eq!(
-            ["m1", "m2", "both", "codex", "on_codex", "crew"]
-                .map(|spec| resolve(&elsewhere, spec, None)),
-            [const { Ok(()) }; 6],
-            "{}",
-            root.display()
-        );
+    // Repo referrers and the `rimz subagents shd` doorway refuse with `.rimz/subagents/shd.md`.
+    let shd_path = project
+        .path()
+        .join(".rimz/subagents/shd.md")
+        .display()
+        .to_string();
+    for (scope, spec) in [
+        (ProfileScope::Agents, "r_shd"),
+        (ProfileScope::Agents, "r_crew"),
+        (ProfileScope::Subagents, "shd"),
+    ] {
+        let err = resolve(scope, spec).expect_err(&format!("{spec} must refuse"));
+        assert!(err.contains(&shd_path), "{spec}: {err}");
     }
 }
 
@@ -5731,14 +4442,44 @@ fn launch_first_line(
 fn a_launch_reads_failures_only_from_the_tables_its_scope_resolves_from() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
+    for (rel, content) in [
+        (".rimz/subagents/shd.md", "---\nharness: claude\n---\n"),
+        (".rimz/subagents/twin.md", "---\nharness: claude\n---\n"),
+        (
+            ".rimz/subagents/bothns.md",
+            "---\ndescription: Both\nharness: claude\n---\n",
+        ),
+        (".rimz/subagents/only_sub.md", "---\nharness: claude\n---\n"),
+        (".rimz/subagents/dup.md", "---\nharness: claude\n---\n"),
+        (".rimz/subagents/fa.md", "---\nharness: claude\n---\n"),
+        (".rimz/subagents/fb-fast.md", "---\nharness: claude\n---\n"),
+        (
+            ".rimz/subagents/claude-yolo.md",
+            "---\nharness: claude\n---\n",
+        ),
+        (
+            ".rimz/agents/sx.md",
+            "---\ndescription: Agent sx\nharness: claude\n---\n",
+        ),
+        (
+            ".rimz/agents/ax.md",
+            "---\ndescription: Agent ax\nharness: claude\n---\n",
+        ),
+        (
+            ".rimz/subagents/sy.md",
+            "---\ndescription: Subagent sy\nharness: claude\n---\n",
+        ),
+    ] {
+        write_test_file(project.path(), rel, content);
+    }
     let (machine, launch) = load_definitions_in_project(
         home.path(),
         project.path(),
         &[
             ("subagents/shd.md", "harness: claude"),
-            ("agents/bothns.md", "harness: claude\nsubagents: [shd]"),
+            ("agents/bothns.md", "extends: nosuch"),
             ("agents/twin.md", "extends: nosuch"),
-            ("agents/only_agent.md", "harness: claude\nsubagents: [shd]"),
+            ("agents/only_agent.md", "extends: nosuch"),
             ("subagents/dup.md", "extends: nosuch"),
             ("agents/fa-fast.md", "harness: claude"),
             ("agents/fb.md", "harness: claude"),
@@ -5747,33 +4488,7 @@ fn a_launch_reads_failures_only_from_the_tables_its_scope_resolves_from() {
             ("subagents/sy.md", "extends: nosuch"),
         ],
         "\"opus\"",
-        "\
-        [subagents.profiles.shd]\n\
-        harness = \"claude\"\n\
-        [subagents.profiles.twin]\n\
-        harness = \"claude\"\n\
-        [subagents.profiles.bothns]\n\
-        description = \"Both\"\n\
-        harness = \"claude\"\n\
-        [subagents.profiles.only_sub]\n\
-        harness = \"claude\"\n\
-        [subagents.profiles.dup]\n\
-        harness = \"claude\"\n\
-        [subagents.profiles.fa]\n\
-        harness = \"claude\"\n\
-        [subagents.profiles.fb-fast]\n\
-        harness = \"claude\"\n\
-        [subagents.profiles.claude-yolo]\n\
-        harness = \"claude\"\n\
-        [profiles.sx]\n\
-        description = \"Agent sx\"\n\
-        harness = \"claude\"\n\
-        [profiles.ax]\n\
-        description = \"Agent ax\"\n\
-        harness = \"claude\"\n\
-        [subagents.profiles.sy]\n\
-        description = \"Subagent sy\"\n\
-        harness = \"claude\"\n",
+        "",
     );
     let intern = Some(super::super::tiers::ModelTier::Intern);
     let agents_file = |name: &str| {
@@ -5784,41 +4499,43 @@ fn a_launch_reads_failures_only_from_the_tables_its_scope_resolves_from() {
     };
     let twin = format!("{}: follows unknown profile 'nosuch'", agents_file("twin"));
     let bothns = format!(
-        "{}: allows subagent 'shd', which failed to load",
+        "{}: follows unknown profile 'nosuch'",
         agents_file("bothns")
     );
     let only_agent = format!(
-        "{}: allows subagent 'shd', which failed to load",
+        "{}: follows unknown profile 'nosuch'",
         agents_file("only_agent")
     );
-    let config = project.path().join(".rimz/config.toml");
-    let row = |name: &str| {
+    let sub_file = |name: &str| {
         Err(format!(
-            "{}: [subagents.profiles.{name}]: has no non-empty `description =`",
-            config.display()
+            "{}: has no non-empty `description:`",
+            project
+                .path()
+                .join(format!(".rimz/subagents/{name}.md"))
+                .display()
         ))
     };
-    let into_subagents = "profile `ax` is defined under [agents.profiles], but `rimz subagents` \
-         resolves [subagents.profiles]; move or copy the profile to the expected section";
-    let into_agents = "profile `sy` is defined under [subagents.profiles], but `rimz agents` \
-         resolves [agents.profiles]; launch it with `rimz agents sy --subagent-profile`, or move \
-         or copy the profile to the expected section";
+    let into_subagents = "profile `ax` is defined in `agents/`, but `rimz subagents` \
+         resolves `subagents/`; move or copy the definition to `subagents/`";
+    let into_agents = "profile `sy` is defined in `subagents/`, but `rimz agents` \
+         resolves `agents/`; launch it with `rimz agents sy --subagent-profile`, or move \
+         or copy the definition to `agents/`";
     let cases = [
         (ProfileScope::Subagents, "bothns", Ok(())),
         (ProfileScope::Agents, "twin", Err(twin)),
         (ProfileScope::Agents, "bothns", Err(bothns)),
-        (ProfileScope::Agents, "only_sub", row("only_sub")),
-        (ProfileScope::Agents, "fb,only_sub", row("only_sub")),
+        (ProfileScope::Agents, "only_sub", sub_file("only_sub")),
+        (ProfileScope::Agents, "fb,only_sub", sub_file("only_sub")),
         (ProfileScope::Subagents, "only_agent", Err(only_agent)),
-        // The other table's failure is its project row, which shadows the machine file.
-        (ProfileScope::Agents, "dup", row("dup")),
-        // Each spec resolves, beside a failed subagent row named by another reading of it.
+        // The other table's failure is its repo file, which shadows the machine file.
+        (ProfileScope::Agents, "dup", sub_file("dup")),
+        // Each spec resolves, beside a failed subagent file named by another reading of it.
         (ProfileScope::Agents, "fa-fast", Ok(())),
         (ProfileScope::Agents, "fb-fast", Ok(())),
         (ProfileScope::Agents, "claude-yolo", Ok(())),
         (ProfileScope::Agents, "sx", Ok(())),
-        // A healthy row in the other table shadows its broken machine file, so the launch's own
-        // wrong-doorway refusal answers.
+        // A healthy repo definition in the other table shadows its broken machine file, so the
+        // launch's own wrong-doorway refusal answers.
         (
             ProfileScope::Subagents,
             "ax",
@@ -5852,13 +4569,13 @@ fn a_launch_reads_failures_only_from_the_tables_its_scope_resolves_from() {
         "check ax",
         false,
         Err(
-            "--subagent-profile takes one profile name defined under [subagents.profiles], and \
-             `ax` is defined only under [agents.profiles]; drop --subagent-profile to launch it"
+            "--subagent-profile takes one profile name defined in subagents/, and \
+             `ax` is defined only in agents/; drop --subagent-profile to launch it"
                 .to_owned(),
         ),
     ));
     assert_eq!(outcomes, expected);
-    // `--subagent-profile` names the failed subagent file over the healthy agents row.
+    // `--subagent-profile` names the failed subagent file over the healthy agents definition.
     assert_eq!(
         crate::harness::plan::check_subagent_profile_spec(
             &launch,
@@ -5879,13 +4596,17 @@ fn a_launch_reads_failures_only_from_the_tables_its_scope_resolves_from() {
     );
 }
 
-/// A `subagents:` entry spelled as a kind alias is checked as the kind it names: with a failed
-/// project subagent `antigravity`, a machine agent allowing `agy` fails as one allowing
-/// `antigravity` does, plain or `+`, quoting the entry as written.
+/// Under D3 + D4, a repository `.rimz/subagents/antigravity.md` refuses with a notice and claims
+/// nothing, so machine agents allowing `agy` or `antigravity` keep launching cleanly.
 #[test]
-fn a_subagents_alias_entry_fails_with_the_failed_row_of_its_kind() {
+fn a_subagents_alias_entry_ignores_refused_repo_kind_named_subagent() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
+    write_test_file(
+        project.path(),
+        ".rimz/subagents/antigravity.md",
+        "---\ndescription: Agy\nharness: claude\n---\n",
+    );
     let (machine, launch) = load_definitions_in_project(
         home.path(),
         project.path(),
@@ -5902,15 +4623,18 @@ fn a_subagents_alias_entry_fails_with_the_failed_row_of_its_kind() {
             ),
         ],
         "\"opus\"",
-        "[subagents.profiles.antigravity]\ndescription = \"Agy\"\nharness = \"claude\"\n",
+        "",
     );
-    let cases = [
-        ("agy_plain", "agy"),
-        ("agy_plus", "agy"),
-        ("kind_plain", "antigravity"),
-        ("kind_plus", "antigravity"),
-    ];
-    let resolve = |spec: &str| {
+    assert!(
+        launch
+            .project_definition_errors()
+            .iter()
+            .any(|e| e.contains("antigravity.md")
+                && e.contains("takes the name of an agent runtime")),
+        "{:?}",
+        launch.project_definition_errors()
+    );
+    for spec in ["agy_plain", "agy_plus", "kind_plain", "kind_plus"] {
         crate::harness::plan::resolve_launch(
             &launch,
             ProfileScope::Agents,
@@ -5919,18 +4643,8 @@ fn a_subagents_alias_entry_fails_with_the_failed_row_of_its_kind() {
             &crate::config::Selection::new(&machine.tiers),
             crate::harness::plan::EmbeddedAdmission::None,
         )
-        .map(drop)
-        .map_err(|err| err.to_string())
-    };
-    assert_eq!(
-        cases.map(|(spec, _)| resolve(spec)),
-        cases.map(|(spec, entry)| Err(format!(
-            "{}: allows subagent '{entry}', which failed to load\ncaused by: {}: \
-             [subagents.profiles.antigravity]: takes the name of an agent runtime; rename it",
-            home.path().join(format!("agents/{spec}.md")).display(),
-            project.path().join(".rimz/config.toml").display(),
-        ))),
-    );
+        .unwrap_or_else(|err| panic!("{spec} stays unaffected under D3/D4: {err}"));
+    }
 }
 
 /// A failed tier walk lists the reasons of the kinds it tried and no other, under `--tier` and in a
@@ -5944,8 +4658,7 @@ fn a_failed_tier_walk_lists_only_the_kinds_it_tried() {
         home.path(),
         project.path(),
         &[
-            ("subagents/shd.md", "harness: claude"),
-            ("agents/codex.md", "tools: [Read, Skill]\nsubagents: [shd]"),
+            ("agents/codex.md", ""),
             ("agents/plain.md", "harness: claude"),
             ("subagents/broken.md", "extends: nosuch"),
             // A broken base, since a missing one falls back to the built-in harness base.
@@ -5956,7 +4669,7 @@ fn a_failed_tier_walk_lists_only_the_kinds_it_tried() {
             ),
         ],
         "\"gpt-5.4\"",
-        "[subagents.profiles.shd]\nharness = \"claude\"\n",
+        "",
     );
     let intern = Some(super::super::tiers::ModelTier::Intern);
     let walk = |spec: &str, family: Option<&str>| {
@@ -5975,10 +4688,9 @@ fn a_failed_tier_walk_lists_only_the_kinds_it_tried() {
     };
     let tried = walk("plain", None).unwrap_err();
     assert!(
-        tried.starts_with(&format!(
-            "no eligible model at tier intern or above; codex: {}: allows subagent 'shd'",
-            home.path().join("agents/plain.md").display()
-        )) && !tried.contains("; opencode: ")
+        tried.starts_with(
+            "no eligible model at tier intern or above; codex: lists neither `capabilities` nor `tools`, which codex needs"
+        ) && !tried.contains("; opencode: ")
             && !tried.contains("; pi: "),
         "{tried}"
     );
@@ -6011,128 +4723,92 @@ fn a_failed_tier_walk_lists_only_the_kinds_it_tried() {
 }
 
 #[test]
-fn project_toml_accepts_model_inherit_only_in_subagents_with_optional_agent() {
-    // Subagent TOML rows accept model = "inherit" with or without harness, and rows in either
-    // table need neither harness nor extends (Decision 4).
-    let value: toml::Value = toml::from_str(
-        r#"
-[profiles.model_only]
-description = "Direct model-routed."
-model = "sonnet"
-
-[profiles.undecided]
-description = "Direct undecided."
-
-[subagents.profiles.general]
-description = "Follows parent."
-model = "inherit"
-effort = "high"
-
-[subagents.profiles.pinned]
-description = "Pinned claude."
-harness = "claude"
-model = "inherit"
-
-[subagents.profiles.no_edge]
-description = "Subagent model-routed."
-model = "sonnet"
-
-[subagents.profiles.sub_undecided]
-description = "Subagent undecided."
-"#,
-    )
-    .unwrap();
-    let repo = repo_config_from_value(&value).expect("rows without harness/extends parse");
-    assert_eq!(
-        repo.subagent_profiles.0["general"].model.as_deref(),
-        Some("inherit")
-    );
-    assert_eq!(
-        repo.profiles.0["model_only"].model.as_deref(),
-        Some("sonnet")
-    );
-
+fn repo_markdown_accepts_model_inherit_only_in_subagents_with_optional_agent() {
     // Full effective load materializes the typed marker, resolves model-only rows on the model's
-    // home harness, and refuses undecided rows per row without failing siblings.
+    // home harness, and refuses undecided rows and direct/team model: inherit per file without
+    // failing siblings.
     let project = tempdir().unwrap();
     let config = tempdir().unwrap();
-    write_project_config(
-        &project,
-        r#"
-[profiles.model_only]
-description = "Direct model-routed."
-model = "sonnet"
-
-[profiles.undecided]
-description = "Direct undecided."
-
-[subagents.profiles.general]
-description = "Follows parent."
-model = "inherit"
-effort = "high"
-
-[subagents.profiles.pinned]
-description = "Pinned claude."
-harness = "claude"
-model = "inherit"
-
-[subagents.profiles.no_edge]
-description = "Subagent model-routed."
-model = "sonnet"
-
-[subagents.profiles.sub_undecided]
-description = "Subagent undecided."
-"#,
+    let write_md = |rel: &str, text: &str| {
+        let path = project.path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write_md(
+        ".rimz/agents/model_only.md",
+        "---\ndescription: Direct model-routed.\nmodel: sonnet\n---\n",
+    );
+    write_md(
+        ".rimz/agents/undecided.md",
+        "---\ndescription: Direct undecided.\n---\n",
+    );
+    write_md(
+        ".rimz/agents/bad_inherit.md",
+        "---\ndescription: Direct inherit.\nharness: claude\nmodel: inherit\n---\n",
+    );
+    write_md(
+        ".rimz/subagents/general.md",
+        "---\ndescription: Follows parent.\nmodel: inherit\neffort: high\n---\n",
+    );
+    write_md(
+        ".rimz/subagents/pinned.md",
+        "---\ndescription: Pinned claude.\nharness: claude\nmodel: inherit\n---\n",
+    );
+    write_md(
+        ".rimz/subagents/no_edge.md",
+        "---\ndescription: Subagent model-routed.\nmodel: sonnet\n---\n",
+    );
+    write_md(
+        ".rimz/subagents/sub_undecided.md",
+        "---\ndescription: Subagent undecided.\n---\n",
+    );
+    write_md(
+        ".rimz/teams/work.md",
+        "---\nleader: worker\nstages: [Build]\nroles:\n  - role: worker\n    profile: model_only\n    model: inherit\n    owns: [Build]\n---\nBuild.\n",
     );
     seed_definition_home(config.path());
     crate::trust::grant_with_roots(project.path(), config.path()).expect("grant");
     let loaded = load(&AgentsConfig::default(), project.path(), config.path()).unwrap();
-    assert_eq!(loaded.profiles.0["model_only"].agent, "claude");
+    assert_eq!(loaded.profiles.0["~model_only"].agent, "claude");
     assert_eq!(
-        loaded.profiles.0["model_only"].model.as_deref(),
+        loaded.profiles.0["~model_only"].model.as_deref(),
         Some("sonnet")
     );
-    assert!(!loaded.profiles.0.contains_key("undecided"));
+    assert!(!loaded.profiles.0.contains_key("~undecided"));
     let direct_err = loaded
-        .definition_failure_for("undecided")
-        .expect("undecided direct row must fail alone");
+        .definition_failure_for("~undecided")
+        .expect("undecided direct file must fail alone");
     assert!(
-        direct_err.contains("[profiles.undecided]") && direct_err.contains("`harness`"),
+        direct_err.contains("undecided.md") && direct_err.contains("`harness`"),
         "{direct_err}"
     );
+    let direct_inherit = loaded
+        .definition_failure_for("~bad_inherit")
+        .expect("direct model: inherit must fail");
+    assert!(direct_inherit.contains("subagent"), "{direct_inherit}");
+    let team_inherit = loaded
+        .definition_failure_for("work")
+        .expect("team role model: inherit must fail");
+    assert!(team_inherit.contains("subagent"), "{team_inherit}");
 
-    let general = &loaded.subagent_profiles.0["general"];
+    let general = &loaded.subagent_profiles.0["~general"];
     assert!(general.inherit_model);
     assert!(general.model.is_none());
     assert!(general.agent.is_empty());
-    let pinned = &loaded.subagent_profiles.0["pinned"];
+    let pinned = &loaded.subagent_profiles.0["~pinned"];
     assert!(pinned.inherit_model);
     assert!(pinned.model.is_none());
     assert_eq!(pinned.agent, "claude");
-    assert_eq!(loaded.subagent_profiles.0["no_edge"].agent, "claude");
-    assert!(!loaded.subagent_profiles.0.contains_key("sub_undecided"));
+    assert_eq!(loaded.subagent_profiles.0["~no_edge"].agent, "claude");
+    assert!(!loaded.subagent_profiles.0.contains_key("~sub_undecided"));
     let sub_err = loaded
         .subagent_profiles
-        .failed("sub_undecided")
-        .expect("undecided subagent row must fail alone");
+        .failed("~sub_undecided")
+        .expect("undecided subagent file must fail alone");
     assert!(
-        sub_err.contains("[subagents.profiles.sub_undecided]") && sub_err.contains("`harness`"),
+        sub_err.contains("sub_undecided.md") && sub_err.contains("`harness`"),
         "{sub_err}"
     );
-
-    // [profiles.*] and team role bindings refuse model = "inherit".
-    for text in [
-        "[profiles.worker]\nharness = 'claude'\nmodel = 'inherit'",
-        "[profiles.worker]\nmodel = 'inherit'",
-        "[agents.teams.work]\nroles = [{role = 'worker', profile = 'claude', model = 'inherit'}]",
-    ] {
-        let value: toml::Value = toml::from_str(text).unwrap();
-        let err = repo_config_from_value(&value)
-            .err()
-            .expect(text)
-            .to_string();
-        assert!(err.contains("subagent"), "{text}: {err}");
-    }
 
     // Kindless inheriting profile rows still run kind-independent chain validation (budget,
     // auto-compact).
@@ -6277,6 +4953,7 @@ fn embedded_name_helpers_split_display_and_qualify() {
     let q = |word: &str| {
         crate::config::qualify_profile_spec(
             crate::config::ProfileReferrer::MachineWorkflow("land"),
+            ProfileScope::Agents,
             word,
             &launch,
             &commands,
@@ -6466,12 +5143,19 @@ fn repo_key_helpers_and_referrer_resolution() {
     let commands = crate::config::CommandsConfig::default();
 
     assert_eq!(
-        qualify_profile_spec(ProfileReferrer::Repo, "shared", &launch, &commands),
+        qualify_profile_spec(
+            ProfileReferrer::Repo,
+            ProfileScope::Agents,
+            "shared",
+            &launch,
+            &commands
+        ),
         "~shared"
     );
     assert_eq!(
         qualify_profile_spec(
             ProfileReferrer::Repo,
+            ProfileScope::Agents,
             "shared-fast:lead",
             &launch,
             &commands
@@ -6481,6 +5165,7 @@ fn repo_key_helpers_and_referrer_resolution() {
     assert_eq!(
         qualify_profile_spec(
             ProfileReferrer::Repo,
+            ProfileScope::Agents,
             "shared, codex+repo_only:critic",
             &launch,
             &commands
@@ -6488,12 +5173,19 @@ fn repo_key_helpers_and_referrer_resolution() {
         "~shared, codex+~repo_only:critic"
     );
     assert_eq!(
-        qualify_profile_spec(ProfileReferrer::Repo, "crew.reviewer", &launch, &commands),
+        qualify_profile_spec(
+            ProfileReferrer::Repo,
+            ProfileScope::Agents,
+            "crew.reviewer",
+            &launch,
+            &commands
+        ),
         "crew.reviewer"
     );
     assert_eq!(
         qualify_profile_spec(
             ProfileReferrer::RepoWorkflow("ship"),
+            ProfileScope::Agents,
             "repo_only",
             &launch,
             &commands
@@ -6503,6 +5195,7 @@ fn repo_key_helpers_and_referrer_resolution() {
     assert_eq!(
         qualify_profile_spec(
             ProfileReferrer::MachineWorkflow("ship"),
+            ProfileScope::Agents,
             "repo_only",
             &launch,
             &commands
@@ -6510,7 +5203,13 @@ fn repo_key_helpers_and_referrer_resolution() {
         "repo_only"
     );
     assert_eq!(
-        qualify_profile_spec(ProfileReferrer::Machine, "shared", &launch, &commands),
+        qualify_profile_spec(
+            ProfileReferrer::Machine,
+            ProfileScope::Agents,
+            "shared",
+            &launch,
+            &commands
+        ),
         "shared"
     );
 }
@@ -6521,6 +5220,26 @@ fn project_toml_refuses_written_tilde_references() {
     let project = tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("workflows/land")).unwrap();
     std::fs::write(home.path().join("workflows/land/workflow.js"), "").unwrap();
+    for (rel, content) in [
+        (
+            ".rimz/agents/bad_parent.md",
+            "---\ndescription: Bad parent\nextends: land~triager\n---\n",
+        ),
+        (
+            ".rimz/agents/bad_sub.md",
+            "---\ndescription: Bad sub\nharness: claude\nsubagents: [land~helper]\n---\n",
+        ),
+        (
+            ".rimz/agents/land~own.md",
+            "---\ndescription: Bad row name\nharness: claude\n---\n",
+        ),
+        (
+            ".rimz/subagents/bad_child.md",
+            "---\ndescription: Bad child\nextends: land~triager\n---\n",
+        ),
+    ] {
+        write_test_file(project.path(), rel, content);
+    }
     let (_, launch) = load_definitions_in_project(
         home.path(),
         project.path(),
@@ -6529,33 +5248,17 @@ fn project_toml_refuses_written_tilde_references() {
             ("workflows/land/subagents/helper.md", "harness: claude"),
         ],
         "\"opus\"",
-        concat!(
-            "[profiles.bad_parent]\n",
-            "description = \"Bad parent\"\n",
-            "extends = \"land~triager\"\n",
-            "[profiles.bad_sub]\n",
-            "description = \"Bad sub\"\n",
-            "harness = \"claude\"\n",
-            "subagents = [\"land~helper\"]\n",
-            "[profiles.\"land~own\"]\n",
-            "description = \"Bad row name\"\n",
-            "harness = \"claude\"\n",
-            "[subagents.profiles.bad_child]\n",
-            "description = \"Bad child\"\n",
-            "extends = \"land~triager\"\n",
-        ),
+        "",
     );
-    let config_path = project.path().join(".rimz/config.toml");
-    let path_str = config_path.display().to_string();
-    for (row, needle) in [
-        ("bad_parent", "land~triager"),
-        ("bad_sub", "land~helper"),
-        ("land~own", "land~own"),
-        ("bad_child", "land~triager"),
+    for (row, rel, needle) in [
+        ("~bad_parent", ".rimz/agents/bad_parent.md", "land~triager"),
+        ("~bad_sub", ".rimz/agents/bad_sub.md", "land~helper"),
+        ("~bad_child", ".rimz/subagents/bad_child.md", "land~triager"),
     ] {
         let detail = launch
             .definition_failure_for(row)
-            .unwrap_or_else(|| panic!("expected refusal for project row {row}"));
+            .unwrap_or_else(|| panic!("expected refusal for repo definition {row}"));
+        let path_str = project.path().join(rel).display().to_string();
         assert!(
             detail.contains(&path_str)
                 && detail.contains(needle)
@@ -6563,6 +5266,14 @@ fn project_toml_refuses_written_tilde_references() {
             "{row}: {detail}"
         );
     }
+    assert!(
+        launch
+            .project_definition_errors()
+            .iter()
+            .any(|e| e.contains("land~own.md") && e.contains("land~own")),
+        "{:?}",
+        launch.project_definition_errors()
+    );
 }
 
 #[test]
@@ -6582,8 +5293,8 @@ fn project_profiles_reject_commands_in_subagent_allowlists() {
         "---\ndescription: Claude base\ntools: [Read]\n---\nClaude.\n",
     );
     write(
-        project.path().join(".rimz/config.toml"),
-        "[profiles.worker]\ndescription = 'Worker'\nharness = 'claude'\nsubagents = ['vim']\n",
+        project.path().join(".rimz/agents/worker.md"),
+        "---\ndescription: Worker\nharness: claude\nsubagents: [vim]\n---\n",
     );
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
 
@@ -6603,337 +5314,11 @@ fn project_profiles_reject_commands_in_subagent_allowlists() {
         }
         let launch = load_with_roots(&machine, project.path(), home.path()).unwrap();
         let detail = launch
-            .definition_failure_for("worker")
-            .unwrap_or_else(|| panic!("{label}: project profile naming command `vim` must fail"));
+            .definition_failure_for("~worker")
+            .unwrap_or_else(|| panic!("{label}: repo profile naming command `vim` must fail"));
         assert!(
             detail.contains("allows unknown subagent profile(s) `vim`"),
             "{label}: {detail}"
-        );
-    }
-}
-
-#[test]
-fn project_toml_retired_agent_refuses_per_row_and_harness_extends_load() {
-    let home = tempdir().unwrap();
-    let project = tempdir().unwrap();
-    seed_definition_home(home.path());
-    std::fs::write(
-        home.path().join("agents/machine-base.md"),
-        "---\ndescription: Machine base\nharness: claude\n---\nMachine.\n",
-    )
-    .unwrap();
-
-    let project_toml = r#"
-[profiles.good]
-description = "Healthy Claude row."
-harness = "claude"
-model = "opus"
-effort = "low"
-args = "--claude-only"
-
-[profiles.child]
-description = "Inherits good."
-extends = "good"
-
-[profiles.moved]
-description = "Both keys move onto codex."
-harness = "codex"
-extends = "good"
-
-[profiles.old_runtime]
-description = "Old runtime."
-agent = "claude"
-
-[profiles.old_variant]
-description = "Old variant."
-agent = "opencode-mini"
-
-[profiles.old_parent]
-description = "Old parent."
-agent = "good"
-
-[profiles.old_int]
-description = "Old non-string."
-agent = 7
-
-[profiles.old_empty]
-description = "Old empty."
-agent = ""
-
-[profiles.old_bool]
-description = "Old bool."
-agent = true
-
-[profiles.old_plus_harness]
-description = "Old beside new."
-agent = "claude"
-harness = "codex"
-
-[profiles.old_wins_preconditions]
-agent = "claude"
-tools = ["Read"]
-
-[profiles.old_machine_not_escape]
-description = "Retired value is not read as trust escape."
-agent = "machine-base"
-
-[profiles.old_tilde_not_embedded]
-description = "Retired value is not read as embedded edge."
-agent = "wf~helper"
-
-[profiles.old_newline]
-description = "Newline value stays a single-line TOML basic string."
-agent = "old\nprofile"
-
-[profiles.old_controls]
-description = "Control and quote bytes stay escaped in a basic string."
-agent = "a\"b\\c\td\u007f"
-
-[profiles.dep_on_old]
-description = "Extends failed old row."
-extends = "old_runtime"
-
-[profiles.cross_harness]
-description = "Profile in harness."
-harness = "good"
-
-[profiles.cross_extends]
-description = "Runtime in extends."
-extends = "claude"
-
-[subagents.profiles.sub_good]
-description = "Healthy subagent."
-harness = "codex"
-
-[subagents.profiles.sub_from_direct]
-description = "Subagent extends direct."
-extends = "good"
-
-[subagents.profiles.sub_old_runtime]
-description = "Subagent old runtime."
-agent = "codex"
-
-[subagents.profiles.sub_old_parent]
-description = "Subagent old parent."
-agent = "sub_good"
-
-[subagents.profiles.sub_old_int]
-description = "Subagent old int."
-agent = 7
-
-[agents.teams.good_team]
-leader = "lead"
-roles = [{ role = "lead", profile = "good" }]
-
-[agents.teams.bad_team]
-leader = "lead"
-roles = [{ role = "lead", profile = "old_runtime" }]
-"#;
-
-    let (machine, launch) = load_trusted_project(home.path(), project.path(), "", project_toml);
-
-    // Healthy siblings, inheritance, both-keys override, and unrelated team all load.
-    assert_eq!(launch.profiles.0["good"].agent, "claude");
-    assert_eq!(launch.profiles.0["child"].agent, "claude");
-    assert_eq!(launch.profiles.0["child"].effort.as_deref(), Some("low"));
-    assert_eq!(launch.profiles.0["moved"].agent, "codex");
-    assert_eq!(launch.profiles.0["moved"].model, None);
-    assert_eq!(launch.profiles.0["moved"].effort.as_deref(), Some("low"));
-    assert_eq!(launch.profiles.0["moved"].args, None);
-    assert_eq!(launch.subagent_profiles.0["sub_good"].agent, "codex");
-    assert_eq!(
-        launch.subagent_profiles.0["sub_from_direct"].agent,
-        "claude"
-    );
-    assert!(launch.teams.0.contains_key("good_team"));
-    assert!(!launch.teams.0.contains_key("bad_team"));
-    let bad_team_err = launch
-        .failed_teams
-        .get("bad_team")
-        .expect("team binding failed old_runtime must fail on its own name");
-    assert!(
-        bad_team_err.contains("harness = \"claude\""),
-        "bad_team: {bad_team_err}"
-    );
-
-    // Every `agent =` row refuses singly with the exact replacement syntax, never generic
-    // "unknown key(s)".
-    let cases = [
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "old_runtime",
-            "`agent =` was replaced; write `harness = \"claude\"`",
-        ),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "old_variant",
-            "`agent =` was replaced; write `harness = \"opencode-mini\"`",
-        ),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "old_parent",
-            "`agent =` was replaced; write `extends = \"good\"`",
-        ),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "old_int",
-            "`agent =` was replaced by `harness =` (provider runtime) and `extends =` (parent profile)",
-        ),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "old_empty",
-            "`agent =` was replaced by `harness =` (provider runtime) and `extends =` (parent profile)",
-        ),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "old_bool",
-            "`agent =` was replaced by `harness =` (provider runtime) and `extends =` (parent profile)",
-        ),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "old_plus_harness",
-            "`agent =` was replaced; write `harness = \"claude\"`",
-        ),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "old_wins_preconditions",
-            "`agent =` was replaced; write `harness = \"claude\"`",
-        ),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "old_machine_not_escape",
-            "`agent =` was replaced; write `extends = \"machine-base\"`",
-        ),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "old_tilde_not_embedded",
-            "`agent =` was replaced; write `extends = \"wf~helper\"`",
-        ),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "old_newline",
-            "`agent =` was replaced; write `extends = \"old\\nprofile\"`",
-        ),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "old_controls",
-            "`agent =` was replaced; write `extends = \"a\\\"b\\\\c\\td\\u007F\"`",
-        ),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "cross_harness",
-            "; 'good' is a profile — write `extends = \"good\"` to inherit it",
-        ),
-        (
-            ProfileScope::Agents,
-            "profiles",
-            "cross_extends",
-            "`extends` names provider runtime 'claude', not a profile; write `harness = \"claude\"`",
-        ),
-        (
-            ProfileScope::Subagents,
-            "subagents.profiles",
-            "sub_old_runtime",
-            "`agent =` was replaced; write `harness = \"codex\"`",
-        ),
-        (
-            ProfileScope::Subagents,
-            "subagents.profiles",
-            "sub_old_parent",
-            "`agent =` was replaced; write `extends = \"sub_good\"`",
-        ),
-        (
-            ProfileScope::Subagents,
-            "subagents.profiles",
-            "sub_old_int",
-            "`agent =` was replaced by `harness =` (provider runtime) and `extends =` (parent profile)",
-        ),
-    ];
-    let mut mismatches = Vec::new();
-    for (scope, table, name, expected) in cases {
-        let actual = match crate::harness::plan::resolve_launch(
-            &launch,
-            scope,
-            &machine.agents.commands,
-            Some(name),
-            &crate::config::Selection::default(),
-            crate::harness::plan::EmbeddedAdmission::None,
-        ) {
-            Err(err) => err.to_string(),
-            Ok(_) => format!("UNEXPECTED OK for [{table}.{name}]"),
-        };
-        let section = format!("[{table}.{name}]");
-        let missing_cross_prefix = name == "cross_harness"
-            && !actual.contains("unknown `harness` 'good'; valid harnesses:");
-        let wrong_retired_wording =
-            matches!(name, "cross_harness" | "cross_extends") && actual.contains("`agent =`");
-        if !actual.contains(&section)
-            || !actual.contains(expected)
-            || actual.contains("unknown key(s)")
-            || missing_cross_prefix
-            || wrong_retired_wording
-        {
-            mismatches.push(format!(
-                "[{table}.{name}]: expected `{expected}` (no wrong-cause wording), got: {actual}"
-            ));
-        }
-    }
-    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
-
-    // Dependent row reports the failed `agent =` parent in `caused by:`.
-    let dep_err = launch
-        .definition_failure_for("dep_on_old")
-        .expect("dep_on_old must fail");
-    assert!(
-        dep_err.contains("follows `old_runtime`, which failed to load")
-            && dep_err.contains("caused by:")
-            && dep_err.contains("harness = \"claude\""),
-        "{dep_err}"
-    );
-
-    // `agent =` beside `extends = "<machine profile>"` still triggers config-wide escape refusal.
-    let escape_project = tempdir().unwrap();
-    write_project_config(
-        &escape_project,
-        "[profiles.esc]\ndescription = \"Escapes\"\nagent = \"claude\"\nextends = \"machine-base\"\n",
-    );
-    crate::trust::grant_with_roots(escape_project.path(), home.path()).unwrap();
-    let escape_err = load_with_roots(&machine, escape_project.path(), home.path())
-        .err()
-        .expect("extends naming machine profile must fail config-wide");
-    assert!(
-        matches!(
-            escape_err,
-            EffectiveConfigErr::Agents {
-                source: LayoutErr::RepoProfileEscapesTrust { ref profile, ref base },
-                ..
-            } if profile == "esc" && base == "machine-base"
-        ),
-        "unexpected escape error: {escape_err:?}"
-    );
-
-    // Mistyped `harness` or `extends` fails config-wide as any mistyped profile key does.
-    for bad in [
-        "[profiles.bad]\ndescription = \"Bad\"\nharness = 7\n",
-        "[profiles.bad]\ndescription = \"Bad\"\nextends = [\"good\"]\n",
-    ] {
-        let value: toml::Value = toml::from_str(bad).unwrap();
-        assert!(
-            repo_config_from_value(&value).is_err(),
-            "mistyped edge key must fail config-wide: {bad}"
         );
     }
 }
@@ -6943,30 +5328,18 @@ fn trusted_toml_profile_keeps_portable_settings_on_unpinned_role_model_move() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     seed_definition_home(home.path());
-    std::fs::create_dir_all(project.path().join(".rimz/prompts")).unwrap();
-    let prompt_path = project.path().join(".rimz/prompts/x.md");
-    std::fs::write(&prompt_path, "Profile x craft.\n").unwrap();
-
-    let (machine, launch) = load_trusted_project(
-        home.path(),
+    write_test_file(
         project.path(),
-        "",
-        r#"
-[profiles.x]
-description = "Portable project profile."
-harness = "claude"
-model = "opus"
-effort = "low"
-system-prompt-file = "prompts/x.md"
-args = "--claude-only"
-
-[agents.teams.crew]
-leader = "lead"
-roles = [{ role = "lead", profile = "x", model = "astra" }]
-"#,
+        ".rimz/agents/x.md",
+        "---\ndescription: Portable repo profile.\nharness: claude\nmodel: opus\neffort: low\n---\nProfile x craft.\n",
     );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/crew.md",
+        "---\nleader: lead\nstages: [Plan]\nroles:\n  - { role: lead, profile: x, model: astra, owns: [Plan] }\n---\nCrew.\n",
+    );
+    let (machine, launch) = load_trusted_project(home.path(), project.path(), "", "");
 
-    // On its own provider, `x` carries its Claude args.
     let base = first_cell(
         launch_under(
             &launch,
@@ -6981,10 +5354,9 @@ roles = [{ role = "lead", profile = "x", model = "astra" }]
         .unwrap(),
     );
     assert_eq!(base.kind.as_str(), "claude");
-    assert!(base.args.iter().any(|arg| arg == "--claude-only"));
 
     // Unpinned team role model `astra` moves the seat onto Codex, keeping `x`'s portable effort
-    // and prompt while taking the role's model and dropping Claude `args`.
+    // and craft while taking the role's model.
     for spec in ["crew", "crew.lead"] {
         let cell = first_cell(
             launch_under(
@@ -7002,15 +5374,12 @@ roles = [{ role = "lead", profile = "x", model = "astra" }]
         assert_eq!(cell.kind.as_str(), "codex", "{spec}");
         assert_eq!(cell.launch.model.as_deref(), Some("astra"), "{spec}");
         assert_eq!(cell.launch.effort.as_deref(), Some("low"), "{spec}");
-        assert_eq!(
-            cell.system_prompt_file,
-            Some(crate::config::PromptSource::File(prompt_path.clone())),
-            "{spec}"
-        );
         assert!(
-            !cell.args.iter().any(|arg| arg == "--claude-only"),
-            "{spec}: Claude args must drop on Codex move: {:?}",
-            cell.args
+            cell.append_system_prompt_files.iter().any(
+                |s| matches!(s, crate::config::PromptSource::Text { text, .. } if text == "Profile x craft.")
+            ),
+            "{spec}: {:?}",
+            cell.append_system_prompt_files
         );
     }
 }
@@ -7020,27 +5389,21 @@ fn trusted_toml_profile_keeps_portable_settings_on_unpinned_tier_climb() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     seed_definition_home(home.path());
-    std::fs::create_dir_all(project.path().join(".rimz/prompts")).unwrap();
-    let prompt_path = project.path().join(".rimz/prompts/x.md");
-    std::fs::write(&prompt_path, "Profile x craft.\n").unwrap();
+    write_test_file(
+        project.path(),
+        ".rimz/agents/x.md",
+        "---\ndescription: Portable repo profile.\nharness: claude\nmodel: opus\neffort: low\n---\nProfile x craft.\n",
+    );
 
     let (machine, launch) = load_trusted_project(
         home.path(),
         project.path(),
         "[tiers]\nsenior = [\"opus\", \"astra\"]\n",
-        r#"
-[profiles.x]
-description = "Portable project profile."
-harness = "claude"
-model = "opus"
-effort = "low"
-system-prompt-file = "prompts/x.md"
-args = "--claude-only"
-"#,
+        "",
     );
 
     // Unpinned `--tier senior` skips unavailable `opus` (Claude) and falls through to `astra`
-    // (Codex), keeping `x`'s portable effort and prompt while dropping Claude `args`.
+    // (Codex), keeping `x`'s portable effort and craft.
     let cell = first_cell(
         launch_under(
             &launch,
@@ -7057,14 +5420,10 @@ args = "--claude-only"
     assert_eq!(cell.kind.as_str(), "codex");
     assert_eq!(cell.launch.model.as_deref(), Some("astra"));
     assert_eq!(cell.launch.effort.as_deref(), Some("low"));
-    assert_eq!(
-        cell.system_prompt_file,
-        Some(crate::config::PromptSource::File(prompt_path))
-    );
     assert!(
-        !cell.args.iter().any(|arg| arg == "--claude-only"),
-        "Claude args must drop on Codex tier move: {:?}",
-        cell.args
+        cell.append_system_prompt_files.iter().any(
+            |s| matches!(s, crate::config::PromptSource::Text { text, .. } if text == "Profile x craft.")
+        )
     );
     let stamp = cell.launch.tier.as_ref().expect("tier stamp");
     assert_eq!(stamp.tier, super::super::tiers::ModelTier::Senior);
@@ -7106,25 +5465,19 @@ fn load_team_leader_seat_resolves_written_seat_and_respects_project_trust_and_er
         .expect_err("failed machine team surfaces its failure detail");
     assert!(err.contains("stages:"), "{err}");
 
-    // Trusted project teams resolve role seats and non-zero roleless ordinals.
+    // Trusted repo teams resolve role seats.
     let trusted_project = tempdir().unwrap();
-    let (_m_ok, _l_ok) = load_trusted_project(
-        config.path(),
+    write_test_file(
         trusted_project.path(),
-        "",
-        r#"
-[profiles.p]
-description = "Lead"
-harness = "claude"
-
-[agents.teams.roled]
-roles = [{ role = "lead", profile = "p" }]
-
-[agents.teams.second]
-leader = "codex"
-layout = "claude,codex"
-"#,
+        ".rimz/agents/p.md",
+        "---\ndescription: Lead\nharness: claude\n---\n",
     );
+    write_test_file(
+        trusted_project.path(),
+        ".rimz/teams/roled.md",
+        "---\nstages: [Plan]\nroles:\n  - { role: lead, profile: p, owns: [Plan] }\n---\nRoled.\n",
+    );
+    let (_m_ok, _l_ok) = load_trusted_project(config.path(), trusted_project.path(), "", "");
     assert_eq!(
         super::load_team_leader_seat_with_roots(
             &machine,
@@ -7134,19 +5487,6 @@ layout = "claude,codex"
         )
         .unwrap(),
         Some(super::TeamLeaderSeat::Role("lead".to_owned()))
-    );
-    assert_eq!(
-        super::load_team_leader_seat_with_roots(
-            &machine,
-            Some(trusted_project.path()),
-            config.path(),
-            "second"
-        )
-        .unwrap(),
-        Some(super::TeamLeaderSeat::Ordinal {
-            label: "codex".to_owned(),
-            index: 1,
-        })
     );
 
     // A malformed project config must refuse instead of falling back to machine `peer`.
@@ -7166,15 +5506,19 @@ layout = "claude,codex"
     .expect_err("broken project config must refuse instead of falling back to machine peer");
     assert!(err.contains("config.toml"), "{err}");
 
-    // A trusted project with a broken `peer` override (hard validation error) refuses
-    // instead of falling back to machine `peer`.
+    // A trusted project with a broken `peer` override refuses instead of falling back to machine
+    // `peer`.
     let bad_override = tempdir().unwrap();
-    std::fs::create_dir_all(bad_override.path().join(".rimz")).unwrap();
-    std::fs::write(
-        bad_override.path().join(".rimz/config.toml"),
-        "[agents.teams.peer]\nleader = \"ghost\"\nlayout = \"claude,codex\"\n",
-    )
-    .unwrap();
+    write_test_file(
+        bad_override.path(),
+        ".rimz/agents/p.md",
+        "---\ndescription: Lead\nharness: claude\n---\n",
+    );
+    write_test_file(
+        bad_override.path(),
+        ".rimz/teams/peer.md",
+        "---\nleader: ghost\nstages: [Plan]\nroles:\n  - { role: lead, profile: p, owns: [Plan] }\n---\nPeer.\n",
+    );
     crate::trust::grant_with_roots(bad_override.path(), config.path()).unwrap();
     let err = super::load_team_leader_seat_with_roots(
         &machine,
@@ -7188,12 +5532,11 @@ layout = "claude,codex"
     // An untrusted project overriding `peer` refuses as untrusted, while an
     // untrusted project declaring an unrelated team leaves machine `peer` working.
     let untrusted_override = tempdir().unwrap();
-    std::fs::create_dir_all(untrusted_override.path().join(".rimz")).unwrap();
-    std::fs::write(
-        untrusted_override.path().join(".rimz/config.toml"),
-        "[agents.teams.peer]\nleader = \"codex\"\nlayout = \"claude,codex\"\n",
-    )
-    .unwrap();
+    write_test_file(
+        untrusted_override.path(),
+        ".rimz/teams/peer.md",
+        "---\nstages: [Plan]\nroles:\n  - { role: lead, profile: p, owns: [Plan] }\n---\nPeer.\n",
+    );
     let err = super::load_team_leader_seat_with_roots(
         &machine,
         Some(untrusted_override.path()),
@@ -7204,12 +5547,11 @@ layout = "claude,codex"
     assert!(err.contains("untrusted"), "{err}");
 
     let untrusted_other = tempdir().unwrap();
-    std::fs::create_dir_all(untrusted_other.path().join(".rimz")).unwrap();
-    std::fs::write(
-        untrusted_other.path().join(".rimz/config.toml"),
-        "[agents.teams.other]\nleader = \"codex\"\nlayout = \"claude,codex\"\n",
-    )
-    .unwrap();
+    write_test_file(
+        untrusted_other.path(),
+        ".rimz/teams/other.md",
+        "---\nstages: [Plan]\nroles:\n  - { role: lead, profile: p, owns: [Plan] }\n---\nOther.\n",
+    );
     assert_eq!(
         super::load_team_leader_seat_with_roots(
             &machine,
@@ -7226,108 +5568,8 @@ layout = "claude,codex"
 }
 
 #[test]
-fn repo_config_refuses_auto_approve_in_profiles_subagents_teams_and_tasks() {
-    // 1. Repo [profiles.<name>] mode = "auto-approve"
-    let project = tempdir().unwrap();
-    let config = tempdir().unwrap();
-    write_project_config(
-        &project,
-        "[profiles.dev]\ndescription = \"Dev\"\nharness = \"claude\"\nmode = \"auto-approve\"\n",
-    );
-    crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
-    let err = effective_profiles(&ProfilesConfig::default(), project.path(), config.path())
-        .expect_err("repo profile auto-approve must refuse");
-    assert!(err.to_string().contains("--auto-approve"), "{err}");
-    assert!(
-        matches!(
-            err,
-            EffectiveConfigErr::Agents {
-                source: LayoutErr::RepoProfileSetsAutoApprove { ref profile },
-                ..
-            } if profile == "dev"
-        ),
-        "{err:?}"
-    );
-
-    // 2. Repo [subagents.profiles.<name>] mode = "auto-approve"
-    let project = tempdir().unwrap();
-    let config = tempdir().unwrap();
-    write_project_config(
-        &project,
-        "[subagents.profiles.child]\ndescription = \"Child\"\nharness = \"claude\"\nmode = \"auto-approve\"\n",
-    );
-    crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
-    let err = effective_profiles(&ProfilesConfig::default(), project.path(), config.path())
-        .expect_err("repo subagent profile auto-approve must refuse");
-    assert!(err.to_string().contains("--auto-approve"), "{err}");
-    assert!(
-        matches!(
-            err,
-            EffectiveConfigErr::Agents {
-                source: LayoutErr::RepoSubagentProfileSetsAutoApprove { ref profile },
-                ..
-            } if profile == "child"
-        ),
-        "{err:?}"
-    );
-
-    // 3. Repo team role mode = "auto-approve"
-    let project = tempdir().unwrap();
-    let config = tempdir().unwrap();
-    write_project_config(
-        &project,
-        "[profiles.dev]\ndescription = \"Dev\"\nharness = \"claude\"\n\
-         [agents.teams.squad]\nleader = \"lead\"\nlayout = \"lead\"\n\
-         roles = [{ role = \"lead\", profile = \"dev\", mode = \"auto-approve\" }]\n",
-    );
-    crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
-    let err = effective_profiles(&ProfilesConfig::default(), project.path(), config.path())
-        .expect_err("repo team role auto-approve must refuse");
-    assert!(err.to_string().contains("--auto-approve"), "{err}");
-    assert!(
-        matches!(
-            err,
-            EffectiveConfigErr::Agents {
-                source: LayoutErr::RepoTeamRoleSetsAutoApprove { ref team, ref role },
-                ..
-            } if team == "squad" && role == "lead"
-        ),
-        "{err:?}"
-    );
-
-    // 4. Repo team layout cells (<kind>-auto-approve, -fast, :role, alias)
-    for (layout, expected_cell) in [
-        ("claude-auto-approve", "claude-auto-approve"),
-        ("claude-auto-approve-fast", "claude-auto-approve-fast"),
-        ("codex,claude-auto-approve:lead", "claude-auto-approve:lead"),
-        ("agy-auto-approve", "agy-auto-approve"),
-    ] {
-        let project = tempdir().unwrap();
-        let config = tempdir().unwrap();
-        write_project_config(
-            &project,
-            &format!("[agents.teams.squad]\nlayout = \"{layout}\"\n"),
-        );
-        crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
-        let err = effective_profiles(&ProfilesConfig::default(), project.path(), config.path())
-            .expect_err("repo team layout auto-approve cell must refuse");
-        assert!(
-            err.to_string().contains("--auto-approve"),
-            "{layout}: {err}"
-        );
-        assert!(
-            matches!(
-                err,
-                EffectiveConfigErr::Agents {
-                    source: LayoutErr::RepoTeamLayoutSetsAutoApprove { ref team, ref cell },
-                    ..
-                } if team == "squad" && cell == expected_cell
-            ),
-            "{layout}: {err:?}"
-        );
-    }
-
-    // 5. Repo loop task targeting an auto-approve cell
+fn repo_task_refuses_auto_approve_target() {
+    // Repo loop task targeting an auto-approve cell still refuses.
     for target in [
         "claude-auto-approve",
         "claude-auto-approve-fast",
@@ -7377,9 +5619,10 @@ fn local_profiles_harness_bases_and_packs_may_set_auto_approve() {
         "---\ndescription: Local auto-approve\nharness: claude\nmode: auto-approve\n---\nLocal craft.\n",
     )
     .unwrap();
-    write_project_config(
-        &project,
-        "[profiles.repo_dev]\ndescription = \"Repo dev\"\nharness = \"claude\"\n",
+    write_test_file(
+        project.path(),
+        ".rimz/agents/repo_dev.md",
+        "---\ndescription: Repo dev\nharness: claude\n---\n",
     );
     crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
 
@@ -7392,7 +5635,7 @@ fn local_profiles_harness_bases_and_packs_may_set_auto_approve() {
         Some(crate::agents::PermissionMode::AutoApprove)
     );
     assert_eq!(
-        effective.profiles.0["repo_dev"].mode,
+        effective.profiles.0["~repo_dev"].mode,
         Some(crate::agents::PermissionMode::AutoApprove),
         "repo profile inherits user's local claude.md opt-in"
     );
@@ -7402,54 +5645,36 @@ fn local_profiles_harness_bases_and_packs_may_set_auto_approve() {
 fn project_toml_profiles_refuse_env_as_unknown_key() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
-    let (_, launch) = load_definitions_in_project(
-        home.path(),
-        project.path(),
-        &[],
-        "\"opus\"",
-        concat!(
-            "[profiles.bad_inline]\n",
-            "description = \"Inline env\"\n",
-            "harness = \"claude\"\n",
-            "env = { KEY = \"1\" }\n",
-            "[profiles.bad_table]\n",
-            "description = \"Table env\"\n",
-            "harness = \"claude\"\n",
-            "[profiles.bad_table.env]\n",
-            "KEY = \"1\"\n",
-            "[subagents.profiles.bad_sub]\n",
-            "description = \"Subagent env\"\n",
-            "harness = \"claude\"\n",
-            "env = { KEY = \"1\" }\n",
+    for (rel, content) in [
+        (
+            ".rimz/agents/bad_env.md",
+            "---\ndescription: Agent env\nharness: claude\nenv:\n  KEY: '1'\n---\n",
         ),
-    );
-    let config_path = project.path().join(".rimz/config.toml");
-    let path_str = config_path.display().to_string();
-    let mut mismatches = Vec::new();
-    for (table, row) in [
-        ("profiles", "bad_inline"),
-        ("profiles", "bad_table"),
-        ("subagents.profiles", "bad_sub"),
+        (
+            ".rimz/subagents/bad_sub.md",
+            "---\ndescription: Subagent env\nharness: claude\nenv:\n  KEY: '1'\n---\n",
+        ),
     ] {
-        if launch.profiles.0.contains_key(row) || launch.subagent_profiles.0.contains_key(row) {
-            mismatches.push(format!("[{table}.{row}]: unexpectedly loaded"));
-            continue;
-        }
-        match launch.definition_failure_for(row) {
-            None => mismatches.push(format!("[{table}.{row}]: missing failure detail")),
-            Some(detail) => {
-                let expected = format!(
-                    "{path_str}: [{table}.{row}]: has unknown key(s): `env`; remove or rename them"
-                );
-                if detail != expected {
-                    mismatches.push(format!(
-                        "[{table}.{row}]: expected {expected:?}, got {detail:?}"
-                    ));
-                }
-            }
-        }
+        write_test_file(project.path(), rel, content);
     }
-    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    let (_, launch) = load_definitions_in_project(home.path(), project.path(), &[], "\"opus\"", "");
+    for (key, rel) in [
+        ("~bad_env", ".rimz/agents/bad_env.md"),
+        ("~bad_sub", ".rimz/subagents/bad_sub.md"),
+    ] {
+        assert!(
+            !launch.profiles.0.contains_key(key) && !launch.subagent_profiles.0.contains_key(key),
+            "{key} unexpectedly loaded"
+        );
+        let detail = launch
+            .definition_failure_for(key)
+            .unwrap_or_else(|| panic!("{key}: missing failure detail"));
+        assert!(
+            detail.contains(&project.path().join(rel).display().to_string())
+                && detail.contains("env"),
+            "{key}: {detail}"
+        );
+    }
 }
 
 #[test]
@@ -7601,15 +5826,33 @@ fn repo_workflow_embedded_definitions_load_in_workflow_only_project_and_override
         trusted.is_repo_workflow(workflow)
     });
     assert_eq!(
-        crate::config::qualify_profile_spec(ship, "home_only", &trusted, &commands),
+        crate::config::qualify_profile_spec(
+            ship,
+            ProfileScope::Agents,
+            "home_only",
+            &trusted,
+            &commands
+        ),
         "home_only"
     );
     assert_eq!(
-        crate::config::qualify_profile_spec(ship, "home_broken", &trusted, &commands),
+        crate::config::qualify_profile_spec(
+            ship,
+            ProfileScope::Agents,
+            "home_broken",
+            &trusted,
+            &commands
+        ),
         "home_broken"
     );
     assert_eq!(
-        crate::config::qualify_profile_spec(ship, "triager", &trusted, &commands),
+        crate::config::qualify_profile_spec(
+            ship,
+            ProfileScope::Agents,
+            "triager",
+            &trusted,
+            &commands
+        ),
         "ship~triager"
     );
     assert!(trusted.profiles.0.contains_key("other~keeper"));
@@ -7884,23 +6127,20 @@ fn repo_workflow_embedded_definitions_obey_repo_profile_rules() {
         "---\ndescription: Home sub\nextends: shared_sub\nisolation: host\nmode: auto-approve\n---\nHome sub.\n",
     );
 
-    // Project TOML defines repo profiles that repo workflow definitions may extend.
+    // Repo Markdown definitions that repo workflow definitions may extend.
     write(
         project.path(),
-        ".rimz/config.toml",
-        r#"
-[profiles.repo_base]
-description = "Repo base"
-harness = "claude"
-effort = "low"
-
-[subagents.profiles.repo_sub_base]
-description = "Repo sub base"
-harness = "claude"
-"#,
+        ".rimz/agents/repo_base.md",
+        "---\ndescription: Repo base\nharness: claude\neffort: low\n---\n",
+    );
+    write(
+        project.path(),
+        ".rimz/subagents/repo_sub_base.md",
+        "---\ndescription: Repo sub base\nharness: claude\n---\n",
     );
     write(project.path(), ".rimz/workflows/ship/workflow.js", "");
-    // Accepted repository workflow definitions.
+    // Accepted repository workflow definitions (under D5+D6: isolation, auto-approve, and machine
+    // extends are all admitted in trusted repo workflows).
     write(
         project.path(),
         ".rimz/workflows/ship/agents/base.md",
@@ -7913,8 +6153,8 @@ harness = "claude"
     );
     write(
         project.path(),
-        ".rimz/workflows/ship/agents/child_repo_toml.md",
-        "---\ndescription: Repo TOML child\nextends: repo_base\n---\nRepo TOML child.\n",
+        ".rimz/workflows/ship/agents/child_repo_md.md",
+        "---\ndescription: Repo MD child\nextends: repo_base\n---\nRepo MD child.\n",
     );
     write(
         project.path(),
@@ -7923,76 +6163,49 @@ harness = "claude"
     );
     write(
         project.path(),
+        ".rimz/workflows/ship/agents/iso_host.md",
+        "---\ndescription: Iso host\nharness: claude\nisolation: host\n---\nIso.\n",
+    );
+    write(
+        project.path(),
+        ".rimz/workflows/ship/agents/auto_approve.md",
+        "---\ndescription: Auto-approve\nharness: claude\nmode: auto-approve\n---\nAuto-approve.\n",
+    );
+    write(
+        project.path(),
+        ".rimz/workflows/ship/agents/ext_machine.md",
+        "---\ndescription: Extends machine\nextends: reviewer\n---\nMachine ext.\n",
+    );
+    write(
+        project.path(),
         ".rimz/workflows/ship/subagents/sub_same_wf.md",
         "---\ndescription: Sub from same-workflow agent\nextends: base\n---\nSub same wf.\n",
     );
     write(
         project.path(),
-        ".rimz/workflows/ship/subagents/sub_repo_toml.md",
-        "---\ndescription: Sub from repo TOML\nextends: repo_sub_base\n---\nSub repo toml.\n",
-    );
-    // Refused agents: isolation (host & scoped), auto-approve, machine extends (bare, own-name,
-    // pack).
-    write(
-        project.path(),
-        ".rimz/workflows/ship/agents/bad_iso.md",
-        "---\ndescription: Bad iso host\nharness: claude\nisolation: host\n---\nBad.\n",
+        ".rimz/workflows/ship/subagents/sub_repo_md.md",
+        "---\ndescription: Sub from repo MD\nextends: repo_sub_base\n---\nSub repo md.\n",
     );
     write(
         project.path(),
-        ".rimz/workflows/ship/agents/bad_iso_scoped.md",
-        "---\ndescription: Bad iso scoped\nharness: claude\nisolation: scoped\n---\nBad.\n",
+        ".rimz/workflows/ship/subagents/sub_priv.md",
+        "---\ndescription: Sub with privilege and machine extends\nextends: shared_sub\nisolation: host\nmode: auto-approve\n---\nSub priv.\n",
+    );
+    // Refused under D6: `env:` is home-only, and children of a refused definition chain its cause.
+    write(
+        project.path(),
+        ".rimz/workflows/ship/agents/bad_env.md",
+        "---\ndescription: Bad env\nharness: claude\nenv:\n  KEY: '1'\n---\nBad.\n",
     );
     write(
         project.path(),
-        ".rimz/workflows/ship/agents/bad_auto.md",
-        "---\ndescription: Bad auto-approve\nharness: claude\nmode: auto-approve\n---\nBad.\n",
+        ".rimz/workflows/ship/agents/child_of_bad_env.md",
+        "---\ndescription: Child of refused env\nextends: bad_env\n---\nChild.\n",
     );
     write(
         project.path(),
-        ".rimz/workflows/ship/agents/bad_ext_machine.md",
-        "---\ndescription: Bad extends machine\nextends: reviewer\n---\nBad.\n",
-    );
-    write(
-        project.path(),
-        ".rimz/workflows/ship/agents/reviewer.md",
-        "---\ndescription: Own-name extends machine\nextends: reviewer\n---\nBad.\n",
-    );
-    write(
-        project.path(),
-        ".rimz/workflows/ship/agents/bad_ext_pack.md",
-        "---\ndescription: Bad extends pack\nextends: acme:reviewer\n---\nBad.\n",
-    );
-    write(
-        project.path(),
-        ".rimz/workflows/ship/agents/child_of_bad_ext.md",
-        "---\ndescription: Child of refused extends\nextends: bad_ext_machine\n---\nChild.\n",
-    );
-    // Refused subagents: isolation, auto-approve, machine extends (subagent, agent, pack).
-    write(
-        project.path(),
-        ".rimz/workflows/ship/subagents/bad_sub_iso.md",
-        "---\ndescription: Bad sub iso\nharness: claude\nisolation: host\n---\nBad.\n",
-    );
-    write(
-        project.path(),
-        ".rimz/workflows/ship/subagents/bad_sub_auto.md",
-        "---\ndescription: Bad sub auto\nharness: claude\nmode: auto-approve\n---\nBad.\n",
-    );
-    write(
-        project.path(),
-        ".rimz/workflows/ship/subagents/bad_sub_ext_sub.md",
-        "---\ndescription: Bad sub extends machine sub\nextends: shared_sub\n---\nBad.\n",
-    );
-    write(
-        project.path(),
-        ".rimz/workflows/ship/subagents/bad_sub_ext_agent.md",
-        "---\ndescription: Bad sub extends machine agent\nextends: reviewer\n---\nBad.\n",
-    );
-    write(
-        project.path(),
-        ".rimz/workflows/ship/subagents/bad_sub_ext_pack.md",
-        "---\ndescription: Bad sub extends pack\nextends: acme:shared_sub\n---\nBad.\n",
+        ".rimz/workflows/ship/subagents/bad_sub_env.md",
+        "---\ndescription: Bad sub env\nharness: claude\nenv:\n  KEY: '1'\n---\nBad.\n",
     );
 
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
@@ -8014,7 +6227,7 @@ harness = "claude"
         Some(crate::agents::PermissionMode::AutoApprove)
     );
 
-    // Accepted repository workflow definitions load.
+    // Accepted repository workflow definitions load (D5 + D6).
     let base = &launch.profiles.0["ship~base"];
     assert_eq!(
         base.allowed_tools
@@ -8031,9 +6244,9 @@ harness = "claude"
         launch.profiles.0["ship~child_same_wf"].effort.as_deref(),
         Some("high")
     );
-    assert_eq!(launch.profiles.0["ship~child_repo_toml"].agent, "claude");
+    assert_eq!(launch.profiles.0["ship~child_repo_md"].agent, "claude");
     assert_eq!(
-        launch.profiles.0["ship~child_repo_toml"].effort.as_deref(),
+        launch.profiles.0["ship~child_repo_md"].effort.as_deref(),
         Some("low")
     );
     assert_eq!(
@@ -8041,96 +6254,43 @@ harness = "claude"
         Some(crate::agents::PermissionMode::Auto)
     );
     assert_eq!(
+        launch.profiles.0["ship~iso_host"].isolation,
+        Some(crate::config::Isolation::Host)
+    );
+    assert_eq!(
+        launch.profiles.0["ship~auto_approve"].mode,
+        Some(crate::agents::PermissionMode::AutoApprove)
+    );
+    assert_eq!(launch.profiles.0["ship~ext_machine"].agent, "claude");
+    assert_eq!(
         launch.subagent_profiles.0["ship~sub_same_wf"].agent,
         "claude"
     );
     assert_eq!(
-        launch.subagent_profiles.0["ship~sub_repo_toml"].agent,
+        launch.subagent_profiles.0["ship~sub_repo_md"].agent,
         "claude"
     );
+    let sub_priv = &launch.subagent_profiles.0["ship~sub_priv"];
+    assert_eq!(sub_priv.isolation, Some(crate::config::Isolation::Host));
+    assert_eq!(
+        sub_priv.mode,
+        Some(crate::agents::PermissionMode::AutoApprove)
+    );
 
-    // Refused agents and subagents are excluded and fail launch naming file and rule.
+    // `env:` is still refused in repo workflow embedded definitions, and children chain its cause.
     let failures = launch.workflow_embedded_failures("ship");
-    let refused_agents = [
-        ("ship~bad_iso", "agents/bad_iso.md", "isolation"),
+    for (scope, key, rel) in [
+        (ProfileScope::Agents, "ship~bad_env", "agents/bad_env.md"),
         (
-            "ship~bad_iso_scoped",
-            "agents/bad_iso_scoped.md",
-            "isolation",
-        ),
-        ("ship~bad_auto", "agents/bad_auto.md", "auto-approve"),
-        (
-            "ship~bad_ext_machine",
-            "agents/bad_ext_machine.md",
-            "machine profile",
-        ),
-        ("ship~reviewer", "agents/reviewer.md", "machine profile"),
-        (
-            "ship~bad_ext_pack",
-            "agents/bad_ext_pack.md",
-            "machine profile",
-        ),
-    ];
-    for (key, rel, rule) in refused_agents {
-        assert!(
-            !launch.profiles.0.contains_key(key),
-            "{key} should be refused"
-        );
-        let file = project.path().join(".rimz/workflows/ship").join(rel);
-        let err = crate::harness::plan::resolve_launch(
-            &launch,
-            ProfileScope::Agents,
-            &CommandsConfig::default(),
-            Some(key),
-            &crate::config::Selection::new(&machine.tiers),
-            crate::harness::plan::EmbeddedAdmission::Workflow("ship"),
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(
-            err.contains(&file.display().to_string()) && err.contains(rule),
-            "{key}: expected path + {rule:?}, got: {err}"
-        );
-        assert!(
-            failures
-                .iter()
-                .any(|line| line.contains(&file.display().to_string()) && line.contains(rule)),
-            "{key}: missing from workflow_embedded_failures: {failures:#?}"
-        );
-    }
-
-    let refused_subagents = [
-        ("ship~bad_sub_iso", "subagents/bad_sub_iso.md", "isolation"),
-        (
-            "ship~bad_sub_auto",
-            "subagents/bad_sub_auto.md",
-            "auto-approve",
-        ),
-        (
-            "ship~bad_sub_ext_sub",
-            "subagents/bad_sub_ext_sub.md",
-            "machine profile",
-        ),
-        (
-            "ship~bad_sub_ext_agent",
-            "subagents/bad_sub_ext_agent.md",
-            "machine profile",
-        ),
-        (
-            "ship~bad_sub_ext_pack",
-            "subagents/bad_sub_ext_pack.md",
-            "machine profile",
-        ),
-    ];
-    for (key, rel, rule) in refused_subagents {
-        assert!(
-            !launch.subagent_profiles.0.contains_key(key),
-            "{key} should be refused"
-        );
-        let file = project.path().join(".rimz/workflows/ship").join(rel);
-        let err = crate::harness::plan::resolve_launch(
-            &launch,
             ProfileScope::Subagents,
+            "ship~bad_sub_env",
+            "subagents/bad_sub_env.md",
+        ),
+    ] {
+        let file = project.path().join(".rimz/workflows/ship").join(rel);
+        let err = crate::harness::plan::resolve_launch(
+            &launch,
+            scope,
             &CommandsConfig::default(),
             Some(key),
             &crate::config::Selection::new(&machine.tiers),
@@ -8139,34 +6299,33 @@ harness = "claude"
         .unwrap_err()
         .to_string();
         assert!(
-            err.contains(&file.display().to_string()) && err.contains(rule),
-            "{key}: expected path + {rule:?}, got: {err}"
+            err.contains(&file.display().to_string()) && err.contains("env"),
+            "{key}: expected path + env, got: {err}"
         );
         assert!(
             failures
                 .iter()
-                .any(|line| line.contains(&file.display().to_string()) && line.contains(rule)),
+                .any(|line| line.contains(&file.display().to_string()) && line.contains("env")),
             "{key}: missing from workflow_embedded_failures: {failures:#?}"
         );
     }
 
-    // A same-workflow child extending a row refused for machine extends chains its cause.
-    assert!(!launch.profiles.0.contains_key("ship~child_of_bad_ext"));
+    assert!(!launch.profiles.0.contains_key("ship~child_of_bad_env"));
     let child_err = crate::harness::plan::resolve_launch(
         &launch,
         ProfileScope::Agents,
         &CommandsConfig::default(),
-        Some("ship~child_of_bad_ext"),
+        Some("ship~child_of_bad_env"),
         &crate::config::Selection::new(&machine.tiers),
         crate::harness::plan::EmbeddedAdmission::Workflow("ship"),
     )
     .unwrap_err()
     .to_string();
-    let bad_ext_file = project
+    let bad_env_file = project
         .path()
-        .join(".rimz/workflows/ship/agents/bad_ext_machine.md");
+        .join(".rimz/workflows/ship/agents/bad_env.md");
     assert!(
-        child_err.contains("caused by:") && child_err.contains(&bad_ext_file.display().to_string()),
+        child_err.contains("caused by:") && child_err.contains(&bad_env_file.display().to_string()),
         "{child_err}"
     );
 }
@@ -8325,4 +6484,878 @@ fn repo_workflow_embedded_loader_refuses_symlinks_escaping_folder_and_allows_in_
     );
     let after_edit = crate::trust::status_with_roots(project.path(), home.path()).unwrap();
     assert_eq!(after_edit.state, TrustState::Stale);
+}
+
+fn write_test_file(root: &Path, rel: &str, text: &str) {
+    let path = root.join(rel);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(path, text).unwrap();
+}
+
+#[test]
+fn repo_markdown_d1_definitions_only_loads_all_four_namespaces_and_isolates_refused_links() {
+    use std::os::unix::fs::symlink;
+
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    let outside = tempdir().unwrap();
+
+    write_test_file(outside.path(), "escape.md", "---\nharness: claude\n---\n");
+    write_test_file(
+        home.path(),
+        "agents/local.md",
+        "---\ndescription: Local\nharness: codex\n---\nLocal.\n",
+    );
+
+    // Definitions-only repo: no .rimz/config.toml and no .rimz/workflows/.
+    write_test_file(project.path(), ".rimz/traits/style.md", "Repo style trait.");
+    write_test_file(
+        project.path(),
+        ".rimz/agents/worker.md",
+        "---\ndescription: Repo worker\nharness: claude\ntraits: [style]\n---\nWork.\n${traits}\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/subagents/helper.md",
+        "---\ndescription: Repo helper\nharness: claude\n---\nHelp.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/crew.md",
+        "---\nstages: [Plan]\nconsensus: [style]\nleader: lead\nroles:\n  - role: lead\n    profile: worker\n    owns: [Plan]\n---\nRun the repo crew pipeline.\n",
+    );
+    symlink(
+        outside.path().join("escape.md"),
+        project.path().join(".rimz/agents/escaped.md"),
+    )
+    .unwrap();
+
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    let launch = load_with_roots(&machine, project.path(), home.path()).unwrap();
+
+    // All four namespaces loaded under repo-qualified keys (teams stay bare with ~team.role seats).
+    assert!(launch.profiles.0.contains_key("~worker"));
+    assert!(!launch.profiles.0.contains_key("worker"));
+    assert!(launch.subagent_profiles.0.contains_key("~helper"));
+    assert!(!launch.subagent_profiles.0.contains_key("helper"));
+    assert!(launch.teams.0.contains_key("crew"));
+    assert!(launch.teams.0["crew"].is_repo());
+    assert!(launch.profiles.0.contains_key("~crew.lead"));
+    assert!(launch.profiles.0.contains_key("local"));
+    assert_eq!(
+        launch.team_source("crew"),
+        Some(project.path().join(".rimz/teams/crew.md").as_path())
+    );
+
+    // Trait rendered into both repo agent craft and repo team consensus.
+    let worker_prompt: String = launch.profiles.0["~worker"]
+        .append_system_prompt_files
+        .iter()
+        .filter_map(|src| match src {
+            crate::config::PromptSource::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        worker_prompt.contains("Repo style trait."),
+        "{worker_prompt}"
+    );
+    let team_prompt: String = launch.teams.0["crew"]
+        .append_system_prompt_files
+        .iter()
+        .filter_map(|src| match src {
+            crate::config::PromptSource::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(team_prompt.contains("Repo style trait."), "{team_prompt}");
+
+    // Escaping symlink failed only ~escaped; provenance carries DefinitionOrigin::Project.
+    assert!(launch.profiles.failed("~escaped").is_some());
+    assert!(
+        launch
+            .project_definition_errors()
+            .iter()
+            .any(|err| err.contains("escaped.md") && err.contains("links outside"))
+    );
+    let mut sources = AgentSpecSources::default();
+    launch.overlay_profile_sources(&mut sources);
+    assert_eq!(
+        sources.profile(ProfileScope::Agents, "~worker"),
+        Some(project.path().join(".rimz/agents/worker.md").as_path())
+    );
+    assert_eq!(
+        sources.profile_origin(ProfileScope::Agents, "~worker"),
+        Some(&DefinitionOrigin::Project)
+    );
+    assert_eq!(
+        sources.profile(ProfileScope::Subagents, "~helper"),
+        Some(project.path().join(".rimz/subagents/helper.md").as_path())
+    );
+
+    // Single-role doorway launch `crew.lead` keeps team identity, leader, and team prompt.
+    let role_launch = launch_under(
+        &launch,
+        &machine.tiers,
+        ProfileScope::Agents,
+        "crew.lead",
+        None,
+        None,
+        None,
+        |_, _| None,
+    )
+    .expect("single-role doorway launch of repo team seat");
+    assert_eq!(role_launch.team_name.as_deref(), Some("crew"));
+    let cell = first_cell(role_launch);
+    assert_eq!(cell.launch.role.as_deref(), Some("lead"));
+    assert_eq!(cell.launch.profile.as_deref(), Some("~crew.lead"));
+    assert!(cell.leads_team);
+    assert!(cell.team_prompt.is_some());
+
+    // Refused namespace directory symlink records error without crashing load or dropping home.
+    let dir_repo = tempdir().unwrap();
+    std::fs::create_dir_all(dir_repo.path().join(".rimz")).unwrap();
+    symlink(outside.path(), dir_repo.path().join(".rimz/subagents")).unwrap();
+    crate::trust::grant_with_roots(dir_repo.path(), home.path()).unwrap();
+    let dir_launch = load_with_roots(&machine, dir_repo.path(), home.path()).unwrap();
+    assert!(dir_launch.profiles.0.contains_key("local"));
+    assert!(
+        dir_launch
+            .project_definition_errors()
+            .iter()
+            .any(|err| err.contains("subagents") && err.contains("links outside"))
+    );
+
+    // Checkout whose `.rimz` holds the RimZ home loads no repo definitions.
+    let home_repo = tempdir().unwrap();
+    let rimz_dir = home_repo.path().join(".rimz");
+    write_test_file(
+        home_repo.path(),
+        ".rimz/agents/homeonly.md",
+        "---\ndescription: Home only\nharness: claude\n---\nHome.\n",
+    );
+    let home_machine =
+        MachineConfig::parse_text(&rimz_dir.join("config.toml"), "", &rimz_dir).unwrap();
+    let self_launch = load_with_roots(&home_machine, home_repo.path(), &rimz_dir).unwrap();
+    assert!(!self_launch.profiles.0.contains_key("~homeonly"));
+    assert!(self_launch.profiles.0.contains_key("homeonly"));
+}
+
+#[test]
+fn repo_markdown_d2_old_toml_rows_refuse_per_name_in_trusted_and_held_rooms() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+
+    write_test_file(
+        home.path(),
+        "agents/legacy.md",
+        "---\ndescription: Home legacy\nharness: codex\n---\nHome legacy.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/migrated.md",
+        "---\ndescription: Migrated\nharness: claude\n---\nMigrated.\n",
+    );
+    // Old TOML rows include retired and unknown keys; room still opens without parse/trust error.
+    write_project_config(
+        &project,
+        r#"
+[profiles.legacy]
+harness = "claude"
+append-system-prompt-file = "old.md"
+bogus-key = 42
+
+[profiles.migrated]
+harness = "codex"
+
+[subagents.profiles.oldsub]
+harness = "claude"
+append-system-prompt-file = "sub.md"
+
+[agents.teams.oldteam]
+signals = []
+layout = "a"
+
+[[agents.teams.oldteam.roles]]
+role = "a"
+profile = "legacy"
+"#,
+    );
+
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+
+    // Held (untrusted) room: old TOML rows refuse with D2 message when no machine namesake exists,
+    // step aside for home namesake `legacy`, and held Markdown `migrated` returns Blocked.
+    let held = load_with_roots(&machine, project.path(), home.path()).unwrap();
+    assert_eq!(held.state, TrustState::Untrusted);
+    held.block_untrusted_reference(
+        ProfileScope::Agents,
+        Some("legacy"),
+        &CommandsConfig::default(),
+    )
+    .expect("held room steps aside for home namesake");
+    assert!(matches!(
+        held.block_untrusted_reference(
+            ProfileScope::Agents,
+            Some("migrated"),
+            &CommandsConfig::default(),
+        ),
+        Err(EffectiveConfigErr::Blocked {
+            state: "untrusted",
+            ..
+        })
+    ));
+    let held_sub_err = held
+        .block_untrusted_reference(
+            ProfileScope::Subagents,
+            Some("oldsub"),
+            &CommandsConfig::default(),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(held_sub_err, EffectiveConfigErr::FailedDefinition(ref msg)
+            if msg.contains("[subagents.profiles.oldsub]")
+                && msg.contains(".rimz/subagents/oldsub.md")),
+        "{held_sub_err}"
+    );
+    let held_team_err = held
+        .block_untrusted_reference(
+            ProfileScope::Agents,
+            Some("oldteam"),
+            &CommandsConfig::default(),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(held_team_err, EffectiveConfigErr::FailedDefinition(ref msg)
+            if msg.contains("[agents.teams.oldteam]")
+                && msg.contains(".rimz/teams/oldteam.md")),
+        "{held_team_err}"
+    );
+
+    // Held definitions-only repo (no .rimz/config.toml) also blocks held Markdown names.
+    let defs_only = tempdir().unwrap();
+    write_test_file(
+        defs_only.path(),
+        ".rimz/agents/heldonly.md",
+        "---\ndescription: Held only\nharness: claude\n---\nHeld.\n",
+    );
+    let held_defs_only = load_with_roots(&machine, defs_only.path(), home.path()).unwrap();
+    assert_eq!(held_defs_only.state, TrustState::Untrusted);
+    assert!(matches!(
+        held_defs_only.block_untrusted_reference(
+            ProfileScope::Agents,
+            Some("heldonly"),
+            &CommandsConfig::default(),
+        ),
+        Err(EffectiveConfigErr::Blocked {
+            state: "untrusted",
+            ..
+        })
+    ));
+
+    // Trusted room: unclaimed old TOML rows are failed repo claims shadowing home at doorways,
+    // never affecting machine referrers; `migrated` loads from Markdown.
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let trusted = load_with_roots(&machine, project.path(), home.path()).unwrap();
+    assert!(trusted.profiles.0.contains_key("~migrated"));
+    assert_eq!(trusted.profiles.0["~migrated"].agent, "claude");
+
+    let doorway_legacy = launch_under(
+        &trusted,
+        &machine.tiers,
+        ProfileScope::Agents,
+        "legacy",
+        None,
+        None,
+        None,
+        |_, _| None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        doorway_legacy.contains("[profiles.legacy]")
+            && doorway_legacy.contains(".rimz/agents/legacy.md"),
+        "{doorway_legacy}"
+    );
+
+    // Machine referrer still launches home `legacy` untouched.
+    let machine_legacy = crate::harness::plan::resolve_launch(
+        &trusted,
+        ProfileScope::Agents,
+        &CommandsConfig::default(),
+        Some("legacy"),
+        &crate::config::Selection::new(&machine.tiers),
+        crate::harness::plan::EmbeddedAdmission::Machine,
+    )
+    .expect("machine referrer ignores failed repo TOML row");
+    assert_eq!(first_cell(machine_legacy).kind.as_str(), "codex");
+
+    let doorway_sub = launch_under(
+        &trusted,
+        &machine.tiers,
+        ProfileScope::Subagents,
+        "oldsub",
+        None,
+        None,
+        None,
+        |_, _| None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        doorway_sub.contains("[subagents.profiles.oldsub]")
+            && doorway_sub.contains(".rimz/subagents/oldsub.md"),
+        "{doorway_sub}"
+    );
+
+    let doorway_team = launch_under(
+        &trusted,
+        &machine.tiers,
+        ProfileScope::Agents,
+        "oldteam",
+        None,
+        None,
+        None,
+        |_, _| None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        doorway_team.contains("[agents.teams.oldteam]")
+            && doorway_team.contains(".rimz/teams/oldteam.md"),
+        "{doorway_team}"
+    );
+}
+
+#[test]
+fn repo_markdown_d3_all_seven_one_way_edges_keep_home_referrers_on_home() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    let pack_src = tempdir().unwrap();
+
+    // Install one local pack with `pbase` -> extends `pdep` (both in pack) + `traits: [style]`.
+    write_test_file(
+        pack_src.path(),
+        "rimz-packs.toml",
+        "[[pack]]\nname = \"mypack\"\ndescription = \"Test pack\"\npath = \".\"\n",
+    );
+    write_test_file(
+        pack_src.path(),
+        "agents/pdep.md",
+        "---\ndescription: Pack dep\nharness: codex\n---\nPack dep.\n",
+    );
+    write_test_file(
+        pack_src.path(),
+        "agents/pbase.md",
+        "---\ndescription: Pack base\nextends: pdep\ntraits: [style]\n---\nPack base.\n${traits}\n",
+    );
+    crate::packs::install(home.path(), pack_src.path()).unwrap();
+
+    // Home definitions across all namespaces.
+    write_test_file(home.path(), "traits/style.md", "Home style trait.");
+    write_test_file(
+        home.path(),
+        "agents/opencode.md",
+        "---\ndescription: Home opencode base\nsubagents: [helper]\n---\nHome opencode base.\n",
+    );
+    write_test_file(
+        home.path(),
+        "subagents/helper.md",
+        "---\ndescription: Home helper\nharness: codex\n---\nHome helper.\n",
+    );
+    write_test_file(
+        home.path(),
+        "agents/shared.md",
+        "---\ndescription: Home shared\nharness: codex\ntraits: [style]\n---\nHome shared.\n${traits}\n",
+    );
+    write_test_file(
+        home.path(),
+        "agents/hchild.md",
+        "---\ndescription: Home child\nextends: shared\nsubagents: [helper]\n---\nHome child.\n",
+    );
+    write_test_file(
+        home.path(),
+        "agents/extra.md",
+        "---\ndescription: Home extra\nharness: codex\n---\nHome extra.\n",
+    );
+    write_test_file(
+        home.path(),
+        "teams/other.md",
+        "---\nstages: [Plan]\nleader: lead\nroles:\n  - role: lead\n    profile: shared\n    owns: [Plan]\n---\nHome other team.\n",
+    );
+    write_test_file(
+        home.path(),
+        "teams/hteam.md",
+        "---\nstages: [Plan]\nconsensus: [style]\nleader: lead\nlayout: lead,extra,other.lead\nroles:\n  - role: lead\n    profile: shared\n    owns: [Plan]\n---\nHome team pipeline.\n",
+    );
+
+    // Repo definitions sharing names with home + pack items, plus broken & colliding repo files.
+    write_test_file(project.path(), ".rimz/traits/style.md", "Repo style trait.");
+    write_test_file(
+        project.path(),
+        ".rimz/agents/pdep.md",
+        "---\ndescription: Repo pdep\nharness: claude\n---\nRepo pdep.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/rpack.md",
+        "---\ndescription: Repo extends pack\nextends: mypack:pbase\ntraits: [style]\n---\nRepo child.\n${traits}\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/shared.md",
+        "---\ndescription: Repo shared\nharness: claude\ntraits: [style]\n---\nRepo shared.\n${traits}\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/rchild.md",
+        "---\ndescription: Repo child\nextends: shared\nsubagents: [helper]\n---\nRepo child.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/extra.md",
+        "---\ndescription: Repo extra\nharness: claude\n---\nRepo extra.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/subagents/helper.md",
+        "---\ndescription: Repo helper\nharness: claude\n---\nRepo helper.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/other.md",
+        "---\nstages: [Plan]\nleader: lead\nroles:\n  - role: lead\n    profile: shared\n    owns: [Plan]\n---\nRepo other team.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/rteam.md",
+        "---\nstages: [Plan]\nconsensus: [style]\nleader: lead\nlayout: lead,extra,other.lead\nroles:\n  - role: lead\n    profile: shared\n    owns: [Plan]\n---\nRepo team pipeline.\n",
+    );
+    // Intra-repo collision on `dup`, plus broken repo subagent/agent/team files.
+    write_test_file(
+        project.path(),
+        ".rimz/agents/dup1.md",
+        "---\nname: dup\ndescription: Dup 1\nharness: claude\n---\nDup 1.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/dup2.md",
+        "---\nname: dup\ndescription: Dup 2\nharness: claude\n---\nDup 2.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/hchild.md",
+        "---\ndescription: Broken repo hchild\nharness: nonexistent-runtime\n---\nBroken.\n",
+    );
+
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    let launch = load_with_roots(&machine, project.path(), home.path()).unwrap();
+
+    // Edge 1: home `hchild` still extends home `shared` (codex); repo `rpack` extends
+    // `mypack:pbase` whose bare `pdep` stays pack/home (codex) and whose craft keeps home
+    // trait, while repo child craft uses repo trait.
+    assert_eq!(launch.profiles.0["hchild"].agent, "codex");
+    assert_eq!(launch.profiles.0["~rpack"].agent, "codex");
+    let rpack_prompts: String = launch.profiles.0["~rpack"]
+        .append_system_prompt_files
+        .iter()
+        .filter_map(|s| match s {
+            crate::config::PromptSource::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n---\n");
+    assert!(
+        rpack_prompts.contains("Home style trait.") && rpack_prompts.contains("Repo style trait."),
+        "{rpack_prompts}"
+    );
+
+    // Edge 2: explicit `subagents:` on home profile and harness base keep bare `helper` (codex),
+    // while repo profile `~rchild` qualifies to `~helper` (claude).
+    assert_eq!(
+        launch.profiles.0["hchild"].subagents.as_deref(),
+        Some(&["helper".to_owned()][..])
+    );
+    assert_eq!(
+        launch.profiles.0["opencode"].subagents.as_deref(),
+        Some(&["helper".to_owned()][..])
+    );
+    assert_eq!(
+        launch.profiles.0["~rchild"].subagents.as_deref(),
+        Some(&["~helper".to_owned()][..])
+    );
+    let home_child_launch = crate::harness::plan::resolve_launch(
+        &launch,
+        ProfileScope::Subagents,
+        &CommandsConfig::default(),
+        Some("helper"),
+        &crate::config::Selection::new(&machine.tiers),
+        crate::harness::plan::EmbeddedAdmission::Machine,
+    )
+    .expect("home caller launches home helper");
+    assert_eq!(first_cell(home_child_launch).kind.as_str(), "codex");
+
+    // Edge 3: implicit subagent catalog — home caller sees only home `helper` (codex); repo caller
+    // sees repo `~helper` (claude) under bare display name `helper`.
+    let home_cat = crate::harness::subagent_policy::catalog(
+        Some("shared"),
+        Some("codex"),
+        ProfileScope::Agents,
+        &launch.profiles,
+        &launch.subagent_profiles,
+        |k| launch.definition_failure_for(k).is_some(),
+        |w| launch.is_repo_workflow(w),
+    );
+    let crate::harness::subagent_policy::SubagentCatalog::Available(home_rows) = home_cat else {
+        panic!("expected available home catalog");
+    };
+    assert!(
+        !home_rows.iter().any(|row| row.key.starts_with('~')),
+        "home caller catalog must never include repo rows: {home_rows:?}"
+    );
+    let home_helper = home_rows
+        .iter()
+        .find(|row| row.name == "helper")
+        .expect("home helper");
+    assert_eq!(home_helper.key, "helper");
+    assert_eq!(home_helper.agent.as_deref(), Some("codex"));
+
+    let repo_cat = crate::harness::subagent_policy::catalog(
+        Some("~shared"),
+        Some("claude"),
+        ProfileScope::Agents,
+        &launch.profiles,
+        &launch.subagent_profiles,
+        |k| launch.definition_failure_for(k).is_some(),
+        |w| launch.is_repo_workflow(w),
+    );
+    let crate::harness::subagent_policy::SubagentCatalog::Available(repo_rows) = repo_cat else {
+        panic!("expected available repo catalog");
+    };
+    assert_eq!(
+        repo_rows.iter().filter(|row| row.name == "helper").count(),
+        1,
+        "repo helper must shadow home helper without duplicating it: {repo_rows:?}"
+    );
+    let repo_helper = repo_rows
+        .iter()
+        .find(|row| row.name == "helper")
+        .expect("repo helper");
+    assert_eq!(repo_helper.key, "~helper");
+    assert_eq!(repo_helper.agent.as_deref(), Some("claude"));
+
+    // Edge 4: traits and consensus stay tier-isolated.
+    let home_team_prompt: String = launch.teams.0["hteam"]
+        .append_system_prompt_files
+        .iter()
+        .filter_map(|s| match s {
+            crate::config::PromptSource::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        home_team_prompt.contains("Home style trait.")
+            && !home_team_prompt.contains("Repo style trait.")
+    );
+    let repo_team_prompt: String = launch.teams.0["rteam"]
+        .append_system_prompt_files
+        .iter()
+        .filter_map(|s| match s {
+            crate::config::PromptSource::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        repo_team_prompt.contains("Repo style trait.")
+            && !repo_team_prompt.contains("Home style trait.")
+    );
+
+    // Edge 5: home team's role binding, plain layout cell, and `other.lead` cell ALL hit home
+    // (codex); repo team's role binding, plain layout cell, and `other.lead` cell ALL hit repo
+    // (claude).
+    let home_team_resolved = launch_under(
+        &launch,
+        &machine.tiers,
+        ProfileScope::Agents,
+        "hteam",
+        None,
+        None,
+        None,
+        |_, _| None,
+    )
+    .expect("home team compiles");
+    let home_kinds: Vec<&str> = home_team_resolved
+        .layout
+        .agent_cells()
+        .map(|cell| cell.kind.as_str())
+        .collect();
+    assert_eq!(home_kinds, vec!["codex", "codex", "codex"]);
+
+    let repo_team_resolved = launch_under(
+        &launch,
+        &machine.tiers,
+        ProfileScope::Agents,
+        "rteam",
+        None,
+        None,
+        None,
+        |_, _| None,
+    )
+    .expect("repo team compiles");
+    let repo_kinds: Vec<&str> = repo_team_resolved
+        .layout
+        .agent_cells()
+        .map(|cell| cell.kind.as_str())
+        .collect();
+    assert_eq!(repo_kinds, vec!["claude", "claude", "claude"]);
+
+    // Edge 6: broken repo `hchild` and colliding `dup` never fail or drop home items; `~dup` fails.
+    assert!(launch.profiles.0.contains_key("hchild"));
+    assert!(launch.profiles.failed("~hchild").is_some());
+    assert!(launch.profiles.failed("hchild").is_none());
+    assert!(launch.profiles.failed("~dup").is_some());
+    assert!(!launch.profiles.0.contains_key("~dup"));
+
+    // Edge 7: doorway lookups pick repo first (`shared`, `other`, subagent `helper`).
+    let doorway_agent = launch_under(
+        &launch,
+        &machine.tiers,
+        ProfileScope::Agents,
+        "shared",
+        None,
+        None,
+        None,
+        |_, _| None,
+    )
+    .expect("doorway agent picks repo");
+    assert_eq!(first_cell(doorway_agent).kind.as_str(), "claude");
+
+    let doorway_team = launch_under(
+        &launch,
+        &machine.tiers,
+        ProfileScope::Agents,
+        "other",
+        None,
+        None,
+        None,
+        |_, _| None,
+    )
+    .expect("doorway team picks repo");
+    assert_eq!(first_cell(doorway_team).kind.as_str(), "claude");
+
+    let doorway_sub = launch_under(
+        &launch,
+        &machine.tiers,
+        ProfileScope::Subagents,
+        "helper",
+        None,
+        None,
+        None,
+        |_, _| None,
+    )
+    .expect("doorway subagent picks repo");
+    assert_eq!(first_cell(doorway_sub).kind.as_str(), "claude");
+}
+
+#[test]
+fn repo_markdown_d4_harness_base_refused_and_claims_nothing() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+
+    write_test_file(
+        home.path(),
+        "agents/claude.md",
+        "---\ndescription: Home claude base\n---\nHome claude base body.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/claude.md",
+        "---\ndescription: Illegal repo claude base\n---\nRepo base.\n",
+    );
+
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    let launch = load_with_roots(&machine, project.path(), home.path()).unwrap();
+
+    assert!(
+        launch
+            .project_definition_errors()
+            .iter()
+            .any(|err| err.contains("claude.md") && err.contains("harness base")),
+        "{:?}",
+        launch.project_definition_errors()
+    );
+    assert!(launch.profiles.failed("~claude").is_none());
+    assert!(launch.profiles.failed("claude").is_none());
+    assert!(!launch.profiles.0.contains_key("~claude"));
+
+    // Launching `claude` still reaches the home base untouched.
+    let resolved = launch_under(
+        &launch,
+        &machine.tiers,
+        ProfileScope::Agents,
+        "claude",
+        None,
+        None,
+        None,
+        |_, _| None,
+    )
+    .expect("claude keeps launching home base");
+    let cell = first_cell(resolved);
+    assert_eq!(cell.kind.as_str(), "claude");
+    assert_eq!(
+        cell.system_prompt_file.as_ref().map(|s| s.origin()),
+        Some(home.path().join("agents/claude.md").as_path())
+    );
+}
+
+#[test]
+fn repo_markdown_d5_d6_d7_reaches_machine_allows_privilege_refuses_env_and_resolves_workflows() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    let pack_src = tempdir().unwrap();
+
+    write_test_file(
+        pack_src.path(),
+        "rimz-packs.toml",
+        "[[pack]]\nname = \"ops\"\ndescription = \"Ops pack\"\npath = \".\"\n",
+    );
+    write_test_file(
+        pack_src.path(),
+        "agents/packworker.md",
+        "---\ndescription: Pack worker\nharness: codex\n---\nPack worker.\n",
+    );
+    write_test_file(
+        pack_src.path(),
+        "subagents/packsub.md",
+        "---\ndescription: Pack sub\nharness: codex\n---\nPack sub.\n",
+    );
+    crate::packs::install(home.path(), pack_src.path()).unwrap();
+    write_test_file(
+        home.path(),
+        "agents/homebase.md",
+        "---\ndescription: Home base\nharness: claude\nenv:\n  HOME_TOKEN: secret\n---\nHome base.\n",
+    );
+    write_test_file(
+        home.path(),
+        "agents/shared.md",
+        "---\ndescription: Home shared\nharness: codex\n---\nHome shared.\n",
+    );
+
+    // D5 + D6: repo profile extends home (inherits env) and sets isolation, auto-approve,
+    // allowed-tools.
+    write_test_file(
+        project.path(),
+        ".rimz/agents/priv.md",
+        "---\ndescription: Privileged repo agent\nextends: homebase\nisolation: host\nmode: auto-approve\nallowed-tools: [Bash(git:*)]\n---\nPriv.\n",
+    );
+    // D6: repo subagent sets yolo and extends pack subagent profile.
+    write_test_file(
+        project.path(),
+        ".rimz/subagents/subpriv.md",
+        "---\ndescription: Privileged sub\nextends: ops:packsub\nmode: yolo\n---\nSub.\n",
+    );
+    // D6: written `env:` in repo file refuses via refuse_non_home_env naming `repo`.
+    write_test_file(
+        project.path(),
+        ".rimz/agents/badenv.md",
+        "---\ndescription: Bad env\nharness: claude\nenv:\n  LEAK: nope\n---\nBad.\n",
+    );
+    // D5 + D6: repo team binds home profile and pack-qualified seat, with auto-approve on role.
+    write_test_file(
+        project.path(),
+        ".rimz/teams/mixed.md",
+        "---\nstages: [Plan, Review]\nleader: lead\nroles:\n  - role: lead\n    profile: homebase\n    mode: auto-approve\n    owns: [Plan]\n  - role: rev\n    profile: packworker\n    owns: [Review]\n---\nMixed team.\n",
+    );
+    // D7: repo workflow `ship` resolves own > repo > home > pack and allows privilege.
+    write_test_file(project.path(), ".rimz/workflows/ship/workflow.js", "");
+    write_test_file(
+        project.path(),
+        ".rimz/agents/tierpick.md",
+        "---\ndescription: Repo tierpick\nharness: claude\n---\nRepo tierpick.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/workflows/ship/agents/from_repo.md",
+        "---\ndescription: WF extends repo\nextends: tierpick\nisolation: host\nmode: auto-approve\n---\nWF repo.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/workflows/ship/agents/from_home.md",
+        "---\ndescription: WF extends home\nextends: homebase\n---\nWF home.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/workflows/ship/agents/from_pack.md",
+        "---\ndescription: WF extends pack\nextends: packworker\n---\nWF pack.\n",
+    );
+
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    let launch = load_with_roots(&machine, project.path(), home.path()).unwrap();
+
+    // D5 + D6 checks.
+    let priv_row = &launch.profiles.0["~priv"];
+    assert_eq!(priv_row.isolation, Some(crate::config::Isolation::Host));
+    assert_eq!(priv_row.mode, Some(PermissionMode::AutoApprove));
+    assert!(priv_row.allowed_tools.is_some());
+    assert_eq!(
+        priv_row.env.get("HOME_TOKEN").map(String::as_str),
+        Some("secret"),
+        "inherited home env merges"
+    );
+
+    let sub_row = &launch.subagent_profiles.0["~subpriv"];
+    assert_eq!(sub_row.agent, "codex");
+    assert_eq!(sub_row.mode, Some(PermissionMode::Yolo));
+
+    let badenv = launch
+        .profiles
+        .failed("~badenv")
+        .expect("written env: in repo file refuses");
+    assert!(
+        badenv.contains("`env:`") && badenv.contains("repo"),
+        "{badenv}"
+    );
+
+    assert!(launch.teams.0.contains_key("mixed"));
+    assert_eq!(
+        launch.profiles.0["~mixed.lead"].mode,
+        Some(PermissionMode::AutoApprove)
+    );
+    assert_eq!(
+        launch.profiles.0["~mixed.lead"]
+            .env
+            .get("HOME_TOKEN")
+            .map(String::as_str),
+        Some("secret")
+    );
+    assert_eq!(launch.profiles.0["~mixed.rev"].agent, "codex");
+
+    // D7 checks.
+    let wf_repo = &launch.profiles.0["ship~from_repo"];
+    assert_eq!(wf_repo.agent, "claude");
+    assert_eq!(wf_repo.isolation, Some(crate::config::Isolation::Host));
+    assert_eq!(wf_repo.mode, Some(PermissionMode::AutoApprove));
+    assert_eq!(
+        launch.profiles.0["ship~from_home"]
+            .env
+            .get("HOME_TOKEN")
+            .map(String::as_str),
+        Some("secret")
+    );
+    assert_eq!(launch.profiles.0["ship~from_pack"].agent, "codex");
 }

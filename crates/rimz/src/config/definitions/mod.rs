@@ -21,10 +21,9 @@ pub use agent::DefinitionSource;
 pub use contest::NativeWin;
 pub(crate) use contest::launch_warning;
 pub(in crate::config) use project::{
-    ProjectProfileMeta, ProjectProfilesInput, RepoWorkflowsInput, resolve_project_profiles,
-    resolve_repo_workflows,
+    RepoDefinitionsInput, RepoWorkflowsInput, old_toml_row_detail, probe_repo_claimed_names,
+    resolve_repo_definitions, resolve_repo_workflows,
 };
-pub use traits::ConsensusPieces;
 
 #[cfg(test)]
 mod tests;
@@ -113,7 +112,20 @@ fn standalone_profile<'a>(
     {
         return None;
     }
-    let row = profiles.0.get(profiles.key(profile))?;
+    let display = super::display_profile_name(profile);
+    let repo_key = super::repo_profile_key(display);
+    if profiles.failed(&repo_key).is_some() {
+        return None;
+    }
+    let effective_key = if profiles.0.contains_key(&repo_key) {
+        repo_key.as_str()
+    } else {
+        profiles.key(display)
+    };
+    if profiles.failed(effective_key).is_some() {
+        return None;
+    }
+    let row = profiles.0.get(effective_key)?;
     // Tiered profiles walk across providers when launched without `--harness`, so their bare
     // command is not guaranteed to reach `kind`.
     let tiered = row.model_tier.is_some()
@@ -121,8 +133,7 @@ fn standalone_profile<'a>(
             .definition
             .as_ref()
             .is_some_and(|def| def.written_tier().is_some());
-    (row.agent == kind.as_str() && !row.kind_base && !tiered)
-        .then_some(super::display_profile_name(profile))
+    (row.agent == kind.as_str() && !row.kind_base && !tiered).then_some(display)
 }
 
 /// Whether enforced skill lists resolve against the provider root under `env`, then the
@@ -306,7 +317,6 @@ pub struct LoadedDefinitions {
     pub pack_items: Vec<PackItem>,
     pub warnings: Vec<crate::packs::Problem>,
     pack_problems: BTreeMap<PackName, Vec<Problem>>,
-    pub(in crate::config) consensus_pieces: ConsensusPieces,
     pub(in crate::config) contexts: Option<LoadContexts>,
 }
 
@@ -471,14 +481,6 @@ pub struct DefinitionRow {
     pub signals: Vec<super::TeamSignalBinding>,
 }
 
-/// Profile values carried only by project TOML rows, lowered beside frontmatter by the builder.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct TomlExtras {
-    pub system_prompt_file: Option<super::PromptSource>,
-    pub append_system_prompt_files: Vec<super::PromptSource>,
-    pub args: Option<String>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Definition {
     path: PathBuf,
@@ -486,7 +488,6 @@ struct Definition {
     workflow: Option<String>,
     body: String,
     frontmatter: AgentFrontmatter,
-    extras: TomlExtras,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -891,8 +892,8 @@ struct SubagentCheck {
     allowed: BTreeSet<String>,
     /// The machine `subagents/` directory, where a listed name can be defined.
     machine_dir: PathBuf,
-    /// The project config whose `[subagents.profiles]` rows a project load's listings also name.
-    project_config: Option<PathBuf>,
+    /// The repository `.rimz/subagents/` directory, when resolving repository definitions.
+    project_subagents_dir: Option<PathBuf>,
 }
 
 impl SubagentCheck {
@@ -908,7 +909,7 @@ impl SubagentCheck {
             packs: subagents.packs.clone(),
             allowed: allowed.clone(),
             machine_dir: agents_home.join("subagents"),
-            project_config: None,
+            project_subagents_dir: None,
         }
     }
 
@@ -928,20 +929,37 @@ impl SubagentCheck {
                 ),
             );
         }
+        if let [one] = unknown
+            && let Some(bare) = super::split_repo_profile(one)
+            && let Some(project_dir) = &self.project_subagents_dir
+        {
+            return DefinitionErr::new(
+                source,
+                format!(
+                    "allows `{bare}`, which is not a subagent profile (this repository declares \
+                     `{bare}` under `.rimz/agents/`, not `.rimz/subagents/`); define it as {} or \
+                     remove `{bare}` from the `subagents` list that names it",
+                    project_dir.join(format!("{bare}.md")).display()
+                ),
+            );
+        }
         let (pronoun, name) = match unknown {
-            [one] => ("it", one.as_str()),
+            [one] => ("it", super::display_profile_name(one)),
             _ => ("each", "<name>"),
         };
         let file = self.machine_dir.join(format!("{name}.md"));
-        let place = match &self.project_config {
-            Some(config) => format!(
-                "a `[subagents.profiles.{name}]` row in {} or as {}",
-                config.display(),
+        let place = match &self.project_subagents_dir {
+            Some(dir) => format!(
+                "{} or {}",
+                dir.join(format!("{name}.md")).display(),
                 file.display()
             ),
             None => file.display().to_string(),
         };
-        let listed: Vec<String> = unknown.iter().map(|name| format!("`{name}`")).collect();
+        let listed: Vec<String> = unknown
+            .iter()
+            .map(|name| format!("`{}`", super::display_profile_name(name)))
+            .collect();
         DefinitionErr::new(
             source,
             format!(
@@ -983,17 +1001,16 @@ struct LoadContext {
     subagents: Option<Arc<SubagentCheck>>,
 }
 
-/// Both namespace load contexts and the set of machine (home and pack) profile names retained on
-/// [`super::MachineConfig`] after a machine load, so project rows, repository workflow embedded
-/// definitions, and later bare-name sources build without rereading machine disk.
+/// Retained machine-tier load contexts, parsed namespaces, resolved agent profiles, and trait
+/// claims from a machine load, so repository definitions and repository workflow embedded
+/// definitions build against `home > pack` without rereading machine disk.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadContexts {
     agents: Arc<LoadContext>,
     subagents: Arc<LoadContext>,
-    /// Every non-embedded, non-runtime profile name claimed in the machine agents or subagents
-    /// namespaces (loaded, failed, or with a pack problem), so repository workflow definitions
-    /// recognize and refuse `extends:` targeting machine profiles.
-    machine_profiles: Arc<BTreeSet<String>>,
+    agents_ns: Arc<Namespace>,
+    subagents_ns: Arc<Namespace>,
+    agent_profiles: Arc<ProfilesConfig>,
     traits: Arc<BTreeMap<String, ClaimResolution>>,
 }
 
@@ -1095,7 +1112,6 @@ impl BaseLoad<'_> {
                     workflow: None,
                     body: body.trim().to_owned(),
                     frontmatter: fm.clone(),
-                    extras: TomlExtras::default(),
                 },
             )]),
             ..Namespace::default()
@@ -1502,34 +1518,8 @@ fn load_embedded_workflow_folder(
                 let fm: AgentFrontmatter = frontmatter::parse(&path, yaml)?;
                 fm.check_plus()
                     .map_err(|message| DefinitionErr::new(&path, message))?;
-                frontmatter::description(
-                    &path,
-                    fm.description.as_deref(),
-                    frontmatter::KeySyntax::Yaml,
-                )?;
+                frontmatter::description(&path, fm.description.as_deref())?;
                 refuse_embedded_frontmatter(&path, &fm)?;
-                if scope == EmbeddedScope::Repo {
-                    if fm.isolation.is_some() {
-                        return Err(DefinitionErr::new(
-                            &path,
-                            format!(
-                                "sets `isolation`, which repository workflow definitions may not \
-                                 set; declare it in ~/.rimz/{namespace}/<name>.md or pass \
-                                 --isolation"
-                            ),
-                        ));
-                    }
-                    if fm.mode == Some(crate::agents::PermissionMode::AutoApprove) {
-                        return Err(DefinitionErr::new(
-                            &path,
-                            format!(
-                                "sets mode `auto-approve`, which repository workflow definitions \
-                                 may not set; declare it in ~/.rimz/{namespace}/<name>.md or pass \
-                                 --auto-approve"
-                            ),
-                        ));
-                    }
-                }
                 tree.definitions.insert(
                     stored_key.clone(),
                     Definition {
@@ -1538,7 +1528,6 @@ fn load_embedded_workflow_folder(
                         workflow: Some(workflow.to_owned()),
                         body: body.trim().to_owned(),
                         frontmatter: fm,
-                        extras: TomlExtras::default(),
                     },
                 );
                 Ok(())
@@ -1662,7 +1651,6 @@ fn load_resolved(
         &catalog,
         &mut loaded,
     );
-    loaded.consensus_pieces = ConsensusPieces::new(agents_home, &sources.claims["traits"]);
     if let Ok(inventory) = catalog.chain.inventory(|_| true) {
         for problem in inventory
             .conflicts
@@ -1857,11 +1845,7 @@ fn load_resolved(
                 let fm: AgentFrontmatter = frontmatter::parse(path, yaml)?;
                 fm.check_plus()
                     .map_err(|message| DefinitionErr::new(path, message))?;
-                frontmatter::description(
-                    path,
-                    fm.description.as_deref(),
-                    frontmatter::KeySyntax::Yaml,
-                )?;
+                frontmatter::description(path, fm.description.as_deref())?;
                 refuse_embedded_frontmatter(path, &fm)?;
                 let definition = Definition {
                     path: path.clone(),
@@ -1869,7 +1853,6 @@ fn load_resolved(
                     workflow: None,
                     body: body.trim().to_owned(),
                     frontmatter: fm,
-                    extras: TomlExtras::default(),
                 };
                 for key in &keys {
                     tree.definitions.insert(key.clone(), definition.clone());
@@ -2046,23 +2029,6 @@ fn load_resolved(
             agents_home,
         ))),
     });
-    let machine_profiles: BTreeSet<String> = [&agents, &subagents]
-        .into_iter()
-        .flat_map(|ns| {
-            ns.definitions
-                .keys()
-                .chain(ns.failed.iter())
-                .chain(ns.problems.keys())
-        })
-        .filter(|name| !name.contains('~') && crate::agents::find_runtime(name).is_none())
-        .cloned()
-        .collect();
-    loaded.contexts = Some(LoadContexts {
-        agents: Arc::clone(&agents_ctx),
-        subagents: Arc::clone(&subagents_ctx),
-        machine_profiles: Arc::new(machine_profiles),
-        traits: Arc::new(sources.claims["traits"].clone()),
-    });
     let agents_scope = LoadScope {
         context: &agents_ctx,
         traits: &sources.claims["traits"],
@@ -2145,6 +2111,39 @@ fn load_resolved(
             error.cause = DefinitionCause::PackProblem;
         }
     }
+    let strip_embedded = |ns: &Namespace| Namespace {
+        definitions: ns
+            .definitions
+            .iter()
+            .filter(|(name, _)| super::split_embedded_profile(name).is_none())
+            .map(|(name, def)| (name.clone(), def.clone()))
+            .collect(),
+        failed: ns
+            .failed
+            .iter()
+            .filter(|name| super::split_embedded_profile(name).is_none())
+            .cloned()
+            .collect(),
+        problems: ns
+            .problems
+            .iter()
+            .filter(|(name, _)| super::split_embedded_profile(name).is_none())
+            .map(|(name, err)| (name.clone(), err.clone()))
+            .collect(),
+        packs: ns.packs.clone(),
+    };
+    let mut machine_agent_profiles = loaded.agent_profiles.clone();
+    machine_agent_profiles
+        .0
+        .retain(|name, _| super::split_embedded_profile(name).is_none());
+    loaded.contexts = Some(LoadContexts {
+        agents: Arc::clone(&agents_ctx),
+        subagents: Arc::clone(&subagents_ctx),
+        agents_ns: Arc::new(strip_embedded(&agents)),
+        subagents_ns: Arc::new(strip_embedded(&subagents)),
+        agent_profiles: Arc::new(machine_agent_profiles),
+        traits: Arc::new(sources.claims["traits"].clone()),
+    });
     loaded.list_tuning();
     loaded.pack_items = sources.pack_items(&loaded, &catalog);
     loaded

@@ -72,6 +72,7 @@ fn judge_with_config_root(
             definitions.join("; "),
         );
     }
+    let project_rimz_dir = workspace.project_root.join(".rimz").display().to_string();
     let project_config = workspace
         .project_root
         .join(".rimz")
@@ -82,11 +83,32 @@ fn judge_with_config_root(
     match crate::config::effective::load_with_roots(machine, &workspace.project_root, config_root) {
         Ok(effective) => {
             for error in effective.project_definition_errors() {
-                let message = error
-                    .strip_prefix(&project_prefix)
-                    .unwrap_or(error)
-                    .to_owned();
-                warn(project_config.clone(), message);
+                let (setting, message) = if let Some(rest) = error.strip_prefix(&project_rimz_dir) {
+                    if let Some(detail) = rest.strip_prefix(": ") {
+                        (
+                            crate::packs::one_line(&project_rimz_dir),
+                            crate::packs::one_line(detail),
+                        )
+                    } else if rest.starts_with(std::path::MAIN_SEPARATOR)
+                        && let Some((rel, detail)) = rest.split_once(": ")
+                    {
+                        (
+                            crate::packs::one_line(&format!("{project_rimz_dir}{rel}")),
+                            crate::packs::one_line(detail),
+                        )
+                    } else {
+                        (
+                            crate::packs::one_line(&project_config),
+                            crate::packs::one_line(error),
+                        )
+                    }
+                } else {
+                    (
+                        crate::packs::one_line(&project_config),
+                        crate::packs::one_line(error),
+                    )
+                };
+                warn(setting, message);
             }
             for error in effective.repo_workflow_definition_errors() {
                 warn(

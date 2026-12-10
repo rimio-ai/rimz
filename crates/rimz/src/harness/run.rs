@@ -203,7 +203,7 @@ pub struct SupervisedRunRequest {
     /// Apply provider-native delegation restrictions to a `rimz subagents`
     /// child.
     pub subagent: bool,
-    /// Resolve the spec from `[subagents.profiles]` (`--subagent-profile`) as a top-level
+    /// Resolve the spec from `subagents/` (`--subagent-profile`) as a top-level
     /// launch: no child treatment applies.
     pub subagent_profile: bool,
     pub force_new_tab: bool,

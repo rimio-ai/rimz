@@ -2,44 +2,13 @@
 //! pieces a team composes after its consensus.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use crate::config::{PromptSource, Team};
+use crate::config::PromptSource;
 use crate::harness::team_prompt::{SHIPPED_REFLECT, reflect_copy_path};
 use crate::packs::ClaimResolution;
 
-use super::{DefinitionErr, SkillCatalog};
-
-/// The trait claims one definitions load resolved, kept for the project TOML
-/// teams compiled after it, which name consensus pieces from the same tree.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ConsensusPieces {
-    home: PathBuf,
-    claims: BTreeMap<String, ClaimResolution>,
-}
-
-impl ConsensusPieces {
-    pub(super) fn new(home: &Path, claims: &BTreeMap<String, ClaimResolution>) -> Self {
-        Self {
-            home: home.to_owned(),
-            claims: claims.clone(),
-        }
-    }
-
-    /// Put the pieces `team` lists ahead of its other team prompt files.
-    pub(in crate::config) fn compose(&self, name: &str, team: &mut Team) -> Result<(), String> {
-        let pieces = consensus(
-            &self.home,
-            &self.claims,
-            name,
-            &team.consensus,
-            &team.pipeline_stages(),
-            |path| std::fs::read_to_string(path).map_err(|error| error.to_string()),
-        )?;
-        team.append_system_prompt_files.splice(0..0, pieces.sources);
-        Ok(())
-    }
-}
+use super::{DefinitionErr, TextRead};
 
 pub(super) struct Pieces {
     pub sources: Vec<PromptSource>,
@@ -122,7 +91,7 @@ pub(super) fn render(
     source: &Path,
     body: &str,
     names: &[String],
-    catalog: &SkillCatalog,
+    read: impl Fn(&Path) -> TextRead,
 ) -> Result<String, DefinitionErr> {
     if !names.is_empty() && !body.contains("${traits}") {
         return Err(DefinitionErr::new(
@@ -137,7 +106,7 @@ pub(super) fn render(
             continue;
         }
         let path = claimed(home, paths, name).map_err(|error| DefinitionErr::new(source, error))?;
-        let text = catalog.read_text(path).map_err(|error| {
+        let text = read(path).map_err(|error| {
             DefinitionErr::new(
                 source,
                 format!("cannot read trait '{}': {error}", path.display()),

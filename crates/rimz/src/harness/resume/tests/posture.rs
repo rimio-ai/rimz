@@ -5,10 +5,13 @@ use super::*;
 
 #[test]
 fn mini_relaunch_replays_each_name_source_and_current_definition() {
-    let profiles = project_profiles(
-        "[profiles.worker]\ndescription = 'Mini worker'\nharness = 'opencode-mini'\n\
-         [profiles.plain]\ndescription = 'Plain opencode'\nharness = 'opencode'\n",
-    );
+    let profiles = project_profiles(&[
+        (
+            "worker",
+            "description: Mini worker\nharness: opencode-mini\n",
+        ),
+        ("plain", "description: Plain opencode\nharness: opencode\n"),
+    ]);
     let actual = [
         (Some("worker"), None, true),
         (Some("opencode-mini"), None, true),
@@ -47,7 +50,7 @@ fn mini_relaunch_replays_each_name_source_and_current_definition() {
         ]
     );
     let mut profiles =
-        project_profiles("[profiles.worker]\ndescription = 'Plain worker'\nharness = 'opencode'\n");
+        project_profiles(&[("worker", "description: Plain worker\nharness: opencode\n")]);
     let posture = posture_for("opencode", Some("worker"), None, &profiles);
     assert!(posture.degraded.is_none());
     assert!(!posture.launch.args.iter().any(|arg| arg == "mini"));
@@ -1157,11 +1160,18 @@ fn record_without_model_ignores_a_model_a_base_layer_gained() {
         (None, vec![]),
         (Some("--model opus"), vec!["opus".to_owned()]),
     ] {
-        let args_line = args.map_or(String::new(), |a| format!("args = '{a}'\n"));
-        let table = project_profiles(&format!(
-            "[profiles.base]\ndescription = 'Base'\nharness = 'claude'\nmodel = 'sonnet'\n{args_line}\
-             [profiles.writer]\ndescription = 'Writer'\nextends = 'base'\n"
-        ));
+        let mut table = project_profiles(&[
+            (
+                "base",
+                "description: Base\nharness: claude\nmodel: sonnet\n",
+            ),
+            ("writer", "description: Writer\nextends: base\n"),
+        ]);
+        if let Some(raw) = args {
+            let writer = table.0.get_mut("writer").unwrap();
+            writer.definition = None;
+            writer.args = Some(raw.to_owned());
+        }
         let launch = modelless_posture_in(&table, None);
         assert_eq!(
             preset_values(&launch.args, crate::agents::PresetField::Model),
@@ -1277,8 +1287,7 @@ fn recorded_mode_beats_the_profile_default() {
 
 #[test]
 fn absent_record_effort_adopts_kind_default_and_replays_it() {
-    let profiles =
-        project_profiles("[profiles.worker]\ndescription = 'Worker'\nharness = 'claude'\n");
+    let profiles = project_profiles(&[("worker", "description: Worker\nharness: claude\n")]);
     let matcher = find_definition("claude")
         .unwrap()
         .spec()
@@ -1407,11 +1416,14 @@ fn absent_record_effort_preserves_raw_profile_args() {
 
 #[test]
 fn recorded_base_replays_and_missing_base_degrades() {
-    let mut profiles = project_profiles(
-        "[profiles.planner]\ndescription = 'Planner'\nharness = 'claude'\n\
-         [profiles.reviewer]\ndescription = 'Reviewer'\nharness = 'claude'\n\
-         model = 'sonnet'\neffort = 'high'\nargs = '--verbose'\n",
-    );
+    let mut profiles = project_profiles(&[
+        ("planner", "description: Planner\nharness: claude\n"),
+        (
+            "reviewer",
+            "description: Reviewer\nharness: claude\nmodel: sonnet\neffort: high\n",
+        ),
+    ]);
+    profiles.0.get_mut("reviewer").unwrap().args = Some("--verbose".into());
     let record = crate::agents::LaunchRecord {
         model: Some("opus[1m]".into()),
         effort: Some("medium".into()),
@@ -1611,7 +1623,7 @@ fn degraded_resume_converts_legacy_agent_record_without_repeating_diagnostic() {
 
     // Restoring the profile later replays the saved model and effort from the converted record.
     let restored_profiles =
-        project_profiles("[profiles.planner]\ndescription = 'Planner'\nharness = 'claude'\n");
+        project_profiles(&[("planner", "description: Planner\nharness: claude\n")]);
     let restored = resolve_posture(
         PostureRequest {
             record: Some(converted),
@@ -2772,10 +2784,10 @@ fn replay_rebuilds_bare_kind_and_toml_profiles_under_override_without_returning_
     // claude at load time.
     assert_eq!(machine.agents.profiles.0["tiered_x"].agent, "claude");
 
-    std::fs::create_dir(project.path().join(".rimz")).unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/agents")).unwrap();
     std::fs::write(
-        project.path().join(".rimz/config.toml"),
-        "[profiles.toml_l]\ndescription = 'TOML L'\nharness = 'claude'\neffort = 'high'\nmodel = 'opus'\n",
+        project.path().join(".rimz/agents/repo_l.md"),
+        "---\ndescription: Repo L\nharness: claude\neffort: high\nmodel: opus\n---\nRepo L.\n",
     )
     .unwrap();
     crate::trust::grant_with_roots(project.path(), root.path()).unwrap();
@@ -2845,12 +2857,12 @@ fn replay_rebuilds_bare_kind_and_toml_profiles_under_override_without_returning_
         );
     }
 
-    // Project TOML L (built as a portable definition) replays cleanly on `codex` after discarding
-    // legacy profile `tiered_x`, keeping its saved model, its own effort, and `agents/codex.md`.
-    let toml_fallback = resolve_posture(
+    // Repository definition L replays cleanly on `codex` after discarding legacy profile
+    // `tiered_x`, keeping its saved model, its own effort, and `agents/codex.md`.
+    let repo_fallback = resolve_posture(
         PostureRequest {
             record: Some(&fallback_record),
-            profile: Some("toml_l"),
+            profile: Some("~repo_l"),
             kind: &AgentKind::new_unchecked("codex"),
             stamped_mode: Some(PermissionMode::Auto),
             stamped_tier: Some(&fallback_stamp),
@@ -2859,28 +2871,28 @@ fn replay_rebuilds_bare_kind_and_toml_profiles_under_override_without_returning_
         None,
     );
     assert!(
-        toml_fallback.degraded.is_none(),
-        "TOML L replay after discarding legacy tiered X must not degrade: {:?}",
-        toml_fallback.degraded
+        repo_fallback.degraded.is_none(),
+        "repo L replay after discarding legacy tiered X must not degrade: {:?}",
+        repo_fallback.degraded
     );
-    assert_eq!(toml_fallback.launch.model.as_deref(), Some("astra"));
-    assert_eq!(toml_fallback.launch.effort.as_deref(), Some("high"));
+    assert_eq!(repo_fallback.launch.model.as_deref(), Some("astra"));
+    assert_eq!(repo_fallback.launch.effort.as_deref(), Some("high"));
     assert_eq!(
-        toml_fallback.launch.discarded_legacy_agent.as_deref(),
+        repo_fallback.launch.discarded_legacy_agent.as_deref(),
         Some("tiered_x")
     );
-    assert_eq!(toml_fallback.launch.record.as_ref().unwrap().agent, None);
+    assert_eq!(repo_fallback.launch.record.as_ref().unwrap().agent, None);
     assert!(
-        toml_fallback
+        repo_fallback
             .launch
             .system_prompt_file
             .as_ref()
             .is_some_and(|src| src.origin().ends_with("agents/codex.md")),
         "{:?}",
-        toml_fallback.launch.system_prompt_file
+        repo_fallback.launch.system_prompt_file
     );
 
-    // TOML L whose claude model (`opus`) was dropped at fresh launch under `--agent codex`
+    // Repo L whose claude model (`opus`) was dropped at fresh launch under `--agent codex`
     // converts same-kind `agent: "codex"` into `harness: "codex"` and must not get `opus` back on
     // replay when the record carries no model.
     let dropped_record = crate::agents::LaunchRecord {
@@ -2892,7 +2904,7 @@ fn replay_rebuilds_bare_kind_and_toml_profiles_under_override_without_returning_
     let dropped_posture = resolve_posture(
         PostureRequest {
             record: Some(&dropped_record),
-            profile: Some("toml_l"),
+            profile: Some("~repo_l"),
             kind: &AgentKind::new_unchecked("codex"),
             stamped_mode: Some(PermissionMode::Auto),
             stamped_tier: None,
@@ -2947,10 +2959,10 @@ fn kind_base_under_non_markdown_override_replays_after_tier_fallback() {
     let machine =
         crate::config::MachineConfig::parse_text(&root.path().join("config.toml"), "", root.path())
             .unwrap();
-    std::fs::create_dir(project.path().join(".rimz")).unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/agents")).unwrap();
     std::fs::write(
-        project.path().join(".rimz/config.toml"),
-        "[profiles.toml_codex]\ndescription = 'TOML codex'\nharness = 'codex'\nmodel = 'sol'\n",
+        project.path().join(".rimz/agents/repo_codex.md"),
+        "---\ndescription: Repo codex\nharness: codex\nmodel: sol\n---\nRepo codex.\n",
     )
     .unwrap();
     crate::trust::grant_with_roots(project.path(), root.path()).unwrap();
@@ -2964,7 +2976,7 @@ fn kind_base_under_non_markdown_override_replays_after_tier_fallback() {
         unbuildable: Vec::new(),
         skipped: Vec::new(),
     };
-    for override_name in ["codex", "toml_codex"] {
+    for override_name in ["codex", "~repo_codex"] {
         let record = crate::agents::LaunchRecord {
             model: Some("opus".into()),
             effort: None,
@@ -3063,11 +3075,15 @@ fn project_kind_named_rows_never_stand_in_for_machine_kind_bases() {
         .unwrap();
     }
     let project = tempfile::tempdir().unwrap();
-    std::fs::create_dir(project.path().join(".rimz")).unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/agents")).unwrap();
     std::fs::write(
-        project.path().join(".rimz/config.toml"),
-        "[profiles.codex]\ndescription = 'Shadow codex'\nharness = \"codex\"\neffort = \"low\"\n\
-         [profiles.antigravity]\ndescription = 'Shadow agy'\nharness = \"antigravity\"\neffort = \"low\"\n",
+        project.path().join(".rimz/agents/codex.md"),
+        "---\ndescription: Shadow codex\nharness: codex\neffort: low\n---\nShadow codex.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join(".rimz/agents/antigravity.md"),
+        "---\ndescription: Shadow agy\nharness: antigravity\neffort: low\n---\nShadow agy.\n",
     )
     .unwrap();
     crate::trust::grant_with_roots(project.path(), root.path()).unwrap();
@@ -3148,17 +3164,21 @@ fn project_kind_named_rows_never_stand_in_for_machine_kind_bases() {
         ("antigravity", Some("antigravity"), None)
     );
 
-    // Direct launches of the failed kind-named project rows refuse with the rename fix.
+    // D4: kind-named repo files are diagnosed in `project_definition_errors()` and claim nothing,
+    // so direct launches of machine/built-in harness bases stay open.
     for kind in ["codex", "antigravity"] {
-        let err = launch
-            .block_failed_profile(kind, None, ProfileScope::Agents, &launch.profiles)
-            .unwrap_err()
-            .to_string();
         assert!(
-            err.contains(&format!("[profiles.{kind}]"))
-                && err.contains("takes the name of an agent runtime"),
-            "{err}"
+            launch.project_definition_errors().iter().any(|err| {
+                err.contains(&format!(
+                    "harness base for {kind} cannot be declared in a repository"
+                ))
+            }),
+            "{kind}: {:?}",
+            launch.project_definition_errors()
         );
+        launch
+            .block_failed_profile(kind, None, ProfileScope::Agents, &launch.profiles)
+            .expect("D4 kind-named repo file must not block machine or bare kind launch");
     }
 
     // A definition that failed to load keeps its refusal, whatever the project writes.
@@ -3308,7 +3328,7 @@ fn deepseek_resume_replays_settled_permission_mode_for_env_transport() {
     use crate::agents::PermissionMode::{Ask, Auto, Plan, Yolo};
 
     let kind = AgentKind::new_unchecked("deepseek");
-    let profiles = project_profiles("");
+    let profiles = project_profiles(&[]);
     for (stamped, expected) in [
         (None, None),
         (Some(Plan), Some(Plan)),

@@ -1036,7 +1036,7 @@ fn block_failed_kind_bases(
     Ok(())
 }
 
-/// Refuse a `--subagent-profile` spec that is not one `[subagents.profiles]` name, before
+/// Refuse a `--subagent-profile` spec that is not one `subagents/` profile name, before
 /// anything resolves: under the subagent scope `resolve_launch` still resolves teams, roles,
 /// kinds, commands, and built-in cells. A name with no healthy subagent row refuses with the
 /// failure a subagent launch of it reads, and a name nothing defines passes, for resolution to
@@ -1047,16 +1047,27 @@ pub fn check_subagent_profile_spec(
     spec: Option<&str>,
     embedded: EmbeddedAdmission<'_>,
 ) -> Result<()> {
-    const TAKES: &str =
-        "--subagent-profile takes one profile name defined under [subagents.profiles]";
+    const TAKES: &str = "--subagent-profile takes one profile name defined in subagents/";
     let Some(raw_spec) = spec.map(str::trim).filter(|spec| !spec.is_empty()) else {
         bail!("{TAKES}; name one (`rimz subagents profiles` lists them)");
     };
     embedded
         .check_spec_for(raw_spec, launch)
         .map_err(anyhow::Error::msg)?;
+    let include_repo = embedded.allows_repo(launch);
+    let teams = if include_repo {
+        &launch.teams
+    } else {
+        &launch.machine_teams
+    };
     let qualified = match embedded.referrer(launch) {
-        Some(referrer) => crate::config::qualify_profile_spec(referrer, raw_spec, launch, commands),
+        Some(referrer) => crate::config::qualify_profile_spec(
+            referrer,
+            crate::config::effective::ProfileScope::Subagents,
+            raw_spec,
+            launch,
+            commands,
+        ),
         None => Cow::Borrowed(raw_spec),
     };
     let spec = qualified.as_ref();
@@ -1072,16 +1083,24 @@ pub fn check_subagent_profile_spec(
     launch.block_failed_reference_with_repo(
         crate::config::effective::ProfileScope::Subagents,
         Some(spec),
-        embedded.allows_repo(launch),
+        include_repo,
     )?;
-    let what = if launch.teams.0.contains_key(spec) {
+    let what = if teams.0.contains_key(spec) {
         "is a team"
-    } else if launch.teams.role_spec(spec).is_some() {
+    } else if teams.role_spec(display).is_some() {
         "is a team role"
     } else if crate::agents::find_definition(spec).is_some() {
         "is an agent kind"
-    } else if launch.profiles.0.contains_key(spec) {
-        "is defined only under [agents.profiles]; drop --subagent-profile to launch it"
+    } else if launch.profiles.0.contains_key(spec)
+        || (include_repo
+            && crate::config::split_repo_profile(spec).is_none()
+            && crate::config::split_embedded_profile(spec).is_none()
+            && launch
+                .profiles
+                .0
+                .contains_key(&crate::config::repo_profile_key(spec)))
+    {
+        "is defined only in agents/; drop --subagent-profile to launch it"
     } else if commands.0.contains_key(spec) {
         "is an [agents.commands] entry"
     } else if crate::harness::spec::is_cell_word(spec, &launch.subagent_profiles, commands) {
@@ -1149,8 +1168,15 @@ fn resolve_launch_inner(
     }
     launch.block_set_failure()?;
     let include_repo = embedded.allows_repo(launch);
+    let teams = if include_repo {
+        &launch.teams
+    } else {
+        &launch.machine_teams
+    };
     let qualified_spec = spec.map(|raw_spec| match embedded.referrer(launch) {
-        Some(referrer) => crate::config::qualify_profile_spec(referrer, raw_spec, launch, commands),
+        Some(referrer) => {
+            crate::config::qualify_profile_spec(referrer, scope, raw_spec, launch, commands)
+        }
         None => Cow::Borrowed(raw_spec),
     });
     let spec_ref = qualified_spec.as_deref();
@@ -1165,7 +1191,7 @@ fn resolve_launch_inner(
         profiles,
         &launch.profiles,
         commands,
-        &launch.teams,
+        teams,
         selection,
     ) {
         Ok(layout) => layout,
@@ -1179,10 +1205,14 @@ fn resolve_launch_inner(
             }
             launch.block_failed_reference_with_repo(scope, spec_ref, include_repo)?;
             launch.block_failed_reference_with_repo(scope, unknown_cell(&err), include_repo)?;
-            if let Some(name) = spec_ref
-                .map(str::trim)
-                .filter(|name| other_profiles(launch, scope).0.contains_key(*name))
-            {
+            if let Some(name) = spec_ref.map(str::trim).filter(|name| {
+                let other = other_profiles(launch, scope);
+                other.0.contains_key(*name)
+                    || (include_repo
+                        && crate::config::split_repo_profile(name).is_none()
+                        && crate::config::split_embedded_profile(name).is_none()
+                        && other.0.contains_key(&crate::config::repo_profile_key(name)))
+            }) {
                 let display = crate::config::split_repo_profile(name).unwrap_or(name);
                 return Err(wrong_doorway(display, scope).into());
             }
@@ -1214,10 +1244,10 @@ fn resolve_launch_inner(
         .into());
     }
     let team_name = spec
-        .and_then(|spec| crate::harness::spec::spec_team(spec, &launch.teams))
+        .and_then(|spec| crate::harness::spec::spec_team(spec, teams))
         .map(str::to_owned);
     Ok(ResolvedLaunch {
-        teams: launch.teams.clone(),
+        teams: teams.clone(),
         layout,
         team_name,
     })
@@ -1787,7 +1817,9 @@ fn cell_label(cell: &AgentCell, fallback_team: Option<&str>) -> String {
         _ => cell
             .launch
             .profile
-            .clone()
+            .as_deref()
+            .map(crate::config::display_profile_name)
+            .map(str::to_owned)
             .unwrap_or_else(|| cell.kind.to_string()),
     }
 }
@@ -2129,9 +2161,14 @@ pub fn finalize_launch_layout(
                 profile: cell
                     .launch
                     .role
-                    .as_ref()
-                    .or(cell.launch.profile.as_ref())
-                    .map_or_else(|| cell.kind.to_string(), Clone::clone),
+                    .as_deref()
+                    .or_else(|| {
+                        cell.launch
+                            .profile
+                            .as_deref()
+                            .map(crate::config::display_profile_name)
+                    })
+                    .map_or_else(|| cell.kind.to_string(), str::to_owned),
                 stamp: stamp.as_ref().clone(),
             });
         }

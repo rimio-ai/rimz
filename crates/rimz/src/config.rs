@@ -94,7 +94,7 @@ pub use agents::{
 };
 pub(crate) use agents::{
     ProfileKey, ProfileReferrer, qualify_profile_spec, repo_profile_key, resolve_profile_name,
-    retired_agents_key, split_profile_key, split_repo_profile,
+    retired_project_agents_key, split_profile_key, split_repo_profile,
 };
 use animation::validate_glyph_cells;
 pub(crate) use animation::{
@@ -744,9 +744,6 @@ pub struct MachineConfig {
     pub r#loop: LoopConfig,
     #[serde(skip)]
     pub notices: ConfigNotices,
-    /// The definitions' trait claims, which a project team's `consensus` names.
-    #[serde(skip)]
-    pub consensus_pieces: definitions::ConsensusPieces,
     /// Retained machine-definition load contexts for both namespaces, absent on default configs.
     #[serde(skip)]
     pub definition_contexts: Option<definitions::LoadContexts>,
@@ -1093,7 +1090,6 @@ impl MachineConfig {
             subagents: core.subagents,
             r#loop: loop_,
             notices: ConfigNotices::default(),
-            consensus_pieces: definitions::ConsensusPieces::default(),
             definition_contexts: None,
         }
     }
@@ -1140,7 +1136,6 @@ impl MachineConfig {
             .teams
             .0
             .retain(|name, _| !loaded.failed_teams.contains(name));
-        self.consensus_pieces = loaded.consensus_pieces;
         self.definition_contexts = loaded.contexts;
         notices.failed_definitions = loaded.failed;
         notices.failed_trees = loaded.failed_trees;
