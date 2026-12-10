@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
 use super::contract::{
@@ -17,7 +17,7 @@ use super::modules::{
     is_declaration_only, module_is_within,
 };
 use super::output::{self, OutputArgs};
-use super::references::{Edge, FunctionId};
+use super::references::{Edge, FunctionId, References};
 use super::sources;
 use super::syntax::{FileSyntax, Spelling};
 use super::target::{self, Direction, LayerRanks, TARGET_FILE};
@@ -25,11 +25,15 @@ use super::{ArgCursor, validate_scope};
 
 const DEFAULT_TOP: usize = 20;
 
+/// Why a `--expect` report carries no SCIP-backed sections.
+const NOT_MEASURED: &str = "contract has no `[[assembly]]` rows, so no SCIP index was built";
 const USAGE: &str =
     "cargo xtask atlas diff (--base <ref> --path <scope> | --expect <contract.toml>) [--top N]
 
-Proves structural movement from an indexed base revision to the indexed working
-tree. --expect supplies the base and one or more paths from a v2 pass contract.
+Proves structural movement from a base revision to the working tree.
+Exploratory diffs (--base with --path) build SCIP indexes on both sides.
+--expect supplies the base and one or more paths from a v1 or v2 pass contract
+and builds SCIP indexes only when the contract has [[assembly]] rows.
 
   --base <ref>       base revision for an exploratory diff
   --path <scope>     root-relative boundary for an exploratory diff
@@ -284,14 +288,18 @@ struct ExpectationRow {
 struct Evidence {
     base_parse_failures: Vec<PathBuf>,
     current_parse_failures: Vec<PathBuf>,
-    newly_unresolved: Vec<SurfaceItem>,
+    newly_unresolved: Option<Vec<SurfaceItem>>,
 }
 
 impl Evidence {
     fn complete(&self) -> bool {
         self.base_parse_failures.is_empty()
             && self.current_parse_failures.is_empty()
-            && self.newly_unresolved.is_empty()
+            && self.newly_unresolved.as_ref().is_none_or(Vec::is_empty)
+    }
+
+    fn references_measured(&self) -> bool {
+        self.newly_unresolved.is_some()
     }
 }
 
@@ -303,7 +311,7 @@ struct Report {
     surface: Surface,
     dependencies: Dependencies,
     internal: DependencyChanges,
-    interface: Vec<InterfaceRow>,
+    interface: Option<Vec<InterfaceRow>>,
     files: Files,
     evidence: Evidence,
     expectations: Vec<ExpectationRow>,
@@ -363,8 +371,6 @@ pub(super) fn run(root: &Path, raw: &[String]) -> Result<()> {
         println!("{USAGE}\n\n{}", output::USAGE);
         return Ok(());
     };
-    let mut current = Facts::load(root, Path::new("."))?;
-    current.attach_references()?;
     let (base, exploratory_paths, contract_path) = match &args.input {
         Input::Base { base, path } => (base.clone(), vec![path.clone()], None),
         Input::Expect(path) => (
@@ -375,7 +381,7 @@ pub(super) fn run(root: &Path, raw: &[String]) -> Result<()> {
     };
     let base_commit = crate::source_files::resolve_base(root, &base)?;
     let mut base_facts = Facts::load_at(root, Path::new("."), &base_commit)?;
-    base_facts.attach_references()?;
+    let mut current = Facts::load(root, Path::new("."))?;
     let contract = contract_path
         .map(|path| {
             super::contract::load(root, path, &current.syntax.files, &base_facts.syntax.files)
@@ -384,6 +390,20 @@ pub(super) fn run(root: &Path, raw: &[String]) -> Result<()> {
     let paths = contract
         .as_ref()
         .map_or(exploratory_paths, |contract| contract.paths.clone());
+    if !base_facts
+        .sources
+        .iter()
+        .chain(&current.sources)
+        .any(|source| in_paths(&source.path, &paths))
+    {
+        bail!("no Rust files under the requested Atlas diff paths");
+    }
+    if contract.as_ref().is_none_or(PassContract::needs_references) {
+        // Index base before current so cache eviction keeps the base index warm
+        // across repeated diffs against the same base.
+        base_facts.attach_references()?;
+        current.attach_references()?;
+    }
     if contract.as_ref().is_some_and(PassContract::needs_metrics) {
         base_facts.attach_snapshot_metrics(&paths)?;
         current.attach_snapshot_metrics(&paths)?;
@@ -472,14 +492,6 @@ fn build_report(
     base: &Facts,
     current: &Facts,
 ) -> Result<Report> {
-    if !base
-        .sources
-        .iter()
-        .chain(&current.sources)
-        .any(|source| in_paths(&source.path, &paths))
-    {
-        bail!("no Rust files under the requested Atlas diff paths");
-    }
     let target = target::load(&root.join(TARGET_FILE))?;
     let ranks = target.as_ref().map(|target| target.layer_ranks());
     let base_dependencies = dependencies(base, &paths, ranks.as_ref());
@@ -492,9 +504,16 @@ fn build_report(
             removed: difference(&base_dependencies, &current_dependencies),
         },
     };
-    let base_edges = interface_edges(base, &paths);
-    let current_edges = interface_edges(current, &paths);
-    let interfaces = interface_rows(&base_edges, &current_edges);
+    let interfaces = match (&base.references, &current.references) {
+        (Some(base_refs), Some(current_refs)) => {
+            let base_edges =
+                collect_reference_edges(base_refs.edges.iter(), &paths, &base.syntax.files);
+            let current_edges =
+                collect_reference_edges(current_refs.edges.iter(), &paths, &current.syntax.files);
+            Some(interface_rows(&base_edges, &current_edges))
+        }
+        _ => None,
+    };
     let base_surface = boundary_surfaces(base, &paths);
     let current_surface = boundary_surfaces(current, &paths);
     let evidence = evidence(base, current, &paths);
@@ -601,7 +620,7 @@ fn build_report(
                 dependency: &dependency_checks,
             },
             &changed_outside,
-            evidence.complete(),
+            &evidence,
         )
     });
     let rust_files_base = rust_file_count(base, &paths);
@@ -875,19 +894,6 @@ fn dependency_counts(
     counts
 }
 
-fn interface_edges(facts: &Facts, paths: &[PathBuf]) -> EdgeMap {
-    collect_reference_edges(
-        facts
-            .references
-            .as_ref()
-            .expect("diff loads required reference evidence")
-            .edges
-            .iter(),
-        paths,
-        &facts.syntax.files,
-    )
-}
-
 fn collect_reference_edges<'a>(
     edges: impl Iterator<Item = &'a Edge>,
     paths: &[PathBuf],
@@ -991,7 +997,7 @@ fn contract_assembly(
     let edges = facts
         .references
         .as_ref()
-        .expect("diff loads required reference evidence")
+        .context("atlas diff assembly expectation requires SCIP references")?
         .edges
         .iter();
     let functions = inspect::group_by_fn(
@@ -1010,11 +1016,7 @@ fn contract_assembly(
         .unwrap_or(0))
 }
 
-fn resolution(facts: &Facts) -> BTreeMap<ItemId, bool> {
-    let references = facts
-        .references
-        .as_ref()
-        .expect("diff loads required reference evidence");
+fn resolution(facts: &Facts, references: &References) -> BTreeMap<ItemId, bool> {
     let mut resolution = BTreeMap::<ItemId, bool>::new();
     for file in &facts.syntax.files {
         for item in &file.pub_items {
@@ -1046,37 +1048,44 @@ fn evidence(base: &Facts, current: &Facts, paths: &[PathBuf]) -> Evidence {
             .cloned()
             .collect::<Vec<_>>()
     };
-    let base_resolution = resolution(base);
-    let current_resolution = resolution(current);
-    let newly_unresolved = current
-        .syntax
-        .files
-        .iter()
-        .filter(|file| in_paths(&file.path, paths))
-        .flat_map(|file| {
-            let base_resolution = &base_resolution;
-            let current_resolution = &current_resolution;
-            file.pub_items.iter().filter_map(move |item| {
-                let id = ItemId {
-                    module: item.module.clone(),
-                    kind: item.kind.clone(),
-                    name: item.name.clone(),
-                };
-                (base_resolution.get(&id) == Some(&true)
-                    && current_resolution.get(&id) == Some(&false))
-                .then(|| SurfaceItem {
-                    scope: paths
-                        .iter()
-                        .find(|scope| Boundary::new(scope).covers(&file.path))
-                        .cloned()
-                        .unwrap_or_default(),
-                    id,
-                    path: file.path.clone(),
-                    line: item.line,
-                })
-            })
-        })
-        .collect();
+    let newly_unresolved = match (&base.references, &current.references) {
+        (Some(base_refs), Some(current_refs)) => {
+            let base_resolution = resolution(base, base_refs);
+            let current_resolution = resolution(current, current_refs);
+            Some(
+                current
+                    .syntax
+                    .files
+                    .iter()
+                    .filter(|file| in_paths(&file.path, paths))
+                    .flat_map(|file| {
+                        let base_resolution = &base_resolution;
+                        let current_resolution = &current_resolution;
+                        file.pub_items.iter().filter_map(move |item| {
+                            let id = ItemId {
+                                module: item.module.clone(),
+                                kind: item.kind.clone(),
+                                name: item.name.clone(),
+                            };
+                            (base_resolution.get(&id) == Some(&true)
+                                && current_resolution.get(&id) == Some(&false))
+                            .then(|| SurfaceItem {
+                                scope: paths
+                                    .iter()
+                                    .find(|scope| Boundary::new(scope).covers(&file.path))
+                                    .cloned()
+                                    .unwrap_or_default(),
+                                id,
+                                path: file.path.clone(),
+                                line: item.line,
+                            })
+                        })
+                    })
+                    .collect(),
+            )
+        }
+        _ => None,
+    };
     Evidence {
         base_parse_failures: parse_failures(base),
         current_parse_failures: parse_failures(current),
@@ -1252,7 +1261,7 @@ fn expectation_rows(
     production_delta: i64,
     checks: ExpectationChecks<'_>,
     changed_outside: &[PathBuf],
-    evidence_complete: bool,
+    evidence: &Evidence,
 ) -> Vec<ExpectationRow> {
     let mut rows = vec![ExpectationRow {
         assertion: "production SLOC".to_owned(),
@@ -1410,13 +1419,21 @@ fn expectation_rows(
             format!("{} outside contract paths", changed_outside.len())
         },
     });
+    let evidence_complete = evidence.complete();
     rows.push(ExpectationRow {
         assertion: "evidence complete".to_owned(),
         landed: evidence_complete,
-        detail: if evidence_complete {
-            "no parse failures or newly unresolved definitions".to_owned()
-        } else {
-            "parse failures or newly unresolved definitions remain".to_owned()
+        detail: match (evidence.references_measured(), evidence_complete) {
+            (true, true) => "no parse failures or newly unresolved definitions".to_owned(),
+            (true, false) => "parse failures or newly unresolved definitions remain".to_owned(),
+            (false, true) => {
+                "no parse failures (newly unresolved definitions not measured: no [[assembly]] rows)"
+                    .to_owned()
+            }
+            (false, false) => {
+                "parse failures remain (newly unresolved definitions not measured: no [[assembly]] rows)"
+                    .to_owned()
+            }
         },
     });
     rows
@@ -1497,43 +1514,50 @@ fn render_markdown(report: &Report, top: usize, output_args: &OutputArgs) -> Str
 
     if output_args.wants("interface") {
         markdown_line(&mut output, format_args!("\n## Call-site interface\n"));
-        let moved = moved_interface_rows(&report.interface);
-        if moved.is_empty() {
-            markdown_line(
-                &mut output,
-                format_args!(
-                    "no call-site interface moved ({} pairs measured).",
-                    report.interface.len()
-                ),
-            );
-        } else {
-            markdown_line(
-                &mut output,
-                format_args!("| caller → provider | max/fn | heaviest function |"),
-            );
-            markdown_line(&mut output, format_args!("|---|---:|---|"));
-            for row in moved.iter().take(top) {
-                markdown_line(
-                    &mut output,
-                    format_args!(
-                        "| {} → {} | {} → {} | {} → {} |",
-                        row.from,
-                        row.to,
-                        row.base,
-                        row.current,
-                        row.base_heaviest.as_deref().unwrap_or("none"),
-                        row.current_heaviest.as_deref().unwrap_or("none")
-                    ),
-                );
+        match &report.interface {
+            None => {
+                markdown_line(&mut output, format_args!("Not measured ({NOT_MEASURED})."));
             }
-            write_omitted(&mut output, moved.len(), top);
-            markdown_line(
-                &mut output,
-                format_args!(
-                    "{} caller→provider pairs unchanged.",
-                    report.interface.len() - moved.len()
-                ),
-            );
+            Some(interface) => {
+                let moved = moved_interface_rows(interface);
+                if moved.is_empty() {
+                    markdown_line(
+                        &mut output,
+                        format_args!(
+                            "no call-site interface moved ({} pairs measured).",
+                            interface.len()
+                        ),
+                    );
+                } else {
+                    markdown_line(
+                        &mut output,
+                        format_args!("| caller → provider | max/fn | heaviest function |"),
+                    );
+                    markdown_line(&mut output, format_args!("|---|---:|---|"));
+                    for row in moved.iter().take(top) {
+                        markdown_line(
+                            &mut output,
+                            format_args!(
+                                "| {} → {} | {} → {} | {} → {} |",
+                                row.from,
+                                row.to,
+                                row.base,
+                                row.current,
+                                row.base_heaviest.as_deref().unwrap_or("none"),
+                                row.current_heaviest.as_deref().unwrap_or("none")
+                            ),
+                        );
+                    }
+                    write_omitted(&mut output, moved.len(), top);
+                    markdown_line(
+                        &mut output,
+                        format_args!(
+                            "{} caller→provider pairs unchanged.",
+                            interface.len() - moved.len()
+                        ),
+                    );
+                }
+            }
         }
     }
 
@@ -1599,32 +1623,50 @@ fn render_markdown(report: &Report, top: usize, output_args: &OutputArgs) -> Str
 
     if output_args.wants("evidence") {
         markdown_line(&mut output, format_args!("\n## Incomplete evidence\n"));
-        if report.evidence.complete() {
-            markdown_line(&mut output, format_args!("None."));
+        let evidence = &report.evidence;
+        if evidence.complete() {
+            if evidence.references_measured() {
+                markdown_line(&mut output, format_args!("None."));
+            } else {
+                markdown_line(
+                    &mut output,
+                    format_args!(
+                        "No parse failures. Newly unresolved definitions not measured ({NOT_MEASURED})."
+                    ),
+                );
+            }
         } else {
-            for path in &report.evidence.base_parse_failures {
+            for path in &evidence.base_parse_failures {
                 markdown_line(
                     &mut output,
                     format_args!("- base parse failure: `{}`", path.display()),
                 );
             }
-            for path in &report.evidence.current_parse_failures {
+            for path in &evidence.current_parse_failures {
                 markdown_line(
                     &mut output,
                     format_args!("- current parse failure: `{}`", path.display()),
                 );
             }
-            for item in &report.evidence.newly_unresolved {
-                markdown_line(
+            match &evidence.newly_unresolved {
+                Some(newly_unresolved) => {
+                    for item in newly_unresolved {
+                        markdown_line(
+                            &mut output,
+                            format_args!(
+                                "- newly unresolved: `{}::{}` at `{}:{}`",
+                                item.id.module,
+                                item.id.name,
+                                item.path.display(),
+                                item.line
+                            ),
+                        );
+                    }
+                }
+                None => markdown_line(
                     &mut output,
-                    format_args!(
-                        "- newly unresolved: `{}::{}` at `{}:{}`",
-                        item.id.module,
-                        item.id.name,
-                        item.path.display(),
-                        item.line
-                    ),
-                );
+                    format_args!("- newly unresolved definitions: not measured ({NOT_MEASURED})"),
+                ),
             }
         }
     }
