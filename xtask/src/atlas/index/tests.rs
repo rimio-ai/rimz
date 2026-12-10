@@ -1,7 +1,9 @@
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, Instant, SystemTime};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, SystemTime};
 
 use super::{
     CACHE_DIRECTORY, cache_key, ensure_keyed, ensure_revision_with, ensure_with,
@@ -58,9 +60,82 @@ fn init_git_repo(root: &Path) {
     commit_all(root, "base");
 }
 
+// The budget arms once per process; nextest runs each test in its own, so this test owns the armed
+// budget for the whole process.
 #[cfg(unix)]
 #[test]
-fn scip_overrun_cleans_staged_and_checkout_and_returns_budget_overrun() {
+fn scip_overrun_removes_the_staged_file_and_returns_budget_overrun() {
+    let work = tempfile::tempdir().unwrap();
+    let cache_dir = work.path().join("cache");
+    let staged_marker = work.path().join("staged");
+    let program = write_fake_rust_analyzer(
+        work.path(),
+        r#"
+out=""
+prev=""
+for arg in "$@"; do
+    if [ "$prev" = "--output" ]; then
+        out="$arg"
+    fi
+    prev="$arg"
+done
+printf 'partial' > "$out"
+: > "$(dirname "$0")/staged"
+exec sleep 120
+"#,
+    );
+    let returned = AtomicBool::new(false);
+
+    // The budget arms only once the fake has staged its partial index, so the overrun always cuts
+    // an export that left a file behind, however slow the host is.
+    let err = thread::scope(|scope| {
+        scope.spawn(|| {
+            while !staged_marker.exists() && !returned.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(10));
+            }
+            crate::deadline::arm_with("atlas", Some(Duration::from_millis(1)));
+        });
+        let result = ensure_keyed(
+            &cache_dir,
+            work.path(),
+            "overrun",
+            None,
+            "working tree",
+            &program,
+            &mut SystemTime::now,
+        );
+        returned.store(true, Ordering::Relaxed);
+        result.unwrap_err()
+    });
+
+    let overrun = err
+        .downcast_ref::<crate::runner::BudgetOverrun>()
+        .unwrap_or_else(|| panic!("expected BudgetOverrun, got: {err:#}"));
+    assert!(
+        overrun
+            .summary
+            .contains("xtask `atlas` exceeded its 1ms budget"),
+        "{}",
+        overrun.summary
+    );
+    assert!(
+        format!("{err:#}").contains("RIMZ_XTASK_TIMEOUT="),
+        "{err:#}"
+    );
+    assert!(staged_marker.exists(), "the fake never staged an index");
+    let entries: Vec<_> = fs::read_dir(&cache_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        entries.is_empty(),
+        "staged file survived the overrun: {entries:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_revision_export_removes_its_checkout() {
     let repo = tempfile::tempdir().unwrap();
     init_git_repo(repo.path());
     let target_dir = tempfile::tempdir().unwrap();
@@ -72,23 +147,14 @@ if [ "${1:-}" = "--version" ]; then
     printf 'rust-analyzer 1.97.1 (test)\n'
     exit 0
 fi
-out=""
-prev=""
-for arg in "$@"; do
-    if [ "$prev" = "--output" ]; then
-        out="$arg"
-        break
-    fi
-    prev="$arg"
-done
-printf 'partial' > "$out"
-printf 'indexing...\n' >&2
-exec sleep 3
+if [ -f "$2/src/lib.rs" ]; then
+    : > "$(dirname "$0")/saw-checkout"
+fi
+printf 'no workspace here\n' >&2
+exit 1
 "#,
     );
     let sources = [Source::new("src/lib.rs", "pub fn entry() {}\n")];
-    crate::deadline::arm_with("atlas", Some(Duration::from_millis(200)));
-    let started = Instant::now();
 
     let err = ensure_revision_with(
         repo.path(),
@@ -101,32 +167,21 @@ exec sleep 3
     .unwrap_err();
 
     assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "export outlived armed budget by {:?}",
-        started.elapsed()
-    );
-    let overrun = err
-        .downcast_ref::<crate::runner::BudgetOverrun>()
-        .unwrap_or_else(|| panic!("expected BudgetOverrun, got: {err:#}"));
-    assert!(
-        overrun
-            .summary
-            .contains("xtask `atlas` exceeded its 200ms budget"),
-        "{}",
-        overrun.summary
-    );
-    assert!(
-        format!("{err:#}").contains("RIMZ_XTASK_TIMEOUT="),
+        format!("{err:#}").contains("rust-analyzer scip failed with"),
         "{err:#}"
     );
+    assert!(
+        bin_dir.path().join("saw-checkout").exists(),
+        "the export never ran in a materialized checkout"
+    );
     let cache_dir = target_dir.path().join(CACHE_DIRECTORY);
-    let remaining: Vec<_> = fs::read_dir(&cache_dir)
+    let entries: Vec<_> = fs::read_dir(&cache_dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert!(
-        remaining.is_empty(),
-        "expected staged file and checkout removed on overrun, found: {remaining:?}"
+        entries.is_empty(),
+        "checkout survived the failed export: {entries:?}"
     );
 }
 
