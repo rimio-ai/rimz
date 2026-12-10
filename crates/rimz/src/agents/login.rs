@@ -195,7 +195,7 @@ impl ProviderLogin {
         observations
     }
 
-    /// Sessions live panes can bind in this login's home, each carrying this account.
+    /// Demanded per-pane sessions in this login's home, each carrying this account.
     pub(crate) fn pane_sessions(
         &self,
         adapter: &super::AgentDefinition,

@@ -31,6 +31,7 @@ fn demand(
                 .collect(),
             fresh_since: since,
         }],
+        recorded: Vec::new(),
     }
 }
 
@@ -785,6 +786,7 @@ fn pane_name_index_spans_workspaces_and_duplicate_groups() {
         PaneSessionDemand {
             workspace: first.clone(),
             panes: vec![pane(vec![named(OWNER, &shared_first)], vec![], None)],
+            recorded: Vec::new(),
         },
         PaneSessionDemand {
             workspace: second.clone(),
@@ -792,14 +794,17 @@ fn pane_name_index_spans_workspaces_and_duplicate_groups() {
                 pane(vec![named(OWNER, &shared_second)], vec![], None),
                 pane(vec![], vec![], Some(since)),
             ],
+            recorded: Vec::new(),
         },
         PaneSessionDemand {
             workspace: first.clone(),
             panes: vec![pane(vec![], vec![named(RECENT, &extra)], None)],
+            recorded: Vec::new(),
         },
         PaneSessionDemand {
             workspace: second.clone(),
             panes: vec![],
+            recorded: Vec::new(),
         },
     ];
     let mut key = key(home);

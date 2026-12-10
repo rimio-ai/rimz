@@ -34,12 +34,40 @@ impl SidebarSnapshot {
         kind: &AgentKind,
         workspaces: &[PathBuf],
     ) -> Vec<PaneSessionDemand> {
+        if workspaces.is_empty() {
+            return Vec::new();
+        }
         let bindings = PaneBindingIndex::new(&self.agents);
         let kinds = BTreeSet::from([kind]);
         let facts: Vec<_> = panes
             .iter()
             .map(|pane| LocalPaneFacts::new(pane, &kinds))
             .collect();
+        let mut recorded_by_workspace: HashMap<
+            &Path,
+            (HashSet<&AgentSessionId>, Vec<NamedSession>),
+        > = workspaces
+            .iter()
+            .map(|workspace| (workspace.as_path(), (HashSet::new(), Vec::new())))
+            .collect();
+        for agent in self.agents.iter() {
+            if agent.kind != *kind || agent.ended_at.is_some() || agent.agent_id.is_provisional() {
+                continue;
+            }
+            let Some(worktree) = agent.worktree_path.as_deref() else {
+                continue;
+            };
+            let workspace = crate::utils::path::normalize_path_lexical(Path::new(worktree));
+            let Some((seen, recorded)) = recorded_by_workspace.get_mut(workspace.as_path()) else {
+                continue;
+            };
+            if seen.insert(&agent.agent_id) {
+                recorded.push(NamedSession {
+                    id: agent.agent_id.clone(),
+                    transcript_path: agent.transcript_path.as_ref().map(PathBuf::from),
+                });
+            }
+        }
         workspaces
             .iter()
             .map(|workspace| PaneSessionDemand {
@@ -52,6 +80,10 @@ impl SidebarSnapshot {
                     })
                     .map(|(pane, facts)| facts.session_need(pane, kind, &bindings))
                     .collect(),
+                recorded: recorded_by_workspace
+                    .remove(workspace.as_path())
+                    .map(|(_, recorded)| recorded)
+                    .unwrap_or_default(),
             })
             .collect()
     }

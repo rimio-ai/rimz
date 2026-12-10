@@ -9,13 +9,14 @@ use crate::ids::AgentSessionId;
 
 use super::{AgentTurnError, ProviderCapacity};
 
-/// Provider-local sessions that live panes in one workspace can bind.
+/// Provider-local sessions that live panes and recorded rows in one workspace need.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaneSessionDemand {
     /// Absolute, lexically normalized workspace carried by every result.
     pub workspace: PathBuf,
     /// Every admitted live pane in this workspace that may host the kind.
     pub panes: Vec<PaneSessionNeed>,
+    pub recorded: Vec<NamedSession>,
 }
 
 /// Named identities and the unsettled discovery window for one live pane.
@@ -127,6 +128,7 @@ mod tests {
                     fresh_since: None,
                 },
             ],
+            recorded: vec![named("recorded-only")],
         };
         assert_eq!(demand.fresh_window(|_| false), Some(early));
         for id in ["root", "launch"] {
@@ -135,6 +137,7 @@ mod tests {
         assert_eq!(demand.fresh_window(|id| id == "other"), Some(early));
         assert_eq!(demand.fresh_window(|id| id == "co-resident"), Some(early));
         assert_eq!(demand.fresh_window(|id| id == "resumed"), Some(early));
+        assert_eq!(demand.fresh_window(|id| id == "recorded-only"), Some(early));
         assert_eq!(demand.fresh_window(|_| true), None);
         demand.panes.clear();
         assert_eq!(demand.fresh_window(|_| false), None);

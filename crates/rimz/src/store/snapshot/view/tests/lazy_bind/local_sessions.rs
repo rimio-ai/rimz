@@ -340,6 +340,90 @@ fn assert_demand_equivalence(kind: &str, scenario: &str) {
 }
 
 #[test]
+fn pane_demand_recorded_carries_live_workspace_rows_for_wait_parity() {
+    let mut pane_row = agent("antigravity", "pane-root", AgentStatus::Running, 10)
+        .worktree("/repo/tmp/../main")
+        .in_pane("%1");
+    pane_row.transcript_path = Some("/agy/pane-root.jsonl".to_owned());
+
+    let mut duplicate_pane_row =
+        agent("antigravity", "pane-root", AgentStatus::Running, 9).worktree("/repo/main");
+    duplicate_pane_row.transcript_path = Some("/agy/pane-root-dup.jsonl".to_owned());
+
+    let mut paneless_root =
+        agent("antigravity", "paneless-root", AgentStatus::Running, 9).worktree("/repo/main/");
+    paneless_root.transcript_path = Some("/agy/paneless-root.jsonl".to_owned());
+
+    let mut paneless_child =
+        agent("antigravity", "paneless-child", AgentStatus::Running, 8).worktree("/repo/main");
+    paneless_child.launch_id = Some(AgentSessionId::from("launch_child"));
+    paneless_child.parent_agent_id = Some(AgentSessionId::from("pane-root"));
+    paneless_child.parent_agent_kind = Some(AgentKind::new_unchecked("antigravity"));
+    paneless_child.launch_depth = Some(1);
+    paneless_child.transcript_path = Some("/agy/paneless-child.jsonl".to_owned());
+
+    let absent_pane_row = agent("antigravity", "absent-pane", AgentStatus::Idle, 7)
+        .worktree("/repo/main")
+        .in_pane("%9");
+
+    let mut ended = agent("antigravity", "ended", AgentStatus::Idle, 6).worktree("/repo/main");
+    ended.ended_at = Some(ago(5));
+
+    let provisional =
+        agent("antigravity", "launch_provisional", AgentStatus::Idle, 5).worktree("/repo/main");
+    let other_kind = agent("claude", "claude-row", AgentStatus::Running, 4).worktree("/repo/main");
+    let other_workspace =
+        agent("antigravity", "other-ws", AgentStatus::Running, 3).worktree("/elsewhere");
+    let no_workspace = agent("antigravity", "no-ws", AgentStatus::Running, 2);
+
+    let snapshot = room(vec![
+        pane_row,
+        duplicate_pane_row,
+        paneless_root,
+        paneless_child,
+        absent_pane_row,
+        ended,
+        provisional,
+        other_kind,
+        other_workspace,
+        no_workspace,
+    ]);
+    let admitted = [pane("%1", "agy", "/repo/main"), pane("%2", "agy", "/empty")];
+    let demands = snapshot.pane_session_demands(
+        &admitted,
+        &AgentKind::new_unchecked("antigravity"),
+        &[PathBuf::from("/repo/main"), PathBuf::from("/empty")],
+    );
+
+    assert_eq!(demands.len(), 2);
+    assert_eq!(demands[0].workspace, PathBuf::from("/repo/main"));
+    let recorded = demands[0]
+        .recorded
+        .iter()
+        .map(|session| (session.id.as_str(), session.transcript_path.as_deref()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        recorded,
+        vec![
+            (
+                "pane-root",
+                Some(std::path::Path::new("/agy/pane-root.jsonl"))
+            ),
+            (
+                "paneless-root",
+                Some(std::path::Path::new("/agy/paneless-root.jsonl"))
+            ),
+            (
+                "paneless-child",
+                Some(std::path::Path::new("/agy/paneless-child.jsonl"))
+            ),
+            ("absent-pane", None),
+        ]
+    );
+    assert!(demands[1].recorded.is_empty());
+}
+
+#[test]
 fn stamped_sessions_take_the_first_matching_unused_pane_in_frame_order() {
     for count in [1, 2] {
         let panes = [
