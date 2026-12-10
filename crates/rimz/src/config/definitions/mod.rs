@@ -1287,13 +1287,7 @@ fn refuse_non_home_env(path: &Path, yaml: &str, tier: &str) -> Result<(), Defini
     Ok(())
 }
 
-/// Shared name check for ordinary definitions: safe identifier, not a provider runtime name, and
-/// valid in the launch namespace against `validate_teams`.
-fn check_definition_name(
-    path: &Path,
-    name: &str,
-    validate_teams: &TeamsConfig,
-) -> Result<(), DefinitionErr> {
+fn check_definition_name(path: &Path, name: &str) -> Result<(), DefinitionErr> {
     if !is_safe_name(name) {
         return Err(DefinitionErr::new(
             path,
@@ -1306,28 +1300,56 @@ fn check_definition_name(
             "takes the name of an agent runtime; rename it",
         ));
     }
+    let validate_teams = super::AgentsConfig::default().teams;
     crate::harness::spec::validate_config(
         &ProfilesConfig::from(BTreeMap::from([(
             name.to_owned(),
             agent::empty_profile(""),
         )])),
         &CommandsConfig::default(),
-        validate_teams,
+        &validate_teams,
     )
     .map_err(|error| DefinitionErr::new(path, error.to_string()))?;
     Ok(())
 }
 
-/// Whether an embedded workflow folder belongs to the machine (home or pack) or a repository.
+fn load_ordinary_definition(
+    path: &Path,
+    name: &str,
+    read_text: impl FnOnce(&Path) -> TextRead,
+    check_collision: impl FnOnce() -> Result<(), DefinitionErr>,
+    non_home_env_tier: Option<&str>,
+    pack: Option<PackName>,
+    workflow: Option<String>,
+) -> Result<Definition, DefinitionErr> {
+    check_definition_name(path, name)?;
+    check_collision()?;
+    let text = read_text(path).map_err(|error| DefinitionErr::new(path, error.to_string()))?;
+    let (yaml, body) = frontmatter::split(path, &text)?;
+    if let Some(tier) = non_home_env_tier {
+        refuse_non_home_env(path, yaml, tier)?;
+    }
+    let fm: AgentFrontmatter = frontmatter::parse(path, yaml)?;
+    fm.check_plus()
+        .map_err(|message| DefinitionErr::new(path, message))?;
+    frontmatter::description(path, fm.description.as_deref())?;
+    refuse_embedded_frontmatter(path, &fm)?;
+    Ok(Definition {
+        path: path.to_owned(),
+        pack,
+        workflow,
+        body: body.trim().to_owned(),
+        frontmatter: fm,
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum EmbeddedScope {
     Machine,
     Repo,
 }
 
-/// Target namespaces and claim table for loading one workflow folder's embedded definitions.
 struct EmbeddedFolderTarget<'a> {
-    validate_teams: &'a TeamsConfig,
     agents: &'a mut Namespace,
     subagents: &'a mut Namespace,
     names: &'a mut BTreeMap<String, PathBuf>,
@@ -1473,17 +1495,7 @@ fn load_embedded_workflow_folder(
                 });
                 continue;
             }
-            #[derive(serde::Deserialize)]
-            struct FrontmatterName {
-                name: Option<String>,
-            }
-            let bare_name = read_text(&path)
-                .ok()
-                .and_then(|text| {
-                    let (yaml, _) = frontmatter::split(&path, &text).ok()?;
-                    frontmatter::from_yaml::<FrontmatterName>(yaml).ok()?.name
-                })
-                .unwrap_or(stem);
+            let bare_name = frontmatter::probe_name(&path, read_text, stem);
             let stored_key = format!("{workflow}~{bare_name}");
             let mut previous_path = None;
             let result = (|| {
@@ -1497,39 +1509,31 @@ fn load_embedded_workflow_folder(
                         ),
                     ));
                 }
-                check_definition_name(&path, &bare_name, target.validate_teams)?;
-                if let Some(previous) = target.names.get(&stored_key) {
-                    previous_path = Some(previous.clone());
-                    return Err(DefinitionErr::new(
-                        &path,
-                        format!(
-                            "definition '{bare_name}' in workflow '{workflow}' is declared by \
-                             both {} and {}",
-                            previous.display(),
-                            path.display()
-                        ),
-                    ));
-                }
-                target.names.insert(stored_key.clone(), path.clone());
-                let text = read_text(&path)
-                    .map_err(|error| DefinitionErr::new(&path, error.to_string()))?;
-                let (yaml, body) = frontmatter::split(&path, &text)?;
-                refuse_non_home_env(&path, yaml, "workflow-embedded")?;
-                let fm: AgentFrontmatter = frontmatter::parse(&path, yaml)?;
-                fm.check_plus()
-                    .map_err(|message| DefinitionErr::new(&path, message))?;
-                frontmatter::description(&path, fm.description.as_deref())?;
-                refuse_embedded_frontmatter(&path, &fm)?;
-                tree.definitions.insert(
-                    stored_key.clone(),
-                    Definition {
-                        path: path.clone(),
-                        pack: None,
-                        workflow: Some(workflow.to_owned()),
-                        body: body.trim().to_owned(),
-                        frontmatter: fm,
+                let definition = load_ordinary_definition(
+                    &path,
+                    &bare_name,
+                    read_text,
+                    || {
+                        if let Some(previous) = target.names.get(&stored_key) {
+                            previous_path = Some(previous.clone());
+                            return Err(DefinitionErr::new(
+                                &path,
+                                format!(
+                                    "definition '{bare_name}' in workflow '{workflow}' is \
+                                     declared by both {} and {}",
+                                    previous.display(),
+                                    path.display()
+                                ),
+                            ));
+                        }
+                        target.names.insert(stored_key.clone(), path.clone());
+                        Ok(())
                     },
-                );
+                    Some("workflow-embedded"),
+                    None,
+                    Some(workflow.to_owned()),
+                )?;
+                tree.definitions.insert(stored_key.clone(), definition);
                 Ok(())
             })();
             if let Err(error) = result {
@@ -1566,10 +1570,8 @@ fn load_embedded_workflows(
             return;
         }
     };
-    let validate_teams = super::AgentsConfig::default().teams;
     let read_text = |path: &Path| catalog.read_text(path);
     let mut target = EmbeddedFolderTarget {
-        validate_teams: &validate_teams,
         agents,
         subagents,
         names,
@@ -1760,42 +1762,38 @@ fn load_resolved(
                 .chain(qualified)
                 .collect();
             let result = (|| {
-                if kind_base.is_some()
-                    && let Some(previous) = base_paths.insert(name.clone(), path.clone())
-                {
-                    bases.remove(name);
-                    pending.retain(|base| base.keys[0] != *name);
-                    loaded
-                        .failed
-                        .entry(name.clone())
-                        .or_default()
-                        .insert(previous.clone());
-                    return Err(DefinitionErr::new(
-                        path,
-                        format!(
-                            "harness base for {name} is declared by both {} and {}; keep one",
-                            previous.display(),
-                            path.display()
-                        ),
-                    ));
-                }
-                if let Some(definition) = kind_base
-                    && !definition.spec().launch.takes_system_prompt()
-                {
-                    return Err(DefinitionErr::new(
-                        path,
-                        format!(
-                            "{name} takes no system prompt, so this harness base can never reach a \
-                             launch; delete {}",
-                            path.display()
-                        ),
-                    ));
-                }
-                let text = catalog
-                    .read_text(path)
-                    .map_err(|error| DefinitionErr::new(path, error.to_string()))?;
-                let (yaml, body) = frontmatter::split(path, &text)?;
                 if let Some(definition) = kind_base {
+                    if let Some(previous) = base_paths.insert(name.clone(), path.clone()) {
+                        bases.remove(name);
+                        pending.retain(|base| base.keys[0] != *name);
+                        loaded
+                            .failed
+                            .entry(name.clone())
+                            .or_default()
+                            .insert(previous.clone());
+                        return Err(DefinitionErr::new(
+                            path,
+                            format!(
+                                "harness base for {name} is declared by both {} and {}; keep one",
+                                previous.display(),
+                                path.display()
+                            ),
+                        ));
+                    }
+                    if !definition.spec().launch.takes_system_prompt() {
+                        return Err(DefinitionErr::new(
+                            path,
+                            format!(
+                                "{name} takes no system prompt, so this harness base can never \
+                                 reach a launch; delete {}",
+                                path.display()
+                            ),
+                        ));
+                    }
+                    let text = catalog
+                        .read_text(path)
+                        .map_err(|error| DefinitionErr::new(path, error.to_string()))?;
+                    let (yaml, body) = frontmatter::split(path, &text)?;
                     let base_load = BaseLoad {
                         home: agents_home,
                         skills: &catalog,
@@ -1818,42 +1816,36 @@ fn load_resolved(
                     });
                     return Ok(());
                 }
-                let validate_teams = super::AgentsConfig::default().teams;
-                check_definition_name(path, name, &validate_teams)?;
-                for key in &keys {
-                    if let Some(previous) = names.get(key) {
-                        tree.failed.insert(key.clone());
-                        loaded
-                            .failed
-                            .entry(key.clone())
-                            .or_default()
-                            .insert(previous.clone());
-                        return Err(DefinitionErr::new(
-                            path,
-                            format!(
-                                "definition '{name}' is declared by both {} and {}",
-                                previous.display(),
-                                path.display()
-                            ),
-                        ));
-                    }
-                    names.insert(key.clone(), path.clone());
-                }
-                if item.pack.is_some() {
-                    refuse_non_home_env(path, yaml, "pack")?;
-                }
-                let fm: AgentFrontmatter = frontmatter::parse(path, yaml)?;
-                fm.check_plus()
-                    .map_err(|message| DefinitionErr::new(path, message))?;
-                frontmatter::description(path, fm.description.as_deref())?;
-                refuse_embedded_frontmatter(path, &fm)?;
-                let definition = Definition {
-                    path: path.clone(),
-                    pack: item.pack.clone(),
-                    workflow: None,
-                    body: body.trim().to_owned(),
-                    frontmatter: fm,
-                };
+                let definition = load_ordinary_definition(
+                    path,
+                    name,
+                    |p| catalog.read_text(p),
+                    || {
+                        for key in &keys {
+                            if let Some(previous) = names.get(key) {
+                                tree.failed.insert(key.clone());
+                                loaded
+                                    .failed
+                                    .entry(key.clone())
+                                    .or_default()
+                                    .insert(previous.clone());
+                                return Err(DefinitionErr::new(
+                                    path,
+                                    format!(
+                                        "definition '{name}' is declared by both {} and {}",
+                                        previous.display(),
+                                        path.display()
+                                    ),
+                                ));
+                            }
+                            names.insert(key.clone(), path.clone());
+                        }
+                        Ok(())
+                    },
+                    item.pack.is_some().then_some("pack"),
+                    item.pack.clone(),
+                    None,
+                )?;
                 for key in &keys {
                     tree.definitions.insert(key.clone(), definition.clone());
                 }

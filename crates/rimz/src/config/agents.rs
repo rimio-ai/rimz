@@ -593,9 +593,6 @@ impl ProfilesConfig {
             .filter(|(name, _)| matches!(split_profile_key(name), ProfileKey::Machine(_)))
     }
 
-    /// Doorway-reachable rows as `(display_name, stored_key, profile)`: repository `~<name>` rows
-    /// overlay shared machine rows of the same bare name, failed repository rows hide shadowed
-    /// machine rows, and workflow-embedded `<workflow>~<name>` rows stay hidden.
     pub fn doorway(&self) -> Vec<(&str, &str, &Profile)> {
         let mut rows = BTreeMap::new();
         for (key, profile) in self.nameable() {
@@ -706,37 +703,22 @@ pub(in crate::config) fn is_safe_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
-/// The tier and bare name of a stored profile key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProfileKey<'a> {
-    /// A repository Markdown definition (`~<name>`) or repository team seat (`~<team>.<role>`).
     Repo(&'a str),
-    /// A workflow-embedded definition (`<workflow>~<name>`).
     Workflow { workflow: &'a str, name: &'a str },
-    /// A shared machine definition (home, pack, or built-in).
     Machine(&'a str),
 }
 
-/// Who is resolving a bare profile or subagent name, which fixes the tier search order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProfileReferrer<'a> {
-    /// A doorway user (CLI launch, task argv, subagent launch with no caller) or a repository
-    /// item (profile, subagent profile, team seat or layout cell, repo task target): repository
-    /// tier (`~<name>`), then shared machine tier (`<name>`).
     Repo,
-    /// A repository workflow `W`'s private definition or script call: `W~<name>`, then repository
-    /// tier (`~<name>`), then shared machine tier (`<name>`).
     RepoWorkflow(&'a str),
-    /// A home or pack workflow `W`'s private definition or script call: `W~<name>`, then shared
-    /// machine tier (`<name>`).
     MachineWorkflow(&'a str),
-    /// A home or pack definition: shared machine tier (`<name>`) only.
     Machine,
 }
 
 impl<'a> ProfileReferrer<'a> {
-    /// The referrer for an agent running under `(caller_profile, caller_kind)` (or a doorway user
-    /// when both are `None`), given whether a workflow name belongs to the repository.
     pub(crate) fn for_caller(
         caller_profile: Option<&'a str>,
         caller_kind: Option<&str>,
@@ -754,7 +736,6 @@ impl<'a> ProfileReferrer<'a> {
         }
     }
 
-    /// The referrer for workflow `workflow`'s script calls or private definitions.
     pub(crate) fn for_workflow(workflow: &'a str, is_repo_workflow: impl Fn(&str) -> bool) -> Self {
         if is_repo_workflow(workflow) {
             Self::RepoWorkflow(workflow)
@@ -763,7 +744,6 @@ impl<'a> ProfileReferrer<'a> {
         }
     }
 
-    /// The referrer and bare name of a definition stored under `key`.
     pub(crate) fn for_definition(
         key: &'a str,
         is_repo_workflow: impl Fn(&str) -> bool,
@@ -778,13 +758,10 @@ impl<'a> ProfileReferrer<'a> {
     }
 }
 
-/// The repo-qualified stored key for bare name `bare` (`~<name>` or `~<team>.<role>`).
 pub(crate) fn repo_profile_key(bare: &str) -> String {
     format!("~{bare}")
 }
 
-/// Splits a repository stored profile key `~<name>` or repository team seat key `~<team>.<role>`
-/// into its bare form.
 pub(crate) fn split_repo_profile(name: &str) -> Option<&str> {
     let bare = name.strip_prefix('~')?;
     if is_safe_name(bare) {
@@ -794,7 +771,6 @@ pub(crate) fn split_repo_profile(name: &str) -> Option<&str> {
     (is_safe_name(team) && is_safe_name(role)).then_some(bare)
 }
 
-/// Classifies a stored profile key into repository, workflow-embedded, or shared machine tier.
 pub(crate) fn split_profile_key(name: &str) -> ProfileKey<'_> {
     if let Some(bare) = split_repo_profile(name) {
         ProfileKey::Repo(bare)
@@ -824,8 +800,6 @@ pub fn display_profile_name(name: &str) -> &str {
     }
 }
 
-/// The public form of a profile key: strips the internal leading `~` from a repository key while
-/// keeping workflow-embedded `<workflow>~<name>` and shared machine names as written.
 pub fn public_profile_name(name: &str) -> &str {
     split_repo_profile(name).unwrap_or(name)
 }
@@ -835,9 +809,6 @@ fn is_safe_seat_name(name: &str) -> bool {
         .is_some_and(|(team, role)| is_safe_name(team) && is_safe_name(role))
 }
 
-/// The single owner of the referrer lookup rule: resolves a bare profile, subagent, or
-/// `<team>.<role>` seat name to the first claimed tier key permitted for `referrer`, or leaves
-/// `bare` unchanged (bare machine name, `pack:name`, or already-qualified key).
 pub(crate) fn resolve_profile_name<'a>(
     referrer: ProfileReferrer<'_>,
     bare: &'a str,
@@ -883,10 +854,6 @@ pub(crate) fn resolve_profile_name<'a>(
     std::borrow::Cow::Borrowed(bare)
 }
 
-/// Qualifies bare profile tokens in launch spec `raw` (single word, `-fast`, inline `:role`, or
-/// multi-cell layout) through [`resolve_profile_name`] for `referrer` against `scope`'s table (and
-/// `agents` for `<team>.<role>` seats), preserving cell separators and leaving configured commands,
-/// `pack:name` entries, and already-qualified words intact.
 pub(crate) fn qualify_profile_spec<'a>(
     referrer: ProfileReferrer<'_>,
     scope: super::effective::ProfileScope,
@@ -911,89 +878,31 @@ pub(crate) fn qualify_profile_spec<'a>(
         };
         table.0.contains_key(key) || table.failed(key).is_some()
     };
-    let qualify_cell = |cell: &str| -> Option<String> {
-        if cell.is_empty() || cell.contains('~') {
-            return None;
-        }
-        if let std::borrow::Cow::Owned(qualified) =
-            resolve_profile_name(referrer, cell, false, claims)
-        {
-            return Some(qualified);
-        }
-        let base = cell.strip_suffix("-fast").filter(|base| !base.is_empty())?;
-        if let std::borrow::Cow::Owned(qualified) =
-            resolve_profile_name(referrer, base, false, claims)
-        {
-            return Some(format!("{qualified}-fast"));
-        }
-        None
+    let Ok(structure) = crate::harness::spec::parse_layout_structure(raw) else {
+        return std::borrow::Cow::Borrowed(raw);
     };
-    let known_cell = |token: &str| {
-        commands.0.contains_key(token)
-            || claims(token)
-            || token
-                .strip_suffix("-fast")
-                .is_some_and(|base| !base.is_empty() && claims(base))
-    };
-    let qualify_segment = |segment: &str| -> Option<String> {
-        let trimmed = segment.trim();
-        if trimmed.is_empty() || trimmed.contains('~') || commands.0.contains_key(trimmed) {
-            return None;
-        }
-        if let Some(qualified) = qualify_cell(trimmed) {
-            return Some(qualified);
-        }
-        if !known_cell(trimmed)
-            && let Some((cell, role)) = trimmed.split_once(':')
-            && let Some(qualified) = qualify_cell(cell)
-        {
-            return Some(format!("{qualified}:{role}"));
-        }
-        None
-    };
-
-    if !raw.contains([',', '+', '/']) {
-        return match qualify_segment(raw) {
-            Some(qualified) => std::borrow::Cow::Owned(qualified),
-            None => std::borrow::Cow::Borrowed(raw),
+    let raw_start = raw.as_ptr() as usize;
+    let mut out = String::new();
+    let mut cursor = 0;
+    for cell in structure.cells() {
+        let std::borrow::Cow::Owned(qualified) =
+            crate::harness::spec::qualify_cell(referrer, cell, primary, commands, claims)
+        else {
+            continue;
         };
-    }
-
-    let mut out = String::with_capacity(raw.len());
-    let mut changed = false;
-    let mut start = 0;
-    for (idx, ch) in raw.char_indices() {
-        if matches!(ch, ',' | '+' | '/') {
-            let segment = &raw[start..idx];
-            if let Some(qualified) = qualify_segment(segment) {
-                let leading = segment.len() - segment.trim_start().len();
-                let trailing = segment.len() - segment.trim_end().len();
-                out.push_str(&segment[..leading]);
-                out.push_str(&qualified);
-                out.push_str(&segment[segment.len() - trailing..]);
-                changed = true;
-            } else {
-                out.push_str(segment);
-            }
-            out.push(ch);
-            start = idx + ch.len_utf8();
+        let cell_start = cell.as_ptr() as usize - raw_start;
+        if out.is_empty() {
+            out.reserve(raw.len() + 8);
         }
-    }
-    let tail = &raw[start..];
-    if let Some(qualified) = qualify_segment(tail) {
-        let leading = tail.len() - tail.trim_start().len();
-        let trailing = tail.len() - tail.trim_end().len();
-        out.push_str(&tail[..leading]);
+        out.push_str(&raw[cursor..cell_start]);
         out.push_str(&qualified);
-        out.push_str(&tail[tail.len() - trailing..]);
-        changed = true;
-    } else {
-        out.push_str(tail);
+        cursor = cell_start + cell.len();
     }
-    if changed {
-        std::borrow::Cow::Owned(out)
-    } else {
+    if out.is_empty() {
         std::borrow::Cow::Borrowed(raw)
+    } else {
+        out.push_str(&raw[cursor..]);
+        std::borrow::Cow::Owned(out)
     }
 }
 
@@ -1625,7 +1534,6 @@ pub(crate) fn retired_project_agents_key(doc: &toml::Table) -> Option<String> {
     None
 }
 
-/// Locate retired agent keys in machine config.
 pub(crate) fn retired_agents_key(doc: &toml::Table) -> Option<String> {
     if let Some(detail) = retired_project_agents_key(doc) {
         return Some(detail);

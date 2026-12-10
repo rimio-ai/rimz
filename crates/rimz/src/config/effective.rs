@@ -1056,8 +1056,11 @@ impl LaunchAgents {
         if matches!(self.state, TrustState::Trusted | TrustState::NoConfig) {
             return Ok(());
         }
-        let claimed =
-            super::definitions::probe_repo_claimed_names(&self.project_root, &self.config_root);
+        let claimed = super::definitions::probe_repo_claimed_names(
+            &self.project_root,
+            &self.config_root,
+            commands,
+        );
         let held_md_profiles = match scope {
             ProfileScope::Agents => &claimed.agents,
             ProfileScope::Subagents => &claimed.subagents,

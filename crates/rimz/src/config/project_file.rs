@@ -216,6 +216,7 @@ pub fn project_key_notices(project_root: &Path) -> Vec<ProjectKeyNotice> {
     let claimed = super::definitions::probe_repo_claimed_names(
         project_root,
         &crate::disk::paths::rimz_home(),
+        &super::CommandsConfig::default(),
     );
     for (table, prefix, dir, names) in [
         (
