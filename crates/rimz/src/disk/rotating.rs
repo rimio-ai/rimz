@@ -326,6 +326,24 @@ mod tests {
     }
 
     #[test]
+    fn incremental_resets_when_the_rotated_generation_grows_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        let rotated = rotated_path(&path);
+        std::fs::write(&rotated, b"1\n").unwrap();
+        std::fs::write(&path, b"2\n").unwrap();
+        let mut reader = IncrementalFold::new(path.clone());
+        assert_eq!(refresh(&mut reader), [1, 2]);
+        OpenOptions::new()
+            .append(true)
+            .open(&rotated)
+            .unwrap()
+            .write_all(b"3\n")
+            .unwrap();
+        assert_eq!(refresh(&mut reader), [1, 3, 2]);
+    }
+
+    #[test]
     fn appends_jsonl_and_rotates_one_generation() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("binding.log.jsonl");

@@ -198,14 +198,35 @@ mod tests {
     }
 
     #[test]
+    fn a_winner_serves_a_value_published_before_it_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("x.lock");
+
+        let outcome = coalesce(&lock, STEP, STEPS, || Some(7u32));
+        assert!(
+            matches!(outcome, Coalesced::Shared(7)),
+            "a winner whose fresh read finds a peer publication must serve it",
+        );
+        assert!(
+            matches!(
+                coalesce::<u32>(&lock, STEP, STEPS, || None),
+                Coalesced::Produce(_)
+            ),
+            "serving a fresh value on a win must leave no lock held",
+        );
+    }
+
+    #[test]
     fn cause_aware_election_distinguishes_unavailable_from_contention() {
-        let missing = Path::new("/nonexistent-rimz-single-flight-dir/x.lock");
+        let dir = tempfile::tempdir().unwrap();
+        let missing_dir = dir.path().join("missing");
+        let missing = missing_dir.join("x.lock");
         assert!(matches!(
-            coordinate::<()>(missing, STEP, STEPS, || None),
+            coordinate::<()>(&missing, STEP, STEPS, || None),
             Coordination::Unavailable
         ));
+        assert!(!missing_dir.exists());
 
-        let dir = tempfile::tempdir().unwrap();
         let lock = dir.path().join("x.lock");
         let _guard = match coordinate::<()>(&lock, STEP, STEPS, || None) {
             Coordination::Produce(guard) => guard,
