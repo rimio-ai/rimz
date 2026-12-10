@@ -79,6 +79,6 @@ How to find the sentences a change made false.
 - [dependabot-loop.md](./contributing/dependabot-loop.md): worktree-isolated dependency repair loop.
 - [atlas.md](./contributing/atlas.md): `cargo xtask atlas` and `refactor-target.toml` schema.
 - [refactor-program.md](./contributing/refactor-program.md): whole-repository refactor passes and [refactor-ledger.md](./contributing/refactor-ledger.md) status.
-- [sidebar-screenshots.md](./contributing/sidebar-screenshots.md): sidebar scenario playback and PNG/contact-sheet/MP4 exports, plus palette fixture PNG exports.
+- [sidebar-screenshots.md](./contributing/sidebar-screenshots.md): sidebar scenario playback and PNG/contact-sheet/MP4/GIF exports, plus palette fixture PNG exports.
 - [sandbox-rooms.md](./contributing/sandbox-rooms.md): disposable rooms, agent commands, host rooms for real provider turns.
 - [sidebar-live-check.md](./contributing/sidebar-live-check.md): pre-hand-off live sidebar check, kitty-graphics captures, and `scripts/live-check/`.

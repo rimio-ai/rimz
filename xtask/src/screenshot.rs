@@ -82,6 +82,7 @@ struct SheetScreenshotOptions {
 struct ClipScreenshotOptions {
     dir: PathBuf,
     window: Option<index::TimeWindow>,
+    format: clip::ClipFormat,
     output: Option<PathBuf>,
 }
 
@@ -174,7 +175,7 @@ pub(crate) fn screenshot(root: &Path, args: &[String]) -> Result<()> {
 fn print_screenshot_help() {
     println!("cargo xtask screenshot");
     println!();
-    println!("Render sidebar ANSI captures to PNG, contact sheets, and MP4 clips.");
+    println!("Render sidebar ANSI captures to PNG, contact sheets, and MP4/GIF clips.");
     println!();
     println!("Usage:");
     println!("  cargo xtask screenshot list");
@@ -187,7 +188,9 @@ fn print_screenshot_help() {
     println!(
         "  cargo xtask screenshot sheet <dir> [--window A..B] [--every N] [--columns N] [--output PATH]"
     );
-    println!("  cargo xtask screenshot clip <dir> [--window A..B] [--output PATH]");
+    println!(
+        "  cargo xtask screenshot clip <dir> [--window A..B] [--format mp4|gif] [--output PATH]"
+    );
 }
 
 fn print_screenshot_subcommand_help(subcmd: &str) -> Result<()> {
@@ -277,10 +280,12 @@ fn print_screenshot_sheet_help() {
     reason = "xtask screenshot help text is a command stdout contract"
 )]
 fn print_screenshot_clip_help() {
-    println!("cargo xtask screenshot clip <dir> [--window A..B] [--output PATH]");
+    println!(
+        "cargo xtask screenshot clip <dir> [--window A..B] [--format mp4|gif] [--output PATH]"
+    );
     println!();
     println!(
-        "Encode a scenario-time H.264 yuv420p MP4 clip per scenario from a sidebar play --frames export."
+        "Encode a scenario-time MP4 (H.264 yuv420p, default) or looping GIF clip per scenario from a sidebar play --frames export."
     );
 }
 
@@ -380,6 +385,14 @@ fn parse_pixel_flag(value: &str) -> Result<PixelOption> {
         "auto" => Ok(PixelOption::Auto),
         "off" => Ok(PixelOption::Off),
         _ => bail!("invalid --pixel value `{value}`: use `auto` or `off`"),
+    }
+}
+
+fn parse_clip_format_flag(value: &str) -> Result<clip::ClipFormat> {
+    match value {
+        "mp4" => Ok(clip::ClipFormat::Mp4),
+        "gif" => Ok(clip::ClipFormat::Gif),
+        _ => bail!("invalid --format value `{value}`: use `mp4` or `gif`"),
     }
 }
 
@@ -499,7 +512,7 @@ fn render_clips(root: &Path, opts: &ClipScreenshotOptions) -> Result<()> {
         &scenarios,
         opts.output.as_deref(),
         "clip",
-        "mp4",
+        opts.format.ext(),
     )?;
     let mut glyphs = GlyphPrerequisiteCache::default();
     for item in planned {
@@ -508,7 +521,7 @@ fn render_clips(root: &Path, opts: &ClipScreenshotOptions) -> Result<()> {
         let frames = index::load_rendered_frames(&item.scenario_dir, selected, |grid| {
             glyphs.ensure_for_grid(grid)
         })?;
-        clip::encode_clip_mp4(root, &item.scenario_dir, &frames, &item.output)?;
+        clip::encode_clip(root, &item.scenario_dir, &frames, &item.output, opts.format)?;
         print_screenshot_path(&item.output);
     }
     Ok(())
@@ -656,7 +669,7 @@ fn cascadia_font_available() -> Result<bool> {
 
 fn screenshot_bootstrap_message(reason: &str) -> String {
     format!(
-        "{reason}\n\nInstall screenshot prerequisites:\n  mkdir -p ~/.local/share/fonts\n  sudo apt-get install -y librsvg2-bin unzip fonts-noto-core\n  tmp=\"$(mktemp -d)\"\n  curl -fsSL -o \"$tmp/cascadia.zip\" https://github.com/microsoft/cascadia-code/releases/download/v{CASCADIA_CODE_VERSION}/CascadiaCode-{CASCADIA_CODE_VERSION}.zip\n  unzip -j -o \"$tmp/cascadia.zip\" 'ttf/static/CascadiaCodeNF-*.ttf' -d ~/.local/share/fonts\n  curl -fsSL https://github.com/ryanoasis/nerd-fonts/releases/download/v{NERD_FONTS_VERSION}/JetBrainsMono.tar.xz | tar -xJ -C ~/.local/share/fonts\n  fc-cache -f\n  rsvg-convert --version\n  fc-match \"Cascadia Code NF\"\n  fc-list ':charset=2442' family\n  fc-list ':charset=29c9' family\n  # Optional, for `cargo xtask screenshot clip` (MP4 export):\n  sudo apt-get install -y ffmpeg"
+        "{reason}\n\nInstall screenshot prerequisites:\n  mkdir -p ~/.local/share/fonts\n  sudo apt-get install -y librsvg2-bin unzip fonts-noto-core\n  tmp=\"$(mktemp -d)\"\n  curl -fsSL -o \"$tmp/cascadia.zip\" https://github.com/microsoft/cascadia-code/releases/download/v{CASCADIA_CODE_VERSION}/CascadiaCode-{CASCADIA_CODE_VERSION}.zip\n  unzip -j -o \"$tmp/cascadia.zip\" 'ttf/static/CascadiaCodeNF-*.ttf' -d ~/.local/share/fonts\n  curl -fsSL https://github.com/ryanoasis/nerd-fonts/releases/download/v{NERD_FONTS_VERSION}/JetBrainsMono.tar.xz | tar -xJ -C ~/.local/share/fonts\n  fc-cache -f\n  rsvg-convert --version\n  fc-match \"Cascadia Code NF\"\n  fc-list ':charset=2442' family\n  fc-list ':charset=29c9' family\n  # Optional, for `cargo xtask screenshot clip` (MP4 and GIF export):\n  sudo apt-get install -y ffmpeg"
     )
 }
 
@@ -1008,6 +1021,7 @@ fn parse_clip_screenshot_options(args: &[String]) -> Result<ClipScreenshotOption
     let mut opts = ClipScreenshotOptions {
         dir: PathBuf::from(dir),
         window: None,
+        format: clip::ClipFormat::Mp4,
         output: None,
     };
     let mut index = 1;
@@ -1016,6 +1030,11 @@ fn parse_clip_screenshot_options(args: &[String]) -> Result<ClipScreenshotOption
             "--window" => {
                 let value = required_option_value(args, index, "--window")?;
                 opts.window = Some(index::parse_window(value)?);
+                index += 2;
+            }
+            "--format" => {
+                let value = required_option_value(args, index, "--format")?;
+                opts.format = parse_clip_format_flag(value)?;
                 index += 2;
             }
             "-o" | "--output" => {
