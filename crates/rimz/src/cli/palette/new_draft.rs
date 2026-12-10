@@ -322,16 +322,20 @@ pub(super) struct LaunchingSummary {
 }
 
 impl LaunchingSummary {
-    pub(super) fn from_draft(draft: &LaunchDraft, root_name: &str) -> Self {
+    pub(super) fn from_draft(draft: &LaunchDraft, project_root: &Path) -> Self {
         let slots = draft.slots();
+        let root_name = root_checkout_name(project_root);
         let model = slots
             .model
             .map(str::to_owned)
             .or_else(|| slots.tier.map(|tier| format!("tier {tier}")));
         let (place, short_place) = match slots.place {
-            None => (root_name.to_owned(), root_name.to_owned()),
+            None => (root_name.clone(), root_name),
             Some(DraftPlace::Worktree { name, from_trunk }) => {
                 worktree_launch_place_labels(name, from_trunk)
+            }
+            Some(DraftPlace::Cwd(path)) if same_path(path, project_root) => {
+                (root_name.clone(), root_name)
             }
             Some(DraftPlace::Cwd(path)) => cwd_launch_place_labels(path),
         };
@@ -1609,7 +1613,6 @@ fn project_where(
             }
         }
         Some(OwnedPlace::Cwd(path)) => {
-            let (display, short) = cwd_launch_place_labels(path);
             let same_as_opener = match &opener_place.place {
                 Place::Root => same_path(path, &setup.root),
                 Place::Cwd(open) => same_path(path, open),
@@ -1621,10 +1624,22 @@ fn project_where(
                     .find(|tree| tree.name == *tree_name)
                     .is_some_and(|tree| same_path(path, &tree.path)),
             };
-            let detail = if same_as_opener {
-                "current checkout"
+            let (display, short, detail) = if same_path(path, &setup.root) {
+                let root_name = root_checkout_name(&setup.root);
+                let detail = if same_as_opener {
+                    "current checkout"
+                } else {
+                    "root checkout"
+                };
+                (root_name.clone(), root_name, detail)
             } else {
-                "directory"
+                let (display, short) = cwd_launch_place_labels(path);
+                let detail = if same_as_opener {
+                    "current checkout"
+                } else {
+                    "directory"
+                };
+                (display, short, detail)
             };
             (
                 vec![
