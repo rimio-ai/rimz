@@ -42,16 +42,24 @@ pub enum LockErr {
 
 pub type Result<T> = std::result::Result<T, LockErr>;
 
+pub(super) struct LockFile(pub(super) File);
+
+impl Drop for LockFile {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Holds an exclusive advisory lock for the workspace. The lock is released
 /// when the guard is dropped (or the process exits).
 pub struct WorkspaceLock {
-    file: File,
+    file: LockFile,
     path: PathBuf,
 }
 
 /// Admission claim or lifetime hold for a workspace's room.
 pub struct RoomLock {
-    file: File,
+    file: LockFile,
     path: PathBuf,
 }
 
@@ -61,7 +69,7 @@ impl RoomLock {
         let mut file = open_lock_file(path)?;
         match acquire_file_with_timeout(&mut file, path, wait, File::try_lock) {
             Ok(()) => Ok(Some(Self {
-                file,
+                file: LockFile(file),
                 path: path.to_path_buf(),
             })),
             Err(LockErr::Timeout { .. }) => Ok(None),
@@ -75,7 +83,7 @@ impl RoomLock {
         let mut file = open_lock_file(path)?;
         acquire_file_with_timeout(&mut file, path, LOCK_TIMEOUT, File::try_lock_shared)?;
         Ok(Self {
-            file,
+            file: LockFile(file),
             path: path.to_path_buf(),
         })
     }
@@ -83,7 +91,7 @@ impl RoomLock {
     /// Downgrade admission so newborn supervisors can hold the room too.
     pub fn share(&mut self) -> Result<()> {
         acquire_file_with_timeout(
-            &mut self.file,
+            &mut self.file.0,
             &self.path,
             LOCK_TIMEOUT,
             File::try_lock_shared,
@@ -91,15 +99,9 @@ impl RoomLock {
     }
 }
 
-impl Drop for RoomLock {
-    fn drop(&mut self) {
-        let _ = self.file.unlock();
-    }
-}
-
 /// Shared, blocking append guard; excludes exclusive reads and rewrites.
 pub struct SharedAppendLock {
-    file: File,
+    _file: LockFile,
 }
 
 impl SharedAppendLock {
@@ -113,13 +115,9 @@ impl SharedAppendLock {
             path: path.to_path_buf(),
             source: io::Error::from(source),
         })?;
-        Ok(Self { file })
-    }
-}
-
-impl Drop for SharedAppendLock {
-    fn drop(&mut self) {
-        let _ = self.file.unlock();
+        Ok(Self {
+            _file: LockFile(file),
+        })
     }
 }
 
@@ -127,21 +125,11 @@ impl WorkspaceLock {
     /// Attempt acquisition, creating the lock with an exact mode despite umask.
     /// The caller prepares the parent directory.
     pub fn try_acquire_mode(path: &Path, mode: u32) -> Result<Option<Self>> {
-        let mut file = open_lock_inode(path, Some(mode)).map_err(|source| LockErr::Open {
+        let file = open_lock_inode(path, Some(mode)).map_err(|source| LockErr::Open {
             path: path.to_path_buf(),
             source,
         })?;
-        match lock_current_mode(&mut file, path, File::try_lock, Some(mode)) {
-            Ok(()) => Ok(Some(Self {
-                file,
-                path: path.to_path_buf(),
-            })),
-            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-            Err(std::fs::TryLockError::Error(source)) => Err(LockErr::Acquire {
-                path: path.to_path_buf(),
-                source,
-            }),
-        }
+        Self::try_acquire_opened(file, path, Some(mode))
     }
 
     /// Block until the lock is held, creating the lock file and its parent
@@ -153,10 +141,13 @@ impl WorkspaceLock {
 
     /// Attempt acquisition without waiting for another holder.
     pub fn try_acquire(path: &Path) -> Result<Option<Self>> {
-        let mut file = open_lock_file(path)?;
-        match try_lock_file(&mut file, path) {
+        Self::try_acquire_opened(open_lock_file(path)?, path, None)
+    }
+
+    fn try_acquire_opened(mut file: File, path: &Path, mode: Option<u32>) -> Result<Option<Self>> {
+        match lock_current_mode(&mut file, path, File::try_lock, mode) {
             Ok(()) => Ok(Some(Self {
-                file,
+                file: LockFile(file),
                 path: path.to_path_buf(),
             })),
             Err(std::fs::TryLockError::WouldBlock) => Ok(None),
@@ -172,7 +163,7 @@ impl WorkspaceLock {
         let mut file = open_lock_file(path)?;
         acquire_file_with_timeout(&mut file, path, timeout, File::try_lock)?;
         Ok(Self {
-            file,
+            file: LockFile(file),
             path: path.to_path_buf(),
         })
     }
@@ -306,15 +297,7 @@ fn open_lock_file(path: &Path) -> Result<File> {
 
 impl std::os::fd::AsFd for WorkspaceLock {
     fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
-        self.file.as_fd()
-    }
-}
-
-impl Drop for WorkspaceLock {
-    fn drop(&mut self) {
-        // Best-effort unlock; failure here is unrecoverable and would only
-        // mean the lock is released on process exit instead.
-        let _ = self.file.unlock();
+        self.file.0.as_fd()
     }
 }
 
