@@ -1153,12 +1153,14 @@ fn worktrees_order_counts_terms_and_fold_lines() {
             .all(|name| !table.contains(&format!("  {name} "))),
         "{text}"
     );
+    let above = text.split("WORKTREES").next().unwrap();
     assert!(
-        table.contains(
-            "ci and pr readings come from the room's sidebar; the loop timer alone never sees them"
+        above.contains(
+            "\n  ci and pr readings come from the room's sidebar; the loop timer alone never sees them\n"
         ),
         "{text}"
     );
+    assert!(!table.contains("ci and pr readings"), "{text}");
 }
 
 #[test]
