@@ -52,6 +52,7 @@ fn words_are_quoted_only_where_a_shell_would_change_them() {
         ("~user", "'~user'"),
         ("=ls", "'=ls'"),
         ("a==ls", "'a==ls'"),
+        ("a=b:=ls", "'a=b:=ls'"),
         ("a=b=ls", "a=b=ls"),
         ("opus[1m]", "'opus[1m]'"),
         ("a]b", "'a]b'"),
@@ -68,6 +69,7 @@ fn words_are_quoted_only_where_a_shell_would_change_them() {
         ("--prompt=-x is broken", "--prompt='-x is broken'"),
         ("--prompt=p=~/x", "--prompt='p=~/x'"),
         ("--prompt==ls", "--prompt='=ls'"),
+        ("--prompt=-x:=ls", "--prompt='-x:=ls'"),
         ("--prompt=-x\ny", "--prompt=$'-x\\ny'"),
         ("--prompt=a\rb", "--prompt=$'a\\rb'"),
     ];
@@ -770,6 +772,143 @@ fn canonical_rendering_order_quoting_and_round_trip() {
             "rendering not idempotent for `{query}`"
         );
     }
+}
+
+fn eval_command_line_in_shell(
+    shell: &Path,
+    shell_args: &[&str],
+    prelude: &str,
+    command_line: &str,
+    cwd: &Path,
+) -> Vec<String> {
+    let script = format!("{prelude}rimz() {{ printf -- '%s\\0' \"$@\"; }}\n{command_line}\n");
+    let output = std::process::Command::new(shell)
+        .args(shell_args)
+        .arg(&script)
+        .current_dir(cwd)
+        .output()
+        .unwrap_or_else(|err| panic!("failed to run {}: {err}", shell.display()));
+    assert!(
+        output.status.success(),
+        "shell {} exited {:?} on `{command_line}`\nstdout: {:?}\nstderr: {:?}",
+        shell.display(),
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert!(
+        output.stdout.ends_with(b"\0"),
+        "shell {} produced non-NUL-terminated stdout for `{command_line}`: {:?}",
+        shell.display(),
+        output.stdout,
+    );
+    output.stdout[..output.stdout.len() - 1]
+        .split(|&byte| byte == b'\0')
+        .map(|arg| {
+            String::from_utf8(arg.to_vec()).unwrap_or_else(|err| {
+                panic!(
+                    "shell {} emitted non-UTF-8 arg for `{command_line}`: {err}",
+                    shell.display()
+                )
+            })
+        })
+        .collect()
+}
+
+#[test]
+#[expect(
+    clippy::print_stderr,
+    reason = "report skipped zsh leg on hosts without zsh on PATH"
+)]
+fn command_line_round_trips_through_real_bash_and_zsh() {
+    // Seed files matching bracket globs so an unquoted `opus[1m]` or `-opus[1m]` would expand.
+    let dir = tempfile::tempdir().unwrap();
+    for trap in ["opus1", "-opus1"] {
+        std::fs::write(dir.path().join(trap), "").unwrap();
+    }
+
+    let queries: &[&str] = &[
+        // Model position: brackets, spaces, apostrophes, control chars, leading hyphens.
+        "brainstormer --model 'opus[1m]'",
+        "brainstormer --model \"my 'model' name\"",
+        "brainstormer --model $'opus\\x01a\\nline\\t\\x7f'",
+        "brainstormer --model=-value",
+        "brainstormer --model='-opus[1m]'",
+        "brainstormer --model=-x:=ls",
+        // Name position: brackets, spaces, apostrophes, control chars, leading hyphens.
+        "brainstormer -n 'opus[1m]'",
+        "brainstormer -n \"it's lead\"",
+        "brainstormer -n $'a\\tb\\rc\\x01d'",
+        "brainstormer --name=-lead",
+        "brainstormer --name=\"-lead '1'\"",
+        // Prompt position: brackets, spaces, apostrophes, control chars, leading hyphens,
+        // `MAGIC_EQUAL_SUBST` forms (`=ls`, `~/x`, `:=ls`), and leading `#`.
+        "brainstormer --prompt 'opus[1m]'",
+        "brainstormer --prompt \"it's a 'multi word' prompt\"",
+        "brainstormer --prompt $'line one\\nline two\\r\\t\\x01a\\x7f'",
+        "brainstormer --prompt=-value",
+        "brainstormer --prompt='-x is broken'",
+        "brainstormer --prompt=-x:=ls",
+        "brainstormer --prompt==ls",
+        "brainstormer --prompt=~/x",
+        "brainstormer --prompt=$'-x\\ny'",
+        "brainstormer --prompt '#auth'",
+        "brainstormer --prompt 'a=b:=ls'",
+        // Passthrough position: all value classes together.
+        "brainstormer -- 'opus[1m]' 'two words' \"it's\" $'a\\nb\\x01\\x7f' -value --flag=-value --flag=-x:=ls '=ls' 'a=b:=ls' '#note' '~/x'",
+    ];
+
+    let rendered: Vec<(&str, String, Vec<String>)> = queries
+        .iter()
+        .map(|&query| {
+            let draft = parse_ready(query);
+            (query, draft.command_line(), draft.argv())
+        })
+        .collect();
+
+    let bash = which::which("bash").expect("bash must be on PATH");
+    let bash_actual: Vec<(&str, String, Vec<String>)> = rendered
+        .iter()
+        .map(|(query, line, _)| {
+            (
+                *query,
+                line.clone(),
+                eval_command_line_in_shell(
+                    &bash,
+                    &["--norc", "--noprofile", "-c"],
+                    "",
+                    line,
+                    dir.path(),
+                ),
+            )
+        })
+        .collect();
+    assert_eq!(bash_actual, rendered, "bash round-trip mismatch");
+
+    let Ok(zsh) = which::which("zsh") else {
+        eprintln!("skipping zsh round-trip leg: `zsh` is not on PATH");
+        return;
+    };
+    let zsh_actual: Vec<(&str, String, Vec<String>)> = rendered
+        .iter()
+        .map(|(query, line, _)| {
+            (
+                *query,
+                line.clone(),
+                eval_command_line_in_shell(
+                    &zsh,
+                    &["-f", "-c"],
+                    "setopt MAGIC_EQUAL_SUBST\n",
+                    line,
+                    dir.path(),
+                ),
+            )
+        })
+        .collect();
+    assert_eq!(
+        zsh_actual, rendered,
+        "zsh MAGIC_EQUAL_SUBST round-trip mismatch"
+    );
 }
 
 struct PreviewFixture {

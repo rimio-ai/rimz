@@ -1637,8 +1637,9 @@ fn is_bare_byte(byte: u8) -> bool {
 
 /// `#` (comment) is special only as a word's first character. `=` (zsh's `=command` path) is
 /// special as a word's first character and, under zsh's `MAGIC_EQUAL_SUBST`, right after the
-/// word's first `=`, so `a==ls` is quoted. `~` is never bare because bash expands it after `=`
-/// in assignment-shaped arguments and `MAGIC_EQUAL_SUBST` expands it after any `=`.
+/// word's first `=` or any `:` following that `=`, so `a==ls`, `a=b:=ls`, and `--flag=-x:=ls` are
+/// quoted. `~` is never bare because bash expands it after `=` in assignment-shaped arguments and
+/// `MAGIC_EQUAL_SUBST` expands it after any `=`.
 fn is_bare_word(word: &str) -> bool {
     let bytes = word.as_bytes();
     let Some((&first, rest)) = bytes.split_first() else {
@@ -1646,7 +1647,7 @@ fn is_bare_word(word: &str) -> bool {
     };
     let command_after_first_equals = word
         .split_once('=')
-        .is_some_and(|(_, after)| after.starts_with('='));
+        .is_some_and(|(_, after)| after.starts_with('=') || after.contains(":="));
     is_bare_byte(first)
         && first != b'='
         && !command_after_first_equals
@@ -1674,16 +1675,16 @@ pub(in crate::cli) fn quote_word(word: &str) -> String {
     if let Some((flag, value)) = word.split_once('=')
         && is_flag_prefix(flag)
     {
-        return format!("{flag}={}", quote_value(value));
+        return format!("{flag}={}", quote_value(value, true));
     }
-    quote_value(word)
+    quote_value(word, false)
 }
 
-fn quote_value(value: &str) -> String {
+fn quote_value(value: &str, after_equals: bool) -> String {
     if value.is_empty() {
         return "''".to_owned();
     }
-    if is_bare_word(value) {
+    if is_bare_word(value) && !(after_equals && value.contains(":=")) {
         return value.to_owned();
     }
     if value.bytes().any(|byte| byte.is_ascii_control()) {
