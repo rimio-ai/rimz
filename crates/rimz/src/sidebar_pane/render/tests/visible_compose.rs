@@ -74,6 +74,7 @@ fn fleet(count: usize) -> SidebarSnapshot {
                 warm_until: Some(fixed_now() + Duration::from_secs(1)),
                 rewarm_cost_usd: None,
                 recorded: false,
+                assumed: false,
             });
         }
     }

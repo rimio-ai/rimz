@@ -515,6 +515,7 @@ fn add_fleet_fixture(snapshot: &mut SidebarSnapshot, now: jiff::Timestamp) {
             warm_until: None,
             rewarm_cost_usd: None,
             recorded: false,
+            assumed: false,
         });
     }
     let pi = agent_row(

@@ -86,6 +86,7 @@ fn displayed_idle_origin_at_rest_is_the_cache_request_and_in_flight_own_activity
             warm_until: None,
             rewarm_cost_usd: None,
             recorded: false,
+            assumed: false,
         });
         assert_eq!(row.idle_since(), expected, "{status:?} request {request:?}");
         assert_eq!(agent_idle_since(&state, Some(&row)), expected);
@@ -150,6 +151,7 @@ fn delegated_wait_keeps_parent_own_idle_origin() {
             warm_until: None,
             rewarm_cost_usd: None,
             recorded: false,
+            assumed: false,
         });
         assert_eq!(
             parent_row.idle_since(),

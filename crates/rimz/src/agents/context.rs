@@ -56,7 +56,8 @@ impl SignIn {
 
 /// A prompt cache's static lifetime, as an adapter declares it or `[harness.prompt_cache_ttl]`
 /// sets it. Only [`Self::For`] gives RimZ a clock to time pings, idle compaction, hand-off
-/// withdrawal, and the card against.
+/// withdrawal, and the card's countdown against. Under the other two the card alone gets a
+/// display-only assumed hour (`CacheClock::assumed`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PromptCacheLifetime {
     /// No lifetime to time against: the cache is absent, or expires on no clock RimZ can predict.

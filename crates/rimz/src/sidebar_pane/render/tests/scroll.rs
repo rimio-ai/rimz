@@ -461,6 +461,7 @@ fn assert_cache_notice_anchor(
         warm_until: Some(fixed_now() - Duration::from_secs(1)),
         rewarm_cost_usd: None,
         recorded: false,
+        assumed: false,
     });
     let mut ui = ViewState {
         scroll_offset: offset,

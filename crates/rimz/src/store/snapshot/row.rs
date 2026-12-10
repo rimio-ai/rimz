@@ -622,8 +622,10 @@ pub struct AgentCard {
     /// [`SidebarRow::own_last_activity`], never directly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own_last_activity: Option<Timestamp>,
-    /// The resolved per-agent cache clock the card's age pin reads, including
-    /// the fallback. Enrichment omits it only when no finite lifetime resolves.
+    /// The per-agent cache clock the card's age pin reads: the resolved lifetime,
+    /// fallback included, or the assumed ceiling ([`CacheClock::assumed`]) when no
+    /// finite lifetime resolves. Enrichment stamps one on each agent's card, so
+    /// only a card built without it lacks a clock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheClock>,
     /// Current children and prior-turn finished children, nested under the parent.
@@ -713,9 +715,11 @@ pub struct SidebarAwaitedAgent {
     pub description: Option<String>,
 }
 
-/// How long a card's prompt cache stays warm: the resolved agent lifetime and
-/// last request (`AgentState::last_request_at`, pings included), plus the finite maximum while
-/// keep-warm holds. A stage condition can release the hold before that maximum.
+/// How long a card's prompt cache stays warm: either the resolved agent lifetime
+/// (`assumed == false`, plus the finite maximum while keep-warm holds, which a stage
+/// condition can release early) or a display-only assumed expiry ceiling when the
+/// agent has no resolved lifetime (`assumed == true`), paired with the last request
+/// (`AgentState::last_request_at`, pings included).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CacheClock {
     pub ceiling_secs: u32,
@@ -731,6 +735,12 @@ pub struct CacheClock {
     /// not the hook estimate: the card may count its last minute down in seconds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recorded: bool,
+    /// `ceiling_secs` is an assumed expiry horizon guessed for an agent with no
+    /// resolved prompt-cache lifetime. Display-only: only the sidebar card
+    /// renderer may read it; automation reads
+    /// [`HarnessConfig::prompt_cache_lifetime`](crate::config::HarnessConfig::prompt_cache_lifetime).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub assumed: bool,
 }
 
 impl Default for AgentCard {

@@ -302,6 +302,7 @@ fn stale_age_wears_the_cache_clock_tone() {
         warm_until: None,
         rewarm_cost_usd: None,
         recorded: false,
+        assumed: false,
     };
     for (cache, label, expected) in [
         (
