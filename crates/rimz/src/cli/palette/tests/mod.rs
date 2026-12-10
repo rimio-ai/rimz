@@ -1870,7 +1870,6 @@ fn esc_ladder_steps_through_navigation_and_direct_close_states() {
         KeyOutcome::Close
     );
 
-    // New-mode list: Esc -> Navigating -> Close; Backspace on empty `+` returns to Cards.
     let mut new_state = launch_state(setup(), None);
     assert_eq!(
         new_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
@@ -1934,7 +1933,6 @@ fn loading_state_keeps_typed_filter_blocks_enter_and_selects_first_match_on_arri
         })
     );
 
-    // When data arrives, kept query filters and first matching profile is selected; Enter launches.
     state.set_launch_state(LaunchDataState::Ready(Box::new(setup())));
     assert_eq!(state.query, "+rev");
     assert_eq!(labels(&state), ["reviewer"]);
@@ -2272,7 +2270,6 @@ fn scattered_matches_are_excluded_in_prose_and_allowed_in_identity_fields() {
         );
     }
 
-    // Profile description is prose; name, model, and aliases are identity.
     let catalog = fixtures::fixture_catalog();
     let prof = Profile {
         name: "brainstormer".to_owned(),
@@ -2304,7 +2301,6 @@ fn scattered_matches_are_excluded_in_prose_and_allowed_in_identity_fields() {
         ProfileField::ModelAlias
     );
 
-    // Worktree label and PR meta (`PR #N`) are identity; recent fields are all identity.
     assert!(score_worktree("p46", "#stage-file", "PR #2146", "stage-file").is_some());
     assert!(score_worktree("rt", "#root", "", "main").is_some());
     let key = rimz::config::CombinationKey::new(rimz::config::CombinationFields {
@@ -2399,7 +2395,6 @@ fn navigating_footer_puts_esc_consequence_first_across_populated_and_empty_state
         footer_row(&mut cards_state, 100, 30)
     );
 
-    // New-mode navigating puts `esc close  ⏎ launch  ⇥ options  / type  j k move`.
     let mut new_state = launch_state(setup(), None);
     new_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
     assert!(
@@ -2451,7 +2446,6 @@ fn footer_fitting_cuts_prompt_then_drops_right_hints_then_middle_cuts_protecting
     let cmd = format!("$ {}", action.command_line());
     let prompt = action.split_trailing_prompt().unwrap();
 
-    // At 100 cols: cuts --prompt value first so every hint survives with 1-col right pad.
     let (fitted, hints, pad) = ui::fit_footer(
         &cmd,
         Some((&prompt.0, &prompt.1)),
@@ -2465,8 +2459,6 @@ fn footer_fitting_cuts_prompt_then_drops_right_hints_then_middle_cuts_protecting
     assert_eq!(hints, vec![("⏎", "launch"), ("esc", "back")]);
     assert_eq!(pad, 1);
 
-    // At 60 cols: drops right hint, collapses --prompt to '…', then middle-cuts cmd
-    // using the last column while protecting `⏎ launch`.
     let (fitted60, hints60, pad60) = ui::fit_footer(
         &cmd,
         Some((&prompt.0, &prompt.1)),
@@ -2480,7 +2472,6 @@ fn footer_fitting_cuts_prompt_then_drops_right_hints_then_middle_cuts_protecting
     assert_eq!(hints60, vec![("⏎", "launch")]);
     assert_eq!(pad60, 0);
 
-    // Exact 60-col fit uses the last column so the 49-col command stays uncut beside `esc back`.
     let (exact_cmd, exact_hints, exact_pad) = ui::fit_footer(
         "$ rimz agents launch brainstormer -w engine-dedup",
         None,
@@ -2612,6 +2603,25 @@ fn footer_prompt_cut_works_for_apostrophe_and_single_token_prompts() {
         60,
     );
     assert_eq!(st60, "$ rimz agents launch dev -w api --prompt 'http…'");
+
+    let eq_action = Action {
+        args: vec![
+            "agents".into(),
+            "launch".into(),
+            "brainstormer".into(),
+            "-w".into(),
+            "engine-dedup".into(),
+            format!("--prompt={apostrophe}"),
+        ],
+        effect: Effect::Launch,
+    };
+    assert_eq!(
+        eq_action.split_trailing_prompt(),
+        Some((
+            "$ rimz agents launch brainstormer -w engine-dedup --prompt=".to_owned(),
+            apostrophe.to_owned(),
+        ))
+    );
 }
 
 #[test]
@@ -2701,7 +2711,6 @@ fn header_counts_appear_only_when_list_has_two_or_more_groups() {
         "single-group PROFILES must not repeat count: {header_line:?}"
     );
 
-    // Two-group RECENT + PROFILES shows supplied counts on both headers.
     let mut with_recent = setup();
     let key = rimz::config::CombinationKey::for_profile("coder").unwrap();
     with_recent.history.pins.push(RecentRow {
@@ -3001,8 +3010,6 @@ fn recents_fold_alias_spellings_skip_shared_aliases_and_ctrl_x_forgets_all_membe
         .unwrap();
     let catalog = fixtures::fixture_catalog();
 
-    // 1. Fold `gemini-4-neon` + `neon` into one row summing counts, origins, and latest timestamp;
-    //    Ctrl-x forgets both raw member keys from `combinations.json`.
     let neon = CombinationKey::new(CombinationFields {
         profile: "brainstormer".to_owned(),
         model: Some("neon".to_owned()),
@@ -3070,7 +3077,6 @@ fn recents_fold_alias_spellings_skip_shared_aliases_and_ctrl_x_forgets_all_membe
         after.recents
     );
 
-    // 2. Shared alias across two catalog entries must not fold.
     let dir = tempfile::tempdir().unwrap();
     let paths = rimz::RuntimePaths::under(
         rimz::ids::WorkspaceId::from_project_root(dir.path()),
@@ -3137,7 +3143,6 @@ fn ctrl_s_pins_folded_key_dropping_default_equal_fields_and_toggles_unpin() {
         description: "Brainstormer".to_owned(),
     };
 
-    // Canonicalize drops model matching profile's folded model and effort/fast matching defaults.
     let redundant = CombinationKey::new(CombinationFields {
         profile: "neon".to_owned(),
         model: Some("neon".to_owned()),
@@ -3151,7 +3156,6 @@ fn ctrl_s_pins_folded_key_dropping_default_equal_fields_and_toggles_unpin() {
         CombinationKey::for_profile("neon").unwrap()
     );
 
-    // Folding alias on non-default model keeps the folded catalog name.
     let brain_alias = CombinationKey::new(CombinationFields {
         profile: "brainstormer".to_owned(),
         model: Some("gemini-4-neon".to_owned()),
@@ -3169,7 +3173,6 @@ fn ctrl_s_pins_folded_key_dropping_default_equal_fields_and_toggles_unpin() {
         brain_neon
     );
 
-    // End-to-end Ctrl-s pin + unpin on a folded recent row.
     launch_history::record(&brain_alias, LaunchOrigin::Palette, now).unwrap();
     let view = launch_history::view(now, |name| name == "brainstormer" || name == "neon").unwrap();
     let mut s = setup();
@@ -3177,7 +3180,6 @@ fn ctrl_s_pins_folded_key_dropping_default_equal_fields_and_toggles_unpin() {
     s.history = FoldedHistory::from_view(view, &catalog);
     let mut state = launch_state(s, None);
 
-    // Row 0 is the unpinned recent `brainstormer · neon · high`; Ctrl-s pins folded key.
     state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
     assert_eq!(
         state.active_notice(),
@@ -3191,7 +3193,6 @@ fn ctrl_s_pins_folded_key_dropping_default_equal_fields_and_toggles_unpin() {
     assert_eq!(pinned_view.pins.len(), 1);
     assert_eq!(pinned_view.pins[0].key, brain_neon);
 
-    // Pressing Ctrl-s again unpins it and returns it to unpinned recents with stats intact.
     state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
     assert_eq!(
         state.active_notice(),
@@ -3240,7 +3241,6 @@ fn new_query_filters_only_first_bare_word_ranks_exact_profile_and_selects_first_
         prof("foxtrot", "opus"),
         prof("golf", "opus"),
     ];
-    // 1 pin + 6 unpinned recents: unfiltered caps unpinned at 5, filtered searches all 6.
     let make_row = |profile: &str, model: Option<&str>, pinned: bool| {
         let key = CombinationKey::new(CombinationFields {
             profile: profile.to_owned(),
@@ -3266,7 +3266,6 @@ fn new_query_filters_only_first_bare_word_ranks_exact_profile_and_selects_first_
     ];
 
     let mut state = launch_state(s, None);
-    // Unfiltered: 1 pin + top 5 recents + 8 profiles = 14 entries (`foxtrot` recent capped).
     assert_eq!(state.entries().len(), 14);
     assert!(
         !state
@@ -3276,7 +3275,6 @@ fn new_query_filters_only_first_bare_word_ranks_exact_profile_and_selects_first_
         "6th unpinned recent must be capped at empty query"
     );
 
-    // Filtered: 6th unpinned recent (`foxtrot`) IS found (no 5 cap when filtering).
     state.set_query("+foxtrot".to_owned());
     assert!(
         state
@@ -3286,8 +3284,6 @@ fn new_query_filters_only_first_bare_word_ranks_exact_profile_and_selects_first_
         "filtering must include matches beyond the top 5"
     );
 
-    // Exact profile name rule: `coder` ranks `coder` above `coder-slim` in BOTH
-    // RECENT (even though `coder-slim` has higher frecency) and PROFILES.
     state.set_query("+coder".to_owned());
     let entries = state.entries();
     assert_eq!(entries[0].label, "coder · fable · high");
@@ -3295,7 +3291,6 @@ fn new_query_filters_only_first_bare_word_ranks_exact_profile_and_selects_first_
     assert_eq!(entries[2].label, "coder-slim · neon · high");
     assert_eq!(entries[3].label, "coder-slim");
 
-    // Only the first bare word filters; typing selects row 0 (the matching recent).
     state.set_query("+".to_owned());
     state.selected = 4;
     type_text(&mut state, "brain --model opus");
@@ -3308,7 +3303,6 @@ fn new_query_filters_only_first_bare_word_ranks_exact_profile_and_selects_first_
         "$ rimz agents launch brainstormer --model opus"
     );
 
-    // Leading flag leaves filter empty (all pins + top 5 recents + all profiles).
     state.set_query("+--model neon".to_owned());
     assert_eq!(state.entries().len(), 14);
 }
@@ -3352,7 +3346,6 @@ fn unreadable_history_keeps_pins_only_and_load_notice_clears_on_move() {
             text: "launch history could not be read; recents are hidden".to_owned(),
         })
     );
-    // Esc into Navigating preserves notice; moving selection clears it.
     state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
     assert!(state.active_notice().is_some());
     state.handle_key(KeyCode::Char('j'), KeyModifiers::NONE, 10);
@@ -3402,7 +3395,6 @@ fn recent_row_fits_narrow_widths_dropping_age_then_count_and_keeping_provider() 
     }];
     let mut state = launch_state(s, None);
 
-    // At 60x16 (row_w = 55): provider, count, and age all appear.
     let buf60 = fixtures::render_state_buffer(&mut state, 60, 16, true);
     let line60: String = (0..60).map(|x| buf60[(x, 3)].symbol()).collect();
     assert!(
@@ -3410,7 +3402,6 @@ fn recent_row_fits_narrow_widths_dropping_age_then_count_and_keeping_provider() 
         "60-col recent row must show provider, count, and age: {line60:?}"
     );
 
-    // At 38x10 (row_w = 33): age drops first; count and provider stay.
     let buf38 = fixtures::render_state_buffer(&mut state, 38, 10, true);
     let line38: String = (0..38).map(|x| buf38[(x, 3)].symbol()).collect();
     assert!(
@@ -3418,7 +3409,6 @@ fn recent_row_fits_narrow_widths_dropping_age_then_count_and_keeping_provider() 
         "38-col recent row must drop age first while keeping count and provider: {line38:?}"
     );
 
-    // At 32x8 (row_w = 27): count also drops; provider stays and combo truncates with `…`.
     let buf32 = fixtures::render_state_buffer(&mut state, 32, 8, true);
     let line32: String = (0..32).map(|x| buf32[(x, 3)].symbol()).collect();
     assert!(
@@ -3454,8 +3444,6 @@ fn empty_new_rest_never_calls_draft_parser_and_non_empty_rest_does() {
     }];
     let mut state = launch_state(s, None).with_draft_parser(parser);
 
-    // Empty query, bare filter word, and pasted `rimz agents launch brainstormer` all have an
-    // empty rest and must never invoke `LaunchDraft::parse`.
     for query in ["+", "+brain", "+rimz agents launch brainstormer"] {
         state.set_query(query.to_owned());
         let _ = fixtures::render_state_buffer(&mut state, 100, 30, true);
@@ -3469,7 +3457,6 @@ fn empty_new_rest_never_calls_draft_parser_and_non_empty_rest_does() {
         );
     }
 
-    // Non-empty rest invokes the parser.
     state.set_query("+brain --model neon".to_owned());
     let _ = fixtures::render_state_buffer(&mut state, 100, 30, true);
     assert!(
@@ -3506,10 +3493,8 @@ fn new_draft_merges_recent_row_with_typed_flags_and_launches_draft_argv() {
         stats: None,
     }];
 
-    // Opener checkout is worktree `feature`; recent row supplies `--model neon`.
     let mut state = launch_state(s, Some("/project-worktrees/feature"));
 
-    // 1. Typed `--effort xhigh` merges with recent row's `--model neon` and opener's `-w feature`.
     state.set_query("+brain --effort xhigh".to_owned());
     let action = state.selected_action().expect("merged launch action");
     assert_eq!(
@@ -3531,7 +3516,6 @@ fn new_draft_merges_recent_row_with_typed_flags_and_launches_draft_argv() {
         "$ rimz agents launch brainstormer --model neon --effort xhigh -w feature"
     );
 
-    // 2. Typed `--tier junior` replaces the recent row's `--model neon` (model-or-tier slot).
     state.set_query("+brain --tier junior".to_owned());
     let tier_action = state.selected_action().expect("tier action");
     assert_eq!(
@@ -3553,8 +3537,6 @@ fn new_draft_merges_recent_row_with_typed_flags_and_launches_draft_argv() {
         "tier override must show `tier junior` with `← opus`: {text}"
     );
 
-    // 3. Typed `-w docs` overrides opener checkout; positional quoted prompt & extras stay
-    //    canonical.
     state.set_query("+brain -w docs --budget 5 'fix the footer' -- --raw".to_owned());
     let full_action = state.selected_action().expect("full merged action");
     assert_eq!(
@@ -3580,7 +3562,6 @@ fn new_draft_merges_recent_row_with_typed_flags_and_launches_draft_argv() {
         "$ rimz agents launch brainstormer --model neon -w docs --budget 5 --prompt 'fix the footer' -- --raw"
     );
 
-    // 4. Pasted `rimz agents launch` prefix drops cleanly before splitting filter & rest.
     state.set_query("+rimz agents launch brainstormer --model opus".to_owned());
     let pasted = state.selected_action().expect("pasted action");
     assert_eq!(
@@ -3616,7 +3597,6 @@ fn new_draft_pending_and_errors_block_enter_with_muted_footer_and_hints() {
         state
     };
 
-    // Pending value: `--model` -> no notice, muted footer, `finish --model`, Enter inert.
     let mut state = make_state(Some(pane(1)));
     state.set_query("+brain --model".to_owned());
     assert_eq!(state.active_notice(), None);
@@ -3634,7 +3614,6 @@ fn new_draft_pending_and_errors_block_enter_with_muted_footer_and_hints() {
         "pending value footer: {footer100:?}"
     );
 
-    // Pending quote: `'open` -> no notice, muted footer, `close the quote`, Enter inert.
     state.set_query("+brain 'open".to_owned());
     assert_eq!(state.active_notice(), None);
     assert!(state.selected_action().is_none());
@@ -3644,7 +3623,6 @@ fn new_draft_pending_and_errors_block_enter_with_muted_footer_and_hints() {
         "pending quote footer: {quote_footer:?}"
     );
 
-    // Pending flag prefix (`Pending::Flag`): driven through the real `LaunchDraft::parse`.
     state.set_query("+brain --mod".to_owned());
     assert_eq!(state.active_notice(), None);
     assert!(state.selected_action().is_none());
@@ -3655,8 +3633,6 @@ fn new_draft_pending_and_errors_block_enter_with_muted_footer_and_hints() {
         "pending flag footer: {flag_footer:?}"
     );
 
-    // Unknown flag, conflict, popup refusal -> alarm notice, muted footer, `fix the flag to
-    // launch`.
     for (query, expected_substr) in [
         ("+brain --modle neon", "--modle is not a launch flag"),
         ("+brain --model neon --tier senior", "conflict: keep one"),
@@ -3676,7 +3652,6 @@ fn new_draft_pending_and_errors_block_enter_with_muted_footer_and_hints() {
         assert!(f.contains("fix the flag to launch"), "{query}: {f:?}");
     }
 
-    // Invalid `-n` agent name -> alarm notice, muted footer, `fix the name`.
     state.set_query("+brain -n 'brainstorm neon'".to_owned());
     let name_notice = state.active_notice().expect("invalid -n notice");
     assert_eq!(name_notice.tone, NoticeTone::Alarm);
@@ -3688,8 +3663,6 @@ fn new_draft_pending_and_errors_block_enter_with_muted_footer_and_hints() {
     assert!(!state.footer_command().1);
     assert!(footer_row(&mut state, 100, 30).contains("fix the name"));
 
-    // Invalid new worktree name (`-w root`, `-w root --from-trunk`, and `-w 'bad name'`) -> alarm,
-    // `fix the name`.
     let trunk_refusal = rimz::worktree::admit_fresh_name(rimz::ids::LaneName::TRUNK)
         .unwrap_err()
         .to_string();
@@ -3712,7 +3685,6 @@ fn new_draft_pending_and_errors_block_enter_with_muted_footer_and_hints() {
         );
     }
 
-    // `main` is now an ordinary worktree name when no tree of that name exists.
     for query in ["+brain -w main", "+brain -w main --from-trunk"] {
         state.set_query(query.to_owned());
         assert!(
@@ -3724,8 +3696,6 @@ fn new_draft_pending_and_errors_block_enter_with_muted_footer_and_hints() {
         assert!(state.footer_command().1, "{query}");
     }
 
-    // `--new-pane` is unavailable from a popup whether or not the opener is known -> alarm notice,
-    // muted footer, `fix the flag to launch`.
     for opener in [Some(pane(2)), None] {
         let mut pane_state = make_state(opener.clone());
         pane_state.set_query("+brain --new-pane".to_owned());
@@ -3760,7 +3730,6 @@ fn new_draft_warnings_never_block_enter_and_render_expected_text() {
     }];
     let mut state = launch_state(s, None);
 
-    // 1. Unknown model with suggestion (`neom` -> `neon`).
     state.set_query("+brain --model neom".to_owned());
     assert_eq!(
         state.active_notice(),
@@ -3773,7 +3742,6 @@ fn new_draft_warnings_never_block_enter_and_render_expected_text() {
     assert!(state.selected_action().is_some());
     assert!(state.footer_command().1);
 
-    // 2. Unknown model without close suggestion.
     state.set_query("+brain --model zzzzz-custom-99".to_owned());
     assert_eq!(
         state.active_notice(),
@@ -3785,7 +3753,6 @@ fn new_draft_warnings_never_block_enter_and_render_expected_text() {
     );
     assert!(state.selected_action().is_some());
 
-    // 3. Authoritative effort miss (`carbon` takes low, medium, high; `xhigh` may be refused).
     state.set_query("+brain --model carbon --effort xhigh".to_owned());
     assert_eq!(
         state.active_notice(),
@@ -3799,7 +3766,6 @@ fn new_draft_warnings_never_block_enter_and_render_expected_text() {
         KeyOutcome::Activate
     );
 
-    // 4. `max` lowered (`neon` lowers `max` to `xhigh`).
     state.set_query("+brain --model neon --effort max".to_owned());
     assert_eq!(
         state.active_notice(),
@@ -3810,7 +3776,6 @@ fn new_draft_warnings_never_block_enter_and_render_expected_text() {
     );
     assert!(state.selected_action().is_some());
 
-    // 5. `EffortAuthority::None` with explicit `--effort`.
     state.set_query("+brain --model gemini-pro-orchestrator --effort high".to_owned());
     assert_eq!(
         state.active_notice(),
@@ -3821,12 +3786,10 @@ fn new_draft_warnings_never_block_enter_and_render_expected_text() {
     );
     assert!(state.selected_action().is_some());
 
-    // 6. Unchecked effort on Claude (`ultra`): NO warning.
     state.set_query("+brain --effort ultra".to_owned());
     assert_eq!(state.active_notice(), None);
     assert!(state.selected_action().is_some());
 
-    // 7. `--fast` on provider without fast (`antigravity`).
     state.set_query("+brain --model neon --fast".to_owned());
     assert_eq!(
         state.active_notice(),
@@ -3884,7 +3847,6 @@ fn ctrl_s_pins_typed_combination_on_profile_row_and_ignores_blocked_draft() {
     s.history = FoldedHistory::from_view(view, &catalog);
     let mut state = launch_state(s, None);
 
-    // Type `brain --model neon`, move down to the profile row (index 1), and press Ctrl-s.
     type_text(&mut state, "brain --model neon");
     state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
     let entries = state.entries();
@@ -3920,7 +3882,6 @@ fn ctrl_s_pins_typed_combination_on_profile_row_and_ignores_blocked_draft() {
         brain_neon
     );
 
-    // Blocked/pending draft: Ctrl-s is a no-op and does not mutate pins.
     state.set_query("+brain --model".to_owned());
     state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
     assert_eq!(state.launch_setup().unwrap().history.pins.len(), 1);
@@ -3943,7 +3904,15 @@ fn seed_new_worktree_places_cursor_before_flags_so_typing_filters_in_front() {
     );
     assert_eq!(state.footer(), "$ rimz agents launch coder -w --from-trunk");
 
-    // Typing `rev` inserts before ` -w --from-trunk` and filters profiles to `reviewer`.
+    state.handle_key(KeyCode::Backspace, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.mode(),
+        Mode::New,
+        "backspace right after '+' must keep New mode while flags follow"
+    );
+    assert_eq!(state.query, "+ -w --from-trunk");
+    assert_eq!(state.cursor, 1);
+
     type_text(&mut state, "rev");
     let buf_after = fixtures::render_state_buffer(&mut state, 60, 16, true);
     let input_after: String = (0..60).map(|x| buf_after[(x, 1)].symbol()).collect();
@@ -3982,7 +3951,6 @@ fn effort_preview_runs_off_draw_path_at_most_one_in_flight_and_latest_wins() {
     let mut state = launch_state(s, None);
     state.set_query("+brain --model neon".to_owned());
 
-    // 1. Drawing never runs preview; effort falls back to catalog default (`high`) in muted tone.
     let buf_pending = fixtures::render_state_buffer(&mut state, 100, 30, false);
     let cfg = ThemeConfig::default();
     let pal = Palette::resolve(&cfg, cfg.effective_theme_mode().depth(true));
@@ -4007,7 +3975,6 @@ fn effort_preview_runs_off_draw_path_at_most_one_in_flight_and_latest_wins() {
         .preview_request_needed()
         .expect("model override without explicit --effort needs preview");
 
-    // 2. Worker holds at most 1 call in flight; rapid drafts coalesce so latest draft wins.
     let in_flight = Arc::new(AtomicUsize::new(0));
     let max_in_flight = Arc::new(AtomicUsize::new(0));
     let seen_keys = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -4043,7 +4010,6 @@ fn effort_preview_runs_off_draw_path_at_most_one_in_flight_and_latest_wins() {
         .recv_timeout(Duration::from_secs(5))
         .expect("worker enters first preview call");
 
-    // Submit three newer drafts while call 1 is blocked; drafts 2 and 3 must be dropped.
     for query in [
         "rimz agents launch brainstormer --model carbon",
         "rimz agents launch brainstormer --model astra",
@@ -4078,7 +4044,6 @@ fn effort_preview_runs_off_draw_path_at_most_one_in_flight_and_latest_wins() {
     );
     assert_eq!(executed[1], "rimz agents launch brainstormer --model fable");
 
-    // 3. Once landed, the effort row renders the previewed value (`medium`) in body style.
     let buf_ready = fixtures::render_state_buffer(&mut state, 100, 30, false);
     let ready_row = (0..buf_ready.area.height)
         .find(|&y| {
@@ -4125,7 +4090,6 @@ fn form_values_drop_mark_first_and_wrap_at_most_three_lines_with_ellipsis() {
         .iter()
         .position(|line| line.contains("prompt"))
         .expect("prompt row in details");
-    // Prompt value wraps under the value col for at most 3 lines, ending with `…`.
     assert!(
         details_lines[prompt_idx + 2].ends_with('…'),
         "3rd wrapped line must end with ellipsis: {:?}",
@@ -4137,7 +4101,6 @@ fn form_values_drop_mark_first_and_wrap_at_most_three_lines_with_ellipsis() {
         &details_lines[prompt_idx..prompt_idx + 4]
     );
 
-    // Long `where` path drops `← project` rather than crowding or breaking the mark.
     state.set_query("+brain --cwd /home/example/workspace/very-long-checkout-path".to_owned());
     let buf_where = fixtures::render_state_buffer(&mut state, 100, 30, true);
     let where_text = fixtures::buffer_text(&buf_where);
@@ -4150,12 +4113,36 @@ fn form_values_drop_mark_first_and_wrap_at_most_three_lines_with_ellipsis() {
             && where_text.contains("long-checkout-path"),
         "wrapped where value must remain visible across lines: {where_text}"
     );
+
+    state.set_query("+brain --model gemini-pro-orchestrator".to_owned());
+    let buf_model = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let model_lines: Vec<String> = (0..buf_model.area.height)
+        .map(|y| {
+            (59..100)
+                .map(|x| buf_model[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect();
+    let model_idx = model_lines
+        .iter()
+        .position(|line| line.contains("model"))
+        .expect("model row in details");
+    assert!(
+        !model_lines[model_idx].ends_with('→'),
+        "provider arrow must not orphan at the end of line 1: {:?}",
+        &model_lines[model_idx..model_idx + 2]
+    );
+    assert!(
+        model_lines[model_idx + 1].contains("→ antigravity"),
+        "wrapped provider switch must keep arrow and provider together: {:?}",
+        &model_lines[model_idx..model_idx + 2]
+    );
 }
 
 #[test]
 fn footer_narrow_cut_keeps_command_verb_and_cuts_end_of_target() {
-    // 32x8 Commands target: keep `$ rimz agents restart`, cut end of `@level-kernel#root`,
-    // and protect `⏎ run` at the 24-column command floor.
     let (cmd, hints, pad) = ui::fit_footer(
         "$ rimz agents restart @level-kernel#root",
         None,
@@ -4166,7 +4153,6 @@ fn footer_narrow_cut_keeps_command_verb_and_cuts_end_of_target() {
     assert_eq!(hints, vec![("⏎", "run")]);
     assert_eq!(pad, 0);
 
-    // 32x8 Agents target: keep `$ rimz pane focus`, cut end of target.
     let (focus_cmd, focus_hints, _) = ui::fit_footer(
         "$ rimz pane focus @level-kernel#root",
         None,
@@ -4176,7 +4162,6 @@ fn footer_narrow_cut_keeps_command_verb_and_cuts_end_of_target() {
     assert_eq!(focus_cmd, "$ rimz pane focus @level-kerne…");
     assert!(focus_hints.is_empty());
 
-    // 32x8 single-arg launch: keep `$ rimz agents launch`, cut end of profile name.
     let (launch_cmd, _, _) = ui::fit_footer(
         "$ rimz agents launch brainstormer",
         None,
@@ -4185,7 +4170,6 @@ fn footer_narrow_cut_keeps_command_verb_and_cuts_end_of_target() {
     );
     assert_eq!(launch_cmd, "$ rimz agents launch brainstor…");
 
-    // 60x16 multi-flag launch with blocked hint keeps middle cut so trailing flags remain visible.
     let (flags_cmd, flags_hints, _) = ui::fit_footer(
         "$ rimz agents launch brainstormer --modle neon",
         None,
@@ -4230,7 +4214,6 @@ fn launching_state_ignores_every_key_except_ctrl_c_and_renders_spinner_and_elaps
     state.begin_launch(summary);
     assert!(state.is_launching());
 
-    // Enter, Esc, movement, editing, Tab, Ctrl-s, Ctrl-x are all ignored while launching.
     for (code, mods) in [
         (KeyCode::Enter, KeyModifiers::NONE),
         (KeyCode::Esc, KeyModifiers::NONE),
@@ -4254,7 +4237,6 @@ fn launching_state_ignores_every_key_except_ctrl_c_and_renders_spinner_and_elaps
     assert_eq!(state.query, query_before);
     assert_eq!(state.selected, selected_before);
 
-    // Below 2 s: spinner visible, elapsed omitted, input cursor hidden.
     state.tick_launch(Duration::from_millis(1900), 1);
     let buf_early = fixtures::render_state_buffer(&mut state, 100, 30, true);
     let input_line: String = (0..100).map(|x| buf_early[(x, 1)].symbol()).collect();
@@ -4273,7 +4255,6 @@ fn launching_state_ignores_every_key_except_ctrl_c_and_renders_spinner_and_elaps
         "elapsed must not show before 2s: {footer_early:?}"
     );
 
-    // At 4 s: elapsed appears on the right; narrow 60x16 falls back to short place.
     state.tick_launch(Duration::from_secs(4), 0);
     let footer_100 = footer_row(&mut state, 100, 30);
     assert!(
@@ -4288,7 +4269,6 @@ fn launching_state_ignores_every_key_except_ctrl_c_and_renders_spinner_and_elaps
         "60-col launching footer at 4s: {footer_60:?}"
     );
 
-    // Only Ctrl-c closes while launching.
     assert_eq!(
         state.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL, 10),
         KeyOutcome::Close
@@ -4297,8 +4277,6 @@ fn launching_state_ignores_every_key_except_ctrl_c_and_renders_spinner_and_elaps
 
 #[test]
 fn failure_stderr_parser_and_failed_state_persistence_follow_ruling_4() {
-    // 1. Warning blocks before column-0 `error:` never become the notice; last column-0 `error:`
-    // wins; indented `  error:` is not column-0.
     let stderr_with_warnings = "\
 rimz: warning: the room root and current Git root differ
   room root: /workspace/main
@@ -4315,8 +4293,6 @@ error: worktree `stage-file` has work in progress; launch fresh with `rimz agent
         "worktree `stage-file` has work in progress; launch fresh with `rimz agents brainstormer -w stage-file --existing`"
     );
 
-    // 2. Without column-0 `error:`, warning blocks + continuations are skipped; first remaining
-    // non-empty line wins.
     let stderr_no_error_prefix = "\
 rimz: warning: something minor
   continuation line
@@ -4327,15 +4303,12 @@ fatal: git worktree add failed
         "fatal: git worktree add failed"
     );
 
-    // 3. Warning-only or empty stderr falls back to `exit N`.
     assert_eq!(
         extract_failure_notice(Some(1), "warning: only a warning\n  with detail\n"),
         "exit 1"
     );
     assert_eq!(extract_failure_notice(Some(2), "   \n\n"), "exit 2");
 
-    // 4. Failed state stays across query edits, yields to parse error while broken, clears when
-    // selection moves or a launch starts, and offers `⏎ retry`.
     let mut state = launch_state(setup(), Some("/project"));
     let summary = state.current_launch_summary().unwrap();
     state.begin_launch(summary);
@@ -4359,8 +4332,6 @@ fatal: git worktree add failed
         "failed footer hints: {failed_footer:?}"
     );
 
-    // Editing flags keeps the failed state; a parse error temporarily takes the notice line and
-    // the failure notice returns once the flag is fixed.
     type_text(&mut state, " --modle neon");
     let err_notice = state.active_notice().expect("parse error takes notice");
     assert!(err_notice.text.contains("--modle"), "{err_notice:?}");
@@ -4378,12 +4349,10 @@ fatal: git worktree add failed
         KeyOutcome::Activate
     );
 
-    // Moving selection to another row clears the failed state.
     state.move_selection(1);
     assert!(state.launch_failure().is_none());
     assert_eq!(state.active_notice(), None);
 
-    // Spawn error lands in the same Failed state with `launch failed: <error>`.
     let summary2 = state.current_launch_summary().unwrap();
     state.begin_launch(summary2);
     state.finish_launch(LaunchChildOutcome::SpawnError(
@@ -4401,7 +4370,6 @@ fatal: git worktree add failed
 
 #[test]
 fn repeat_drops_agent_name_and_named_from_trunk_while_preserving_other_flags() {
-    // All `-n` / `--name` spellings drop; prompt and passthrough stay untouched.
     for recorded in [
         vec![
             "agents",
@@ -4464,7 +4432,6 @@ fn repeat_drops_agent_name_and_named_from_trunk_while_preserving_other_flags() {
         assert_eq!(replay.query, "+brainstormer --model neon -w stage-file");
     }
 
-    // Named new worktree (`-w NAME --from-trunk`) drops `--from-trunk` so it re-enters the tree.
     let named_wt: Vec<String> = [
         "agents",
         "launch",
@@ -4500,7 +4467,6 @@ fn repeat_drops_agent_name_and_named_from_trunk_while_preserving_other_flags() {
         ]
     );
 
-    // Unnamed new worktree (`-w --from-trunk`) keeps `--from-trunk` to generate a fresh tree.
     let unnamed_wt: Vec<String> = [
         "agents",
         "launch",
@@ -4565,9 +4531,24 @@ fn launch_command_strips_pane_vars_even_for_new_pane() {
 #[cfg(unix)]
 #[test]
 fn detached_launch_child_captures_stderr_isolates_pgid_and_survives_drop_under_large_output() {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::os::unix::fs::MetadataExt;
     use std::time::{Duration, Instant};
 
-    // 1. Failing child: stdin is /dev/null (not a TTY), stdout dropped, stderr captured whole.
+    let mut capture = create_stderr_capture_file().expect("create stderr capture file");
+    assert_eq!(
+        capture.metadata().expect("capture metadata").nlink(),
+        0,
+        "stderr capture file must be unlinked immediately on Unix"
+    );
+    capture.write_all(b"boom").expect("write capture");
+    capture.seek(SeekFrom::Start(0)).expect("seek capture");
+    let mut roundtrip = String::new();
+    capture
+        .read_to_string(&mut roundtrip)
+        .expect("read capture");
+    assert_eq!(roundtrip, "boom");
+
     let mut fail_cmd = std::process::Command::new("/bin/sh");
     fail_cmd.args([
         "-c",
@@ -4595,9 +4576,6 @@ fn detached_launch_child_captures_stderr_isolates_pgid_and_survives_drop_under_l
         other => panic!("expected Failed, got {other:?}"),
     }
 
-    // 2. Ctrl-c detach simulation: drop RunningLaunch while child runs; child checks its own
-    // process group differs from parent's, writes >128 KiB to both stdout and stderr after parent
-    // drops its handles, and writes a marker file proving neither SIGPIPE nor pipe stall hit it.
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("done");
     let parent_pgid = nix::unistd::getpgrp().as_raw();
@@ -4651,7 +4629,6 @@ error: room root /workspace/rimz differs from current Git root /workspace/other-
 ";
     let refusal_code = i32::from(rimz::launcher::UnattendedRefusal::EXIT_CODE);
 
-    // 1. Exit 1 with the exact refusal strings still produces Failed (no string matching).
     for stderr in [unmanaged_stderr, root_differs_stderr] {
         let mut state = launch_state(setup(), Some("/project"));
         let summary = state.current_launch_summary().unwrap();
@@ -4666,8 +4643,6 @@ error: room root /workspace/rimz differs from current Git root /workspace/other-
         assert!(notice.text.starts_with("launch failed:"), "{notice:?}");
     }
 
-    // 2. Exit 3 enters needs-an-answer with Warn notice, NEEDS AN ANSWER details block, and
-    // `⏎ answer in the terminal` footer hint — by exit code alone.
     let mut state = launch_state(setup(), Some("/project"));
     let summary = state.current_launch_summary().unwrap();
     state.begin_launch(summary);
@@ -4700,7 +4675,6 @@ error: room root /workspace/rimz differs from current Git root /workspace/other-
         "needs-an-answer typing footer: {footer:?}"
     );
 
-    // Navigating mode puts `esc close` first while keeping `⏎ answer in the terminal`.
     state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
     let nav_footer = footer_row(&mut state, 100, 30);
     assert!(
@@ -4709,8 +4683,6 @@ error: room root /workspace/rimz differs from current Git root /workspace/other-
     );
     state.handle_key(KeyCode::Char('/'), KeyModifiers::NONE, 10);
 
-    // Editing flags keeps needs-an-answer; a parse error temporarily takes the notice line and
-    // the needs-an-answer notice returns once the flag is fixed.
     type_text(&mut state, " --modle neon");
     let err_notice = state.active_notice().expect("parse error takes notice");
     assert_eq!(err_notice.tone, NoticeTone::Alarm);
@@ -4729,7 +4701,6 @@ error: room root /workspace/rimz differs from current Git root /workspace/other-
         KeyOutcome::Activate
     );
 
-    // Moving selection clears needs-an-answer.
     state.move_selection(1);
     assert_eq!(state.active_notice(), None);
     let after_move =
@@ -4739,8 +4710,6 @@ error: room root /workspace/rimz differs from current Git root /workspace/other-
         "moving selection must clear NEEDS AN ANSWER:\n{after_move}"
     );
 
-    // 3. Cross-repo exit 3 strips the warning preamble in the block so the `--root` sentence and
-    // `Enter runs it in this terminal so you can answer.` fit cleanly.
     let mut root_state = launch_state(setup(), Some("/project"));
     let summary = root_state.current_launch_summary().unwrap();
     root_state.begin_launch(summary);
@@ -4763,8 +4732,6 @@ error: room root /workspace/rimz differs from current Git root /workspace/other-
         "cross-repo needs-an-answer block must show --root and ending sentence:\n{root_rendered}"
     );
 
-    // 4. Exit 3 with arbitrary non-refusal text still triggers needs-an-answer (by exit code
-    //    alone).
     let mut arbitrary = launch_state(setup(), Some("/project"));
     let summary = arbitrary.current_launch_summary().unwrap();
     arbitrary.begin_launch(summary);
@@ -4784,7 +4751,6 @@ error: room root /workspace/rimz differs from current Git root /workspace/other-
 #[cfg(unix)]
 #[test]
 fn terminal_rerun_mirrors_stderr_closes_on_zero_and_returns_failed_on_nonzero() {
-    // 1. Exit 0 mirrors stderr (such as a `[y/N]` prompt or abort line) and returns Success.
     let mut ok_cmd = std::process::Command::new("/bin/sh");
     ok_cmd.args(["-c", "printf 'Confirm? [y/N] ' >&2; exit 0"]);
     let mut ok_mirror = Vec::new();
@@ -4792,7 +4758,6 @@ fn terminal_rerun_mirrors_stderr_closes_on_zero_and_returns_failed_on_nonzero() 
     assert_eq!(ok_outcome, LaunchChildOutcome::Success);
     assert_eq!(String::from_utf8_lossy(&ok_mirror), "Confirm? [y/N] ");
 
-    // 2. Non-zero exit mirrors stderr and returns Failed with ANSI-stripped captured text.
     let mut fail_cmd = std::process::Command::new("/bin/sh");
     fail_cmd.args([
         "-c",
@@ -4813,8 +4778,6 @@ fn terminal_rerun_mirrors_stderr_closes_on_zero_and_returns_failed_on_nonzero() 
         }
     );
 
-    // 3. Even exit 3 during an interactive terminal rerun maps to Failed (never loops back to
-    // NeedsAnswer).
     let mut code3_cmd = std::process::Command::new("/bin/sh");
     code3_cmd.args(["-c", "printf 'error: still non-tty\\n' >&2; exit 3"]);
     let mut code3_mirror = Vec::new();
@@ -4826,7 +4789,6 @@ fn terminal_rerun_mirrors_stderr_closes_on_zero_and_returns_failed_on_nonzero() 
         }
     );
 
-    // 4. Spawn failure returns SpawnError.
     let bad_cmd = std::process::Command::new("/nonexistent/rimz-test-binary");
     let mut bad_mirror = Vec::new();
     assert!(matches!(
@@ -4977,7 +4939,6 @@ fn tab_and_shift_tab_cycle_all_fields_wrap_and_skip_unavailable() {
     let mut state = picker_test_state(opener.clone(), FoldedHistory::default());
     type_text(&mut state, "brain");
 
-    // Full cycle on Claude profile (supports effort + fast).
     let expected = [
         "› model:",
         "› effort:",
@@ -5001,7 +4962,6 @@ fn tab_and_shift_tab_cycle_all_fields_wrap_and_skip_unavailable() {
         );
     }
 
-    // Reverse cycle from model wraps back to prompt -> name -> fast -> ...
     for crumb in ["› prompt:", "› name:", "› fast:", "› mode:", "› open:"] {
         assert_eq!(
             state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10),
@@ -5014,7 +4974,6 @@ fn tab_and_shift_tab_cycle_all_fields_wrap_and_skip_unavailable() {
         );
     }
 
-    // Shift-Tab from the list opens prompt directly.
     let mut from_list = picker_test_state(opener.clone(), FoldedHistory::default());
     type_text(&mut from_list, "brain");
     from_list.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
@@ -5023,7 +4982,6 @@ fn tab_and_shift_tab_cycle_all_fields_wrap_and_skip_unavailable() {
         "Shift-Tab from list must open prompt"
     );
 
-    // Antigravity model (`neon`) skips `fast`.
     let mut no_fast = picker_test_state(opener.clone(), FoldedHistory::default());
     type_text(&mut no_fast, "brain --model neon");
     let mut seen = Vec::new();
@@ -5042,7 +5000,6 @@ fn tab_and_shift_tab_cycle_all_fields_wrap_and_skip_unavailable() {
     );
     assert!(seen[6].contains("› prompt:"), "{seen:?}");
 
-    // Orchestrator model (`gemini-pro-orchestrator`) skips both `effort` and `fast`.
     let mut no_effort = picker_test_state(opener, FoldedHistory::default());
     type_text(&mut no_effort, "brain --model gemini-pro-orchestrator");
     no_effort.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
@@ -5061,7 +5018,6 @@ fn picker_preview_does_not_mutate_query_and_esc_or_empty_backspace_restores() {
     type_text(&mut state, "brain");
     assert_eq!(state.query, "+brain");
 
-    // Open Model picker (Typing mode), filter to `neon` so it highlights neon without taking.
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     assert_eq!(state.input_mode, InputMode::Typing);
     press_text(&mut state, "neon");
@@ -5083,7 +5039,6 @@ fn picker_preview_does_not_mutate_query_and_esc_or_empty_backspace_restores() {
         "details form must preview highlighted model with › marker:\n{rendered}"
     );
 
-    // First Esc enters picker Navigating; query still untouched, footer shows `esc cancel`.
     assert_eq!(
         state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
         KeyOutcome::Continue
@@ -5093,7 +5048,6 @@ fn picker_preview_does_not_mutate_query_and_esc_or_empty_backspace_restores() {
     assert!(input_row(&mut state, 100, 30).contains("j/k"));
     assert!(footer_row(&mut state, 60, 16).contains("esc cancel"));
 
-    // Second Esc closes picker, restores previous value, lands in list Navigating.
     assert_eq!(
         state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
         KeyOutcome::Continue
@@ -5106,7 +5060,6 @@ fn picker_preview_does_not_mutate_query_and_esc_or_empty_backspace_restores() {
         "$ rimz agents launch brainstormer"
     );
 
-    // Opening a picker from list Navigating starts in picker Navigating (j/k move at once).
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     assert_eq!(state.input_mode, InputMode::Navigating);
     state.handle_key(KeyCode::Char('j'), KeyModifiers::NONE, 10);
@@ -5123,7 +5076,6 @@ fn picker_preview_does_not_mutate_query_and_esc_or_empty_backspace_restores() {
         state.query
     );
 
-    // Backspace on non-empty filter erases; on empty filter closes and restores query.
     let saved_query = state.query.clone();
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     press_text(&mut state, "ca");
@@ -5141,7 +5093,6 @@ fn picker_preview_does_not_mutate_query_and_esc_or_empty_backspace_restores() {
     );
     assert_eq!(state.query, saved_query);
 
-    // Text fields: Esc keeps typed text and lands in list Navigating; Enter in Prompt launches.
     state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
     assert_eq!(state.input_mode, InputMode::Typing);
     press_text(&mut state, "check the diff");
@@ -5168,7 +5119,6 @@ fn picker_preview_does_not_mutate_query_and_esc_or_empty_backspace_restores() {
 fn rule_6_1_3_picks_write_and_remove_flags_preserving_every_other_byte() {
     let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
 
-    // 1. Byte preservation outside the edited slot's tokens.
     let mut messy = picker_test_state(opener.clone(), FoldedHistory::default());
     type_text(
         &mut messy,
@@ -5182,7 +5132,6 @@ fn rule_6_1_3_picks_write_and_remove_flags_preserving_every_other_byte() {
         "+brain   --budget 5   --model carbon   --   --raw-arg"
     );
 
-    // 2. Picking profile's own model on profile row removes --model.
     let mut prof_row = picker_test_state(opener.clone(), FoldedHistory::default());
     press_text(&mut prof_row, "brain --model neon");
     prof_row.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
@@ -5190,7 +5139,6 @@ fn rule_6_1_3_picks_write_and_remove_flags_preserving_every_other_byte() {
     prof_row.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
     assert_eq!(prof_row.query, "+brain");
 
-    // 3. Picking profile's own model on a recent row with different model writes --model opus.
     use rimz::config::{CombinationFields, CombinationKey};
     let mut history = FoldedHistory::default();
     let brain_neon_key = CombinationKey::new(CombinationFields {
@@ -5212,16 +5160,14 @@ fn rule_6_1_3_picks_write_and_remove_flags_preserving_every_other_byte() {
     rec_row.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
     assert_eq!(rec_row.query, "+brain --model opus");
 
-    // 4. Effort default pick removes --effort.
     let mut eff = picker_test_state(opener.clone(), FoldedHistory::default());
     press_text(&mut eff, "brain --effort xhigh");
-    eff.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // model
-    eff.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // effort
+    eff.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    eff.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     press_text(&mut eff, "high");
     eff.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
     assert_eq!(eff.query, "+brain");
 
-    // 5. No-model profile `↺ provider default` removes --model.
     let mut no_model = picker_test_state(opener.clone(), FoldedHistory::default());
     press_text(&mut no_model, "antigravity --model neon");
     no_model.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
@@ -5229,28 +5175,21 @@ fn rule_6_1_3_picks_write_and_remove_flags_preserving_every_other_byte() {
     no_model.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
     assert_eq!(no_model.query, "+antigravity");
 
-    // 6. Where, Open, Mode, Fast, Name, and positional Prompt replacement.
     let mut full = picker_test_state(opener.clone(), FoldedHistory::default());
     press_text(&mut full, "brain 'old prompt'");
-    // Model -> Effort -> Where: pick engine-dedup.
     full.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     full.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     full.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     press_text(&mut full, "engine-dedup");
-    full.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // take where -> Open
-    // Open: pick new tab, stay here (index 1, `--bg`).
+    full.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     full.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
-    full.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // take open -> Mode
-    // Mode: pick yolo.
+    full.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     press_text(&mut full, "yolo");
-    full.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // take mode -> Fast
-    // Fast: pick on.
+    full.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     press_text(&mut full, "on");
-    full.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // take fast -> Name
-    // Name: type lead-1.
+    full.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     press_text(&mut full, "lead-1");
-    full.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // take name -> Prompt
-    // Prompt starts pre-populated with "old prompt"; clear & type new.
+    full.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     full.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL, 10);
     press_text(&mut full, "new prompt");
     full.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
@@ -5275,7 +5214,6 @@ fn rule_6_1_3_picks_write_and_remove_flags_preserving_every_other_byte() {
         full.query
     );
 
-    // 7. Picking `new tab` from a typed `--new-pane` clears the refused flag.
     let mut clear_pane = picker_test_state(opener, FoldedHistory::default());
     press_text(&mut clear_pane, "brain --new-pane");
     assert!(clear_pane.selected_action().is_none());
@@ -5291,7 +5229,6 @@ fn rule_6_1_3_picks_write_and_remove_flags_preserving_every_other_byte() {
 fn rule_6_1_4_pick_removals_and_notices() {
     let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
 
-    // 1. Model pick carbon removes --effort xhigh.
     let mut eff_drop = picker_test_state(opener.clone(), FoldedHistory::default());
     press_text(&mut eff_drop, "brain --model neon --effort xhigh");
     eff_drop.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
@@ -5306,7 +5243,6 @@ fn rule_6_1_4_pick_removals_and_notices() {
         })
     );
 
-    // 2. Model pick gemini-pro-orchestrator removes --effort high.
     let mut eff_none = picker_test_state(opener.clone(), FoldedHistory::default());
     press_text(&mut eff_none, "brain --effort high");
     eff_none.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
@@ -5321,7 +5257,6 @@ fn rule_6_1_4_pick_removals_and_notices() {
         })
     );
 
-    // 3. Model pick neon removes --fast.
     let mut fast_drop = picker_test_state(opener.clone(), FoldedHistory::default());
     press_text(&mut fast_drop, "brain --fast");
     fast_drop.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
@@ -5336,7 +5271,6 @@ fn rule_6_1_4_pick_removals_and_notices() {
         })
     );
 
-    // 4. Model pick replaces --tier senior.
     let mut tier_drop = picker_test_state(opener.clone(), FoldedHistory::default());
     press_text(&mut tier_drop, "brain --tier senior");
     tier_drop.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
@@ -5351,12 +5285,11 @@ fn rule_6_1_4_pick_removals_and_notices() {
         })
     );
 
-    // 5. Where pick replaces --cwd.
     let mut cwd_drop = picker_test_state(opener, FoldedHistory::default());
     press_text(&mut cwd_drop, "brain --cwd /tmp/other");
-    cwd_drop.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // model
-    cwd_drop.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // effort
-    cwd_drop.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // where
+    cwd_drop.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    cwd_drop.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    cwd_drop.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     press_text(&mut cwd_drop, "engine-dedup");
     cwd_drop.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
     assert_eq!(cwd_drop.query, "+brain -w engine-dedup");
@@ -5374,9 +5307,9 @@ fn where_picker_uses_published_snapshot_counts_exact_match_and_worktree_validato
     let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
     let mut state = picker_test_state(opener, FoldedHistory::default());
     type_text(&mut state, "brain");
-    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // model
-    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // effort
-    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // where
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
 
     let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
     assert!(rendered.contains("AGENTS HERE"), "{rendered}");
@@ -5389,8 +5322,6 @@ fn where_picker_uses_published_snapshot_counts_exact_match_and_worktree_validato
         rendered.contains("account-facts") && rendered.contains("1 agent"),
         "{rendered}"
     );
-    // `alpha-clean` holds only a non-agent process (`sh`), so it stays in OTHER WORKTREES before
-    // `zeta-clean`.
     let engine_pos = rendered.find("engine-dedup").unwrap();
     let account_pos = rendered.find("account-facts").unwrap();
     let other_pos = rendered.find("OTHER WORKTREES").unwrap();
@@ -5399,7 +5330,6 @@ fn where_picker_uses_published_snapshot_counts_exact_match_and_worktree_validato
     assert!(engine_pos < account_pos && account_pos < other_pos);
     assert!(other_pos < alpha_pos && alpha_pos < zeta_pos);
 
-    // Valid new name shows `+ new worktree palette-m` first and selected.
     press_text(&mut state, "palette-m");
     let named = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
     assert!(named.contains("+ new worktree palette-m"), "{named}");
@@ -5408,7 +5338,6 @@ fn where_picker_uses_published_snapshot_counts_exact_match_and_worktree_validato
         "$ rimz agents launch brainstormer -w palette-m --from-trunk"
     );
 
-    // Exact match hides `+ new worktree`.
     state.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL, 10);
     press_text(&mut state, "engine-dedup");
     let exact = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
@@ -5418,7 +5347,6 @@ fn where_picker_uses_published_snapshot_counts_exact_match_and_worktree_validato
         "$ rimz agents launch brainstormer -w engine-dedup"
     );
 
-    // Invalid worktree name reuses worktree::parse_requested_name text and blocks Enter.
     state.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL, 10);
     press_text(&mut state, "palette m");
     let expected_err = rimz::worktree::parse_requested_name("palette m")
@@ -5448,7 +5376,6 @@ fn name_field_reuses_launcher_validator_and_open_picker_omits_pane_rows() {
     let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
     let mut state = picker_test_state(opener.clone(), FoldedHistory::default());
     type_text(&mut state, "brain");
-    // Prompt <- Shift-Tab, Name <- Shift-Tab.
     state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
     state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
     assert!(input_row(&mut state, 100, 30).contains("› name:"));
@@ -5466,18 +5393,15 @@ fn name_field_reuses_launcher_validator_and_open_picker_omits_pane_rows() {
     );
     assert!(!state.footer_command().1);
     assert!(footer_row(&mut state, 100, 30).contains("fix the name"));
-    // Enter is inert on invalid name.
     assert_eq!(
         state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
         KeyOutcome::Continue
     );
     assert!(input_row(&mut state, 100, 30).contains("› name:"));
-    // Esc keeps the text and returns to list Navigating.
     state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
     assert_eq!(state.input_mode, InputMode::Navigating);
     assert_eq!(state.query, "+brain -n 'brainstorm neon'");
 
-    // Open picker omits pane rows and shows muted explanation whether or not the opener is known.
     for case_opener in [opener, None] {
         let mut open_state = picker_test_state(case_opener.clone(), FoldedHistory::default());
         type_text(&mut open_state, "brain");
@@ -5511,7 +5435,6 @@ fn name_field_reuses_launcher_validator_and_open_picker_omits_pane_rows() {
 fn model_and_effort_pickers_handle_unlisted_variant_and_checked_filtering() {
     let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
 
-    // Unlisted model in Model picker shows `+ use neom as written` and `uses` notice.
     let mut unknown = picker_test_state(opener.clone(), FoldedHistory::default());
     press_text(&mut unknown, "brain");
     unknown.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
@@ -5531,7 +5454,6 @@ fn model_and_effort_pickers_handle_unlisted_variant_and_checked_filtering() {
     unknown.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
     assert_eq!(unknown.query, "+brain --model neom");
 
-    // Variant `opus[1m]` on Antigravity profile `conductor` shows `→ claude` and quotes properly.
     let mut variant = picker_test_state(opener.clone(), FoldedHistory::default());
     press_text(&mut variant, "conductor");
     variant.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
@@ -5546,11 +5468,10 @@ fn model_and_effort_pickers_handle_unlisted_variant_and_checked_filtering() {
         "$ rimz agents launch conductor --model 'opus[1m]'"
     );
 
-    // Unchecked effort (`opus`) accepts custom typed effort without warn tone.
     let mut unchecked = picker_test_state(opener.clone(), FoldedHistory::default());
     press_text(&mut unchecked, "brain");
-    unchecked.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // model
-    unchecked.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // effort
+    unchecked.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    unchecked.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     press_text(&mut unchecked, "ultra");
     let eff_render = fixtures::buffer_text(&fixtures::render_state_buffer(
         &mut unchecked,
@@ -5566,11 +5487,10 @@ fn model_and_effort_pickers_handle_unlisted_variant_and_checked_filtering() {
     unchecked.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
     assert_eq!(unchecked.query, "+brain --effort ultra");
 
-    // Checked effort (`neon`) offers no as-written row when filter matches none.
     let mut checked = picker_test_state(opener, FoldedHistory::default());
     press_text(&mut checked, "brain --model neon");
-    checked.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // model
-    checked.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // effort
+    checked.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    checked.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     press_text(&mut checked, "ultra");
     assert_eq!(
         checked.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
@@ -5620,8 +5540,6 @@ fn repeat_launch_selects_matching_row_when_data_lands() {
         state.launch_setup().cloned().expect("ready setup")
     };
 
-    // Case 1: plain profile record over history whose top recent is brainstormer · neon.
-    // Follows run_terminal's order: query loaded, launch begun, Loading, Ready, Failed.
     let recorded: Vec<String> = ["agents", "launch", "brainstormer", "-w", "stage-file"]
         .into_iter()
         .map(str::to_owned)
@@ -5658,7 +5576,6 @@ fn repeat_launch_selects_matching_row_when_data_lands() {
     let model_text: String = model_row.segments.iter().map(|s| s.text.as_str()).collect();
     assert_eq!(model_text, "opus");
 
-    // Case 2: combination not present in recents falls back to the profile row (not top recent).
     let yolo_recorded: Vec<String> = ["agents", "launch", "brainstormer", "--yolo"]
         .into_iter()
         .map(str::to_owned)
@@ -5668,7 +5585,6 @@ fn repeat_launch_selects_matching_row_when_data_lands() {
     let mut yolo_state = PaletteState::new(Mode::New, None, "room");
     yolo_state.set_repeat_query(yolo_replay.query.clone(), yolo_replay.args.clone());
     yolo_state.begin_launch(yolo_replay.summary.clone());
-    // Also exercise child failing before loader lands.
     yolo_state.finish_launch(LaunchChildOutcome::from_exit(
         Some(1),
         "error: boom".to_owned(),
@@ -5804,7 +5720,6 @@ fn mode_and_fast_pickers_omit_profile_default_on_recent_with_slot() {
 
     let mut state = picker_test_state(opener.clone(), history);
     press_text(&mut state, "brain");
-    // Tab x5: Model -> Effort -> Where -> Open -> Mode.
     for _ in 0..5 {
         state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     }
@@ -5815,7 +5730,6 @@ fn mode_and_fast_pickers_omit_profile_default_on_recent_with_slot() {
     );
     assert!(mode_buf.contains("yolo"), "{mode_buf}");
 
-    // Tab x1 more -> Fast.
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     let fast_buf = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
     assert!(
@@ -5824,7 +5738,6 @@ fn mode_and_fast_pickers_omit_profile_default_on_recent_with_slot() {
     );
     assert!(fast_buf.contains("--fast"), "{fast_buf}");
 
-    // Plain profile row still offers `profile default` in both pickers.
     let mut plain = picker_test_state(opener, FoldedHistory::default());
     press_text(&mut plain, "brain");
     for _ in 0..5 {
@@ -5872,7 +5785,6 @@ fn dashed_worktree_name_matches_existing_tree_across_form_and_picker() {
     );
     assert_eq!(draft.launch_summary.place, "feat/engine-dedup");
 
-    // Open Where picker: `feat-engine-dedup` must be checked.
     for _ in 0..3 {
         state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     }
@@ -5887,8 +5799,6 @@ fn dashed_worktree_name_matches_existing_tree_across_form_and_picker() {
 fn effort_pick_writes_flag_until_preview_baseline_is_known() {
     let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
 
-    // Pending preview: picking catalog default `high` on switched model writes `--effort high`
-    // and omits the guessed `default` tag.
     let mut pending = picker_test_state(opener.clone(), FoldedHistory::default());
     press_text(&mut pending, "brain --model neon");
     pending.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
@@ -5902,15 +5812,13 @@ fn effort_pick_writes_flag_until_preview_baseline_is_known() {
     pending.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
     assert_eq!(pending.query, "+brain --model neon --effort high");
 
-    // Tabbing past an untouched pending effort picker to `where` must not inject `--effort`.
     let mut tab_past = picker_test_state(opener.clone(), FoldedHistory::default());
     press_text(&mut tab_past, "brain --model neon");
-    tab_past.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // model
-    tab_past.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // effort
-    tab_past.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // where
+    tab_past.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    tab_past.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    tab_past.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     assert_eq!(tab_past.query, "+brain --model neon");
 
-    // Failed preview: same — baseline is unknown, so picking `high` writes `--effort high`.
     let mut failed = picker_test_state(opener.clone(), FoldedHistory::default());
     press_text(&mut failed, "brain --model neon");
     let query = failed
@@ -5918,13 +5826,16 @@ fn effort_pick_writes_flag_until_preview_baseline_is_known() {
         .expect("switched model requests preview")
         .query;
     failed.apply_preview_result(query, PreviewOutcome::Failed);
+    assert_eq!(
+        failed.preview_request_needed(),
+        None,
+        "failed preview must remain cached without requesting retries"
+    );
     failed.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     failed.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     failed.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
     assert_eq!(failed.query, "+brain --model neon --effort high");
 
-    // Resolved preview: baseline is known (`high`), so `default` appears and picking it omits
-    // `--effort`.
     let mut resolved = picker_test_state(opener, FoldedHistory::default());
     press_text(&mut resolved, "brain --model neon");
     let query = resolved
@@ -6031,7 +5942,6 @@ fn score_recent_does_not_match_on_effort() {
         score_recent("high", &row, &prof, &display, &catalog).is_none(),
         "recent rows must not match on effort substring"
     );
-    // Profile and model still match.
     assert!(score_recent("neon", &row, &prof, &display, &catalog).is_some());
 }
 
@@ -6101,8 +6011,6 @@ fn blocked_and_pending_footers_on_recent_row_do_not_prepend_recorded_flags() {
         row.segments.iter().map(|s| s.text.as_str()).collect()
     };
 
-    // 1. Draft error on a recent row (`brain --model opus --bogus`): footer shows profile + rest as
-    //    typed (no `--model neon` prepended), muted; form falls back to the recent row's fields.
     let mut err_state = picker_test_state(None, history.clone());
     press_text(&mut err_state, "brain --model opus --bogus");
     let entries = err_state.entries();
@@ -6134,9 +6042,6 @@ fn blocked_and_pending_footers_on_recent_row_do_not_prepend_recorded_flags() {
         "main  current checkout"
     );
 
-    // 2. Pending flag prefix (`brain --mod`) and pending after override (`brain --model opus
-    //    --mod`) on a recent row: footer shows profile + rest as typed, muted, with `finish the
-    //    flag`.
     for (typed, expected_cmd) in [
         ("brain --mod", "$ rimz agents launch brainstormer --mod"),
         (
@@ -6158,7 +6063,6 @@ fn blocked_and_pending_footers_on_recent_row_do_not_prepend_recorded_flags() {
         );
     }
 
-    // 3. Draft-level popup refusal (`-p`) on a recent row: footer shows profile + rest as typed.
     let mut refused_state = picker_test_state(None, history.clone());
     press_text(&mut refused_state, "brain --model opus -p 'hi'");
     let (refused_cmd, refused_enabled) = refused_state.footer_command();
@@ -6172,7 +6076,6 @@ fn blocked_and_pending_footers_on_recent_row_do_not_prepend_recorded_flags() {
         "neon  → antigravity"
     );
 
-    // 4. Opener in a linked worktree (`engine-dedup`): blocked parse does not prepend `-w`.
     let mut wt_opener = picker_test_state(Some(pane(9)), history.clone());
     press_text(&mut wt_opener, "brain -w account-facts --bogus");
     let (wt_cmd, wt_enabled) = wt_opener.footer_command();
@@ -6182,8 +6085,6 @@ fn blocked_and_pending_footers_on_recent_row_do_not_prepend_recorded_flags() {
         "$ rimz agents launch brainstormer -w account-facts --bogus"
     );
 
-    // 5. `--new-pane` popup refusal on a recent row: parses as Ready and merges per slot without
-    //    doubling flags; form reflects both merged row fields and typed overrides.
     let mut pane_plain = picker_test_state(None, history.clone());
     press_text(&mut pane_plain, "brain --new-pane");
     let (pane_plain_cmd, pane_plain_enabled) = pane_plain.footer_command();
@@ -6234,8 +6135,6 @@ fn launch_result_blocks_keep_tail_and_mark_top_cut_when_overflowing() {
             .collect()
     };
 
-    // Build a stderr whose leading warnings fill well over the 13-line 100x30 details block
-    // before the real error at the end.
     let mut long_fail_stderr = String::new();
     for idx in 1..=16 {
         long_fail_stderr.push_str(&format!(
@@ -6290,8 +6189,6 @@ fn launch_result_blocks_keep_tail_and_mark_top_cut_when_overflowing() {
         "60x16 notice must still show the real error:\n{small_failed}"
     );
 
-    // 1-line remaining budget (80x18: body_h 14, 13 rows above detail because `where` wraps)
-    // still shows the error tail with a leading cut marker.
     let tight_buf = fixtures::render_state_buffer(&mut failed, 80, 18, true);
     let tight_text = fixtures::buffer_text(&tight_buf);
     assert!(
@@ -6299,7 +6196,6 @@ fn launch_result_blocks_keep_tail_and_mark_top_cut_when_overflowing() {
         "1-line LAUNCH FAILED block must still show cut marker and tail:\n{tight_text}"
     );
 
-    // Build an exit-3 refusal whose text overflows the 100x30 NEEDS AN ANSWER block.
     let long_clause = (1..=18)
         .map(|idx| format!("leading-context-segment-{idx:02}"))
         .collect::<Vec<_>>()
@@ -6355,7 +6251,6 @@ fn launch_result_blocks_keep_tail_and_mark_top_cut_when_overflowing() {
         "60x16 needs-an-answer notice must render:\n{small_needs}"
     );
 
-    // Short stderr that fits within the block emits no top cut marker.
     let mut short_fail = launch_state(setup(), Some("/project"));
     let summary = short_fail.current_launch_summary().unwrap();
     short_fail.begin_launch(summary);
@@ -6411,10 +6306,6 @@ fn root_lane_cards_and_reserved_root_name_follow_trunk_rename() {
             checkout,
         };
 
-    // 1. Root card with directory name `project` (not `main` and not `root`) resolves through
-    // `opener_place` as `Place::Root` labeled `project` in form, strip, and where picker; a
-    // checkout-less root card never counts toward a managed worktree named `root` or `main`,
-    // while a checkout-less card on a `main` worktree counts toward `main`.
     let mut with_named_trees = setup();
     with_named_trees.root = root_path.clone();
     with_named_trees.trees = Some(vec![tree("main"), tree("root")]);
@@ -6458,11 +6349,9 @@ fn root_lane_cards_and_reserved_root_name_follow_trunk_rename() {
         "narrow strip must keep root checkout directory name:\n{strip}"
     );
 
-    // Open where picker: root opener keeps directory name `project`, `main` tree counts only `m1`
-    // (1 agent), and `root` tree has 0 agents (sits under OTHER WORKTREES, not AGENTS HERE).
-    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // model
-    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // effort
-    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // where
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     let where_buf =
         fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
     assert!(
@@ -6488,8 +6377,6 @@ fn root_lane_cards_and_reserved_root_name_follow_trunk_rename() {
         "checkout-less root card must not count toward `root` worktree:\n{where_buf}"
     );
 
-    // 2. Without existing `main`/`root` trees: typing `root` in the where picker refuses with the
-    // launcher's sentence and blocks Enter; typing `main` offers `+ new worktree main`.
     with_named_trees.trees = Some(vec![tree("engine-dedup")]);
     let mut fresh = PaletteState::new(Mode::New, opener, "room")
         .with_launch_state(LaunchDataState::Ready(Box::new(with_named_trees)));
@@ -6498,9 +6385,9 @@ fn root_lane_cards_and_reserved_root_name_follow_trunk_rename() {
         true,
     );
     type_text(&mut fresh, "coder");
-    fresh.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // model
-    fresh.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // effort
-    fresh.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // where
+    fresh.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    fresh.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    fresh.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
 
     press_text(&mut fresh, "root");
     let expected_err = rimz::worktree::admit_fresh_name(rimz::ids::LaneName::TRUNK)

@@ -1,6 +1,3 @@
-//! The `+` mode: load profiles, model catalog, and launch history; fold aliases; rank and launch
-//! a profile or recent combination.
-
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
@@ -34,8 +31,6 @@ impl Profile {
             .or((!self.kind.is_empty() && self.kind != "command").then_some(self.kind.as_str()))
     }
 
-    /// Model label as shown on profile rows and details: the catalog's canonical name when
-    /// unambiguous, falling back to the configured spelling or tier label.
     pub(super) fn display_model<'a>(&'a self, catalog: &'a ModelCatalog) -> Cow<'a, str> {
         if !self.model.is_empty() {
             Cow::Borrowed(fold_model_name(catalog, &self.model))
@@ -46,8 +41,6 @@ impl Profile {
         }
     }
 
-    /// Secondary model spellings (catalog id, catalog aliases, raw profile spelling) distinct from
-    /// [`Self::display_model`], searched when filtering profile rows.
     pub(super) fn model_aliases<'a>(&'a self, catalog: &'a ModelCatalog) -> Vec<&'a str> {
         if self.model.is_empty() {
             return Vec::new();
@@ -90,18 +83,14 @@ pub(super) struct Tree {
     pub(super) branch: String,
 }
 
-/// One folded recent or pinned launch combination.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct RecentRow {
-    /// Folded combination key (`model` mapped through [`fold_model_name`]).
     pub(super) key: CombinationKey,
-    /// Distinct raw keys from `combinations.json` / `config.toml` that folded into this row.
     pub(super) member_keys: Vec<CombinationKey>,
     pub(super) pinned: bool,
     pub(super) stats: Option<CombinationStats>,
 }
 
-/// Folded launch history held in memory for the lifetime of a palette session.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct FoldedHistory {
     pub(super) pins: Vec<RecentRow>,
@@ -174,8 +163,6 @@ impl FoldedHistory {
         history
     }
 
-    /// Fallback when `launch_history::view` fails to read `combinations.json`: keep valid pins
-    /// from the already-loaded `MachineConfig` and surface the single-shot unreadable notice.
     pub(super) fn from_unreadable_history(
         palette: &PaletteConfig,
         profile_exists: impl Fn(&str) -> bool,
@@ -262,14 +249,11 @@ fn merge_opt_stats(target: &mut Option<CombinationStats>, incoming: Option<Combi
     }
 }
 
-/// Home-relative display path for machine `config.toml` (`~/.rimz/config.toml` under default home).
 pub(super) fn machine_config_display_path() -> String {
     let path = rimz::disk::paths::rimz_home().join("config.toml");
     rimz::theme::fmt::home_relative(&path.display().to_string())
 }
 
-/// Maps a model spelling to its catalog entry name unless two catalog entries share that spelling
-/// as a name, id, or alias, in which case the spelling stays as written.
 pub(super) fn fold_model_name<'a>(catalog: &'a ModelCatalog, spelling: &'a str) -> &'a str {
     let mut matched: Option<&'a str> = None;
     for entry in catalog.entries() {
@@ -306,8 +290,6 @@ fn fold_combination_key(key: &CombinationKey, catalog: &ModelCatalog) -> Combina
     .unwrap_or_else(|_| key.clone())
 }
 
-/// Canonicalizes a launch combination key before pinning: folds model aliases and drops fields
-/// equal to the profile's own default values, mirroring record-time canonicalization.
 pub(super) fn canonicalize_pin_key(
     key: &CombinationKey,
     profile: &Profile,
@@ -358,8 +340,6 @@ fn strip_leading_word<'a>(input: &'a str, word: &str) -> Option<&'a str> {
         .then(|| rest.trim_start())
 }
 
-/// Drops an optional pasted `rimz agents launch` or `rimz agents` command prefix before splitting
-/// the New-mode query into its filter word and unparsed flag rest.
 fn strip_launch_prefix(raw: &str) -> &str {
     let trimmed = raw.trim_start();
     let Some(after_rimz) = strip_leading_word(trimmed, "rimz") else {
@@ -371,9 +351,6 @@ fn strip_launch_prefix(raw: &str) -> &str {
     strip_leading_word(after_agents, "launch").unwrap_or(after_agents)
 }
 
-/// Splits a New-mode query (after `+`) into its first bare filter word and the unparsed rest.
-/// A pasted `rimz agents [launch]` prefix is dropped first; a query whose first token starts with
-/// `-` has an empty filter word.
 pub(super) fn split_new_query(raw: &str) -> (&str, &str) {
     let trimmed = strip_launch_prefix(raw);
     if trimmed.is_empty() || trimmed.starts_with('-') {
@@ -385,14 +362,12 @@ pub(super) fn split_new_query(raw: &str) -> (&str, &str) {
     }
 }
 
-/// One extra flag label shown at the end of a recent row (`fast`, `no fast`, `yolo`, `via …`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RecentExtra {
     pub(super) text: String,
     pub(super) warn: bool,
 }
 
-/// Resolved display fields for one recent or pinned combination row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RecentDisplay {
     pub(super) model: String,
@@ -403,7 +378,6 @@ pub(super) struct RecentDisplay {
 }
 
 impl RecentDisplay {
-    /// Human-readable combination summary for Ctrl-s / Ctrl-x notice lines.
     pub(super) fn combo_text(&self, profile_name: &str) -> String {
         let mut parts = vec![profile_name.to_owned()];
         if !self.model.is_empty() {
@@ -444,7 +418,6 @@ pub(super) struct ModeDisplay {
     pub(super) warn: bool,
 }
 
-/// Flag, display label, and warning tone for the permission modes reachable in the palette.
 pub(super) fn mode_display(mode: PermissionMode) -> Option<ModeDisplay> {
     match mode {
         PermissionMode::Ask => Some(ModeDisplay {
@@ -492,8 +465,6 @@ pub(super) struct ProviderResolution {
     pub(super) supports_fast: bool,
 }
 
-/// Resolves the effective provider, whether the choice switches off the profile's provider, the
-/// described catalog entry, and whether fast mode is supported for a launch combination.
 pub(super) fn resolve_provider_and_fast(
     profile: &Profile,
     catalog: &ModelCatalog,
@@ -627,8 +598,6 @@ pub(super) fn recent_display(
     }
 }
 
-/// Secondary model spellings for a recent row (catalog id/aliases and raw member keys) distinct
-/// from the displayed model label.
 pub(super) fn recent_model_aliases<'a>(
     row: &'a RecentRow,
     profile: &'a Profile,
@@ -651,7 +620,6 @@ pub(super) fn recent_model_aliases<'a>(
     out
 }
 
-/// Stable entry id for a folded recent/pinned combination row.
 pub(super) fn recent_entry_id(key: &CombinationKey) -> String {
     #[derive(serde::Serialize)]
     struct LabelledKey<'a> {
@@ -747,7 +715,6 @@ impl LaunchDataState {
     }
 }
 
-/// The checkout the opener pane sits in, used as the default launch place.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PlaceOption {
     pub(super) place: Place,
@@ -762,7 +729,6 @@ pub(super) enum Place {
     Cwd(PathBuf),
 }
 
-/// Resolves the opener pane's checkout against the room root and managed trees.
 pub(super) fn opener_place(setup: &LaunchSetup, current: Option<&Path>) -> PlaceOption {
     let trees = setup.trees.as_deref().unwrap_or_default();
     // A tree's marker keeps its configured `dir` unresolved (`<root>/../<root>-worktrees/NAME`),
@@ -797,7 +763,6 @@ fn push_flag_value(args: &mut Vec<String>, flag: &str, value: &str) {
     }
 }
 
-/// CLI flag tokens for launching in `place` (empty for the room's project root).
 pub(super) fn place_args(place: &Place) -> Vec<String> {
     let mut args = Vec::new();
     match place {
@@ -814,7 +779,6 @@ pub(super) fn place_args(place: &Place) -> Vec<String> {
     args
 }
 
-/// Shell-quoted flag string for `place`, passed into `draft::set_flag(.., Slot::Place, ..)`.
 pub(super) fn place_flag_text(place: &Place) -> Option<String> {
     let args = place_args(place);
     (!args.is_empty()).then(|| {
@@ -825,8 +789,6 @@ pub(super) fn place_flag_text(place: &Place) -> Option<String> {
     })
 }
 
-/// Canonical `agents launch …` argv for a combination row and checkout, in `LaunchDraft::argv`
-/// flag order.
 pub(super) fn launch_args_for_combination(key: &CombinationKey, place: &Place) -> Vec<String> {
     let mut args = vec![
         "agents".to_owned(),

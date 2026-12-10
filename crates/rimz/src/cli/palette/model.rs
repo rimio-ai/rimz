@@ -73,7 +73,6 @@ pub(super) struct Action {
     pub(super) effect: Effect,
 }
 
-/// Formats an argv slice as `rimz <quoted words…>`.
 pub(super) fn command_line(args: &[String]) -> String {
     let mut line = String::from("rimz");
     for word in args {
@@ -88,9 +87,6 @@ impl Action {
         command_line(&self.args)
     }
 
-    /// Splits the footer command into `("$ <prefix> --prompt ", value)` (or `…--prompt=`) when its
-    /// trailing prompt sits at the end of argv, so the footer can shorten any prompt quoting form
-    /// from argv rather than matching a single-quoted string.
     pub(super) fn split_trailing_prompt(&self) -> Option<(String, String)> {
         if let [prefix @ .., flag, value] = self.args.as_slice()
             && flag == "--prompt"
@@ -201,10 +197,6 @@ pub(super) enum ChildOutcome {
     Failure(String),
 }
 
-/// Outcome of a finished `rimz agents launch` child process.
-///
-/// `NeedsAnswer` is recognised strictly by [`rimz::launcher::UnattendedRefusal::EXIT_CODE`] in
-/// [`LaunchChildOutcome::from_exit`], with no stderr string matching.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum LaunchChildOutcome {
     Success,
@@ -990,8 +982,6 @@ impl PaletteState {
         self
     }
 
-    /// Seeds `-w --from-trunk` with the cursor placed ahead of the flags (`+ █ -w --from-trunk`),
-    /// so typing a profile filter inserts in front of them.
     pub(super) fn seed_new_worktree(&mut self) {
         self.query = "+ -w --from-trunk".to_owned();
         self.cursor = 1;
@@ -1677,7 +1667,6 @@ impl PaletteState {
             };
         }
 
-        // Picker key handling (Model, Effort, Where, Open, Mode, Fast).
         match (code, modifiers) {
             (KeyCode::Up, _) => {
                 self.move_picker_selection(-1);
@@ -2318,9 +2307,6 @@ impl PaletteState {
         }
         let pos = self.cursor.min(self.query.len());
         let prefix_len = self.mode().prefix().len();
-        // When text follows the cursor right after a mode sigil (for example `+ █ -w
-        // --from-trunk`), Backspace stops at the sigil instead of dropping out of the mode
-        // while flags remain.
         if pos == prefix_len && self.query.len() > prefix_len {
             return;
         }

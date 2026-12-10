@@ -1,6 +1,3 @@
-//! Insta text snapshots across all 82 palette fixtures plus targeted style assertions in colour
-//! and no-colour renders.
-
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -200,7 +197,6 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
         }
     }
 
-    // 5. Disabled footer tone (loading + no-match) and notice tones (alarm, warn, muted).
     for no_color in [false, true] {
         let failed =
             render_fixture_buffer(fixture("commands.act-failed"), FixtureSize::L, no_color);
@@ -244,7 +240,6 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
         }
     }
 
-    // 6. New-mode recents styles: `★` accent, provider brand, counts/ages/`← X` muted.
     let agy_brand =
         tui_color(resolve_provider_brand("antigravity", &config.providers).tone(&palette));
     for no_color in [false, true] {
@@ -278,7 +273,6 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
         }
     }
 
-    // 7. List-area tones: warn (unpublished / no-room), alarm (read-error / config-error), muted.
     for (name, size, y, expected_fg) in [
         ("agents.unpublished", FixtureSize::L, 3u16, warn),
         ("agents.read-error", FixtureSize::S, 2u16, alarm),
@@ -292,8 +286,6 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
         assert_all_reset(&plain);
     }
 
-    // 8. One-draft styles: blocked footers muted, draft `✗` alarm, warning `⚠` warn with accent
-    // footer, muted `not on antigravity` / `takes no effort` / unpreviewed catalog effort.
     for no_color in [false, true] {
         let pending = render_fixture_buffer(fixture("new.draft-pending"), FixtureSize::L, no_color);
         let invalid = render_fixture_buffer(fixture("new.draft-invalid"), FixtureSize::L, no_color);
@@ -359,9 +351,6 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
         }
     }
 
-    // 9. Launch child states: spinner `accent`, elapsed `muted`, cursor hidden; failed header
-    // `alarm` + BOLD and `✗` `alarm` with retryable `accent` footer; needs-an-answer header
-    // `warn` + BOLD and `⚠` `warn` with `accent` footer; repeat-none `⚠` `warn`.
     let spinner_glyph = crate::cli::spinner::SPINNER_FRAMES[0].to_string();
     for no_color in [false, true] {
         let launching = render_fixture_buffer(fixture("new.launching"), FixtureSize::L, no_color);
@@ -428,9 +417,6 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
         }
     }
 
-    // 10. Picker and field styles: `✓` accent (selected + unselected), `→ provider` in brand tone,
-    // `profile` tag muted, `yolo` warn, `not in the catalog` warn, active form `›` accent, and
-    // invalid name/where `✗` alarm with muted blocked footer.
     let claude_brand =
         tui_color(resolve_provider_brand("claude", &config.providers).tone(&palette));
     for no_color in [false, true] {
@@ -459,8 +445,6 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_all_reset(&name_inv);
             assert_all_reset(&where_inv);
         } else {
-            // Selected `✓` on `neon`, `→ antigravity` in brand tone, `profile` tag muted, and
-            // active form row `› model` in accent.
             let neon_y = (0..model_buf.area.height)
                 .find(|&row| row_text(&model_buf, row).starts_with("▶✓ neon"))
                 .expect("model picker must show selected checked neon");
@@ -485,21 +469,18 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             let marker_x = find_substring_x(&model_buf, form_model_y, "› model");
             assert_eq!(model_buf[(marker_x, form_model_y)].fg, accent);
 
-            // Variant `opus[1m]` switches provider on conductor (`→ claude` in claude brand tone).
             let var_y = (0..variant_buf.area.height)
                 .find(|&row| row_text(&variant_buf, row).contains("opus[1m]"))
                 .expect("variant picker must show opus[1m]");
             let var_arrow_x = find_substring_x(&variant_buf, var_y, "→ claude");
             assert_eq!(variant_buf[(var_arrow_x, var_y)].fg, claude_brand);
 
-            // Unknown model row shows `not in the catalog` in `warn`.
             let unk_y = (0..unknown_buf.area.height)
                 .find(|&row| row_text(&unknown_buf, row).contains("not in the catalog"))
                 .expect("unknown model picker must show not in the catalog");
             let unk_x = find_substring_x(&unknown_buf, unk_y, "not in the catalog");
             assert_eq!(unknown_buf[(unk_x, unk_y)].fg, warn);
 
-            // Mode picker: unselected `✓` on `profile default` in `accent`, `yolo` in `warn`.
             let def_y = (0..mode_buf.area.height)
                 .find(|&row| row_text(&mode_buf, row).contains("✓ profile default"))
                 .expect("mode picker must show checked profile default");
@@ -518,7 +499,6 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             let form_yolo_x = find_substring_x(&mode_buf, form_yolo_y, "› mode    yolo") + 10;
             assert_eq!(mode_buf[(form_yolo_x, form_yolo_y)].fg, warn);
 
-            // Invalid agent name & worktree name: `✗` alarm notice, muted blocked footer command.
             let name_notice_x = find_substring_x(&name_inv, 28, "✗");
             assert_eq!(name_inv[(name_notice_x, 28)].fg, alarm);
             let name_footer_x = find_substring_x(&name_inv, 29, "$ rimz");

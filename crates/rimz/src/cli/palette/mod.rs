@@ -255,7 +255,6 @@ fn read_last_launch(path: &Path) -> Option<Vec<String>> {
         .filter(|args| !args.is_empty())
 }
 
-/// Records `args` as the room's last palette launch when the child exited 0.
 fn record_last_launch_if_succeeded(path: &Path, args: &[String], outcome: &LaunchChildOutcome) {
     if matches!(outcome, LaunchChildOutcome::Success) {
         let record = LastLaunch {
@@ -704,8 +703,6 @@ fn refresh(
     }
 }
 
-/// Loads the `+` mode's live-room check, profiles, model catalog, launch history, and managed
-/// worktrees off the draw path the first time the palette enters `+`.
 fn load_launch(
     workspace: &ResolvedWorkspace,
     runtime_paths: &RuntimePaths,
@@ -741,8 +738,6 @@ fn load_launch(
     }
 }
 
-/// The `+` mode's inputs: the profiles `rimz agents profiles` lists, the model catalog, the
-/// folded launch history, and the managed trees when the room's root is a Git repository.
 fn launch_setup(
     machine: &MachineConfig,
     sources: &rimz::config::AgentSpecSources,
@@ -831,9 +826,6 @@ struct RepeatLaunch {
     summary: LaunchingSummary,
 }
 
-/// Rewrites a recorded `last-launch.json` argv through `draft::set_flag`: drops `-n NAME` (so a
-/// replay never collides with the live agent's name) and drops `--from-trunk` on a named worktree
-/// (so `-w NAME --from-trunk` re-enters `NAME`).
 fn prepare_repeat(
     recorded: &[String],
     project_root: &Path,
@@ -901,8 +893,6 @@ fn create_stderr_capture_file() -> io::Result<std::fs::File> {
         uuid::Uuid::now_v7().simple()
     ));
     let file = opts.open(&path)?;
-    // Unlink immediately on Unix so neither normal exit nor Ctrl-c leaves a temp file behind; the
-    // kernel reclaims the inode once both the palette and the detached child close their fds.
     #[cfg(unix)]
     let _ = std::fs::remove_file(&path);
     Ok(file)
@@ -932,9 +922,6 @@ impl RunningLaunch {
         Self::spawn_command(command, args)
     }
 
-    /// Spawns the launch child unattended (`stdin` and `stdout` on `/dev/null`, `stderr` into an
-    /// unlinked regular file) in its own Unix process group (`process_group(0)`), so Ctrl-c can
-    /// close the palette without killing, stalling, or SIGPIPE-ing the child.
     fn spawn_command(mut command: Command, args: Vec<String>) -> std::result::Result<Self, String> {
         let stderr = create_stderr_capture_file().map_err(|err| err.to_string())?;
         let stderr_stdio = stderr.try_clone().map_err(|err| err.to_string())?;
@@ -982,18 +969,12 @@ fn run_launch_in_terminal(ctx: &Ctx, args: &[String]) -> LaunchChildOutcome {
     }
 }
 
-/// Runs a launch child outside the TUI frame with inherited stdin/stdout so the launcher's
-/// interactive `[y/N]` question reaches the terminal, while teeing stderr unbuffered to `mirror`
-/// and capturing it so any non-zero exit returns to the palette's `Failed` state with real error
-/// text.
 fn run_launch_in_terminal_command(
     mut command: Command,
     mut mirror: impl Write,
 ) -> LaunchChildOutcome {
     use std::io::Read;
 
-    // `Command::spawn` inherits stdin and stdout from the terminal by default; only stderr is
-    // piped so the palette can tee interactive prompts unbuffered and keep failure output.
     command.stderr(Stdio::piped());
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -1030,9 +1011,6 @@ fn run_launch_in_terminal_command(
     }
 }
 
-/// Builds the launch child with workspace pin and palette-origin mark, always stripping both
-/// multiplexer pane variables so popup launches open a new tab instead of trying to split or
-/// replace the popup.
 fn launch_command(program: &Path, workspace: &ResolvedWorkspace, args: &[String]) -> Command {
     let mut command = child_command(program, workspace, args);
     command
