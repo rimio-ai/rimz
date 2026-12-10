@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
   asks
   teams list                                               ↓
  ✗ exit status: 1: agent pane did not accept compact
- $ rimz agents compact @level-kernel#main             ⏎ run
+ $ rimz agents compact @level-kernel#root             ⏎ run

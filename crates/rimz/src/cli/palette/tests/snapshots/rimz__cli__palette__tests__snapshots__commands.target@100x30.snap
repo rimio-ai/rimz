@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
   sidebar slot 6                                          │
   sidebar slot 7                                         ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents restart @level-kernel#main                                        ⏎ run  esc for j/k
+ $ rimz agents restart @level-kernel#root                                        ⏎ run  esc for j/k

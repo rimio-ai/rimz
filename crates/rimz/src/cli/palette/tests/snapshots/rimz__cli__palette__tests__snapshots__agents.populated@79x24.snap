@@ -24,5 +24,5 @@ expression: buffer_text(&buffer)
 
 
 
- #main · branch main · running
- $ rimz pane focus @level-kernel#main                ⏎ go to pane  esc for j/k
+ #root · branch main · running
+ $ rimz pane focus @level-kernel#root                ⏎ go to pane  esc for j/k

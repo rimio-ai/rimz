@@ -260,7 +260,7 @@ fn height_threshold_drops_top_rule_below_20_and_keeps_split_at_80() {
     let buf_79 = render_state_buffer(&mut state_79, 79, 20, true);
     assert!(!buffer_text(&buf_79).contains('│'), "79x20 folds details");
     assert!(
-        row_text(&buf_79, 18).contains("#main · branch main · running"),
+        row_text(&buf_79, 18).contains("#root · branch main · running"),
         "79x20 shows strip on row h-2"
     );
 }

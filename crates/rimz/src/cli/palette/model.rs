@@ -44,7 +44,6 @@ pub(super) struct Candidate {
     pub(super) branch: String,
     pub(super) pr: Option<u64>,
     pub(super) group_key: String,
-    pub(super) root_lane: bool,
     /// The checkout the card's agent runs in, which a launch from its pane starts beside.
     pub(super) checkout: Option<PathBuf>,
 }
@@ -313,7 +312,6 @@ fn row_card(
         branch: row.worktree_branch.clone().unwrap_or_default(),
         pr: group.pr_number,
         group_key: group.key.clone(),
-        root_lane: group.root_lane,
         checkout: row.lane_path().map(PathBuf::from),
     }
 }
@@ -378,7 +376,6 @@ fn child_card(
         branch: branch.clone().unwrap_or_default(),
         pr: home.and_then(|home| home.pr_number),
         group_key: home.map_or_else(|| format!("lane:{worktree}"), |home| home.key.clone()),
-        root_lane: home.is_some_and(|home| home.root_lane),
         worktree,
         checkout: state
             .and_then(AgentState::lane_path)
@@ -1502,11 +1499,7 @@ impl PaletteState {
             .filter(|card| card.pane.is_some() && seen.insert(&card.group_key))
             .filter_map(|card| {
                 let label = format!("#{}", card.worktree);
-                let meta = match card.pr {
-                    Some(pr) => format!("PR #{pr}"),
-                    None if card.root_lane => "root".to_owned(),
-                    None => String::new(),
-                };
+                let meta = card.pr.map(|pr| format!("PR #{pr}")).unwrap_or_default();
                 let matched = score_worktree(query, &label, &meta, &card.branch)?;
                 let rank = matched.rank();
                 let highlight = MatchHighlight::from_indices(

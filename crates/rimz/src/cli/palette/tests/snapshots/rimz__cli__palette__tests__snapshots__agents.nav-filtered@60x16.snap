@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
 
 
 
- #main · branch main · running
- $ rimz pane focus @ux-palette-r1#main            esc close
+ #root · branch main · running
+ $ rimz pane focus @ux-palette-r1#root            esc close

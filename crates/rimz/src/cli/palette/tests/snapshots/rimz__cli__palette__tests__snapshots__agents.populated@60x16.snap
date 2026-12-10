@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
   @witty-lens     claude  adapter model facts      running
   @open-river     claude  stage the file split        idle
   @deft-forge     codex   ralph schema                idle ↓
- #main · branch main · running
- $ rimz pane focus @level-kernel#main          ⏎ go to pane
+ #root · branch main · running
+ $ rimz pane focus @level-kernel#root          ⏎ go to pane

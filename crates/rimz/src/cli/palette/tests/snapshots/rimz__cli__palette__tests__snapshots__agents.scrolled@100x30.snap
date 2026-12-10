@@ -10,7 +10,7 @@ expression: buffer_text(&buffer)
   @prompt-mirror  claude  palette capture + lat… success  │ ───────────────────────────────────────
   @novel-cobalt   codex   palette find/commands… success  │ seeded card 28
   @tidy-valley    claude  cli engine debt        running  │ ───────────────────────────────────────
-  @witty-lens     claude  adapter model facts    running  │   where   #main · branch main
+  @witty-lens     claude  adapter model facts    running  │   where   #root · branch main
   @open-river     claude  stage the file split      idle  │
   @deft-forge     codex   ralph schema              idle  │
   @hardy-badge    codex   ralph usable              idle  │
@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
   @wide-gale      codex   seeded card 27            idle  │
 ▶ @fair-pine      claude  seeded card 28         running ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz pane focus @fair-pine#main                                        ⏎ go to pane  esc for j/k
+ $ rimz pane focus @fair-pine#root                                        ⏎ go to pane  esc for j/k

@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents stop @level-kernel#main                                           ⏎ run  esc for j/k
+ $ rimz agents stop @level-kernel#root                                           ⏎ run  esc for j/k
