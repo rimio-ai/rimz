@@ -6,6 +6,8 @@
 //! facts live here. Native parsing and provider mechanics stay in capability
 //! implementations behind the adapters boundary.
 
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -1303,9 +1305,9 @@ pub struct AgentSpec {
     /// fallback before a wired agent reports a session model and as the launch
     /// `--model` default when `rimz agents` has no configured model.
     pub default_model: Option<&'static str>,
-    /// Process names this agent's instance can run under — its own `comm`
-    /// plus any launcher (`node` for a JS bundle). Drives the PID-attribution
-    /// `/proc` walk.
+    /// Process names this agent's instance can run under — its own `comm`,
+    /// any launcher (`node`), or a trailing program-path suffix containing `/`.
+    /// Drives process classification and `/proc` attribution.
     pub process_names: &'static [&'static str],
     /// `$PATH` probe names in preference order. Most agents expose the bare
     /// kind; some providers ship a distinct executable name (for example `agy`
@@ -2437,12 +2439,24 @@ impl AgentSpec {
     pub fn runs_as(&self, name: &str) -> bool {
         self.process_names
             .iter()
-            .any(|program| match program.strip_suffix("<version>") {
-                Some(prefix) => name
-                    .strip_prefix(prefix)
-                    .is_some_and(|version| version.starts_with(|ch: char| ch.is_ascii_digit())),
-                None => program_names_kind(name, program),
-            })
+            .filter(|program| !program.contains('/'))
+            .any(|program| names_process(name, program))
+    }
+
+    pub(super) fn runs_from_path(&self, program: &str) -> bool {
+        let path = Path::new(program);
+        let Some(parent) = path.parent() else {
+            return false;
+        };
+        let Some(file) = path.file_name().and_then(|file| file.to_str()) else {
+            return false;
+        };
+        self.process_names.iter().any(|entry| {
+            entry
+                .rsplit_once('/')
+                .filter(|(dir, leaf)| !dir.is_empty() && !leaf.is_empty())
+                .is_some_and(|(dir, leaf)| parent.ends_with(dir) && names_process(file, leaf))
+        })
     }
 
     /// Whether a command basename launches this agent. This is distinct from
@@ -2508,6 +2522,15 @@ impl AgentSpec {
             .blocking
             .iter()
             .find_map(|(tool, kind)| (*tool == name).then_some(*kind))
+    }
+}
+
+fn names_process(name: &str, pattern: &str) -> bool {
+    match pattern.strip_suffix("<version>") {
+        Some(prefix) => name
+            .strip_prefix(prefix)
+            .is_some_and(|version| version.starts_with(|ch: char| ch.is_ascii_digit())),
+        None => program_names_kind(name, pattern),
     }
 }
 

@@ -177,7 +177,7 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
     lifecycle_hooks: CLAUDE_LIFECYCLE_HOOKS,
     default_context_window: Some(200_000),
     default_model: None,
-    process_names: &["claude"],
+    process_names: &["claude", "claude/versions/<version>"],
     bin_names: &["claude"],
     bin_identity: None,
     extra_bin_dirs: &[],
