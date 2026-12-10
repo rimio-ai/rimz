@@ -112,7 +112,7 @@ fn standalone_profile<'a>(
     {
         return None;
     }
-    let display = super::display_profile_name(profile);
+    let display = super::public_profile_name(profile);
     let repo_key = super::repo_profile_key(display);
     if profiles.failed(&repo_key).is_some() {
         return None;
@@ -944,7 +944,7 @@ impl SubagentCheck {
             );
         }
         let (pronoun, name) = match unknown {
-            [one] => ("it", super::display_profile_name(one)),
+            [one] => ("it", super::public_profile_name(one)),
             _ => ("each", "<name>"),
         };
         let file = self.machine_dir.join(format!("{name}.md"));
@@ -958,7 +958,7 @@ impl SubagentCheck {
         };
         let listed: Vec<String> = unknown
             .iter()
-            .map(|name| format!("`{}`", super::display_profile_name(name)))
+            .map(|name| format!("`{}`", super::public_profile_name(name)))
             .collect();
         DefinitionErr::new(
             source,
@@ -1287,8 +1287,8 @@ fn refuse_non_home_env(path: &Path, yaml: &str, tier: &str) -> Result<(), Defini
     Ok(())
 }
 
-/// Shared name check for ordinary definitions (Markdown and project TOML): safe identifier,
-/// not a provider runtime name, and valid in the launch namespace against `validate_teams`.
+/// Shared name check for ordinary definitions: safe identifier, not a provider runtime name, and
+/// valid in the launch namespace against `validate_teams`.
 fn check_definition_name(
     path: &Path,
     name: &str,

@@ -884,3 +884,18 @@ fn listed_json_keeps_caller_keys_apart_from_rimz_keys() {
         })
     );
 }
+
+#[test]
+fn caller_facts_strips_internal_repo_prefix_from_profile() {
+    let repo_facts = caller_facts(
+        |key| (key == ENV_AGENT_PROFILE).then(|| "~reviewer".to_owned()),
+        None,
+    );
+    assert_eq!(repo_facts, vec![("profile", "reviewer".to_owned())]);
+
+    let wf_facts = caller_facts(
+        |key| (key == ENV_AGENT_PROFILE).then(|| "ship~worker".to_owned()),
+        None,
+    );
+    assert_eq!(wf_facts, vec![("profile", "ship~worker".to_owned())]);
+}

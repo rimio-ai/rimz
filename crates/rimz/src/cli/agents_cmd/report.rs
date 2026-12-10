@@ -441,7 +441,10 @@ pub(super) fn build_entry(
         handle,
         name: agent.name.clone(),
         name_explicit: agent.name_explicit,
-        profile: agent.profile.clone(),
+        profile: agent
+            .profile
+            .as_deref()
+            .map(|profile| rimz::config::public_profile_name(profile).to_owned()),
         checkout: agent.checkout.clone(),
         add_dirs: agent.add_dirs.clone(),
         untrusted_checkout: agent.untrusted_checkout,

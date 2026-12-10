@@ -458,7 +458,7 @@ impl HarnessRefusal {
                 model,
                 ..
             } => {
-                let target_name = crate::packs::one_line(super::display_profile_name(target_name));
+                let target_name = crate::packs::one_line(super::public_profile_name(target_name));
                 let subject = match target_kind {
                     HarnessTargetKind::Profile => format!("Profile `{target_name}`"),
                     HarnessTargetKind::SubagentProfile => {

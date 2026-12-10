@@ -931,3 +931,29 @@ fn closed_holder_with_replaced_sibling_keeps_its_short_name_handle() {
     }
     assert_eq!(results, expected);
 }
+
+#[test]
+fn repo_profile_strips_internal_prefix_in_selector_and_json() {
+    let mut repo = agent("alpha", "%1");
+    repo.profile = Some("~repo-dev".into());
+    let mut wf = agent("beta", "%2");
+    wf.profile = Some("ship~worker".into());
+    let snapshot = snapshot(vec![repo, wf], &["alpha", "beta"]);
+
+    let rows = live_rows(&snapshot, &ParkDemotion::default(), &reader(), now());
+    let alpha = rows
+        .iter()
+        .find(|row| row.agent().agent_id.as_str() == "alpha")
+        .unwrap();
+    let beta = rows
+        .iter()
+        .find(|row| row.agent().agent_id.as_str() == "beta")
+        .unwrap();
+    assert_eq!(serde_json::to_value(alpha).unwrap()["profile"], "repo-dev");
+    assert_eq!(
+        serde_json::to_value(beta).unwrap()["profile"],
+        "ship~worker"
+    );
+    assert_eq!(selected(&snapshot, &["profile=repo-dev"]), ["alpha"]);
+    assert_eq!(selected(&snapshot, &["profile=ship~worker"]), ["beta"]);
+}

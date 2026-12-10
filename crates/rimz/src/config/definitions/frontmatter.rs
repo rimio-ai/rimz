@@ -462,9 +462,9 @@ impl RoleFrontmatter {
     }
 }
 
-/// Which replacement profile key a retired `agent` value maps to: `"harness"` when `value` names
-/// a registered runtime, else `"extends"`. Shared by Markdown and project TOML refusals.
-pub(super) fn retired_profile_agent_key(value: &str) -> &'static str {
+/// Which replacement profile key a retired `agent:` value maps to: `"harness"` when `value` names
+/// a registered runtime, else `"extends"`.
+fn retired_profile_agent_key(value: &str) -> &'static str {
     if crate::agents::find_runtime(value.trim()).is_some() {
         "harness"
     } else {

@@ -1486,7 +1486,7 @@ fn listed_skill_refusal(
 /// The profile and team role whose `skills` list a launch carries, as a refusal names them.
 fn listed_profile(request: &ExecRequest) -> Option<String> {
     let params = &request.identity.params;
-    let profile = params.profile.as_ref()?;
+    let profile = crate::config::public_profile_name(params.profile.as_deref()?);
     let scope = match params.profile_scope {
         Some(crate::config::effective::ProfileScope::Subagents) => "subagent profile",
         _ => "profile",

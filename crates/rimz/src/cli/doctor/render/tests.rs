@@ -4548,6 +4548,34 @@ fn trust_section_renders_workflow_definition_errors_against_their_own_files() {
         text.contains("fix: repair the reported row in .rimz/config.toml;"),
         "{text}"
     );
+
+    let repo_md = Probe::Ready(Trust {
+        state: TrustState::Trusted,
+        granted_at: Some("2026-12-10T00:00:00Z".to_owned()),
+        definitions: vec!["agents/bad.md".to_owned()],
+        definition_errors: vec![
+            "/repo/.rimz/agents/bad.md: missing `description`".to_owned(),
+            "/repo/.rimz/teams/crew.md: lists no roles".to_owned(),
+        ],
+        workflow_definition_errors: Vec::new(),
+        unread_keys: Vec::new(),
+    });
+    let mut md_tally = Tally::default();
+    let md_text = strip(|w| {
+        render_trust(w, &repo_md, &mut md_tally)?;
+        render_tally(w, &md_tally)
+    });
+    assert_eq!(md_tally.warns.len(), 2);
+    assert_eq!(md_tally.warns[0].subject, ".rimz/agents/bad.md");
+    assert_eq!(md_tally.warns[1].subject, ".rimz/teams/crew.md");
+    assert!(
+        md_text.contains("fix: repair .rimz/agents/bad.md;"),
+        "{md_text}"
+    );
+    assert!(
+        md_text.contains("fix: repair .rimz/teams/crew.md;"),
+        "{md_text}"
+    );
 }
 
 #[test]

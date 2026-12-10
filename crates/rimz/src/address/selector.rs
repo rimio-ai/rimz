@@ -364,7 +364,10 @@ impl<'a> AgentRow<'a> {
             source,
             name: agent.name.clone(),
             handle,
-            profile: agent.profile.clone(),
+            profile: agent
+                .profile
+                .as_deref()
+                .map(|profile| crate::config::public_profile_name(profile).to_owned()),
             kind: agent.kind.clone(),
             account: agent.login.clone().unwrap_or_default().to_string(),
             model: agent

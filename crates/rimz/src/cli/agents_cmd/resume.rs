@@ -35,7 +35,11 @@ fn validate_recorded_resume(
             "session {} belongs to {}:{name} (profile {}); use `rimz agents resume @{name}`",
             agent.agent_id,
             agent.kind,
-            agent.profile.as_deref().unwrap_or("none")
+            agent
+                .profile
+                .as_deref()
+                .map(rimz::config::public_profile_name)
+                .unwrap_or("none")
         );
     }
     if agent.ended_at.is_none() {
@@ -1369,6 +1373,17 @@ mod tests {
             .to_string();
             assert!(error.contains("rimz agents resume @old-handle"), "{error}");
         }
+        agent.profile = Some("~repo-dev".into());
+        let error = validate_recorded_resume(
+            &agent,
+            std::slice::from_ref(&agent),
+            &rimz::ids::AgentKind::new_unchecked("claude"),
+            Some("different"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("(profile repo-dev)"), "{error}");
+        assert!(!error.contains("~repo-dev"), "{error}");
     }
 
     #[test]

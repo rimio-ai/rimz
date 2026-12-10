@@ -236,14 +236,14 @@ pub fn check_allowed(
     Err(LayoutErr::SubagentProfileNotAllowed {
         caller_profile: caller.profile.as_deref().map_or_else(
             || caller.kind.to_string(),
-            |name| crate::config::display_profile_name(name).to_owned(),
+            |name| crate::config::public_profile_name(name).to_owned(),
         ),
-        profile: crate::config::display_profile_name(requested).to_owned(),
+        profile: crate::config::public_profile_name(requested).to_owned(),
         allowed: format!(
             "[{}]",
             allowed
                 .iter()
-                .map(|name| crate::config::display_profile_name(name))
+                .map(|name| crate::config::public_profile_name(name))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),

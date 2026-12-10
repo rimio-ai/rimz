@@ -33,7 +33,10 @@ impl AgentSeat {
         match team {
             Some(team) => Self::Team {
                 team: team.to_owned(),
-                role: role.or(profile).unwrap_or(kind).to_owned(),
+                role: role
+                    .or_else(|| profile.map(crate::config::public_profile_name))
+                    .unwrap_or(kind)
+                    .to_owned(),
             },
             None => Self::Solo,
         }
@@ -65,6 +68,7 @@ pub fn resolve_owner(
                 profile: parent
                     .profile
                     .as_deref()
+                    .map(crate::config::public_profile_name)
                     .unwrap_or(parent.kind.as_str())
                     .to_owned(),
             },
@@ -117,20 +121,21 @@ impl SessionRole {
                 ..
             } => Placement::Team { team, role },
             Self::Agent { profile, seat } => {
+                let public = profile.as_deref().map(crate::config::public_profile_name);
                 if seat.is_none()
-                    && let Some((team, role)) = profile
-                        .as_deref()
-                        .and_then(|profile| profile.split_once('.'))
+                    && let Some((team, role)) = public.and_then(|profile| profile.split_once('.'))
                     && !team.is_empty()
                     && !role.is_empty()
                 {
                     return Placement::Team { team, role };
                 }
                 Placement::Solo {
-                    profile: profile.as_deref().unwrap_or(provider),
+                    profile: public.unwrap_or(provider),
                 }
             }
-            Self::Subagent { profile, .. } => Placement::Subagent { profile },
+            Self::Subagent { profile, .. } => Placement::Subagent {
+                profile: crate::config::public_profile_name(profile),
+            },
         }
     }
 }

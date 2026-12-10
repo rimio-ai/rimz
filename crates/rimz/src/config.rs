@@ -89,8 +89,8 @@ use agents::{AgentsConfig, SubagentProfilesConfig};
 pub use agents::{
     CommandsConfig, DONE_STAGE, FlipCompact, HibernateConfig, HibernateScheduleErr, Isolation,
     LaunchPlacement, Profile, ProfilesConfig, PromptSource, RoleBinding, Schedule, SubagentsConfig,
-    Team, TeamSignalBinding, TeamsConfig, display_profile_name, split_embedded_profile,
-    workflow_claims_profile,
+    Team, TeamSignalBinding, TeamsConfig, display_profile_name, public_profile_name,
+    split_embedded_profile, workflow_claims_profile,
 };
 pub(crate) use agents::{
     ProfileKey, ProfileReferrer, qualify_profile_spec, repo_profile_key, resolve_profile_name,

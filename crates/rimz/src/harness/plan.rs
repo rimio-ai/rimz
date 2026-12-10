@@ -256,7 +256,7 @@ impl<'a> LaunchCompactPolicy<'a> {
         ) else {
             return;
         };
-        let profile = crate::config::display_profile_name(
+        let profile = crate::config::public_profile_name(
             cell.launch.profile.as_deref().unwrap_or(cell.kind.as_str()),
         );
         let explicit = seat
@@ -1285,7 +1285,13 @@ fn wrong_doorway(
 fn validate_agent_prompt_files(
     cell: &AgentCell,
 ) -> std::result::Result<(), ProfilePromptFileError> {
-    let origin = || match (cell.launch.role.as_deref(), cell.launch.profile.as_deref()) {
+    let origin = || match (
+        cell.launch.role.as_deref(),
+        cell.launch
+            .profile
+            .as_deref()
+            .map(crate::config::public_profile_name),
+    ) {
         (Some(role), Some(profile)) => format!("role `{role}` profile `{profile}`"),
         (Some(role), None) => format!("role `{role}`"),
         (None, Some(profile)) => format!("profile `{profile}`"),
@@ -1818,7 +1824,7 @@ fn cell_label(cell: &AgentCell, fallback_team: Option<&str>) -> String {
             .launch
             .profile
             .as_deref()
-            .map(crate::config::display_profile_name)
+            .map(crate::config::public_profile_name)
             .map(str::to_owned)
             .unwrap_or_else(|| cell.kind.to_string()),
     }
@@ -2166,7 +2172,7 @@ pub fn finalize_launch_layout(
                         cell.launch
                             .profile
                             .as_deref()
-                            .map(crate::config::display_profile_name)
+                            .map(crate::config::public_profile_name)
                     })
                     .map_or_else(|| cell.kind.to_string(), str::to_owned),
                 stamp: stamp.as_ref().clone(),

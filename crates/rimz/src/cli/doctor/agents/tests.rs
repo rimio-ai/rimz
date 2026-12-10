@@ -73,6 +73,15 @@ fn compaction_lowered_fix_reduces_the_count_at_model_capacity() {
                 .into()
         )
     );
+    profiled.profile = Some("~repo-dev".into());
+    assert_eq!(
+        agent_compaction_lowered(&profiled).map(|lowered| lowered.fix),
+        Some(
+            "lower `auto-compact` to 784800 or less where this launch sets it: its team \
+             role, the `repo-dev` profile, its harness base, else `[harness] auto_compact`"
+                .into()
+        )
+    );
 }
 
 #[test]

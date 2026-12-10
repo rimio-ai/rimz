@@ -1883,3 +1883,74 @@ fn definitions_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclu
         "{home_report}"
     );
 }
+
+#[test]
+fn agents_explain_strips_internal_repo_prefix_from_grant_subagents() {
+    let env = Env::new();
+    let helper = env.project_root.join(".rimz/subagents/repo-helper.md");
+    let dev = env.project_root.join(".rimz/agents/repo-dev.md");
+    std::fs::create_dir_all(helper.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(dev.parent().unwrap()).unwrap();
+    std::fs::write(
+        &helper,
+        "---\ndescription: Repository helper subagent\nharness: claude\ncapabilities: [read]\n---\nInspect files.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &dev,
+        "---\ndescription: Repository developer agent\nharness: claude\ncapabilities: [read, rimz-subagents]\nsubagents: [repo-helper]\n---\nDevelop.\n",
+    )
+    .unwrap();
+
+    let grant = env.rimz().args(["trust", "grant"]).output().unwrap();
+    assert!(
+        grant.status.success(),
+        "{}",
+        String::from_utf8_lossy(&grant.stderr)
+    );
+
+    let human = env
+        .rimz()
+        .args(["agents", "explain", "repo-dev"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&human.stdout);
+    assert!(
+        human.status.success(),
+        "{}",
+        String::from_utf8_lossy(&human.stderr)
+    );
+    let grant_section = stdout
+        .split("\nGrant\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\nSkills\n").next())
+        .expect("Grant section");
+    assert!(
+        grant_section.contains("repo-helper") && !grant_section.contains("~repo-helper"),
+        "Grant section leaked internal prefix:\n{grant_section}"
+    );
+    assert!(
+        stdout.contains("RIMZ_AGENT_PROFILE=~repo-dev"),
+        "Environment must keep raw tier key:\n{stdout}"
+    );
+
+    let json_out = env
+        .rimz()
+        .args(["agents", "explain", "repo-dev", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        json_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    assert_eq!(report["profile"]["name"], "repo-dev", "{report}");
+    assert_eq!(report["profile"]["chain"][0], "repo-dev", "{report}");
+    assert_eq!(
+        report["grant"]["subagents"],
+        serde_json::json!(["repo-helper"]),
+        "{report}"
+    );
+    assert_eq!(report["env"]["RIMZ_AGENT_PROFILE"], "~repo-dev", "{report}");
+}

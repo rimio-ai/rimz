@@ -657,7 +657,7 @@ fn agent_compaction_lowered(agent: &rimz::agents::AgentState) -> Option<Compacti
     let fix = if max_window.is_some_and(|max| compaction.raw_window >= max) {
         let profile = agent.profile.as_deref().map_or_else(
             || "its profile".to_owned(),
-            |name| format!("the `{name}` profile"),
+            |name| format!("the `{}` profile", rimz::config::public_profile_name(name)),
         );
         format!(
             "lower `auto-compact` to {} or less where this launch sets it: its team role, \
@@ -1193,7 +1193,11 @@ pub(super) fn collect_trust(ws: &rimz::ResolvedWorkspace) -> Probe<Trust> {
                     let machine = rimz::config::MachineConfig::load_lenient();
                     match rimz::config::effective::load(&machine, &ws.project_root) {
                         Ok(effective) => (
-                            effective.project_definition_errors().to_vec(),
+                            effective
+                                .project_definition_errors()
+                                .iter()
+                                .map(|detail| rimz::packs::one_line(detail))
+                                .collect(),
                             effective
                                 .repo_workflow_definition_errors()
                                 .iter()

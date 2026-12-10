@@ -381,7 +381,7 @@ fn check_repo_teams(
             };
             let error = match error {
                 crate::harness::spec::LayoutErr::FailedProfile(failed) => {
-                    let display = crate::config::display_profile_name(&failed);
+                    let display = crate::config::public_profile_name(&failed);
                     DefinitionErr::new(
                         &path,
                         format!("team '{name}' layout names failed definition '{display}'"),
@@ -712,7 +712,7 @@ impl SeatLoader<'_> {
         } else {
             role.profile.clone()
         };
-        let display = crate::config::display_profile_name(&resolved_key);
+        let display = crate::config::public_profile_name(&resolved_key);
         let failed_profile_err = || {
             DefinitionErr::new(
                 path,

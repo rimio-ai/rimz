@@ -5022,6 +5022,16 @@ fn repo_key_helpers_and_referrer_resolution() {
     assert_eq!(display_profile_name("~crew.reviewer"), "crew.reviewer");
     assert_eq!(display_profile_name("ship~triager"), "triager");
     assert_eq!(display_profile_name("planner"), "planner");
+    assert_eq!(crate::config::public_profile_name("~reviewer"), "reviewer");
+    assert_eq!(
+        crate::config::public_profile_name("~crew.reviewer"),
+        "crew.reviewer"
+    );
+    assert_eq!(
+        crate::config::public_profile_name("ship~triager"),
+        "ship~triager"
+    );
+    assert_eq!(crate::config::public_profile_name("planner"), "planner");
 
     let mut table = crate::config::ProfilesConfig::default();
     let sample = crate::config::Profile::default();
@@ -7356,4 +7366,58 @@ fn repo_markdown_d5_d6_d7_reaches_machine_allows_privilege_refuses_env_and_resol
         Some("secret")
     );
     assert_eq!(launch.profiles.0["ship~from_pack"].agent, "codex");
+}
+
+#[test]
+fn repo_cross_namespace_agent_and_team_collision_fails_both_without_touching_home() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    write_test_file(
+        home.path(),
+        "agents/dup.md",
+        "---\ndescription: Home dup\nharness: claude\n---\nHome dup.\n",
+    );
+    write_test_file(
+        home.path(),
+        "agents/homechild.md",
+        "---\ndescription: Home child\nextends: dup\n---\nHome child.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/dup.md",
+        "---\ndescription: Repo dup agent\nharness: codex\n---\nRepo dup agent.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/dup.md",
+        "---\ndescription: Repo dup team\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: claude, owns: [Build]}\n---\nBuild.\n",
+    );
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    let launch = load_with_roots(&machine, project.path(), home.path()).unwrap();
+
+    // Neither repo item loads; both fail each other naming both files.
+    assert!(!launch.profiles.0.contains_key("~dup"));
+    assert!(!launch.teams.0.contains_key("dup"));
+    let agent_err = launch
+        .profiles
+        .failed("~dup")
+        .expect("repo agent failed by repo team collision");
+    let team_err = launch
+        .definition_failure_for("dup")
+        .expect("repo team failed by repo agent collision");
+    assert!(
+        agent_err.contains("agents/dup.md") && agent_err.contains("teams/dup.md"),
+        "{agent_err}"
+    );
+    assert!(
+        team_err.contains("agents/dup.md") && team_err.contains("teams/dup.md"),
+        "{team_err}"
+    );
+
+    // Home profile and its home child stay healthy and unaffected.
+    assert_eq!(launch.profiles.0["dup"].agent, "claude");
+    assert_eq!(launch.profiles.0["homechild"].agent, "claude");
+    assert!(launch.profiles.failed("dup").is_none());
 }

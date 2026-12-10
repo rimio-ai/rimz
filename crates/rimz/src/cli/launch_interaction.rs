@@ -410,7 +410,12 @@ fn resume_hint_handle<'a>(
             .role
             .as_deref()
             .or(agent.name.as_deref())
-            .or(agent.profile.as_deref())
+            .or_else(|| {
+                agent
+                    .profile
+                    .as_deref()
+                    .map(rimz::config::display_profile_name)
+            })
             .or(Some(agent.kind.as_str())),
         rimz::harness::plan::CohortSeed::Fresh => {
             let fresh_before = plan.seeds[..index]
