@@ -12248,3 +12248,217 @@ fn env_key_is_home_only_across_every_tree_while_inherited_home_env_loads() {
         team_err.message
     );
 }
+
+#[test]
+fn repo_definition_files_lists_four_namespaces_with_reserved_skips_and_home_exclusion() {
+    let outer = tempfile::tempdir().unwrap();
+    let project = outer.path().join("repo");
+    let home = outer.path().join("rimz-home");
+    let rimz_dir = project.join(".rimz");
+    for rel in [
+        "agents/coder.md",
+        "agents/README.md",
+        "agents/AGENTS.md",
+        "agents/CLAUDE.md",
+        "agents/notes.txt",
+        "subagents/scout.md",
+        "subagents/README.md",
+        "teams/review.md",
+        "teams/consensus.md",
+        "teams/AGENTS.md",
+        "traits/concise.md",
+        "traits/AGENTS.md",
+        "traits/README.md",
+        "workflows/ship/workflow.js",
+    ] {
+        let path = rimz_dir.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "body").unwrap();
+    }
+    std::fs::create_dir_all(rimz_dir.join("agents/dir.md")).unwrap();
+
+    let entries = repo_definition_files(&project, &home).expect("enumerate repo definitions");
+    let listed: Vec<(crate::packs::ItemType, String)> = entries
+        .iter()
+        .map(|entry| match entry {
+            RepoDefinitionEntry::File { kind, relative, .. } => (*kind, relative.clone()),
+            RepoDefinitionEntry::Refused(refused) => {
+                panic!("unexpected refused entry: {refused:?}")
+            }
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        vec![
+            (crate::packs::ItemType::Agents, "agents/coder.md".to_owned()),
+            (
+                crate::packs::ItemType::Subagents,
+                "subagents/scout.md".to_owned(),
+            ),
+            (crate::packs::ItemType::Teams, "teams/review.md".to_owned()),
+            (
+                crate::packs::ItemType::Traits,
+                "traits/AGENTS.md".to_owned(),
+            ),
+            (
+                crate::packs::ItemType::Traits,
+                "traits/README.md".to_owned(),
+            ),
+            (
+                crate::packs::ItemType::Traits,
+                "traits/concise.md".to_owned(),
+            ),
+        ]
+    );
+
+    let home_entries =
+        repo_definition_files(&project, &rimz_dir).expect("home-as-project enumerates empty");
+    assert!(home_entries.is_empty(), "{home_entries:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn repo_definition_files_contains_symlinks_to_dot_rimz_without_reading_outside_targets() {
+    use std::os::unix::fs::symlink;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let outer = tempfile::tempdir().unwrap();
+    let project = outer.path().join("repo");
+    let home = outer.path().join("rimz-home");
+    let outside_dir = outer.path().join("outside-teams");
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    let outside_file = outer.path().join("secret.md");
+    std::fs::write(&outside_file, "secret").unwrap();
+    std::fs::write(outside_dir.join("evil.md"), "evil").unwrap();
+
+    let rimz_dir = project.join(".rimz");
+    std::fs::create_dir_all(rimz_dir.join("agents")).unwrap();
+    std::fs::create_dir_all(rimz_dir.join("shared/subagents")).unwrap();
+    std::fs::create_dir_all(rimz_dir.join("traits")).unwrap();
+    std::fs::write(rimz_dir.join("agents/coder.md"), "coder").unwrap();
+    std::fs::write(rimz_dir.join("shared/subagents/scout.md"), "scout").unwrap();
+    std::fs::write(rimz_dir.join("traits/base.md"), "base").unwrap();
+
+    symlink("../traits/base.md", rimz_dir.join("agents/alias.md")).unwrap();
+    symlink("shared/subagents", rimz_dir.join("subagents")).unwrap();
+
+    symlink(&outside_file, rimz_dir.join("agents/escape.md")).unwrap();
+    symlink("./missing.md", rimz_dir.join("agents/dangling.md")).unwrap();
+    let fifo = rimz_dir.join("pipe");
+    nix::unistd::mkfifo(
+        &fifo,
+        nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+    )
+    .unwrap();
+    symlink("../pipe", rimz_dir.join("agents/fifo.md")).unwrap();
+    symlink(&outside_dir, rimz_dir.join("teams")).unwrap();
+
+    assert!(
+        files(&rimz_dir, "agents")
+            .unwrap()
+            .contains(&rimz_dir.join("agents/escape.md"))
+    );
+    assert!(
+        files(&rimz_dir, "teams")
+            .unwrap()
+            .contains(&rimz_dir.join("teams/evil.md"))
+    );
+
+    let project_path = project.clone();
+    let home_path = home.clone();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(repo_definition_files(&project_path, &home_path));
+    });
+    let entries = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("enumerator must not hang on FIFO symlink")
+        .expect("enumerate with symlinks");
+
+    let mut allowed = Vec::new();
+    let mut refused = Vec::new();
+    for entry in entries {
+        match entry {
+            RepoDefinitionEntry::File {
+                relative,
+                symlink_target,
+                ..
+            } => allowed.push((relative, symlink_target)),
+            RepoDefinitionEntry::Refused(item) => refused.push(item),
+        }
+    }
+    assert_eq!(
+        allowed,
+        vec![
+            (
+                "agents/alias.md".to_owned(),
+                Some(PathBuf::from("../traits/base.md")),
+            ),
+            ("agents/coder.md".to_owned(), None),
+            ("subagents/scout.md".to_owned(), None),
+            ("traits/base.md".to_owned(), None),
+        ]
+    );
+
+    let refused_keys: Vec<(Option<crate::packs::ItemType>, bool, String, PathBuf)> = refused
+        .iter()
+        .map(|item| {
+            assert!(!item.reason.is_empty(), "{item:?}");
+            (
+                item.kind,
+                item.is_file,
+                item.relative.clone(),
+                item.symlink_target.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        refused_keys,
+        vec![
+            (
+                Some(crate::packs::ItemType::Agents),
+                true,
+                "agents/dangling.md".to_owned(),
+                PathBuf::from("./missing.md"),
+            ),
+            (
+                Some(crate::packs::ItemType::Agents),
+                true,
+                "agents/escape.md".to_owned(),
+                outside_file.clone(),
+            ),
+            (
+                Some(crate::packs::ItemType::Agents),
+                true,
+                "agents/fifo.md".to_owned(),
+                PathBuf::from("../pipe"),
+            ),
+            (
+                Some(crate::packs::ItemType::Teams),
+                false,
+                "teams".to_owned(),
+                outside_dir.clone(),
+            ),
+        ]
+    );
+
+    let escaped_repo = outer.path().join("escaped-root");
+    std::fs::create_dir_all(&escaped_repo).unwrap();
+    let outside_rimz = outer.path().join("outside-rimz");
+    std::fs::create_dir_all(outside_rimz.join("agents")).unwrap();
+    std::fs::write(outside_rimz.join("agents/leak.md"), "leak").unwrap();
+    symlink(&outside_rimz, escaped_repo.join(".rimz")).unwrap();
+    let root_entries = repo_definition_files(&escaped_repo, &home).expect("escaped .rimz");
+    assert_eq!(root_entries.len(), 1, "{root_entries:?}");
+    match &root_entries[0] {
+        RepoDefinitionEntry::Refused(item) => {
+            assert_eq!(item.kind, None);
+            assert!(!item.is_file);
+            assert_eq!(item.relative, ".rimz");
+            assert_eq!(item.path, escaped_repo.join(".rimz"));
+            assert_eq!(item.symlink_target, outside_rimz);
+        }
+        other => panic!("expected refused .rimz entry, got {other:?}"),
+    }
+}

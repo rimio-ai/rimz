@@ -843,3 +843,17 @@ fn collect_trust_keeps_repo_workflow_definition_errors_structured_and_separate()
         trust.workflow_definition_errors
     );
 }
+
+#[test]
+fn collect_trust_carries_repo_definition_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let coder = dir.path().join(".rimz/agents/coder.md");
+    std::fs::create_dir_all(coder.parent().unwrap()).unwrap();
+    std::fs::write(&coder, "---\ndescription: Coder\nharness: claude\n---\n").unwrap();
+    let ws = rimz::WorkspaceResolver::resolve(dir.path(), None).unwrap();
+    let Probe::Ready(trust) = collect_trust(&ws) else {
+        panic!("expected Ready trust probe");
+    };
+    assert_eq!(trust.state, trust::TrustState::Untrusted);
+    assert_eq!(trust.definitions, vec!["agents/coder.md".to_owned()]);
+}

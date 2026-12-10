@@ -1857,3 +1857,87 @@ fn trust_revoke_json_omits_stale_machine_broker_from_stopped_lsp_servers() {
         mach_before["broker_pid"]
     );
 }
+
+#[test]
+fn definitions_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclusion() {
+    let env = Env::new();
+    let def_file = env.project_root.join(".rimz/agents/coder.md");
+    std::fs::create_dir_all(def_file.parent().unwrap()).expect("mkdir agents");
+    std::fs::write(&def_file, "---\ndescription: Coder\nharness: claude\n---\n")
+        .expect("write coder");
+
+    let output = env.rimz().args(["trust", "status"]).output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.contains("trust: untrusted"), "{stdout}");
+    assert!(!stdout.contains("no project config"), "{stdout}");
+    assert!(
+        stdout.contains("definitions:") && stdout.contains("agents/coder.md"),
+        "{stdout}"
+    );
+
+    let output = env
+        .rimz()
+        .args(["trust", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["state"], "untrusted", "{report}");
+    assert_eq!(
+        report["definitions"],
+        serde_json::json!(["agents/coder.md"]),
+        "{report}"
+    );
+    assert!(
+        report["current_hash"]
+            .as_str()
+            .is_some_and(|hash| hash.starts_with("sha256:")),
+        "{report}"
+    );
+
+    let grant = env.rimz().args(["trust", "grant"]).output().unwrap();
+    let grant_stdout = String::from_utf8_lossy(&grant.stdout);
+    assert!(grant.status.success(), "{grant_stdout}");
+    assert!(grant_stdout.contains("trust: trusted"), "{grant_stdout}");
+    assert!(grant_stdout.contains("agents/coder.md"), "{grant_stdout}");
+
+    std::fs::write(
+        &def_file,
+        "---\ndescription: Edited\nharness: claude\n---\n",
+    )
+    .expect("edit coder");
+    let stale = env.rimz().args(["trust", "status"]).output().unwrap();
+    let stale_stdout = String::from_utf8_lossy(&stale.stdout);
+    assert!(stale.status.success(), "{stale_stdout}");
+    assert!(stale_stdout.contains("trust: stale"), "{stale_stdout}");
+    assert!(
+        stale_stdout.contains("~ definitions.agents/coder.md"),
+        "{stale_stdout}"
+    );
+
+    let revoke = env.rimz().args(["trust", "revoke"]).output().unwrap();
+    let revoke_stdout = String::from_utf8_lossy(&revoke.stdout);
+    assert!(revoke.status.success(), "{revoke_stdout}");
+    assert!(
+        revoke_stdout.contains("trust: untrusted"),
+        "{revoke_stdout}"
+    );
+
+    // When RIMZ_AGENTS_HOME points at `<project_root>/.rimz`, its definitions are home
+    // definitions, never repo definitions.
+    let home_override = env
+        .rimz()
+        .env("RIMZ_AGENTS_HOME", env.project_root.join(".rimz"))
+        .args(["trust", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(home_override.status.success());
+    let home_report: serde_json::Value = serde_json::from_slice(&home_override.stdout).unwrap();
+    assert_eq!(home_report["state"], "no_config", "{home_report}");
+    assert_eq!(
+        home_report["definitions"],
+        serde_json::json!([]),
+        "{home_report}"
+    );
+}

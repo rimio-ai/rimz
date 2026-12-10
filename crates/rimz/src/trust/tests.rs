@@ -414,7 +414,7 @@ fn repo_task_without_condition_fields_keeps_base_hash() {
         executable_surface_hash(&config),
         "sha256:5182b6d22b95243740a08bdab9e462ccb24e3c23c5851bcab040656a5efe7f5f"
     );
-    let json = surface_snapshot(&config, &BTreeMap::new()).json;
+    let json = surface_snapshot(&config, &BTreeMap::new(), &BTreeMap::new()).json;
     assert!(!json.contains("\"when\""), "{json}");
     assert!(!json.contains("\"for\""), "{json}");
     assert!(!json.contains("\"each-worktree\""), "{json}");
@@ -1150,7 +1150,78 @@ fn hash_covers_every_documented_surface_field() {
         ),
     ] {
         assert!(
-            hashes.insert(surface_snapshot(&empty_config, &workflows).hash),
+            hashes.insert(surface_snapshot(&empty_config, &BTreeMap::new(), &workflows).hash),
+            "case `{label}` collided with another surface case",
+        );
+    }
+    let empty_workflows = BTreeMap::new();
+    for (label, definitions) in [
+        (
+            "definition agents/coder.md digest a",
+            BTreeMap::from([("agents/coder.md".to_owned(), "sha256:aaa".to_owned())]),
+        ),
+        (
+            "definition agents/coder.md digest b",
+            BTreeMap::from([("agents/coder.md".to_owned(), "sha256:bbb".to_owned())]),
+        ),
+        (
+            "definition agents/coder.md executable",
+            BTreeMap::from([("agents/coder.md".to_owned(), "sha256:aaa+x".to_owned())]),
+        ),
+        (
+            "definition teams/review.md digest a",
+            BTreeMap::from([("teams/review.md".to_owned(), "sha256:aaa".to_owned())]),
+        ),
+        (
+            "definition agents/alias.md symlink-file a",
+            BTreeMap::from([(
+                "agents/alias.md".to_owned(),
+                "symlink-file:sha256:aaa:../traits/a.md".to_owned(),
+            )]),
+        ),
+        (
+            "definition agents/alias.md symlink-file b",
+            BTreeMap::from([(
+                "agents/alias.md".to_owned(),
+                "symlink-file:sha256:aaa:../traits/b.md".to_owned(),
+            )]),
+        ),
+        (
+            "definition agents/alias.md symlink-file a executable",
+            BTreeMap::from([(
+                "agents/alias.md".to_owned(),
+                "symlink-file:sha256:aaa+x:../traits/a.md".to_owned(),
+            )]),
+        ),
+        (
+            "definition agents/escape.md refused symlink a",
+            BTreeMap::from([(
+                "agents/escape.md".to_owned(),
+                "symlink:/outside/a.md".to_owned(),
+            )]),
+        ),
+        (
+            "definition agents/escape.md refused symlink b",
+            BTreeMap::from([(
+                "agents/escape.md".to_owned(),
+                "symlink:/outside/b.md".to_owned(),
+            )]),
+        ),
+        (
+            "definition raw-encoded key ff",
+            BTreeMap::from([("agents//raw:61ff".to_owned(), "sha256:aaa".to_owned())]),
+        ),
+        (
+            "definition raw-encoded key fe",
+            BTreeMap::from([("agents//raw:61fe".to_owned(), "sha256:aaa".to_owned())]),
+        ),
+        (
+            "definition literal utf8 raw:61ff key",
+            BTreeMap::from([("agents/raw:61ff".to_owned(), "sha256:aaa".to_owned())]),
+        ),
+    ] {
+        assert!(
+            hashes.insert(surface_snapshot(&empty_config, &definitions, &empty_workflows).hash),
             "case `{label}` collided with another surface case",
         );
     }
@@ -1162,10 +1233,12 @@ fn auto_fast_profile_keeps_its_executable_surface_shape() {
     // under a provider default, so it hashes apart from auto (the surface
     // list covers that); an absent key adds nothing, so pinned hashes hold.
     let bare: ProjectConfig = toml::from_str("[profiles.x]\nharness = \"claude\"\n").expect("bare");
+    let empty_definitions = BTreeMap::new();
     let empty_workflows = BTreeMap::new();
-    let surface =
-        serde_json::to_value(ExecutableSurface::from_parts(&bare, &empty_workflows).profiles)
-            .expect("profile surface");
+    let surface = serde_json::to_value(
+        ExecutableSurface::from_parts(&bare, &empty_definitions, &empty_workflows).profiles,
+    )
+    .expect("profile surface");
     assert!(surface[0].get("fast").is_none(), "{surface}");
     assert!(surface[0].get("code_mode").is_none(), "{surface}");
 
@@ -1174,9 +1247,10 @@ fn auto_fast_profile_keeps_its_executable_surface_shape() {
         let config: ProjectConfig =
             toml::from_str(&format!("[profiles.x]\nharness = \"claude\"\n{fields}"))
                 .expect("profile");
-        let surface =
-            serde_json::to_value(ExecutableSurface::from_parts(&config, &empty_workflows).profiles)
-                .unwrap();
+        let surface = serde_json::to_value(
+            ExecutableSurface::from_parts(&config, &empty_definitions, &empty_workflows).profiles,
+        )
+        .unwrap();
         (surface, executable_surface_hash(&config))
     };
     for (written, spelled) in [("true", "\"on\""), ("false", "\"off\"")] {
@@ -1212,13 +1286,16 @@ fn empty_team_signals_preserve_executable_surface_hash() {
         "layout = \"coder\"\nconsensus = []\n",
     ))
     .expect("empty consensus");
+    let empty_definitions = BTreeMap::new();
     let empty_workflows = BTreeMap::new();
-    let snapshot = surface_snapshot(&config, &empty_workflows);
+    let snapshot = surface_snapshot(&config, &empty_definitions, &empty_workflows);
     assert_eq!(snapshot.hash, executable_surface_hash(&explicit));
     assert_eq!(snapshot.hash, executable_surface_hash(&no_pieces));
     assert_eq!(
-        serde_json::to_string(&ExecutableSurface::from_parts(&config, &empty_workflows).teams)
-            .expect("team surface"),
+        serde_json::to_string(
+            &ExecutableSurface::from_parts(&config, &empty_definitions, &empty_workflows).teams
+        )
+        .expect("team surface"),
         r#"[{"name":"review","layout":"coder","roles":[{"role":"coder","profile":"codex","mode":null,"model":null,"effort":null,"system_prompt_file":null,"append_system_prompt_file":null,"args":null}]}]"#,
     );
 }
@@ -1244,8 +1321,9 @@ fn project_accounts_apply_only_under_trust_and_leave_old_hashes_alone() {
     assert!(project_logins_with_roots(invalid.path(), config.path()).is_err());
 
     let config: ProjectConfig = toml::from_str("[env]\nA = \"1\"\n").expect("parse");
-    let json = surface_snapshot(&config, &BTreeMap::new()).json;
+    let json = surface_snapshot(&config, &BTreeMap::new(), &BTreeMap::new()).json;
     assert!(!json.contains("accounts"), "{json}");
+    assert!(!json.contains("definitions"), "{json}");
     assert!(!json.contains("workflows"), "{json}");
 
     // A task's account picks the windows its conditions read; it runs nothing, so it stays out
@@ -1945,4 +2023,242 @@ fn workflow_only_project_leaves_env_logins_and_effective_tables_unblocked() {
         .expect("trusted effective");
     assert_eq!(trusted.profiles.0.len(), machine.agents.profiles.0.len());
     assert!(trusted.project_definition_errors().is_empty());
+}
+
+fn write_definition_file(project_root: &Path, rel: &str, body: &str) -> PathBuf {
+    let path = project_root.join(".rimz").join(rel);
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir definition");
+    std::fs::write(&path, body).expect("write definition file");
+    path
+}
+
+#[test]
+fn definitions_only_project_trust_lifecycle_and_stale_diff() {
+    let project = tempdir().expect("project");
+    let config = tempdir().expect("config root");
+    let coder = write_definition_file(
+        project.path(),
+        "agents/coder.md",
+        "---\ndescription: secret-definition-body\nharness: claude\n---\n",
+    );
+    write_definition_file(project.path(), "traits/concise.md", "Be concise.\n");
+
+    let report = status_with_roots(project.path(), config.path()).expect("status");
+    assert_eq!(report.state, TrustState::Untrusted);
+    assert!(report.current_hash.is_some());
+    assert!(report.workflows.is_empty());
+    assert_eq!(
+        report.definitions,
+        vec!["agents/coder.md".to_owned(), "traits/concise.md".to_owned()]
+    );
+
+    let offer = birth_prompt_with_roots(project.path(), config.path())
+        .expect("birth prompt")
+        .expect("definitions-only birth offer");
+    assert!(!offer.has_config);
+    assert!(offer.summary.workflows.is_empty());
+    assert_eq!(
+        offer.summary.definitions,
+        vec!["agents/coder.md".to_owned(), "traits/concise.md".to_owned()]
+    );
+    assert_eq!(Some(offer.current_hash.clone()), report.current_hash);
+
+    dismiss_birth_prompt_offer_with_roots(project.path(), config.path(), &offer)
+        .expect("dismiss offer");
+    assert!(!birth_prompt_due(project.path(), config.path()));
+
+    let granted = grant_with_roots(project.path(), config.path()).expect("grant");
+    assert_eq!(granted.state, TrustState::Trusted);
+    assert_eq!(
+        granted.definitions,
+        vec!["agents/coder.md".to_owned(), "traits/concise.md".to_owned()]
+    );
+    let record = read_trust_record(&granted.record_path)
+        .expect("read record")
+        .expect("record present");
+    assert!(
+        !record.surface_json.contains("secret-definition-body"),
+        "surface_json must store file digests, not contents: {}",
+        record.surface_json
+    );
+    let parsed: Value = serde_json::from_str(&record.surface_json).expect("parse surface");
+    assert!(
+        parsed["definitions"]["agents/coder.md"]
+            .as_str()
+            .is_some_and(|digest| digest.starts_with("sha256:")),
+        "{parsed}"
+    );
+    assert!(
+        parsed["definitions"]["traits/concise.md"]
+            .as_str()
+            .is_some_and(|digest| digest.starts_with("sha256:")),
+        "{parsed}"
+    );
+
+    // Editing a definition file turns the grant stale and names the file.
+    std::fs::write(
+        &coder,
+        "---\ndescription: edited-body\nharness: claude\n---\n",
+    )
+    .expect("edit coder");
+    let stale = status_with_roots(project.path(), config.path()).expect("stale status");
+    assert_eq!(stale.state, TrustState::Stale);
+    let entries = stale.surface_diff.expect("stale diff");
+    assert!(
+        entries.iter().any(|entry| {
+            entry.kind == SurfaceDiffKind::Changed
+                && entry.path == vec!["definitions", "agents/coder.md"]
+        }),
+        "{entries:?}"
+    );
+
+    // Adding a definition file enters the diff; re-granting then removing it also drifts to stale.
+    grant_with_roots(project.path(), config.path()).expect("regrant");
+    let team = write_definition_file(
+        project.path(),
+        "teams/review.md",
+        "---\ndescription: Review\n---\n",
+    );
+    let added = status_with_roots(project.path(), config.path()).expect("added status");
+    assert_eq!(added.state, TrustState::Stale);
+    let entries = added.surface_diff.expect("added diff");
+    assert!(
+        entries.iter().any(|entry| {
+            entry.kind == SurfaceDiffKind::Added
+                && entry.path == vec!["definitions", "teams/review.md"]
+        }),
+        "{entries:?}"
+    );
+
+    grant_with_roots(project.path(), config.path()).expect("regrant after add");
+    std::fs::remove_file(&team).expect("remove team");
+    let removed = status_with_roots(project.path(), config.path()).expect("removed status");
+    assert_eq!(removed.state, TrustState::Stale);
+    let entries = removed.surface_diff.expect("removed diff");
+    assert!(
+        entries.iter().any(|entry| {
+            entry.kind == SurfaceDiffKind::Removed
+                && entry.path == vec!["definitions", "teams/review.md"]
+        }),
+        "{entries:?}"
+    );
+
+    // Revoking returns a definitions-only project to untrusted, not no_config.
+    let revoked = revoke_with_roots(project.path(), config.path()).expect("revoke");
+    assert_eq!(revoked.state, TrustState::Untrusted);
+    assert_eq!(
+        revoked.definitions,
+        vec!["agents/coder.md".to_owned(), "traits/concise.md".to_owned()]
+    );
+
+    // When `<project>/.rimz` is the RimZ home itself, definitions belong to home, not the repo.
+    let home_status =
+        status_with_roots(project.path(), &project.path().join(".rimz")).expect("home status");
+    assert_eq!(home_status.state, TrustState::NoConfig);
+    assert!(home_status.definitions.is_empty());
+
+    // Removing all definition files returns the project to no_config.
+    std::fs::remove_file(&coder).expect("remove coder");
+    std::fs::remove_file(project.path().join(".rimz/traits/concise.md")).expect("remove concise");
+    let empty = status_with_roots(project.path(), config.path()).expect("empty status");
+    assert_eq!(empty.state, TrustState::NoConfig);
+    assert!(empty.definitions.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn repo_definitions_hash_allowed_symlinks_and_refused_links_without_reading_outside() {
+    use std::os::unix::fs::symlink;
+
+    let outer = tempdir().expect("outer");
+    let project = outer.path().join("repo");
+    let home = tempdir().expect("home");
+    let outside_a = outer.path().join("outside-a.md");
+    let outside_b = outer.path().join("outside-b.md");
+    let outside_teams = outer.path().join("outside-teams");
+    std::fs::write(&outside_a, "outside-v1").expect("outside a");
+    std::fs::write(&outside_b, "outside-v2").expect("outside b");
+    std::fs::create_dir_all(&outside_teams).expect("outside teams");
+    std::fs::write(outside_teams.join("leak.md"), "leak").expect("outside team file");
+
+    let real = write_definition_file(&project, "traits/real.md", "v1");
+    write_definition_file(&project, "traits/real_copy.md", "v1");
+    let rimz_dir = project.join(".rimz");
+    std::fs::create_dir_all(rimz_dir.join("agents")).expect("mkdir agents");
+    symlink("../traits/real.md", rimz_dir.join("agents/alias.md")).expect("in-rimz link");
+    symlink(&outside_a, rimz_dir.join("agents/escape.md")).expect("outside link");
+    symlink("./missing.md", rimz_dir.join("agents/dangling.md")).expect("dangling link");
+    symlink(&outside_teams, rimz_dir.join("teams")).expect("outside teams dir link");
+
+    let granted = grant_with_roots(&project, home.path()).expect("grant with links");
+    assert_eq!(granted.state, TrustState::Trusted);
+    let record = read_trust_record(&granted.record_path)
+        .expect("read record")
+        .expect("record");
+    let surface: Value = serde_json::from_str(&record.surface_json).expect("surface json");
+    let defs = &surface["definitions"];
+    let real_digest = defs["traits/real.md"].as_str().expect("real digest");
+    assert_eq!(
+        defs["agents/alias.md"],
+        Value::String(format!("symlink-file:{real_digest}:../traits/real.md"))
+    );
+    assert_eq!(
+        defs["agents/escape.md"],
+        Value::String(format!("symlink:{}", outside_a.display()))
+    );
+    assert_eq!(
+        defs["agents/dangling.md"],
+        Value::String("symlink:./missing.md".to_owned())
+    );
+    assert_eq!(
+        defs["teams"],
+        Value::String(format!("symlink:{}", outside_teams.display()))
+    );
+    assert!(defs.get("teams/leak.md").is_none(), "{defs}");
+
+    // Editing the outside target of a refused link does not change the hash (never read).
+    std::fs::write(&outside_a, "outside-v1-edited").expect("edit outside");
+    assert_eq!(
+        status_with_roots(&project, home.path())
+            .expect("status after outside edit")
+            .state,
+        TrustState::Trusted
+    );
+
+    // Editing the target of an in-`.rimz/` symlink stales the grant.
+    std::fs::write(&real, "v2").expect("edit real");
+    assert_eq!(
+        status_with_roots(&project, home.path())
+            .expect("status after in-rimz edit")
+            .state,
+        TrustState::Stale
+    );
+    grant_with_roots(&project, home.path()).expect("regrant");
+
+    // Repointing an in-`.rimz/` symlink to an identical-bytes sibling still stales the grant.
+    std::fs::write(&real, "v1").expect("restore v1");
+    grant_with_roots(&project, home.path()).expect("regrant v1");
+    std::fs::remove_file(rimz_dir.join("agents/alias.md")).expect("unlink alias");
+    symlink("../traits/real_copy.md", rimz_dir.join("agents/alias.md")).expect("repoint alias");
+    assert_eq!(
+        status_with_roots(&project, home.path())
+            .expect("status after alias repoint")
+            .state,
+        TrustState::Stale
+    );
+    grant_with_roots(&project, home.path()).expect("regrant after repoint");
+
+    // Repointing a refused outside link changes its link text and stales the grant.
+    std::fs::remove_file(rimz_dir.join("agents/escape.md")).expect("unlink escape");
+    symlink(&outside_b, rimz_dir.join("agents/escape.md")).expect("repoint escape");
+    let stale_escape = status_with_roots(&project, home.path()).expect("stale after escape");
+    assert_eq!(stale_escape.state, TrustState::Stale);
+    let entries = stale_escape.surface_diff.expect("escape diff");
+    assert!(
+        entries.iter().any(|entry| {
+            entry.kind == SurfaceDiffKind::Changed
+                && entry.path == vec!["definitions", "agents/escape.md"]
+        }),
+        "{entries:?}"
+    );
 }

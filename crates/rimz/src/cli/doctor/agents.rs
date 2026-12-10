@@ -1213,6 +1213,7 @@ pub(super) fn collect_trust(ws: &rimz::ResolvedWorkspace) -> Probe<Trust> {
             Probe::Ready(Trust {
                 state: report.state,
                 granted_at: report.granted_at.map(|at| at.to_string()),
+                definitions: report.definitions,
                 definition_errors,
                 workflow_definition_errors,
                 unread_keys: rimz::config::project_key_notices(&ws.project_root),

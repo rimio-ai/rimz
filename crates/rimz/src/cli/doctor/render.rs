@@ -3067,6 +3067,16 @@ fn render_trust(w: &mut impl Write, trust: &Probe<Trust>, tally: &mut Tally) -> 
         },
     };
     kv.push("trust", value);
+    if let Probe::Ready(Trust { definitions, .. }) = trust
+        && !definitions.is_empty()
+    {
+        let names = definitions
+            .iter()
+            .map(|name| rimz::packs::one_line(name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        kv.push("definitions", cell(names));
+    }
     kv.render(w)?;
     if let Probe::Ready(Trust {
         definition_errors,
