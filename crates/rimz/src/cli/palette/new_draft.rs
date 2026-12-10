@@ -546,11 +546,11 @@ pub(super) fn resolve_new_draft(input: &ResolveInput<'_>) -> NewDraftView {
     let profile = input.selected.profile();
     let row_key = input.selected.row_key();
 
-    let base_args = launch_args_for_row(profile, row_key, &input.opener_place.place);
-    let base_cmd = command_line(&base_args);
     let rest_trimmed = input.rest.trim_end();
 
     if rest_trimmed.is_empty() {
+        let base_args = launch_args_for_row(profile, row_key, &input.opener_place.place);
+        let base_cmd = command_line(&base_args);
         let fields = ResolvedFields::from_row(row_key);
         let action = Action {
             args: base_args,
@@ -589,7 +589,6 @@ pub(super) fn resolve_new_draft(input: &ResolveInput<'_>) -> NewDraftView {
                 input,
                 profile,
                 row_key,
-                &base_cmd,
                 rest_trimmed,
                 DraftBlock::Pending { hint },
             )
@@ -598,7 +597,6 @@ pub(super) fn resolve_new_draft(input: &ResolveInput<'_>) -> NewDraftView {
             input,
             profile,
             row_key,
-            &base_cmd,
             rest_trimmed,
             DraftBlock::Error {
                 notice: message,
@@ -666,7 +664,6 @@ fn build_blocked_parse_view(
     input: &ResolveInput<'_>,
     profile: &Profile,
     row_key: Option<&CombinationKey>,
-    base_cmd: &str,
     rest_trimmed: &str,
     block: DraftBlock,
 ) -> NewDraftView {
@@ -677,7 +674,10 @@ fn build_blocked_parse_view(
         form: projected.form,
         strip: projected.strip,
         footer: FooterCommand {
-            text: format!("$ {base_cmd} {rest_trimmed}"),
+            text: format!(
+                "$ rimz agents launch {} {rest_trimmed}",
+                quote_word(&profile.name)
+            ),
             prompt: None,
             enabled: false,
         },

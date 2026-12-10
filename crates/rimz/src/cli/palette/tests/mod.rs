@@ -5969,3 +5969,146 @@ fn render_returns_needed_preview_request_from_single_frame_resolve() {
         .unwrap();
     assert_eq!(returned, expected);
 }
+
+#[test]
+fn blocked_and_pending_footers_on_recent_row_do_not_prepend_recorded_flags() {
+    use rimz::config::{CombinationFields, CombinationKey};
+
+    let brain_neon = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("neon".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let history = FoldedHistory {
+        pins: Vec::new(),
+        recents: vec![RecentRow {
+            key: brain_neon.clone(),
+            member_keys: vec![brain_neon],
+            pinned: false,
+            stats: None,
+        }],
+        load_notice: None,
+        config_path: "~/.rimz/config.toml".to_owned(),
+    };
+
+    let form_value = |state: &PaletteState, field: FormField| -> String {
+        let entries = state.entries();
+        let draft = state.resolve_new_draft(&entries).expect("resolved draft");
+        let row = draft
+            .form
+            .rows
+            .iter()
+            .find(|r| r.field == Some(field))
+            .expect("form row");
+        row.segments.iter().map(|s| s.text.as_str()).collect()
+    };
+
+    // 1. Draft error on a recent row (`brain --model opus --bogus`): footer shows profile + rest as
+    //    typed (no `--model neon` prepended), muted; form falls back to the recent row's fields.
+    let mut err_state = picker_test_state(None, history.clone());
+    press_text(&mut err_state, "brain --model opus --bogus");
+    let entries = err_state.entries();
+    assert!(
+        matches!(
+            entries[err_state.selected].new_row,
+            Some(NewRowRef::Recent(0))
+        ),
+        "recent row must be selected: {:?}",
+        entries[err_state.selected].label
+    );
+    let (err_cmd, err_enabled) = err_state.footer_command();
+    assert!(!err_enabled);
+    assert_eq!(
+        err_cmd,
+        "$ rimz agents launch brainstormer --model opus --bogus"
+    );
+    assert!(
+        footer_row(&mut err_state, 100, 30).contains("fix the flag to launch"),
+        "{}",
+        footer_row(&mut err_state, 100, 30)
+    );
+    assert_eq!(
+        form_value(&err_state, FormField::Model),
+        "neon  → antigravity"
+    );
+    assert_eq!(
+        form_value(&err_state, FormField::Where),
+        "main  current checkout"
+    );
+
+    // 2. Pending flag prefix (`brain --mod`) and pending after override (`brain --model opus
+    //    --mod`) on a recent row: footer shows profile + rest as typed, muted, with `finish the
+    //    flag`.
+    for (typed, expected_cmd) in [
+        ("brain --mod", "$ rimz agents launch brainstormer --mod"),
+        (
+            "brain --model opus --mod",
+            "$ rimz agents launch brainstormer --model opus --mod",
+        ),
+        ("brain --model", "$ rimz agents launch brainstormer --model"),
+    ] {
+        let mut pend_state = picker_test_state(None, history.clone());
+        press_text(&mut pend_state, typed);
+        let (cmd, enabled) = pend_state.footer_command();
+        assert!(!enabled, "{typed}");
+        assert_eq!(cmd, expected_cmd, "{typed}");
+        assert_eq!(pend_state.active_notice(), None, "{typed}");
+        assert_eq!(
+            form_value(&pend_state, FormField::Model),
+            "neon  → antigravity",
+            "{typed}"
+        );
+    }
+
+    // 3. Draft-level popup refusal (`-p`) on a recent row: footer shows profile + rest as typed.
+    let mut refused_state = picker_test_state(None, history.clone());
+    press_text(&mut refused_state, "brain --model opus -p 'hi'");
+    let (refused_cmd, refused_enabled) = refused_state.footer_command();
+    assert!(!refused_enabled);
+    assert_eq!(
+        refused_cmd,
+        "$ rimz agents launch brainstormer --model opus -p 'hi'"
+    );
+    assert_eq!(
+        form_value(&refused_state, FormField::Model),
+        "neon  → antigravity"
+    );
+
+    // 4. Opener in a linked worktree (`engine-dedup`): blocked parse does not prepend `-w`.
+    let mut wt_opener = picker_test_state(Some(pane(9)), history.clone());
+    press_text(&mut wt_opener, "brain -w account-facts --bogus");
+    let (wt_cmd, wt_enabled) = wt_opener.footer_command();
+    assert!(!wt_enabled);
+    assert_eq!(
+        wt_cmd,
+        "$ rimz agents launch brainstormer -w account-facts --bogus"
+    );
+
+    // 5. `--new-pane` popup refusal on a recent row: parses as Ready and merges per slot without
+    //    doubling flags; form reflects both merged row fields and typed overrides.
+    let mut pane_plain = picker_test_state(None, history.clone());
+    press_text(&mut pane_plain, "brain --new-pane");
+    let (pane_plain_cmd, pane_plain_enabled) = pane_plain.footer_command();
+    assert!(!pane_plain_enabled);
+    assert_eq!(
+        pane_plain_cmd,
+        "$ rimz agents launch brainstormer --model neon --new-pane"
+    );
+    assert_eq!(
+        form_value(&pane_plain, FormField::Model),
+        "neon  → antigravity"
+    );
+    assert_eq!(form_value(&pane_plain, FormField::Open), "new pane");
+
+    let mut pane_override = picker_test_state(None, history);
+    press_text(&mut pane_override, "brain --model opus --new-pane");
+    let (pane_over_cmd, pane_over_enabled) = pane_override.footer_command();
+    assert!(!pane_over_enabled);
+    assert_eq!(
+        pane_over_cmd,
+        "$ rimz agents launch brainstormer --model opus --new-pane"
+    );
+    assert_eq!(form_value(&pane_override, FormField::Model), "opus");
+    assert_eq!(form_value(&pane_override, FormField::Open), "new pane");
+}
