@@ -67,7 +67,6 @@ pub enum ControlLine {
         session: String,
     },
     Nudge,
-    Ignore,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,15 +164,15 @@ impl PresenceWatch {
     pub fn next_line(&mut self) -> Option<ControlLine> {
         loop {
             let line = self.lines.next()?.ok()?;
-            let classified = classify_control_line(&line);
+            let Some(classified) = classify_control_line(&line) else {
+                continue;
+            };
             if matches!(&classified, ControlLine::ClientSessionChanged { session }
                 if session != &self.session)
             {
                 continue;
             }
-            if classified != ControlLine::Ignore {
-                return Some(classified);
-            }
+            return Some(classified);
         }
     }
 }
@@ -191,32 +190,29 @@ impl Drop for PresenceWatch {
 /// identity-free focus noise are ignored; a window's active-pane notification
 /// is forwarded for current-window focus projection, and topology notifications that
 /// lack identity stay as a producer-verification nudge.
-fn classify_control_line(line: &str) -> ControlLine {
+fn classify_control_line(line: &str) -> Option<ControlLine> {
     if line.starts_with("rimz-presence-seed:") {
-        return parse_seed(line).unwrap_or(ControlLine::Ignore);
+        return parse_seed(line);
     }
     let verb = line.split_whitespace().next().unwrap_or_default();
     match verb {
-        "%subscription-changed" => parse_subscription(line).unwrap_or(ControlLine::Ignore),
-        "%window-close" | "%unlinked-window-close" => line
-            .split_whitespace()
-            .nth(1)
-            .filter(|window| window.starts_with('@'))
-            .map(|window| ControlLine::WindowClosed {
-                window: window.to_owned(),
-            })
-            .unwrap_or(ControlLine::Nudge),
-        "%layout-change" => parse_layout_change(line).unwrap_or(ControlLine::Nudge),
-        "%window-pane-changed" => parse_window_pane_changed(line).unwrap_or(ControlLine::Ignore),
-        "%session-window-changed" => {
-            parse_session_window_changed(line).unwrap_or(ControlLine::Ignore)
-        }
-        "%client-session-changed" => {
-            parse_client_session_changed(line).unwrap_or(ControlLine::Ignore)
-        }
-        "%window-add" | "%unlinked-window-add" => ControlLine::WindowAdded,
-        "%sessions-changed" => ControlLine::Nudge,
-        _ => ControlLine::Ignore,
+        "%subscription-changed" => parse_subscription(line),
+        "%window-close" | "%unlinked-window-close" => Some(
+            line.split_whitespace()
+                .nth(1)
+                .filter(|window| window.starts_with('@'))
+                .map(|window| ControlLine::WindowClosed {
+                    window: window.to_owned(),
+                })
+                .unwrap_or(ControlLine::Nudge),
+        ),
+        "%layout-change" => Some(parse_layout_change(line).unwrap_or(ControlLine::Nudge)),
+        "%window-pane-changed" => parse_window_pane_changed(line),
+        "%session-window-changed" => parse_session_window_changed(line),
+        "%client-session-changed" => parse_client_session_changed(line),
+        "%window-add" | "%unlinked-window-add" => Some(ControlLine::WindowAdded),
+        "%sessions-changed" => Some(ControlLine::Nudge),
+        _ => None,
     }
 }
 
@@ -323,18 +319,18 @@ mod tests {
         let cases = vec![
             (
                 "%subscription-changed rimz-presence $0 @1 1 %2 : %2,@1,claude,1,rimz,1",
-                ControlLine::Subscription {
+                Some(ControlLine::Subscription {
                     pane: "%2".to_owned(),
                     window: "@1".to_owned(),
                     command: Some("claude".to_owned()),
                     active: true,
                     title: Some("rimz".to_owned()),
                     floating: true,
-                },
+                }),
             ),
             (
                 "rimz-presence-seed:%2,@1,55,79,213,$0,1",
-                ControlLine::SeedPane {
+                Some(ControlLine::SeedPane {
                     pane: "%2".to_owned(),
                     window: "@1".to_owned(),
                     x: 55,
@@ -342,11 +338,11 @@ mod tests {
                     window_width: 213,
                     session: "$0".to_owned(),
                     window_active: true,
-                },
+                }),
             ),
             (
                 "rimz-presence-seed:%3,@2,0,80,80,$0,0",
-                ControlLine::SeedPane {
+                Some(ControlLine::SeedPane {
                     pane: "%3".to_owned(),
                     window: "@2".to_owned(),
                     x: 0,
@@ -354,78 +350,78 @@ mod tests {
                     window_width: 80,
                     session: "$0".to_owned(),
                     window_active: false,
-                },
+                }),
             ),
-            ("rimz-presence-seed:%2,@1,55,79,213", ControlLine::Ignore),
-            ("rimz-presence-seed:%2,@1,55,79,213,$0", ControlLine::Ignore),
-            ("rimz-presence-seed:%2,@1,55,79,213,,1", ControlLine::Ignore),
+            ("rimz-presence-seed:%2,@1,55,79,213", None),
+            ("rimz-presence-seed:%2,@1,55,79,213,$0", None),
+            ("rimz-presence-seed:%2,@1,55,79,213,,1", None),
             (
                 "%subscription-changed rimz-presence $0 @1 1 %2 : %2,@1,,0,",
-                ControlLine::Subscription {
+                Some(ControlLine::Subscription {
                     pane: "%2".to_owned(),
                     window: "@1".to_owned(),
                     command: None,
                     active: false,
                     title: None,
                     floating: false,
-                },
+                }),
             ),
-            ("%window-add @5", ControlLine::WindowAdded),
-            ("%unlinked-window-add @5", ControlLine::WindowAdded),
-            ("%unlinked-window-add @6", ControlLine::WindowAdded),
+            ("%window-add @5", Some(ControlLine::WindowAdded)),
+            ("%unlinked-window-add @5", Some(ControlLine::WindowAdded)),
+            ("%unlinked-window-add @6", Some(ControlLine::WindowAdded)),
             (
                 "%window-close @5",
-                ControlLine::WindowClosed {
+                Some(ControlLine::WindowClosed {
                     window: "@5".to_owned(),
-                },
+                }),
             ),
             (
                 "%unlinked-window-close @6",
-                ControlLine::WindowClosed {
+                Some(ControlLine::WindowClosed {
                     window: "@6".to_owned(),
-                },
+                }),
             ),
-            ("%sessions-changed", ControlLine::Nudge),
+            ("%sessions-changed", Some(ControlLine::Nudge)),
             (
                 "%session-window-changed $1 @2",
-                ControlLine::SessionWindowChanged {
+                Some(ControlLine::SessionWindowChanged {
                     session: "$1".to_owned(),
                     window: "@2".to_owned(),
-                },
+                }),
             ),
-            ("%session-window-changed $1", ControlLine::Ignore),
+            ("%session-window-changed $1", None),
             (
                 "%window-pane-changed @1 %2",
-                ControlLine::WindowPaneChanged {
+                Some(ControlLine::WindowPaneChanged {
                     window: "@1".to_owned(),
                     pane: "%2".to_owned(),
-                },
+                }),
             ),
-            ("%window-pane-changed @1", ControlLine::Ignore),
+            ("%window-pane-changed @1", None),
             (
                 "%layout-change @1 b25d,208x60,0,0{104x60,0,0",
-                ControlLine::Nudge,
+                Some(ControlLine::Nudge),
             ),
-            ("%begin 1622 0 1", ControlLine::Ignore),
-            ("%end 1622 0 1", ControlLine::Ignore),
-            ("%error 1622 0 1", ControlLine::Ignore),
-            ("%output %1 aGVsbG8=", ControlLine::Ignore),
+            ("%begin 1622 0 1", None),
+            ("%end 1622 0 1", None),
+            ("%error 1622 0 1", None),
+            ("%output %1 aGVsbG8=", None),
             (
                 "%client-session-changed /dev/pts/3 $1 main",
-                ControlLine::ClientSessionChanged {
+                Some(ControlLine::ClientSessionChanged {
                     session: "main".to_owned(),
-                },
+                }),
             ),
             (
                 "%client-session-changed /dev/pts/3 $1 two words",
-                ControlLine::ClientSessionChanged {
+                Some(ControlLine::ClientSessionChanged {
                     session: "two words".to_owned(),
-                },
+                }),
             ),
-            ("%client-session-changed /dev/pts/3 $1", ControlLine::Ignore),
-            ("%pane-mode-changed %2", ControlLine::Ignore),
-            ("%window-renamed @1 build", ControlLine::Ignore),
-            ("", ControlLine::Ignore),
+            ("%client-session-changed /dev/pts/3 $1", None),
+            ("%pane-mode-changed %2", None),
+            ("%window-renamed @1 build", None),
+            ("", None),
         ];
 
         for (line, expected) in cases {
@@ -453,11 +449,11 @@ mod tests {
                 "%layout-change @0 0bcf,200x50,0,0{100x50,0,0,0,99x50,101,0,1,40x10,4,2,2,30x8,8,4,3}<30x8,8,4,3,40x10,4,2,2> \
                  0bcf,200x50,0,0{100x50,0,0,0,99x50,101,0,1,40x10,4,2,2,30x8,8,4,3}<30x8,8,4,3,40x10,4,2,2> *"
             ),
-            ControlLine::LayoutChange {
+            Some(ControlLine::LayoutChange {
                 window: "@0".to_owned(),
                 window_width: 200,
                 panes: tiled,
-            }
+            })
         );
         for malformed in [
             "aabb,200x50,0,0,0<",
@@ -475,7 +471,7 @@ mod tests {
             classify_control_line(
                 "%layout-change @1 b25d,208x60,0,0{104x60,0,0,1,103x60,105,0,2} 208x60,0,0 0"
             ),
-            ControlLine::LayoutChange {
+            Some(ControlLine::LayoutChange {
                 window: "@1".to_owned(),
                 window_width: 208,
                 panes: vec![
@@ -490,7 +486,7 @@ mod tests {
                         width: 103,
                     },
                 ],
-            }
+            })
         );
         assert_eq!(
             layout_geometry(
