@@ -7085,13 +7085,242 @@ fn model_override_on_recent_drops_or_preserves_inherited_effort_and_fast() {
         "hand-typed --model carbon on opus·xhigh recent must not inherit --effort: {hand_typed_args:?}"
     );
 
-    let mut hand_typed_fast = picker_test_state(None, make_history(opus_fast));
+    let mut hand_typed_fast = picker_test_state(None, make_history(opus_fast.clone()));
     press_text(&mut hand_typed_fast, "brain --model neon");
     let hand_typed_fast_args = hand_typed_fast.selected_action().expect("action").args;
     assert!(
         !hand_typed_fast_args.iter().any(|arg| arg == "--fast"),
         "hand-typed --model neon on fast recent must not inherit --fast: {hand_typed_fast_args:?}"
     );
+
+    let neon_xhigh = CombinationKey::new(CombinationFields {
+        profile: "conductor".to_owned(),
+        model: Some("neon".to_owned()),
+        effort: Some("xhigh".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+
+    let mut direct_hydrogen = picker_test_state(None, make_history(neon_xhigh.clone()));
+    direct_hydrogen.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut direct_hydrogen, "hydrogen");
+    direct_hydrogen.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let direct_hydrogen_args = direct_hydrogen.selected_action().expect("action").args;
+
+    let mut carbon_then_hydrogen = picker_test_state(None, make_history(neon_xhigh.clone()));
+    carbon_then_hydrogen.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut carbon_then_hydrogen, "carbon");
+    carbon_then_hydrogen.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(
+        carbon_then_hydrogen.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "carbon does not take xhigh; effort is its default, high".to_owned(),
+        })
+    );
+    carbon_then_hydrogen.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut carbon_then_hydrogen, "hydrogen");
+    carbon_then_hydrogen.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let carbon_then_hydrogen_args = carbon_then_hydrogen.selected_action().expect("action").args;
+    assert_eq!(
+        carbon_then_hydrogen.query, direct_hydrogen.query,
+        "carbon then hydrogen must produce the same query as picking hydrogen first"
+    );
+    assert_eq!(
+        carbon_then_hydrogen_args, direct_hydrogen_args,
+        "carbon then hydrogen must carry row --effort xhigh like picking hydrogen first"
+    );
+    assert!(
+        carbon_then_hydrogen_args
+            .windows(2)
+            .any(|w| w == ["--model", "hydrogen"])
+            && carbon_then_hydrogen_args
+                .windows(2)
+                .any(|w| w == ["--effort", "xhigh"]),
+        "expected --model hydrogen --effort xhigh: {carbon_then_hydrogen_args:?}"
+    );
+    assert_eq!(carbon_then_hydrogen.active_notice(), None);
+
+    let mut carbon_then_orch = picker_test_state(None, make_history(neon_xhigh.clone()));
+    carbon_then_orch.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut carbon_then_orch, "carbon");
+    carbon_then_orch.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    carbon_then_orch.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut carbon_then_orch, "gemini-pro-orchestrator");
+    carbon_then_orch.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let carbon_then_orch_args = carbon_then_orch.selected_action().expect("action").args;
+    assert!(
+        !carbon_then_orch_args.iter().any(|arg| arg == "--effort"),
+        "expected no --effort on orchestrator: {carbon_then_orch_args:?}"
+    );
+    assert_eq!(
+        carbon_then_orch.active_notice(),
+        None,
+        "picking another model that rejects effort when effort is not in the draft must not show a removal notice"
+    );
+
+    let mut carbon_then_carbon = picker_test_state(None, make_history(neon_xhigh.clone()));
+    carbon_then_carbon.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut carbon_then_carbon, "carbon");
+    carbon_then_carbon.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    carbon_then_carbon.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut carbon_then_carbon, "carbon");
+    carbon_then_carbon.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(
+        carbon_then_carbon.active_notice(),
+        None,
+        "re-picking carbon when effort is not in the draft must not show a removal notice"
+    );
+
+    let mut direct_neon = picker_test_state(None, make_history(neon_xhigh.clone()));
+    direct_neon.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut direct_neon, "neon");
+    direct_neon.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let mut hydrogen_then_neon = picker_test_state(None, make_history(neon_xhigh));
+    hydrogen_then_neon.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut hydrogen_then_neon, "hydrogen");
+    hydrogen_then_neon.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    hydrogen_then_neon.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut hydrogen_then_neon, "neon");
+    hydrogen_then_neon.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(
+        hydrogen_then_neon.query, direct_neon.query,
+        "picking baseline neon after hydrogen must drop carried --effort back to the row query"
+    );
+    assert_eq!(
+        hydrogen_then_neon.selected_action().expect("action").args,
+        direct_neon.selected_action().expect("action").args,
+    );
+    assert_eq!(hydrogen_then_neon.active_notice(), None);
+
+    let mut direct_sonnet = picker_test_state(None, make_history(opus_fast.clone()));
+    direct_sonnet.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut direct_sonnet, "sonnet");
+    direct_sonnet.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let direct_sonnet_args = direct_sonnet.selected_action().expect("action").args;
+
+    let mut neon_then_sonnet = picker_test_state(None, make_history(opus_fast.clone()));
+    neon_then_sonnet.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut neon_then_sonnet, "neon");
+    neon_then_sonnet.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(
+        neon_then_sonnet.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "antigravity has no fast mode; --fast removed".to_owned(),
+        })
+    );
+    neon_then_sonnet.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut neon_then_sonnet, "sonnet");
+    neon_then_sonnet.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let neon_then_sonnet_args = neon_then_sonnet.selected_action().expect("action").args;
+    assert_eq!(
+        neon_then_sonnet.query, direct_sonnet.query,
+        "neon then sonnet must produce the same query as picking sonnet first"
+    );
+    assert_eq!(
+        neon_then_sonnet_args, direct_sonnet_args,
+        "neon then sonnet must carry row --fast like picking sonnet first"
+    );
+    assert_eq!(neon_then_sonnet.active_notice(), None);
+
+    let mut neon_then_carbon = picker_test_state(None, make_history(opus_fast.clone()));
+    neon_then_carbon.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut neon_then_carbon, "neon");
+    neon_then_carbon.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    neon_then_carbon.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut neon_then_carbon, "carbon");
+    neon_then_carbon.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let neon_then_carbon_args = neon_then_carbon.selected_action().expect("action").args;
+    assert!(
+        !neon_then_carbon_args.iter().any(|arg| arg == "--fast"),
+        "expected no --fast on carbon: {neon_then_carbon_args:?}"
+    );
+    assert_eq!(
+        neon_then_carbon.active_notice(),
+        None,
+        "picking another non-fast model when fast is not in the draft must not show a removal notice"
+    );
+
+    let mut direct_opus = picker_test_state(None, make_history(opus_fast.clone()));
+    direct_opus.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut direct_opus, "opus");
+    direct_opus.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let mut sonnet_then_opus = picker_test_state(None, make_history(opus_fast));
+    sonnet_then_opus.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut sonnet_then_opus, "sonnet");
+    sonnet_then_opus.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    sonnet_then_opus.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut sonnet_then_opus, "opus");
+    sonnet_then_opus.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(
+        sonnet_then_opus.query, direct_opus.query,
+        "picking baseline opus after sonnet must drop carried --fast back to the row query"
+    );
+    assert_eq!(
+        sonnet_then_opus.selected_action().expect("action").args,
+        direct_opus.selected_action().expect("action").args,
+    );
+    assert_eq!(sonnet_then_opus.active_notice(), None);
+
+    let tier_key = CombinationKey::new(CombinationFields {
+        profile: "tier-claude".to_owned(),
+        model: Some("opus".to_owned()),
+        effort: Some("xhigh".to_owned()),
+        fast: Some(true),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let make_tier_state = || {
+        let mut state = picker_test_state(None, make_history(tier_key.clone()));
+        let mut setup = state.launch_setup().expect("setup").clone();
+        setup.profiles.push(Profile {
+            name: "tier-claude".to_owned(),
+            kind: "claude".to_owned(),
+            brand_kind: Some("claude".to_owned()),
+            model: String::new(),
+            tier: Some(rimz::config::tiers::ModelTier::Senior),
+            effort: String::new(),
+            fast: false,
+            description: "Tier claude profile.".to_owned(),
+        });
+        setup.profiles.sort_by(|a, b| a.name.cmp(&b.name));
+        state.set_launch_state(LaunchDataState::Ready(Box::new(setup)));
+        state
+    };
+    let mut direct_reset = make_tier_state();
+    direct_reset.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut direct_reset, "profile tier");
+    direct_reset.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let direct_reset_args = direct_reset.selected_action().expect("action").args;
+
+    let mut carbon_then_reset = make_tier_state();
+    carbon_then_reset.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut carbon_then_reset, "carbon");
+    carbon_then_reset.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    carbon_then_reset.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    press_text(&mut carbon_then_reset, "profile tier");
+    carbon_then_reset.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let carbon_then_reset_args = carbon_then_reset.selected_action().expect("action").args;
+    assert_eq!(
+        carbon_then_reset.query, direct_reset.query,
+        "carbon then model reset must match picking model reset first"
+    );
+    assert_eq!(
+        carbon_then_reset_args, direct_reset_args,
+        "carbon then model reset must restore --tier senior --effort xhigh --fast"
+    );
+    assert!(
+        carbon_then_reset_args
+            .windows(2)
+            .any(|w| w == ["--tier", "senior"])
+            && carbon_then_reset_args
+                .windows(2)
+                .any(|w| w == ["--effort", "xhigh"])
+            && carbon_then_reset_args.iter().any(|arg| arg == "--fast"),
+        "expected --tier senior --effort xhigh --fast: {carbon_then_reset_args:?}"
+    );
+    assert_eq!(carbon_then_reset.active_notice(), None);
 }
 
 #[test]
