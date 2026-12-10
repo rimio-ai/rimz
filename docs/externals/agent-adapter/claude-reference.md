@@ -668,6 +668,12 @@ Claude Code supports Program Status Protocol (OSC 7501) from 2.1.295 ([release n
 
 Observed in the installed Claude Code 2.1.327 on 2026-11-18, from the shipped bundle's strings and a probe in a private tmux with no prompt submitted. No upstream documentation of this behaviour was found. The paste handler splits a paste on newlines and on a space followed by the start of a path. It strips quotes and backslash escapes from each part. Each part that names an existing file ending in `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp` attaches as an image, and the other parts stay text. So several image paths in one paste each attach, in the space-joined, backslash-escaped form a terminal drop produces. The handler's names are minified and change per release. `rimz remote connect` pastes uploaded paths in that form ([remote guide](../../guide/remote.md)).
 
+### Versioned child process
+
+Observed on Claude Code 2.1.341 (live observation, room `rimz-7552`, 2026-12-10; no upstream documentation of this process layout was found). Some resumed sessions run a two-process tree: a `claude` parent (kernel `comm` `claude`) spawning a `<data dir>/claude/versions/<version>` child (for example `~/.local/share/claude/versions/2.1.341`, kernel `comm` equal to the bare version string `2.1.341`) with the same command-line arguments. The child started about 8.6 seconds after the parent, both processes stayed in the pane's foreground process group, and hook commands received the child as `$PPID`.
+
+Not observed: the `/proc/<pid>/fd` targets of either process were unreadable from an agent sandbox, so whether the parent's stdio is off the terminal is inferred from RimZ refusing ten agents with this tree `NoScope` while single-process `claude` trees froze, rather than a direct fd reading.
+
 ## Agent view
 
 `claude agents` opens agent view, one screen for every background session; `claude --bg`, `/background`, or `←` in a session sends a session to the background ([agent view](https://code.claude.com/docs/en/agent-view)). Agent view first shipped in 2.1.139. `--bg` cannot be combined with `-p`. Since 2.1.281, an untrusted directory requires interactive trust approval, or startup exits. Since 2.1.285, `--resume <id>` opens a running background session. An accompanying prompt becomes its next turn ([release notes](https://github.com/anthropics/claude-code/blob/v2.1.296/CHANGELOG.md#21285)).
