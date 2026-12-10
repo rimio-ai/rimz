@@ -2371,7 +2371,8 @@ fn build_new_repeat_failed() -> PaletteState {
     .into_iter()
     .map(str::to_owned)
     .collect();
-    let replay = prepare_repeat(&recorded, "main").expect("repeat-failed replay draft");
+    let replay = prepare_repeat(&recorded, Path::new("/workspace/main"), None)
+        .expect("repeat-failed replay draft");
     let mut state = build_new_recents();
     let body = replay
         .query

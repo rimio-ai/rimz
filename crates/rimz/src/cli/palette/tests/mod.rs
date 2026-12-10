@@ -4447,7 +4447,8 @@ fn repeat_drops_agent_name_and_named_from_trunk_while_preserving_other_flags() {
         ],
     ] {
         let owned: Vec<String> = recorded.into_iter().map(str::to_owned).collect();
-        let replay = prepare_repeat(&owned, "main").expect("valid repeat");
+        let replay =
+            prepare_repeat(&owned, Path::new("/workspace/main"), None).expect("valid repeat");
         assert_eq!(
             replay.args,
             [
@@ -4482,7 +4483,8 @@ fn repeat_drops_agent_name_and_named_from_trunk_while_preserving_other_flags() {
     .into_iter()
     .map(str::to_owned)
     .collect();
-    let replay_named = prepare_repeat(&named_wt, "main").expect("named wt repeat");
+    let replay_named =
+        prepare_repeat(&named_wt, Path::new("/workspace/main"), None).expect("named wt repeat");
     assert_eq!(
         replay_named.args,
         [
@@ -4511,7 +4513,8 @@ fn repeat_drops_agent_name_and_named_from_trunk_while_preserving_other_flags() {
     .into_iter()
     .map(str::to_owned)
     .collect();
-    let replay_unnamed = prepare_repeat(&unnamed_wt, "main").expect("unnamed wt repeat");
+    let replay_unnamed =
+        prepare_repeat(&unnamed_wt, Path::new("/workspace/main"), None).expect("unnamed wt repeat");
     assert_eq!(
         replay_unnamed.args,
         ["agents", "launch", "coder", "-w", "--from-trunk"]
@@ -5622,7 +5625,8 @@ fn repeat_launch_selects_matching_row_when_data_lands() {
         .into_iter()
         .map(str::to_owned)
         .collect();
-    let replay = prepare_repeat(&recorded, "main").expect("valid repeat");
+    let replay =
+        prepare_repeat(&recorded, Path::new("/workspace/main"), None).expect("valid repeat");
     let mut state = PaletteState::new(Mode::New, None, "room");
     state.set_repeat_query(replay.query.clone(), replay.args.clone());
     state.begin_launch(replay.summary.clone());
@@ -5658,7 +5662,8 @@ fn repeat_launch_selects_matching_row_when_data_lands() {
         .into_iter()
         .map(str::to_owned)
         .collect();
-    let yolo_replay = prepare_repeat(&yolo_recorded, "main").expect("valid yolo repeat");
+    let yolo_replay = prepare_repeat(&yolo_recorded, Path::new("/workspace/main"), None)
+        .expect("valid yolo repeat");
     let mut yolo_state = PaletteState::new(Mode::New, None, "room");
     yolo_state.set_repeat_query(yolo_replay.query.clone(), yolo_replay.args.clone());
     yolo_state.begin_launch(yolo_replay.summary.clone());
@@ -5678,6 +5683,74 @@ fn repeat_launch_selects_matching_row_when_data_lands() {
     assert_eq!(
         yolo_state.footer_command().0,
         "$ rimz agents launch brainstormer --yolo"
+    );
+
+    let root_recorded: Vec<String> = ["agents", "launch", "brainstormer"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let tree_opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%3"));
+    let mut tree_state = PaletteState::new(Mode::New, tree_opener, "room");
+    tree_state.refresh(
+        vec![Candidate {
+            id: "c3".to_owned(),
+            pane: Some(PaneId::from_parts(rimz::MuxName::Tmux, "%3")),
+            target: "@a-one#engine-dedup".to_owned(),
+            agent: true,
+            compact: true,
+            label: "@a-one".to_owned(),
+            name: String::new(),
+            kind: "claude".to_owned(),
+            status: "running".to_owned(),
+            description: String::new(),
+            worktree: "engine-dedup".to_owned(),
+            branch: "engine-dedup".to_owned(),
+            pr: None,
+            group_key: "channel:engine-dedup".to_owned(),
+            checkout: Some(PathBuf::from("/workspace/worktrees/engine-dedup")),
+        }],
+        true,
+    );
+    let tree_replay = prepare_repeat(
+        &root_recorded,
+        Path::new("/workspace/main"),
+        tree_state.current_checkout().as_deref(),
+    )
+    .expect("valid root repeat");
+    assert_eq!(
+        tree_replay.args,
+        [
+            "agents",
+            "launch",
+            "brainstormer",
+            "--cwd",
+            "/workspace/main"
+        ]
+    );
+    tree_state.set_repeat_query(tree_replay.query.clone(), tree_replay.args.clone());
+    tree_state.begin_launch(tree_replay.summary.clone());
+    tree_state.set_launch_state(LaunchDataState::Loading { slow: false });
+    tree_state.set_launch_state(LaunchDataState::Ready(Box::new(make_setup())));
+    tree_state.finish_launch(LaunchChildOutcome::from_exit(
+        Some(1),
+        "error: launch failed".to_owned(),
+    ));
+
+    assert_eq!(
+        tree_state.selected_action().map(|a| a.args),
+        Some(tree_replay.args),
+        "repeat retry from a tree opener must run the same root argv as the first launch"
+    );
+    let tree_entries = tree_state.entries();
+    assert_eq!(
+        tree_state
+            .selected_new_row(&tree_entries)
+            .and_then(|row| match row {
+                SelectedNewRow::Recent { row, .. } => Some(row.key.clone()),
+                SelectedNewRow::Profile(_) => None,
+            }),
+        Some(CombinationKey::for_profile("brainstormer").unwrap()),
+        "tree opener repeat must select the matching recent row"
     );
 }
 
