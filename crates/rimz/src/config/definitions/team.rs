@@ -583,7 +583,7 @@ fn roster(
             model: None,
             effort: None,
             // The overlay carries it too; the binding keeps the role's own value, so it
-            // stays above a `--harness` pin as a TOML role's does.
+            // stays above a `--harness` pin.
             fast: role.fast,
             budget: None,
             auto_compact: None,

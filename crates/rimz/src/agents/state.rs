@@ -1644,11 +1644,10 @@ pub struct AgentState {
     pub name_explicit: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind_ordinal: Option<u32>,
-    /// The launch profile selected from `[agents.profiles]` or
-    /// `[subagents.profiles]`, stamped by the launch event and carried forward
-    /// like `name`. The agent answers to `@<profile>` and renders by it; `None`
-    /// for a bare-kind launch. `RIMZ_AGENT_PROFILE` remains the pane's
-    /// sender-attribution identity.
+    /// The launch profile selected from `agents/` or `subagents/`, stamped by
+    /// the launch event and carried forward like `name`. The agent answers to
+    /// `@<profile>` and renders by it; `None` for a bare-kind launch.
+    /// `RIMZ_AGENT_PROFILE` remains the pane's sender-attribution identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     /// Profile lookup doorway retained when a fork no longer has its source's parentage.
@@ -1672,13 +1671,13 @@ pub struct AgentState {
     pub isolation: Option<crate::config::Isolation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_isolation: Option<crate::config::Isolation>,
-    /// The `[agents.teams]` role this agent launched as (`planner`, `coder`),
+    /// The team role this agent launched as (`planner`, `coder`),
     /// stamped by the launch event and carried forward like `profile`. The
     /// agent answers to `@<role>` when that role uniquely names it in scope.
     /// `RIMZ_AGENT_ROLE` remains the pane's sender-attribution identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
-    /// The `[agents.teams]` team this agent launched under, stamped by the
+    /// The team this agent launched under, stamped by the
     /// launch event and carried forward like `role`. It identifies the launch
     /// cohort for resume; routing uses the launch-stamped `channel`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

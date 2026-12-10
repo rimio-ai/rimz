@@ -414,7 +414,7 @@ pub struct PaneAgent {
     /// rendered handles.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub name_explicit: bool,
-    /// The `[agents.profiles]` profile the bound session launched as, copied from the
+    /// The `agents/` profile the bound session launched as, copied from the
     /// rollup so a bound agent answers to `@<profile>` through its pane. `None`
     /// for a sessionless pane or a bare-kind launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1541,7 +1541,7 @@ pub struct SidebarSubAgent {
     pub task: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_prompt: Option<String>,
-    /// The `[subagents.profiles]` profile a pane-backed child launched as;
+    /// The `subagents/` profile a pane-backed child launched as;
     /// absent for provider-native children and bare-kind launches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,

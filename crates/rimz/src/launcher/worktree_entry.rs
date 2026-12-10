@@ -265,7 +265,7 @@ pub fn relaunch_commands(
         resume.push(prompt);
         existing.push(prompt);
     }
-    // A cohort resume restores from `[agents.profiles]`, so a subagent profile has none.
+    // A cohort resume restores from `agents/`, so a subagent profile has none.
     (
         (!subagent_profile).then(|| shell_command(resume)),
         shell_command(existing),

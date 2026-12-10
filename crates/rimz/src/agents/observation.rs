@@ -408,7 +408,7 @@ pub struct LaunchParams {
     /// `None` follows the profile default, then the machine setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolation: Option<crate::config::Isolation>,
-    /// The `[agents.teams]` role the launcher selected, passed through
+    /// The team role the launcher selected, passed through
     /// `RIMZ_AGENT_ROLE`. The reducer projects it to the card handle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
@@ -428,7 +428,7 @@ pub struct LaunchParams {
     /// The launcher-selected dollar cap, passed through `RIMZ_AGENT_BUDGET`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<String>,
-    /// The `[agents.teams]` team name the launcher selected, passed through
+    /// The team name the launcher selected, passed through
     /// `RIMZ_TEAM`. It is role/cohort/resume identity; routing uses `channel`.
     /// Every agent cell of a team's layout carries it, a roleless profile cell
     /// included, so a rule for the team's seats also reads `role`.

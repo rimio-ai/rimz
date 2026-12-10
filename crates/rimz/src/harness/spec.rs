@@ -6,7 +6,7 @@
 //! suffix for an ad-hoc role handle. Named teams compile to one column per role
 //! unless they declare an explicit role-first layout shape. Built-ins provide
 //! `term`, registered runtimes, and `<kind>-<mode>` permission cells;
-//! per-machine `[agents.profiles]` entries can specialize agent cells and
+//! Markdown profiles under `agents/` can specialize agent cells and
 //! `[agents.commands]` entries provide raw command panes.
 
 use std::borrow::Cow;
