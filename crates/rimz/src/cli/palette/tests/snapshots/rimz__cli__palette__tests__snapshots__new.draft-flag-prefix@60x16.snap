@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
 
 
  ⇥ main · new tab
- $ rimz agents launch…er --model neon --mod  finish the flag
+ $ rimz agents launch brainstormer --mod    finish the flag
