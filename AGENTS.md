@@ -27,7 +27,7 @@ Every bullet here is an invariant, and a change to one is a product decision. [D
 
 The house style is explicit Rust ([rust-conventions.md](./docs/contributing/rust-conventions.md)).
 
-- `unwrap`, `expect`, and panics belong in tests, build scripts, and provably impossible states, with a comment naming why the state is impossible.
+- `unwrap`, `expect`, and panics belong in tests, build scripts, and provably impossible states.
 - Source comments wrap to 100 columns through `cargo xtask fmt --fix`, never bare `cargo fmt`; wrap by hand what rustfmt skips.
 - A refactor you noticed on the way becomes a note unless it blocks you.
 - Update the [code map](#code-map) when modules move, [ARCHITECTURE.md](./ARCHITECTURE.md) when runtime shape changes, and [DESIGN.md](./DESIGN.md) only when an invariant changes.
@@ -35,12 +35,22 @@ The house style is explicit Rust ([rust-conventions.md](./docs/contributing/rust
 - Do not read `examples/` unless asked; it is sample user configuration, never authority on behaviour.
 - Follow [docs/AGENTS.md](./docs/AGENTS.md) for any Markdown file, `AGENTS.md` included.
 
+### Where knowledge lives
+
+Each fact has one home, chosen in this order:
+
+1. **Code and tests.** Carry a fact in a name, type, or constant. Pin a trap (a change that looks safe but breaks something) with a test that fails on that change, and pin observed upstream wire behaviour with a recorded sample and a test named for its version.
+2. **`docs/internals/`.** Hold only what code and tests cannot: why a design beat its alternatives, accepted gaps, and rules that span modules, anchored by path and symbol. Keep one page per subsystem or topic, not per file; do not narrate call flows, list fields, or copy constant values.
+3. **`docs/externals/`.** Document upstream tool behaviour and protocol specs there, pinned to a version and a source.
+
+Write no comments in Rust source, except doc comments that clap or the MCP catalog render as user-facing text (CLI `--help`, command `about`, derived MCP tool schemas), a required one-line note naming why an impossible-state `unwrap`, `expect`, or panic cannot happen, and a required `SAFETY:` note on `unsafe`. Before adding prose to any doc, search first: if code, a test, or another page already carries the fact, link to it or write nothing.
+
 ## Before a change
 
 - **Rule on every writer and reader.** Before changing a predicate, guard, lookup, default, or field lifecycle, list every writer and reader (`rimz lsp refs`, `rimz lsp callers`) and decide what each does under the new rule ([edge cases](./docs/contributing/running-gates.md#tests-outside-the-change)).
-- **Name what a guard protects before dropping it.** Before removing a condition, premise, or check, read why it exists (rustdoc, `git log -S '<condition>'`), state in the plan or hand-off what still protects that case, and delete branches left redundant around it.
+- **Name what a guard protects before dropping it.** Before removing a condition, premise, or check, read why it exists (tests, `docs/internals/`, `git log -S '<condition>'`), state in the plan or hand-off what still protects that case, and delete branches left redundant around it.
 - **Delete what a removed call served.** When removing a call or input read, delete orphaned callees (and their `refactor-target.toml` entries) and triggers that existed only for it; gate a test-only survivor to `#[cfg(test)]`, or move its tests to the replacement and delete it.
-- **Sweep the sentences you made false.** After changing a rule, name, set, output, path, argv, or refusal, grep the old stems across `docs/`, `AGENTS.md`, comments, help text, tests, and `refactor-target.toml`, and fix each hit before hand-off ([Sweeps](./docs/AGENTS.md#sweeps)).
+- **Sweep the sentences you made false.** After changing a rule, name, set, output, path, argv, or refusal, grep the old stems across `docs/`, `AGENTS.md`, comments, help text, tests, and `refactor-target.toml`, and fix or delete each hit before hand-off ([Sweeps](./docs/AGENTS.md#sweeps)).
 - **Run the tests that name what you changed.** Grep `crates/rimz/src` and `crates/rimz/tests` for the changed field, command, or message, and run each matching module ([Tests outside the change](./docs/contributing/running-gates.md#tests-outside-the-change)).
 
 ## Testing
@@ -57,7 +67,7 @@ The house style is explicit Rust ([rust-conventions.md](./docs/contributing/rust
 
 ## Code map
 
-Runtime shape and the single-binary rationale live in [ARCHITECTURE.md](./ARCHITECTURE.md); each module's `//!` header is the per-file authority.
+Runtime shape and the single-binary rationale live in [ARCHITECTURE.md](./ARCHITECTURE.md); [docs/internals/](./docs/internals/README.md) maps each subsystem to its design page.
 
 **Repository**: `crates/rimz/` (binary, library, benches, scenarios, embedded assets), `crates/rimz-presence-zellij/` (Zellij presence plugin), `docs/` (`docs/externals/` mirrors upstream), `xtask/` (task runner and gates), [`loops/`](./loops/README.md) (repository loop tasks), `examples/`, `ci/`, `docker/`, `scripts/`, `supply-chain/`.
 
