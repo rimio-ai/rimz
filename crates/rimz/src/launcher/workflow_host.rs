@@ -1131,6 +1131,7 @@ fn refuse_embedded_schedule(
     let profile = agent.profile.trim();
     if crate::config::qualify_profile_spec(
         crate::config::ProfileReferrer::MachineWorkflow(workflow),
+        crate::config::effective::ProfileScope::Agents,
         profile,
         &effective,
         &commands,
@@ -1166,8 +1167,14 @@ fn layout_launch(
                     let referrer = crate::config::ProfileReferrer::for_workflow(workflow, |name| {
                         effective.is_repo_workflow(name)
                     });
-                    crate::config::qualify_profile_spec(referrer, raw_profile, effective, commands)
-                        .into_owned()
+                    crate::config::qualify_profile_spec(
+                        referrer,
+                        crate::config::effective::ProfileScope::Agents,
+                        raw_profile,
+                        effective,
+                        commands,
+                    )
+                    .into_owned()
                 }
                 None => raw_profile.to_owned(),
             };

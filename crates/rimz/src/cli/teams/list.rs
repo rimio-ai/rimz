@@ -306,14 +306,7 @@ pub(super) fn load_catalog(
             isolation: machine.agents.isolation,
             shared_dir: &ctx.store.paths().room_shared_dir,
         },
-        |name| {
-            team_source(
-                &ctx.workspace.project_root,
-                name,
-                effective.team_source(name),
-                &sources,
-            )
-        },
+        |name| team_source(name, effective.team_source(name), &sources),
     );
     Ok((reports, effective))
 }
@@ -1111,7 +1104,6 @@ pub(super) fn ci_style(ci: WorktreeCi) -> anstyle::Style {
 }
 
 fn team_source(
-    project_root: &Path,
     name: &str,
     repo_source: Option<&Path>,
     sources: &AgentSpecSources,
@@ -1119,26 +1111,10 @@ fn team_source(
     if let Some(path) = repo_source {
         return Some(path.display().to_string());
     }
-    let config_root = rimz::disk::paths::rimz_home();
-    let repo = project_root.join(".rimz/config.toml");
-    if rimz::trust::status_with_roots(project_root, &config_root)
-        .is_ok_and(|report| report.state == rimz::trust::TrustState::Trusted)
-        && file_defines_team(&repo, name)
-    {
-        return Some(repo.display().to_string());
-    }
     if let Some(path) = sources.team(name) {
         return Some(path.display().to_string());
     }
     (name == "peer").then(|| "built-in".to_owned())
-}
-
-fn file_defines_team(path: &Path, name: &str) -> bool {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
-        .and_then(|value| value.get("agents")?.get("teams")?.get(name).cloned())
-        .is_some()
 }
 
 #[cfg(test)]

@@ -554,7 +554,7 @@ pub(crate) struct AgentLaunchArgs {
     /// Internal launch posture for the `rimz subagents` doorway.
     #[arg(skip)]
     pub(crate) subagent: bool,
-    /// Launch SPEC, one profile from [subagents.profiles], as a top-level agent.
+    /// Launch SPEC, one profile from subagents/, as a top-level agent.
     #[arg(long, conflicts_with_all = ["resume", "continue_cohort"])]
     pub(crate) subagent_profile: bool,
     /// Internal resume posture for the `rimz teams` doorways: a named lane

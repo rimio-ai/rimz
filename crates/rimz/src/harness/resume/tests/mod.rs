@@ -688,9 +688,8 @@ impl<'a> LaneCase<'a> {
     }
 }
 
-fn project_profiles(project_toml: &str) -> ProfilesConfig {
+fn project_profiles(defs: &[(&str, &str)]) -> ProfilesConfig {
     let home = tempfile::tempdir().expect("home");
-    let project = tempfile::tempdir().expect("project");
     std::fs::create_dir_all(home.path().join("agents")).unwrap();
     for kind in ["claude", "codex", "opencode", "pi"] {
         let tools = if matches!(kind, "claude" | "codex") {
@@ -704,22 +703,24 @@ fn project_profiles(project_toml: &str) -> ProfilesConfig {
         )
         .unwrap();
     }
+    for (name, frontmatter) in defs {
+        std::fs::write(
+            home.path().join(format!("agents/{name}.md")),
+            format!("---\n{frontmatter}---\n"),
+        )
+        .unwrap();
+    }
     let cfg_path = home.path().join("config.toml");
     let machine_toml = "[harness]\nauto_compact = 'off'\n";
     std::fs::write(&cfg_path, machine_toml).unwrap();
     let machine =
         crate::config::MachineConfig::parse_text(&cfg_path, machine_toml, home.path()).unwrap();
-    std::fs::create_dir_all(project.path().join(".rimz")).unwrap();
-    std::fs::write(project.path().join(".rimz/config.toml"), project_toml).unwrap();
-    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
-    let launch =
-        crate::config::effective::load_with_roots(&machine, project.path(), home.path()).unwrap();
     assert!(
-        launch.project_definition_errors().is_empty(),
+        machine.notices.definition_errors.is_empty(),
         "project_profiles fixture had errors: {:?}",
-        launch.project_definition_errors()
+        machine.notices.definition_errors
     );
-    launch.profiles
+    machine.agents.profiles
 }
 
 mod cohort;

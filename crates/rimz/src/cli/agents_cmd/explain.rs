@@ -45,7 +45,7 @@ pub(super) struct ExplainArgs {
     /// RimZ's tools.
     #[arg(long, conflicts_with_all = ["json", "prompt"])]
     mcps: bool,
-    /// Explain PROFILE from [subagents.profiles], as `rimz agents --subagent-profile` launches it.
+    /// Explain PROFILE from subagents/, as `rimz agents --subagent-profile` launches it.
     #[arg(long)]
     subagent_profile: bool,
 }
@@ -1169,7 +1169,11 @@ impl<'a> ExplainReport<'a> {
             } else if request.isolation_default.is_some() {
                 format!(
                     "profile default {}",
-                    params.profile.as_deref().unwrap_or(request.kind.as_str())
+                    params
+                        .profile
+                        .as_deref()
+                        .map(rimz::config::display_profile_name)
+                        .unwrap_or(request.kind.as_str())
                 )
             } else {
                 "machine policy".to_owned()

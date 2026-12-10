@@ -46,10 +46,10 @@ pub const ENV_AGENT_ID: &str = "RIMZ_AGENT_ID";
 /// process as a RimZ-launched agent for peer-message attribution.
 pub const ENV_AGENT_KIND: &str = "RIMZ_AGENT_KIND";
 pub const ENV_AGENT_NAME: &str = "RIMZ_AGENT_NAME";
-/// The `[agents.profiles]` profile name an agent launched as, so it answers to
+/// The profile name an agent launched as, so it answers to
 /// `@<profile>`. Set by the launch wrapper; read into the lifecycle observation.
 pub const ENV_AGENT_PROFILE: &str = "RIMZ_AGENT_PROFILE";
-/// The `[agents.teams]` role name an agent launched as, so it answers to
+/// The team role name an agent launched as, so it answers to
 /// `@<role>`. Set by the launch wrapper; read into the lifecycle observation.
 pub const ENV_AGENT_ROLE: &str = "RIMZ_AGENT_ROLE";
 /// The team name an agent launched under. Set by the launch wrapper, or

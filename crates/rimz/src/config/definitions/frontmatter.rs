@@ -1022,59 +1022,6 @@ pub(super) fn has_key(yaml: &str, key: &str) -> bool {
     from_yaml::<BTreeMap<String, IgnoredAny>>(yaml).is_ok_and(|keys| keys.contains_key(key))
 }
 
-/// How a definition file spells a key or a `key`/`value` pair in refusal messages.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum KeySyntax {
-    Yaml,
-    Toml,
-}
-
-impl KeySyntax {
-    pub(super) fn from_project(is_project: bool) -> Self {
-        if is_project { Self::Toml } else { Self::Yaml }
-    }
-
-    pub(super) fn key(self, name: &str) -> String {
-        match self {
-            Self::Yaml => format!("{name}:"),
-            Self::Toml => format!("{name} ="),
-        }
-    }
-
-    pub(super) fn pair(self, name: &str, value: &str) -> String {
-        match self {
-            Self::Yaml => format!("{name}: {value}"),
-            Self::Toml => format!("{name} = {}", toml_basic_string(value)),
-        }
-    }
-}
-
-/// Formats `value` as a single-line TOML basic string with escapes so control bytes and newlines
-/// stay literal escapes after [`DefinitionErr::new`] folds whitespace.
-fn toml_basic_string(value: &str) -> String {
-    use std::fmt::Write as _;
-
-    let mut out = String::with_capacity(value.len() + 2);
-    out.push('"');
-    for ch in value.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{0008}' => out.push_str("\\b"),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\u{000C}' => out.push_str("\\f"),
-            '\r' => out.push_str("\\r"),
-            c if (c as u32) <= 0x1F || c == '\u{007F}' => {
-                let _ = write!(out, "\\u{:04X}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
 /// Localizer that suppresses serde-saphyr's trailing location suffixes so [`yaml_error`] can
 /// place the file-offset location once before the message while keeping serde-saphyr's own
 /// control-character sanitization.
@@ -1205,25 +1152,15 @@ fn strip_hidden_expected_fields(detail: &str, hidden: &[&str]) -> String {
     format!("{head}{MARKER}{}", kept.join(", "))
 }
 
-pub(super) fn description(
-    path: &Path,
-    text: Option<&str>,
-    syntax: KeySyntax,
-) -> Result<String, DefinitionErr> {
+pub(super) fn description(path: &Path, text: Option<&str>) -> Result<String, DefinitionErr> {
     let text = text.unwrap_or("").trim();
     if text.is_empty() {
-        return Err(DefinitionErr::new(
-            path,
-            format!("has no non-empty `{}`", syntax.key("description")),
-        ));
+        return Err(DefinitionErr::new(path, "has no non-empty `description:`"));
     }
     if text.contains(['\n', '\r']) {
         return Err(DefinitionErr::new(
             path,
-            format!(
-                "has a multi-line `{}`; keep it to one line",
-                syntax.key("description")
-            ),
+            "has a multi-line `description:`; keep it to one line",
         ));
     }
     Ok(text.to_owned())

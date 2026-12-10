@@ -3213,7 +3213,7 @@ fn broken_effective_config_skips_launch_reminder() {
     std::fs::create_dir_all(&project_config).expect("create project config dir");
     std::fs::write(
         project_config.join("config.toml"),
-        "[profiles.child]\nharness = \"claude\"\nisolation = \"host\"\n",
+        "[tiers]\nsenior = [\"claude\"]\n",
     )
     .expect("write broken project config");
     crate::trust::grant_with_roots(project.path(), config.path()).expect("trust project");
@@ -6207,10 +6207,15 @@ fn unchanged_profile_reads_model_reminder_directly_and_changed_kind_uses_recorde
     ] {
         std::fs::write(root.path().join(rel), content).unwrap();
     }
+    std::fs::create_dir_all(project.join(".rimz/agents")).unwrap();
     std::fs::write(
-        project.join(".rimz/config.toml"),
-        "[profiles.parent]\ndescription = 'Parent'\nharness = 'claude'\nmodel-reminder = false\n\
-         [profiles.child]\ndescription = 'Child'\nextends = 'parent'\n",
+        project.join(".rimz/agents/parent.md"),
+        "---\ndescription: Parent\nharness: claude\nmodel-reminder: false\n---\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join(".rimz/agents/child.md"),
+        "---\ndescription: Child\nextends: parent\n---\n",
     )
     .unwrap();
     crate::trust::grant_with_roots(&project, root.path()).unwrap();
@@ -6248,15 +6253,16 @@ fn unchanged_profile_reads_model_reminder_directly_and_changed_kind_uses_recorde
             host_relay: None,
         })
         .unwrap();
+        let display = crate::config::display_profile_name(profile);
         plan.process()
             .reminder
-            .contains(&format!("You are @{profile}, running on"))
+            .contains(&format!("You are @{display}, running on"))
     };
 
-    // Project TOML `child` inherits `model-reminder = false` from `parent` through the shared
-    // definition loader, matching Markdown inheritance.
-    assert!(!check_model_reminder("claude", "child"));
-    assert!(!check_model_reminder("claude", "parent"));
+    // Repo Markdown `~child` inherits `model-reminder: false` from `~parent` through the shared
+    // definition loader, matching machine Markdown inheritance.
+    assert!(!check_model_reminder("claude", "~child"));
+    assert!(!check_model_reminder("claude", "~parent"));
     // Unchanged Markdown reviewer on claude gets claude base's true; when moved to codex with no
     // override (e.g. via `--model`), it reads under codex's base (false), not claude's.
     assert!(check_model_reminder("claude", "reviewer"));

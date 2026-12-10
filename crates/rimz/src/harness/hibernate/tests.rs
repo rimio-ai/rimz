@@ -2536,11 +2536,11 @@ fn automatic_unload_honors_trusted_room_keep_warm_for_linked_worktree_and_refuse
         "---\ndescription: claude base\ntools: [Read]\n---\nclaude house.\n",
     )
     .unwrap();
-    std::fs::create_dir_all(project.join(".rimz")).unwrap();
+    std::fs::create_dir_all(project.join(".rimz/agents")).unwrap();
     std::fs::create_dir_all(&linked_worktree).unwrap();
     std::fs::write(
-        project.join(".rimz/config.toml"),
-        "[profiles.warm]\ndescription = \"Warm\"\nharness = \"claude\"\nkeep-warm = \"2h\"\n",
+        project.join(".rimz/agents/warm.md"),
+        "---\ndescription: Warm\nharness: claude\nkeep-warm: 2h\n---\n",
     )
     .unwrap();
     assert_eq!(
@@ -2600,7 +2600,7 @@ fn automatic_unload_honors_trusted_room_keep_warm_for_linked_worktree_and_refuse
     );
     agent.turn_started_at = Some(rested);
     agent.turn_ended_at = Some(rested);
-    agent.profile = Some("warm".into());
+    agent.profile = Some("~warm".into());
     agent.worktree_path = Some(linked_worktree.display().to_string());
     agent.transcript_path = Some(transcript.display().to_string());
 

@@ -1625,10 +1625,16 @@ fn bare_kind_with_harness_and_routing_keeps_profile_lines_and_tuning_sources() {
          senior = ['opus', 'astra']\nprincipal = ['fable']\n",
     )
     .unwrap();
+    std::fs::create_dir_all(project.join(".rimz/agents")).unwrap();
+    std::fs::create_dir_all(project.join(".rimz/subagents")).unwrap();
     std::fs::write(
-        project.join(".rimz/config.toml"),
-        "[profiles.tl]\ndescription = 'Tl'\nharness = 'claude'\neffort = 'high'\n\
-         [subagents.profiles.tsub]\ndescription = 'Tsub'\nharness = 'claude'\neffort = 'high'\n",
+        project.join(".rimz/agents/tl.md"),
+        "---\ndescription: Tl\nharness: claude\neffort: high\n---\nTl craft.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join(".rimz/subagents/tsub.md"),
+        "---\ndescription: Tsub\nharness: claude\neffort: high\n---\nTsub craft.\n",
     )
     .unwrap();
     crate::trust::grant_with_roots(&project, root.path()).unwrap();
@@ -1798,7 +1804,7 @@ fn bare_kind_with_harness_and_routing_keeps_profile_lines_and_tuning_sources() {
     assert_eq!(tsub_cell.launch.effort.as_deref(), Some("high"));
     assert_eq!(
         crate::harness::subagent_policy::allowed_specs(
-            Some("tsub"),
+            tsub_cell.launch.profile.as_deref(),
             Some("codex"),
             ProfileScope::Subagents,
             &effective.profiles,
@@ -1942,44 +1948,40 @@ fn review_findings_toml_role_ancestor_tiered_model_and_variant() {
     ] {
         std::fs::write(home.path().join(name), body).unwrap();
     }
-    std::fs::create_dir(repo.path().join(".rimz")).unwrap();
-    std::fs::write(
-        repo.path().join(".rimz/config.toml"),
-        r#"
-[profiles.toml_claude]
-description = "TOML claude"
-harness = "claude"
-model = "opus"
-
-[profiles.toml_codex]
-description = "TOML codex"
-harness = "codex"
-model = "sol"
-
-[profiles.toml_sub]
-description = "TOML sub"
-extends = "toml_codex"
-
-[profiles.toml_sub_opus]
-description = "TOML sub opus"
-extends = "toml_codex"
-model = "opus"
-
-[profiles.toml_other]
-description = "TOML other"
-extends = "toml_codex"
-model = "astra"
-
-[agents.teams.toml_squad]
-leader = "lead"
-roles = [{ role = "lead", profile = "toml_claude", model = "sonnet" }]
-
-[agents.teams.toml_squad_native]
-leader = "lead"
-roles = [{ role = "lead", profile = "toml_claude", model = "sol" }]
-"#,
-    )
-    .unwrap();
+    std::fs::create_dir_all(repo.path().join(".rimz/agents")).unwrap();
+    std::fs::create_dir_all(repo.path().join(".rimz/teams")).unwrap();
+    for (rel, body) in [
+        (
+            "agents/toml_claude.md",
+            "---\ndescription: Repo claude\nharness: claude\nmodel: opus\n---\nRepo claude.\n",
+        ),
+        (
+            "agents/toml_codex.md",
+            "---\ndescription: Repo codex\nharness: codex\nmodel: sol\n---\nRepo codex.\n",
+        ),
+        (
+            "agents/toml_sub.md",
+            "---\ndescription: Repo sub\nextends: toml_codex\n---\nRepo sub.\n",
+        ),
+        (
+            "agents/toml_sub_opus.md",
+            "---\ndescription: Repo sub opus\nextends: toml_codex\nmodel: opus\n---\nRepo sub opus.\n",
+        ),
+        (
+            "agents/toml_other.md",
+            "---\ndescription: Repo other\nextends: toml_codex\nmodel: astra\n---\nRepo other.\n",
+        ),
+        (
+            "teams/toml_squad.md",
+            "---\ndescription: Repo squad\nleader: lead\nstages: [Work]\nroles:\n  - role: lead\n    profile: toml_claude\n    model: sonnet\n    owns: [Work]\n---\nSquad.\n",
+        ),
+        (
+            "teams/toml_squad_native.md",
+            "---\ndescription: Repo squad native\nleader: lead\nstages: [Work]\nroles:\n  - role: lead\n    profile: toml_claude\n    model: sol\n    owns: [Work]\n---\nSquad native.\n",
+        ),
+    ] {
+        std::fs::write(repo.path().join(".rimz").join(rel), body).unwrap();
+    }
     crate::trust::grant_with_roots(repo.path(), home.path()).unwrap();
     let machine = crate::config::MachineConfig::parse_text(
         &home.path().join("config.toml"),
@@ -2386,31 +2388,28 @@ fn launch_and_replay_engine_matrix_matches_one_chain_rule() {
     ] {
         std::fs::write(home.path().join(name), body).unwrap();
     }
-    std::fs::create_dir(repo.path().join(".rimz")).unwrap();
-    std::fs::write(
-        repo.path().join(".rimz/config.toml"),
-        r#"
-[profiles.toml_anc]
-description = "TOML ancestor"
-harness = "codex"
-model = "sol"
-
-[profiles.toml_l]
-description = "TOML leaf"
-extends = "toml_anc"
-model = "opus"
-
-[profiles.x_toml]
-description = "TOML X"
-harness = "codex"
-model = "astra"
-
-[agents.teams.toml_team]
-leader = "lead"
-roles = [{ role = "lead", profile = "toml_l", model = "sonnet" }]
-"#,
-    )
-    .unwrap();
+    std::fs::create_dir_all(repo.path().join(".rimz/agents")).unwrap();
+    std::fs::create_dir_all(repo.path().join(".rimz/teams")).unwrap();
+    for (rel, body) in [
+        (
+            "agents/toml_anc.md",
+            "---\ndescription: Repo ancestor\nharness: codex\nmodel: sol\n---\nRepo anc.\n",
+        ),
+        (
+            "agents/toml_l.md",
+            "---\ndescription: Repo leaf\nextends: toml_anc\nmodel: opus\n---\nRepo leaf.\n",
+        ),
+        (
+            "agents/x_toml.md",
+            "---\ndescription: Repo X\nharness: codex\nmodel: astra\n---\nRepo X.\n",
+        ),
+        (
+            "teams/toml_team.md",
+            "---\ndescription: Repo team\nleader: lead\nstages: [Work]\nroles:\n  - role: lead\n    profile: toml_l\n    model: sonnet\n    owns: [Work]\n---\nRepo team.\n",
+        ),
+    ] {
+        std::fs::write(repo.path().join(".rimz").join(rel), body).unwrap();
+    }
     crate::trust::grant_with_roots(repo.path(), home.path()).unwrap();
     let machine = crate::config::MachineConfig::parse_text(
         &home.path().join("config.toml"),

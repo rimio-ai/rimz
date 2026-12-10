@@ -99,7 +99,7 @@ pub struct LayoutLaunch {
     pub loop_booked_by: Vec<crate::agents::LaunchedBy>,
     pub loop_on: Option<crate::config::CheckOn>,
     pub loop_fire: Option<crate::ids::FireId>,
-    /// `--subagent-profile`: resolve the spec, one `[subagents.profiles]` name, from that table
+    /// `--subagent-profile`: resolve the spec, one `subagents/` profile name, from that table
     /// and record the scope on the launched agent, which stays top-level.
     pub subagent_profile: bool,
     /// `agent`'s launch: refuse a spec whose resolved layout is other than one agent seat.

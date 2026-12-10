@@ -596,7 +596,7 @@ impl ProfilesConfig {
     /// Doorway-reachable rows as `(display_name, stored_key, profile)`: repository `~<name>` rows
     /// overlay shared machine rows of the same bare name, failed repository rows hide shadowed
     /// machine rows, and workflow-embedded `<workflow>~<name>` rows stay hidden.
-    pub(crate) fn doorway(&self) -> Vec<(&str, &str, &Profile)> {
+    pub fn doorway(&self) -> Vec<(&str, &str, &Profile)> {
         let mut rows = BTreeMap::new();
         for (key, profile) in self.nameable() {
             let repo_key = repo_profile_key(key);
@@ -659,13 +659,6 @@ impl ProfilesConfig {
         failed: BTreeMap<String, super::definitions::DefinitionErr>,
     ) {
         self.2 = failed;
-    }
-
-    pub(in crate::config) fn add_failed_bases(
-        &mut self,
-        failed: BTreeMap<String, super::definitions::DefinitionErr>,
-    ) {
-        self.2.extend(failed);
     }
 
     /// The built-in harness base of `kind` as a row of this table, where no home or pack base
@@ -885,10 +878,12 @@ pub(crate) fn resolve_profile_name<'a>(
 }
 
 /// Qualifies bare profile tokens in launch spec `raw` (single word, `-fast`, inline `:role`, or
-/// multi-cell layout) through [`resolve_profile_name`] for `referrer`, preserving cell separators
-/// and leaving configured commands, `pack:name` entries, and already-qualified words intact.
+/// multi-cell layout) through [`resolve_profile_name`] for `referrer` against `scope`'s table (and
+/// `agents` for `<team>.<role>` seats), preserving cell separators and leaving configured commands,
+/// `pack:name` entries, and already-qualified words intact.
 pub(crate) fn qualify_profile_spec<'a>(
     referrer: ProfileReferrer<'_>,
+    scope: super::effective::ProfileScope,
     raw: &'a str,
     launch: &super::effective::LaunchAgents,
     commands: &CommandsConfig,
@@ -896,10 +891,19 @@ pub(crate) fn qualify_profile_spec<'a>(
     if matches!(referrer, ProfileReferrer::Machine) || raw.trim().is_empty() {
         return std::borrow::Cow::Borrowed(raw);
     }
+    let primary = launch.profiles_for(scope);
     let claims = |key: &str| {
-        launch.profiles.0.contains_key(key)
-            || launch.subagent_profiles.0.contains_key(key)
-            || launch.has_definition_failure(key)
+        if split_embedded_profile(key).is_some() {
+            return launch.profiles.0.contains_key(key)
+                || launch.subagent_profiles.0.contains_key(key)
+                || launch.has_profile_failure(key);
+        }
+        let table = if key.contains('.') {
+            &launch.profiles
+        } else {
+            primary
+        };
+        table.0.contains_key(key) || table.failed(key).is_some()
     };
     let qualify_cell = |cell: &str| -> Option<String> {
         if cell.is_empty() || cell.contains('~') {
@@ -920,19 +924,14 @@ pub(crate) fn qualify_profile_spec<'a>(
     };
     let known_cell = |token: &str| {
         commands.0.contains_key(token)
-            || launch.profiles.0.contains_key(token)
-            || launch.subagent_profiles.0.contains_key(token)
-            || launch.has_definition_failure(token)
-            || token.strip_suffix("-fast").is_some_and(|base| {
-                !base.is_empty()
-                    && (launch.profiles.0.contains_key(base)
-                        || launch.subagent_profiles.0.contains_key(base)
-                        || launch.has_definition_failure(base))
-            })
+            || claims(token)
+            || token
+                .strip_suffix("-fast")
+                .is_some_and(|base| !base.is_empty() && claims(base))
     };
     let qualify_segment = |segment: &str| -> Option<String> {
         let trimmed = segment.trim();
-        if trimmed.is_empty() || trimmed.contains('~') {
+        if trimmed.is_empty() || trimmed.contains('~') || commands.0.contains_key(trimmed) {
             return None;
         }
         if let Some(qualified) = qualify_cell(trimmed) {
@@ -1146,11 +1145,6 @@ impl std::str::FromStr for Isolation {
 
 /// A named agent profile. `agent` holds the resolved canonical provider kind (or empty for a
 /// kindless `model: inherit` subagent); profile files write `harness` and `extends` instead.
-/// Also deserialized from trusted repository TOML: a new deserializable field must enter
-/// `crate::trust::ExecutableProfile` with a hash test, be `#[serde(skip)]`, or shape no command
-/// at all (`budget` and `keep_warm` gate RimZ's own notices, `idle_compact` and `smart_compact`
-/// its compaction; `empty_dir` selects the cwd and consents to folder trust only on RimZ's
-/// clean empty root).
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Profile {
     pub agent: String,
@@ -1605,21 +1599,32 @@ pub struct RoleBinding {
     pub args: Option<String>,
 }
 
-/// Locate retired agent keys in machine or project config.
-pub(crate) fn retired_agents_key(doc: &toml::Table) -> Option<String> {
-    let agents = doc.get("agents").and_then(toml::Value::as_table);
-    if agents.is_some_and(|agents| agents.contains_key("git-reminder")) {
+/// Locate retired `[agents]` keys that still refuse a project config at trust load. Old TOML
+/// profile and team rows are refused per name as retired definitions rather than crashing trust
+/// status on retired inner keys.
+pub(crate) fn retired_project_agents_key(doc: &toml::Table) -> Option<String> {
+    let agents = doc.get("agents").and_then(toml::Value::as_table)?;
+    if agents.contains_key("git-reminder") {
         return Some(
             "`git-reminder` was renamed to `env-reminder`; it now also names the launch cwd and the pane shell"
                 .to_owned(),
         );
     }
-    if agents.is_some_and(|agents| agents.contains_key("max-launch-depth")) {
+    if agents.contains_key("max-launch-depth") {
         return Some(
             "`max-launch-depth` was renamed to `max-chain-length`; the default also changed from 1 to 3"
                 .to_owned(),
         );
     }
+    None
+}
+
+/// Locate retired agent keys in machine config.
+pub(crate) fn retired_agents_key(doc: &toml::Table) -> Option<String> {
+    if let Some(detail) = retired_project_agents_key(doc) {
+        return Some(detail);
+    }
+    let agents = doc.get("agents").and_then(toml::Value::as_table);
     for profiles in [
         agents
             .and_then(|agents| agents.get("profiles"))

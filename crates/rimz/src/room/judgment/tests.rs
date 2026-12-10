@@ -774,10 +774,10 @@ fn definition_summary_unions_roots_per_skill() {
 fn judgment_warns_on_failed_project_definition_rows() {
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(project.path().join(".rimz")).unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/agents")).unwrap();
     std::fs::write(
-        project.path().join(".rimz/config.toml"),
-        "[profiles.broken]\nharness = \"claude\"\n",
+        project.path().join(".rimz/agents/broken.md"),
+        "---\nharness: claude\n---\n",
     )
     .unwrap();
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
@@ -795,23 +795,27 @@ fn judgment_warns_on_failed_project_definition_rows() {
         None,
     )
     .unwrap();
-    let project_config = project
+    let broken_path = project
         .path()
-        .join(".rimz/config.toml")
+        .join(".rimz/agents/broken.md")
         .display()
         .to_string();
     assert!(
         judgment.skipped.iter().any(|entry| {
-            entry.setting == project_config
-                && entry.message.contains("[profiles.broken]")
+            entry.setting == broken_path
                 && entry.message.contains("description")
-                && !entry.message.starts_with(&project_config)
+                && !entry.message.starts_with(&broken_path)
         }),
         "{:?}",
         judgment.skipped
     );
 
     // A file-level project config load error must surface as a warning instead of being dropped.
+    let project_config = project
+        .path()
+        .join(".rimz/config.toml")
+        .display()
+        .to_string();
     std::fs::write(
         project.path().join(".rimz/config.toml"),
         "[tiers]\nsenior = [\"claude\"]\n",

@@ -3026,10 +3026,10 @@ fn failed_definitions_refuse_only_the_requested_launch() {
         ))
     ));
 
-    std::fs::create_dir(root.path().join(".rimz")).unwrap();
+    std::fs::create_dir_all(root.path().join(".rimz/agents")).unwrap();
     std::fs::write(
-        root.path().join(".rimz/config.toml"),
-        "[profiles.broken]\ndescription = 'Project broken override'\nharness = 'codex'\n",
+        root.path().join(".rimz/agents/broken.md"),
+        "---\ndescription: Project broken override\nharness: codex\n---\n",
     )
     .unwrap();
     let launch = effective_launch(&machine, root.path());
@@ -3160,8 +3160,15 @@ fn failed_kind_bases_refuse_project_profile_chains_in_each_launch_shape() {
     use crate::config::effective::ProfileScope;
 
     let root = tempfile::tempdir().unwrap();
-    for directory in ["agents", "subagents", "teams", ".rimz"] {
-        std::fs::create_dir(root.path().join(directory)).unwrap();
+    for directory in [
+        "agents",
+        "subagents",
+        "teams",
+        ".rimz/agents",
+        ".rimz/subagents",
+        ".rimz/teams",
+    ] {
+        std::fs::create_dir_all(root.path().join(directory)).unwrap();
     }
     std::fs::write(
         root.path().join("agents/codex.md"),
@@ -3173,33 +3180,42 @@ fn failed_kind_bases_refuse_project_profile_chains_in_each_launch_shape() {
     }
     let machine =
         MachineConfig::parse_text(&root.path().join("config.toml"), "", root.path()).unwrap();
-    let config = "\
-[profiles.myprof]
-description = 'My prof'
-harness = 'claude'
-[profiles.inherited]
-description = 'Inherited'
-extends = 'myprof'
-[profiles.good-codex]
-description = 'Good codex'
-harness = 'codex'
-[profiles.other-failure]
-description = 'Other failure'
-harness = 'amp'
-[subagents.profiles.sub-codex]
-description = 'Sub codex'
-harness = 'codex'
-[subagents.profiles.child]
-description = 'Child'
-harness = 'claude'
-[agents.teams.crew]
-leader = 'worker'
-roles = [{role = 'worker', profile = 'myprof'}]
-[agents.teams.good-crew]
-leader = 'worker'
-roles = [{role = 'worker', profile = 'good-codex'}]
-";
-    std::fs::write(root.path().join(".rimz/config.toml"), config).unwrap();
+    for (rel, body) in [
+        (
+            ".rimz/agents/myprof.md",
+            "---\ndescription: My prof\nharness: claude\n---\n",
+        ),
+        (
+            ".rimz/agents/inherited.md",
+            "---\ndescription: Inherited\nextends: myprof\n---\n",
+        ),
+        (
+            ".rimz/agents/good-codex.md",
+            "---\ndescription: Good codex\nharness: codex\n---\n",
+        ),
+        (
+            ".rimz/agents/other-failure.md",
+            "---\ndescription: Other failure\nharness: amp\n---\n",
+        ),
+        (
+            ".rimz/subagents/sub-codex.md",
+            "---\ndescription: Sub codex\nharness: codex\n---\n",
+        ),
+        (
+            ".rimz/subagents/child.md",
+            "---\ndescription: Child\nharness: claude\n---\n",
+        ),
+        (
+            ".rimz/teams/crew.md",
+            "---\nleader: worker\nstages: [Plan]\nroles:\n  - role: worker\n    profile: myprof\n    owns: [Plan]\n---\nBody.\n",
+        ),
+        (
+            ".rimz/teams/good-crew.md",
+            "---\nleader: worker\nstages: [Plan]\nroles:\n  - role: worker\n    profile: good-codex\n    owns: [Plan]\n---\nBody.\n",
+        ),
+    ] {
+        std::fs::write(root.path().join(rel), body).unwrap();
+    }
     crate::trust::grant_with_roots(root.path(), &root.path().join("config-home")).unwrap();
     let launch = effective_launch(&machine, root.path());
     let cases = [
@@ -3274,38 +3290,28 @@ roles = [{role = 'worker', profile = 'good-codex'}]
         "{other_failure}"
     );
 
-    // Project rows named after a provider kind refuse with rename advice and never replace the
-    // broken harness base.
-    std::fs::write(
-        root.path().join(".rimz/config.toml"),
-        format!(
-            "{config}\n[profiles.claude]\ndescription = 'Shadow'\nharness = 'claude'\n\
-                 [subagents.profiles.claude]\ndescription = 'Sub shadow'\nharness = 'claude'\n"
-        ),
-    )
-    .unwrap();
+    // Repository files named after a harness refuse with rename advice and claim nothing, so
+    // bare launches still hit the broken machine harness base.
+    for rel in [".rimz/agents/claude.md", ".rimz/subagents/claude.md"] {
+        std::fs::write(
+            root.path().join(rel),
+            "---\ndescription: Shadow\nharness: claude\n---\n",
+        )
+        .unwrap();
+    }
     crate::trust::grant_with_roots(root.path(), &root.path().join("config-home")).unwrap();
     let shadowed = effective_launch(&machine, root.path());
+    assert!(
+        shadowed
+            .project_definition_errors()
+            .iter()
+            .any(|e| e.contains("harness base for claude cannot be declared")),
+        "{:?}",
+        shadowed.project_definition_errors()
+    );
     for (scope, spec) in [
         (ProfileScope::Agents, "claude"),
         (ProfileScope::Subagents, "claude"),
-    ] {
-        let err = super::resolve_launch(
-            &shadowed,
-            scope,
-            &machine.agents.commands,
-            Some(spec),
-            &crate::config::Selection::default(),
-            EmbeddedAdmission::None,
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(
-            err.contains("[profiles.claude]") || err.contains("[subagents.profiles.claude]"),
-            "{err}"
-        );
-    }
-    for (scope, spec) in [
         (ProfileScope::Agents, "myprof"),
         (ProfileScope::Agents, "inherited"),
         (ProfileScope::Agents, "crew.worker"),
@@ -3330,26 +3336,43 @@ fn declared_team_layers_report_failed_kind_bases_at_each_launch_doorway() {
     use crate::config::effective::ProfileScope;
 
     let root = tempfile::tempdir().unwrap();
-    std::fs::create_dir(root.path().join("agents")).unwrap();
-    std::fs::create_dir(root.path().join(".rimz")).unwrap();
+    for dir in ["agents", ".rimz/agents", ".rimz/subagents", ".rimz/teams"] {
+        std::fs::create_dir_all(root.path().join(dir)).unwrap();
+    }
     std::fs::write(root.path().join("agents/claude.md"), "invalid frontmatter").unwrap();
     std::fs::write(
         root.path().join("agents/codex.md"),
         "---\ndescription: Codex base\ntools: [Read]\n---\nCodex.",
     )
     .unwrap();
-    std::fs::write(
-        root.path().join(".rimz/config.toml"),
-        "[profiles.worker]\ndescription = 'Worker'\nharness = 'claude'\n\
-         [profiles.inherited]\ndescription = 'Inherited'\nextends = 'worker'\n\
-         [profiles.bare]\ndescription = 'Bare'\nharness = 'codex'\n\
-         [subagents.profiles.child-override]\ndescription = 'Child'\nharness = 'claude'\n\
-         [agents.teams.crew]\nleader = 'lead'\nconsensus-file = 'consensus.md'\n\
-         roles = [{role = 'lead', profile = 'inherited', owns = ['Plan']}]\n\
-         [agents.teams.other]\nleader = 'lead'\nconsensus-file = 'consensus.md'\n\
-         roles = [{role = 'lead', profile = 'bare', owns = ['Plan']}]\n",
-    )
-    .unwrap();
+    for (rel, body) in [
+        (
+            ".rimz/agents/worker.md",
+            "---\ndescription: Worker\nharness: claude\n---\n",
+        ),
+        (
+            ".rimz/agents/inherited.md",
+            "---\ndescription: Inherited\nextends: worker\n---\n",
+        ),
+        (
+            ".rimz/agents/bare.md",
+            "---\ndescription: Bare\nharness: codex\n---\n",
+        ),
+        (
+            ".rimz/subagents/child-override.md",
+            "---\ndescription: Child\nharness: claude\n---\n",
+        ),
+        (
+            ".rimz/teams/crew.md",
+            "---\nleader: lead\nstages: [Plan]\nroles:\n  - role: lead\n    profile: inherited\n    owns: [Plan]\n---\nBody.\n",
+        ),
+        (
+            ".rimz/teams/other.md",
+            "---\nleader: lead\nstages: [Plan]\nroles:\n  - role: lead\n    profile: bare\n    owns: [Plan]\n---\nBody.\n",
+        ),
+    ] {
+        std::fs::write(root.path().join(rel), body).unwrap();
+    }
     crate::trust::grant_with_roots(root.path(), root.path()).unwrap();
     let machine =
         MachineConfig::parse_text(&root.path().join("config.toml"), "", root.path()).unwrap();
@@ -3567,7 +3590,7 @@ fn profile_scope_reports_profiles_configured_for_the_other_doorway() {
     ));
     assert_eq!(
         err.to_string(),
-        "profile `main-only` is defined under [agents.profiles], but `rimz subagents` resolves [subagents.profiles]; move or copy the profile to the expected section"
+        "profile `main-only` is defined in `agents/`, but `rimz subagents` resolves `subagents/`; move or copy the definition to `subagents/`"
     );
 
     let err = super::resolve_launch(
@@ -3590,7 +3613,7 @@ fn profile_scope_reports_profiles_configured_for_the_other_doorway() {
     ));
     assert_eq!(
         err.to_string(),
-        "profile `child-only` is defined under [subagents.profiles], but `rimz agents` resolves [agents.profiles]; launch it with `rimz agents child-only --subagent-profile`, or move or copy the profile to the expected section"
+        "profile `child-only` is defined in `subagents/`, but `rimz agents` resolves `agents/`; launch it with `rimz agents child-only --subagent-profile`, or move or copy the definition to `agents/`"
     );
     // An embedded row never launches by hand, so its refusal names no hand launch.
     let embedded = crate::harness::spec::LayoutErr::ProfileWrongDoorway {
@@ -3652,7 +3675,7 @@ fn subagent_profile_flag_takes_exactly_one_subagent_profile() {
     for spec in ["scout", " both ", "never-defined"] {
         assert_eq!(check(Some(spec)), Ok(()), "{spec}");
     }
-    let takes = "--subagent-profile takes one profile name defined under [subagents.profiles]";
+    let takes = "--subagent-profile takes one profile name defined in subagents/";
     for (spec, refusal) in [
         (
             None,
@@ -3661,7 +3684,7 @@ fn subagent_profile_flag_takes_exactly_one_subagent_profile() {
         (
             Some("main-only"),
             format!(
-                "{takes}, and `main-only` is defined only under [agents.profiles]; drop --subagent-profile to launch it"
+                "{takes}, and `main-only` is defined only in agents/; drop --subagent-profile to launch it"
             ),
         ),
         (Some("forge"), format!("{takes}, and `forge` is a team")),
@@ -4365,11 +4388,11 @@ fn provider_override_replaces_provider_fields_and_carries_portable_fields() {
         )
         .unwrap();
     }
-    std::fs::create_dir(dir.path().join(".rimz")).unwrap();
+    std::fs::create_dir_all(dir.path().join(".rimz/agents")).unwrap();
     std::fs::write(
-        dir.path().join(".rimz/config.toml"),
-        "[profiles.coder]\ndescription = 'Coder'\nharness = 'codex'\nmode = 'auto'\n\
-         model = 'profile-model'\neffort = 'high'\nargs = '--raw profile'\n",
+        dir.path().join(".rimz/agents/coder.md"),
+        "---\ndescription: Coder\nharness: codex\nmode: auto\n\
+         model: profile-model\neffort: high\n---\n",
     )
     .unwrap();
     crate::trust::grant_with_roots(dir.path(), home.path()).unwrap();
@@ -4390,7 +4413,7 @@ fn provider_override_replaces_provider_fields_and_carries_portable_fields() {
     .expect("override");
     let cell = resolved.layout.agent_cells().next().expect("cell");
     assert_eq!(cell.kind, "claude");
-    assert_eq!(cell.launch.profile.as_deref(), Some("coder"));
+    assert_eq!(cell.launch.profile.as_deref(), Some("~coder"));
     assert_eq!(cell.launch.model.as_deref(), Some("profile-model"));
     assert_eq!(cell.launch.effort.as_deref(), Some("high"));
     assert!(
@@ -4398,8 +4421,7 @@ fn provider_override_replaces_provider_fields_and_carries_portable_fields() {
             && cell
                 .args
                 .windows(2)
-                .any(|w| w == ["--permission-mode", "auto"])
-            && !cell.args.iter().any(|a| a == "--raw"),
+                .any(|w| w == ["--permission-mode", "auto"]),
         "{:?}",
         cell.args
     );
@@ -6682,7 +6704,7 @@ fn subagent_profile_print_plan_resolves_the_subagent_table_as_a_top_level_agent(
     .run(root.path());
     assert_eq!(
         refused.map(|_| ()).map_err(|err| err.to_string()),
-        Err("--subagent-profile takes one profile name defined under [subagents.profiles], and `codex` is an agent kind".to_owned())
+        Err("--subagent-profile takes one profile name defined in subagents/, and `codex` is an agent kind".to_owned())
     );
 }
 

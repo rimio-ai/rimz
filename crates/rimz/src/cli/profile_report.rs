@@ -51,8 +51,8 @@ pub(crate) fn available_profiles(
     scope: ProfileScope,
 ) -> Vec<AgentProfileReport> {
     let mut reports = profiles
-        .nameable()
-        .map(|(name, profile)| (name.as_str(), profile))
+        .doorway()
+        .into_iter()
         .chain(rimz::agents::runtime_names().filter_map(|name| {
             let runtime = rimz::agents::find_runtime(name)?;
             runtime.variant?;
@@ -62,15 +62,15 @@ pub(crate) fn available_profiles(
             profiles
                 .0
                 .get(runtime.kind())
-                .map(|profile| (name, profile))
+                .map(|profile| (name, name, profile))
         }))
-        .map(|(name, profile)| {
-            let (effort, fast) = rimz::harness::spec::listed_tuning(name, profiles);
+        .map(|(name, key, profile)| {
+            let (effort, fast) = rimz::harness::spec::listed_tuning(key, profiles);
             AgentProfileReport {
                 name: name.to_owned(),
                 source: "profile",
                 origin: sources
-                    .profile_origin(scope, name)
+                    .profile_origin(scope, key)
                     .cloned()
                     .unwrap_or_default(),
                 brand_kind: (!profile.agent.is_empty())
@@ -87,7 +87,7 @@ pub(crate) fn available_profiles(
                 fast,
                 description: profile.description.clone(),
                 allowed_tools: profile.allowed_tools.clone().unwrap_or_default(),
-                path: sources.profile(scope, name).map(PathBuf::from),
+                path: sources.profile(scope, key).map(PathBuf::from),
             }
         })
         .collect::<Vec<_>>();

@@ -2,11 +2,11 @@ use super::*;
 use crate::agents::PermissionMode;
 use crate::store::writer::AgentLaunchName;
 
-/// Build a temp home + project with harness bases, optional Markdown definitions, and optional
-/// trusted `.rimz/config.toml` loaded through the real definition loader.
+/// Build a temp home + project with harness bases, optional machine Markdown definitions, and
+/// optional trusted repository `.rimz/` Markdown definitions loaded through the real loader.
 fn loaded_molt_fixture(
     defs: &[(&str, &str)],
-    project_toml: Option<&str>,
+    repo_defs: &[(&str, &str)],
 ) -> (
     tempfile::TempDir,
     crate::config::MachineConfig,
@@ -41,9 +41,12 @@ fn loaded_molt_fixture(
         "unexpected definition errors: {:?}",
         machine.notices.definition_errors
     );
-    if let Some(toml) = project_toml {
-        std::fs::create_dir_all(project.join(".rimz")).unwrap();
-        std::fs::write(project.join(".rimz/config.toml"), toml).unwrap();
+    if !repo_defs.is_empty() {
+        for (rel, body) in repo_defs {
+            let path = project.join(".rimz").join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        }
         crate::trust::grant_with_roots(&project, &home).unwrap();
     }
     let effective = crate::config::effective::load_with_roots(&machine, &project, &home).unwrap();
@@ -62,7 +65,7 @@ fn replacement_resolves_child_fork_overrides_and_refuses_incompatible_harness() 
             "subagents/worker.md",
             "---\ndescription: Worker\nharness: claude\nmodel: opus\neffort: high\n---\n",
         )],
-        None,
+        &[],
     );
     let mut agent = crate::testkit::agent_state("claude", "fork", jiff::Timestamp::UNIX_EPOCH);
     agent.profile = Some("worker".into());
@@ -172,7 +175,7 @@ fn replacement_on_model_inherit_child_uses_replacement_kind_base_without_parent(
                 "---\ndescription: General\nmodel: inherit\neffort: low\ncapabilities: [read]\n---\nGeneral.\n",
             ),
         ],
-        None,
+        &[],
     );
     let mut agent = crate::testkit::agent_state("claude", "fork", jiff::Timestamp::UNIX_EPOCH);
     agent.profile = Some("general".into());
@@ -225,7 +228,7 @@ fn mini_molt_rebases_the_variant_without_losing_the_role() {
             "agents/worker.md",
             "---\ndescription: Mini worker\nharness: opencode-mini\n---\n",
         )],
-        None,
+        &[],
     );
     let mut agent = crate::testkit::agent_state("opencode", "mini", jiff::Timestamp::UNIX_EPOCH);
     agent.profile = Some("worker".into());
@@ -281,34 +284,28 @@ fn mini_molt_rebases_the_variant_without_losing_the_role() {
 
 #[test]
 fn replacement_rebases_the_same_role_without_replaying_the_old_record() {
-    let prompt_dir = tempfile::tempdir().unwrap();
-    let role_prompt = prompt_dir.path().join("role.md");
-    std::fs::write(&role_prompt, "Keep the role's job").unwrap();
-    let project_toml = |extra_args: &str| {
-        format!(
-            "[profiles.worker]\n\
-             description = 'Worker'\n\
-             harness = 'claude'\n\
-             model = 'opus'\n\
-             [profiles.codex_worker]\n\
-             description = 'Codex worker'\n\
-             harness = 'codex'\n\
-             model = 'gpt-6.1-sol'\n\
-             {extra_args}\
-             [agents.teams.forge]\nleader = 'coder'\n\
-             roles = [{{ role = 'coder', profile = 'worker', system-prompt-file = '{}' }}]\n",
-            role_prompt.display()
-        )
-    };
-    let (dir, machine, effective) = loaded_molt_fixture(
+    let (_dir, machine, mut effective) = loaded_molt_fixture(
         &[(
             "agents/codex.md",
             "---\ndescription: codex base\nauto-compact: 200k\ntools: [Read]\n---\ncodex house.\n",
         )],
-        Some(&project_toml("")),
+        &[
+            (
+                "agents/worker.md",
+                "---\ndescription: Worker\nharness: claude\nmodel: opus\n---\nWorker.\n",
+            ),
+            (
+                "agents/codex_worker.md",
+                "---\ndescription: Codex worker\nharness: codex\nmodel: gpt-6.1-sol\n---\nCodex.\n",
+            ),
+            (
+                "teams/forge.md",
+                "---\ndescription: Forge\nleader: coder\nstages: [Work]\nroles:\n  - role: coder\n    profile: worker\n    owns: [Work]\n---\nKeep the role's job\n",
+            ),
+        ],
     );
     let mut agent = crate::testkit::agent_state("claude", "old", jiff::Timestamp::UNIX_EPOCH);
-    agent.profile = Some("worker".into());
+    agent.profile = Some("~forge.coder".into());
     agent.team = Some("forge".into());
     agent.role = Some("coder".into());
     agent.mode = Some(PermissionMode::Ask);
@@ -354,28 +351,26 @@ fn replacement_rebases_the_same_role_without_replaying_the_old_record() {
     );
     assert_eq!(posture.launch.mode, agent.mode);
     assert_eq!(posture.launch.isolation, agent.isolation);
-    assert_eq!(
-        posture.launch.system_prompt_file,
-        Some(role_prompt.clone().into())
-    );
+    let appended: String = posture
+        .launch
+        .append_system_prompt_files
+        .iter()
+        .map(|src| std::fs::read_to_string(src.origin()).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(appended.contains("Keep the role's job"), "{appended}");
     assert_eq!(
         posture.launch.record.as_ref().unwrap().harness.as_deref(),
         Some("codex")
     );
     assert_eq!(posture.launch.record.as_ref().unwrap().agent, None);
 
-    let home = dir.path().join("home");
-    let project = dir.path().join("project");
-    std::fs::write(
-        project.join(".rimz/config.toml"),
-        project_toml("args = '-c approvals_reviewer=user'\n"),
-    )
-    .unwrap();
-    crate::trust::grant_with_roots(&project, &home).unwrap();
-    let effective = crate::config::effective::load_with_roots(&machine, &project, &home).unwrap();
+    let codex_worker = effective.profiles.0.get_mut("~codex_worker").unwrap();
+    codex_worker.definition = None;
+    codex_worker.args = Some("-c approvals_reviewer=user".into());
     let mut codex_agent =
         crate::testkit::agent_state("codex", "old-codex", jiff::Timestamp::UNIX_EPOCH);
-    codex_agent.profile = Some("codex_worker".into());
+    codex_agent.profile = Some("~codex_worker".into());
     codex_agent.mode = Some(PermissionMode::Auto);
     let (_, posture) = replacement_posture(
         &codex_agent,
@@ -802,7 +797,7 @@ fn molt_keeps_source_account_on_same_kind_and_takes_room_account_on_other_kind()
 fn molt_into_deepseek_replays_mode_and_warns_on_auto_to_ask_remap() {
     use crate::agents::PermissionMode::{Ask, Auto, Yolo};
 
-    let (_dir, machine, effective) = loaded_molt_fixture(&[], None);
+    let (_dir, machine, effective) = loaded_molt_fixture(&[], &[]);
     let deepseek = agents::resolve_harness("deepseek").unwrap();
 
     // Pinning `--harness deepseek` on a fresh molt refuses with `NoModelSupport` whether or not a
@@ -931,7 +926,7 @@ fn molt_into_deepseek_replays_mode_and_warns_on_auto_to_ask_remap() {
 fn molt_preserves_auto_approve_on_claude_and_warns_into_codex() {
     use crate::agents::PermissionMode::{Auto, AutoApprove};
 
-    let (_dir, machine, effective) = loaded_molt_fixture(&[], None);
+    let (_dir, machine, effective) = loaded_molt_fixture(&[], &[]);
     let mut agent = crate::testkit::agent_state("claude", "src-aa", jiff::Timestamp::UNIX_EPOCH);
     agent.mode = Some(AutoApprove);
 
@@ -983,18 +978,24 @@ fn molt_preserves_auto_approve_on_claude_and_warns_into_codex() {
 
 #[test]
 fn molt_settles_recorded_mode_once_without_profile_remap_warning_and_keeps_role_label() {
-    use crate::agents::PermissionMode::{Ask, Auto, Yolo};
+    use crate::agents::PermissionMode::{Auto, Yolo};
 
     let (_dir, machine, effective) = loaded_molt_fixture(
         &[],
-        Some(
-            "[profiles.worker]\n\
-             description = 'DeepSeek auto worker'\n\
-             harness = 'deepseek'\n\
-             mode = 'auto'\n\
-             [agents.teams.forge]\nleader = 'coder'\n\
-             roles = [{ role = 'coder', profile = 'worker' }]\n",
-        ),
+        &[
+            (
+                "agents/worker.md",
+                "---\ndescription: DeepSeek auto worker\nharness: deepseek\nmode: auto\n---\n",
+            ),
+            (
+                "agents/pi_worker.md",
+                "---\ndescription: Pi auto worker\nharness: pi\nmode: auto\n---\nPi worker.\n",
+            ),
+            (
+                "teams/forge.md",
+                "---\ndescription: Forge\nleader: coder\nstages: [Work]\nroles:\n  - role: coder\n    profile: pi_worker\n    owns: [Work]\n---\nForge.\n",
+            ),
+        ],
     );
     let overrides = MoltOverrides {
         effort: Some("high".into()),
@@ -1004,7 +1005,7 @@ fn molt_settles_recorded_mode_once_without_profile_remap_warning_and_keeps_role_
 
     let mut yolo_agent =
         crate::testkit::agent_state("deepseek", "src-yolo", jiff::Timestamp::UNIX_EPOCH);
-    yolo_agent.profile = Some("worker".into());
+    yolo_agent.profile = Some("~worker".into());
     yolo_agent.mode = Some(Yolo);
     let mut yolo_warnings = Vec::new();
     let (kind, posture) = replacement_posture(
@@ -1035,9 +1036,8 @@ fn molt_settles_recorded_mode_once_without_profile_remap_warning_and_keeps_role_
         "{yolo_warnings:?}"
     );
 
-    let mut role_agent =
-        crate::testkit::agent_state("deepseek", "src-auto", jiff::Timestamp::UNIX_EPOCH);
-    role_agent.profile = Some("worker".into());
+    let mut role_agent = crate::testkit::agent_state("pi", "src-auto", jiff::Timestamp::UNIX_EPOCH);
+    role_agent.profile = Some("~forge.coder".into());
     role_agent.team = Some("forge".into());
     role_agent.role = Some("coder".into());
     role_agent.mode = Some(Auto);
@@ -1054,25 +1054,13 @@ fn molt_settles_recorded_mode_once_without_profile_remap_warning_and_keeps_role_
         },
     )
     .expect("molt auto role agent on auto profile");
-    assert_eq!(kind.as_str(), "deepseek");
-    assert_eq!(posture.launch.mode, Some(Ask));
-    let (remap_warnings, other_warnings): (Vec<&String>, Vec<&String>) = role_warnings
-        .iter()
-        .partition(|warning| warning.contains("automatic-approval"));
+    assert_eq!(kind.as_str(), "pi");
+    assert_eq!(posture.launch.mode, Some(Yolo));
     assert_eq!(
-        other_warnings.len(),
-        1,
-        "expected effort-skip warning only: {other_warnings:?}"
-    );
-    assert!(
-        other_warnings[0].contains("effort high is unsupported on deepseek"),
-        "{}",
-        other_warnings[0]
-    );
-    assert_eq!(
-        remap_warnings,
+        role_warnings,
         [
-            &"warning: `forge.coder`: deepseek has no automatic-approval mode under RimZ; launching in ask mode".to_owned()
+            "warning: `forge.coder`: pi has no automatic-approval mode under RimZ; launching in yolo mode"
+                .to_owned()
         ]
     );
 }

@@ -1159,7 +1159,7 @@ fn list_profiles(json: bool, path: bool, globals: &GlobalFlags) -> Result<()> {
             }),
         &effective.profiles,
         &effective.subagent_profiles,
-        |key| effective.definition_failure_for(key).is_some(),
+        |key| effective.has_profile_failure(key),
         |workflow| effective.is_repo_workflow(workflow),
     );
     let reports = crate::cli::profile_report::subagent_reports(

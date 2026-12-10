@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::project_file::{ProjectAgents, ProjectFile};
 use crate::config::{
-    AgentSpecSources, CommandsConfig, ConfigFileDiagnosis, DefinitionOrigin, MachineConfig,
-    Profile, ProfileSource, ProfilesConfig, Tasks, TeamsConfig,
+    AgentSpecSources, CommandsConfig, ConfigFileDiagnosis, MachineConfig, Profile, ProfileSource,
+    ProfilesConfig, Tasks, TeamsConfig,
 };
 use crate::harness::schedule::{self, ScheduleErr};
 use crate::harness::spec::{self as agents_spec, LayoutErr};
@@ -41,14 +41,6 @@ pub enum EffectiveConfigErr {
         #[source]
         diagnosis: Box<ConfigFileDiagnosis>,
     },
-    #[error("invalid project agents config at {path}: {source}")]
-    Agents {
-        path: PathBuf,
-        #[source]
-        source: LayoutErr,
-    },
-    #[error("invalid project agents config at {path}: {message}")]
-    TeamConsensus { path: PathBuf, message: String },
     #[error("invalid project tasks config at {path}: {source}")]
     Tasks {
         path: PathBuf,
@@ -114,11 +106,9 @@ pub fn on_project_task_auto_approve_check(check: fn(&super::TaskEntry) -> bool) 
 struct RepoConfig {
     env_reminder: Option<bool>,
     lsp_servers: BTreeMap<String, super::LspServerConfig>,
-    profiles: ProfilesConfig,
-    subagent_profiles: ProfilesConfig,
-    profile_meta: BTreeMap<String, super::definitions::ProjectProfileMeta>,
-    subagent_meta: BTreeMap<String, super::definitions::ProjectProfileMeta>,
-    teams: TeamsConfig,
+    old_toml_agents: BTreeSet<String>,
+    old_toml_subagents: BTreeSet<String>,
+    old_toml_teams: BTreeSet<String>,
 }
 
 #[derive(Debug)]
@@ -128,11 +118,10 @@ pub struct ProjectTasks {
     pub config_path: PathBuf,
 }
 
-/// Effective launch config: machine profiles/teams overlaid by trusted repo
-/// profiles/teams. Repo entries are inert until trust is granted, and a repo
-/// profile may inherit only repo profiles or built-in kinds so the hashed
-/// executable surface stays closed: `load_with_roots` refuses a parent outside
-/// the repo tables with `LayoutErr::RepoProfileEscapesTrust`.
+/// Effective launch config: machine definitions overlaid by trusted repository Markdown
+/// definitions (`~<name>` / `~<team>.<role>` for profiles and seats; repo teams overlaid in
+/// `teams` while `machine_teams` preserves home/pack teams for machine referrers). Repository
+/// definitions are inert until trust is granted.
 #[derive(Clone)]
 pub struct LaunchAgents {
     pub env_reminder: bool,
@@ -144,6 +133,7 @@ pub struct LaunchAgents {
     pub profiles: ProfilesConfig,
     pub subagent_profiles: ProfilesConfig,
     pub teams: TeamsConfig,
+    pub(crate) machine_teams: TeamsConfig,
     failed_definitions: BTreeMap<String, String>,
     failed_trees: BTreeMap<String, ProfileScope>,
     failed_teams: BTreeMap<String, String>,
@@ -151,7 +141,7 @@ pub struct LaunchAgents {
     project_definition_errors: Vec<String>,
     /// Structured failure diagnostics (file or directory path and message) for trusted
     /// repository workflow embedded definitions that did not load, kept apart from
-    /// `.rimz/config.toml` errors.
+    /// repository definition errors.
     repo_workflow_definition_errors: Vec<super::definitions::DefinitionErr>,
     set_failure: Option<String>,
     repo_sources: AgentSpecSources,
@@ -160,6 +150,8 @@ pub struct LaunchAgents {
     /// trusted repository workflows that override machine embedded rows.
     repo_workflow_failures: BTreeMap<String, Vec<String>>,
     state: TrustState,
+    project_root: PathBuf,
+    config_root: PathBuf,
     config_path: PathBuf,
 }
 
@@ -269,6 +261,7 @@ fn load_effective_team_with_roots(
             Some(name),
             &machine.agents.commands,
         )?;
+        effective.block_failed_team_with_repo(name, true)?;
         if let Some(team) = effective.teams.0.get(name) {
             return Ok(Some(LoadedTeam {
                 name: name.to_owned(),
@@ -276,9 +269,6 @@ fn load_effective_team_with_roots(
                 profiles: effective.profiles,
                 commands: machine.agents.commands.clone(),
             }));
-        }
-        if let Some(detail) = effective.failed_teams.get(name) {
-            return Err(EffectiveConfigErr::FailedDefinition(detail.clone()));
         }
         return Ok(None);
     }
@@ -352,7 +342,6 @@ pub fn load_with_roots(
     let machine_subagent_profiles = &machine.subagents.profiles;
     let mut lsp_servers = machine.lsp.servers.clone();
     let auto_compact_default = machine.harness.auto_compact_default();
-    let consensus_pieces = &machine.consensus_pieces;
     let machine = &machine.agents;
     let repo_workflows = trust::repo_workflows_with_roots(project_root, config_root)?;
     let config_path = project_root.join(PROJECT_CONFIG_REL);
@@ -396,6 +385,7 @@ pub fn load_with_roots(
             profiles: machine.profiles.clone(),
             subagent_profiles: machine_subagent_profiles.clone(),
             teams: machine.teams.clone(),
+            machine_teams: machine.teams.clone(),
             failed_definitions,
             failed_trees,
             failed_teams: machine_failed_teams,
@@ -406,30 +396,8 @@ pub fn load_with_roots(
             repo_sources: AgentSpecSources::default(),
             repo_workflow_failures: BTreeMap::new(),
             state: repo_workflows.state,
-            config_path,
-        });
-    }
-
-    if repo_value.is_none() && repo_workflows.folders.is_empty() {
-        return Ok(LaunchAgents {
-            env_reminder: machine.env_reminder,
-            runtime_env: machine.runtime_env,
-            allow_routine_rimz: machine.allow_routine_rimz,
-            lsp_servers,
-            untrusted_lsp_servers: Vec::new(),
-            profiles: machine.profiles.clone(),
-            subagent_profiles: machine_subagent_profiles.clone(),
-            teams: machine.teams.clone(),
-            failed_definitions,
-            failed_trees,
-            failed_teams: machine_failed_teams,
-            repo_failed_teams: BTreeMap::new(),
-            project_definition_errors: Vec::new(),
-            repo_workflow_definition_errors: Vec::new(),
-            set_failure,
-            repo_sources: AgentSpecSources::default(),
-            repo_workflow_failures: BTreeMap::new(),
-            state: repo_workflows.state,
+            project_root: project_root.to_path_buf(),
+            config_root: config_root.to_path_buf(),
             config_path,
         });
     }
@@ -448,16 +416,9 @@ pub fn load_with_roots(
     }
 
     let mut env_reminder = machine.env_reminder;
-    let mut repo_sources = AgentSpecSources::default();
-    let mut failed_agents = BTreeMap::new();
-    let mut failed_subagents = BTreeMap::new();
-    let mut project_subagents_resolved = BTreeSet::new();
-    let mut repo_agents_tree = super::definitions::Namespace::default();
-    let mut repo_subagents_tree = super::definitions::Namespace::default();
-    let mut teams = machine.teams.clone();
-    let mut failed_teams = machine_failed_teams;
-    let mut project_definition_errors = Vec::new();
-
+    let mut old_toml_agents = BTreeSet::new();
+    let mut old_toml_subagents = BTreeSet::new();
+    let mut old_toml_teams = BTreeSet::new();
     if let Some(repo_value) = repo_value {
         let mut repo =
             repo_config_from_value(&repo_value).map_err(|source| EffectiveConfigErr::Parse {
@@ -469,317 +430,88 @@ pub fn load_with_roots(
             })?;
         env_reminder = repo.env_reminder.unwrap_or(machine.env_reminder);
         lsp_servers.extend(std::mem::take(&mut repo.lsp_servers));
-        let config_dir = config_path.parent().unwrap_or(project_root);
-        agents_spec::resolve_prompt_paths(&mut repo.profiles, &mut repo.teams, config_dir);
-        for (name, team) in &mut repo.teams.0 {
-            consensus_pieces.compose(name, team).map_err(|message| {
-                EffectiveConfigErr::TeamConsensus {
-                    path: config_path.clone(),
-                    message,
-                }
-            })?;
-        }
-        agents_spec::resolve_profile_prompt_paths(&mut repo.subagent_profiles, config_dir);
-        let is_machine_profile = |base: &str| {
-            machine
-                .profiles
-                .0
-                .get(base)
-                .is_some_and(|row| !row.kind_base)
-                || machine_subagent_profiles
-                    .0
-                    .get(base)
-                    .is_some_and(|row| !row.kind_base)
-        };
-        for (name, profile) in &repo.profiles.0 {
-            if profile.isolation.is_some() {
-                return Err(EffectiveConfigErr::Agents {
-                    path: config_path.clone(),
-                    source: LayoutErr::RepoProfileSetsIsolation {
-                        profile: name.clone(),
-                    },
-                });
-            }
-            if profile.mode == Some(crate::agents::PermissionMode::AutoApprove) {
-                return Err(EffectiveConfigErr::Agents {
-                    path: config_path.clone(),
-                    source: LayoutErr::RepoProfileSetsAutoApprove {
-                        profile: name.clone(),
-                    },
-                });
-            }
-            if let Some(base) = repo
-                .profile_meta
-                .get(name)
-                .and_then(|meta| meta.extends.as_deref())
-                .map(str::trim)
-                .filter(|base| !base.is_empty())
-                && !base.contains('~')
-                && crate::agents::find_runtime(base).is_none()
-                && !repo.profiles.0.contains_key(base)
-                && is_machine_profile(base)
-            {
-                return Err(EffectiveConfigErr::Agents {
-                    path: config_path.clone(),
-                    source: LayoutErr::RepoProfileEscapesTrust {
-                        profile: name.clone(),
-                        base: base.to_owned(),
-                    },
-                });
-            }
-        }
-        for (name, profile) in &repo.subagent_profiles.0 {
-            if profile.isolation.is_some() {
-                return Err(EffectiveConfigErr::Agents {
-                    path: config_path.clone(),
-                    source: LayoutErr::RepoProfileSetsIsolation {
-                        profile: name.clone(),
-                    },
-                });
-            }
-            if profile.mode == Some(crate::agents::PermissionMode::AutoApprove) {
-                return Err(EffectiveConfigErr::Agents {
-                    path: config_path.clone(),
-                    source: LayoutErr::RepoSubagentProfileSetsAutoApprove {
-                        profile: name.clone(),
-                    },
-                });
-            }
-            if let Some(base) = repo
-                .subagent_meta
-                .get(name)
-                .and_then(|meta| meta.extends.as_deref())
-                .map(str::trim)
-                .filter(|base| !base.is_empty())
-                && !base.contains('~')
-                && crate::agents::find_runtime(base).is_none()
-                && !repo.subagent_profiles.0.contains_key(base)
-                && !repo.profiles.0.contains_key(base)
-                && is_machine_profile(base)
-            {
-                return Err(EffectiveConfigErr::Agents {
-                    path: config_path.clone(),
-                    source: LayoutErr::RepoProfileEscapesTrust {
-                        profile: name.clone(),
-                        base: base.to_owned(),
-                    },
-                });
-            }
-        }
-        for (team_name, team) in &repo.teams.0 {
-            for role in &team.roles {
-                if role.mode == Some(crate::agents::PermissionMode::AutoApprove) {
-                    return Err(EffectiveConfigErr::Agents {
-                        path: config_path.clone(),
-                        source: LayoutErr::RepoTeamRoleSetsAutoApprove {
-                            team: team_name.clone(),
-                            role: role.role.clone(),
-                        },
-                    });
-                }
-            }
-            if let Some(layout) = team.layout.as_deref()
-                && let Some(cell) = agents_spec::auto_approve_cell_in_layout(layout, |name| {
-                    team.roles.iter().any(|role| role.role == name)
-                        || repo.profiles.0.contains_key(name)
-                })
-            {
-                return Err(EffectiveConfigErr::Agents {
-                    path: config_path.clone(),
-                    source: LayoutErr::RepoTeamLayoutSetsAutoApprove {
-                        team: team_name.clone(),
-                        cell: cell.to_owned(),
-                    },
-                });
-            }
-        }
-        validate_repo_team_profile_closure(&repo).map_err(|source| EffectiveConfigErr::Agents {
-            path: config_path.clone(),
-            source,
-        })?;
-        for (team_name, team) in &repo.teams.0 {
-            agents_spec::validate_team_structure(
-                team_name,
-                team,
-                &repo.profiles,
-                &CommandsConfig::default(),
-            )
-            .map_err(|source| EffectiveConfigErr::Agents {
-                path: config_path.clone(),
-                source,
-            })?;
-        }
-
-        let resolved = super::definitions::resolve_project_profiles(
-            super::definitions::ProjectProfilesInput {
-                agents_home: config_root,
-                config_path: &config_path,
-                contexts: machine_config.definition_contexts.as_ref(),
-                tiers: &machine_config.tiers,
-                auto_compact_default,
-                machine_subagent_profiles: &subagent_profiles,
-                machine_agents: &profiles,
-                agents: repo.profiles.0,
-                agent_meta: repo.profile_meta,
-                subagents: repo.subagent_profiles.0,
-                subagent_meta: repo.subagent_meta,
-            },
-            |name| failed_definitions.get(name).cloned(),
-        );
-
-        let project_source = ProfileSource {
-            path: config_path.clone(),
-            origin: DefinitionOrigin::Project,
-        };
-        repo_sources.agent_profiles.extend(
-            resolved
-                .agents
-                .keys()
-                .map(|name| (name.clone(), project_source.clone())),
-        );
-        repo_sources.subagent_profiles.extend(
-            resolved
-                .subagents
-                .keys()
-                .map(|name| (name.clone(), project_source.clone())),
-        );
-        project_subagents_resolved.extend(resolved.subagents.keys().cloned());
-        repo_agents_tree = resolved.agents_tree;
-        repo_subagents_tree = resolved.subagents_tree;
-
-        let mut loaded_repo_profiles = ProfilesConfig::from(resolved.agents);
-        loaded_repo_profiles.set_failed_rows(resolved.failed_agents.clone());
-        profiles.0.extend(resolved.machine_agents);
-        profiles.0.extend(loaded_repo_profiles.0.clone());
-        failed_agents = resolved.failed_agents;
-        failed_agents.extend(resolved.failed_machine_agents);
-        // A failed harness base keeps its row for the definitions that replace its list, and
-        // refuses its own name through the failure record.
-        for failed_name in failed_agents.keys() {
-            if profiles
-                .0
-                .get(failed_name)
-                .is_some_and(|row| !row.kind_base)
-            {
-                profiles.0.remove(failed_name);
-            }
-        }
-        profiles.set_failed_rows(failed_agents.clone());
-        profiles.add_failed_bases(resolved.failed_machine_bases);
-        subagent_profiles.0.extend(resolved.subagents);
-        failed_subagents = resolved.failed_subagents;
-        for failed_name in failed_subagents.keys() {
-            if subagent_profiles
-                .0
-                .get(failed_name)
-                .is_some_and(|row| !row.kind_base)
-            {
-                subagent_profiles.0.remove(failed_name);
-            }
-        }
-        subagent_profiles.set_failed_rows(failed_subagents.clone());
-
-        // A machine team with a cell, role or layout, that rests on a row failed in this project
-        // fails on its own name here, as a project team does below. The machine load accepted the
-        // team, so any other error keeps it.
-        teams.0.retain(|team_name, team| {
-            let Err(LayoutErr::FailedProfile(detail)) =
-                agents_spec::validate_team(team_name, team, &profiles, &machine.commands)
-            else {
-                return true;
-            };
-            failed_teams.insert(team_name.clone(), detail);
-            false
-        });
-        project_definition_errors.extend(resolved.errors.iter().map(ToString::to_string));
-        let repo_commands = CommandsConfig::default();
-        for (team_name, mut team) in repo.teams.0 {
-            let validated = if team.leader.is_none() {
-                match agents_spec::default_team_leader(
-                    &team.roles,
-                    team.layout.as_deref(),
-                    &loaded_repo_profiles,
-                    &repo_commands,
-                ) {
-                    Ok(Some(leader)) => {
-                        team.leader = Some(leader);
-                        agents_spec::validate_team(
-                            &team_name,
-                            &team,
-                            &loaded_repo_profiles,
-                            &repo_commands,
-                        )
-                        .map_err(|error| match error {
-                            LayoutErr::AmbiguousPromptLeader { token } => {
-                                LayoutErr::DefaultLeaderAmbiguous {
-                                    team: team_name.clone(),
-                                    token,
-                                }
-                            }
-                            LayoutErr::NoPromptTarget => LayoutErr::DefaultLeaderUnavailable {
-                                team: team_name.clone(),
-                            },
-                            other => other,
-                        })
-                    }
-                    Ok(None) => Err(LayoutErr::DefaultLeaderUnavailable {
-                        team: team_name.clone(),
-                    }),
-                    Err(error) => Err(error),
-                }
-            } else {
-                agents_spec::validate_team(&team_name, &team, &loaded_repo_profiles, &repo_commands)
-            };
-            match validated {
-                Ok(()) => {
-                    failed_teams.remove(&team_name);
-                    teams.0.insert(team_name, team);
-                }
-                // A seat that does not build under the engine its role chose fails its team alone.
-                Err(
-                    error @ (LayoutErr::FailedProfile(_)
-                    | LayoutErr::CannotRun { .. }
-                    | LayoutErr::Engine(_)),
-                ) => {
-                    teams.0.remove(&team_name);
-                    failed_teams.insert(team_name, error.to_string());
-                }
-                // A team whose omitted leader cannot default fails alone, and room entry warns
-                // about it as it does about a project row that did not load.
-                Err(
-                    error @ (LayoutErr::DefaultLeaderUnavailable { .. }
-                    | LayoutErr::DefaultLeaderAmbiguous { .. }),
-                ) => {
-                    let detail = format!("{}: {error}", config_path.display());
-                    teams.0.remove(&team_name);
-                    project_definition_errors.push(detail.clone());
-                    failed_teams.insert(team_name, detail);
-                }
-                Err(source) => {
-                    return Err(EffectiveConfigErr::Agents {
-                        path: config_path.clone(),
-                        source,
-                    });
-                }
-            }
-        }
+        old_toml_agents = repo.old_toml_agents;
+        old_toml_subagents = repo.old_toml_subagents;
+        old_toml_teams = repo.old_toml_teams;
     }
+
+    let resolved = super::definitions::resolve_repo_definitions(
+        super::definitions::RepoDefinitionsInput {
+            project_root,
+            config_root,
+            config_path: &config_path,
+            contexts: machine_config.definition_contexts.as_ref(),
+            tiers: &machine_config.tiers,
+            auto_compact_default,
+            machine_agents: &machine.profiles,
+            machine_subagent_profiles,
+            commands: &machine.commands,
+            old_toml_agents: &old_toml_agents,
+            old_toml_subagents: &old_toml_subagents,
+            old_toml_teams: &old_toml_teams,
+        },
+        |name| failed_definitions.get(name).cloned(),
+    );
+
+    let mut repo_sources = AgentSpecSources::default();
+    for (name, entry) in resolved.agents {
+        repo_sources.agent_profiles.insert(
+            name.clone(),
+            ProfileSource {
+                path: entry.path,
+                origin: entry.origin,
+            },
+        );
+        profiles.0.insert(name, entry.profile);
+    }
+    let mut project_subagents_resolved = BTreeSet::new();
+    for (name, entry) in resolved.subagents {
+        repo_sources.subagent_profiles.insert(
+            name.clone(),
+            ProfileSource {
+                path: entry.path,
+                origin: entry.origin,
+            },
+        );
+        project_subagents_resolved.insert(name.clone());
+        subagent_profiles.0.insert(name, entry.profile);
+    }
+    repo_sources.teams = resolved.team_sources;
+
+    let mut teams = machine.teams.clone();
+    let machine_teams = machine.teams.clone();
+    for (name, team) in resolved.teams {
+        teams.0.insert(name, team);
+    }
+    let repo_failed_teams = resolved.failed_teams;
+    for name in repo_failed_teams.keys() {
+        teams.0.remove(name);
+    }
+
+    let mut failed_agents = resolved.failed_agents;
+    let mut failed_subagents = resolved.failed_subagents;
+    profiles.set_failed_rows(failed_agents.clone());
+    subagent_profiles.set_failed_rows(failed_subagents.clone());
+    let project_definition_errors: Vec<String> =
+        resolved.errors.iter().map(ToString::to_string).collect();
 
     let mut repo_workflow_failures = BTreeMap::new();
     let mut repo_workflow_definition_errors = Vec::new();
     if !repo_workflows.folders.is_empty() {
         let repo_embedded = super::definitions::resolve_repo_workflows(
             super::definitions::RepoWorkflowsInput {
+                project_root,
                 agents_home: config_root,
                 contexts: machine_config.definition_contexts.as_ref(),
                 tiers: &machine_config.tiers,
                 auto_compact_default,
                 machine_agents: &machine.profiles,
                 machine_subagent_profiles,
-                project_agents: repo_agents_tree,
-                project_subagents_tree: repo_subagents_tree,
+                project_agents: resolved.agents_tree,
+                project_subagents_tree: resolved.subagents_tree,
                 project_subagents: &project_subagents_resolved,
                 project_failed_subagents: &failed_subagents,
+                repo_first_traits: &resolved.repo_first_traits,
                 workflows: &repo_workflows.folders,
             },
             |name| {
@@ -827,33 +559,21 @@ pub fn load_with_roots(
         profiles,
         subagent_profiles,
         teams,
+        machine_teams,
         failed_definitions,
         failed_trees,
-        failed_teams,
-        repo_failed_teams: BTreeMap::new(),
+        failed_teams: machine_failed_teams,
+        repo_failed_teams,
         project_definition_errors,
         repo_workflow_definition_errors,
         set_failure,
         repo_sources,
         repo_workflow_failures,
         state: repo_workflows.state,
+        project_root: project_root.to_path_buf(),
+        config_root: config_root.to_path_buf(),
         config_path,
     })
-}
-
-fn validate_repo_team_profile_closure(repo: &RepoConfig) -> agents_spec::Result<()> {
-    for (team_name, team) in &repo.teams.0 {
-        for binding in &team.roles {
-            if !repo.profiles.0.contains_key(&binding.profile) {
-                return Err(LayoutErr::UnknownRoleProfile {
-                    team: team_name.clone(),
-                    role: binding.role.clone(),
-                    profile: binding.profile.clone(),
-                });
-            }
-        }
-    }
-    Ok(())
 }
 
 pub fn project_tasks(project_root: &Path, config_root: &Path) -> Result<Option<ProjectTasks>> {
@@ -942,17 +662,21 @@ impl LaunchAgents {
             .cloned()
     }
 
-    /// Whether any table or machine load failure claims `name`.
-    pub(in crate::config) fn has_definition_failure(&self, name: &str) -> bool {
-        self.failed_definitions.contains_key(name)
-            || self.profiles.failed_rows().contains_key(name)
+    pub fn has_profile_failure(&self, name: &str) -> bool {
+        self.profiles.failed_rows().contains_key(name)
             || self.subagent_profiles.failed_rows().contains_key(name)
+            || self.failed_definitions.contains_key(name)
+    }
+
+    /// Whether any table or machine load failure claims `name`.
+    #[cfg(test)]
+    pub(in crate::config) fn has_definition_failure(&self, name: &str) -> bool {
+        self.has_profile_failure(name)
             || super::split_repo_profile(name)
                 .and_then(|bare| bare.split_once('.'))
                 .is_some_and(|(team, _)| self.repo_failed_teams.contains_key(team))
     }
 
-    /// The trusted repository Markdown path that declared team `name`, if any.
     pub fn team_source(&self, name: &str) -> Option<&Path> {
         self.repo_sources.teams.get(name).map(PathBuf::as_path)
     }
@@ -968,7 +692,6 @@ impl LaunchAgents {
         &self.repo_workflow_definition_errors
     }
 
-    /// Whether `workflow` is a trusted repository workflow in this effective load.
     pub fn is_repo_workflow(&self, workflow: &str) -> bool {
         self.repo_workflow_failures.contains_key(workflow)
     }
@@ -1021,8 +744,19 @@ impl LaunchAgents {
             }
             return Ok(());
         }
-        if include_repo && let Some(detail) = lookup(&self.repo_failed_teams, spec) {
-            return Err(EffectiveConfigErr::FailedDefinition(detail.clone()));
+        if include_repo {
+            if let Some(detail) = lookup(&self.repo_failed_teams, spec) {
+                return Err(EffectiveConfigErr::FailedDefinition(detail.clone()));
+            }
+            let team_name = spec.split_once('.').map_or(spec, |(team, _)| team);
+            if self
+                .teams
+                .0
+                .get(team_name)
+                .is_some_and(super::Team::is_repo)
+            {
+                return Ok(());
+            }
         }
         if let Some(detail) = lookup(&self.failed_teams, spec) {
             return Err(EffectiveConfigErr::FailedDefinition(detail.clone()));
@@ -1064,7 +798,7 @@ impl LaunchAgents {
         let resolved_kind = match target_kind {
             Some(kind) => match agents_spec::resolve_profile_on_kind(name, kind, profiles) {
                 Ok(profile) => Some(profile.kind.to_string()),
-                Err(agents_spec::LayoutErr::CannotRun { kind, .. }) => Some(kind),
+                Err(LayoutErr::CannotRun { kind, .. }) => Some(kind),
                 Err(_) => None,
             },
             None => agents_spec::resolve_profile(name, profiles)
@@ -1177,9 +911,10 @@ impl LaunchAgents {
         }
         let other = scope.other();
         for name in [spec, spec_cell, spec_fast].into_iter().flatten() {
-            self.block_failed_row(name, &[scope], Some(other))?;
+            self.block_failed_row(name, &[scope], Some(other), include_repo)?;
         }
         if let Some(team) = spec.and_then(|spec| spec.split_once('.').map(|(team, _)| team))
+            && !(include_repo && self.teams.0.get(team).is_some_and(super::Team::is_repo))
             && let Some(detail) = self.failed_definitions.get(team)
         {
             return Err(EffectiveConfigErr::FailedDefinition(detail.clone()));
@@ -1199,8 +934,20 @@ impl LaunchAgents {
         name: &str,
         scopes: &[ProfileScope],
         other: Option<ProfileScope>,
+        include_repo: bool,
     ) -> Result<()> {
+        let bare = super::split_repo_profile(name).is_none()
+            && super::split_embedded_profile(name).is_none();
+        let repo_key = (include_repo && bare).then(|| super::repo_profile_key(name));
         for table in scopes.iter().map(|scope| self.profiles_for(*scope)) {
+            if let Some(key) = repo_key.as_deref() {
+                if let Some(detail) = table.failed(key) {
+                    return Err(EffectiveConfigErr::FailedDefinition(detail.to_owned()));
+                }
+                if table.0.contains_key(key) {
+                    return Ok(());
+                }
+            }
             if let Some(detail) = table.failed(name) {
                 return Err(EffectiveConfigErr::FailedDefinition(detail.to_owned()));
             }
@@ -1208,24 +955,38 @@ impl LaunchAgents {
                 return Ok(());
             }
         }
+        let teams = if include_repo {
+            &self.teams
+        } else {
+            &self.machine_teams
+        };
         let wrong_doorway = other
-            .filter(|_| !self.teams.0.contains_key(name) && self.teams.role_spec(name).is_none())
+            .filter(|_| !teams.0.contains_key(name) && teams.role_spec(name).is_none())
             .and_then(|other| {
                 let table = self.profiles_for(other);
+                if let Some(key) = repo_key.as_deref() {
+                    if table.0.contains_key(key) {
+                        return None;
+                    }
+                    if let Some(detail) = table.failed(key) {
+                        return Some(detail);
+                    }
+                }
                 if table.0.contains_key(table.key(name)) {
                     return None;
                 }
                 table
                     .failed_rows()
                     .get(name)
-                    .or_else(|| self.machine_failure(other, name))
+                    .map(String::as_str)
+                    .or_else(|| self.machine_failure(other, name).map(String::as_str))
             });
         match scopes
             .iter()
-            .find_map(|scope| self.machine_failure(*scope, name))
+            .find_map(|scope| self.machine_failure(*scope, name).map(String::as_str))
             .or(wrong_doorway)
         {
-            Some(detail) => Err(EffectiveConfigErr::FailedDefinition(detail.clone())),
+            Some(detail) => Err(EffectiveConfigErr::FailedDefinition(detail.to_owned())),
             None => Ok(()),
         }
     }
@@ -1278,11 +1039,11 @@ impl LaunchAgents {
             .1
     }
 
-    /// Return a trust error only when a requested launch spec would consume a
-    /// repo profile or team while the project is not trusted. Repo entries are
-    /// otherwise inert: machine profiles, machine commands, and built-in cells
-    /// keep launching in an untrusted checkout even when `.rimz/config.toml`
-    /// declares profiles.
+    /// Return a trust error when a requested launch spec would consume a held
+    /// repository Markdown definition while the project is not trusted, or the
+    /// legacy TOML migration refusal when it names an unclaimed legacy TOML row
+    /// with no machine namesake. Machine profiles, machine commands, and built-in
+    /// cells keep launching in an untrusted checkout.
     pub fn block_untrusted_reference(
         &self,
         scope: ProfileScope,
@@ -1295,29 +1056,80 @@ impl LaunchAgents {
         if matches!(self.state, TrustState::Trusted | TrustState::NoConfig) {
             return Ok(());
         }
-        let Some(repo_value) = read_repo_value(&self.config_path)? else {
-            return Ok(());
+        let claimed =
+            super::definitions::probe_repo_claimed_names(&self.project_root, &self.config_root);
+        let held_md_profiles = match scope {
+            ProfileScope::Agents => &claimed.agents,
+            ProfileScope::Subagents => &claimed.subagents,
         };
-        let repo_profiles = profile_names(&repo_value, scope);
-        let repo_teams = team_names(&repo_value);
+        let held_md_teams = &claimed.teams;
+        let repo_value = read_repo_value(&self.config_path)?;
+        let old_toml_profiles = repo_value
+            .as_ref()
+            .map(|value| profile_names(value, scope))
+            .unwrap_or_default();
+        let old_toml_teams = repo_value.as_ref().map(team_names).unwrap_or_default();
         let team_spec = spec.split_once('.').map_or(spec, |(team, _)| team);
-        if (repo_profiles.is_empty()
-            || !spec_references_repo_profile(
+
+        let md_profile_hit = !held_md_profiles.is_empty()
+            && first_referenced_repo_profile(
                 spec,
-                &repo_profiles,
+                held_md_profiles,
                 self.profiles_for(scope),
                 commands,
                 &self.teams,
-            ))
-            && !repo_teams.contains(team_spec)
-        {
-            return Ok(());
+            )
+            .is_some();
+        if md_profile_hit || held_md_teams.contains(team_spec) {
+            let path = if self.config_path.exists() {
+                self.config_path.clone()
+            } else {
+                self.project_root.join(".rimz")
+            };
+            return Err(EffectiveConfigErr::Blocked {
+                path,
+                state: self.state.as_str(),
+                fix: trust::blocked_fix(self.state),
+            });
         }
-        Err(EffectiveConfigErr::Blocked {
-            path: self.config_path.clone(),
-            state: self.state.as_str(),
-            fix: trust::blocked_fix(self.state),
-        })
+
+        let machine_owns_team =
+            self.teams.0.contains_key(team_spec) || commands.0.contains_key(team_spec);
+        let unclaimed_toml_teams: BTreeSet<String> = old_toml_teams
+            .into_iter()
+            .filter(|name| !held_md_teams.contains(name))
+            .collect();
+        if unclaimed_toml_teams.contains(team_spec) && !machine_owns_team {
+            return Err(EffectiveConfigErr::FailedDefinition(
+                super::definitions::old_toml_row_detail(
+                    &self.config_path,
+                    "agents.teams",
+                    "teams",
+                    team_spec,
+                ),
+            ));
+        }
+
+        let unclaimed_toml_profiles: BTreeSet<String> = old_toml_profiles
+            .into_iter()
+            .filter(|name| !held_md_profiles.contains(name))
+            .collect();
+        if let Some(name) = first_referenced_repo_profile(
+            spec,
+            &unclaimed_toml_profiles,
+            self.profiles_for(scope),
+            commands,
+            &self.teams,
+        ) {
+            let (section, dir) = match scope {
+                ProfileScope::Agents => ("profiles", "agents"),
+                ProfileScope::Subagents => ("subagents.profiles", "subagents"),
+            };
+            return Err(EffectiveConfigErr::FailedDefinition(
+                super::definitions::old_toml_row_detail(&self.config_path, section, dir, name),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -1661,163 +1473,17 @@ fn repo_config_from_value(value: &toml::Value) -> std::result::Result<RepoConfig
         ));
     }
     let file: ProjectFile = value.clone().try_into()?;
-    let subagent_profiles = file.subagents.and_then(|subagents| subagents.profiles);
-    for (name, profile) in [&file.profiles, &subagent_profiles]
-        .into_iter()
-        .flatten()
-        .filter_map(toml::Value::as_table)
-        .flatten()
-    {
-        reject_project_tier_key(profile, name)?;
-    }
-    // A role's `tier` is a key `RoleBinding` does not declare, so it is read from the file.
-    if let Some(teams) = value
-        .get("agents")
-        .and_then(|agents| agents.get("teams"))
-        .and_then(toml::Value::as_table)
-    {
-        for (name, team) in teams {
-            for role in team
-                .get("roles")
-                .and_then(toml::Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                reject_project_tier_key(role, name)?;
-            }
-        }
-    }
-    let (teams, env_reminder) = match file.agents {
-        ProjectAgents::Table(agents) => (agents.teams, agents.env_reminder),
-        ProjectAgents::Absent | ProjectAgents::Entries => (TeamsConfig::default(), None),
+    let env_reminder = match file.agents {
+        ProjectAgents::Table(agents) => agents.env_reminder,
+        ProjectAgents::Absent | ProjectAgents::Entries => None,
     };
-    let (profiles, profile_meta) = parse_repo_profiles(file.profiles.as_ref())?;
-    let (subagent_profiles, subagent_meta) = parse_repo_profiles(subagent_profiles.as_ref())?;
-    let config = RepoConfig {
+    Ok(RepoConfig {
         env_reminder,
         lsp_servers: file.lsp.map(|lsp| lsp.servers).unwrap_or_default(),
-        profiles,
-        subagent_profiles,
-        profile_meta,
-        subagent_meta,
-        teams,
-    };
-    for (scope, profiles) in [
-        ("profiles", &config.profiles),
-        ("subagents.profiles", &config.subagent_profiles),
-    ] {
-        for (name, profile) in &profiles.0 {
-            reject_project_tier(&format!("{scope}.{name}.model"), profile.model.as_deref())?;
-            if scope != "subagents.profiles" {
-                reject_project_inherit(&format!("{scope}.{name}.model"), profile.model.as_deref())?;
-            }
-        }
-    }
-    for (name, team) in &config.teams.0 {
-        for role in &team.roles {
-            let key = format!("agents.teams.{name}.roles.{}.model", role.role);
-            reject_project_tier(&key, role.model.as_deref())?;
-            reject_project_inherit(&key, role.model.as_deref())?;
-        }
-    }
-    Ok(config)
-}
-
-#[derive(Default, Deserialize)]
-struct RepoProfileEdges {
-    #[serde(default)]
-    harness: Option<String>,
-    #[serde(default)]
-    extends: Option<String>,
-}
-
-fn parse_repo_profiles(
-    value: Option<&toml::Value>,
-) -> std::result::Result<
-    (
-        ProfilesConfig,
-        BTreeMap<String, super::definitions::ProjectProfileMeta>,
-    ),
-    toml::de::Error,
-> {
-    let Some(value) = value else {
-        return Ok((ProfilesConfig::default(), BTreeMap::new()));
-    };
-    let Some(table) = value.as_table() else {
-        let profiles: ProfilesConfig = value.clone().try_into()?;
-        return Ok((profiles, BTreeMap::new()));
-    };
-    let mut profiles = BTreeMap::new();
-    let mut meta = BTreeMap::new();
-    for (name, row_value) in table {
-        let mut row_value = row_value.clone();
-        let mut retired_agent = None;
-        let mut edges = RepoProfileEdges::default();
-        if let Some(row_table) = row_value.as_table_mut() {
-            retired_agent = row_table.remove("agent");
-            let mut edge_table = toml::Table::new();
-            for key in ["harness", "extends"] {
-                if let Some(value) = row_table.remove(key) {
-                    edge_table.insert(key.to_owned(), value);
-                }
-            }
-            edges = toml::Value::Table(edge_table).try_into()?;
-            // `Profile` keeps its required `agent` serde field for direct-deserialized rows;
-            // project rows supply `harness` and `extends` beside it for the shared resolver.
-            row_table.insert("agent".to_owned(), toml::Value::String(String::new()));
-        }
-        let mut ignored = Vec::new();
-        let profile: Profile = serde_ignored::deserialize(row_value, |path| {
-            let key = path.to_string();
-            if !ignored.contains(&key) {
-                ignored.push(key);
-            }
-        })?;
-        meta.insert(
-            name.clone(),
-            super::definitions::ProjectProfileMeta {
-                harness: edges.harness,
-                extends: edges.extends,
-                retired_agent,
-                unknown_keys: ignored,
-            },
-        );
-        profiles.insert(name.clone(), profile);
-    }
-    Ok((ProfilesConfig::from(profiles), meta))
-}
-
-fn reject_project_inherit(
-    key: &str,
-    model: Option<&str>,
-) -> std::result::Result<(), toml::de::Error> {
-    if model.is_some_and(super::is_inherit_model) {
-        return Err(serde::de::Error::custom(format!(
-            "project {key} = 'inherit': `model: inherit` is only supported in subagent profiles"
-        )));
-    }
-    Ok(())
-}
-
-fn reject_project_tier(key: &str, model: Option<&str>) -> std::result::Result<(), toml::de::Error> {
-    if let Some(tier) = model.and_then(super::tiers::ModelTier::from_model) {
-        return Err(serde::de::Error::custom(format!(
-            "project {key} = '{tier}': model tiers resolve in Markdown definitions; name a concrete model"
-        )));
-    }
-    Ok(())
-}
-
-fn reject_project_tier_key(
-    value: &toml::Value,
-    name: &str,
-) -> std::result::Result<(), toml::de::Error> {
-    if value.get("tier").is_some() {
-        return Err(serde::de::Error::custom(format!(
-            "project {name} sets tier: model tiers resolve in Markdown definitions; name a concrete model"
-        )));
-    }
-    Ok(())
+        old_toml_agents: profile_names(value, ProfileScope::Agents),
+        old_toml_subagents: profile_names(value, ProfileScope::Subagents),
+        old_toml_teams: team_names(value),
+    })
 }
 
 fn profile_names(value: &toml::Value, scope: ProfileScope) -> BTreeSet<String> {
@@ -1844,31 +1510,20 @@ fn team_names(value: &toml::Value) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-fn spec_references_repo_profile(
-    spec: &str,
-    repo_profiles: &BTreeSet<String>,
+fn first_referenced_repo_profile<'a>(
+    spec: &'a str,
+    repo_profiles: &'a BTreeSet<String>,
     profiles: &ProfilesConfig,
     commands: &CommandsConfig,
     teams: &TeamsConfig,
-) -> bool {
-    if let Some(team) = teams.0.get(spec) {
-        let role_refs_repo_profile = team
-            .roles
-            .iter()
-            .any(|binding| repo_profiles.contains(&binding.profile));
-        let layout_refs_repo_profile = team.layout.as_deref().is_some_and(|layout| {
-            layout_cells(layout).any(|token| {
-                let is_declared_role = team.roles.iter().any(|binding| binding.role == token);
-                !is_declared_role
-                    && repo_profiles.contains(token)
-                    && !machine_cell_word(token, profiles, commands)
-            })
-        });
-        return role_refs_repo_profile || layout_refs_repo_profile;
+) -> Option<&'a str> {
+    if teams.0.contains_key(spec) {
+        return None;
     }
-    layout_cells(spec).any(|token| {
+    layout_cells(spec).find_map(|token| {
         let (cell, _) = agents_spec::split_inline_role(token, profiles, commands);
-        repo_profiles.contains(cell) && !machine_cell_word(cell, profiles, commands)
+        (repo_profiles.contains(cell) && !machine_cell_word(cell, profiles, commands))
+            .then_some(cell)
     })
 }
 

@@ -1571,12 +1571,22 @@ fn reminders(
         scope,
         &effective.profiles,
         &effective.subagent_profiles,
-        |key| effective.definition_failure_for(key).is_some(),
+        |key| effective.has_profile_failure(key),
         |workflow| effective.is_repo_workflow(workflow),
     ));
     let mut warnings = Vec::new();
+    let machine_only_team = matches!(
+        &params.automation,
+        Some(crate::agents::Automation::Workflow { workflow, .. })
+            if !effective.is_repo_workflow(workflow)
+    );
+    let teams = if machine_only_team {
+        &effective.machine_teams
+    } else {
+        &effective.teams
+    };
     let team = request.identity.params.team.as_deref().and_then(|name| {
-        let team = effective.teams.0.get(name).cloned();
+        let team = teams.0.get(name).cloned();
         if team.is_none() {
             warnings.push(LaunchPlanWarning::MissingTeam(name.to_owned()));
         }

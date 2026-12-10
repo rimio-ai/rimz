@@ -9,7 +9,7 @@ use crate::agents::{self, Contest, RimzClaim, ToolSet};
 use crate::config::McpName;
 use crate::mcp::catalog::Capability;
 
-use super::frontmatter::{self, AgentFrontmatter, KeySyntax};
+use super::frontmatter::{self, AgentFrontmatter};
 
 /// A capability a definition leaves to the provider's own tool, with the warning that says so.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,7 +41,6 @@ impl fmt::Display for Origin {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Layer {
     origin: Origin,
-    syntax: KeySyntax,
     member: String,
     tools: Option<Vec<String>>,
     capabilities: bool,
@@ -51,10 +50,9 @@ struct Layer {
 }
 
 impl Layer {
-    fn new(fm: &AgentFrontmatter, member: &str, origin: Origin, syntax: KeySyntax) -> Self {
+    fn new(fm: &AgentFrontmatter, member: &str, origin: Origin) -> Self {
         Self {
             origin,
-            syntax,
             member: member.to_owned(),
             tools: fm.tools.clone(),
             capabilities: fm.capabilities.is_some(),
@@ -80,12 +78,11 @@ impl Layer {
 pub(crate) struct ListWriters(Vec<Layer>);
 
 impl ListWriters {
-    pub(super) fn own(fm: &AgentFrontmatter, member: &str, path: &Path, syntax: KeySyntax) -> Self {
+    pub(super) fn own(fm: &AgentFrontmatter, member: &str, path: &Path) -> Self {
         Self(vec![Layer::new(
             fm,
             member,
             Origin::File(path.to_path_buf()),
-            syntax,
         )])
     }
 
@@ -115,9 +112,7 @@ impl ListWriters {
             |path| Origin::File(path.to_path_buf()),
         );
         let mut writers = self.clone();
-        writers
-            .0
-            .push(Layer::new(base, kind, origin, KeySyntax::Yaml));
+        writers.0.push(Layer::new(base, kind, origin));
         writers
     }
 
@@ -174,12 +169,6 @@ struct Entry<'a> {
     layer: Option<&'a Layer>,
 }
 
-impl Entry<'_> {
-    fn syntax(&self) -> KeySyntax {
-        self.layer.map_or(KeySyntax::Yaml, |layer| layer.syntax)
-    }
-}
-
 impl Contested<'_> {
     /// The claim `merged`'s entries that `names` matches make, where any does.
     fn entry(
@@ -229,7 +218,7 @@ impl Contested<'_> {
     /// file shows itself before and after.
     fn fix(&self, entry: &Entry<'_>, literal: bool) -> String {
         let (key, file) = (entry.key, self.file(entry));
-        let key_text = entry.syntax().key(key);
+        let key_text = format!("{key}:");
         let remove = format!(
             "remove {} from `{key_text}` in {file}",
             quoted(&entry.texts)
@@ -356,26 +345,22 @@ fn warning(
             } else {
                 format!(" of {}", contested.file(entry))
             };
-            format!(
-                "{} in `{}`{at}",
-                quoted(&entry.texts),
-                entry.syntax().key(entry.key)
-            )
+            format!("{} in `{}:`{at}", quoted(&entry.texts), entry.key)
         }
     };
     format!(
-        "{file} lists {entries} in `{key}` and gets `{name}` from {source}; using \
+        "{file} lists {entries} in `{key}:` and gets `{name}` from {source}; using \
          native delegation. To delegate through RimZ instead, {fix}",
         file = contested.file(native),
         entries = quoted(&native.texts),
-        key = native.syntax().key(native.key),
+        key = native.key,
         name = capability.name(),
         fix = contested.fix(native, true),
     )
 }
 
 fn refusal(contested: &Contested<'_>, native: &Entry<'_>, listed: &Entry<'_>) -> String {
-    let listed_key = listed.syntax().key(listed.key);
+    let listed_key = format!("{}:", listed.key);
     let (claim, fix) = if listed.key == "subagents" {
         (
             format!("sets `{listed_key}`{}", contested.of(listed)),
@@ -392,10 +377,10 @@ fn refusal(contested: &Contested<'_>, native: &Entry<'_>, listed: &Entry<'_>) ->
         )
     };
     format!(
-        "lists {entries} in `{key}`{at} and {claim}; each says how this seat delegates, so keep \
+        "lists {entries} in `{key}:`{at} and {claim}; each says how this seat delegates, so keep \
          the one it uses: {native_fix}, or {fix}",
         entries = quoted(&native.texts),
-        key = native.syntax().key(native.key),
+        key = native.key,
         at = contested.of(native),
         native_fix = contested.fix(native, false),
     )

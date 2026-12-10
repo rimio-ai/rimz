@@ -1,226 +1,195 @@
-//! Converts trusted project TOML profile rows into definition sources resolved through the
-//! shared Markdown definition loader.
+//! Loads and resolves repository Markdown definitions under
+//! `<project_root>/.rimz/{agents,subagents,teams,traits}/` and trusted repository workflow
+//! embedded definitions through the shared Markdown definition loader without caching repository
+//! files in the machine memo.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::packs::{ClaimResolution, ItemType};
+
 use super::frontmatter::AgentFrontmatter;
 use super::{
-    BaseLoad, Definition, DefinitionCause, DefinitionErr, EmbeddedFolderTarget, EmbeddedLoadError,
-    EmbeddedScope, LoadContext, LoadContexts, LoadScope, Namespace, Profile, ProfilesConfig,
-    SharedLoadState, SkillCatalog, SkillCheck, SubagentCheck, TeamsConfig, TextRead, TomlExtras,
-    agent, check_definition_name, frontmatter, load_embedded_workflow_folder,
+    BaseLoad, CommandsConfig, Definition, DefinitionCause, DefinitionErr, DefinitionOrigin,
+    EmbeddedFolderTarget, EmbeddedLoadError, EmbeddedScope, LoadContext, LoadContexts, LoadScope,
+    Namespace, Profile, ProfilesConfig, RepoDefinitionEntry, SharedLoadState, SkillCatalog,
+    SkillCheck, SubagentCheck, TeamsConfig, TextRead, agent, check_definition_name, frontmatter,
+    load_embedded_workflow_folder, refuse_embedded_frontmatter, refuse_non_home_env,
+    repo_definition_files, team,
 };
 
-/// File keys parsed beside a project TOML [`Profile`] row for the shared definition resolver.
-#[derive(Default)]
-pub(in crate::config) struct ProjectProfileMeta {
-    pub harness: Option<String>,
-    pub extends: Option<String>,
-    pub retired_agent: Option<toml::Value>,
-    pub unknown_keys: Vec<String>,
+#[derive(serde::Deserialize)]
+struct FrontmatterName {
+    name: Option<String>,
 }
 
-/// Project TOML rows and machine context handed from `config::effective::load_with_roots`.
-pub(in crate::config) struct ProjectProfilesInput<'a> {
+fn probe_frontmatter_name(
+    path: &Path,
+    read_text: &impl Fn(&Path) -> TextRead,
+    stem: String,
+) -> String {
+    read_text(path)
+        .ok()
+        .and_then(|text| {
+            let (yaml, _) = frontmatter::split(path, &text).ok()?;
+            frontmatter::from_yaml::<FrontmatterName>(yaml).ok()?.name
+        })
+        .unwrap_or(stem)
+}
+
+/// Bare definition names claimed by `.rimz/{agents,subagents,teams}/` (regular files and refused
+/// file symlinks, skipping repository harness-base stems which claim nothing).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::config) struct RepoClaimedNames {
+    pub agents: BTreeSet<String>,
+    pub subagents: BTreeSet<String>,
+    pub teams: BTreeSet<String>,
+}
+
+/// Scan `<project_root>/.rimz/{agents,subagents,teams}/` through the shared enumerator to list the
+/// bare names claimed by repository Markdown definitions without building profiles.
+pub(in crate::config) fn probe_repo_claimed_names(
+    project_root: &Path,
+    config_root: &Path,
+) -> RepoClaimedNames {
+    let Ok(entries) = repo_definition_files(project_root, config_root) else {
+        return RepoClaimedNames::default();
+    };
+    let read_text = |path: &Path| -> TextRead {
+        std::fs::read_to_string(path)
+            .map(Arc::from)
+            .map_err(Arc::new)
+    };
+    let mut claimed = RepoClaimedNames::default();
+    for entry in entries {
+        match entry {
+            RepoDefinitionEntry::File { kind, path, .. } => {
+                let stem = path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                if kind == ItemType::Agents && crate::agents::find_definition(&stem).is_some() {
+                    continue;
+                }
+                match kind {
+                    ItemType::Agents => {
+                        let name = probe_frontmatter_name(&path, &read_text, stem);
+                        if crate::agents::find_runtime(&name).is_none()
+                            && super::is_safe_name(&name)
+                        {
+                            claimed.agents.insert(name);
+                        }
+                    }
+                    ItemType::Subagents => {
+                        let name = probe_frontmatter_name(&path, &read_text, stem);
+                        if crate::agents::find_runtime(&name).is_none()
+                            && super::is_safe_name(&name)
+                        {
+                            claimed.subagents.insert(name);
+                        }
+                    }
+                    ItemType::Teams => {
+                        let name = probe_frontmatter_name(&path, &read_text, stem);
+                        if super::is_safe_name(&name) {
+                            claimed.teams.insert(name);
+                        }
+                    }
+                    ItemType::Traits | ItemType::Skills | ItemType::Workflows => {}
+                }
+            }
+            RepoDefinitionEntry::Refused(refused) => {
+                if !refused.is_file {
+                    continue;
+                }
+                let stem = refused
+                    .path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                match refused.kind {
+                    Some(ItemType::Agents)
+                        if crate::agents::find_definition(&stem).is_none()
+                            && crate::agents::find_runtime(&stem).is_none()
+                            && super::is_safe_name(&stem) =>
+                    {
+                        claimed.agents.insert(stem);
+                    }
+                    Some(ItemType::Subagents)
+                        if crate::agents::find_runtime(&stem).is_none()
+                            && super::is_safe_name(&stem) =>
+                    {
+                        claimed.subagents.insert(stem);
+                    }
+                    Some(ItemType::Teams) if super::is_safe_name(&stem) => {
+                        claimed.teams.insert(stem);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    claimed
+}
+
+fn old_toml_row_err(config_path: &Path, section: &str, dir: &str, name: &str) -> DefinitionErr {
+    DefinitionErr::new(
+        config_path,
+        format!(
+            "[{section}.{name}] is no longer read from .rimz/config.toml; move this definition to \
+             .rimz/{dir}/{name}.md"
+        ),
+    )
+}
+
+/// Formatted D2 refusal line for an old TOML definition row in `.rimz/config.toml`.
+pub(in crate::config) fn old_toml_row_detail(
+    config_path: &Path,
+    section: &str,
+    dir: &str,
+    name: &str,
+) -> String {
+    old_toml_row_err(config_path, section, dir, name).to_string()
+}
+
+/// Trusted repository roots, machine context, and unclaimed TOML row names handed from
+/// `config::effective::load_with_roots`.
+pub(in crate::config) struct RepoDefinitionsInput<'a> {
+    pub project_root: &'a Path,
+    pub config_root: &'a Path,
     pub config_path: &'a Path,
     pub contexts: Option<&'a LoadContexts>,
-    pub agents_home: &'a Path,
     pub tiers: &'a super::super::tiers::TierConfig,
     pub auto_compact_default: Option<super::super::AutoCompactDefault>,
-    pub machine_subagent_profiles: &'a ProfilesConfig,
-    /// The machine agents table, whose rows a project row of the same name shadows.
     pub machine_agents: &'a ProfilesConfig,
-    pub agents: BTreeMap<String, Profile>,
-    pub agent_meta: BTreeMap<String, ProjectProfileMeta>,
-    pub subagents: BTreeMap<String, Profile>,
-    pub subagent_meta: BTreeMap<String, ProjectProfileMeta>,
+    pub machine_subagent_profiles: &'a ProfilesConfig,
+    pub commands: &'a CommandsConfig,
+    pub old_toml_agents: &'a BTreeSet<String>,
+    pub old_toml_subagents: &'a BTreeSet<String>,
+    pub old_toml_teams: &'a BTreeSet<String>,
 }
 
-/// Resolved project rows, per-name formatted failure details, and ordered diagnostics.
-pub(in crate::config) struct ProjectProfilesOutput {
-    pub agents: BTreeMap<String, Profile>,
-    pub subagents: BTreeMap<String, Profile>,
+/// Resolved repository definitions (keyed `~<name>` / `~<team>.<role>` for profiles and `<name>`
+/// for teams), per-name formatted failure details, combined namespaces for repository workflows,
+/// and ordered diagnostics.
+pub(in crate::config) struct RepoDefinitionsOutput {
+    pub agents: BTreeMap<String, agent::EmbeddedResolved>,
+    pub subagents: BTreeMap<String, agent::EmbeddedResolved>,
+    pub teams: BTreeMap<String, super::super::Team>,
+    pub team_sources: BTreeMap<String, PathBuf>,
     pub failed_agents: BTreeMap<String, String>,
     pub failed_subagents: BTreeMap<String, String>,
-    /// Unshadowed machine agents rows whose `subagents:` list allows a subagent that failed to
-    /// load in this project; their errors stay out of `errors`, which names the root cause.
-    pub failed_machine_agents: BTreeMap<String, String>,
-    /// The machine harness bases among `failed_machine_agents`, each with its detail as the error
-    /// a launch moved onto its kind refuses with.
-    pub failed_machine_bases: BTreeMap<String, DefinitionErr>,
-    /// The other unshadowed machine agents rows as this project builds them, when a project
-    /// subagent failed; see [`in_project`].
-    pub machine_agents: BTreeMap<String, Profile>,
-    /// Project TOML namespaces with failed rows moved from `definitions` to `failed`, so
-    /// repository workflow embedded definitions may extend trusted project TOML rows.
+    pub failed_teams: BTreeMap<String, String>,
+    /// Combined machine + repository namespaces (failed repo rows moved to `.failed`) so
+    /// repository workflow embedded definitions resolve `W~name -> ~name -> name`.
     pub agents_tree: Namespace,
     pub subagents_tree: Namespace,
+    /// Machine trait claims overlaid with repository traits (repo > home > pack).
+    pub repo_first_traits: BTreeMap<String, ClaimResolution>,
     pub errors: Vec<DefinitionErr>,
-}
-
-/// Convert one parsed project TOML [`Profile`] row and its file keys into written
-/// [`AgentFrontmatter`] lines plus its three TOML-only [`TomlExtras`] values.
-fn profile_to_definition(
-    profile: Profile,
-    harness: Option<String>,
-    extends: Option<String>,
-) -> (AgentFrontmatter, TomlExtras) {
-    let mut fm = AgentFrontmatter::default();
-    fm.harness = harness;
-    fm.extends = extends;
-    fm.isolation = profile.isolation;
-    fm.empty_dir = profile.empty_dir;
-    fm.description = profile.description;
-    fm.model = profile.model;
-    fm.mode = profile.mode;
-    fm.effort = profile.effort;
-    fm.fast = profile.fast;
-    fm.code_mode = profile.code_mode;
-    fm.auto_compact = profile.auto_compact;
-    fm.budget = profile.budget;
-    fm.keep_warm = profile.keep_warm;
-    fm.headroom = profile.headroom;
-    fm.idle_compact = profile.idle_compact;
-    fm.smart_compact = profile.smart_compact;
-    fm.model_reminder = profile.model_reminder;
-    fm.subagents = profile.subagents;
-    fm.skills = profile
-        .skills
-        .map(|list| list.into_iter().map(|s| s.to_string()).collect());
-    fm.mcps = profile
-        .mcps
-        .map(|list| list.into_iter().map(|m| m.to_string()).collect());
-    let extras = TomlExtras {
-        system_prompt_file: profile.system_prompt_file,
-        append_system_prompt_files: profile.append_system_prompt_files,
-        args: profile.args,
-    };
-    (fm, extras)
-}
-
-fn retired_toml_agent_error(path: &Path, value: &toml::Value) -> DefinitionErr {
-    let syntax = frontmatter::KeySyntax::Toml;
-    let message = match value.as_str().map(str::trim).filter(|raw| !raw.is_empty()) {
-        Some(raw) => {
-            let key = frontmatter::retired_profile_agent_key(raw);
-            format!(
-                "`{}` was replaced; write `{}`",
-                syntax.key("agent"),
-                syntax.pair(key, raw)
-            )
-        }
-        None => format!(
-            "`{}` was replaced by `{}` (provider runtime) and `{}` (parent profile)",
-            syntax.key("agent"),
-            syntax.key("harness"),
-            syntax.key("extends"),
-        ),
-    };
-    DefinitionErr::new(path, message)
-}
-
-fn check_row_preconditions(
-    path: &Path,
-    name: &str,
-    profile: &Profile,
-    meta: &ProjectProfileMeta,
-    both_tables: bool,
-) -> Result<(), DefinitionErr> {
-    if let Some(retired) = &meta.retired_agent {
-        return Err(retired_toml_agent_error(path, retired));
-    }
-    if both_tables {
-        return Err(DefinitionErr::new(
-            path,
-            format!(
-                "definition '{name}' is declared in both [profiles.{name}] and \
-                 [subagents.profiles.{name}]; keep one"
-            ),
-        ));
-    }
-    if !meta.unknown_keys.is_empty() {
-        return Err(DefinitionErr::new(
-            path,
-            format!(
-                "has unknown key(s): {}; remove or rename them",
-                meta.unknown_keys
-                    .iter()
-                    .map(|key| format!("`{key}`"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        ));
-    }
-    super::refuse_embedded_reference(path, name)?;
-    check_definition_name(path, name, &TeamsConfig::default())?;
-    if let Some(extends) = meta.extends.as_deref() {
-        super::refuse_embedded_reference(path, extends)?;
-    }
-    if let Some(subagents) = profile.subagents.as_deref() {
-        for entry in subagents {
-            super::refuse_embedded_reference(path, frontmatter::added(entry))?;
-        }
-        if let Some(entry) = subagents
-            .iter()
-            .find(|entry| entry.trim_start().starts_with('+'))
-        {
-            return Err(DefinitionErr::new(
-                path,
-                format!(
-                    "allows subagent `{entry}`: `+` entries add to an inherited list in Markdown \
-                     definitions only; list the bare name"
-                ),
-            ));
-        }
-    }
-    frontmatter::description(
-        path,
-        profile.description.as_deref(),
-        frontmatter::KeySyntax::Toml,
-    )?;
-    Ok(())
-}
-
-fn build_namespace(
-    path: &Path,
-    rows: BTreeMap<String, Profile>,
-    mut meta: BTreeMap<String, ProjectProfileMeta>,
-    duplicates: &BTreeSet<String>,
-) -> (Namespace, BTreeMap<String, DefinitionErr>) {
-    let mut tree = Namespace::default();
-    let mut pre_errors = BTreeMap::new();
-    for (name, profile) in rows {
-        let row_meta = meta.remove(&name).unwrap_or_default();
-        if let Err(err) =
-            check_row_preconditions(path, &name, &profile, &row_meta, duplicates.contains(&name))
-        {
-            tree.failed.insert(name.clone());
-            pre_errors.insert(name, err);
-            continue;
-        }
-        let (frontmatter, extras) =
-            profile_to_definition(profile, row_meta.harness, row_meta.extends);
-        tree.definitions.insert(
-            name,
-            Definition {
-                path: path.to_owned(),
-                pack: None,
-                workflow: None,
-                body: String::new(),
-                frontmatter,
-                extras,
-            },
-        );
-    }
-    (tree, pre_errors)
-}
-
-fn label_error(section: &str, name: &str, mut err: DefinitionErr) -> DefinitionErr {
-    err.message = format!("[{section}.{name}]: {}", err.message);
-    err
 }
 
 fn format_detail(
@@ -241,9 +210,6 @@ fn format_detail(
         let next = if *subagent {
             subagent_errors.get(dep.as_str())
         } else if crate::agents::find_definition(dep).is_none() {
-            // A non-subagent kind dependency names a provider harness base (project rows cannot
-            // take a kind's name), so resolve it from the machine harness base rather than a
-            // rejected row.
             agent_errors
                 .get(dep.as_str())
                 .or_else(|| subagent_errors.get(dep.as_str()))
@@ -276,30 +242,8 @@ fn format_detail(
     detail
 }
 
-/// The error a machine agents `row` meets when `subagents` checks its `subagents:` list: a
-/// definition through its own list check, a harness base through the check its written list met at
-/// load.
-fn machine_subagents_error(
-    row: &Profile,
-    bases: &BTreeMap<String, AgentFrontmatter>,
-    subagents: &SubagentCheck,
-) -> Option<DefinitionErr> {
-    if let Some(definition) = &row.definition {
-        return definition.check_subagents(row, subagents).err();
-    }
-    let listed = bases
-        .get(&row.agent)
-        .filter(|_| row.kind_base)?
-        .subagents
-        .as_deref()?;
-    // A harness base's system prompt is its own rendered body, so its origin is the base's file.
-    let path = row.system_prompt_file.as_ref()?.origin();
-    agent::base_subagents(path, listed, subagents).err()
-}
-
-/// A machine agents `row` as a project builds it: its definition's on-demand builds, a tier
-/// walk's candidates included, check their `subagents:` lists against `context` and name the
-/// detail in `failed_subagents` of a subagent they depend on that failed.
+/// A repository or workflow agent row with its on-demand builds checking against `context` and
+/// naming the detail in `failed_subagents` of a failed subagent it depends on.
 fn in_project(
     row: &Profile,
     context: &Arc<LoadContext>,
@@ -316,6 +260,7 @@ fn fallback_contexts(
     agents_home: &Path,
     tiers: &super::super::tiers::TierConfig,
     auto_compact_default: Option<super::super::AutoCompactDefault>,
+    machine_agents: &ProfilesConfig,
     machine_subagent_profiles: &ProfilesConfig,
 ) -> LoadContexts {
     let packs = crate::packs::ResolvedPacks::default();
@@ -354,88 +299,377 @@ fn fallback_contexts(
             packs: BTreeSet::new(),
             allowed,
             machine_dir: agents_home.join("subagents"),
-            project_config: None,
+            project_subagents_dir: None,
         })),
     });
     LoadContexts {
         agents,
         subagents,
-        machine_profiles: Arc::new(BTreeSet::new()),
+        agents_ns: Arc::new(Namespace::default()),
+        subagents_ns: Arc::new(Namespace::default()),
+        agent_profiles: Arc::new(machine_agents.clone()),
         traits: Arc::new(BTreeMap::new()),
     }
 }
 
-/// Convert and resolve every project `[profiles.*]` and `[subagents.profiles.*]` row through the
-/// shared Markdown definition loader without rereading disk.
-pub(in crate::config) fn resolve_project_profiles(
-    input: ProjectProfilesInput<'_>,
+/// Load and resolve trusted repository Markdown definitions under
+/// `<project_root>/.rimz/{agents,subagents,teams,traits}/` plus per-name refusals for unclaimed
+/// legacy TOML rows in `.rimz/config.toml`.
+pub(in crate::config) fn resolve_repo_definitions(
+    input: RepoDefinitionsInput<'_>,
     machine_failure: impl Fn(&str) -> Option<String>,
-) -> ProjectProfilesOutput {
+) -> RepoDefinitionsOutput {
     let fallback;
     let contexts = match input.contexts {
         Some(contexts) => contexts,
         None => {
             fallback = fallback_contexts(
-                input.agents_home,
+                input.config_root,
                 input.tiers,
                 input.auto_compact_default,
+                input.machine_agents,
                 input.machine_subagent_profiles,
             );
             &fallback
         }
     };
-    let duplicates: BTreeSet<String> = input
-        .agents
-        .keys()
-        .filter(|name| input.subagents.contains_key(*name))
-        .cloned()
-        .collect();
-    let (mut agents_tree, agent_pre_errors) = build_namespace(
-        input.config_path,
-        input.agents,
-        input.agent_meta,
-        &duplicates,
-    );
-    let (mut subagents_tree, subagent_pre_errors) = build_namespace(
-        input.config_path,
-        input.subagents,
-        input.subagent_meta,
-        &duplicates,
-    );
-    let traits = BTreeMap::new();
 
-    // Resolve subagents first so direct project rows validate `subagents = [...]` against them.
+    let mut agents_ns = (*contexts.agents_ns).clone();
+    let mut subagents_ns = (*contexts.subagents_ns).clone();
+    let mut repo_first_traits = (*contexts.traits).clone();
+    let mut repo_trait_paths: BTreeSet<PathBuf> = BTreeSet::new();
+
+    let mut extra_errors: Vec<DefinitionErr> = Vec::new();
+    let entries = match repo_definition_files(input.project_root, input.config_root) {
+        Ok(entries) => entries,
+        Err((path, err)) => {
+            extra_errors.push(DefinitionErr::new(&path, err.to_string()));
+            Vec::new()
+        }
+    };
+
+    // Per-call file cache so repository files read fresh on every effective load while each file
+    // is still read once per call (name probe + full parse + trait render).
+    let texts: RefCell<BTreeMap<PathBuf, TextRead>> = RefCell::new(BTreeMap::new());
+    let read_repo_text = |path: &Path| -> TextRead {
+        texts
+            .borrow_mut()
+            .entry(path.to_path_buf())
+            .or_insert_with(|| {
+                std::fs::read_to_string(path)
+                    .map(Arc::from)
+                    .map_err(Arc::new)
+            })
+            .clone()
+    };
+
+    let mut claimed_agents: BTreeSet<String> = BTreeSet::new();
+    let mut claimed_subagents: BTreeSet<String> = BTreeSet::new();
+    let mut claimed_teams: BTreeSet<String> = BTreeSet::new();
+    // Bare name -> (is_agent_tree, declaring_path) across repo `agents/` and `subagents/`.
+    let mut repo_names: BTreeMap<String, (bool, PathBuf)> = BTreeMap::new();
+    let mut team_files: Vec<(String, PathBuf)> = Vec::new();
+    let mut agent_pre_errors: BTreeMap<String, DefinitionErr> = BTreeMap::new();
+    let mut subagent_pre_errors: BTreeMap<String, DefinitionErr> = BTreeMap::new();
+    let mut team_pre_errors: BTreeMap<String, DefinitionErr> = BTreeMap::new();
+    let validate_teams = TeamsConfig::default();
+
+    fn record_pre(
+        map: &mut BTreeMap<String, DefinitionErr>,
+        extra_errors: &mut Vec<DefinitionErr>,
+        key: String,
+        err: DefinitionErr,
+    ) {
+        match map.entry(key) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(err);
+            }
+            std::collections::btree_map::Entry::Occupied(_) => {
+                extra_errors.push(err);
+            }
+        }
+    }
+
+    for entry in entries {
+        match entry {
+            RepoDefinitionEntry::Refused(refused) => {
+                let err = DefinitionErr::new(&refused.path, &refused.reason);
+                if !refused.is_file {
+                    extra_errors.push(err);
+                    continue;
+                }
+                let stem = refused
+                    .path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                match refused.kind {
+                    Some(ItemType::Agents) => {
+                        if crate::agents::find_definition(&stem).is_some()
+                            || crate::agents::find_runtime(&stem).is_some()
+                            || !super::is_safe_name(&stem)
+                        {
+                            extra_errors.push(err);
+                        } else {
+                            claimed_agents.insert(stem.clone());
+                            let key = super::super::repo_profile_key(&stem);
+                            agents_ns.failed.insert(key.clone());
+                            record_pre(&mut agent_pre_errors, &mut extra_errors, key, err);
+                        }
+                    }
+                    Some(ItemType::Subagents) => {
+                        if crate::agents::find_runtime(&stem).is_some()
+                            || !super::is_safe_name(&stem)
+                        {
+                            extra_errors.push(err);
+                        } else {
+                            claimed_subagents.insert(stem.clone());
+                            let key = super::super::repo_profile_key(&stem);
+                            subagents_ns.failed.insert(key.clone());
+                            record_pre(&mut subagent_pre_errors, &mut extra_errors, key, err);
+                        }
+                    }
+                    Some(ItemType::Teams) => {
+                        if !super::is_safe_name(&stem) {
+                            extra_errors.push(err);
+                        } else {
+                            claimed_teams.insert(stem.clone());
+                            record_pre(&mut team_pre_errors, &mut extra_errors, stem, err);
+                        }
+                    }
+                    Some(ItemType::Traits) => {
+                        let message = err.to_string();
+                        extra_errors.push(err);
+                        repo_first_traits.insert(
+                            stem,
+                            ClaimResolution::Conflict {
+                                claims: Vec::new(),
+                                message,
+                            },
+                        );
+                    }
+                    None | Some(ItemType::Skills | ItemType::Workflows) => extra_errors.push(err),
+                }
+            }
+            RepoDefinitionEntry::File { kind, path, .. } => {
+                let stem = path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                match kind {
+                    ItemType::Traits => {
+                        repo_trait_paths.insert(path.clone());
+                        repo_first_traits.insert(stem, ClaimResolution::Home(path));
+                    }
+                    ItemType::Teams => {
+                        let name = probe_frontmatter_name(&path, &read_repo_text, stem.clone());
+                        if super::is_safe_name(&name) {
+                            claimed_teams.insert(name);
+                        }
+                        team_files.push((stem, path));
+                    }
+                    ItemType::Agents | ItemType::Subagents => {
+                        if kind == ItemType::Agents
+                            && let Some(def) = crate::agents::find_definition(&stem)
+                        {
+                            let kind_name = def.spec().kind;
+                            extra_errors.push(DefinitionErr::new(
+                                &path,
+                                format!(
+                                    "harness base for {kind_name} cannot be declared in a \
+                                     repository; declare it in ~/.rimz/agents/{kind_name}.md or \
+                                     remove this file"
+                                ),
+                            ));
+                            continue;
+                        }
+                        let is_agent = kind == ItemType::Agents;
+                        let bare_name = probe_frontmatter_name(&path, &read_repo_text, stem);
+                        let stored_key = super::super::repo_profile_key(&bare_name);
+                        let can_claim = crate::agents::find_runtime(&bare_name).is_none()
+                            && super::is_safe_name(&bare_name);
+                        if can_claim {
+                            if is_agent {
+                                claimed_agents.insert(bare_name.clone());
+                            } else {
+                                claimed_subagents.insert(bare_name.clone());
+                            }
+                        }
+                        let mut duplicate_other: Option<bool> = None;
+                        let result = (|| -> Result<Definition, DefinitionErr> {
+                            check_definition_name(&path, &bare_name, &validate_teams)?;
+                            if let Some((prev_is_agent, previous)) = repo_names.get(&bare_name) {
+                                duplicate_other = Some(*prev_is_agent);
+                                return Err(DefinitionErr::new(
+                                    &path,
+                                    format!(
+                                        "definition '{bare_name}' is declared by both {} and {}",
+                                        previous.display(),
+                                        path.display()
+                                    ),
+                                ));
+                            }
+                            repo_names.insert(bare_name.clone(), (is_agent, path.clone()));
+                            let text = read_repo_text(&path)
+                                .map_err(|error| DefinitionErr::new(&path, error.to_string()))?;
+                            let (yaml, body) = frontmatter::split(&path, &text)?;
+                            refuse_non_home_env(&path, yaml, "repo")?;
+                            let fm: AgentFrontmatter = frontmatter::parse(&path, yaml)?;
+                            fm.check_plus()
+                                .map_err(|message| DefinitionErr::new(&path, message))?;
+                            frontmatter::description(&path, fm.description.as_deref())?;
+                            refuse_embedded_frontmatter(&path, &fm)?;
+                            Ok(Definition {
+                                path: path.clone(),
+                                pack: None,
+                                workflow: None,
+                                body: body.trim().to_owned(),
+                                frontmatter: fm,
+                            })
+                        })();
+                        match result {
+                            Ok(definition) => {
+                                let tree = if is_agent {
+                                    &mut agents_ns
+                                } else {
+                                    &mut subagents_ns
+                                };
+                                tree.definitions.insert(stored_key, definition);
+                            }
+                            Err(error) => {
+                                if !can_claim {
+                                    extra_errors.push(error);
+                                    continue;
+                                }
+                                if let Some(prev_is_agent) = duplicate_other {
+                                    agents_ns.definitions.remove(&stored_key);
+                                    subagents_ns.definitions.remove(&stored_key);
+                                    if is_agent || prev_is_agent {
+                                        agents_ns.failed.insert(stored_key.clone());
+                                        record_pre(
+                                            &mut agent_pre_errors,
+                                            &mut extra_errors,
+                                            stored_key.clone(),
+                                            error.clone(),
+                                        );
+                                    }
+                                    if !is_agent || !prev_is_agent {
+                                        subagents_ns.failed.insert(stored_key.clone());
+                                        record_pre(
+                                            &mut subagent_pre_errors,
+                                            &mut extra_errors,
+                                            stored_key,
+                                            error,
+                                        );
+                                    }
+                                } else if is_agent {
+                                    agents_ns.failed.insert(stored_key.clone());
+                                    record_pre(
+                                        &mut agent_pre_errors,
+                                        &mut extra_errors,
+                                        stored_key,
+                                        error,
+                                    );
+                                } else {
+                                    subagents_ns.failed.insert(stored_key.clone());
+                                    record_pre(
+                                        &mut subagent_pre_errors,
+                                        &mut extra_errors,
+                                        stored_key,
+                                        error,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    ItemType::Skills | ItemType::Workflows => {}
+                }
+            }
+        }
+    }
+
+    // D2: every legacy TOML definition row not superseded by a repo Markdown file of the same name
+    // in that namespace refuses per name as a failed repository claim.
+    for name in input.old_toml_agents {
+        if claimed_agents.contains(name) {
+            continue;
+        }
+        let err = old_toml_row_err(input.config_path, "profiles", "agents", name);
+        if crate::agents::find_runtime(name).is_none() && super::is_safe_name(name) {
+            let key = super::super::repo_profile_key(name);
+            agents_ns.failed.insert(key.clone());
+            record_pre(&mut agent_pre_errors, &mut extra_errors, key, err);
+        } else {
+            extra_errors.push(err);
+        }
+    }
+    for name in input.old_toml_subagents {
+        if claimed_subagents.contains(name) {
+            continue;
+        }
+        let err = old_toml_row_err(input.config_path, "subagents.profiles", "subagents", name);
+        if crate::agents::find_runtime(name).is_none() && super::is_safe_name(name) {
+            let key = super::super::repo_profile_key(name);
+            subagents_ns.failed.insert(key.clone());
+            record_pre(&mut subagent_pre_errors, &mut extra_errors, key, err);
+        } else {
+            extra_errors.push(err);
+        }
+    }
+    for name in input.old_toml_teams {
+        if claimed_teams.contains(name) {
+            continue;
+        }
+        let err = old_toml_row_err(input.config_path, "agents.teams", "teams", name);
+        if super::is_safe_name(name) {
+            record_pre(&mut team_pre_errors, &mut extra_errors, name.clone(), err);
+        } else {
+            extra_errors.push(err);
+        }
+    }
+
+    let read_trait_text = |path: &Path| -> TextRead {
+        if repo_trait_paths.contains(path) {
+            read_repo_text(path)
+        } else {
+            contexts.agents.shared.skills.read_text(path)
+        }
+    };
+
+    // Resolve repository subagents first so repository agents validate `subagents:` against them.
     let subagents_scope = LoadScope {
         context: &contexts.subagents,
-        traits: &traits,
+        traits: &repo_first_traits,
     };
     let (resolved_subagents, subagent_resolve_errors, foreign_agent_errors) =
-        agent::resolve_project_namespace(
-            agent::Resolver::new(
-                subagents_scope,
-                "subagents",
-                [&subagents_tree, &agents_tree],
-            )
-            .with_project(),
+        agent::resolve_repo_namespace(
+            agent::Resolver::new(subagents_scope, "subagents", [&subagents_ns, &agents_ns])
+                .with_machine_traits(&contexts.traits)
+                .with_trait_reader(&read_trait_text),
         );
 
-    let mut subagent_errors: BTreeMap<String, DefinitionErr> = subagent_pre_errors
+    let subagent_errors: BTreeMap<String, DefinitionErr> = subagent_pre_errors
         .into_iter()
         .chain(subagent_resolve_errors)
-        .map(|(name, err)| {
-            let labeled = label_error("subagents.profiles", &name, err);
-            (name, labeled)
-        })
         .collect();
 
-    // Extend machine SubagentCheck with project subagents (project wins on name collisions).
+    // Start from shared machine subagents only (strip machine workflow embedded rows), then
+    // overlay repository `~<name>` subagents.
     let mut subagent_check = contexts
         .agents
         .subagents
         .as_deref()
         .cloned()
         .unwrap_or_default();
-    subagent_check.project_config = Some(input.config_path.to_owned());
+    subagent_check.project_subagents_dir = Some(input.project_root.join(".rimz/subagents"));
+    subagent_check.defined.retain(|name| !name.contains('~'));
+    subagent_check.failed.retain(|name| !name.contains('~'));
+    subagent_check
+        .problems
+        .retain(|name, _| !name.contains('~'));
+    subagent_check.allowed.retain(|name| !name.contains('~'));
     for name in resolved_subagents.keys() {
         subagent_check.defined.insert(name.clone());
         subagent_check.allowed.insert(name.clone());
@@ -448,21 +682,22 @@ pub(in crate::config) fn resolve_project_profiles(
         subagent_check.defined.remove(name);
         subagent_check.problems.remove(name);
     }
-    let project_check = Arc::new(subagent_check);
+
     let agents_ctx = Arc::new(LoadContext {
         shared: Arc::clone(&contexts.agents.shared),
-        subagents: Some(Arc::clone(&project_check)),
+        subagents: Some(Arc::new(subagent_check)),
     });
     let agents_scope = LoadScope {
         context: &agents_ctx,
-        traits: &traits,
+        traits: &repo_first_traits,
     };
-    let (resolved_agents, mut agent_resolve_errors, _) = agent::resolve_project_namespace(
-        agent::Resolver::new(agents_scope, "agents", [&agents_tree, &subagents_tree])
-            .with_project(),
+    let (mut resolved_agents, mut agent_resolve_errors, _) = agent::resolve_repo_namespace(
+        agent::Resolver::new(agents_scope, "agents", [&agents_ns, &subagents_ns])
+            .with_machine_traits(&contexts.traits)
+            .with_trait_reader(&read_trait_text),
     );
-    // Preserve an agent row's own error found while resolving a subagent child (where `subagents:`
-    // is skipped), so mutual `subagents`/`extends` edges end at the line to fix instead of cycling.
+    // Preserve an agent's own non-subagent error found while resolving a subagent child so mutual
+    // `subagents`/`extends` edges end at the line to fix instead of cycling.
     for (name, err) in foreign_agent_errors {
         agent_resolve_errors.insert(name, err);
     }
@@ -470,13 +705,18 @@ pub(in crate::config) fn resolve_project_profiles(
     let agent_errors: BTreeMap<String, DefinitionErr> = agent_pre_errors
         .into_iter()
         .chain(agent_resolve_errors)
-        .map(|(name, err)| {
-            let labeled = label_error("profiles", &name, err);
-            (name, labeled)
-        })
         .collect();
 
-    let failed_agents: BTreeMap<String, String> = agent_errors
+    for name in agent_errors.keys() {
+        agents_ns.definitions.remove(name);
+        agents_ns.failed.insert(name.clone());
+    }
+    for name in subagent_errors.keys() {
+        subagents_ns.definitions.remove(name);
+        subagents_ns.failed.insert(name.clone());
+    }
+
+    let mut failed_agents: BTreeMap<String, String> = agent_errors
         .iter()
         .map(|(name, err)| {
             (
@@ -494,72 +734,146 @@ pub(in crate::config) fn resolve_project_profiles(
             )
         })
         .collect();
-    let mut failed_machine_agents = BTreeMap::new();
-    let mut failed_machine_bases = BTreeMap::new();
-    let mut machine_agents = BTreeMap::new();
-    // Only a project subagent that failed can change a machine row's verdict.
-    if !subagent_errors.is_empty() {
-        let bases = &contexts.agents.shared.bases;
-        let failed_children = Arc::new(failed_subagents.clone());
-        let refusal = |name: &str, row: &Profile| {
-            let error = machine_subagents_error(row, bases, &project_check)?;
-            let detail = format_detail(
-                name,
-                &error,
-                &agent_errors,
+
+    // Build combined profile tables (`home > pack` + resolved repo `~*`) for repository team load.
+    let mut combined_profiles = (*contexts.agent_profiles).clone();
+    for (name, entry) in &resolved_agents {
+        combined_profiles
+            .0
+            .insert(name.clone(), entry.profile.clone());
+    }
+    let mut combined_failed_agents: BTreeMap<String, String> = combined_profiles
+        .failed_rows()
+        .iter()
+        .filter(|(name, _)| super::super::split_embedded_profile(name).is_none())
+        .map(|(name, detail)| (name.clone(), detail.clone()))
+        .collect();
+    combined_failed_agents.extend(failed_agents.clone());
+    combined_profiles.set_failed_rows(combined_failed_agents);
+
+    let mut combined_subagents = input.machine_subagent_profiles.clone();
+    combined_subagents
+        .0
+        .retain(|name, _| super::super::split_embedded_profile(name).is_none());
+    for (name, entry) in &resolved_subagents {
+        combined_subagents
+            .0
+            .insert(name.clone(), entry.profile.clone());
+    }
+    let mut combined_failed_subagents: BTreeMap<String, String> = combined_subagents
+        .failed_rows()
+        .iter()
+        .filter(|(name, _)| super::super::split_embedded_profile(name).is_none())
+        .map(|(name, detail)| (name.clone(), detail.clone()))
+        .collect();
+    combined_failed_subagents.extend(failed_subagents.clone());
+    combined_subagents.set_failed_rows(combined_failed_subagents);
+
+    let read_team_text = |path: &Path| -> TextRead {
+        if path.starts_with(input.project_root) || repo_trait_paths.contains(path) {
+            read_repo_text(path)
+        } else {
+            contexts.agents.shared.skills.read_text(path)
+        }
+    };
+
+    let team_pre_error_list: Vec<DefinitionErr> = team_pre_errors.values().cloned().collect();
+    let team_output = team::load_repo(team::RepoTeamsInput {
+        scope: agents_scope,
+        machine_traits: &contexts.traits,
+        agents: &agents_ns,
+        subagents: &subagents_ns,
+        resolved_profiles: &combined_profiles,
+        resolved_subagents: &combined_subagents,
+        commands: input.commands,
+        files: &team_files,
+        pre_failed: team_pre_errors,
+        read_text: &read_team_text,
+    });
+
+    let mut all_agent_errors = agent_errors.clone();
+    for (seat_key, err) in &team_output.failed_seats {
+        all_agent_errors
+            .entry(seat_key.clone())
+            .or_insert_with(|| err.clone());
+    }
+    for (seat_key, err) in &team_output.failed_seats {
+        failed_agents.insert(
+            seat_key.clone(),
+            format_detail(
+                seat_key,
+                err,
+                &all_agent_errors,
                 &subagent_errors,
                 &machine_failure,
-            );
-            Some((error, detail))
-        };
-        for (name, row) in input.machine_agents.0.iter().filter(|(name, _)| {
-            !resolved_agents.contains_key(*name) && !agent_errors.contains_key(*name)
-        }) {
-            if let Some((error, detail)) = refusal(name, row) {
-                if row.kind_base {
-                    let message = detail
-                        .strip_prefix(&format!("{}: ", error.path.display()))
-                        .unwrap_or(&detail)
-                        .to_owned();
-                    failed_machine_bases.insert(name.clone(), DefinitionErr { message, ..error });
-                }
-                failed_machine_agents.insert(name.clone(), detail);
-                continue;
-            }
-            let row = in_project(row, &agents_ctx, &failed_children);
-            machine_agents.insert(name.clone(), row);
+            ),
+        );
+    }
+    let failed_teams: BTreeMap<String, String> = team_output
+        .failed_teams
+        .iter()
+        .map(|(name, err)| {
+            (
+                name.clone(),
+                format_detail(
+                    name,
+                    err,
+                    &all_agent_errors,
+                    &subagent_errors,
+                    &machine_failure,
+                ),
+            )
+        })
+        .collect();
+
+    for (seat_key, profile) in team_output.seat_profiles {
+        let path = team_output
+            .seat_sources
+            .get(&seat_key)
+            .cloned()
+            .unwrap_or_default();
+        resolved_agents.insert(
+            seat_key,
+            agent::EmbeddedResolved {
+                path,
+                origin: DefinitionOrigin::Project,
+                profile,
+            },
+        );
+    }
+
+    if !failed_subagents.is_empty() {
+        let failed_children = Arc::new(failed_subagents.clone());
+        for entry in resolved_agents.values_mut() {
+            entry.profile = in_project(&entry.profile, &agents_ctx, &failed_children);
         }
     }
 
-    for name in agent_errors.keys() {
-        agents_tree.definitions.remove(name);
-        agents_tree.failed.insert(name.clone());
-    }
-    for name in subagent_errors.keys() {
-        subagents_tree.definitions.remove(name);
-        subagents_tree.failed.insert(name.clone());
-    }
+    let mut errors = extra_errors;
+    errors.extend(agent_errors.into_values());
+    errors.extend(subagent_errors.into_values());
+    errors.extend(team_pre_error_list);
+    errors.extend(team_output.errors);
 
-    let mut errors: Vec<DefinitionErr> = agent_errors.into_values().collect();
-    errors.extend(std::mem::take(&mut subagent_errors).into_values());
-
-    ProjectProfilesOutput {
+    RepoDefinitionsOutput {
         agents: resolved_agents,
         subagents: resolved_subagents,
+        teams: team_output.teams,
+        team_sources: team_output.team_sources,
         failed_agents,
         failed_subagents,
-        failed_machine_agents,
-        failed_machine_bases,
-        machine_agents,
-        agents_tree,
-        subagents_tree,
+        failed_teams,
+        agents_tree: agents_ns,
+        subagents_tree: subagents_ns,
+        repo_first_traits,
         errors,
     }
 }
 
-/// Trusted repository workflow folders and machine/project context handed from
+/// Trusted repository workflow folders and combined machine/repository context handed from
 /// `config::effective::load_with_roots`.
 pub(in crate::config) struct RepoWorkflowsInput<'a> {
+    pub project_root: &'a Path,
     pub contexts: Option<&'a LoadContexts>,
     pub agents_home: &'a Path,
     pub tiers: &'a super::super::tiers::TierConfig,
@@ -570,6 +884,7 @@ pub(in crate::config) struct RepoWorkflowsInput<'a> {
     pub project_subagents_tree: Namespace,
     pub project_subagents: &'a BTreeSet<String>,
     pub project_failed_subagents: &'a BTreeMap<String, String>,
+    pub repo_first_traits: &'a BTreeMap<String, ClaimResolution>,
     pub workflows: &'a BTreeMap<String, PathBuf>,
 }
 
@@ -585,8 +900,8 @@ pub(in crate::config) struct RepoWorkflowsOutput {
 }
 
 /// Load and resolve embedded `agents/` and `subagents/` definitions of trusted repository
-/// workflow folders against same-workflow and repository TOML parents without caching repository
-/// files in the machine memo.
+/// workflow folders against `own > repo > home > pack` without caching repository files in the
+/// machine memo.
 pub(in crate::config) fn resolve_repo_workflows(
     input: RepoWorkflowsInput<'_>,
     failure_lookup: impl Fn(&str) -> Option<String>,
@@ -599,6 +914,7 @@ pub(in crate::config) fn resolve_repo_workflows(
                 input.agents_home,
                 input.tiers,
                 input.auto_compact_default,
+                input.machine_agents,
                 input.machine_subagent_profiles,
             );
             &fallback
@@ -615,7 +931,7 @@ pub(in crate::config) fn resolve_repo_workflows(
     let mut key_workflow: BTreeMap<String, String> = BTreeMap::new();
     let mut extra_workflow_errors: BTreeMap<String, Vec<String>> = BTreeMap::new();
     // Per-call file cache so `.rimz/workflows/` reads fresh on every effective load while each
-    // file is still read once per call (name probe + full parse).
+    // file is still read once per call (name probe + full parse + repo trait render).
     let texts: RefCell<BTreeMap<PathBuf, TextRead>> = RefCell::new(BTreeMap::new());
     let read_text = |path: &Path| -> TextRead {
         texts
@@ -686,7 +1002,7 @@ pub(in crate::config) fn resolve_repo_workflows(
     let embedded_agents: Vec<String> = agents_ns
         .definitions
         .keys()
-        .filter(|name| name.contains('~'))
+        .filter(|name| super::super::split_embedded_profile(name).is_some())
         .cloned()
         .collect();
     for name in embedded_agents {
@@ -699,97 +1015,26 @@ pub(in crate::config) fn resolve_repo_workflows(
         }
     }
 
-    // Repository workflow embedded definitions obey the closed-parent repository-profile rule:
-    // `extends:` may name only a definition of the same workflow or a profile in
-    // `.rimz/config.toml`, never a machine (home or pack) profile.
-    let is_machine_profile = |name: &str| {
-        contexts.machine_profiles.contains(name)
-            || input
-                .machine_agents
-                .0
-                .get(name)
-                .is_some_and(|row| !row.kind_base)
-            || input
-                .machine_subagent_profiles
-                .0
-                .get(name)
-                .is_some_and(|row| !row.kind_base)
+    let read_trait_text = |path: &Path| -> TextRead {
+        if path.starts_with(input.project_root) {
+            read_text(path)
+        } else {
+            contexts.agents.shared.skills.read_text(path)
+        }
     };
-    let claimed = |ns: &Namespace, key: &str| {
-        ns.definitions.contains_key(key) || ns.failed.contains(key) || ns.problems.contains_key(key)
-    };
-    let check_extends =
-        |own: &Namespace, foreign: Option<&Namespace>| -> Vec<(String, String, DefinitionErr)> {
-            let mut refused = Vec::new();
-            for (key, def) in &own.definitions {
-                if own.failed.contains(key) {
-                    continue;
-                }
-                let Some((workflow, bare)) = super::super::split_embedded_profile(key) else {
-                    continue;
-                };
-                let Some(raw) = def.frontmatter.extends.as_deref() else {
-                    continue;
-                };
-                let trimmed = raw.trim();
-                if trimmed.is_empty() || crate::agents::find_runtime(trimmed).is_some() {
-                    continue;
-                }
-                let escapes = if trimmed.contains(':') {
-                    true
-                } else {
-                    let candidate = format!("{workflow}~{trimmed}");
-                    let in_same_workflow = trimmed != bare
-                        && (claimed(own, &candidate)
-                            || foreign.is_some_and(|ns| claimed(ns, &candidate)));
-                    let in_repo_toml =
-                        claimed(own, trimmed) || foreign.is_some_and(|ns| claimed(ns, trimmed));
-                    !in_same_workflow && !in_repo_toml && is_machine_profile(trimmed)
-                };
-                if escapes {
-                    refused.push((
-                        key.clone(),
-                        workflow.to_owned(),
-                        DefinitionErr::new(
-                            &def.path,
-                            format!(
-                                "follows machine profile '{trimmed}', which a repository workflow \
-                                 definition may not extend; extend a definition of the same \
-                                 workflow or a profile in .rimz/config.toml"
-                            ),
-                        ),
-                    ));
-                }
-            }
-            refused
-        };
-    let refused_agents = check_extends(&agents_ns, None);
-    let refused_subagents = check_extends(&subagents_ns, Some(&agents_ns));
-    for (key, workflow, error) in refused_agents {
-        agents_ns.definitions.remove(&key);
-        agents_ns.failed.insert(key.clone());
-        errors.push(error.clone());
-        key_workflow.insert(key.clone(), workflow);
-        agent_pre_errors.insert(key, error);
-    }
-    for (key, workflow, error) in refused_subagents {
-        subagents_ns.definitions.remove(&key);
-        subagents_ns.failed.insert(key.clone());
-        errors.push(error.clone());
-        key_workflow.insert(key.clone(), workflow);
-        subagent_pre_errors.insert(key, error);
-    }
 
     // Resolve embedded subagents first so embedded agents validate `subagents:` against them.
     let repo_workflow_names: BTreeSet<String> = input.workflows.keys().cloned().collect();
     let subagents_scope = LoadScope {
         context: &contexts.subagents,
-        traits: &contexts.traits,
+        traits: input.repo_first_traits,
     };
     let (resolved_subagents, subagent_resolve_errors, foreign_agent_errors) =
         agent::resolve_embedded_namespace(
             agent::Resolver::new(subagents_scope, "subagents", [&subagents_ns, &agents_ns])
-                .with_repo_workflows(repo_workflow_names.clone()),
+                .with_repo_workflows(repo_workflow_names.clone())
+                .with_machine_traits(&contexts.traits)
+                .with_trait_reader(&read_trait_text),
         );
     errors.extend(subagent_resolve_errors.values().cloned());
     let subagent_errors: BTreeMap<String, DefinitionErr> = subagent_pre_errors
@@ -799,14 +1044,14 @@ pub(in crate::config) fn resolve_repo_workflows(
 
     // Start from shared machine subagents only (drop every machine embedded row so an overridden
     // home or pack workflow's subagents never bleed into a repository workflow), then overlay
-    // trusted project TOML subagents and this call's repository workflow subagents.
+    // repository `~<name>` subagents and this call's repository workflow subagents.
     let mut subagent_check = contexts
         .agents
         .subagents
         .as_deref()
         .cloned()
         .unwrap_or_default();
-    subagent_check.project_config = None;
+    subagent_check.project_subagents_dir = Some(input.project_root.join(".rimz/subagents"));
     subagent_check.defined.retain(|name| !name.contains('~'));
     subagent_check.failed.retain(|name| !name.contains('~'));
     subagent_check
@@ -844,11 +1089,13 @@ pub(in crate::config) fn resolve_repo_workflows(
     });
     let agents_scope = LoadScope {
         context: &agents_ctx,
-        traits: &contexts.traits,
+        traits: input.repo_first_traits,
     };
     let (mut resolved_agents, mut agent_resolve_errors, _) = agent::resolve_embedded_namespace(
         agent::Resolver::new(agents_scope, "agents", [&agents_ns, &subagents_ns])
-            .with_repo_workflows(repo_workflow_names),
+            .with_repo_workflows(repo_workflow_names)
+            .with_machine_traits(&contexts.traits)
+            .with_trait_reader(&read_trait_text),
     );
     // Preserve an agent's own non-subagent error found while resolving a subagent child so mutual
     // `subagents`/`extends` edges end at the line to fix instead of cycling.

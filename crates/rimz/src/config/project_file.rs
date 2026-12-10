@@ -7,7 +7,7 @@ use std::path::Path;
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{CoreConfig, LspServerConfig, TeamsConfig};
+use super::{CoreConfig, LspServerConfig};
 use crate::ids::RoomLogins;
 use crate::trust::{AgentConfig, HookConfig};
 
@@ -78,7 +78,7 @@ impl<'de> Deserialize<'de> for ProjectAgents {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub(super) struct ProjectAgentsTable {
-    pub(super) teams: TeamsConfig,
+    pub(super) teams: Option<toml::Value>,
     #[serde(rename = "env-reminder")]
     pub(super) env_reminder: Option<bool>,
 }
@@ -187,6 +187,7 @@ impl std::fmt::Display for ProjectKeyNotice {
 }
 
 /// One step of a key's path through the file.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Segment {
     Key(String),
     Index(usize),
@@ -205,11 +206,69 @@ pub fn project_key_notices(project_root: &Path) -> Vec<ProjectKeyNotice> {
     };
     let mut paths = Vec::new();
     unread(&mut Vec::new(), &doc, &mut paths);
-    paths
+    let mut entries: Vec<(Vec<Segment>, ProjectKeyNotice)> = paths
         .into_iter()
-        .filter(|path| !is_role_tier(path))
-        .map(|path| notice(&doc, &path))
-        .collect()
+        .map(|path| {
+            let item = notice(&doc, &path);
+            (path, item)
+        })
+        .collect();
+    let claimed = super::definitions::probe_repo_claimed_names(
+        project_root,
+        &crate::disk::paths::rimz_home(),
+    );
+    for (table, prefix, dir, names) in [
+        (
+            doc.get("profiles").and_then(toml::Value::as_table),
+            &["profiles"][..],
+            ".rimz/agents",
+            &claimed.agents,
+        ),
+        (
+            doc.get("subagents")
+                .and_then(|v| v.get("profiles"))
+                .and_then(toml::Value::as_table),
+            &["subagents", "profiles"][..],
+            ".rimz/subagents",
+            &claimed.subagents,
+        ),
+        (
+            doc.get("agents")
+                .and_then(|v| v.get("teams"))
+                .and_then(toml::Value::as_table),
+            &["agents", "teams"][..],
+            ".rimz/teams",
+            &claimed.teams,
+        ),
+    ] {
+        let Some(table) = table else {
+            continue;
+        };
+        for name in table.keys() {
+            if !names.contains(name) {
+                continue;
+            }
+            let segments: Vec<Segment> = prefix
+                .iter()
+                .map(|segment| Segment::Key((*segment).to_owned()))
+                .chain(std::iter::once(Segment::Key(name.clone())))
+                .collect();
+            let key = rendered_key(&segments);
+            let safe_name = crate::packs::one_line(name);
+            entries.push((
+                segments,
+                ProjectKeyNotice {
+                    message: format!(
+                        "project config ignores `{key}`, superseded by `{dir}/{safe_name}.md`"
+                    ),
+                    key,
+                    fix: "remove the old TOML row from .rimz/config.toml",
+                },
+            ));
+        }
+    }
+    entries.sort_by(|(left, _), (right, _)| left.cmp(right));
+    entries.into_iter().map(|(_, item)| item).collect()
 }
 
 /// Collects the unread keys of `value`, the value at `keys`, from a pass over a table holding it
@@ -260,21 +319,6 @@ fn key_path(path: &serde_ignored::Path<'_>) -> Vec<Segment> {
     segments
 }
 
-/// A team role's `tier`, which the trusted launch load refuses.
-fn is_role_tier(path: &[Segment]) -> bool {
-    matches!(
-        path,
-        [
-            Segment::Key(agents),
-            Segment::Key(teams),
-            Segment::Key(_),
-            Segment::Key(roles),
-            Segment::Index(_),
-            Segment::Key(tier),
-        ] if agents == "agents" && teams == "teams" && roles == "roles" && tier == "tier"
-    )
-}
-
 fn notice(doc: &toml::Value, path: &[Segment]) -> ProjectKeyNotice {
     let key = rendered_key(path);
     let pointer = matches!(
@@ -284,7 +328,7 @@ fn notice(doc: &toml::Value, path: &[Segment]) -> ProjectKeyNotice {
     let (message, fix) = if pointer {
         (
             format!("project config ignores `{key}`, which is not a project table"),
-            "declare project profiles as `[profiles.<name>]`",
+            "declare repository profiles as `.rimz/agents/<name>.md`",
         )
     } else if machine_reads(doc, path) {
         (
