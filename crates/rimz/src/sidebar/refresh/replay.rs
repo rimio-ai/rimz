@@ -100,6 +100,21 @@ pub(crate) fn fold_account_at(
     }
 }
 
+/// Stamp prompt-cache countdown clocks on projected agent cards through the production
+/// [`super::keep_warm::project_cache_clocks`] fold with empty keep-warm cache and default harness
+/// settings over isolated `runtime` paths.
+pub(crate) fn project_cache_clocks_for_replay(
+    snapshot: &mut SidebarSnapshot,
+    runtime: &RuntimePaths,
+) {
+    super::keep_warm::project_cache_clocks(
+        snapshot,
+        &super::keep_warm::KeepWarmCache::default(),
+        &crate::config::HarnessConfig::default(),
+        runtime,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -110,7 +125,7 @@ mod tests {
     use jiff::Timestamp;
     use tempfile::TempDir;
 
-    use super::fold_account_at;
+    use super::{fold_account_at, project_cache_clocks_for_replay};
     use crate::RuntimePaths;
     use crate::agents::context::{AgentAccount, AgentContext};
     use crate::agents::credits::http_replay::{self, CapturedHttp};
@@ -332,5 +347,78 @@ mod tests {
         assert_eq!(panel.windows[0].used_percentage, Some(28));
         assert_eq!(panel.windows[1].duration_mins, Some(10_080));
         assert_eq!(panel.windows[1].used_percentage, Some(45));
+    }
+
+    #[test]
+    fn project_cache_clocks_for_replay_stamps_cards_over_isolated_pricing() {
+        let state_root = TempDir::new().unwrap();
+        let workspace_id = WorkspaceId::from_project_root(Path::new("/workspace/sample"));
+        let runtime = RuntimePaths::under(workspace_id.clone(), state_root.path()).unwrap();
+        runtime.ensure_dirs().unwrap();
+        crate::agents::pricing::testkit::seed_cache_at(
+            &runtime.shared_pricing_table_path(),
+            r#"{"claude-sonnet-4-6":{"input_cost_per_token":0.000003,"output_cost_per_token":0.000015}}"#,
+        );
+
+        let started = "2026-10-09T12:00:00Z".parse::<Timestamp>().unwrap();
+        let ended = "2026-10-09T12:00:10Z".parse::<Timestamp>().unwrap();
+
+        let mut pane1 = crate::pane::PaneRef::from_id(crate::ids::PaneId::from_parts(
+            crate::ids::MuxName::Tmux,
+            "%1",
+        ));
+        pane1.session_name = "replay-test".to_owned();
+        pane1.cwd = Some("/workspace/sample".to_owned());
+        pane1.hosted_agent_kind = Some(AgentKind::new_unchecked("claude"));
+
+        let mut pane2 = crate::pane::PaneRef::from_id(crate::ids::PaneId::from_parts(
+            crate::ids::MuxName::Tmux,
+            "%2",
+        ));
+        pane2.session_name = "replay-test".to_owned();
+        pane2.cwd = Some("/workspace/sample".to_owned());
+        pane2.hosted_agent_kind = Some(AgentKind::new_unchecked("codex"));
+
+        let mut closed = AgentState::seed(
+            AgentKind::new_unchecked("claude"),
+            AgentSessionId::from("00000000-0000-4000-8000-000000000401"),
+            AgentStatus::Success,
+            ended,
+        );
+        closed.pane = Some(pane1.clone());
+        closed.turn_started_at = Some(started);
+        closed.turn_ended_at = Some(ended);
+
+        let mut open = AgentState::seed(
+            AgentKind::new_unchecked("codex"),
+            AgentSessionId::from("00000000-0000-4000-8000-000000000402"),
+            AgentStatus::Running,
+            ended,
+        );
+        open.pane = Some(pane2.clone());
+        open.turn_started_at = Some(started);
+
+        let mut snapshot =
+            SidebarSnapshot::build_with_agents(workspace_id, vec![closed, open], ended)
+                .with_live_panes(vec![pane1, pane2], None);
+        project_cache_clocks_for_replay(&mut snapshot, &runtime);
+
+        let claude_card = snapshot
+            .rows()
+            .find(|row| row.name == "claude")
+            .and_then(|row| row.as_agent())
+            .expect("claude card present");
+        let claude_clock = claude_card.cache.expect("claude cache clock projected");
+        assert_eq!(claude_clock.ceiling_secs, 3600);
+        assert_eq!(claude_clock.last_request_at, Some(started));
+
+        let codex_card = snapshot
+            .rows()
+            .find(|row| row.name == "codex")
+            .and_then(|row| row.as_agent())
+            .expect("codex card present");
+        let codex_clock = codex_card.cache.expect("codex cache clock projected");
+        assert_eq!(codex_clock.ceiling_secs, 1800);
+        assert_eq!(codex_clock.last_request_at, None);
     }
 }

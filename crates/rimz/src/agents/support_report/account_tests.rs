@@ -15,9 +15,11 @@ use crate::RuntimePaths;
 use crate::agents::credits::http_replay::CapturedHttp;
 use crate::agents::definition::AgentDefinition;
 use crate::agents::samples::{
-    CapturedProbe, ChannelInput, Checkpoint, CheckpointAccountCapacity, CheckpointAccountPlan,
-    CheckpointAccountWindow, InputStep, LoadedSample, Provenance, Sample, Step, corpus,
-    validate_sample,
+    CapturedProbe, ChannelInput, Checkpoint, CheckpointAccountCapacity,
+    CheckpointAccountEntitlement, CheckpointAccountExtraCredits, CheckpointAccountLogin,
+    CheckpointAccountPlan, CheckpointAccountStatus, CheckpointAccountWindow,
+    CheckpointAccountWindowScope, CheckpointPromptCacheClock, InputStep, LoadedSample, Provenance,
+    Sample, Step, corpus, validate_sample,
 };
 use crate::agents::support_report::collector::replay_sample;
 use crate::agents::support_report::{ElementOutcome, build_report, render_report_json};
@@ -74,12 +76,26 @@ impl ReplayProbeCapture {
 pub(super) struct ProjectedAccount {
     pub(super) account_id: Option<String>,
     pub(super) account_plan: Option<CheckpointAccountPlan>,
+    pub(super) account_metered: Option<bool>,
+    pub(super) account_login: Option<CheckpointAccountLogin>,
     pub(super) account_windows: Option<Vec<CheckpointAccountWindow>>,
+    pub(super) account_extra_credits: Option<CheckpointAccountExtraCredits>,
     pub(super) account_capacity: Option<CheckpointAccountCapacity>,
+    pub(super) account_entitlement: Option<CheckpointAccountEntitlement>,
+    pub(super) account_key_ordinal: Option<u32>,
+}
+
+/// Stamp prompt-cache countdown clocks on projected cards through the production keep-warm fold.
+pub(super) fn project_cache_clocks_for_replay(
+    snapshot: &mut SidebarSnapshot,
+    runtime: &RuntimePaths,
+) {
+    crate::sidebar::refresh::replay::project_cache_clocks_for_replay(snapshot, runtime);
 }
 
 /// Fold `agent`'s account state through the production sidebar chain at `checkpoint_time` under
 /// thread-local clock, subprocess, and HTTP replay guards.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn fold_account_for_replay(
     agent: &AgentDefinition,
     snapshot: &SidebarSnapshot,
@@ -88,6 +104,7 @@ pub(super) fn fold_account_for_replay(
     captures: &ReplayProbeCapture,
     clock_epoch: Timestamp,
     checkpoint_time: Timestamp,
+    seen_account_keys: &mut Vec<String>,
 ) -> Result<ProjectedAccount, String> {
     let spec = agent.spec();
     if AMBIENT_ENV_ADAPTERS.contains(&spec.kind) {
@@ -108,6 +125,25 @@ pub(super) fn fold_account_for_replay(
         login_env,
         checkpoint_time,
     );
+
+    let status = view
+        .record
+        .as_ref()
+        .and_then(crate::agents::account::ProviderRecord::known_login)
+        .map_or(
+            crate::agents::account::ProviderStatus::Unavailable,
+            |known| known.login.into(),
+        );
+    let login_status = match status {
+        crate::agents::account::ProviderStatus::LoggedIn => CheckpointAccountStatus::LoggedIn,
+        crate::agents::account::ProviderStatus::LoggedOut => CheckpointAccountStatus::LoggedOut,
+        crate::agents::account::ProviderStatus::Unavailable => CheckpointAccountStatus::Unavailable,
+    };
+    let account_login = Some(CheckpointAccountLogin {
+        status: login_status,
+        panel_present: view.panel.is_some(),
+        panel_logged_in: view.panel.as_ref().is_some_and(|panel| panel.logged_in),
+    });
 
     let account_id = view
         .record
@@ -130,6 +166,22 @@ pub(super) fn fold_account_for_replay(
             label: spec.plan_label.format(&plan.tier, plan.name.as_deref()),
         });
 
+    let explicit_metered = view
+        .record
+        .as_ref()
+        .and_then(|record| record.account.as_ref())
+        .and_then(|account| account.metered);
+    let account_metered = view
+        .panel
+        .as_ref()
+        .filter(|panel| {
+            status == crate::agents::account::ProviderStatus::LoggedIn
+                && panel.logged_in
+                && !panel.undecided
+                && explicit_metered == Some(panel.metered)
+        })
+        .map(|panel| panel.metered);
+
     let account_windows = view.panel.as_ref().map(|panel| {
         panel
             .windows
@@ -137,7 +189,13 @@ pub(super) fn fold_account_for_replay(
             .filter(|window| !window.lifted)
             .map(|window| CheckpointAccountWindow {
                 duration_mins: window.duration_mins,
-                scope: window.scope.as_ref().map(|scope| scope.id.clone()),
+                scope: window
+                    .scope
+                    .as_ref()
+                    .map(|scope| CheckpointAccountWindowScope {
+                        id: scope.id.clone(),
+                        label: scope.label.clone(),
+                    }),
                 used_percentage: window.used_percentage,
                 resets_at_offset_ms: window
                     .resets_at
@@ -145,6 +203,25 @@ pub(super) fn fold_account_for_replay(
             })
             .collect()
     });
+
+    let account_extra_credits = view
+        .panel
+        .as_ref()
+        .filter(|panel| panel.metered)
+        .and_then(|panel| panel.extra_credits.as_ref())
+        .map(|credits| match credits {
+            crate::agents::ExtraCredits::Disabled => CheckpointAccountExtraCredits::Disabled,
+            crate::agents::ExtraCredits::Unlimited => CheckpointAccountExtraCredits::Unlimited,
+            crate::agents::ExtraCredits::Known {
+                used_usd,
+                remaining_usd,
+                limit_usd,
+            } => CheckpointAccountExtraCredits::Known {
+                used_usd_micros: used_usd.and_then(super::collector::usd_to_micros),
+                remaining_usd_micros: remaining_usd.and_then(super::collector::usd_to_micros),
+                limit_usd_micros: limit_usd.and_then(super::collector::usd_to_micros),
+            },
+        });
 
     let account_capacity = account_plan
         .as_ref()
@@ -163,11 +240,47 @@ pub(super) fn fold_account_for_replay(
             unit: cap.unit.to_owned(),
         });
 
+    let account_entitlement = view.panel.as_ref().map(|panel| match panel.entitlement {
+        crate::agents::Entitlement::Ok => CheckpointAccountEntitlement::Ok,
+        crate::agents::Entitlement::Lapsed { .. } => CheckpointAccountEntitlement::Lapsed,
+    });
+
+    // Panel-scoped key first (delegated credentials and session-keyed adapters like Claude);
+    // fall back to the folded record's key only while a panel is present so non-delegated
+    // adapters whose hooks never stamp `AgentState::account_key` (Codex, Grok, DeepSeek) still
+    // report the same credential owner identity that governs `panel.windows` isolation.
+    let raw_account_key = view.panel.as_ref().and_then(|panel| {
+        panel
+            .account_key
+            .as_deref()
+            .and_then(crate::agents::payload::non_empty_trimmed)
+            .or_else(|| {
+                view.record
+                    .as_ref()
+                    .and_then(|record| record.account.as_ref())
+                    .and_then(|account| account.account_key.as_deref())
+                    .and_then(crate::agents::payload::non_empty_trimmed)
+            })
+    });
+    let account_key_ordinal = raw_account_key.map(|key| {
+        if let Some(pos) = seen_account_keys.iter().position(|seen| seen == &key) {
+            (pos + 1) as u32
+        } else {
+            seen_account_keys.push(key);
+            seen_account_keys.len() as u32
+        }
+    });
+
     Ok(ProjectedAccount {
         account_id,
         account_plan,
+        account_metered,
+        account_login,
         account_windows,
+        account_extra_credits,
         account_capacity,
+        account_entitlement,
+        account_key_ordinal,
     })
 }
 
@@ -1003,4 +1116,2458 @@ fn non_account_samples_skip_account_probing() {
         "non-account sample must not run account probes"
     );
     assert!(replayed.unmet.is_empty());
+}
+
+const DAILY_RESET_OFFSET_MS: i64 = 86_400_000;
+const SWITCHED_FIVE_HOUR_RESET_OFFSET_MS: i64 = 16_200_000;
+const SWITCHED_WEEKLY_RESET_OFFSET_MS: i64 = 450_000_000;
+
+fn claude_session_start(session_id: &str, source: &str) -> ChannelInput {
+    ChannelInput::Hook {
+        event: "SessionStart".to_owned(),
+        payload: json!({
+            "session_id": session_id,
+            "cwd": "/workspace/sample",
+            "hook_event_name": "SessionStart",
+            "source": source
+        }),
+    }
+}
+
+fn claude_user_prompt(session_id: &str, prompt: &str) -> ChannelInput {
+    ChannelInput::Hook {
+        event: "UserPromptSubmit".to_owned(),
+        payload: json!({
+            "session_id": session_id,
+            "cwd": "/workspace/sample",
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": prompt
+        }),
+    }
+}
+
+fn claude_stop(session_id: &str) -> ChannelInput {
+    ChannelInput::Hook {
+        event: "Stop".to_owned(),
+        payload: json!({
+            "session_id": session_id,
+            "cwd": "/workspace/sample",
+            "hook_event_name": "Stop",
+            "stop_hook_active": false
+        }),
+    }
+}
+
+fn codex_user_prompt(session_id: &str, prompt: &str) -> ChannelInput {
+    ChannelInput::Hook {
+        event: "UserPromptSubmit".to_owned(),
+        payload: json!({
+            "session_id": session_id,
+            "cwd": "/workspace/sample",
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": prompt
+        }),
+    }
+}
+
+fn codex_stop(session_id: &str) -> ChannelInput {
+    ChannelInput::Hook {
+        event: "Stop".to_owned(),
+        payload: json!({
+            "session_id": session_id,
+            "cwd": "/workspace/sample",
+            "hook_event_name": "Stop",
+            "last_assistant_message": "Done."
+        }),
+    }
+}
+
+fn claude_credentials_file(refresh_token: &str, clock_epoch: Timestamp) -> ChannelInput {
+    let expires_at_ms = clock_epoch.as_millisecond() + 3_600_000;
+    ChannelInput::File {
+        path: ".credentials.json".to_owned(),
+        content: json!({
+            "claudeAiOauth": {
+                "accessToken": format!("tok-{refresh_token}"),
+                "refreshToken": refresh_token,
+                "scopes": ["user:profile"],
+                "expiresAt": expires_at_ms
+            }
+        })
+        .to_string(),
+    }
+}
+
+fn claude_auth_status_probe(exit_code: i32, stdout: serde_json::Value) -> ChannelInput {
+    ChannelInput::ProbeResponse {
+        response: CapturedProbe::Subprocess {
+            program: "claude".to_owned(),
+            args: vec!["auth".to_owned(), "status".to_owned()],
+            exit_code,
+            stdout: stdout.to_string(),
+            stderr: String::new(),
+        },
+    }
+}
+
+fn claude_profile_probe(email: &str, org_id: &str) -> ChannelInput {
+    ChannelInput::ProbeResponse {
+        response: CapturedProbe::Http {
+            url: "https://api.anthropic.com/api/oauth/profile".to_owned(),
+            status: 200,
+            body: json!({
+                "account": { "email": email },
+                "organization": {
+                    "uuid": org_id,
+                    "organization_type": "claude_max",
+                    "rate_limit_tier": "default_claude_max_5x",
+                    "plan_display_name": "Max 5x"
+                }
+            })
+            .to_string(),
+        },
+    }
+}
+
+fn claude_usage_probe(status: u16, body: serde_json::Value) -> ChannelInput {
+    ChannelInput::ProbeResponse {
+        response: CapturedProbe::Http {
+            url: "https://api.anthropic.com/api/oauth/usage?cedar_ember=1".to_owned(),
+            status,
+            body: body.to_string(),
+        },
+    }
+}
+
+fn codex_billing_mode_sample(clock_epoch: Timestamp) -> Sample {
+    Sample {
+        adapter: "codex".to_owned(),
+        version: "0.118.0".to_owned(),
+        scenario: "billing_mode".to_owned(),
+        provenance: Provenance::Synthetic,
+        citation: "hand-written codex auth.json API-key vs ChatGPT subscription fixture".to_owned(),
+        clock_epoch,
+        workspace: "/workspace/sample".to_owned(),
+        steps: vec![
+            Step::Input(InputStep {
+                offset_ms: 0,
+                channel: codex_user_prompt("00000000-0000-4000-8000-000000000501", "Check mode"),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 500,
+                channel: ChannelInput::File {
+                    path: "auth.json".to_owned(),
+                    content: json!({
+                        "OPENAI_API_KEY": "api-key-sample-token"
+                    })
+                    .to_string(),
+                },
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(1_000),
+                account_metered: Some(false),
+                ..Checkpoint::default()
+            })),
+            Step::Input(InputStep {
+                offset_ms: 2_000,
+                channel: ChannelInput::File {
+                    path: "auth.json".to_owned(),
+                    content: json!({
+                        "auth_mode": "chatgpt",
+                        "tokens": {
+                            "access_token": "tok-sample",
+                            "account_id": "acct-codex-1"
+                        }
+                    })
+                    .to_string(),
+                },
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(3_000),
+                account_metered: Some(true),
+                ..Checkpoint::default()
+            })),
+        ],
+    }
+}
+
+fn claude_billing_mode_sample(clock_epoch: Timestamp) -> Sample {
+    Sample {
+        adapter: "claude".to_owned(),
+        version: "2.1.89".to_owned(),
+        scenario: "billing_mode".to_owned(),
+        provenance: Provenance::Synthetic,
+        citation: "hand-written claude auth status apiKey vs claude.ai fixture".to_owned(),
+        clock_epoch,
+        workspace: "/workspace/sample".to_owned(),
+        steps: vec![
+            Step::Input(InputStep {
+                offset_ms: 0,
+                channel: claude_session_start("00000000-0000-4000-8000-000000000502", "startup"),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 500,
+                channel: claude_auth_status_probe(
+                    0,
+                    json!({
+                        "loggedIn": true,
+                        "authMethod": "apiKey"
+                    }),
+                ),
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(1_000),
+                account_metered: Some(false),
+                ..Checkpoint::default()
+            })),
+            Step::Input(InputStep {
+                offset_ms: 2_000,
+                channel: claude_auth_status_probe(
+                    0,
+                    json!({
+                        "loggedIn": true,
+                        "authMethod": "claude.ai",
+                        "subscriptionType": "pro",
+                        "email": "sample@example.test",
+                        "orgId": "org-sample-1"
+                    }),
+                ),
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(3_000),
+                account_metered: Some(true),
+                ..Checkpoint::default()
+            })),
+        ],
+    }
+}
+
+fn claude_signed_out_sample(clock_epoch: Timestamp) -> Sample {
+    Sample {
+        adapter: "claude".to_owned(),
+        version: "2.1.89".to_owned(),
+        scenario: "signed_out".to_owned(),
+        provenance: Provenance::Synthetic,
+        citation:
+            "hand-written claude sign-out fixture: signed-in auth status, then loggedIn=false"
+                .to_owned(),
+        clock_epoch,
+        workspace: "/workspace/sample".to_owned(),
+        steps: vec![
+            Step::Input(InputStep {
+                offset_ms: 0,
+                channel: claude_session_start("00000000-0000-4000-8000-000000000511", "startup"),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 500,
+                channel: claude_auth_status_probe(
+                    0,
+                    json!({
+                        "loggedIn": true,
+                        "authMethod": "claude.ai",
+                        "subscriptionType": "max",
+                        "email": "sample@example.test",
+                        "orgId": "org-signed-out"
+                    }),
+                ),
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(1_000),
+                account_login: Some(CheckpointAccountLogin {
+                    status: CheckpointAccountStatus::LoggedIn,
+                    panel_present: true,
+                    panel_logged_in: true,
+                }),
+                ..Checkpoint::default()
+            })),
+            Step::Input(InputStep {
+                offset_ms: 1_500,
+                channel: claude_auth_status_probe(1, json!({ "loggedIn": false })),
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(2_000),
+                account_login: Some(CheckpointAccountLogin {
+                    status: CheckpointAccountStatus::LoggedOut,
+                    panel_present: true,
+                    panel_logged_in: false,
+                }),
+                ..Checkpoint::default()
+            })),
+        ],
+    }
+}
+
+fn codex_other_rate_window_sample(clock_epoch: Timestamp) -> Sample {
+    let daily_reset = clock_epoch + SignedDuration::from_millis(DAILY_RESET_OFFSET_MS);
+    Sample {
+        adapter: "codex".to_owned(),
+        version: "0.118.0".to_owned(),
+        scenario: "other_rate_window".to_owned(),
+        provenance: Provenance::Synthetic,
+        citation: "hand-written codex wham/usage daily (1440m) window fixture".to_owned(),
+        clock_epoch,
+        workspace: "/workspace/sample".to_owned(),
+        steps: vec![
+            Step::Input(InputStep {
+                offset_ms: 0,
+                channel: ChannelInput::File {
+                    path: "auth.json".to_owned(),
+                    content: json!({
+                        "auth_mode": "chatgpt",
+                        "tokens": {
+                            "access_token": "tok-sample",
+                            "account_id": "acct-codex-1"
+                        }
+                    })
+                    .to_string(),
+                },
+            }),
+            Step::Input(InputStep {
+                offset_ms: 500,
+                channel: ChannelInput::ProbeResponse {
+                    response: CapturedProbe::Http {
+                        url: "https://chatgpt.com/backend-api/wham/usage".to_owned(),
+                        status: 200,
+                        body: json!({
+                            "plan_type": "plus",
+                            "rate_limit": {
+                                "primary_window": {
+                                    "used_percent": 35.0,
+                                    "reset_at": daily_reset.as_second(),
+                                    "limit_window_seconds": 86_400
+                                }
+                            }
+                        })
+                        .to_string(),
+                    },
+                },
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(1_000),
+                account_windows: Some(vec![CheckpointAccountWindow {
+                    duration_mins: Some(1_440),
+                    scope: None,
+                    used_percentage: Some(35),
+                    resets_at_offset_ms: Some(DAILY_RESET_OFFSET_MS),
+                }]),
+                ..Checkpoint::default()
+            })),
+        ],
+    }
+}
+
+fn claude_model_sub_limit_sample(clock_epoch: Timestamp) -> Sample {
+    let five_hour_reset = clock_epoch + SignedDuration::from_millis(FIVE_HOUR_RESET_OFFSET_MS);
+    let weekly_reset = clock_epoch + SignedDuration::from_millis(WEEKLY_RESET_OFFSET_MS);
+    Sample {
+        adapter: "claude".to_owned(),
+        version: "2.1.89".to_owned(),
+        scenario: "model_sub_limit".to_owned(),
+        provenance: Provenance::Synthetic,
+        citation: "hand-written claude oauth/usage weekly_scoped model limit fixture".to_owned(),
+        clock_epoch,
+        workspace: "/workspace/sample".to_owned(),
+        steps: vec![
+            Step::Input(InputStep {
+                offset_ms: 0,
+                channel: claude_credentials_file("ref-model-sub", clock_epoch),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 500,
+                channel: claude_auth_status_probe(
+                    0,
+                    json!({
+                        "loggedIn": true,
+                        "authMethod": "claude.ai",
+                        "subscriptionType": "max",
+                        "email": "sample@example.test",
+                        "orgId": "org-sample-1"
+                    }),
+                ),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 1_000,
+                channel: claude_profile_probe("sample@example.test", "org-sample-1"),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 1_500,
+                channel: claude_usage_probe(
+                    200,
+                    json!({
+                        "five_hour": {
+                            "utilization": 34.0,
+                            "resets_at": five_hour_reset.to_string()
+                        },
+                        "seven_day": {
+                            "utilization": 62.0,
+                            "resets_at": weekly_reset.to_string()
+                        },
+                        "limits": [{
+                            "kind": "weekly_scoped",
+                            "percent": 48.0,
+                            "resets_at": weekly_reset.to_string(),
+                            "scope": {
+                                "model": {
+                                    "display_name": "Sonnet"
+                                }
+                            }
+                        }]
+                    }),
+                ),
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(10_000),
+                account_windows: Some(vec![
+                    CheckpointAccountWindow {
+                        duration_mins: Some(300),
+                        scope: None,
+                        used_percentage: Some(34),
+                        resets_at_offset_ms: Some(FIVE_HOUR_RESET_OFFSET_MS),
+                    },
+                    CheckpointAccountWindow {
+                        duration_mins: Some(10_080),
+                        scope: None,
+                        used_percentage: Some(62),
+                        resets_at_offset_ms: Some(WEEKLY_RESET_OFFSET_MS),
+                    },
+                    CheckpointAccountWindow {
+                        duration_mins: Some(10_080),
+                        scope: Some(CheckpointAccountWindowScope {
+                            id: "model:sonnet".to_owned(),
+                            label: "Sonnet".to_owned(),
+                        }),
+                        used_percentage: Some(48),
+                        resets_at_offset_ms: Some(WEEKLY_RESET_OFFSET_MS),
+                    },
+                ]),
+                ..Checkpoint::default()
+            })),
+        ],
+    }
+}
+
+fn claude_extra_credits_sample(clock_epoch: Timestamp) -> Sample {
+    let five_hour_reset = clock_epoch + SignedDuration::from_millis(FIVE_HOUR_RESET_OFFSET_MS);
+    Sample {
+        adapter: "claude".to_owned(),
+        version: "2.1.89".to_owned(),
+        scenario: "extra_credits".to_owned(),
+        provenance: Provenance::Synthetic,
+        citation: "hand-written claude oauth/usage extra_usage fixture".to_owned(),
+        clock_epoch,
+        workspace: "/workspace/sample".to_owned(),
+        steps: vec![
+            Step::Input(InputStep {
+                offset_ms: 0,
+                channel: claude_credentials_file("ref-extra", clock_epoch),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 500,
+                channel: claude_auth_status_probe(
+                    0,
+                    json!({
+                        "loggedIn": true,
+                        "authMethod": "claude.ai",
+                        "subscriptionType": "max",
+                        "email": "sample@example.test",
+                        "orgId": "org-sample-1"
+                    }),
+                ),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 1_000,
+                channel: claude_profile_probe("sample@example.test", "org-sample-1"),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 1_500,
+                channel: claude_usage_probe(
+                    200,
+                    json!({
+                        "five_hour": {
+                            "utilization": 34.0,
+                            "resets_at": five_hour_reset.to_string()
+                        },
+                        "extra_usage": {
+                            "is_enabled": true,
+                            "used_credits": 1250.0,
+                            "monthly_limit": 5000.0
+                        }
+                    }),
+                ),
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(10_000),
+                account_extra_credits: Some(CheckpointAccountExtraCredits::Known {
+                    used_usd_micros: Some(12_500_000),
+                    remaining_usd_micros: None,
+                    limit_usd_micros: Some(50_000_000),
+                }),
+                ..Checkpoint::default()
+            })),
+        ],
+    }
+}
+
+fn codex_extra_credits_sample(clock_epoch: Timestamp) -> Sample {
+    let five_hour_reset = clock_epoch + SignedDuration::from_millis(FIVE_HOUR_RESET_OFFSET_MS);
+    Sample {
+        adapter: "codex".to_owned(),
+        version: "0.118.0".to_owned(),
+        scenario: "extra_credits".to_owned(),
+        provenance: Provenance::Synthetic,
+        citation: "hand-written codex wham/usage credits balance + unlimited fixture".to_owned(),
+        clock_epoch,
+        workspace: "/workspace/sample".to_owned(),
+        steps: vec![
+            Step::Input(InputStep {
+                offset_ms: 0,
+                channel: ChannelInput::File {
+                    path: "auth.json".to_owned(),
+                    content: json!({
+                        "auth_mode": "chatgpt",
+                        "tokens": {
+                            "access_token": "tok-sample",
+                            "account_id": "acct-codex-1"
+                        }
+                    })
+                    .to_string(),
+                },
+            }),
+            Step::Input(InputStep {
+                offset_ms: 500,
+                channel: ChannelInput::ProbeResponse {
+                    response: CapturedProbe::Http {
+                        url: "https://chatgpt.com/backend-api/wham/usage".to_owned(),
+                        status: 200,
+                        body: json!({
+                            "plan_type": "plus",
+                            "rate_limit": {
+                                "primary_window": {
+                                    "used_percent": 22.0,
+                                    "reset_at": five_hour_reset.as_second(),
+                                    "limit_window_seconds": 18_000
+                                }
+                            },
+                            "credits": {
+                                "has_credits": true,
+                                "balance": 625
+                            }
+                        })
+                        .to_string(),
+                    },
+                },
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(1_000),
+                account_extra_credits: Some(CheckpointAccountExtraCredits::Known {
+                    used_usd_micros: None,
+                    remaining_usd_micros: Some(25_000_000),
+                    limit_usd_micros: None,
+                }),
+                ..Checkpoint::default()
+            })),
+            Step::Input(InputStep {
+                offset_ms: 2_000,
+                channel: ChannelInput::ProbeResponse {
+                    response: CapturedProbe::Http {
+                        url: "https://chatgpt.com/backend-api/wham/usage".to_owned(),
+                        status: 200,
+                        body: json!({
+                            "plan_type": "plus",
+                            "rate_limit": {
+                                "primary_window": {
+                                    "used_percent": 22.0,
+                                    "reset_at": five_hour_reset.as_second(),
+                                    "limit_window_seconds": 18_000
+                                }
+                            },
+                            "credits": {
+                                "unlimited": true
+                            }
+                        })
+                        .to_string(),
+                    },
+                },
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(3_000),
+                account_extra_credits: Some(CheckpointAccountExtraCredits::Unlimited),
+                ..Checkpoint::default()
+            })),
+        ],
+    }
+}
+
+fn claude_gateway_spend_limit_sample(clock_epoch: Timestamp) -> Sample {
+    let spend_reset = clock_epoch + SignedDuration::from_millis(DAILY_RESET_OFFSET_MS);
+    Sample {
+        adapter: "claude".to_owned(),
+        version: "2.1.89".to_owned(),
+        scenario: "gateway_spend_limit".to_owned(),
+        provenance: Provenance::Synthetic,
+        citation: "hand-written claude statusline rate_limits.spend_limit fixture".to_owned(),
+        clock_epoch,
+        workspace: "/workspace/sample".to_owned(),
+        steps: vec![
+            Step::Input(InputStep {
+                offset_ms: 0,
+                channel: claude_session_start("00000000-0000-4000-8000-000000000611", "startup"),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 500,
+                channel: claude_auth_status_probe(
+                    0,
+                    json!({
+                        "loggedIn": true,
+                        "authMethod": "claude.ai",
+                        "subscriptionType": "enterprise"
+                    }),
+                ),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 1_000,
+                channel: ChannelInput::Statusline {
+                    payload: json!({
+                        "session_id": "00000000-0000-4000-8000-000000000611",
+                        "rate_limits": {
+                            "spend_limit": {
+                                "used_percentage": 74.0,
+                                "resets_at": spend_reset.as_second()
+                            }
+                        }
+                    }),
+                },
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(2_000),
+                account_windows: Some(vec![CheckpointAccountWindow {
+                    duration_mins: None,
+                    scope: Some(CheckpointAccountWindowScope {
+                        id: "spend".to_owned(),
+                        label: "$".to_owned(),
+                    }),
+                    used_percentage: Some(74),
+                    resets_at_offset_ms: Some(DAILY_RESET_OFFSET_MS),
+                }]),
+                ..Checkpoint::default()
+            })),
+        ],
+    }
+}
+
+fn claude_lapsed_subscription_sample(clock_epoch: Timestamp) -> Sample {
+    Sample {
+        adapter: "claude".to_owned(),
+        version: "2.1.89".to_owned(),
+        scenario: "lapsed_subscription".to_owned(),
+        provenance: Provenance::Synthetic,
+        citation: "hand-written claude HTTP 403 oauth_not_allowed_for_organization fixture"
+            .to_owned(),
+        clock_epoch,
+        workspace: "/workspace/sample".to_owned(),
+        steps: vec![
+            Step::Input(InputStep {
+                offset_ms: 0,
+                channel: claude_credentials_file("ref-lapsed", clock_epoch),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 500,
+                channel: claude_auth_status_probe(
+                    0,
+                    json!({
+                        "loggedIn": true,
+                        "authMethod": "claude.ai",
+                        "subscriptionType": "max",
+                        "email": "sample@example.test",
+                        "orgId": "org-sample-1"
+                    }),
+                ),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 1_000,
+                channel: claude_profile_probe("sample@example.test", "org-sample-1"),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 1_500,
+                channel: claude_usage_probe(
+                    403,
+                    json!({
+                        "error": {
+                            "type": "permission_error",
+                            "details": {
+                                "error_code": "oauth_not_allowed_for_organization"
+                            }
+                        }
+                    }),
+                ),
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(10_000),
+                account_login: Some(CheckpointAccountLogin {
+                    status: CheckpointAccountStatus::LoggedIn,
+                    panel_present: true,
+                    panel_logged_in: true,
+                }),
+                account_entitlement: Some(CheckpointAccountEntitlement::Lapsed),
+                account_windows: Some(Vec::new()),
+                ..Checkpoint::default()
+            })),
+        ],
+    }
+}
+
+fn claude_credential_switch_sample(clock_epoch: Timestamp) -> Sample {
+    let five_hour_a = clock_epoch + SignedDuration::from_millis(FIVE_HOUR_RESET_OFFSET_MS);
+    let weekly_a = clock_epoch + SignedDuration::from_millis(WEEKLY_RESET_OFFSET_MS);
+    let five_hour_b = clock_epoch + SignedDuration::from_millis(SWITCHED_FIVE_HOUR_RESET_OFFSET_MS);
+    let weekly_b = clock_epoch + SignedDuration::from_millis(SWITCHED_WEEKLY_RESET_OFFSET_MS);
+    Sample {
+        adapter: "claude".to_owned(),
+        version: "2.1.89".to_owned(),
+        scenario: "credential_switch".to_owned(),
+        provenance: Provenance::Synthetic,
+        citation: "hand-written claude credential rotation and stale-session isolation fixture"
+            .to_owned(),
+        clock_epoch,
+        workspace: "/workspace/sample".to_owned(),
+        steps: vec![
+            Step::Input(InputStep {
+                offset_ms: 0,
+                channel: claude_credentials_file("ref-account-a", clock_epoch),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 200,
+                channel: claude_session_start("00000000-0000-4000-8000-000000000691", "startup"),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 400,
+                channel: claude_auth_status_probe(
+                    0,
+                    json!({
+                        "loggedIn": true,
+                        "authMethod": "claude.ai",
+                        "subscriptionType": "max",
+                        "email": "alpha@example.test",
+                        "orgId": "org-alpha"
+                    }),
+                ),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 600,
+                channel: claude_profile_probe("alpha@example.test", "org-alpha"),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 800,
+                channel: claude_usage_probe(
+                    200,
+                    json!({
+                        "five_hour": {
+                            "utilization": 34.0,
+                            "resets_at": five_hour_a.to_string()
+                        },
+                        "seven_day": {
+                            "utilization": 62.0,
+                            "resets_at": weekly_a.to_string()
+                        }
+                    }),
+                ),
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(10_000),
+                account_key_ordinal: Some(1),
+                account_windows: Some(vec![
+                    CheckpointAccountWindow {
+                        duration_mins: Some(300),
+                        scope: None,
+                        used_percentage: Some(34),
+                        resets_at_offset_ms: Some(FIVE_HOUR_RESET_OFFSET_MS),
+                    },
+                    CheckpointAccountWindow {
+                        duration_mins: Some(10_080),
+                        scope: None,
+                        used_percentage: Some(62),
+                        resets_at_offset_ms: Some(WEEKLY_RESET_OFFSET_MS),
+                    },
+                ]),
+                ..Checkpoint::default()
+            })),
+            Step::Input(InputStep {
+                offset_ms: 12_000,
+                channel: claude_credentials_file("ref-account-b", clock_epoch),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 12_500,
+                // Resume (not `clear`) keeps the earlier session alive alongside the new-key
+                // session on the single synthetic pane so its late statusline reaches
+                // `account_windows` and must be excluded by the production account-key guard.
+                channel: claude_session_start("00000000-0000-4000-8000-000000000692", "resume"),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 13_000,
+                channel: claude_auth_status_probe(
+                    0,
+                    json!({
+                        "loggedIn": true,
+                        "authMethod": "claude.ai",
+                        "subscriptionType": "max",
+                        "email": "beta@example.test",
+                        "orgId": "org-beta"
+                    }),
+                ),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 13_500,
+                channel: claude_profile_probe("beta@example.test", "org-beta"),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 14_000,
+                channel: claude_usage_probe(503, json!({ "error": "service_unavailable" })),
+            }),
+            // The new account key's first usage probe fails, so no fresh reading exists: the old
+            // windows must be excluded, leaving every earlier slot empty.
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(15_000),
+                account_key_ordinal: Some(2),
+                account_windows: Some(Vec::new()),
+                ..Checkpoint::default()
+            })),
+            Step::Input(InputStep {
+                offset_ms: 18_000,
+                channel: claude_usage_probe(
+                    200,
+                    json!({
+                        "five_hour": {
+                            "utilization": 12.0,
+                            "resets_at": five_hour_b.to_string()
+                        },
+                        "seven_day": {
+                            "utilization": 18.0,
+                            "resets_at": weekly_b.to_string()
+                        }
+                    }),
+                ),
+            }),
+            // The new account key's usage probe has answered.
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(20_000),
+                account_key_ordinal: Some(2),
+                account_windows: Some(vec![
+                    CheckpointAccountWindow {
+                        duration_mins: Some(300),
+                        scope: None,
+                        used_percentage: Some(12),
+                        resets_at_offset_ms: Some(SWITCHED_FIVE_HOUR_RESET_OFFSET_MS),
+                    },
+                    CheckpointAccountWindow {
+                        duration_mins: Some(10_080),
+                        scope: None,
+                        used_percentage: Some(18),
+                        resets_at_offset_ms: Some(SWITCHED_WEEKLY_RESET_OFFSET_MS),
+                    },
+                ]),
+                ..Checkpoint::default()
+            })),
+            // Stale statusline from the old-key session, newer than the new key's answered probe
+            // and with higher utilization (34% > 12%). The probe after it fails, so recency alone
+            // cannot mask a missing account-key guard.
+            Step::Input(InputStep {
+                offset_ms: 25_000,
+                channel: ChannelInput::Statusline {
+                    payload: json!({
+                        "session_id": "00000000-0000-4000-8000-000000000691",
+                        "rate_limits": {
+                            "five_hour": {
+                                "used_percentage": 34.0,
+                                "resets_at": five_hour_a.as_second()
+                            }
+                        }
+                    }),
+                },
+            }),
+            Step::Input(InputStep {
+                offset_ms: 26_000,
+                channel: claude_usage_probe(503, json!({ "error": "service_unavailable" })),
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(30_000),
+                account_key_ordinal: Some(2),
+                account_windows: Some(vec![
+                    CheckpointAccountWindow {
+                        duration_mins: Some(300),
+                        scope: None,
+                        used_percentage: Some(12),
+                        resets_at_offset_ms: Some(SWITCHED_FIVE_HOUR_RESET_OFFSET_MS),
+                    },
+                    CheckpointAccountWindow {
+                        duration_mins: Some(10_080),
+                        scope: None,
+                        used_percentage: Some(18),
+                        resets_at_offset_ms: Some(SWITCHED_WEEKLY_RESET_OFFSET_MS),
+                    },
+                ]),
+                ..Checkpoint::default()
+            })),
+        ],
+    }
+}
+
+fn codex_credential_switch_drop_sample(clock_epoch: Timestamp) -> Sample {
+    let five_hour_a = clock_epoch + SignedDuration::from_millis(FIVE_HOUR_RESET_OFFSET_MS);
+    let weekly_a = clock_epoch + SignedDuration::from_millis(WEEKLY_RESET_OFFSET_MS);
+    Sample {
+        adapter: "codex".to_owned(),
+        version: "0.118.0".to_owned(),
+        scenario: "credential_switch".to_owned(),
+        provenance: Provenance::Synthetic,
+        citation: "hand-written codex auth.json switch dropping prior account windows".to_owned(),
+        clock_epoch,
+        workspace: "/workspace/sample".to_owned(),
+        steps: vec![
+            Step::Input(InputStep {
+                offset_ms: 0,
+                channel: ChannelInput::File {
+                    path: "auth.json".to_owned(),
+                    content: json!({
+                        "auth_mode": "chatgpt",
+                        "tokens": {
+                            "access_token": "tok-codex-a",
+                            "account_id": "acct-codex-a"
+                        }
+                    })
+                    .to_string(),
+                },
+            }),
+            Step::Input(InputStep {
+                offset_ms: 500,
+                channel: ChannelInput::ProbeResponse {
+                    response: CapturedProbe::Http {
+                        url: "https://chatgpt.com/backend-api/wham/usage".to_owned(),
+                        status: 200,
+                        body: json!({
+                            "plan_type": "plus",
+                            "rate_limit": {
+                                "primary_window": {
+                                    "used_percent": 22.0,
+                                    "reset_at": five_hour_a.as_second(),
+                                    "limit_window_seconds": 18_000
+                                },
+                                "secondary_window": {
+                                    "used_percent": 41.0,
+                                    "reset_at": weekly_a.as_second(),
+                                    "limit_window_seconds": 604_800
+                                }
+                            }
+                        })
+                        .to_string(),
+                    },
+                },
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(10_000),
+                account_key_ordinal: Some(1),
+                account_windows: Some(vec![
+                    CheckpointAccountWindow {
+                        duration_mins: Some(300),
+                        scope: None,
+                        used_percentage: Some(22),
+                        resets_at_offset_ms: Some(FIVE_HOUR_RESET_OFFSET_MS),
+                    },
+                    CheckpointAccountWindow {
+                        duration_mins: Some(10_080),
+                        scope: None,
+                        used_percentage: Some(41),
+                        resets_at_offset_ms: Some(WEEKLY_RESET_OFFSET_MS),
+                    },
+                ]),
+                ..Checkpoint::default()
+            })),
+            Step::Input(InputStep {
+                offset_ms: 15_000,
+                channel: ChannelInput::File {
+                    path: "auth.json".to_owned(),
+                    content: json!({
+                        "auth_mode": "chatgpt",
+                        "tokens": {
+                            "access_token": "tok-codex-b",
+                            "account_id": "acct-codex-b"
+                        }
+                    })
+                    .to_string(),
+                },
+            }),
+            Step::Input(InputStep {
+                offset_ms: 15_500,
+                channel: ChannelInput::ProbeResponse {
+                    response: CapturedProbe::Http {
+                        url: "https://chatgpt.com/backend-api/wham/usage".to_owned(),
+                        status: 401,
+                        body: r#"{"error":"unauthorized"}"#.to_owned(),
+                    },
+                },
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(20_000),
+                account_key_ordinal: Some(2),
+                account_windows: Some(Vec::new()),
+                ..Checkpoint::default()
+            })),
+        ],
+    }
+}
+
+fn claude_prompt_cache_countdown_sample(clock_epoch: Timestamp) -> Sample {
+    Sample {
+        adapter: "claude".to_owned(),
+        version: "2.1.89".to_owned(),
+        scenario: "context_fill".to_owned(),
+        provenance: Provenance::Synthetic,
+        citation: "hand-written claude completed-turn fixture for prompt_cache_clock".to_owned(),
+        clock_epoch,
+        workspace: "/workspace/sample".to_owned(),
+        steps: vec![
+            Step::Input(InputStep {
+                offset_ms: 0,
+                channel: claude_user_prompt("00000000-0000-4000-8000-000000000141", "Warm cache"),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 2_000,
+                channel: claude_stop("00000000-0000-4000-8000-000000000141"),
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(5_000),
+                prompt_cache_clock: Some(CheckpointPromptCacheClock {
+                    ceiling_secs: 3_600,
+                    last_request_offset_ms: Some(0),
+                }),
+                ..Checkpoint::default()
+            })),
+        ],
+    }
+}
+
+fn codex_prompt_cache_countdown_sample(clock_epoch: Timestamp) -> Sample {
+    Sample {
+        adapter: "codex".to_owned(),
+        version: "0.118.0".to_owned(),
+        scenario: "context_fill".to_owned(),
+        provenance: Provenance::Synthetic,
+        citation: "hand-written codex completed-turn fixture for prompt_cache_clock".to_owned(),
+        clock_epoch,
+        workspace: "/workspace/sample".to_owned(),
+        steps: vec![
+            Step::Input(InputStep {
+                offset_ms: 0,
+                channel: codex_user_prompt("00000000-0000-4000-8000-000000000142", "Warm cache"),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 2_000,
+                channel: codex_stop("00000000-0000-4000-8000-000000000142"),
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(5_000),
+                prompt_cache_clock: Some(CheckpointPromptCacheClock {
+                    ceiling_secs: 1_800,
+                    last_request_offset_ms: Some(0),
+                }),
+                ..Checkpoint::default()
+            })),
+        ],
+    }
+}
+
+#[test]
+fn billing_mode_requires_both_modes_and_rejects_unknown_default_false() {
+    let epoch = "2026-10-09T12:00:00Z".parse::<Timestamp>().unwrap();
+    let before_spawns = spawn_count();
+    for (kind, sample) in [
+        ("codex", codex_billing_mode_sample(epoch)),
+        ("claude", claude_billing_mode_sample(epoch)),
+    ] {
+        let report = build_report(&[loaded(sample)]).expect("billing_mode replays");
+        let entry = report
+            .adapters
+            .iter()
+            .find(|entry| entry.summary.kind == kind)
+            .unwrap();
+        assert!(
+            entry.versions[0].scenarios[0].unmet.is_empty(),
+            "{kind} billing_mode checkpoints must match: {:?}",
+            entry.versions[0].scenarios[0].unmet
+        );
+        assert_eq!(
+            outcome_for(&report, kind, "account.billing_mode"),
+            &ElementOutcome::Observed {
+                scenario: "billing_mode",
+                provenance: Provenance::Synthetic,
+            },
+            "{kind} must observe account.billing_mode"
+        );
+    }
+
+    // Negative 1: single mode (only unmetered) is not enough for billing_mode.
+    let mut single_mode = claude_billing_mode_sample(epoch);
+    single_mode.steps.truncate(3);
+    let single_report = build_report(&[loaded(single_mode)]).expect("single-mode replays");
+    let claude = single_report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "claude")
+        .unwrap();
+    assert!(claude.versions[0].scenarios[0].unmet.is_empty());
+    assert_eq!(
+        outcome_for(&single_report, "claude", "account.billing_mode"),
+        &ElementOutcome::Untested,
+        "one billing mode alone must not observe account.billing_mode"
+    );
+
+    // Negative 2: unknown metering (`account.metered == None`) defaults `panel.metered` to false,
+    // so replay must leave `account_metered` absent instead of letting default false pass.
+    let unknown_metering = Sample {
+        adapter: "codex".to_owned(),
+        version: "0.118.0".to_owned(),
+        scenario: "billing_mode".to_owned(),
+        provenance: Provenance::Synthetic,
+        citation: "codex login status unknown metering negative fixture".to_owned(),
+        clock_epoch: epoch,
+        workspace: "/workspace/sample".to_owned(),
+        steps: vec![
+            Step::Input(InputStep {
+                offset_ms: 0,
+                channel: codex_user_prompt("00000000-0000-4000-8000-000000000509", "Check mode"),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 500,
+                channel: ChannelInput::ProbeResponse {
+                    response: CapturedProbe::Subprocess {
+                        program: "codex".to_owned(),
+                        args: vec!["login".to_owned(), "status".to_owned()],
+                        exit_code: 0,
+                        stdout: "Logged in using access token\n".to_owned(),
+                        stderr: String::new(),
+                    },
+                },
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(1_000),
+                account_metered: Some(false),
+                ..Checkpoint::default()
+            })),
+        ],
+    };
+    let unknown_report =
+        build_report(&[loaded(unknown_metering)]).expect("unknown-metering fixture replays");
+    let codex = unknown_report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "codex")
+        .unwrap();
+    assert_eq!(codex.versions[0].scenarios[0].unmet.len(), 1);
+    assert_eq!(
+        codex.versions[0].scenarios[0].unmet[0]
+            .projected
+            .account_metered,
+        None,
+        "unknown metering must project None rather than panel default false"
+    );
+    assert_eq!(
+        outcome_for(&unknown_report, "codex", "account.billing_mode"),
+        &ElementOutcome::Untested
+    );
+    assert_eq!(spawn_count(), before_spawns);
+}
+
+#[test]
+fn signed_out_status_observes_explicit_logout_and_rejects_unavailable_or_missing_panel() {
+    let epoch = "2026-10-09T12:00:00Z".parse::<Timestamp>().unwrap();
+    let before_spawns = spawn_count();
+    let report = build_report(&[loaded(claude_signed_out_sample(epoch))])
+        .expect("claude signed_out replays");
+    let claude = report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "claude")
+        .unwrap();
+    assert!(
+        claude.versions[0].scenarios[0].unmet.is_empty(),
+        "signed_out checkpoint must match: {:?}",
+        claude.versions[0].scenarios[0].unmet
+    );
+    assert_eq!(
+        outcome_for(&report, "claude", "account.signed_out_status"),
+        &ElementOutcome::Observed {
+            scenario: "signed_out",
+            provenance: Provenance::Synthetic,
+        }
+    );
+
+    // Negative 1: failed probe produces Unavailable, not LoggedOut.
+    let unavailable_probe = Sample {
+        adapter: "claude".to_owned(),
+        version: "2.1.89".to_owned(),
+        scenario: "signed_out".to_owned(),
+        provenance: Provenance::Synthetic,
+        citation: "failed auth probe negative fixture".to_owned(),
+        clock_epoch: epoch,
+        workspace: "/workspace/sample".to_owned(),
+        steps: vec![
+            Step::Input(InputStep {
+                offset_ms: 0,
+                channel: claude_session_start("00000000-0000-4000-8000-000000000512", "startup"),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 500,
+                channel: claude_auth_status_probe(1, json!({ "error": "boom" })),
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(1_000),
+                account_login: Some(CheckpointAccountLogin {
+                    status: CheckpointAccountStatus::Unavailable,
+                    panel_present: true,
+                    panel_logged_in: false,
+                }),
+                ..Checkpoint::default()
+            })),
+        ],
+    };
+    let unavail_report =
+        build_report(&[loaded(unavailable_probe)]).expect("unavailable probe replays");
+    let claude_unavail = unavail_report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "claude")
+        .unwrap();
+    assert!(claude_unavail.versions[0].scenarios[0].unmet.is_empty());
+    assert_eq!(
+        outcome_for(&unavail_report, "claude", "account.signed_out_status"),
+        &ElementOutcome::Untested,
+        "Unavailable must not observe account.signed_out_status"
+    );
+
+    // Negative 2: logged out with no session has panel_present=false, so witness rejects it.
+    let sessionless_logout = Sample {
+        adapter: "claude".to_owned(),
+        version: "2.1.89".to_owned(),
+        scenario: "signed_out".to_owned(),
+        provenance: Provenance::Synthetic,
+        citation: "sessionless signed_out negative fixture".to_owned(),
+        clock_epoch: epoch,
+        workspace: "/workspace/sample".to_owned(),
+        steps: vec![
+            Step::Input(InputStep {
+                offset_ms: 0,
+                channel: claude_auth_status_probe(1, json!({ "loggedIn": false })),
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(1_000),
+                account_login: Some(CheckpointAccountLogin {
+                    status: CheckpointAccountStatus::LoggedOut,
+                    panel_present: false,
+                    panel_logged_in: false,
+                }),
+                ..Checkpoint::default()
+            })),
+        ],
+    };
+    let sessionless_report =
+        build_report(&[loaded(sessionless_logout)]).expect("sessionless logout replays");
+    let claude_none = sessionless_report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "claude")
+        .unwrap();
+    assert!(claude_none.versions[0].scenarios[0].unmet.is_empty());
+    assert_eq!(
+        outcome_for(&sessionless_report, "claude", "account.signed_out_status"),
+        &ElementOutcome::Untested,
+        "absent panel must not observe account.signed_out_status"
+    );
+
+    // Negative 3: a single logged-out checkpoint with no prior signed-in checkpoint cannot prove
+    // a sign-out transition.
+    let single_logout = Sample {
+        adapter: "claude".to_owned(),
+        version: "2.1.89".to_owned(),
+        scenario: "signed_out".to_owned(),
+        provenance: Provenance::Synthetic,
+        citation: "single signed-out checkpoint without prior login negative fixture".to_owned(),
+        clock_epoch: epoch,
+        workspace: "/workspace/sample".to_owned(),
+        steps: vec![
+            Step::Input(InputStep {
+                offset_ms: 0,
+                channel: claude_session_start("00000000-0000-4000-8000-000000000513", "startup"),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 500,
+                channel: claude_auth_status_probe(1, json!({ "loggedIn": false })),
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(1_000),
+                account_login: Some(CheckpointAccountLogin {
+                    status: CheckpointAccountStatus::LoggedOut,
+                    panel_present: true,
+                    panel_logged_in: false,
+                }),
+                ..Checkpoint::default()
+            })),
+        ],
+    };
+    let single_logout_report =
+        build_report(&[loaded(single_logout)]).expect("single logout replays");
+    let claude_single = single_logout_report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "claude")
+        .unwrap();
+    assert!(claude_single.versions[0].scenarios[0].unmet.is_empty());
+    assert_eq!(
+        outcome_for(&single_logout_report, "claude", "account.signed_out_status"),
+        &ElementOutcome::Untested,
+        "single LoggedOut checkpoint without a prior LoggedIn checkpoint must not observe account.signed_out_status"
+    );
+    assert_eq!(spawn_count(), before_spawns);
+}
+
+#[test]
+fn other_duration_windows_observes_nonstandard_duration_and_rejects_standard_windows() {
+    let epoch = "2026-10-09T12:00:00Z".parse::<Timestamp>().unwrap();
+    let report = build_report(&[loaded(codex_other_rate_window_sample(epoch))])
+        .expect("other_rate_window replays");
+    let codex = report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "codex")
+        .unwrap();
+    assert!(
+        codex.versions[0].scenarios[0].unmet.is_empty(),
+        "other_rate_window checkpoint must match: {:?}",
+        codex.versions[0].scenarios[0].unmet
+    );
+    assert_eq!(
+        outcome_for(&report, "codex", "account.other_duration_windows"),
+        &ElementOutcome::Observed {
+            scenario: "other_rate_window",
+            provenance: Provenance::Synthetic,
+        }
+    );
+
+    // Negative: standard 5h and 7d windows under scenario `other_rate_window` do not observe
+    // account.other_duration_windows.
+    let mut standard_only = codex_account_status_sample(epoch);
+    standard_only.scenario = "other_rate_window".to_owned();
+    let standard_report =
+        build_report(&[loaded(standard_only)]).expect("standard windows replay cleanly");
+    let codex_std = standard_report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "codex")
+        .unwrap();
+    assert!(codex_std.versions[0].scenarios[0].unmet.is_empty());
+    assert_eq!(
+        outcome_for(&standard_report, "codex", "account.other_duration_windows"),
+        &ElementOutcome::Untested,
+        "5h and 7d windows must not observe account.other_duration_windows"
+    );
+}
+
+#[test]
+fn model_sub_limit_observes_model_scoped_window_and_rejects_unscoped_or_spend() {
+    let epoch = "2026-10-09T12:00:00Z".parse::<Timestamp>().unwrap();
+    let report = build_report(&[loaded(claude_model_sub_limit_sample(epoch))])
+        .expect("model_sub_limit replays");
+    let claude = report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "claude")
+        .unwrap();
+    assert!(
+        claude.versions[0].scenarios[0].unmet.is_empty(),
+        "model_sub_limit checkpoint must match: {:?}",
+        claude.versions[0].scenarios[0].unmet
+    );
+    assert_eq!(
+        outcome_for(&report, "claude", "account.model_sub_limit"),
+        &ElementOutcome::Observed {
+            scenario: "model_sub_limit",
+            provenance: Provenance::Synthetic,
+        }
+    );
+
+    // Negative 1: unscoped windows only do not observe account.model_sub_limit.
+    let mut unscoped = claude_account_status_sample(epoch);
+    unscoped.scenario = "model_sub_limit".to_owned();
+    let unscoped_report = build_report(&[loaded(unscoped)]).expect("unscoped replays");
+    assert_eq!(
+        outcome_for(&unscoped_report, "claude", "account.model_sub_limit"),
+        &ElementOutcome::Untested
+    );
+
+    // Negative 2: spend-scoped gateway window does not observe account.model_sub_limit.
+    let mut spend_only = claude_gateway_spend_limit_sample(epoch);
+    spend_only.scenario = "model_sub_limit".to_owned();
+    let spend_report = build_report(&[loaded(spend_only)]).expect("spend window replays");
+    assert_eq!(
+        outcome_for(&spend_report, "claude", "account.model_sub_limit"),
+        &ElementOutcome::Untested
+    );
+}
+
+#[test]
+fn extra_credits_observes_provider_amounts_and_rejects_disabled_bare_ceiling_or_api_key() {
+    let epoch = "2026-10-09T12:00:00Z".parse::<Timestamp>().unwrap();
+    for (kind, sample) in [
+        ("claude", claude_extra_credits_sample(epoch)),
+        ("codex", codex_extra_credits_sample(epoch)),
+    ] {
+        let report = build_report(&[loaded(sample)]).expect("extra_credits replays");
+        let entry = report
+            .adapters
+            .iter()
+            .find(|entry| entry.summary.kind == kind)
+            .unwrap();
+        assert!(
+            entry.versions[0].scenarios[0].unmet.is_empty(),
+            "{kind} extra_credits must match: {:?}",
+            entry.versions[0].scenarios[0].unmet
+        );
+        assert_eq!(
+            outcome_for(&report, kind, "account.extra_credits"),
+            &ElementOutcome::Observed {
+                scenario: "extra_credits",
+                provenance: Provenance::Synthetic,
+            },
+            "{kind} must observe account.extra_credits"
+        );
+    }
+
+    // Negative 1: disabled extra_usage does not observe account.extra_credits.
+    let five_hour_reset = epoch + SignedDuration::from_millis(FIVE_HOUR_RESET_OFFSET_MS);
+    let mut disabled = claude_extra_credits_sample(epoch);
+    disabled.steps[3] = Step::Input(InputStep {
+        offset_ms: 1_500,
+        channel: claude_usage_probe(
+            200,
+            json!({
+                "five_hour": {
+                    "utilization": 34.0,
+                    "resets_at": five_hour_reset.to_string()
+                },
+                "extra_usage": {
+                    "is_enabled": false
+                }
+            }),
+        ),
+    });
+    disabled.steps[4] = Step::Checkpoint(Box::new(Checkpoint {
+        offset_ms: Some(10_000),
+        account_extra_credits: Some(CheckpointAccountExtraCredits::Disabled),
+        ..Checkpoint::default()
+    }));
+    let disabled_report = build_report(&[loaded(disabled)]).expect("disabled credits replays");
+    assert_eq!(
+        outcome_for(&disabled_report, "claude", "account.extra_credits"),
+        &ElementOutcome::Untested
+    );
+
+    // Negative 2: bare ceiling with neither used nor remaining does not observe
+    // account.extra_credits.
+    let mut bare_limit = claude_extra_credits_sample(epoch);
+    bare_limit.steps[3] = Step::Input(InputStep {
+        offset_ms: 1_500,
+        channel: claude_usage_probe(
+            200,
+            json!({
+                "five_hour": {
+                    "utilization": 34.0,
+                    "resets_at": five_hour_reset.to_string()
+                },
+                "extra_usage": {
+                    "is_enabled": true,
+                    "monthly_limit": 5000.0
+                }
+            }),
+        ),
+    });
+    bare_limit.steps[4] = Step::Checkpoint(Box::new(Checkpoint {
+        offset_ms: Some(10_000),
+        account_extra_credits: Some(CheckpointAccountExtraCredits::Known {
+            used_usd_micros: None,
+            remaining_usd_micros: None,
+            limit_usd_micros: Some(50_000_000),
+        }),
+        ..Checkpoint::default()
+    }));
+    let bare_report = build_report(&[loaded(bare_limit)]).expect("bare limit replays");
+    assert_eq!(
+        outcome_for(&bare_report, "claude", "account.extra_credits"),
+        &ElementOutcome::Untested
+    );
+
+    // Negative 3: unmetered API-key login does not project provider extra credits.
+    let api_key_credits = Sample {
+        adapter: "claude".to_owned(),
+        version: "2.1.89".to_owned(),
+        scenario: "extra_credits".to_owned(),
+        provenance: Provenance::Synthetic,
+        citation: "unmetered API-key negative extra_credits fixture".to_owned(),
+        clock_epoch: epoch,
+        workspace: "/workspace/sample".to_owned(),
+        steps: vec![
+            Step::Input(InputStep {
+                offset_ms: 0,
+                channel: claude_session_start("00000000-0000-4000-8000-000000000609", "startup"),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 500,
+                channel: claude_auth_status_probe(
+                    0,
+                    json!({
+                        "loggedIn": true,
+                        "authMethod": "apiKey"
+                    }),
+                ),
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(1_000),
+                account_extra_credits: Some(CheckpointAccountExtraCredits::Known {
+                    used_usd_micros: Some(0),
+                    remaining_usd_micros: None,
+                    limit_usd_micros: None,
+                }),
+                ..Checkpoint::default()
+            })),
+        ],
+    };
+    let api_key_report =
+        build_report(&[loaded(api_key_credits)]).expect("api-key negative fixture replays");
+    let claude = api_key_report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "claude")
+        .unwrap();
+    assert_eq!(claude.versions[0].scenarios[0].unmet.len(), 1);
+    assert_eq!(
+        claude.versions[0].scenarios[0].unmet[0]
+            .projected
+            .account_extra_credits,
+        None
+    );
+    assert_eq!(
+        outcome_for(&api_key_report, "claude", "account.extra_credits"),
+        &ElementOutcome::Untested
+    );
+}
+
+#[test]
+fn gateway_spend_limit_observes_spend_window_and_rejects_reset_only_or_timed_quota() {
+    let epoch = "2026-10-09T12:00:00Z".parse::<Timestamp>().unwrap();
+    let report = build_report(&[loaded(claude_gateway_spend_limit_sample(epoch))])
+        .expect("gateway_spend_limit replays");
+    let claude = report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "claude")
+        .unwrap();
+    assert!(
+        claude.versions[0].scenarios[0].unmet.is_empty(),
+        "gateway_spend_limit checkpoint must match: {:?}",
+        claude.versions[0].scenarios[0].unmet
+    );
+    assert_eq!(
+        outcome_for(&report, "claude", "account.gateway_spend_limit"),
+        &ElementOutcome::Observed {
+            scenario: "gateway_spend_limit",
+            provenance: Provenance::Synthetic,
+        }
+    );
+
+    // Negative 1: reset-only spend_limit without used_percentage does not observe
+    // account.gateway_spend_limit.
+    let spend_reset = epoch + SignedDuration::from_millis(DAILY_RESET_OFFSET_MS);
+    let mut reset_only = claude_gateway_spend_limit_sample(epoch);
+    reset_only.steps[2] = Step::Input(InputStep {
+        offset_ms: 1_000,
+        channel: ChannelInput::Statusline {
+            payload: json!({
+                "session_id": "00000000-0000-4000-8000-000000000611",
+                "rate_limits": {
+                    "spend_limit": {
+                        "resets_at": spend_reset.as_second()
+                    }
+                }
+            }),
+        },
+    });
+    reset_only.steps[3] = Step::Checkpoint(Box::new(Checkpoint {
+        offset_ms: Some(2_000),
+        account_windows: Some(Vec::new()),
+        ..Checkpoint::default()
+    }));
+    let reset_report = build_report(&[loaded(reset_only)]).expect("reset-only spend replays");
+    let claude_reset = reset_report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "claude")
+        .unwrap();
+    assert!(claude_reset.versions[0].scenarios[0].unmet.is_empty());
+    assert_eq!(
+        outcome_for(&reset_report, "claude", "account.gateway_spend_limit"),
+        &ElementOutcome::Untested
+    );
+
+    // Negative 2: timed 5h quota does not observe account.gateway_spend_limit.
+    let mut timed_only = claude_account_status_sample(epoch);
+    timed_only.scenario = "gateway_spend_limit".to_owned();
+    let timed_report = build_report(&[loaded(timed_only)]).expect("timed quota replays");
+    assert_eq!(
+        outcome_for(&timed_report, "claude", "account.gateway_spend_limit"),
+        &ElementOutcome::Untested
+    );
+}
+
+#[test]
+fn lapsed_subscription_observes_lapsed_while_logged_in_and_rejects_plain_403() {
+    let epoch = "2026-10-09T12:00:00Z".parse::<Timestamp>().unwrap();
+    let report = build_report(&[loaded(claude_lapsed_subscription_sample(epoch))])
+        .expect("lapsed_subscription replays");
+    let claude = report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "claude")
+        .unwrap();
+    assert!(
+        claude.versions[0].scenarios[0].unmet.is_empty(),
+        "lapsed_subscription checkpoint must match: {:?}",
+        claude.versions[0].scenarios[0].unmet
+    );
+    assert_eq!(
+        outcome_for(&report, "claude", "account.lapsed_subscription"),
+        &ElementOutcome::Observed {
+            scenario: "lapsed_subscription",
+            provenance: Provenance::Synthetic,
+        }
+    );
+
+    // Negative: plain HTTP 403 without `oauth_not_allowed_for_organization` stays Ok.
+    let mut plain_403 = claude_lapsed_subscription_sample(epoch);
+    plain_403.steps[3] = Step::Input(InputStep {
+        offset_ms: 1_500,
+        channel: claude_usage_probe(403, json!({ "error": { "type": "forbidden" } })),
+    });
+    plain_403.steps[4] = Step::Checkpoint(Box::new(Checkpoint {
+        offset_ms: Some(10_000),
+        account_login: Some(CheckpointAccountLogin {
+            status: CheckpointAccountStatus::LoggedIn,
+            panel_present: true,
+            panel_logged_in: true,
+        }),
+        account_entitlement: Some(CheckpointAccountEntitlement::Ok),
+        ..Checkpoint::default()
+    }));
+    let plain_report = build_report(&[loaded(plain_403)]).expect("plain 403 replays");
+    let claude_plain = plain_report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "claude")
+        .unwrap();
+    assert!(claude_plain.versions[0].scenarios[0].unmet.is_empty());
+    assert_eq!(
+        outcome_for(&plain_report, "claude", "account.lapsed_subscription"),
+        &ElementOutcome::Untested
+    );
+}
+
+#[test]
+fn credential_change_isolation_observes_key_switch_and_rejects_same_key_or_carried_readings() {
+    let epoch = "2026-10-09T12:00:00Z".parse::<Timestamp>().unwrap();
+    for (kind, sample) in [
+        ("claude", claude_credential_switch_sample(epoch)),
+        ("codex", codex_credential_switch_drop_sample(epoch)),
+    ] {
+        let report = build_report(&[loaded(sample)]).expect("credential_switch replays");
+        let entry = report
+            .adapters
+            .iter()
+            .find(|entry| entry.summary.kind == kind)
+            .unwrap();
+        assert!(
+            entry.versions[0].scenarios[0].unmet.is_empty(),
+            "{kind} credential_switch must match: {:?}",
+            entry.versions[0].scenarios[0].unmet
+        );
+        assert_eq!(
+            outcome_for(&report, kind, "account.credential_change_isolation"),
+            &ElementOutcome::Observed {
+                scenario: "credential_switch",
+                provenance: Provenance::Synthetic,
+            },
+            "{kind} must observe account.credential_change_isolation"
+        );
+        let rendered = render_report_json(&report).expect("report serializes");
+        assert!(
+            !rendered.contains("ref-account-a")
+                && !rendered.contains("ref-account-b")
+                && !rendered.contains("acct-codex-a")
+                && !rendered.contains("acct-codex-b"),
+            "opaque account keys must never appear in report output"
+        );
+    }
+
+    // Negative 1: account key does not change across checkpoints (even though windows update).
+    let five_hour_b = epoch + SignedDuration::from_millis(SWITCHED_FIVE_HOUR_RESET_OFFSET_MS);
+    let weekly_b = epoch + SignedDuration::from_millis(SWITCHED_WEEKLY_RESET_OFFSET_MS);
+    let mut same_key = claude_credential_switch_sample(epoch);
+    same_key.citation = "same-key negative credential switch fixture".to_owned();
+    same_key.steps.truncate(6);
+    same_key.steps.extend([
+        Step::Input(InputStep {
+            offset_ms: 14_500,
+            channel: claude_usage_probe(
+                200,
+                json!({
+                    "five_hour": {
+                        "utilization": 55.0,
+                        "resets_at": five_hour_b.to_string()
+                    },
+                    "seven_day": {
+                        "utilization": 70.0,
+                        "resets_at": weekly_b.to_string()
+                    }
+                }),
+            ),
+        }),
+        Step::Checkpoint(Box::new(Checkpoint {
+            offset_ms: Some(20_000),
+            account_key_ordinal: Some(1),
+            account_windows: Some(vec![
+                CheckpointAccountWindow {
+                    duration_mins: Some(300),
+                    scope: None,
+                    used_percentage: Some(55),
+                    resets_at_offset_ms: Some(SWITCHED_FIVE_HOUR_RESET_OFFSET_MS),
+                },
+                CheckpointAccountWindow {
+                    duration_mins: Some(10_080),
+                    scope: None,
+                    used_percentage: Some(70),
+                    resets_at_offset_ms: Some(SWITCHED_WEEKLY_RESET_OFFSET_MS),
+                },
+            ]),
+            ..Checkpoint::default()
+        })),
+    ]);
+    let same_key_report = build_report(&[loaded(same_key)]).expect("same-key fixture replays");
+    let claude_same = same_key_report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "claude")
+        .unwrap();
+    assert!(
+        claude_same.versions[0].scenarios[0].unmet.is_empty(),
+        "same-key negative checkpoints must match: {:?}",
+        claude_same.versions[0].scenarios[0].unmet
+    );
+    assert_eq!(
+        outcome_for(
+            &same_key_report,
+            "claude",
+            "account.credential_change_isolation"
+        ),
+        &ElementOutcome::Untested,
+        "unchanged account_key_ordinal must not observe credential isolation"
+    );
+
+    // Negative 2: the key switches while the staged usage response keeps answering with the first
+    // account's numbers, so the later checkpoint shows the same readings under the new key. The
+    // witness cannot tell that from a carried reading and must not observe.
+    let mut carried = claude_credential_switch_sample(epoch);
+    carried.citation = "carried-reading negative credential switch fixture".to_owned();
+    carried.steps.truncate(6);
+    carried.steps.extend([
+        Step::Input(InputStep {
+            offset_ms: 12_000,
+            channel: claude_credentials_file("ref-account-b", epoch),
+        }),
+        Step::Input(InputStep {
+            offset_ms: 12_500,
+            channel: claude_session_start("00000000-0000-4000-8000-000000000692", "clear"),
+        }),
+        Step::Input(InputStep {
+            offset_ms: 13_000,
+            channel: claude_auth_status_probe(
+                0,
+                json!({
+                    "loggedIn": true,
+                    "authMethod": "claude.ai",
+                    "subscriptionType": "max",
+                    "email": "beta@example.test",
+                    "orgId": "org-beta"
+                }),
+            ),
+        }),
+        Step::Input(InputStep {
+            offset_ms: 13_500,
+            channel: claude_profile_probe("beta@example.test", "org-beta"),
+        }),
+        Step::Checkpoint(Box::new(Checkpoint {
+            offset_ms: Some(20_000),
+            account_key_ordinal: Some(2),
+            account_windows: Some(vec![
+                CheckpointAccountWindow {
+                    duration_mins: Some(300),
+                    scope: None,
+                    used_percentage: Some(34),
+                    resets_at_offset_ms: Some(FIVE_HOUR_RESET_OFFSET_MS),
+                },
+                CheckpointAccountWindow {
+                    duration_mins: Some(10_080),
+                    scope: None,
+                    used_percentage: Some(62),
+                    resets_at_offset_ms: Some(WEEKLY_RESET_OFFSET_MS),
+                },
+            ]),
+            ..Checkpoint::default()
+        })),
+    ]);
+    let carried_report = build_report(&[loaded(carried)]).expect("carried fixture replays");
+    let claude_carried = carried_report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "claude")
+        .unwrap();
+    assert!(
+        claude_carried.versions[0].scenarios[0].unmet.is_empty(),
+        "carried-reading negative checkpoints must match: {:?}",
+        claude_carried.versions[0].scenarios[0].unmet
+    );
+    assert_eq!(
+        outcome_for(
+            &carried_report,
+            "claude",
+            "account.credential_change_isolation"
+        ),
+        &ElementOutcome::Untested,
+        "carried prior window readings must not observe credential isolation"
+    );
+
+    // Negative 3: production drops prior readings when the post-switch checkpoint expects them to
+    // carry over with no new probe.
+    let mut expects_carry = claude_credential_switch_sample(epoch);
+    expects_carry.steps[11] = Step::Checkpoint(Box::new(Checkpoint {
+        offset_ms: Some(15_000),
+        account_key_ordinal: Some(2),
+        account_windows: Some(vec![
+            CheckpointAccountWindow {
+                duration_mins: Some(300),
+                scope: None,
+                used_percentage: Some(34),
+                resets_at_offset_ms: Some(FIVE_HOUR_RESET_OFFSET_MS),
+            },
+            CheckpointAccountWindow {
+                duration_mins: Some(10_080),
+                scope: None,
+                used_percentage: Some(62),
+                resets_at_offset_ms: Some(WEEKLY_RESET_OFFSET_MS),
+            },
+        ]),
+        ..Checkpoint::default()
+    }));
+    let mismatch_report =
+        build_report(&[loaded(expects_carry)]).expect("mismatch carry fixture replays");
+    let claude_mismatch = mismatch_report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "claude")
+        .unwrap();
+    assert_eq!(claude_mismatch.versions[0].scenarios[0].unmet.len(), 1);
+    assert_eq!(
+        claude_mismatch.versions[0].scenarios[0].unmet[0]
+            .projected
+            .account_key_ordinal,
+        Some(2)
+    );
+    assert_eq!(
+        claude_mismatch.versions[0].scenarios[0].unmet[0]
+            .projected
+            .account_windows,
+        Some(Vec::new())
+    );
+    assert_eq!(
+        outcome_for(
+            &mismatch_report,
+            "claude",
+            "account.credential_change_isolation"
+        ),
+        &ElementOutcome::Untested
+    );
+}
+
+#[test]
+fn credential_change_isolation_rejects_overwrite_only_and_carried_middle_checkpoint() {
+    let epoch = "2026-10-09T12:00:00Z".parse::<Timestamp>().unwrap();
+    let five_hour_b = epoch + SignedDuration::from_millis(SWITCHED_FIVE_HOUR_RESET_OFFSET_MS);
+    let weekly_b = epoch + SignedDuration::from_millis(SWITCHED_WEEKLY_RESET_OFFSET_MS);
+
+    // Negative: overwrite-only switch where every later slot is filled by a fresh probe.
+    let mut overwrite_only = claude_credential_switch_sample(epoch);
+    overwrite_only.citation =
+        "overwrite-only credential switch fixture with no empty slot".to_owned();
+    overwrite_only.steps.truncate(6);
+    overwrite_only.steps.extend([
+        Step::Input(InputStep {
+            offset_ms: 12_000,
+            channel: claude_credentials_file("ref-account-b", epoch),
+        }),
+        Step::Input(InputStep {
+            offset_ms: 12_500,
+            channel: claude_session_start("00000000-0000-4000-8000-000000000696", "clear"),
+        }),
+        Step::Input(InputStep {
+            offset_ms: 13_000,
+            channel: claude_auth_status_probe(
+                0,
+                json!({
+                    "loggedIn": true,
+                    "authMethod": "claude.ai",
+                    "subscriptionType": "max",
+                    "email": "beta@example.test",
+                    "orgId": "org-beta"
+                }),
+            ),
+        }),
+        Step::Input(InputStep {
+            offset_ms: 13_500,
+            channel: claude_profile_probe("beta@example.test", "org-beta"),
+        }),
+        Step::Input(InputStep {
+            offset_ms: 14_500,
+            channel: claude_usage_probe(
+                200,
+                json!({
+                    "five_hour": {
+                        "utilization": 12.0,
+                        "resets_at": five_hour_b.to_string()
+                    },
+                    "seven_day": {
+                        "utilization": 18.0,
+                        "resets_at": weekly_b.to_string()
+                    }
+                }),
+            ),
+        }),
+        Step::Checkpoint(Box::new(Checkpoint {
+            offset_ms: Some(20_000),
+            account_key_ordinal: Some(2),
+            account_windows: Some(vec![
+                CheckpointAccountWindow {
+                    duration_mins: Some(300),
+                    scope: None,
+                    used_percentage: Some(12),
+                    resets_at_offset_ms: Some(SWITCHED_FIVE_HOUR_RESET_OFFSET_MS),
+                },
+                CheckpointAccountWindow {
+                    duration_mins: Some(10_080),
+                    scope: None,
+                    used_percentage: Some(18),
+                    resets_at_offset_ms: Some(SWITCHED_WEEKLY_RESET_OFFSET_MS),
+                },
+            ]),
+            ..Checkpoint::default()
+        })),
+    ]);
+    let overwrite_report = build_report(&[loaded(overwrite_only)]).expect("overwrite replays");
+    let overwrite_entry = overwrite_report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "claude")
+        .unwrap();
+    assert!(
+        overwrite_entry.versions[0].scenarios[0].unmet.is_empty(),
+        "overwrite-only checkpoints must match replay: {:?}",
+        overwrite_entry.versions[0].scenarios[0].unmet
+    );
+    assert_eq!(
+        outcome_for(
+            &overwrite_report,
+            "claude",
+            "account.credential_change_isolation"
+        ),
+        &ElementOutcome::Untested,
+        "overwrite-only switch with every later slot filled must not observe credential isolation"
+    );
+
+    // Negative: A(W) -> B(still W) -> B(V). The staged usage response still answers with W at
+    // the middle checkpoint, which reads as a carried W and must stay untested even though the
+    // final checkpoint replaces W with V.
+    let mut carried_middle = claude_credential_switch_sample(epoch);
+    carried_middle.citation =
+        "carried-middle credential switch fixture A(W) -> B(W) -> B(V)".to_owned();
+    carried_middle.steps.truncate(6);
+    carried_middle.steps.extend([
+        Step::Input(InputStep {
+            offset_ms: 12_000,
+            channel: claude_credentials_file("ref-account-b", epoch),
+        }),
+        Step::Input(InputStep {
+            offset_ms: 12_500,
+            channel: claude_session_start("00000000-0000-4000-8000-000000000698", "clear"),
+        }),
+        Step::Input(InputStep {
+            offset_ms: 13_000,
+            channel: claude_auth_status_probe(
+                0,
+                json!({
+                    "loggedIn": true,
+                    "authMethod": "claude.ai",
+                    "subscriptionType": "max",
+                    "email": "beta@example.test",
+                    "orgId": "org-beta"
+                }),
+            ),
+        }),
+        Step::Input(InputStep {
+            offset_ms: 13_500,
+            channel: claude_profile_probe("beta@example.test", "org-beta"),
+        }),
+        Step::Checkpoint(Box::new(Checkpoint {
+            offset_ms: Some(15_000),
+            account_key_ordinal: Some(2),
+            account_windows: Some(vec![
+                CheckpointAccountWindow {
+                    duration_mins: Some(300),
+                    scope: None,
+                    used_percentage: Some(34),
+                    resets_at_offset_ms: Some(FIVE_HOUR_RESET_OFFSET_MS),
+                },
+                CheckpointAccountWindow {
+                    duration_mins: Some(10_080),
+                    scope: None,
+                    used_percentage: Some(62),
+                    resets_at_offset_ms: Some(WEEKLY_RESET_OFFSET_MS),
+                },
+            ]),
+            ..Checkpoint::default()
+        })),
+        Step::Input(InputStep {
+            offset_ms: 18_000,
+            channel: claude_usage_probe(
+                200,
+                json!({
+                    "five_hour": {
+                        "utilization": 12.0,
+                        "resets_at": five_hour_b.to_string()
+                    },
+                    "seven_day": {
+                        "utilization": 18.0,
+                        "resets_at": weekly_b.to_string()
+                    }
+                }),
+            ),
+        }),
+        Step::Checkpoint(Box::new(Checkpoint {
+            offset_ms: Some(20_000),
+            account_key_ordinal: Some(2),
+            account_windows: Some(vec![
+                CheckpointAccountWindow {
+                    duration_mins: Some(300),
+                    scope: None,
+                    used_percentage: Some(12),
+                    resets_at_offset_ms: Some(SWITCHED_FIVE_HOUR_RESET_OFFSET_MS),
+                },
+                CheckpointAccountWindow {
+                    duration_mins: Some(10_080),
+                    scope: None,
+                    used_percentage: Some(18),
+                    resets_at_offset_ms: Some(SWITCHED_WEEKLY_RESET_OFFSET_MS),
+                },
+            ]),
+            ..Checkpoint::default()
+        })),
+    ]);
+    let carried_middle_report =
+        build_report(&[loaded(carried_middle)]).expect("carried-middle replays");
+    let carried_middle_entry = carried_middle_report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "claude")
+        .unwrap();
+    assert!(
+        carried_middle_entry.versions[0].scenarios[0]
+            .unmet
+            .is_empty(),
+        "carried-middle checkpoints must match replay: {:?}",
+        carried_middle_entry.versions[0].scenarios[0].unmet
+    );
+    assert_eq!(
+        outcome_for(
+            &carried_middle_report,
+            "claude",
+            "account.credential_change_isolation"
+        ),
+        &ElementOutcome::Untested,
+        "carried reading at middle checkpoint must prevent observing credential isolation"
+    );
+}
+
+#[test]
+fn prompt_cache_countdown_observes_clock_with_request_and_rejects_ttl_only_or_off() {
+    let epoch = "2026-10-09T12:00:00Z".parse::<Timestamp>().unwrap();
+    for (kind, sample) in [
+        ("claude", claude_prompt_cache_countdown_sample(epoch)),
+        ("codex", codex_prompt_cache_countdown_sample(epoch)),
+    ] {
+        let report =
+            build_report(&[loaded(sample)]).expect("prompt cache countdown fixture replays");
+        let entry = report
+            .adapters
+            .iter()
+            .find(|entry| entry.summary.kind == kind)
+            .unwrap();
+        assert!(
+            entry.versions[0].scenarios[0].unmet.is_empty(),
+            "{kind} prompt_cache_clock must match: {:?}",
+            entry.versions[0].scenarios[0].unmet
+        );
+        assert_eq!(
+            outcome_for(&report, kind, "live_figures.prompt_cache_countdown"),
+            &ElementOutcome::Observed {
+                scenario: "context_fill",
+                provenance: Provenance::Synthetic,
+            },
+            "{kind} must observe live_figures.prompt_cache_countdown"
+        );
+    }
+
+    // Negative 1: open turn without Stop or recorded api-request projects TTL-only clock.
+    let ttl_only = Sample {
+        adapter: "claude".to_owned(),
+        version: "2.1.89".to_owned(),
+        scenario: "context_fill".to_owned(),
+        provenance: Provenance::Synthetic,
+        citation: "TTL-only open turn negative fixture for prompt_cache_clock".to_owned(),
+        clock_epoch: epoch,
+        workspace: "/workspace/sample".to_owned(),
+        steps: vec![
+            Step::Input(InputStep {
+                offset_ms: 0,
+                channel: claude_user_prompt("00000000-0000-4000-8000-000000000143", "Open turn"),
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(1_000),
+                prompt_cache_clock: Some(CheckpointPromptCacheClock {
+                    ceiling_secs: 3_600,
+                    last_request_offset_ms: None,
+                }),
+                ..Checkpoint::default()
+            })),
+        ],
+    };
+    let ttl_report = build_report(&[loaded(ttl_only)]).expect("TTL-only fixture replays");
+    let claude_ttl = ttl_report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "claude")
+        .unwrap();
+    assert!(
+        claude_ttl.versions[0].scenarios[0].unmet.is_empty(),
+        "TTL-only checkpoint must match: {:?}",
+        claude_ttl.versions[0].scenarios[0].unmet
+    );
+    assert_eq!(
+        outcome_for(&ttl_report, "claude", "live_figures.prompt_cache_countdown"),
+        &ElementOutcome::Untested,
+        "TTL-only clock without last_request_offset_ms must not observe prompt_cache_countdown"
+    );
+
+    // Negative 2: Antigravity has PromptCacheLifetime::Off, so card.cache stays None.
+    let antigravity_off = Sample {
+        adapter: "antigravity".to_owned(),
+        version: "1.5.25".to_owned(),
+        scenario: "context_fill".to_owned(),
+        provenance: Provenance::Synthetic,
+        citation: "antigravity PromptCacheLifetime::Off negative fixture for prompt_cache_clock"
+            .to_owned(),
+        clock_epoch: epoch,
+        workspace: "/workspace/sample".to_owned(),
+        steps: vec![
+            Step::Input(InputStep {
+                offset_ms: 0,
+                channel: ChannelInput::Hook {
+                    event: "PreInvocation".to_owned(),
+                    payload: json!({
+                        "conversationId": "00000000-0000-4000-8000-000000000144",
+                        "cwd": "/workspace/sample",
+                        "hookEventName": "PreInvocation",
+                        "initialNumSteps": 1,
+                        "invocationNum": 0,
+                        "lastUserInput": "Check cache",
+                        "rootConversationId": "00000000-0000-4000-8000-000000000144",
+                        "workspacePaths": ["/workspace/sample"]
+                    }),
+                },
+            }),
+            Step::Input(InputStep {
+                offset_ms: 1_000,
+                channel: ChannelInput::Hook {
+                    event: "Stop".to_owned(),
+                    payload: json!({
+                        "conversationId": "00000000-0000-4000-8000-000000000144",
+                        "cwd": "/workspace/sample",
+                        "hookEventName": "Stop",
+                        "rootConversationId": "00000000-0000-4000-8000-000000000144",
+                        "terminationReason": "TERMINATION_REASON_NORMAL"
+                    }),
+                },
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(2_000),
+                prompt_cache_clock: Some(CheckpointPromptCacheClock {
+                    ceiling_secs: 3_600,
+                    last_request_offset_ms: Some(0),
+                }),
+                ..Checkpoint::default()
+            })),
+        ],
+    };
+    let agy_report = build_report(&[loaded(antigravity_off)])
+        .expect("antigravity prompt cache countdown negative replays");
+    let agy = agy_report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "antigravity")
+        .unwrap();
+    assert_eq!(agy.versions[0].scenarios[0].unmet.len(), 1);
+    assert_eq!(
+        agy.versions[0].scenarios[0].unmet[0]
+            .projected
+            .prompt_cache_clock,
+        None
+    );
+    assert_eq!(
+        outcome_for(
+            &agy_report,
+            "antigravity",
+            "live_figures.prompt_cache_countdown"
+        ),
+        &ElementOutcome::Untested
+    );
+}
+
+#[test]
+fn account_and_cache_clock_fixture_replays_are_deterministic_across_shifted_years() {
+    let render_at = |epoch_str: &str| {
+        let epoch = epoch_str.parse::<Timestamp>().unwrap();
+        let samples = vec![
+            loaded(codex_billing_mode_sample(epoch)),
+            loaded(claude_billing_mode_sample(epoch)),
+            loaded(claude_signed_out_sample(epoch)),
+            loaded(codex_other_rate_window_sample(epoch)),
+            loaded(claude_model_sub_limit_sample(epoch)),
+            loaded(claude_extra_credits_sample(epoch)),
+            loaded(codex_extra_credits_sample(epoch)),
+            loaded(claude_gateway_spend_limit_sample(epoch)),
+            loaded(claude_lapsed_subscription_sample(epoch)),
+            loaded(claude_credential_switch_sample(epoch)),
+            loaded(codex_credential_switch_drop_sample(epoch)),
+            loaded(claude_prompt_cache_countdown_sample(epoch)),
+            loaded(codex_prompt_cache_countdown_sample(epoch)),
+        ];
+        let report = build_report(&samples).expect("fixture replays succeed");
+        for adapter in &report.adapters {
+            for version in &adapter.versions {
+                for scenario in &version.scenarios {
+                    assert!(
+                        scenario.unmet.is_empty(),
+                        "{} {} had unmet checkpoints at {epoch_str}: {:?}",
+                        adapter.summary.kind,
+                        scenario.scenario,
+                        scenario.unmet
+                    );
+                }
+            }
+        }
+        render_report_json(&report).expect("report serializes")
+    };
+
+    let run_2026_a = render_at("2026-10-09T12:00:00Z");
+    let run_2026_b = render_at("2026-10-09T12:00:00Z");
+    let run_2016 = render_at("2016-10-09T12:00:00Z");
+    let run_2036 = render_at("2036-10-09T12:00:00Z");
+
+    assert_eq!(run_2026_a, run_2026_b);
+    assert_eq!(run_2026_a, run_2016);
+    assert_eq!(run_2026_a, run_2036);
+}
+
+#[test]
+fn checked_in_context_fill_samples_do_not_project_a_prompt_cache_request_timestamp() {
+    let samples = corpus().expect("checked-in corpus loads");
+    let expected = [
+        (
+            "claude/2.1.296/context_fill.json",
+            Some(CheckpointPromptCacheClock {
+                ceiling_secs: 3600,
+                last_request_offset_ms: None,
+            }),
+        ),
+        (
+            "codex/0.163.0/context_fill.json",
+            Some(CheckpointPromptCacheClock {
+                ceiling_secs: 1800,
+                last_request_offset_ms: None,
+            }),
+        ),
+        ("antigravity/1.5.25/context_fill.json", None),
+    ];
+
+    let mut remaining = samples;
+    for (path_suffix, expected_clock) in expected {
+        let idx = remaining
+            .iter()
+            .position(|entry| entry.path.ends_with(path_suffix))
+            .unwrap_or_else(|| panic!("missing baseline context_fill sample `{path_suffix}`"));
+        let entry = remaining.swap_remove(idx);
+        let mut probed = entry.sample;
+        probed.steps.push(Step::Checkpoint(Box::new(Checkpoint {
+            prompt_cache_clock: Some(CheckpointPromptCacheClock {
+                ceiling_secs: 0,
+                last_request_offset_ms: Some(0),
+            }),
+            ..Checkpoint::default()
+        })));
+        let replayed = replay_sample(&probed).expect("probed corpus replay succeeds");
+        let last = replayed
+            .unmet
+            .last()
+            .expect("sentinel ceiling_secs=0 checkpoint must surface projected clock");
+        let projected = last.projected.prompt_cache_clock;
+        assert!(
+            projected
+                .and_then(|clock| clock.last_request_offset_ms)
+                .is_none(),
+            "{path_suffix} unexpectedly projected last_request_offset_ms: {projected:?}"
+        );
+        assert_eq!(
+            projected, expected_clock,
+            "unexpected prompt cache clock for {path_suffix}"
+        );
+    }
+}
+
+#[test]
+fn failed_reprobe_retains_last_known_login_status() {
+    let epoch = "2026-10-09T12:00:00Z".parse::<Timestamp>().unwrap();
+    let sample = Sample {
+        adapter: "claude".to_owned(),
+        version: "2.1.89".to_owned(),
+        scenario: "account_status".to_owned(),
+        provenance: Provenance::Synthetic,
+        citation: "signed-in probe followed by failed re-probe keeping last known login".to_owned(),
+        clock_epoch: epoch,
+        workspace: "/workspace/sample".to_owned(),
+        steps: vec![
+            Step::Input(InputStep {
+                offset_ms: 0,
+                channel: claude_session_start("00000000-0000-4000-8000-000000000591", "startup"),
+            }),
+            Step::Input(InputStep {
+                offset_ms: 500,
+                channel: claude_auth_status_probe(
+                    0,
+                    json!({
+                        "loggedIn": true,
+                        "authMethod": "claude.ai",
+                        "subscriptionType": "max",
+                        "email": "sample@example.test",
+                        "orgId": "org-reprobe"
+                    }),
+                ),
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(1_000),
+                account_login: Some(CheckpointAccountLogin {
+                    status: CheckpointAccountStatus::LoggedIn,
+                    panel_present: true,
+                    panel_logged_in: true,
+                }),
+                ..Checkpoint::default()
+            })),
+            Step::Input(InputStep {
+                offset_ms: 2_000,
+                channel: claude_auth_status_probe(1, json!({ "error": "transient failure" })),
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(3_000),
+                account_login: Some(CheckpointAccountLogin {
+                    status: CheckpointAccountStatus::LoggedIn,
+                    panel_present: true,
+                    panel_logged_in: true,
+                }),
+                ..Checkpoint::default()
+            })),
+        ],
+    };
+    let report = build_report(&[loaded(sample)]).expect("failed re-probe fixture replays");
+    let claude = report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "claude")
+        .unwrap();
+    assert!(
+        claude.versions[0].scenarios[0].unmet.is_empty(),
+        "failed re-probe must retain last known LoggedIn status: {:#?}",
+        claude.versions[0].scenarios[0].unmet
+    );
+}
+
+#[test]
+fn trait_default_probe_account_without_sign_out_step_does_not_observe_signed_out_status() {
+    let epoch = "2026-10-09T12:00:00Z".parse::<Timestamp>().unwrap();
+    let sample = Sample {
+        adapter: "droid".to_owned(),
+        version: "1.0.0".to_owned(),
+        scenario: "signed_out".to_owned(),
+        provenance: Provenance::Synthetic,
+        citation: "adapter without login probe and no sign-out step".to_owned(),
+        clock_epoch: epoch,
+        workspace: "/workspace/sample".to_owned(),
+        steps: vec![
+            Step::Input(InputStep {
+                offset_ms: 0,
+                channel: ChannelInput::Hook {
+                    event: "UserPromptSubmit".to_owned(),
+                    payload: json!({
+                        "session_id": "00000000-0000-4000-8000-000000000592",
+                        "cwd": "/workspace/sample",
+                        "prompt": "Check account state."
+                    }),
+                },
+            }),
+            Step::Checkpoint(Box::new(Checkpoint {
+                offset_ms: Some(1_000),
+                account_login: Some(CheckpointAccountLogin {
+                    status: CheckpointAccountStatus::LoggedOut,
+                    panel_present: true,
+                    panel_logged_in: false,
+                }),
+                ..Checkpoint::default()
+            })),
+        ],
+    };
+    let report = build_report(&[loaded(sample)]).expect("droid signed_out fixture replays");
+    let droid = report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "droid")
+        .unwrap();
+    assert!(
+        droid.versions[0].scenarios[0].unmet.is_empty(),
+        "droid trait-default checkpoint should match projected baseline: {:#?}",
+        droid.versions[0].scenarios[0].unmet
+    );
+    assert_eq!(
+        outcome_for(&report, "droid", "account.signed_out_status"),
+        &ElementOutcome::Untested,
+        "trait-default AccountProbe::LoggedOut with no sign-out step must not observe signed_out_status"
+    );
 }

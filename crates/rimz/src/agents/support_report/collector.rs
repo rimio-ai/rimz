@@ -27,11 +27,12 @@ use crate::agents::lifecycle::{AskKind, LifecycleSignal, TurnPhase};
 use crate::agents::pricing;
 use crate::agents::registry::definition_by_kind;
 use crate::agents::samples::{
-    ChannelInput, Checkpoint, CheckpointAccountCapacity, CheckpointAccountPlan,
+    ChannelInput, Checkpoint, CheckpointAccountCapacity, CheckpointAccountEntitlement,
+    CheckpointAccountExtraCredits, CheckpointAccountLogin, CheckpointAccountPlan,
     CheckpointAccountWindow, CheckpointCompactionScale, CheckpointHistoryEffort,
     CheckpointHistoryFastPricing, CheckpointHistoryMessage, CheckpointHistoryModel,
     CheckpointHistoryProvider, CheckpointHistorySpend, CheckpointHistorySpendDedup,
-    CheckpointHistorySubagentSpend, CheckpointPostCompactionEstimate,
+    CheckpointHistorySubagentSpend, CheckpointPostCompactionEstimate, CheckpointPromptCacheClock,
     CheckpointReportedContextWindow, CheckpointSessionElapsed, CheckpointSessionLinesChanged,
     CheckpointSessionUsage, CheckpointToolRepeat, Provenance, Sample, Step, replay_prices_path,
     resolve_provider_home, validate_relative_provider_path,
@@ -95,10 +96,16 @@ pub(super) struct CheckpointProjected {
     pub(super) session_lines_changed: Option<CheckpointSessionLinesChanged>,
     pub(super) cost_usd_micros: Option<u64>,
     pub(super) default_context_window: Option<u64>,
+    pub(super) prompt_cache_clock: Option<CheckpointPromptCacheClock>,
     pub(super) account_id: Option<String>,
     pub(super) account_plan: Option<CheckpointAccountPlan>,
+    pub(super) account_metered: Option<bool>,
+    pub(super) account_login: Option<CheckpointAccountLogin>,
     pub(super) account_windows: Option<Vec<CheckpointAccountWindow>>,
+    pub(super) account_extra_credits: Option<CheckpointAccountExtraCredits>,
     pub(super) account_capacity: Option<CheckpointAccountCapacity>,
+    pub(super) account_entitlement: Option<CheckpointAccountEntitlement>,
+    pub(super) account_key_ordinal: Option<u32>,
     pub(super) history_effort: Option<CheckpointHistoryEffort>,
     pub(super) history_transcript_path: Option<String>,
     pub(super) history_messages: Option<Vec<CheckpointHistoryMessage>>,
@@ -218,7 +225,7 @@ pub(super) fn replay_sample_with_prices_json(
     runtime_paths
         .ensure_dirs()
         .map_err(|err| format!("creating runtime dirs: {err}"))?;
-    let pricing_cache_path = state_root.path().join("pricing.sqlite");
+    let pricing_cache_path = runtime_paths.shared_pricing_table_path();
     match prices_json {
         Some(raw) => seed_replay_pricing_cache_from_json(
             &pricing_cache_path,
@@ -235,6 +242,7 @@ pub(super) fn replay_sample_with_prices_json(
     let mut context_records: BTreeMap<(AgentKind, AgentSessionId), AgentContextRecord> =
         BTreeMap::new();
     let mut probe_captures = super::account_tests::ReplayProbeCapture::default();
+    let mut seen_account_keys: Vec<String> = Vec::new();
     let mut saw_rimz_ingress = false;
     let mut last_step_time: Option<Timestamp> = None;
     let mut checkpoint_index = 0usize;
@@ -522,6 +530,13 @@ pub(super) fn replay_sample_with_prices_json(
                     .with_agent_activity(&activities)
                     .with_live_panes(panes, None);
 
+                if checkpoint.has_cache_clock_assertion() {
+                    super::account_tests::project_cache_clocks_for_replay(
+                        &mut snapshot,
+                        &runtime_paths,
+                    );
+                }
+
                 let projected_account = if checkpoint.has_account_assertion() {
                     Some(super::account_tests::fold_account_for_replay(
                         agent,
@@ -531,6 +546,7 @@ pub(super) fn replay_sample_with_prices_json(
                         &probe_captures,
                         sample.clock_epoch,
                         checkpoint_time,
+                        &mut seen_account_keys,
                     )?)
                 } else {
                     None
@@ -715,14 +731,28 @@ fn project_checkpoint(
         default_context_window: (!agent_reported_window)
             .then(|| card.and_then(|card| card.usage.context_window))
             .flatten(),
+        prompt_cache_clock: card
+            .and_then(|card| card.cache)
+            .filter(|clock| !clock.assumed)
+            .map(|clock| CheckpointPromptCacheClock {
+                ceiling_secs: clock.ceiling_secs,
+                last_request_offset_ms: clock
+                    .last_request_at
+                    .map(|ts| ts.as_millisecond() - clock_epoch.as_millisecond()),
+            }),
         account_id: account.as_ref().and_then(|acct| acct.account_id.clone()),
         account_plan: account.as_ref().and_then(|acct| acct.account_plan.clone()),
+        account_metered: account.as_ref().and_then(|acct| acct.account_metered),
+        account_login: account.as_ref().and_then(|acct| acct.account_login),
         account_windows: account
             .as_ref()
             .and_then(|acct| acct.account_windows.clone()),
+        account_extra_credits: account.as_ref().and_then(|acct| acct.account_extra_credits),
         account_capacity: account
             .as_ref()
             .and_then(|acct| acct.account_capacity.clone()),
+        account_entitlement: account.as_ref().and_then(|acct| acct.account_entitlement),
+        account_key_ordinal: account.as_ref().and_then(|acct| acct.account_key_ordinal),
         history_effort: history.as_ref().and_then(|hist| hist.effort),
         history_transcript_path: history
             .as_ref()
@@ -741,7 +771,7 @@ fn project_checkpoint(
     }
 }
 
-fn usd_to_micros(usd: f64) -> Option<u64> {
+pub(super) fn usd_to_micros(usd: f64) -> Option<u64> {
     (usd.is_finite() && usd >= 0.0).then(|| (usd * 1_000_000.0).round() as u64)
 }
 
@@ -1660,6 +1690,9 @@ fn checkpoint_met(checkpoint: &Checkpoint, projected: &CheckpointProjected) -> b
             .default_context_window
             .is_none_or(|expected| projected.default_context_window == Some(expected))
         && checkpoint
+            .prompt_cache_clock
+            .is_none_or(|expected| projected.prompt_cache_clock == Some(expected))
+        && checkpoint
             .account_id
             .as_ref()
             .is_none_or(|expected| projected.account_id.as_ref() == Some(expected))
@@ -1668,13 +1701,28 @@ fn checkpoint_met(checkpoint: &Checkpoint, projected: &CheckpointProjected) -> b
             .as_ref()
             .is_none_or(|expected| projected.account_plan.as_ref() == Some(expected))
         && checkpoint
+            .account_metered
+            .is_none_or(|expected| projected.account_metered == Some(expected))
+        && checkpoint
+            .account_login
+            .is_none_or(|expected| projected.account_login == Some(expected))
+        && checkpoint
             .account_windows
             .as_ref()
             .is_none_or(|expected| projected.account_windows.as_ref() == Some(expected))
         && checkpoint
+            .account_extra_credits
+            .is_none_or(|expected| projected.account_extra_credits == Some(expected))
+        && checkpoint
             .account_capacity
             .as_ref()
             .is_none_or(|expected| projected.account_capacity.as_ref() == Some(expected))
+        && checkpoint
+            .account_entitlement
+            .is_none_or(|expected| projected.account_entitlement == Some(expected))
+        && checkpoint
+            .account_key_ordinal
+            .is_none_or(|expected| projected.account_key_ordinal == Some(expected))
         && checkpoint
             .history_effort
             .is_none_or(|expected| projected.history_effort == Some(expected))

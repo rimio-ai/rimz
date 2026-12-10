@@ -716,12 +716,34 @@ fn accepts_and_validates_file_probe_response_and_account_checkpoints() {
             "`account_windows[0].used_percentage` must be <= 100",
         ),
         (
-            "account_windows blank scope",
+            "account_windows blank scope id",
             json!({
                 "kind": "checkpoint",
-                "account_windows": [{ "duration_mins": 300, "scope": " " }]
+                "account_windows": [{
+                    "duration_mins": 300,
+                    "scope": { "id": " ", "label": "Sonnet" }
+                }]
             }),
-            "`account_windows[0].scope` must not be empty",
+            "`account_windows[0].scope.id` must not be empty",
+        ),
+        (
+            "account_windows blank scope label",
+            json!({
+                "kind": "checkpoint",
+                "account_windows": [{
+                    "duration_mins": 300,
+                    "scope": { "id": "model:sonnet", "label": " " }
+                }]
+            }),
+            "`account_windows[0].scope.label` must not be empty",
+        ),
+        (
+            "account_key_ordinal zero",
+            json!({
+                "kind": "checkpoint",
+                "account_key_ordinal": 0
+            }),
+            "`account_key_ordinal` must be >= 1",
         ),
         (
             "account_windows duplicate selector",
@@ -1031,5 +1053,89 @@ fn rejects_invalid_history_checkpoint_fields() {
             err.contains(expected_fragment),
             "{label}: expected `{expected_fragment}` in error, got: {err}"
         );
+    }
+}
+
+#[test]
+fn parses_remaining_account_and_prompt_cache_checkpoint_fields() {
+    let mut doc = valid_sample_json();
+    doc["steps"][1] = json!({
+        "kind": "checkpoint",
+        "offset_ms": 1000,
+        "prompt_cache_clock": {
+            "ceiling_secs": 3600,
+            "last_request_offset_ms": 0
+        },
+        "account_metered": true,
+        "account_login": {
+            "status": "logged_in",
+            "panel_present": true,
+            "panel_logged_in": true
+        },
+        "account_windows": [
+            {
+                "duration_mins": 10080,
+                "scope": { "id": "model:sonnet", "label": "Sonnet" },
+                "used_percentage": 48,
+                "resets_at_offset_ms": 432000000
+            },
+            {
+                "scope": { "id": "spend", "label": "$" },
+                "used_percentage": 74,
+                "resets_at_offset_ms": 86400000
+            }
+        ],
+        "account_extra_credits": {
+            "kind": "known",
+            "used_usd_micros": 12500000,
+            "limit_usd_micros": 50000000
+        },
+        "account_entitlement": "lapsed",
+        "account_key_ordinal": 2
+    });
+    let sample = parse_value(&doc).expect("valid account and cache-clock checkpoint fields parse");
+    let Step::Checkpoint(checkpoint) = &sample.steps[1] else {
+        panic!("expected checkpoint");
+    };
+    assert_eq!(
+        checkpoint.prompt_cache_clock,
+        Some(super::CheckpointPromptCacheClock {
+            ceiling_secs: 3600,
+            last_request_offset_ms: Some(0),
+        })
+    );
+    assert_eq!(checkpoint.account_metered, Some(true));
+    assert_eq!(
+        checkpoint.account_login,
+        Some(super::CheckpointAccountLogin {
+            status: super::CheckpointAccountStatus::LoggedIn,
+            panel_present: true,
+            panel_logged_in: true,
+        })
+    );
+    assert_eq!(
+        checkpoint.account_extra_credits,
+        Some(super::CheckpointAccountExtraCredits::Known {
+            used_usd_micros: Some(12_500_000),
+            remaining_usd_micros: None,
+            limit_usd_micros: Some(50_000_000),
+        })
+    );
+    assert_eq!(
+        checkpoint.account_entitlement,
+        Some(super::CheckpointAccountEntitlement::Lapsed)
+    );
+    assert_eq!(checkpoint.account_key_ordinal, Some(2));
+
+    for extra_credits in [
+        json!({ "kind": "disabled" }),
+        json!({ "kind": "unlimited" }),
+    ] {
+        let mut variant_doc = valid_sample_json();
+        variant_doc["steps"][1] = json!({
+            "kind": "checkpoint",
+            "account_extra_credits": extra_credits
+        });
+        parse_value(&variant_doc).expect("extra_credits variant parses");
     }
 }

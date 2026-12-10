@@ -21,9 +21,9 @@ use serde::{Serialize, Serializer};
 use super::action_report::{ActionSupport, ActionVariant, UnsupportedReason, action_report};
 use super::definition::AgentSpec;
 use super::registry::BUILTINS;
-use super::samples::{LoadedSample, Provenance, Step};
+use super::samples::{LoadedSample, Provenance};
 use super::support_catalog::{
-    self, Area, CatalogElement, CheckWitness, OBSERVATION_ELEMENTS, ObservationElement,
+    self, Area, CatalogElement, OBSERVATION_ELEMENTS, ObservationElement,
 };
 use super::support_levels::{
     AdapterSupport, MissingElement, MissingOutcome, ProgressByArea, SupportLevel,
@@ -220,7 +220,7 @@ fn build_report_inner(
                                     .iter()
                                     .find(|(_, item)| item.scenario == check.scenario)?;
                                 let all_witnessed = check.witnesses.iter().all(|&witness| {
-                                    checkpoint_matches_witness(&loaded_entry.sample.steps, witness)
+                                    witness.matches_steps(&loaded_entry.sample.steps)
                                 });
                                 (replayed.unmet.is_empty() && all_witnessed).then_some(
                                     ElementOutcome::Observed {
@@ -259,25 +259,6 @@ fn build_report_inner(
         elements: support_catalog::elements(),
         adapters,
     })
-}
-
-fn checkpoint_matches_witness(steps: &[Step], witness: CheckWitness) -> bool {
-    let mut prior_input_offset_ms = None;
-    let mut latest_input_offset_ms = None;
-    for step in steps {
-        match step {
-            Step::Input(input) => {
-                prior_input_offset_ms = latest_input_offset_ms;
-                latest_input_offset_ms = Some(input.offset_ms);
-            }
-            Step::Checkpoint(checkpoint) => {
-                if witness.matches(checkpoint, prior_input_offset_ms) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
