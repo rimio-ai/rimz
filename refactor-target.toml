@@ -266,7 +266,7 @@ surface-budget = 30
 
 [[module]]
 path = "crates/rimz/src/ids.rs"
-surface-budget = 107
+surface-budget = 99
 
 [[module]]
 path = "crates/rimz/src/lane.rs"
@@ -418,7 +418,7 @@ surface-budget = 42
 
 [[module]]
 path = "crates/rimz/src/tui.rs"
-surface-budget = 19
+surface-budget = 17
 
 [[module]]
 path = "crates/rimz/src/uninstall.rs"

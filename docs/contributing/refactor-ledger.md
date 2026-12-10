@@ -152,7 +152,7 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `harness/launch_env` | holds | `38b487c52` | 30 | already `pub(super)`; `LaunchEnv` floored by the launch reminders render. |
 | `harness/launch_plan` | holds; landed pass-24c; pass-32b | `19681d1bf` | 30 | error and warning types floor `compile`/`apply`; `prepare_exec` is the exec wrapper's one launch-decision entry. |
 | `harness/(root)` | holds; landed pass-24c | `e083557ba` | 30 | declarations and re-exports. |
-| `ids` | holds; landed pass-5; pass-16; pass-24c | `e083557ba` | 30 | parse errors are `FromStr::Err`; conversion impls are trait boundaries, not forwarders. |
+| `ids` | holds; landed pass-5; pass-16; pass-24c; pass-34a | `d83cf44d0` | 30 | one `InvalidId` parse error (`FromStr::Err`, beside `UnknownMux`, `InvalidTeamInstanceId` and `InvalidLane`), shared string-trait and label macros, and crate-only lane helpers. |
 | `lsp` | holds; landed pass-26a | `1ec086301` | 30 | one sweep, memory measure, parsed target and lease list; domain presentation and broker RAII hold. |
 | `message` | holds; landed pass-31a; pass-33c | `d4f8e5a02` | 30 | each attempt's batch fate settles in `execute_attempt`; send drops two unconstructed `SendErr` variants; approved SLOC ceiling +23 for request type and struct-literal composition at seven call sites. |
 | `mux` | holds; landed pass-18c | `9ba3585b9` | 30 | planner verdicts private; `SplitPaneOptions::from_command` owns the pane-command projection. |
@@ -249,17 +249,19 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `worktree` | holds; landed pass-8; pass-23b | `25faa1bf6` | 30 | landed proof at crate reach; request types named by `cli/worktree.rs`. |
 | `forge` | holds; landed pass-8; pass-24c | `e083557ba` | 30 | URL forwarders deleted; `PrLink` floored by `RefreshedLanes::pr_states`. |
 | `osc` | holds; landed pass-8; pass-24c | `e083557ba` | 30 | one escape writer. |
-| `build_id` | holds; landed pass-8; pass-24c | `e083557ba` | 30 | `current_if_ready` deferred. |
+| `build_id` | holds; landed pass-8; pass-24c; pass-34a | `d83cf44d0` | 30 | one short-hex descriptor step (`short_build_id`) behind `of_file` and `of_bytes`; `warm` crate-internal; `current_if_ready` deferred. |
 | `(root)` | holds; landed pass-24c | `e083557ba` | 30 | `lib.rs` declarations and public re-exports. |
 | `channel` | holds; landed pass-24c | `e083557ba` | 30 | record types named by `cli/channel.rs`. |
 | `daemon_content` | holds; landed pass-24c | `e083557ba` | 30 | stats supervisor and Claude host wrapper. |
-| `lane` | holds; landed pass-24c | `e083557ba` | 30 | counters are the observability lane's vocabulary. |
+| `lane` | holds; landed pass-24c; pass-34a | `d83cf44d0` | 30 | `WorkLane` and crate-internal counters are the observability lane's vocabulary. |
 | `observability` | holds; landed pass-24c | `e083557ba` | 30 | entry points reached from `main.rs`. |
-| `sock` | holds; landed pass-24c | `e083557ba` | 30 | `SocketPathTooLong` is a `disk::paths` error variant. |
-| `tui` | holds; landed pass-24c | `e083557ba` | 30 | `TuiLogWriter` built in `main.rs`. |
+| `sock` | holds; landed pass-24c; pass-34a | `d83cf44d0` | 30 | `SocketPathTooLong` is a `disk::paths` error variant; `SockBudget` checks AF_UNIX path bounds and `SocketGuard` removes the socket on drop. |
+| `tui` | holds; landed pass-24c; pass-34a | `d83cf44d0` | 30 | `TuiLogWriter` built in `main.rs`; `TerminalModeGuard` holds its four exits behind one mouse-mode writer and private `restore_terminal`. |
 | `uninstall` | holds; landed pass-24c | `e083557ba` | 30 | machine-wide entry points `pub` for the CLI. |
-| `update` | holds; landed pass-24c | `e083557ba` | 30 | error and release types floor the CLI's entry points. |
-| `utils` | holds; landed pass-24c | `e083557ba` | 30 | `tokens::estimate` is the integration crate's probe. |
+| `update` | holds; landed pass-24c; pass-34a | `d83cf44d0` | 30 | error, release and stage entry points serve the CLI spinner with deduplicated local error constructors. |
+| `utils` | holds; landed pass-24c; pass-34a | `d83cf44d0` | 30 | leaf helpers hold with `filter` internals and `time::Result` crate-internal (`TermError` floored) and `tokens::estimate` public for integration probes. |
+| `blocker` | holds | `d83cf44d0` | 30 | `Blocker`, `Fix` and `Surface` carry start-precondition problems and sensitive-surface tags for the library and CLI. |
+| `testkit` | holds | `d83cf44d0` | 30 | `#[cfg(feature = "testkit")]`, no production surface. |
 
 ## Admission intents
 
@@ -310,8 +312,10 @@ Refactor candidates a pass judged real but could not land, each with its concret
 - `disk`: `PathErr` and `StatePaths::under_named` measure as narrowable to `pub(crate)` (`inspect --brief`); a `disk` pass that takes visibility in scope checks the integration and bench reach first.
 - `disk::parse_cache`: fold the `(mtime,len)` key onto the full `FileStamp`. Waits for a `store/snapshot` or `disk` pass that takes cache identity in scope.
 - `agent_activity` ↔ `store/sidecar`: `agent_activity::read_for_keys_with_holds` and `store::sidecar::read_for_keys_with_holds` are near-duplicate keyed stat-gated readers (per-path stamp, deferred holds, prune to the queried keys); the copy that drifted kept a `(mtime, len)` key and made the held-sidecar enrich test flaky. One keyed stamp cache in `disk::parse_cache` needs a crate-visible type and atlas admissions, and the store keeps its sidecar cache private. Waits for a pass that owns `disk::parse_cache` with both callers.
-- `ids::ViewId::as_str`: no production reader, `dead_code` blocks narrowing, tests hold it. Wait for a pass on `sidebar/produce`.
 - `build_id::current_if_ready`: its only reader is behind a non-default feature. Waits for atlas to index feature-gated items.
+- `ids` ↔ `harness/plan`: `crates/rimz/src/ids.rs::AgentSessionId::is_provisional`, `crates/rimz/src/harness/plan.rs::mint_launch_id` and `crates/rimz/src/testkit/mod.rs::seed_live_launch_text` each spell the `launch_` prefix; owning it in one `AgentSessionId` constructor edits `harness` beyond migrating a caller. Waits for a `harness/plan` pass.
+- `testkit` ↔ `xtask`: `crates/rimz/src/testkit/sandbox.rs::sandbox_processes` and `xtask/src/sandbox.rs::sandbox_processes` are parallel process-tree walkers with matching rules; merging them needs an `xtask` edit outside the library pass.
+- `mux/zellij` ↔ `sidebar/scenario` ↔ `cli/stats` ↔ `xtask`: hand-rolled ANSI strippers remain in `crates/rimz/src/mux/zellij/parse.rs::strip_ansi`, `crates/rimz/src/sidebar/scenario/tests/coverage.rs::strip_sgr`, `crates/rimz/src/cli/stats/tests.rs::strip_ansi` and `xtask/src/gates.rs::strip_ansi_csi`; each lies outside the `tui` pass and waits for its owning area.
 - `sidebar_pane/app/fetch` ↔ `sidebar/engine`: notification evaluation and delivery and the room reminder (`RemindState`) stay in `FetchWorker::publish_fold`; moving them needs the engine to own notification and reminder state, and `remind.rs` is selected by file name in `xtask/src/invariants.rs::ensure_sidebar_loop_runtime_uses_driver_clock`, so a move reworks that gate. Waits for the round-34 room engine.
 - `sidebar_pane/app/fetch` ↔ `sidebar/engine`: the produced-only live-roster derivation and write is a post-publication effect gated on the fold's source and a mux listing; it needs an effect-plan shape, and playback publishes as `Produced` and must not write it. Waits for the round-34 room engine.
 - `sidebar_pane/app/fetch` ↔ `sidebar/engine`: `publish_produced_fold`'s tab names and duplicate-sidebar healing, the cycle stall stamp, and the decision that a fold is final are room policy outside the entry; the last two need the fold phase type inside `sidebar/`. Waits for the round-34 fold types.
