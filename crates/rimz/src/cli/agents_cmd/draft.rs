@@ -1463,9 +1463,10 @@ fn scan_launch_tokens(
             continue;
         }
 
+        // Unprefixed: only token 0 is the filter word; prefixed command line: first positional.
         let slot = if token.standalone_backslash {
             None
-        } else if !seen_spec {
+        } else if !seen_spec && (prefix_len > 0 || i == 0) {
             seen_spec = true;
             None
         } else {
