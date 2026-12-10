@@ -7155,3 +7155,161 @@ fn confirming_current_model_under_harness_keeps_model_flag() {
         state.query
     );
 }
+
+#[test]
+fn where_picker_checked_named_new_worktree_keeps_name_on_enter() {
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brainstormer -w feature --from-trunk");
+    for _ in 0..3 {
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    }
+    assert!(
+        input_row(&mut state, 100, 30).contains("› where:"),
+        "expected where picker: {}",
+        input_row(&mut state, 100, 30)
+    );
+
+    let entries = state.entries();
+    let (_, picker) = state.resolve_new_draft_and_picker(&entries);
+    let picker = picker.expect("where picker");
+    assert!(
+        picker
+            .choices
+            .iter()
+            .any(|c| matches!(c, picker::PickerChoice::WhereNewNamed(n) if n == "feature")),
+        "empty-filter where picker must list named new worktree: {:?}",
+        picker.choices
+    );
+    let checked = picker.checked_index.and_then(|i| picker.choices.get(i));
+    assert!(
+        matches!(checked, Some(picker::PickerChoice::WhereNewNamed(n)) if n == "feature"),
+        "checked row must be WhereNewNamed(feature), got {checked:?}"
+    );
+
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let args = state.selected_action().expect("action").args;
+    assert!(
+        args.windows(3)
+            .any(|w| w == ["-w", "feature", "--from-trunk"]),
+        "confirming checked where row must keep -w feature --from-trunk: {args:?}"
+    );
+}
+
+#[test]
+fn score_option_treats_detail_as_prose_rejecting_scattered_matches() {
+    assert!(
+        score::score_option("spm", "yolo", "skips permission prompts").is_none(),
+        "scattered letters 'spm' must not match prose detail 'skips permission prompts'"
+    );
+    assert!(score::score_option("prompts", "yolo", "skips permission prompts").is_some());
+    assert!(score::score_option("--bg", "new tab, stay here", "--bg").is_some());
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brainstormer");
+    for _ in 0..5 {
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    }
+    assert!(
+        input_row(&mut state, 100, 30).contains("› mode:"),
+        "expected mode picker: {}",
+        input_row(&mut state, 100, 30)
+    );
+    press_text(&mut state, "spm");
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let args = state.selected_action().expect("action").args;
+    assert!(
+        !args.iter().any(|arg| arg == "--yolo"),
+        "typing scattered 'spm' in mode picker must not select --yolo: {args:?}"
+    );
+}
+
+#[test]
+fn open_picker_filtering_for_pane_renders_info_line_instead_of_empty_message() {
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brainstormer");
+    for _ in 0..4 {
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    }
+    assert!(
+        input_row(&mut state, 100, 30).contains("› open:"),
+        "expected open picker: {}",
+        input_row(&mut state, 100, 30)
+    );
+    press_text(&mut state, "pane");
+    let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        rendered.contains("no pane offered: cannot split while a popup is open"),
+        "filtering open picker for 'pane' must show info line:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("no matching option"),
+        "filtering open picker for 'pane' must not show empty message:\n{rendered}"
+    );
+
+    for _ in 0..4 {
+        state.handle_key(KeyCode::Backspace, KeyModifiers::NONE, 10);
+    }
+    press_text(&mut state, "zzzz");
+    let unmatched =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        unmatched.contains("no matching option"),
+        "unmatched open picker filter must still show empty message:\n{unmatched}"
+    );
+}
+
+#[test]
+fn where_picker_skips_empty_header_on_invalid_name_and_lists_slashed_existing_tree() {
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    let mut setup = state.launch_setup().expect("launch setup").clone();
+    if let Some(trees) = setup.trees.as_mut() {
+        trees.push(Tree {
+            name: "feat-fix".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/feat-fix"),
+            branch: "feat-fix".to_owned(),
+        });
+    }
+    state.set_launch_state(LaunchDataState::Ready(Box::new(setup)));
+    press_text(&mut state, "brainstormer");
+    for _ in 0..3 {
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    }
+    assert!(
+        input_row(&mut state, 100, 30).contains("› where:"),
+        "expected where picker: {}",
+        input_row(&mut state, 100, 30)
+    );
+
+    press_text(&mut state, "feature/");
+    let invalid_matching =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    let left_col: Vec<&str> = invalid_matching
+        .lines()
+        .skip(3)
+        .filter_map(|line| line.split('│').next())
+        .collect();
+    assert!(
+        !left_col.iter().any(|col| col.trim() == "WHERE"),
+        "invalid typed name must not render an empty WHERE header above matching trees:\n{invalid_matching}"
+    );
+    assert!(
+        invalid_matching.contains("OTHER WORKTREES") && invalid_matching.contains("alpha-clean"),
+        "matching trees should still appear:\n{invalid_matching}"
+    );
+
+    for _ in 0.."feature/".len() {
+        state.handle_key(KeyCode::Backspace, KeyModifiers::NONE, 10);
+    }
+    press_text(&mut state, "feat/fix");
+    let slashed = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        slashed.contains("feat-fix") && !slashed.contains("no matching place"),
+        "typing feat/fix in where picker must list existing feat-fix tree:\n{slashed}"
+    );
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let args = state.selected_action().expect("action").args;
+    assert!(
+        args.windows(2).any(|w| w == ["-w", "feat-fix"]),
+        "selecting feat-fix via feat/fix filter must write -w feat-fix: {args:?}"
+    );
+}

@@ -491,7 +491,7 @@ pub(super) fn score_option(
         query,
         &[
             (OptionField::Label, FieldKind::Identity, label),
-            (OptionField::Detail, FieldKind::Identity, detail),
+            (OptionField::Detail, FieldKind::Prose, detail),
         ],
     )
 }

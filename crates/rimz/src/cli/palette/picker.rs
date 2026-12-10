@@ -731,7 +731,6 @@ fn is_checked_where(ctx: &PickerContext<'_>, choice: &PickerChoice) -> bool {
                 matches!(choice, PickerChoice::WhereNewUnnamed)
             } else if *from_trunk {
                 matches!(choice, PickerChoice::WhereNewNamed(n) if n == name)
-                    || matches!(choice, PickerChoice::WhereNewUnnamed)
             } else {
                 let matched = ctx
                     .setup
@@ -836,6 +835,28 @@ fn build_where_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
                 note: "from trunk · type to name it".to_owned(),
                 note_indices: Vec::new(),
             });
+            if let Some(OwnedPlace::Worktree {
+                name,
+                from_trunk: true,
+            }) = &ctx.summary.place
+                && !name.is_empty()
+            {
+                let idx = choices.len();
+                let choice = PickerChoice::WhereNewNamed(name.clone());
+                let checked = is_checked_where(ctx, &choice);
+                if checked && checked_index.is_none() {
+                    checked_index = Some(idx);
+                }
+                choices.push(choice);
+                rows.push(PickerDisplayRow::Where {
+                    selectable_idx: idx,
+                    checked,
+                    label: format!("+ new worktree {name}"),
+                    label_indices: Vec::new(),
+                    note: "from trunk".to_owned(),
+                    note_indices: Vec::new(),
+                });
+            }
         }
         // 3. Root checkout (when not the opener)
         if opener.place != Place::Root {
@@ -910,6 +931,11 @@ fn build_where_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
     } else {
         // Non-empty filter: check exact match against existing places first.
         let parsed_new = rimz::worktree::parse_requested_name(filter);
+        let canonical_filter = parsed_new
+            .as_ref()
+            .ok()
+            .map(|req| req.name.as_str())
+            .filter(|name| *name != filter);
         let is_exact_existing = opener.label == filter
             || (opener.place != Place::Root && root_name == filter)
             || ctx.setup.tree_for(filter).is_some();
@@ -923,7 +949,7 @@ fn build_where_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
         }
         let mut where_group: Vec<WhereGroupItem> = Vec::new();
         if !is_exact_existing && ctx.setup.trees.is_some() {
-            match parsed_new {
+            match &parsed_new {
                 Ok(req) => match rimz::worktree::admit_fresh_name(&req.name) {
                     Ok(()) => {
                         where_group.push(WhereGroupItem {
@@ -952,7 +978,12 @@ fn build_where_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
             }
         }
 
-        if let Some(m) = score_where(filter, &opener.label, &opener.branch) {
+        let score_place = |name: &str, branch: &str| {
+            score_where(filter, name, branch)
+                .or_else(|| canonical_filter.and_then(|canon| score_where(canon, name, branch)))
+        };
+
+        if let Some(m) = score_place(&opener.label, &opener.branch) {
             let (label_indices, note, note_indices) = match m.field {
                 WhereField::Name => (m.matched.indices, opener_note.to_owned(), Vec::new()),
                 WhereField::Branch => (
@@ -970,7 +1001,7 @@ fn build_where_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
             });
         }
         if opener.place != Place::Root
-            && let Some(m) = score_where(filter, &root_name, "")
+            && let Some(m) = score_place(&root_name, "")
         {
             where_group.push(WhereGroupItem {
                 choice: PickerChoice::WhereRoot,
@@ -983,8 +1014,8 @@ fn build_where_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
 
         let mut matched_active = Vec::new();
         for (tree, count) in active_trees {
-            if let Some(m) = score_where(filter, &tree.name, &tree.branch) {
-                let exact = tree.name == filter;
+            if let Some(m) = score_place(&tree.name, &tree.branch) {
+                let exact = tree.name == filter || canonical_filter == Some(tree.name.as_str());
                 matched_active.push((Reverse((exact, m.rank())), tree, count, m));
             }
         }
@@ -992,14 +1023,14 @@ fn build_where_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
 
         let mut matched_other = Vec::new();
         for tree in other_trees {
-            if let Some(m) = score_where(filter, &tree.name, &tree.branch) {
-                let exact = tree.name == filter;
+            if let Some(m) = score_place(&tree.name, &tree.branch) {
+                let exact = tree.name == filter || canonical_filter == Some(tree.name.as_str());
                 matched_other.push((Reverse((exact, m.rank())), tree, m));
             }
         }
         matched_other.sort_by_key(|(rank, _, _)| *rank);
 
-        if !where_group.is_empty() || invalid_where_name {
+        if !where_group.is_empty() {
             rows.push(PickerDisplayRow::Header {
                 label: "WHERE".to_owned(),
                 count: None,
@@ -1166,14 +1197,15 @@ fn build_open_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) 
         });
     }
 
-    if filter.is_empty() || fuzzy_match(filter, "pane").is_some() {
+    let has_info_row = filter.is_empty() || fuzzy_match(filter, "pane").is_some();
+    if has_info_row {
         rows.push(PickerDisplayRow::Info(
             "no pane offered: cannot split while a popup is open".to_owned(),
         ));
     }
 
     let selected = (!choices.is_empty()).then(|| selected_in.min(choices.len() - 1));
-    let empty_message = choices.is_empty().then_some("no matching option");
+    let empty_message = (choices.is_empty() && !has_info_row).then_some("no matching option");
 
     PickerView {
         rows,
