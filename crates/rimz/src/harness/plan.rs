@@ -1304,27 +1304,22 @@ pub(crate) fn names_team(spec: &str, team: Option<&str>) -> bool {
     team.is_some_and(|team| team == spec)
 }
 
-/// Plan a supervised run's one-cell launch over the caller's one effective
-/// config load. `lane` is the launch channel and the team it belongs to;
-/// `parent_isolation` is the isolation the launching process runs under;
-/// `login` names the account each kind's tier availability is judged on.
-/// Finalize warnings land in `warnings`, also when a later refusal returns.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each input is a distinct caller-resolved fact; the planner has one caller"
-)]
-pub fn plan_supervised_launch(
-    request: &crate::harness::run::SupervisedRunRequest,
+struct ResolvedSupervisedCell<'a> {
+    scope: crate::config::effective::ProfileScope,
+    spec: Cow<'a, str>,
+    inferred_lane: Option<LaneName>,
+    resolved: ResolvedLaunch,
+}
+
+fn resolve_supervised_cell<'a>(
+    request: &'a crate::harness::run::SupervisedRunRequest,
     caller: Option<&crate::agents::AgentState>,
     lane: Option<(&LaneName, &str)>,
-    parent_isolation: Option<crate::config::Isolation>,
-    workspace: &crate::workspace::ResolvedWorkspace,
     machine_config: &crate::config::MachineConfig,
-    effective: crate::config::effective::LaunchAgents,
-    login: impl Fn(&AgentKind) -> crate::store::writer::LaunchLogin,
-    warnings: &mut Vec<LaunchFinalizeWarning>,
+    effective: &crate::config::effective::LaunchAgents,
     embedded: EmbeddedAdmission<'_>,
-) -> Result<SupervisedLaunch> {
+    availability: Option<LaunchAvailability>,
+) -> Result<ResolvedSupervisedCell<'a>> {
     let scope = if request.subagent || request.subagent_profile {
         crate::config::effective::ProfileScope::Subagents
     } else {
@@ -1332,7 +1327,7 @@ pub fn plan_supervised_launch(
     };
     let commands = &machine_config.agents.commands;
     if request.subagent_profile {
-        check_subagent_profile_spec(&effective, commands, Some(&request.spec), embedded)?;
+        check_subagent_profile_spec(effective, commands, Some(&request.spec), embedded)?;
     }
     let mut spec = Cow::Borrowed(request.spec.as_str());
     let mut inferred_lane = None;
@@ -1351,20 +1346,6 @@ pub fn plan_supervised_launch(
             inferred_lane = Some(channel.clone());
         }
     }
-    let isolation = request.isolation.or_else(|| {
-        caller
-            .filter(|_| request.subagent)
-            .and_then(|caller| caller.isolation)
-    });
-    let state = StatePaths::for_project_root(&workspace.project_root)?;
-    let runtime = RuntimePaths::for_state(&state)?;
-    let availability = LaunchAvailability::read_as(
-        &runtime,
-        &state,
-        machine_config,
-        jiff::Timestamp::now(),
-        login,
-    );
     let parent_engine = caller.filter(|_| request.subagent).map(|parent| {
         let kind = parent.kind.as_str();
         match crate::agents::find_definition(kind) {
@@ -1391,13 +1372,12 @@ pub fn plan_supervised_launch(
         .model(request.model.as_deref())
         .tier(request.tier)
         .parent(parent_engine);
-    // An explicit account pin binds the provider too, without availability fallback.
-    if !matches!(request.login, crate::store::writer::LaunchLogin::Pinned(_)) {
+    if let Some(availability) = availability {
         selection =
             selection.availability(move |kind, model| availability.unavailable(kind, model));
     }
-    let mut resolved = resolve_launch(
-        &effective,
+    let resolved = resolve_launch(
+        effective,
         scope,
         commands,
         Some(&spec),
@@ -1452,9 +1432,110 @@ pub fn plan_supervised_launch(
         .columns
         .iter()
         .flat_map(|column| &column.rows);
-    let (Some(Cell::Agent(cell)), None) = (cells.next(), cells.next()) else {
+    let (Some(Cell::Agent(_)), None) = (cells.next(), cells.next()) else {
         bail!("--print requires a single-cell agent layout");
     };
+    Ok(ResolvedSupervisedCell {
+        scope,
+        spec,
+        inferred_lane,
+        resolved,
+    })
+}
+
+pub(crate) fn forecast_supervised_cell(
+    request: &crate::harness::run::SupervisedRunRequest,
+    caller: Option<&crate::agents::AgentState>,
+    lane: Option<(&LaneName, &str)>,
+    machine_config: &crate::config::MachineConfig,
+    effective: &crate::config::effective::LaunchAgents,
+    embedded: EmbeddedAdmission<'_>,
+) -> Result<AgentCell> {
+    let resolved = resolve_supervised_cell(
+        request,
+        caller,
+        lane,
+        machine_config,
+        effective,
+        embedded,
+        None,
+    )?;
+    let cell = resolved
+        .resolved
+        .layout
+        .columns
+        .into_iter()
+        .flat_map(|column| column.rows)
+        .find_map(|row| match row {
+            Cell::Agent(cell) => Some(cell),
+            Cell::Command { .. } => None,
+        })
+        // Provably impossible: `resolve_supervised_cell` verified a single `Cell::Agent`.
+        .expect("resolve_supervised_cell checked that layout holds one agent cell");
+    Ok(cell)
+}
+
+/// Plan a supervised run's one-cell launch over the caller's one effective
+/// config load. `lane` is the launch channel and the team it belongs to;
+/// `parent_isolation` is the isolation the launching process runs under;
+/// `login` names the account each kind's tier availability is judged on.
+/// Finalize warnings land in `warnings`, also when a later refusal returns.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each input is a distinct caller-resolved fact; the planner has one caller"
+)]
+pub fn plan_supervised_launch(
+    request: &crate::harness::run::SupervisedRunRequest,
+    caller: Option<&crate::agents::AgentState>,
+    lane: Option<(&LaneName, &str)>,
+    parent_isolation: Option<crate::config::Isolation>,
+    workspace: &crate::workspace::ResolvedWorkspace,
+    machine_config: &crate::config::MachineConfig,
+    effective: crate::config::effective::LaunchAgents,
+    login: impl Fn(&AgentKind) -> crate::store::writer::LaunchLogin,
+    warnings: &mut Vec<LaunchFinalizeWarning>,
+    embedded: EmbeddedAdmission<'_>,
+) -> Result<SupervisedLaunch> {
+    let isolation = request.isolation.or_else(|| {
+        caller
+            .filter(|_| request.subagent)
+            .and_then(|caller| caller.isolation)
+    });
+    // An explicit account pin binds the provider too, without availability fallback.
+    let availability = if matches!(request.login, crate::store::writer::LaunchLogin::Pinned(_)) {
+        None
+    } else {
+        let state = StatePaths::for_project_root(&workspace.project_root)?;
+        let runtime = RuntimePaths::for_state(&state)?;
+        Some(LaunchAvailability::read_as(
+            &runtime,
+            &state,
+            machine_config,
+            jiff::Timestamp::now(),
+            login,
+        ))
+    };
+    let ResolvedSupervisedCell {
+        scope,
+        spec,
+        inferred_lane,
+        mut resolved,
+    } = resolve_supervised_cell(
+        request,
+        caller,
+        lane,
+        machine_config,
+        &effective,
+        embedded,
+        availability,
+    )?;
+    let commands = &machine_config.agents.commands;
+    let cell = resolved
+        .layout
+        .agent_cells()
+        .next()
+        // Provably impossible: `resolve_supervised_cell` verified a single `Cell::Agent`.
+        .expect("resolve_supervised_cell checked that layout holds one agent cell");
     let profiles = effective.profiles_for(scope);
     let (cell_spec, _) = crate::harness::spec::split_inline_role(spec.trim(), profiles, commands);
     let mode_cell = crate::harness::spec::fast_suffix_base(cell_spec).unwrap_or(cell_spec);

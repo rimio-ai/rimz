@@ -193,7 +193,7 @@ fn prepare(
     // does for an interactive launch: in `#forge`, `reviewer` means
     // `forge.reviewer`.
     let effective = crate::config::effective::load(&machine_config, &workspace.project_root)?;
-    let projection = store.runtime_projection(crate::RuntimeScope::Audit)?;
+    let mut projection = store.runtime_projection(crate::RuntimeScope::Audit)?;
     let caller_identity = if harness_owned {
         None
     } else {
@@ -204,21 +204,25 @@ fn prepare(
         .map(|identity| {
             crate::harness::ancestry::resolve_launch_caller(&projection.agents, identity)
         })
-        .transpose()?;
+        .transpose()?
+        .cloned();
     let ancestry = crate::harness::ancestry::resolve_launch_ancestry(
-        caller,
+        caller.as_ref(),
         request.subagent,
         machine_config.agents.max_chain_length,
     )?;
     let agent_launched = caller.is_some();
-    let reader = caller.and_then(|caller| caller.name.clone());
+    let reader = caller.as_ref().and_then(|caller| caller.name.clone());
     // The room pin keeps the store and effective config on the same project root.
-    let workspace = checkout::anchor_caller_workspace(workspace, caller, context.root.as_deref())?;
-    let caller_lane = super::context::caller_lane(&workspace.project_root, caller, harness_owned);
+    let workspace =
+        checkout::anchor_caller_workspace(workspace, caller.as_ref(), context.root.as_deref())?;
+    let caller_lane =
+        super::context::caller_lane(&workspace.project_root, caller.as_ref(), harness_owned);
     let caller_workflow = request
         .subagent
         .then(|| {
             caller
+                .as_ref()
                 .and_then(|caller| {
                     caller
                         .profile
@@ -242,10 +246,17 @@ fn prepare(
     let request = qualified_request.as_ref().unwrap_or(request);
     check_supervised_subagent_allowed(
         request,
-        caller,
+        caller.as_ref(),
         &effective.profiles,
         &effective.subagent_profiles,
     )?;
+    let worktree_name = request
+        .worktree
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| crate::worktree::parse_requested_name(name).map(|requested| requested.name))
+        .transpose()?;
     crate::harness::lanes::admit_launch_worktree_name(
         &workspace,
         &machine_config.agents.worktree,
@@ -266,17 +277,184 @@ fn prepare(
                 super::context::current_channel(&workspace, Some(&store)).into_name()
             }
         });
-    let snapshot = lane
+    let mut snapshot = lane
         .is_some()
         .then(|| store.snapshot_cached())
         .transpose()
         .context("reading agent snapshot")?;
+    let automation = super::context::launch_automation(
+        store.paths(),
+        run_layout
+            .as_ref()
+            .and_then(|(layout, _)| layout.automation.clone()),
+        caller.as_ref(),
+        request.loop_fire.is_some(),
+    )?;
+    let is_resume = run_layout
+        .as_ref()
+        .is_some_and(|(_, leader)| leader.resume.is_some());
+    let starter = run_layout.as_ref().map_or(
+        if request.for_workflow() {
+            Starter::Workflow
+        } else {
+            Starter::Human
+        },
+        |(layout, _)| layout.starter,
+    );
+    let fire_env = crate::harness::loop_task::read_fire_env();
+    let has_loop_fire = request.loop_fire.is_some()
+        || run_layout.as_ref().is_some_and(|(layout, leader)| {
+            layout.launch.loop_fire.is_some() || leader.loop_fire.is_some()
+        })
+        || fire_env.is_some();
+    let mut hydrated_caller = run_layout
+        .is_none()
+        .then(|| {
+            caller
+                .as_ref()
+                .filter(|_| request.subagent)
+                .map(|caller| hydrate_subagent_parent(&store, caller))
+                .transpose()
+        })
+        .transpose()?
+        .flatten();
+    let mut throttle_turn = request.throttle_turn.clone();
+    let mut account_amendments = run_layout
+        .as_ref()
+        .map(|(args, _)| args.account_amendments.clone())
+        .unwrap_or_default();
+    let mut supervised_first_pick: Option<(crate::ids::AgentKind, Option<crate::ids::LoginName>)> =
+        None;
+    let mut gated = false;
+    if !is_resume {
+        let start_class = start_gate::classify_start(
+            starter,
+            caller.is_some(),
+            has_loop_fire,
+            crate::harness::ancestry::workflow_run_env().is_some(),
+        );
+        if start_gate::should_forecast(start_class, &machine_config) {
+            let groups = if let Some((args, _)) = &run_layout {
+                start_gate::forecast_layout_groups(
+                    snapshot.as_ref(),
+                    &machine_config,
+                    &effective,
+                    args,
+                    lane.as_ref(),
+                    store.paths(),
+                    &workspace.project_root,
+                )?
+                .groups
+            } else {
+                let forecast_team_lane =
+                    lane.as_ref()
+                        .zip(snapshot.as_ref())
+                        .and_then(|(channel, snapshot)| {
+                            crate::address::channel_team(&snapshot.agents, channel)
+                                .map(|team| (channel, team))
+                        });
+                let forecast_caller = hydrated_caller.as_ref().or(caller.as_ref());
+                let embedded = caller_workflow.as_deref().map_or(
+                    crate::harness::plan::EmbeddedAdmission::None,
+                    crate::harness::plan::EmbeddedAdmission::Workflow,
+                );
+                let cell = crate::harness::plan::forecast_supervised_cell(
+                    request,
+                    forecast_caller,
+                    forecast_team_lane,
+                    &machine_config,
+                    &effective,
+                    embedded,
+                )?;
+                let room_logins = crate::agents::RoomLoginSet::resolve(
+                    &store.paths().workspace_record,
+                    Some(&workspace.project_root),
+                    &machine_config,
+                );
+                let asked = start_gate::forecast_account(
+                    &cell.kind,
+                    &launch_login(request, forecast_caller, &cell.kind),
+                    &room_logins,
+                    &machine_config.accounts,
+                )?;
+                supervised_first_pick = Some((cell.kind.clone(), asked.clone()));
+                vec![(cell.kind, asked, 1)]
+            };
+            let (gate_task, gate_fire) = start_gate::gate_task_and_fire(
+                request.loop_task.as_deref(),
+                request.loop_fire.as_ref(),
+                caller.as_ref(),
+                fire_env.as_ref(),
+            );
+            let checkout = start_gate::existing_checkout(
+                cwd.as_deref(),
+                &workspace,
+                &machine_config.agents.worktree,
+                worktree_name.as_deref(),
+            )?;
+            let decision = start_gate::run_gate(
+                start_class,
+                &start_gate::GateContext {
+                    machine: &machine_config,
+                    root: &workspace.project_root,
+                    checkout: &checkout,
+                    task: &gate_task,
+                    fire: gate_fire,
+                    automation_stamped: automation.is_some(),
+                },
+                &groups,
+                interaction,
+            )?;
+            if decision.turn.is_some() {
+                throttle_turn = decision.turn;
+            }
+            account_amendments = decision.amendments;
+            gated = true;
+        }
+    }
+    if gated {
+        projection = store.runtime_projection(crate::RuntimeScope::Audit)?;
+        crate::harness::lanes::admit_launch_worktree_name(
+            &workspace,
+            &machine_config.agents.worktree,
+            &projection.agents,
+            request.worktree.as_deref(),
+        )?;
+        snapshot = lane
+            .is_some()
+            .then(|| store.snapshot_cached())
+            .transpose()
+            .context("reading agent snapshot")?;
+        if run_layout.is_none() && request.subagent {
+            hydrated_caller = caller
+                .as_ref()
+                .map(|caller| hydrate_subagent_parent(&store, caller))
+                .transpose()?;
+        }
+    }
     let team_lane = lane
         .as_ref()
         .zip(snapshot.as_ref())
         .and_then(|(channel, snapshot)| {
             crate::address::channel_team(&snapshot.agents, channel).map(|team| (channel, team))
         });
+    let plan_caller = hydrated_caller.as_ref().or(caller.as_ref());
+    let matched_amendment = if run_layout.is_none() {
+        supervised_first_pick.as_ref().and_then(|(kind, asked)| {
+            account_amendments
+                .iter()
+                .find(|amendment| &amendment.kind == kind && &amendment.asked == asked)
+                .cloned()
+        })
+    } else {
+        None
+    };
+    let amended_request = matched_amendment.as_ref().map(|amendment| {
+        let mut next = request.clone();
+        next.login = crate::store::writer::LaunchLogin::Pinned(amendment.answered.clone());
+        next
+    });
+    let request = amended_request.as_ref().unwrap_or(request);
     let mut loaded_effective = None;
     let mut history_effective = None;
     let (layout, team_name, inferred_lane, leader_index) = if let Some((args, _)) = &run_layout {
@@ -284,7 +462,7 @@ fn prepare(
             crate::harness::plan::EmbeddedAdmission::None,
             crate::harness::plan::EmbeddedAdmission::Workflow,
         );
-        let finalized = resolve_finalized_layout(
+        let finalized = super::resolve::resolve_finalized_layout_with_amendments(
             snapshot.as_ref(),
             &machine_config,
             &effective,
@@ -297,7 +475,9 @@ fn prepare(
             lane.as_ref(),
             args.launch.name.is_some(),
             Some((store.runtime_paths(), store.paths())),
+            Some(workspace.project_root.as_path()),
             embedded,
+            &account_amendments,
         )?;
         for warning in &finalized.warnings {
             interaction.notice(Notice::LaunchWarning(warning))?;
@@ -336,11 +516,6 @@ fn prepare(
         (layout, None, finalized.inferred_lane, leader_index)
     } else {
         let mut warnings = Vec::new();
-        let hydrated_caller = caller
-            .filter(|_| request.subagent)
-            .map(|caller| hydrate_subagent_parent(&store, caller))
-            .transpose()?;
-        let plan_caller = hydrated_caller.as_ref().or(caller);
         let embedded = caller_workflow.as_deref().map_or(
             crate::harness::plan::EmbeddedAdmission::None,
             crate::harness::plan::EmbeddedAdmission::Workflow,
@@ -394,14 +569,6 @@ fn prepare(
         (layout, team_name, inferred_lane, 0)
     };
     let mut layout = layout;
-    let automation = super::context::launch_automation(
-        store.paths(),
-        run_layout
-            .as_ref()
-            .and_then(|(layout, _)| layout.automation.clone()),
-        caller,
-        request.loop_fire.is_some(),
-    )?;
     // Only the plain supervised branch clones for history, and it never resumes a session.
     let history = history_effective.as_ref().and_then(|effective| {
         history::compute_candidate(history::CandidateInputs {
@@ -440,6 +607,9 @@ fn prepare(
         if let Cell::Agent(cell) = row {
             cell.launch.automation.clone_from(&automation);
             cell.launch.add_dirs.clone_from(&add_dirs);
+            if let Some(amendment) = &matched_amendment {
+                cell.launch.login = Some(amendment.answered.clone());
+            }
         }
     }
     let agent_cell = layout
@@ -513,7 +683,7 @@ fn prepare(
                 crate::store::writer::LaunchLogin::Pinned,
             )
         } else {
-            launch_login(request, caller, &agent_cell.kind)
+            launch_login(request, caller.as_ref(), &agent_cell.kind)
         };
         requested_login.resolve(&agent_cell.kind, &logins, &machine_config.accounts)?
     };
@@ -576,13 +746,6 @@ fn prepare(
         if worktree_launch {
             prospective.cwd_project_root = Some(workspace.launch_repo_root().to_path_buf());
         }
-        let worktree_name = request
-            .worktree
-            .as_deref()
-            .filter(|name| !name.trim().is_empty())
-            .map(|name| crate::worktree::parse_requested_name(name.trim()))
-            .transpose()?
-            .map(|requested| requested.name);
         let launch_worktree = super::existing_launch_worktree(
             &workspace,
             &machine_config.agents.worktree,
@@ -898,7 +1061,7 @@ fn prepare(
             loop_on: request.loop_on,
             workflow_step: request.workflow_step.clone(),
             reminder_section: request.reminder_section.clone(),
-            throttle_turn: None,
+            throttle_turn: throttle_turn.clone(),
             reader,
             response_receipt: agent_launched,
             launched_at: None,
@@ -954,7 +1117,7 @@ fn prepare(
             recovery: context.recovery,
             entry,
             soft_name: false,
-            throttle_turn: request.throttle_turn.clone(),
+            throttle_turn,
             fallback_assist,
             call: request.call.clone(),
             history,

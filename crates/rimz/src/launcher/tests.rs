@@ -123,7 +123,7 @@ fn explicit_account_keeps_the_tier_provider_and_stamps_every_agent_cell() {
             login: login.map(|name| name.parse().unwrap()),
             ..Default::default()
         };
-        let finalized = resolve_finalized_layout(
+        let finalized = resolve::resolve_finalized_layout(
             None,
             &machine,
             &effective,
@@ -167,7 +167,7 @@ fn explicit_account_refuses_mixed_providers_but_stamps_one_provider() {
         ..Default::default()
     };
     let resolve = |spec| {
-        resolve_finalized_layout(
+        resolve::resolve_finalized_layout(
             None,
             &machine,
             &effective,

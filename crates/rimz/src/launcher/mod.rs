@@ -15,6 +15,7 @@ pub mod molt;
 pub mod placement;
 mod reconcile;
 pub mod relaunch;
+mod start_gate;
 pub mod stop;
 mod supervised;
 pub mod swap;
@@ -73,6 +74,7 @@ pub struct LayoutRequest {
     /// The installed workflow whose embedded definitions this launch may resolve, set for an
     /// `agent` step owned by an installed workflow.
     pub(crate) embedded_workflow: Option<String>,
+    pub(crate) account_amendments: Vec<crate::harness::throttle::AccountAmendment>,
 }
 
 #[derive(Default)]
@@ -410,7 +412,7 @@ use placement::{
     Placement, PlacementErrors, PlacementRequest, apply_in_place_downgrade, resolve_placement,
     resume_outside_launch_dir,
 };
-use resolve::{FinalizedLaunch, resolve_finalized_layout};
+use resolve::FinalizedLaunch;
 
 const LAUNCH_PLACEMENT_ERRORS: PlacementErrors = PlacementErrors {
     new_tab: "opening agent tab",
@@ -431,7 +433,6 @@ struct PreparedLayout {
     ancestry: Option<LaunchAncestry>,
     focus: LaunchFocus,
     receipt_leader_index: Option<usize>,
-    prompt_seat_index: Option<usize>,
     prompt_agent_index: Option<usize>,
     checked_folder_trust: HashSet<(LoginKey, PathBuf)>,
     noticed_hook_trust: HashSet<LoginKey>,
@@ -444,6 +445,7 @@ struct PreparedLayout {
         crate::config::CombinationKey,
         crate::launch_history::LaunchOrigin,
     )>,
+    throttle_turn: Option<crate::harness::throttle::Turn>,
 }
 
 /// A call that needs one agent seat launches what the command resolves to one, a `team.role` and a
@@ -549,7 +551,7 @@ pub fn prepare_layout(
         .as_deref()
         .map(LaneName::dashed)
         .or_else(|| default_lane.clone());
-    let snapshot = if args.launch.spec.is_some() && lane.is_some() {
+    let mut snapshot = if args.launch.spec.is_some() && lane.is_some() {
         Some(ctx.store.snapshot_cached()?)
     } else {
         None
@@ -575,6 +577,135 @@ pub fn prepare_layout(
             embedded,
         )?;
     }
+    let fire_env = crate::harness::loop_task::read_fire_env();
+    let has_loop_fire = fire_stamped
+        || args
+            .leader_run
+            .as_ref()
+            .is_some_and(|run| run.loop_fire.is_some())
+        || fire_env.is_some();
+    let mut projection = store.runtime_projection(crate::RuntimeScope::Audit)?;
+    let caller = if matches!(args.starter, Starter::Workflow) || fire_stamped {
+        None
+    } else {
+        ancestry::resolve_caller(&projection.agents)
+    };
+    let focus = LaunchFocus::resolve(args.launch.cohort.bg, caller.as_ref());
+    let launch_caller = caller
+        .as_ref()
+        .map(|caller| ancestry::resolve_launch_caller(&projection.agents, caller))
+        .transpose()?;
+    let caller_lane = context::caller_lane(
+        &workspace.project_root,
+        launch_caller,
+        loop_task.is_some() || fire_stamped,
+    );
+    let ancestry = ancestry::resolve_launch_ancestry(
+        launch_caller,
+        false,
+        machine_config.agents.max_chain_length,
+    )?;
+    let automation = context::launch_automation(
+        store.paths(),
+        args.automation.clone(),
+        launch_caller,
+        fire_stamped,
+    )?;
+    let (gate_task, gate_fire) = start_gate::gate_task_and_fire(
+        loop_task.as_deref().or(args.launch.loop_task.as_deref()),
+        args.launch.loop_fire.as_ref().or_else(|| {
+            args.leader_run
+                .as_ref()
+                .and_then(|run| run.loop_fire.as_ref())
+        }),
+        launch_caller,
+        fire_env.as_ref(),
+    );
+    let mut throttle_turn = args
+        .leader_run
+        .as_ref()
+        .and_then(|leader| leader.throttle_turn.clone());
+    let mut account_amendments = std::mem::take(&mut args.account_amendments);
+    if args.launch.selection == Selection::Fresh {
+        let start_class = start_gate::classify_start(
+            args.starter,
+            caller.is_some(),
+            has_loop_fire,
+            ancestry::workflow_run_env().is_some(),
+        );
+        if start_gate::should_forecast(start_class, &machine_config) {
+            let forecast = start_gate::forecast_layout_groups(
+                snapshot.as_ref(),
+                &machine_config,
+                &effective,
+                &args,
+                lane.as_ref(),
+                store.paths(),
+                &workspace.project_root,
+            )?;
+            let forecast_cells = cohort_cells(&forecast.layout);
+            let forecast_inputs = reconcile::reconcile_inputs(
+                &args.launch,
+                args.leader_run.as_ref(),
+                &forecast.layout,
+                forecast.qualified_spec.as_deref(),
+            )?;
+            let reconciles_only = reconcile::cohort_target(
+                workspace,
+                &machine_config.agents.worktree,
+                explicit_worktree_name.as_deref(),
+                forecast.team_name.as_deref(),
+                forecast_cells.len(),
+            )?
+            .is_some_and(|(_, path)| {
+                matches!(
+                    reconcile::inspect_cohort_launch(
+                        &projection.agents,
+                        &path,
+                        forecast.team_name.as_deref(),
+                        &forecast_cells,
+                        &forecast_inputs,
+                    ),
+                    reconcile::CohortCheck::Present { .. }
+                )
+            });
+            if !reconciles_only {
+                crate::harness::lanes::admit_launch_worktree_name(
+                    workspace,
+                    &machine_config.agents.worktree,
+                    &projection.agents,
+                    explicit_worktree_name.as_deref(),
+                )?;
+                let checkout = start_gate::existing_checkout(
+                    cwd.as_deref(),
+                    workspace,
+                    &machine_config.agents.worktree,
+                    explicit_worktree_name.as_deref(),
+                )?;
+                let decision = start_gate::run_gate(
+                    start_class,
+                    &start_gate::GateContext {
+                        machine: &machine_config,
+                        root: &workspace.project_root,
+                        checkout: &checkout,
+                        task: &gate_task,
+                        fire: gate_fire,
+                        automation_stamped: automation.is_some(),
+                    },
+                    &forecast.groups,
+                    interaction,
+                )?;
+                if decision.turn.is_some() {
+                    throttle_turn = decision.turn;
+                }
+                account_amendments = decision.amendments;
+                projection = store.runtime_projection(crate::RuntimeScope::Audit)?;
+                if args.launch.spec.is_some() && lane.is_some() {
+                    snapshot = Some(ctx.store.snapshot_cached()?);
+                }
+            }
+        }
+    }
     let mut reported_warnings = Vec::new();
     let mut print_warning = |warning: &crate::harness::plan::LaunchFinalizeWarning| -> Result<()> {
         if !fresh_launch
@@ -595,7 +726,7 @@ pub fn prepare_layout(
         warnings,
         inferred_lane,
         qualified_spec,
-    } = resolve_finalized_layout(
+    } = resolve::resolve_finalized_layout_with_amendments(
         snapshot.as_ref(),
         &machine_config,
         &effective,
@@ -615,7 +746,9 @@ pub fn prepare_layout(
         args.launch.qualifying_lane(lane.as_ref()),
         args.launch.name.is_some(),
         Some((store.runtime_paths(), store.paths())),
+        Some(workspace.project_root.as_path()),
         embedded,
+        &account_amendments,
     )
     .inspect_err(|err| {
         if let Some(err) = err.downcast_ref::<crate::harness::plan::LaunchFinalizeError>() {
@@ -679,29 +812,6 @@ pub fn prepare_layout(
             explicit_worktree_name.as_deref(),
         )?;
     }
-    let projection = store.runtime_projection(crate::RuntimeScope::Audit)?;
-    let caller = if matches!(args.starter, Starter::Workflow) || fire_stamped {
-        None
-    } else {
-        ancestry::resolve_caller(&projection.agents)
-    };
-    let focus = LaunchFocus::resolve(args.launch.cohort.bg, caller.as_ref());
-    let launch_caller = caller
-        .as_ref()
-        .map(|caller| ancestry::resolve_launch_caller(&projection.agents, caller))
-        .transpose()?;
-    let caller_lane = context::caller_lane(
-        &workspace.project_root,
-        launch_caller,
-        loop_task.is_some() || fire_stamped,
-    );
-    let ancestry = ancestry::resolve_launch_ancestry(
-        launch_caller,
-        false,
-        machine_config.agents.max_chain_length,
-    )?;
-    let automation =
-        context::launch_automation(store.paths(), args.automation.clone(), launch_caller, false)?;
     let history = history::compute_candidate(history::CandidateInputs {
         origin: args.launch.history_origin,
         effective: &effective,
@@ -742,12 +852,9 @@ pub fn prepare_layout(
         .prompt
         .as_deref()
         .filter(|prompt| !prompt.trim().is_empty());
-    let leader = crate::harness::spec::prompt_leader(&layout);
-    let prompt_seat_index = if prompt.is_some() {
-        Some(leader?)
-    } else {
-        leader.ok()
-    };
+    let prompt_seat_index =
+        reconcile::reconcile_inputs(&args.launch, args.leader_run.as_ref(), &layout, None)?
+            .prompt_seat_index;
     let prompt_agent_index = prompt.and(prompt_seat_index);
     // A team is led by its leader's seat, which a launch of another role alone leaves out; any
     // other layout by the cell its prompt reaches.
@@ -906,7 +1013,6 @@ pub fn prepare_layout(
             ancestry,
             focus,
             receipt_leader_index,
-            prompt_seat_index,
             prompt_agent_index,
             checked_folder_trust,
             noticed_hook_trust,
@@ -916,6 +1022,7 @@ pub fn prepare_layout(
             resume_scope,
             reported_warnings,
             history,
+            throttle_turn,
         })),
         leader_run,
     })))
@@ -975,7 +1082,6 @@ fn settle_layout(
         ancestry,
         focus,
         receipt_leader_index,
-        prompt_seat_index,
         prompt_agent_index,
         checked_folder_trust,
         noticed_hook_trust,
@@ -985,6 +1091,7 @@ fn settle_layout(
         resume_scope,
         reported_warnings,
         history,
+        throttle_turn,
     } = prepared;
     let ctx = &args.context;
     let workspace = &ctx.workspace;
@@ -1069,17 +1176,13 @@ fn settle_layout(
     } else {
         crate::worktree::LaunchBase::Configured
     };
-    let cohort_target = if team_name.is_some() || cells.len() >= 2 {
-        explicit_worktree_name
-            .as_deref()
-            .map(|name| {
-                reconcile::cohort_worktree_path(workspace, &machine_config.agents.worktree, name)
-                    .map(|path| (name.to_owned(), path))
-            })
-            .transpose()?
-    } else {
-        None
-    };
+    let cohort_target = reconcile::cohort_target(
+        workspace,
+        &machine_config.agents.worktree,
+        explicit_worktree_name.as_deref(),
+        team_name.as_deref(),
+        cells.len(),
+    )?;
     let lane_request = |target: &'_ Path, agents: &'_ [crate::agents::AgentState]| {
         crate::harness::lanes::decide(&crate::harness::lanes::LaneRequest {
             project_root: &workspace.project_root,
@@ -1149,28 +1252,22 @@ fn settle_layout(
     let mut joining_live_cohort = false;
     let mut readd_cohort_lane: Option<crate::ids::Lane> = None;
     if let Some((name, path)) = cohort_target {
-        let spec_display = args.launch.spec.as_deref().unwrap_or("<spec>");
-        let workflow_step = args
-            .leader_run
-            .as_ref()
-            .is_some_and(|run| run.workflow_step.is_some());
-        let allow_readd = !workflow_step && loop_task.is_none() && args.launch.loop_fire.is_none();
+        let inputs =
+            reconcile::reconcile_inputs(&args.launch, args.leader_run.as_ref(), &layout, None)?;
         match reconcile::reconcile_cohort_launch(
             workspace,
             backend,
             store,
             &name,
             &path,
-            spec_display,
+            &inputs,
             team_name.as_deref(),
             &cells,
-            prompt_seat_index,
             receipt_leader_index,
             prompt,
             args.launch.cohort.existing,
             focus,
             loop_task.is_some(),
-            allow_readd,
             args.launch.subagent_profile,
             args.launch.report,
             args.launch.call.as_ref().is_some_and(CallSpec::asks),
@@ -1291,10 +1388,11 @@ fn settle_layout(
         recovery: crate::room::AttendedRecovery::RequireExplicitReset,
         entry,
         soft_name: false,
-        throttle_turn: args
-            .leader_run
-            .as_ref()
-            .and_then(|leader| leader.throttle_turn.clone()),
+        throttle_turn: throttle_turn.or_else(|| {
+            args.leader_run
+                .as_ref()
+                .and_then(|leader| leader.throttle_turn.clone())
+        }),
         fallback_assist: None,
         history,
         call: args.launch.call.clone(),
