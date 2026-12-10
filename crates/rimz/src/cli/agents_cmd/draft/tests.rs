@@ -261,6 +261,30 @@ fn parse_pending_states_cover_open_quotes_and_trailing_value_flags() {
             Pending::Value("--report=".to_owned()),
         ),
         ("--model", Pending::Value("--model".to_owned())),
+        // Strict flag prefixes in flag position (`-` and `--` included).
+        ("brain --mod", Pending::Flag("--mod".to_owned())),
+        ("brain -", Pending::Flag("-".to_owned())),
+        ("brain --n", Pending::Flag("--n".to_owned())),
+        ("brain --", Pending::Flag("--".to_owned())),
+        ("brain --m", Pending::Flag("--m".to_owned())),
+        ("--mod", Pending::Flag("--mod".to_owned())),
+        ("-", Pending::Flag("-".to_owned())),
+        ("--", Pending::Flag("--".to_owned())),
+        ("brain --prompt 'hi' -", Pending::Flag("-".to_owned())),
+        ("brain 'fix' -", Pending::Flag("-".to_owned())),
+        ("brain --from-trunk --", Pending::Flag("--".to_owned())),
+        ("brain --prompt -- --mod", Pending::Flag("--mod".to_owned())),
+        ("brain --prompt -- --", Pending::Flag("--".to_owned())),
+        (
+            "brain --prompt --mod --mod",
+            Pending::Flag("--mod".to_owned()),
+        ),
+        ("brain -w --mod", Pending::Flag("--mod".to_owned())),
+        ("brain --report -", Pending::Flag("-".to_owned())),
+        (
+            "rimz agents launch brain --mod",
+            Pending::Flag("--mod".to_owned()),
+        ),
     ];
 
     let actual: Vec<(&str, DraftParse)> = cases
@@ -272,6 +296,66 @@ fn parse_pending_states_cover_open_quotes_and_trailing_value_flags() {
         .map(|(query, pending)| (*query, DraftParse::Pending(pending.clone())))
         .collect();
     assert_eq!(actual, expected);
+
+    // Complete flags and hyphen tokens in value or passthrough positions parse Ready, not
+    // Pending::Flag.
+    let ready_cases: &[(&str, &[&str])] = &[
+        ("brain --fast", &["agents", "launch", "brain", "--fast"]),
+        (
+            "brain --prompt -",
+            &["agents", "launch", "brain", "--prompt=-"],
+        ),
+        (
+            "brain --prompt --",
+            &["agents", "launch", "brain", "--prompt=--"],
+        ),
+        (
+            "brain --prompt --mod",
+            &["agents", "launch", "brain", "--prompt=--mod"],
+        ),
+        (
+            "brain --model -",
+            &["agents", "launch", "brain", "--model=-"],
+        ),
+        ("brain -w -", &["agents", "launch", "brain", "--worktree=-"]),
+        ("brain -- -", &["agents", "launch", "brain", "--", "-"]),
+        ("brain -- --", &["agents", "launch", "brain", "--", "--"]),
+        (
+            "brain -- --mod",
+            &["agents", "launch", "brain", "--", "--mod"],
+        ),
+    ];
+    let ready_actual: Vec<(&str, std::result::Result<Vec<String>, String>)> = ready_cases
+        .iter()
+        .map(|(query, _)| {
+            let outcome = match LaunchDraft::parse(query) {
+                DraftParse::Ready(draft) => Ok(draft.argv()),
+                other => Err(format!("{other:?}")),
+            };
+            (*query, outcome)
+        })
+        .collect();
+    let ready_expected: Vec<(&str, std::result::Result<Vec<String>, String>)> = ready_cases
+        .iter()
+        .map(|(query, argv)| (*query, Ok(argv.iter().map(|s| (*s).to_owned()).collect())))
+        .collect();
+    assert_eq!(ready_actual, ready_expected);
+
+    // A complete flag that is also a prefix of a longer flag is not a strict prefix.
+    let overlapping = clap::Command::new("launch")
+        .arg(
+            clap::Arg::new("fast")
+                .long("fast")
+                .action(ArgAction::SetTrue),
+        )
+        .arg(
+            clap::Arg::new("fast_mode")
+                .long("fast-mode")
+                .action(ArgAction::SetTrue),
+        );
+    assert!(!is_strict_flag_prefix(&overlapping, "--fast"));
+    assert!(is_strict_flag_prefix(&overlapping, "--fas"));
+    assert!(is_strict_flag_prefix(&overlapping, "--fast-"));
 }
 
 #[test]
@@ -281,6 +365,39 @@ fn parse_errors_are_one_line_and_name_the_flag() {
             "brainstormer --modle opus",
             "--modle is not a launch flag: did you mean --model?",
         ),
+        (
+            "brain --mod neon",
+            "--mod is not a launch flag: did you mean --model?",
+        ),
+        (
+            "brain --model --mod",
+            "--mod is not a launch flag: did you mean --model?",
+        ),
+        (
+            "brain --mod opus --mod",
+            "--mod is not a launch flag: did you mean --model?",
+        ),
+        (
+            "brain --modle opus --mod",
+            "--modle is not a launch flag: did you mean --model?",
+        ),
+        (
+            "brain --ask --yolo -",
+            "--ask and --yolo conflict: keep one",
+        ),
+        (
+            "brain --ask --yolo --",
+            "--ask and --yolo conflict: keep one",
+        ),
+        (
+            "brain --he",
+            "--he is not a launch flag: did you mean --help?",
+        ),
+        (
+            "brain --from-p",
+            "--from-p is not a launch flag: did you mean --from-pr?",
+        ),
+        ("brain --mod \\", "trailing backslash"),
         (
             "brainstormer --frobnicate",
             "--frobnicate is not a launch flag",
@@ -917,12 +1034,6 @@ impl OwnedSlots {
 
 #[test]
 fn slots_read_back_every_canonical_rendering_input() {
-    // Pending::Flag is declared as part of the public draft contract.
-    assert_eq!(
-        DraftParse::Pending(Pending::Flag("--mod".to_owned())),
-        DraftParse::Pending(Pending::Flag("--mod".to_owned()))
-    );
-
     let claude = resolve_harness("claude").unwrap();
     let antigravity = resolve_harness("antigravity").unwrap();
 
