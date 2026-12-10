@@ -4612,6 +4612,204 @@ fn detached_launch_child_captures_stderr_isolates_pgid_and_survives_drop_under_l
     );
 }
 
+#[test]
+fn needs_answer_triggers_only_on_unattended_refusal_exit_code_and_clears_like_failure() {
+    let unmanaged_stderr = "\
+error: worktree `old-spike` is not RimZ-managed; rerun in a terminal to confirm entering it
+";
+    let root_differs_stderr = "\
+rimz: warning: the room root and current Git root differ
+  room root: /workspace/rimz
+  current git root: /workspace/other-repo
+  the worktree will be created under the current Git root's configured worktree directory
+  this room will not list, remove, or garbage-collect that cross-repo worktree
+error: room root /workspace/rimz differs from current Git root /workspace/other-repo; pass --root /workspace/other-repo (or run from the room's checkout) for a non-interactive launch
+";
+    let refusal_code = i32::from(rimz::launcher::UnattendedRefusal::EXIT_CODE);
+
+    // 1. Exit 1 with the exact refusal strings still produces Failed (no string matching).
+    for stderr in [unmanaged_stderr, root_differs_stderr] {
+        let mut state = launch_state(setup(), Some("/project"));
+        let summary = state.current_launch_summary().unwrap();
+        state.begin_launch(summary);
+        state.finish_launch(LaunchChildOutcome::from_exit(Some(1), stderr.to_owned()));
+        assert!(
+            state.launch_failure().is_some(),
+            "exit 1 must stay Failed even when stderr matches refusal text: {stderr}"
+        );
+        let notice = state.active_notice().expect("failed notice");
+        assert_eq!(notice.tone, NoticeTone::Alarm);
+        assert!(notice.text.starts_with("launch failed:"), "{notice:?}");
+    }
+
+    // 2. Exit 3 enters needs-an-answer with Warn notice, NEEDS AN ANSWER details block, and
+    // `⏎ answer in the terminal` footer hint — by exit code alone.
+    let mut state = launch_state(setup(), Some("/project"));
+    let summary = state.current_launch_summary().unwrap();
+    state.begin_launch(summary);
+    state.finish_launch(LaunchChildOutcome::from_exit(
+        Some(refusal_code),
+        unmanaged_stderr.to_owned(),
+    ));
+    assert!(!state.closed);
+    assert!(state.launch_failure().is_none());
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "this launch asks: worktree `old-spike` is not RimZ-managed; rerun in a terminal to confirm entering it".to_owned(),
+        })
+    );
+    let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        rendered.contains("NEEDS AN ANSWER")
+            && rendered.contains("worktree `old-spike` is not")
+            && rendered.contains("Enter runs it in")
+            && rendered.contains("this terminal so you can answer."),
+        "needs-an-answer details block missing:\n{rendered}"
+    );
+    let footer = footer_row(&mut state, 100, 30);
+    assert!(
+        footer.contains("⏎ answer in the terminal")
+            && footer.contains("⇥ options")
+            && footer.contains("esc for j/k"),
+        "needs-an-answer typing footer: {footer:?}"
+    );
+
+    // Navigating mode puts `esc close` first while keeping `⏎ answer in the terminal`.
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    let nav_footer = footer_row(&mut state, 100, 30);
+    assert!(
+        nav_footer.contains("esc close") && nav_footer.contains("⏎ answer in the terminal"),
+        "needs-an-answer navigating footer: {nav_footer:?}"
+    );
+    state.handle_key(KeyCode::Char('/'), KeyModifiers::NONE, 10);
+
+    // Editing flags keeps needs-an-answer; a parse error temporarily takes the notice line and
+    // the needs-an-answer notice returns once the flag is fixed.
+    type_text(&mut state, " --modle neon");
+    let err_notice = state.active_notice().expect("parse error takes notice");
+    assert_eq!(err_notice.tone, NoticeTone::Alarm);
+    assert!(err_notice.text.contains("--modle"), "{err_notice:?}");
+    state.set_query("+ --existing".to_owned());
+    let returned = state
+        .active_notice()
+        .expect("needs-an-answer notice returns after parse error clears");
+    assert_eq!(returned.tone, NoticeTone::Warn);
+    assert!(
+        returned.text.starts_with("this launch asks:"),
+        "{returned:?}"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate
+    );
+
+    // Moving selection clears needs-an-answer.
+    state.move_selection(1);
+    assert_eq!(state.active_notice(), None);
+    let after_move =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        !after_move.contains("NEEDS AN ANSWER"),
+        "moving selection must clear NEEDS AN ANSWER:\n{after_move}"
+    );
+
+    // 3. Cross-repo exit 3 strips the warning preamble in the block so the `--root` sentence and
+    // `Enter runs it in this terminal so you can answer.` fit cleanly.
+    let mut root_state = launch_state(setup(), Some("/project"));
+    let summary = root_state.current_launch_summary().unwrap();
+    root_state.begin_launch(summary);
+    root_state.finish_launch(LaunchChildOutcome::from_exit(
+        Some(refusal_code),
+        root_differs_stderr.to_owned(),
+    ));
+    let root_rendered = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut root_state,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        root_rendered.contains("NEEDS AN ANSWER")
+            && root_rendered.contains("--root /workspace/other-repo")
+            && root_rendered.contains("Enter runs it")
+            && root_rendered.contains("in this terminal so you can answer."),
+        "cross-repo needs-an-answer block must show --root and ending sentence:\n{root_rendered}"
+    );
+
+    // 4. Exit 3 with arbitrary non-refusal text still triggers needs-an-answer (by exit code
+    //    alone).
+    let mut arbitrary = launch_state(setup(), Some("/project"));
+    let summary = arbitrary.current_launch_summary().unwrap();
+    arbitrary.begin_launch(summary);
+    arbitrary.finish_launch(LaunchChildOutcome::from_exit(
+        Some(refusal_code),
+        "error: custom confirmation needed\n".to_owned(),
+    ));
+    assert_eq!(
+        arbitrary.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "this launch asks: custom confirmation needed".to_owned(),
+        })
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn terminal_rerun_mirrors_stderr_closes_on_zero_and_returns_failed_on_nonzero() {
+    // 1. Exit 0 mirrors stderr (such as a `[y/N]` prompt or abort line) and returns Success.
+    let mut ok_cmd = std::process::Command::new("/bin/sh");
+    ok_cmd.args(["-c", "printf 'Confirm? [y/N] ' >&2; exit 0"]);
+    let mut ok_mirror = Vec::new();
+    let ok_outcome = run_launch_in_terminal_command(ok_cmd, &mut ok_mirror);
+    assert_eq!(ok_outcome, LaunchChildOutcome::Success);
+    assert_eq!(String::from_utf8_lossy(&ok_mirror), "Confirm? [y/N] ");
+
+    // 2. Non-zero exit mirrors stderr and returns Failed with ANSI-stripped captured text.
+    let mut fail_cmd = std::process::Command::new("/bin/sh");
+    fail_cmd.args([
+        "-c",
+        "printf '\\033[31merror:\\033[0m worktree has work in progress\\n' >&2; exit 1",
+    ]);
+    let mut fail_mirror = Vec::new();
+    let fail_outcome = run_launch_in_terminal_command(fail_cmd, &mut fail_mirror);
+    assert!(
+        String::from_utf8_lossy(&fail_mirror).contains("worktree has work in progress"),
+        "mirrored stderr: {:?}",
+        String::from_utf8_lossy(&fail_mirror)
+    );
+    assert_eq!(
+        fail_outcome,
+        LaunchChildOutcome::Failed {
+            exit_code: Some(1),
+            stderr: "error: worktree has work in progress\n".to_owned(),
+        }
+    );
+
+    // 3. Even exit 3 during an interactive terminal rerun maps to Failed (never loops back to
+    // NeedsAnswer).
+    let mut code3_cmd = std::process::Command::new("/bin/sh");
+    code3_cmd.args(["-c", "printf 'error: still non-tty\\n' >&2; exit 3"]);
+    let mut code3_mirror = Vec::new();
+    assert_eq!(
+        run_launch_in_terminal_command(code3_cmd, &mut code3_mirror),
+        LaunchChildOutcome::Failed {
+            exit_code: Some(3),
+            stderr: "error: still non-tty\n".to_owned(),
+        }
+    );
+
+    // 4. Spawn failure returns SpawnError.
+    let bad_cmd = std::process::Command::new("/nonexistent/rimz-test-binary");
+    let mut bad_mirror = Vec::new();
+    assert!(matches!(
+        run_launch_in_terminal_command(bad_cmd, &mut bad_mirror),
+        LaunchChildOutcome::SpawnError(_)
+    ));
+}
+
 fn picker_test_state(opener: Option<PaneId>, history: FoldedHistory) -> PaletteState {
     let mut setup = LaunchSetup {
         profiles: vec![

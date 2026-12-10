@@ -574,22 +574,42 @@ fn run_terminal(
                 };
                 match action.effect {
                     Effect::Launch => {
-                        let summary = state.current_launch_summary().unwrap_or_else(|| {
-                            let cmd = format_rimz_command(&action.args);
-                            match crate::cli::agents_cmd::draft::LaunchDraft::parse(&cmd) {
-                                crate::cli::agents_cmd::draft::DraftParse::Ready(draft) => {
-                                    LaunchingSummary::from_draft(&draft, &root_name)
-                                }
-                                _ => LaunchingSummary {
-                                    profile: action.args.get(2).cloned().unwrap_or_default(),
-                                    model: None,
-                                    place: root_name.clone(),
-                                    short_place: root_name.clone(),
-                                },
+                        if state.launch_needs_answer().is_some() {
+                            drop(guard.take());
+                            let outcome = run_launch_in_terminal(ctx, state.opener(), &action.args);
+                            record_last_launch_if_succeeded(&last_launch, &action.args, &outcome);
+                            state.finish_launch(outcome);
+                            if state.closed {
+                                return Ok(());
                             }
-                        });
-                        running_launch =
-                            spawn_launch_in_frame(ctx, &mut state, summary, action.args);
+                            guard = Some(TerminalModeGuard::enable(
+                                MouseCapture::Off,
+                                Screen::Alternate,
+                            )?);
+                            execute!(
+                                io::stdout(),
+                                terminal::Clear(ClearType::All),
+                                cursor::MoveTo(0, 0)
+                            )?;
+                            terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+                        } else {
+                            let summary = state.current_launch_summary().unwrap_or_else(|| {
+                                let cmd = format_rimz_command(&action.args);
+                                match crate::cli::agents_cmd::draft::LaunchDraft::parse(&cmd) {
+                                    crate::cli::agents_cmd::draft::DraftParse::Ready(draft) => {
+                                        LaunchingSummary::from_draft(&draft, &root_name)
+                                    }
+                                    _ => LaunchingSummary {
+                                        profile: action.args.get(2).cloned().unwrap_or_default(),
+                                        model: None,
+                                        place: root_name.clone(),
+                                        short_place: root_name.clone(),
+                                    },
+                                }
+                            });
+                            running_launch =
+                                spawn_launch_in_frame(ctx, &mut state, summary, action.args);
+                        }
                     }
                     Effect::Show => {
                         drop(guard.take());
@@ -913,6 +933,68 @@ impl RunningLaunch {
             Ok(None) => None,
             Err(error) => Some(LaunchChildOutcome::SpawnError(error.to_string())),
         }
+    }
+}
+
+fn run_launch_in_terminal(
+    ctx: &Ctx,
+    opener: Option<&PaneId>,
+    args: &[String],
+) -> LaunchChildOutcome {
+    match std::env::current_exe() {
+        Ok(program) => {
+            let command = launch_command(&program, &ctx.workspace, opener, args);
+            run_launch_in_terminal_command(command, io::stderr())
+        }
+        Err(error) => LaunchChildOutcome::SpawnError(error.to_string()),
+    }
+}
+
+/// Runs a launch child outside the TUI frame with inherited stdin/stdout so the launcher's
+/// interactive `[y/N]` question reaches the terminal, while teeing stderr unbuffered to `mirror`
+/// and capturing it so any non-zero exit returns to the palette's `Failed` state with real error
+/// text.
+fn run_launch_in_terminal_command(
+    mut command: Command,
+    mut mirror: impl Write,
+) -> LaunchChildOutcome {
+    use std::io::Read;
+
+    // `Command::spawn` inherits stdin and stdout from the terminal by default; only stderr is
+    // piped so the palette can tee interactive prompts unbuffered and keep failure output.
+    command.stderr(Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => return LaunchChildOutcome::SpawnError(error.to_string()),
+    };
+    let mut captured = Vec::new();
+    if let Some(mut child_stderr) = child.stderr.take() {
+        let mut buf = [0u8; 512];
+        loop {
+            match child_stderr.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let chunk = &buf[..n];
+                    let _ = mirror.write_all(chunk);
+                    let _ = mirror.flush();
+                    captured.extend_from_slice(chunk);
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+    }
+    match child.wait() {
+        Ok(status) if status.success() => LaunchChildOutcome::Success,
+        Ok(status) => {
+            let raw = String::from_utf8_lossy(&captured);
+            let stderr = anstream::adapter::strip_str(&raw).to_string();
+            LaunchChildOutcome::Failed {
+                exit_code: status.code(),
+                stderr,
+            }
+        }
+        Err(error) => LaunchChildOutcome::SpawnError(error.to_string()),
     }
 }
 

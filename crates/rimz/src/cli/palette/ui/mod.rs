@@ -135,6 +135,10 @@ impl PaletteTheme {
         self.fg(self.palette.warn())
     }
 
+    pub(super) fn warn_header(&self) -> Style {
+        self.warn().add_modifier(Modifier::BOLD)
+    }
+
     pub(super) fn alarm(&self) -> Style {
         self.fg(self.palette.alarm())
     }
@@ -767,6 +771,23 @@ fn footer_hints(
             } else {
                 vec![
                     hint("⏎", "retry"),
+                    hint("⇥", "options"),
+                    hint("esc", "for j/k"),
+                ]
+            };
+        }
+        if state.launch_needs_answer().is_some() {
+            return if state.input_mode == InputMode::Navigating {
+                vec![
+                    hint("esc", "close"),
+                    hint("⏎", "answer in the terminal"),
+                    hint("⇥", "options"),
+                    hint("/", "type"),
+                    hint("j k", "move"),
+                ]
+            } else {
+                vec![
+                    hint("⏎", "answer in the terminal"),
                     hint("⇥", "options"),
                     hint("esc", "for j/k"),
                 ]

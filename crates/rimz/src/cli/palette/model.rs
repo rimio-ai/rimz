@@ -186,11 +186,14 @@ pub(super) enum ChildOutcome {
 
 /// Outcome of a finished `rimz agents launch` child process.
 ///
-/// Shaped so a later task adds `NeedsAnswer` by matching the launcher's dedicated exit code in
-/// [`LaunchChildOutcome::from_exit`], with no string matching.
+/// `NeedsAnswer` is recognised strictly by [`rimz::launcher::UnattendedRefusal::EXIT_CODE`] in
+/// [`LaunchChildOutcome::from_exit`], with no stderr string matching.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum LaunchChildOutcome {
     Success,
+    NeedsAnswer {
+        stderr: String,
+    },
     Failed {
         exit_code: Option<i32>,
         stderr: String,
@@ -200,8 +203,10 @@ pub(super) enum LaunchChildOutcome {
 
 impl LaunchChildOutcome {
     pub(super) fn from_exit(exit_code: Option<i32>, stderr: String) -> Self {
+        let refusal_code = i32::from(rimz::launcher::UnattendedRefusal::EXIT_CODE);
         match exit_code {
             Some(0) => Self::Success,
+            Some(code) if code == refusal_code => Self::NeedsAnswer { stderr },
             other => Self::Failed {
                 exit_code: other,
                 stderr,
@@ -232,26 +237,33 @@ pub(super) struct LaunchFailure {
     pub(super) detail: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LaunchNeedsAnswer {
+    pub(super) notice: String,
+    pub(super) detail: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) enum LaunchExecState {
     #[default]
     Idle,
     Launching(LaunchingStatus),
     Failed(LaunchFailure),
+    NeedsAnswer(LaunchNeedsAnswer),
 }
 
-pub(super) fn extract_failure_notice(exit_code: Option<i32>, stderr: &str) -> String {
+fn extract_error_line(stderr: &str) -> Option<String> {
     let lines: Vec<&str> = stderr.lines().collect();
     if let Some(idx) = lines.iter().rposition(|line| line.starts_with("error:")) {
         let first = lines[idx]["error:".len()..].trim();
         if !first.is_empty() {
-            return first.to_owned();
+            return Some(first.to_owned());
         }
         for cont in &lines[idx + 1..] {
             if cont.starts_with("  ") {
                 let trimmed = cont.trim();
                 if !trimmed.is_empty() {
-                    return trimmed.to_owned();
+                    return Some(trimmed.to_owned());
                 }
             } else if !cont.trim().is_empty() {
                 break;
@@ -273,8 +285,16 @@ pub(super) fn extract_failure_notice(exit_code: Option<i32>, stderr: &str) -> St
         }
         let trimmed = line.trim();
         if !trimmed.is_empty() {
-            return trimmed.to_owned();
+            return Some(trimmed.to_owned());
         }
+    }
+
+    None
+}
+
+pub(super) fn extract_failure_notice(exit_code: Option<i32>, stderr: &str) -> String {
+    if let Some(line) = extract_error_line(stderr) {
+        return line;
     }
 
     match exit_code {
@@ -831,6 +851,20 @@ impl PaletteState {
         }
     }
 
+    pub(super) fn launch_needs_answer(&self) -> Option<&LaunchNeedsAnswer> {
+        match &self.launch_exec {
+            LaunchExecState::NeedsAnswer(needs) => Some(needs),
+            _ => None,
+        }
+    }
+
+    fn has_launch_result(&self) -> bool {
+        matches!(
+            self.launch_exec,
+            LaunchExecState::Failed(_) | LaunchExecState::NeedsAnswer(_)
+        )
+    }
+
     pub(super) fn current_launch_summary(&self) -> Option<LaunchingSummary> {
         if self.mode() != Mode::New {
             return None;
@@ -863,6 +897,28 @@ impl PaletteState {
             LaunchChildOutcome::Success => {
                 self.launch_exec = LaunchExecState::Idle;
                 self.closed = true;
+            }
+            LaunchChildOutcome::NeedsAnswer { stderr } => {
+                let sentence = extract_error_line(&stderr);
+                let notice = match &sentence {
+                    Some(text) => format!("this launch asks: {text}"),
+                    None => "this launch asks for confirmation in a terminal".to_owned(),
+                };
+                let detail = match sentence {
+                    Some(text) => {
+                        let sep = if text.ends_with(['.', '!', '?']) {
+                            " "
+                        } else {
+                            ". "
+                        };
+                        format!("{text}{sep}Enter runs it in this terminal so you can answer.")
+                    }
+                    None => "Enter runs it in this terminal so you can answer.".to_owned(),
+                };
+                self.launch_exec =
+                    LaunchExecState::NeedsAnswer(LaunchNeedsAnswer { notice, detail });
+                self.notice = None;
+                self.closed = false;
             }
             LaunchChildOutcome::Failed { exit_code, stderr } => {
                 let summary = extract_failure_notice(exit_code, &stderr);
@@ -1878,7 +1934,7 @@ impl PaletteState {
         }
         let updated_len = self.entries().len();
         self.selected = self.selected.min(updated_len.saturating_sub(1));
-        if matches!(self.launch_exec, LaunchExecState::Failed(_)) {
+        if self.has_launch_result() {
             self.launch_exec = LaunchExecState::Idle;
         }
         self.notice = Some(Notice {
@@ -1943,6 +1999,14 @@ impl PaletteState {
             return Some(Notice {
                 tone: NoticeTone::Alarm,
                 text: failure.notice.clone(),
+            });
+        }
+        if self.mode() == Mode::New
+            && let Some(needs) = self.launch_needs_answer()
+        {
+            return Some(Notice {
+                tone: NoticeTone::Warn,
+                text: needs.notice.clone(),
             });
         }
         if self.mode() == Mode::New
@@ -2164,7 +2228,7 @@ impl PaletteState {
             .map(|entry| entry.id.clone())
     }
 
-    fn clear_failure_if_row_changed(&mut self, prev_row: Option<Option<String>>) {
+    fn clear_launch_result_if_row_changed(&mut self, prev_row: Option<Option<String>>) {
         if let Some(prev_row) = prev_row
             && (self.mode() != Mode::New || self.selected_entry_id() != prev_row)
         {
@@ -2173,8 +2237,7 @@ impl PaletteState {
     }
 
     fn apply_query_edit(&mut self, query: String, cursor: usize) {
-        let prev_failed_row = matches!(self.launch_exec, LaunchExecState::Failed(_))
-            .then(|| self.selected_entry_id());
+        let prev_result_row = self.has_launch_result().then(|| self.selected_entry_id());
         let old_mode = self.mode();
         let old_filter = (old_mode == Mode::New).then(|| {
             let raw = self.query.strip_prefix('+').unwrap_or("");
@@ -2193,7 +2256,7 @@ impl PaletteState {
         }
         self.input_scroll = 0;
         self.notice = None;
-        self.clear_failure_if_row_changed(prev_failed_row);
+        self.clear_launch_result_if_row_changed(prev_result_row);
     }
 
     pub(super) fn type_char(&mut self, character: char) {
@@ -2381,8 +2444,7 @@ impl PaletteState {
     }
 
     pub(super) fn set_query(&mut self, query: String) {
-        let prev_failed_row = matches!(self.launch_exec, LaunchExecState::Failed(_))
-            .then(|| self.selected_entry_id());
+        let prev_result_row = self.has_launch_result().then(|| self.selected_entry_id());
         self.field = None;
         self.cursor = query.len();
         self.query = query;
@@ -2390,7 +2452,7 @@ impl PaletteState {
         self.scroll = 0;
         self.input_scroll = 0;
         self.notice = None;
-        self.clear_failure_if_row_changed(prev_failed_row);
+        self.clear_launch_result_if_row_changed(prev_result_row);
     }
 
     pub(super) fn refresh(&mut self, cards: Vec<Candidate>, published: bool) {
@@ -2519,7 +2581,7 @@ impl PaletteState {
         if next != self.selected {
             self.selected = next;
             self.notice = None;
-            if matches!(self.launch_exec, LaunchExecState::Failed(_)) {
+            if self.has_launch_result() {
                 self.launch_exec = LaunchExecState::Idle;
             }
         }

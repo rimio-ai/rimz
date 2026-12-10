@@ -636,6 +636,18 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_new_launch_name_taken,
     },
     PaletteFixture {
+        name: "new.launch-needs-answer",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_new_launch_needs_answer,
+    },
+    PaletteFixture {
+        name: "new.launch-root-differs",
+        sizes: &[FixtureSize::L],
+        isolated_home: true,
+        build: build_new_launch_root_differs,
+    },
+    PaletteFixture {
         name: "new.repeat-none",
         sizes: &[FixtureSize::S],
         isolated_home: true,
@@ -2232,6 +2244,19 @@ error: agent name `level-kernel` is already in use
   pick another name with `-n <name>` or omit `-n` to generate one
 ";
 
+const EXIT_UNMANAGED_STDERR: &str = "\
+error: worktree `old-spike` is not RimZ-managed; rerun in a terminal to confirm entering it
+";
+
+const EXIT_ROOT_DIFFERS_STDERR: &str = "\
+rimz: warning: the room root and current Git root differ
+  room root: /workspace/rimz
+  current git root: /workspace/other-repo
+  the worktree will be created under the current Git root's configured worktree directory
+  this room will not list, remove, or garbage-collect that cross-repo worktree
+error: room root /workspace/rimz differs from current Git root /workspace/other-repo; pass --root /workspace/other-repo (or run from the room's checkout) for a non-interactive launch
+";
+
 fn build_new_launching() -> PaletteState {
     let mut state = build_new_recents();
     type_chars(&mut state, "brain -w palette-m --from-trunk");
@@ -2279,6 +2304,42 @@ fn build_new_launch_name_taken() -> PaletteState {
     state.finish_launch(LaunchChildOutcome::from_exit(
         Some(1),
         EXIT_NAME_TAKEN_STDERR.to_owned(),
+    ));
+    state
+}
+
+fn build_new_launch_needs_answer() -> PaletteState {
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brain -w old-spike");
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate
+    );
+    let summary = state
+        .current_launch_summary()
+        .expect("launch-needs-answer fixture summary");
+    state.begin_launch(summary);
+    state.finish_launch(LaunchChildOutcome::from_exit(
+        Some(i32::from(rimz::launcher::UnattendedRefusal::EXIT_CODE)),
+        EXIT_UNMANAGED_STDERR.to_owned(),
+    ));
+    state
+}
+
+fn build_new_launch_root_differs() -> PaletteState {
+    let mut state = build_new_recents();
+    type_chars(&mut state, "brain");
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate
+    );
+    let summary = state
+        .current_launch_summary()
+        .expect("launch-root-differs fixture summary");
+    state.begin_launch(summary);
+    state.finish_launch(LaunchChildOutcome::from_exit(
+        Some(i32::from(rimz::launcher::UnattendedRefusal::EXIT_CODE)),
+        EXIT_ROOT_DIFFERS_STDERR.to_owned(),
     ));
     state
 }

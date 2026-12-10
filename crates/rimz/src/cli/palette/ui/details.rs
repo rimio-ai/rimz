@@ -430,8 +430,9 @@ fn render_new_details(
         (profile.kind.as_str(), style)
     });
     let failure = state.launch_failure();
+    let needs_answer = state.launch_needs_answer();
     cur.title(buf, &profile.name, kind_sec, theme);
-    if failure.is_none() && !profile.description.is_empty() {
+    if failure.is_none() && needs_answer.is_none() && !profile.description.is_empty() {
         cur.wrapped(buf, &profile.description, theme.body(), Some(5));
     }
     cur.rule(buf, theme);
@@ -466,6 +467,16 @@ fn render_new_details(
         let remaining = usize::from(cur.bottom.saturating_sub(cur.y));
         if remaining > 0 {
             cur.wrapped(buf, &failure.detail, theme.body(), Some(remaining));
+        }
+        return;
+    }
+
+    if let Some(needs) = needs_answer {
+        cur.rule(buf, theme);
+        cur.text_line(buf, "NEEDS AN ANSWER", theme.warn_header());
+        let remaining = usize::from(cur.bottom.saturating_sub(cur.y));
+        if remaining > 0 {
+            cur.wrapped(buf, &needs.detail, theme.body(), Some(remaining));
         }
         return;
     }

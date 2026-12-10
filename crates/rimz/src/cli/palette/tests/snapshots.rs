@@ -1,4 +1,4 @@
-//! Insta text snapshots across all 80 palette fixtures plus targeted style assertions in colour
+//! Insta text snapshots across all 82 palette fixtures plus targeted style assertions in colour
 //! and no-colour renders.
 
 use std::collections::HashSet;
@@ -48,11 +48,11 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 80);
+    assert_eq!(FIXTURES.len(), 82);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 80);
+    assert_eq!(unique.len(), 82);
     let total_renders: usize = FIXTURES.iter().map(|f| f.sizes.len()).sum();
-    assert_eq!(total_renders, 114);
+    assert_eq!(total_renders, 116);
 }
 
 #[test]
@@ -360,11 +360,16 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
     }
 
     // 9. Launch child states: spinner `accent`, elapsed `muted`, cursor hidden; failed header
-    // `alarm` + BOLD and `✗` `alarm` with retryable `accent` footer; repeat-none `⚠` `warn`.
+    // `alarm` + BOLD and `✗` `alarm` with retryable `accent` footer; needs-an-answer header
+    // `warn` + BOLD and `⚠` `warn` with `accent` footer; repeat-none `⚠` `warn`.
     let spinner_glyph = crate::cli::spinner::SPINNER_FRAMES[0].to_string();
     for no_color in [false, true] {
         let launching = render_fixture_buffer(fixture("new.launching"), FixtureSize::L, no_color);
         let failed = render_fixture_buffer(fixture("new.launch-failed"), FixtureSize::L, no_color);
+        let needs_answer =
+            render_fixture_buffer(fixture("new.launch-needs-answer"), FixtureSize::L, no_color);
+        let root_differs =
+            render_fixture_buffer(fixture("new.launch-root-differs"), FixtureSize::L, no_color);
         let repeat_none =
             render_fixture_buffer(fixture("new.repeat-none"), FixtureSize::S, no_color);
         assert!(!row_text(&launching, 1).contains('█'));
@@ -377,9 +382,20 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
                 .modifier
                 .contains(Modifier::BOLD)
         );
+        let needs_hdr_y = (0..needs_answer.area.height)
+            .find(|&row| row_text(&needs_answer, row).contains("NEEDS AN ANSWER"))
+            .expect("launch-needs-answer details must show NEEDS AN ANSWER");
+        let needs_hdr_x = find_substring_x(&needs_answer, needs_hdr_y, "NEEDS AN ANSWER");
+        assert!(
+            needs_answer[(needs_hdr_x, needs_hdr_y)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
         if no_color {
             assert_all_reset(&launching);
             assert_all_reset(&failed);
+            assert_all_reset(&needs_answer);
+            assert_all_reset(&root_differs);
             assert_all_reset(&repeat_none);
         } else {
             let spin_x = find_substring_x(&launching, 29, &spinner_glyph);
@@ -392,6 +408,18 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_eq!(failed[(fail_notice_x, 28)].fg, alarm);
             let fail_footer_x = find_substring_x(&failed, 29, "$ rimz");
             assert_eq!(failed[(fail_footer_x, 29)].fg, accent);
+
+            assert_eq!(needs_answer[(needs_hdr_x, needs_hdr_y)].fg, warn);
+            let needs_notice_x = find_substring_x(&needs_answer, 28, "⚠");
+            assert_eq!(needs_answer[(needs_notice_x, 28)].fg, warn);
+            let needs_footer_x = find_substring_x(&needs_answer, 29, "$ rimz");
+            assert_eq!(needs_answer[(needs_footer_x, 29)].fg, accent);
+
+            let root_hdr_y = (0..root_differs.area.height)
+                .find(|&row| row_text(&root_differs, row).contains("NEEDS AN ANSWER"))
+                .expect("launch-root-differs details must show NEEDS AN ANSWER");
+            let root_hdr_x = find_substring_x(&root_differs, root_hdr_y, "NEEDS AN ANSWER");
+            assert_eq!(root_differs[(root_hdr_x, root_hdr_y)].fg, warn);
 
             let rep_notice_x = find_substring_x(&repeat_none, 14, "⚠");
             assert_eq!(repeat_none[(rep_notice_x, 14)].fg, warn);
