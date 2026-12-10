@@ -608,10 +608,11 @@ fn prepare(
             cell.launch.automation.clone_from(&automation);
             cell.launch.add_dirs.clone_from(&add_dirs);
             if let Some(amendment) = &matched_amendment {
-                cell.launch.login = Some(amendment.answered.clone());
+                start_gate::apply_amendment(cell, amendment);
             }
         }
     }
+    start_gate::notify_applied_amendments(&layout, interaction)?;
     let agent_cell = layout
         .agent_cells()
         .nth(leader_index)

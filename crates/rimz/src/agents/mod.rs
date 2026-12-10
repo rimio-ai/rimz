@@ -169,10 +169,11 @@ pub use model_catalog::{
     ShadowedDisplayTier,
 };
 pub use observation::{
-    AgentLifecycleObservation, AgentUsageSummary, AnsweredQuestion, AskQueueEdit, Automation,
-    LaunchParams, LaunchRecord, LaunchedBy, QueuedQuestion, ReplayHarness, ReportTo, SessionOrigin,
-    SpawnedSubagent, SubagentCorrelation, SubagentCorrelationInput, SubagentSpawnInput, TierPass,
-    TierSkip, TierSkipReason, TierStamp, TierUnbuildable,
+    AccountAmendmentStamp, AgentLifecycleObservation, AgentUsageSummary, AnsweredQuestion,
+    AskQueueEdit, Automation, LaunchParams, LaunchRecord, LaunchedBy, QueuedQuestion,
+    ReplayHarness, ReportTo, SessionOrigin, SpawnedSubagent, SubagentCorrelation,
+    SubagentCorrelationInput, SubagentSpawnInput, TierPass, TierSkip, TierSkipReason, TierStamp,
+    TierUnbuildable,
 };
 pub use open_ask::{AskRoute, OpenAskDetail, OpenAskReadErr, read_open_ask};
 pub use park::{ModelHold, ParkDemotion};

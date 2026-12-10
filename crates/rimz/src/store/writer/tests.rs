@@ -134,6 +134,7 @@ fn launch_event_builder_preserves_serialized_state_shapes() {
             profile_scope: None,
             login: None,
             tier: None,
+            account_amendment: None,
             mode: Some(crate::agents::PermissionMode::Yolo),
             isolation: Some(crate::config::Isolation::Scoped),
             role: Some("coder".to_owned()),
@@ -2462,4 +2463,76 @@ fn record_room_bin_preserves_host_pid_ns_when_unverified() {
         "unverified live-room re-record must preserve prior host_pid_ns"
     );
     assert_eq!(updated.rimz_build.as_deref(), Some("build-2"));
+}
+
+#[test]
+fn launch_batch_persists_account_amendment_stamp_on_launch_event() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let workspace_id = WorkspaceId::from_project_root(dir.path());
+    let paths = StatePaths::under(workspace_id.clone(), dir.path()).expect("state paths");
+    let runtime = RuntimePaths::under(workspace_id, dir.path()).expect("runtime paths");
+    let store = Store::open(paths.clone(), runtime).expect("open store");
+
+    let mut moved = launch_request(
+        "launch_moved",
+        AgentLaunchName::Explicit("moved".to_owned()),
+    );
+    moved.login = LaunchLogin::Pinned("work".parse().unwrap());
+    moved.launch.account_amendment = Some(crate::agents::AccountAmendmentStamp {
+        from: Some("default".parse().unwrap()),
+    });
+
+    let mut unresolved = launch_request(
+        "launch_unresolved",
+        AgentLaunchName::Explicit("unresolved".to_owned()),
+    );
+    unresolved.login = LaunchLogin::Pinned(crate::ids::LoginName::default());
+    unresolved.launch.account_amendment = Some(crate::agents::AccountAmendmentStamp { from: None });
+
+    let mut plain = launch_request(
+        "launch_plain",
+        AgentLaunchName::Explicit("plain".to_owned()),
+    );
+    plain.login = LaunchLogin::Pinned(crate::ids::LoginName::default());
+
+    let batch = store
+        .begin_agent_launch_batch(
+            &[moved, unresolved, plain],
+            AgentLaunchScope {
+                session_name: "rimz-test".to_owned(),
+                cwd: dir.path().to_path_buf(),
+                branch: Some("main".to_owned()),
+                description: None,
+            },
+        )
+        .expect("begin launch batch");
+    assert_eq!(
+        batch.identities()[0].launch.account_amendment,
+        Some(crate::agents::AccountAmendmentStamp {
+            from: Some("default".parse().unwrap()),
+        })
+    );
+    assert_eq!(
+        batch.identities()[1].launch.account_amendment,
+        Some(crate::agents::AccountAmendmentStamp { from: None })
+    );
+    assert_eq!(batch.identities()[2].launch.account_amendment, None);
+
+    let events = store.read_events().expect("read launch events");
+    let payloads: Vec<serde_json::Value> = events
+        .iter()
+        .map(|event| {
+            let crate::store::event::EventKind::AgentLaunch(payload) = event.kind() else {
+                panic!("agent launch event");
+            };
+            serde_json::to_value(payload).unwrap()
+        })
+        .collect();
+    assert_eq!(payloads.len(), 3, "{payloads:?}");
+    assert_eq!(
+        payloads[0]["account_amendment"],
+        serde_json::json!({"from": "default"})
+    );
+    assert_eq!(payloads[1]["account_amendment"], serde_json::json!({}));
+    assert!(payloads[2].get("account_amendment").is_none());
 }

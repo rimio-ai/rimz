@@ -179,7 +179,7 @@ Repeated outcomes for the same subject and assist kind fold within that subject'
 
 `-n` counts lines after folding, so each line's `×N` includes every matching record, even beyond the limit. `--all` includes held and undelivered attempts and steps that changed nothing. When more remain, the trailer says `… N older assists; rimz stats --assists -n 0 for all` (`1 older assist` in the singular), where `older` counts records outside the printed lines. The printed repeat counts plus `older` equal the filtered record count. Zero shows all retained records across both log generations, not unlimited history.
 
-The header counts each kind's held or failed attempts beside it, with or without `--all`. Delivery-based events count only when delivered, except stall notices and stall nudges, which count once queued and are held only on an error, stall interrupts, which count when the note was typed (`stop_confirmed` or `stop_not_confirmed`) or the interrupt key was pressed (`stopped_not_typed`) with no error and are held on `not_sent` or an error, and auto-approvals, which count when once-allow was pressed (`confirmed` or `unconfirmed`) and are held on `failed`. A stall notice still counts if later withdrawn because its child run ended before delivery. Stops and relaunches use their recorded success flags. Hibernation counts freezes and automatic unloads regardless of reclaimed bytes (including 0-byte unloads on platforms that do not report provider RSS); a deepening step takes effect only when it reclaims more than 0 bytes and adds those bytes to the total. A 0-byte deepening step is neither counted nor held, and appears only with `--all`. Redemption counts require a window reset; GC, temp evictions, and port forwards require no error. Molts, model aliases, tier fallbacks, empty-dir grants, untrusted-cwd fallbacks, resident launches, judge declines, compact commands, room resumes, idle-stop withdrawals, workflow events, and spend rebuilds count as recorded.
+The header counts each kind's held or failed attempts beside it, with or without `--all`. Delivery-based events count only when delivered, except stall notices and stall nudges, which count once queued and are held only on an error, stall interrupts, which count when the note was typed (`stop_confirmed` or `stop_not_confirmed`) or the interrupt key was pressed (`stopped_not_typed`) with no error and are held on `not_sent` or an error, and auto-approvals, which count when once-allow was pressed (`confirmed` or `unconfirmed`) and are held on `failed`. A stall notice still counts if later withdrawn because its child run ended before delivery. Stops and relaunches use their recorded success flags. Hibernation counts freezes and automatic unloads regardless of reclaimed bytes (including 0-byte unloads on platforms that do not report provider RSS); a deepening step takes effect only when it reclaims more than 0 bytes and adds those bytes to the total. A 0-byte deepening step is neither counted nor held, and appears only with `--all`. Redemption counts require a window reset; GC, temp evictions, and port forwards require no error. Molts, model aliases, tier fallbacks, account amendments, empty-dir grants, untrusted-cwd fallbacks, resident launches, judge declines, compact commands, room resumes, idle-stop withdrawals, workflow events, and spend rebuilds count as recorded.
 
 The header categories, in the order they print:
 
@@ -196,6 +196,7 @@ The header categories, in the order they print:
 | `Judge declines:` | `judge_declines` | |
 | `Model aliases:` | `model_aliases` | |
 | `Tier fallback:` | `tier_fallbacks` | |
+| `Account amendment:` | `account_amendments` | |
 | `Port forwards:` | `port_forwards` | |
 | `Laptop links:` | `link_opens` | |
 | `Auto-continue:` | `resumes` | `after 5.1h parked` |
@@ -231,7 +232,7 @@ In the timeline header, `N held` joins the detail. A line's mark names its kind:
 | `⟲` | Room restore after a crash or reboot (`rebirth recovery`), with the agents it brought back. |
 | `♻` | Automatic `rimz gc` sweep: `gc swept` for room scope or `machine gc swept` for machine scope, followed by what it reclaimed and removed, then its workspace and cutoff; `gc failed` carries the error. Temp evictions name the handle, reclaimed bytes, and workspace. `spend rebuilt` names rebuilt UTC days and before/after dollars, then parsed files, pending dates, and kept account-days. |
 
-Stall notices, nudges, and interrupts, auto-approvals, workflow events, model aliases, empty-dir grants, untrusted-cwd fallbacks, port forwards, judge declines, and hibernation lines carry no mark.
+Stall notices, nudges, and interrupts, auto-approvals, workflow events, model aliases, account amendments, empty-dir grants, untrusted-cwd fallbacks, port forwards, judge declines, and hibernation lines carry no mark.
 
 ### Assist JSON
 
@@ -257,6 +258,7 @@ Counts are of assists that took effect, in the order they print. The five `workf
 | `judge_declines` | Fresh judge polarity declines. |
 | `model_aliases` | Catalog-derived model moves. |
 | `tier_fallbacks` | Fresh tier moves. |
+| `account_amendments` | Fresh launches moved to another account by `[throttle] check`. |
 | `redeems`, `resets` | Successful window-reset redemptions, and those whose outcome is `reset`. |
 | `manual_redeems`, `manual_resets` | The user-initiated subset, excluded from the `Auto-redeem:` text row. |
 | `resumes`, `recovered_secs` | Delivered auto-continues, and the time spent parked before those resumes. |
@@ -300,6 +302,7 @@ Every event carries `assist`, its type, and `at`, its time in UTC. A field marke
 | `resident_launch` | Resident launches | `task`, `checkout`, `condition?`, `stopped?`, `handles` |
 | `model_alias` | Model aliases | `kind`, `login`, `alias`, `from`, `to` |
 | `tier_fallback` | Tier fallback | `kind`, `agent_id`, `label?`, `profile`, `tier`, `model`, `used_tier?`, `skipped?`, `unbuildable?` |
+| `account_amendment` | Account amendment | `kind`, `agent_id`, `label?`, `profile?`, `from?`, `to` |
 | `auto_redeem` | Auto-redeem | `kind`, `login?`, `reason`, `request_id`, `credits`, `soonest_expiry?`, `natural_reset?`, `outcome?`, `windows_reset`, `window_resets`, `error?` |
 | `auto_continue` | Auto-continue | `kind`, `agent_id`, `label?`, `park`, `parked_since?`, `delivered`, `message_id` |
 | `auto_compact` | Auto-compact | `kind`, `agent_id`, `label?`, `threshold`, `occupied_tokens?`, `message_id` |
@@ -329,6 +332,8 @@ Every event carries `assist`, its type, and `at`, its time in UTC. A field marke
 `Judge declines: N` counts the `judge_decline` records an older RimZ's table-format workflow runs wrote, one per decline in a run that carried a loop task. The line names the task, profile, reason, checkout, and recorded cost.
 
 `Tier fallback: N` counts one per fresh tier move, whether it passed an unbuildable family, a spent account, or both. Replayed stamps, including a molt without `--harness`, `--model`, or `--effort`, are not counted again. The line names the first pass (`not buildable` or the usage reason); the event retains all usage `skipped` entries and optional `unbuildable` entries with their full build errors.
+
+`Account amendment: N` counts one per amended agent cell moved by `[throttle] check`, written when placement runs (never for unamended launches, failed new-tab or new-pane placements, or verify retries; a same-pane launch runs the hook just before `exec`, so a failed `exec` can still record it). `from` is omitted when the first-pick account was unresolved, and the line renders it as `(unresolved)`.
 
 `Model aliases: N` counts catalog-derived model moves; each event carries the account `login`, the `alias`, and the models it moved `from` and `to`.
 

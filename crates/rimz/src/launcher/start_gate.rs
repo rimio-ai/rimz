@@ -5,7 +5,7 @@ use anyhow::Result;
 use super::{Interaction, Notice, Starter};
 use crate::agents::{AgentState, RoomLoginErr, RoomLoginSet};
 use crate::config::{AccountsConfig, MachineConfig, WorktreeConfig, effective::LaunchAgents};
-use crate::harness::spec::LayoutSpec;
+use crate::harness::spec::{AgentCell, LayoutSpec};
 use crate::harness::throttle::{AccountAmendment, StartRequest, Turn, admit_blocking, check_typed};
 use crate::ids::{AgentKind, FireId, LaneName, LoginName};
 use crate::store::writer::LaunchLogin;
@@ -272,6 +272,47 @@ pub(super) fn run_gate(
             })
         }
     }
+}
+
+pub(super) fn apply_amendment(cell: &mut AgentCell, amendment: &AccountAmendment) {
+    cell.launch.login = Some(amendment.answered.clone());
+    if amendment.asked.as_ref() != Some(&amendment.answered) {
+        cell.launch.account_amendment = Some(crate::agents::AccountAmendmentStamp {
+            from: amendment.asked.clone(),
+        });
+    }
+}
+
+pub(super) fn notify_applied_amendments(
+    layout: &LayoutSpec,
+    interaction: &mut dyn Interaction,
+) -> Result<()> {
+    let mut moves: Vec<(&AgentKind, Option<&LoginName>, LoginName)> = Vec::new();
+    for cell in layout.agent_cells() {
+        let Some(stamp) = cell.launch.account_amendment.as_ref() else {
+            continue;
+        };
+        let to = cell.launch.login.clone().unwrap_or_default();
+        if !moves.iter().any(|(kind, from, dest)| {
+            *kind == &cell.kind && *from == stamp.from.as_ref() && dest == &to
+        }) {
+            moves.push((&cell.kind, stamp.from.as_ref(), to));
+        }
+    }
+    if moves.is_empty() {
+        return Ok(());
+    }
+    let changes = moves
+        .into_iter()
+        .map(|(kind, from, to)| match from {
+            Some(from) => format!("{kind} account {from} → {to}"),
+            None => format!("{kind} account (unresolved) → {to}"),
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    interaction.notice(Notice::Warning(&format!(
+        "rimz: start check moved {changes}"
+    )))
 }
 
 #[cfg(test)]

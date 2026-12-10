@@ -2988,6 +2988,55 @@ fn tier_fallback_has_its_own_assist_category_and_forensic_line() {
 }
 
 #[test]
+fn account_amendment_has_its_own_assist_category_and_forensic_line() {
+    let moved = serde_json::from_value(serde_json::json!({
+        "at": "2026-06-02T12:00:00Z", "assist": "account_amendment",
+        "kind": "claude", "agent_id": "launch_1", "label": "amber",
+        "profile": "lead", "from": "default", "to": "work"
+    }));
+    assert!(moved.is_ok(), "account amendment must decode: {moved:?}");
+    let stats = assists::AssistStats::from_records("all", vec![moved.unwrap()]);
+    assert_eq!(
+        serde_json::to_value(&stats.rollup).unwrap()["account_amendments"],
+        1
+    );
+    let rows = assists::category_rows(&stats.rollup, assists::CategoryMode::Timeline).join("\n");
+    assert!(strip_ansi(&rows).contains("Account amendment: 1"), "{rows}");
+    let zone = jiff::tz::TimeZone::UTC;
+    let line = assists::benefit_line(&stats.events[0], &zone);
+    assert!(
+        line.contains("amber (claude) account default → work"),
+        "{line}"
+    );
+    let forensic = assists::forensic_line(&stats.events[0], &zone);
+    assert!(
+        forensic.contains("profile lead") && forensic.contains("agent launch_1"),
+        "{forensic}"
+    );
+
+    let unresolved = serde_json::from_value(serde_json::json!({
+        "at": "2026-06-02T12:00:01Z", "assist": "account_amendment",
+        "kind": "claude", "agent_id": "launch_2", "to": "default"
+    }))
+    .unwrap();
+    let stats = assists::AssistStats::from_records("all", vec![unresolved]);
+    assert_eq!(stats.rollup.account_amendments, 1);
+    let event_json = serde_json::to_value(&stats.events[0]).unwrap();
+    assert_eq!(event_json["assist"], "account_amendment");
+    assert!(event_json.get("from").is_none(), "{event_json}");
+    let line = assists::benefit_line(&stats.events[0], &zone);
+    assert!(
+        line.contains("claude account (unresolved) → default"),
+        "{line}"
+    );
+    let forensic = assists::forensic_line(&stats.events[0], &zone);
+    assert!(
+        !forensic.contains("profile ") && forensic.contains("agent launch_2"),
+        "{forensic}"
+    );
+}
+
+#[test]
 fn stall_notice_names_child_parent_and_silence_in_stats() {
     let record = serde_json::from_value(serde_json::json!({
         "at": "2026-06-02T12:00:00Z", "assist": "stall_notice",
@@ -3349,6 +3398,7 @@ fn assists_fold_rolls_up_benefit_and_keeps_failed_attempts_forensics() {
             empty_dir_grants: 0,
             untrusted_cwd_fallbacks: 0,
             tier_fallbacks: 0,
+            account_amendments: 0,
             redeems: 1,
             resets: 1,
             manual_redeems: 0,

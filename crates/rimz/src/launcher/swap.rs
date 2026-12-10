@@ -632,6 +632,7 @@ pub fn relaunch_request(
         profile_scope: agent.profile_scope,
         login: fresh_identity.map_or(login, |identity| identity.launch.login.clone()),
         tier: posture.launch.tier.clone(),
+        account_amendment: None,
         role: agent.role.clone(),
         team: agent.team.clone(),
         loop_task: agent.loop_task.clone(),

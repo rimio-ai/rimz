@@ -782,6 +782,7 @@ pub fn prepare_layout(
         mut layout,
         team_name,
     } = resolved;
+    start_gate::notify_applied_amendments(&layout, interaction)?;
     let pick_session = args.launch.selection == Selection::Picker;
     if pick_session {
         validate_picker(&layout, team_name.as_deref())?;
