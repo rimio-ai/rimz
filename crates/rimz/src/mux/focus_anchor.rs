@@ -469,7 +469,7 @@ fn request_action_if_current_with_client_sample(
     Ok(nonce)
 }
 
-pub(super) fn dispatch_action(
+fn dispatch_action(
     backend: &dyn MuxBackend,
     runtime: &RuntimePaths,
     session_name: &str,
@@ -601,6 +601,24 @@ pub fn execute_action(
     session_name: &str,
     pane_id: PaneId,
 ) -> Result<(), FocusActionError> {
+    execute_action_with(
+        backend,
+        runtime,
+        session_name,
+        &pane_id,
+        FocusDispatchRetries::default(),
+        || {},
+    )
+}
+
+pub(super) fn execute_action_with(
+    backend: &dyn MuxBackend,
+    runtime: &RuntimePaths,
+    session_name: &str,
+    pane_id: &PaneId,
+    retries: FocusDispatchRetries,
+    before_dispatch: impl FnOnce(),
+) -> Result<(), FocusActionError> {
     let nonce = request_action(
         backend,
         runtime,
@@ -616,14 +634,8 @@ pub fn execute_action(
             order: None,
         },
     )?;
-    if dispatch_action(
-        backend,
-        runtime,
-        session_name,
-        &pane_id,
-        nonce,
-        FocusDispatchRetries::default(),
-    )? {
+    before_dispatch();
+    if dispatch_action(backend, runtime, session_name, pane_id, nonce, retries)? {
         Ok(())
     } else {
         Err(FocusActionError::Superseded)

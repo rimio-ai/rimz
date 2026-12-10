@@ -2416,36 +2416,18 @@ pub(super) fn execute_focus_restoration(
     tab_position: Option<u64>,
     retries: crate::mux::focus_anchor::FocusDispatchRetries,
 ) -> std::result::Result<(), crate::mux::focus_anchor::FocusActionError> {
-    let nonce = crate::mux::focus_anchor::request_action(
-        backend,
-        runtime,
-        session_name,
-        crate::mux::focus_anchor::FocusActionRequest {
-            pane_id: pane.clone(),
-            source_pane: None,
-            origin: crate::mux::focus_anchor::FocusOrigin::User,
-            input_at_ms: None,
-            repair_generation: None,
-            expected_pre_action: None,
-            placement: None,
-            order: None,
-        },
-    )?;
-    if let Some(tab_position) = tab_position {
-        let _ = backend.go_to_tab_position(session_name, tab_position);
-    }
-    if crate::mux::focus_anchor::dispatch_action(
+    crate::mux::focus_anchor::execute_action_with(
         backend,
         runtime,
         session_name,
         pane,
-        nonce,
         retries,
-    )? {
-        Ok(())
-    } else {
-        Err(crate::mux::focus_anchor::FocusActionError::Superseded)
-    }
+        || {
+            if let Some(tab_position) = tab_position {
+                let _ = backend.go_to_tab_position(session_name, tab_position);
+            }
+        },
+    )
 }
 
 #[cfg(test)]
