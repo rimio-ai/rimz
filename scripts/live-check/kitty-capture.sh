@@ -13,11 +13,14 @@
 # <root>/tmp/kitty.raw and prints two tallies: each distinct graphics command with ids and
 # positions masked, then the number of transmits per image id. On Zellij, set
 # KITTY_CAPTURE_CTL to a FIFO path to drive the attached client mid-capture (`resize <cols>
-# <rows>`, `keys <hex>`, `mark <label>`, `quit`). No room client is reattached afterwards.
+# <rows>`, `keys <hex>`, `mark <label>`, `quit`). KITTY_CAPTURE_COLS and KITTY_CAPTURE_ROWS
+# size the attached client on both backends (default 200x50, the room client's size). No room
+# client is reattached afterwards.
 set -eu
 
 [ "$#" -ge 1 ] || { sed -n '3,4p' "$0" >&2; exit 2; }
 root=$1 seconds=${2:-30}
+cols=${KITTY_CAPTURE_COLS:-200} rows=${KITTY_CAPTURE_ROWS:-50}
 xtask=${XTASK:-target/debug/xtask}
 mux=$(jq -r .mux "$root/room.json")
 session=$(jq -r .session "$root/room.json")
@@ -43,7 +46,8 @@ tmux)
     # xtask sandbox in turns timeout's expected exit 124 into exit 1, so judge the recording by
     # its file instead.
     "$xtask" sandbox in "$root" -- sh -c "TERMINFO='$root/tmp/terminfo' TERM=xterm-kitty \
-        timeout $seconds script -qfec 'tmux -S $socket attach -t $session' '$raw'" \
+        timeout $seconds script -qfec \
+        'stty cols $cols rows $rows; exec tmux -S $socket attach -t $session' '$raw'" \
         < /dev/null > /dev/null 2>&1 || true
     ;;
 zellij)
@@ -54,8 +58,8 @@ zellij)
     "$xtask" sandbox in "$root" -- env \
         TERMINFO="$root/tmp/terminfo" \
         TERM=xterm-kitty \
-        KITTY_CAPTURE_COLS="${KITTY_CAPTURE_COLS:-200}" \
-        KITTY_CAPTURE_ROWS="${KITTY_CAPTURE_ROWS:-50}" \
+        KITTY_CAPTURE_COLS="$cols" \
+        KITTY_CAPTURE_ROWS="$rows" \
         KITTY_CAPTURE_CELL_W="${KITTY_CAPTURE_CELL_W:-10}" \
         KITTY_CAPTURE_CELL_H="${KITTY_CAPTURE_CELL_H:-20}" \
         KITTY_CAPTURE_CTL="${KITTY_CAPTURE_CTL:-}" \
