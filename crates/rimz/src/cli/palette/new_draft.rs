@@ -395,7 +395,7 @@ pub(super) struct DraftSummary {
     pub(super) effective_provider: String,
     pub(super) harness: Option<String>,
     pub(super) effort_status: EffortAuthority,
-    pub(super) explicit_effort: Option<String>,
+    pub(super) effort: Option<String>,
     pub(super) effective_effort: Option<String>,
     pub(super) baseline_effort: Option<String>,
     pub(super) supports_fast: bool,
@@ -641,7 +641,7 @@ fn pending_block(pending: Pending) -> DraftBlock {
     DraftBlock::Pending { hint }
 }
 
-fn has_extra_flag(extras: &[String], flag: &str) -> bool {
+pub(super) fn has_extra_flag(extras: &[String], flag: &str) -> bool {
     extras.iter().any(|tok| {
         tok == flag
             || tok
@@ -1467,7 +1467,7 @@ fn project_form_and_strip(
         effective_provider,
         harness: fields.harness.clone(),
         effort_status: effort.status,
-        explicit_effort: fields.effort.clone(),
+        effort: fields.effort.clone(),
         effective_effort,
         baseline_effort: effort.baseline,
         supports_fast,

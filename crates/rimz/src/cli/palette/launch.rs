@@ -621,27 +621,18 @@ pub(super) fn recent_model_aliases<'a>(
 }
 
 pub(super) fn recent_entry_id(key: &CombinationKey) -> String {
-    #[derive(serde::Serialize)]
-    struct LabelledKey<'a> {
-        profile: &'a str,
-        model: Option<&'a str>,
-        tier: Option<String>,
-        harness: Option<&'a str>,
-        effort: Option<&'a str>,
-        fast: Option<bool>,
-        mode: Option<String>,
-    }
-    let labelled = LabelledKey {
-        profile: key.profile(),
-        model: key.model(),
-        tier: key.tier().map(|t| t.to_string()),
-        harness: key.harness(),
-        effort: key.effort(),
-        fast: key.fast(),
-        mode: key.mode().map(|m| format!("{m:?}")),
-    };
-    let encoded = serde_json::to_string(&labelled).unwrap_or_else(|_| key.display_text());
-    format!("recent:{encoded}")
+    format!(
+        "recent:{:?}",
+        (
+            key.profile(),
+            key.model(),
+            key.tier().map(|tier| tier.to_string()),
+            key.harness(),
+            key.effort(),
+            key.fast(),
+            key.mode(),
+        )
+    )
 }
 
 /// What the `+` mode reads once when launch inputs are ready.
@@ -731,8 +722,6 @@ pub(super) enum Place {
 
 pub(super) fn opener_place(setup: &LaunchSetup, current: Option<&Path>) -> PlaceOption {
     let trees = setup.trees.as_deref().unwrap_or_default();
-    // A tree's marker keeps its configured `dir` unresolved (`<root>/../<root>-worktrees/NAME`),
-    // while a card names the same checkout normalized.
     match current.filter(|path| !same_path(path, &setup.root)) {
         None => PlaceOption {
             place: Place::Root,

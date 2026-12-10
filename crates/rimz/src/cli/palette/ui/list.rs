@@ -274,19 +274,15 @@ fn build_new_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<List
     let Some(setup) = state.launch_setup() else {
         return Vec::new();
     };
-    let has_any_stats = entries.iter().any(|entry| match entry.new_row {
-        Some(NewRowRef::Pin(idx)) => setup
-            .history
-            .pins
-            .get(idx)
-            .is_some_and(|row| row.stats.is_some()),
-        Some(NewRowRef::Recent(idx)) => setup
-            .history
-            .recents
-            .get(idx)
-            .is_some_and(|row| row.stats.is_some()),
-        _ => false,
-    });
+    let history_row = |row_ref: NewRowRef| match row_ref {
+        NewRowRef::Pin(idx) => setup.history.pins.get(idx),
+        NewRowRef::Recent(idx) => setup.history.recents.get(idx),
+        NewRowRef::Profile(_) => None,
+    };
+    let has_any_stats = entries
+        .iter()
+        .filter_map(|entry| history_row(entry.new_row?))
+        .any(|row| row.stats.is_some());
 
     enum Section {
         Recent,
@@ -296,31 +292,8 @@ fn build_new_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<List
     let mut active_section: Option<(Section, usize)> = None;
     for (entry_idx, entry) in entries.iter().enumerate() {
         let (section, row) = match entry.new_row {
-            Some(NewRowRef::Pin(idx)) => {
-                let Some(row) = setup.history.pins.get(idx) else {
-                    continue;
-                };
-                let Some(profile) = setup.profile(row.key.profile()) else {
-                    continue;
-                };
-                let Some(display) = entry.recent_display.as_ref() else {
-                    continue;
-                };
-                (
-                    Section::Recent,
-                    ListRow::Recent {
-                        entry_idx,
-                        row,
-                        profile,
-                        display,
-                        now: setup.now,
-                        has_any_stats,
-                        highlight: entry.highlight.as_ref(),
-                    },
-                )
-            }
-            Some(NewRowRef::Recent(idx)) => {
-                let Some(row) = setup.history.recents.get(idx) else {
+            Some(row_ref @ (NewRowRef::Pin(_) | NewRowRef::Recent(_))) => {
+                let Some(row) = history_row(row_ref) else {
                     continue;
                 };
                 let Some(profile) = setup.profile(row.key.profile()) else {
