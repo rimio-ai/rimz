@@ -32,10 +32,10 @@ use crate::mux::{
     CommandSpec, CompanionAppendErr, CompanionPaneAppend, DaemonView, MuxBackend, MuxErr,
     PaneCapture, PaneListOptions, PaneListing, ReconcileAddErr, ReconcileAddOutcome, ReconcilePane,
     ReconcilePaneRole, ReconcileScope, Result, ResumeTab, ResumeTabShape, ResumeTabUnconfirmed,
-    SessionHealth, SessionLiveness, SessionOptions, SidebarLiveness, SidebarLivenessSource,
-    SidebarPaneOptions, SidebarRecovery, SplitDirection, SplitPaneOptions, SplitPlacement,
-    SplitTarget, TabOptions, ViewSidebars, confirm_resume_tab_shapes, ensure_pane_backend,
-    execute_close_plan, execute_reconcile_plan, group_reconcile_panes, memoized_version,
+    SessionHealth, SessionLiveness, SidebarLiveness, SidebarLivenessSource, SidebarPaneOptions,
+    SidebarRecovery, SplitDirection, SplitPaneOptions, SplitPlacement, SplitTarget, TabOptions,
+    ViewSidebars, confirm_resume_tab_shapes, ensure_pane_backend, execute_close_plan,
+    execute_reconcile_plan, group_reconcile_panes, memoized_version,
 };
 use crate::pane::keys::{BRACKET_PASTE_CLOSE, BRACKET_PASTE_OPEN, NamedKey, paste_payload};
 use serde::Deserialize;
@@ -1066,13 +1066,6 @@ impl MuxBackend for ZellijBackend {
         MuxName::Zellij
     }
 
-    fn ensure_session(&self, _opts: &SessionOptions) -> Result<()> {
-        // Zellij creates sessions lazily, and `open_sidebar` owns first birth
-        // by rendering the session from a layout (Zellij applies a layout only
-        // at session creation). There is nothing to pre-create here.
-        Ok(())
-    }
-
     fn attach_command(&self, name: &str, config: &crate::config::MultiplexerConfig) -> CommandSpec {
         self.cmd()
             .without_mux_context()
@@ -1466,11 +1459,6 @@ impl MuxBackend for ZellijBackend {
                 "decrease"
             },
         )
-    }
-
-    fn record_sidebar_width_default(&self, _session: &str, _cols: u16) -> Result<()> {
-        // Zellij birth layouts read the room-runtime override when generated.
-        Ok(())
     }
 
     fn require_pane_in_session(&self, pane: &PaneId, session: &str) -> Result<()> {

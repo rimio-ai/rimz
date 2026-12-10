@@ -1191,7 +1191,9 @@ pub trait MuxBackend: Send + Sync {
     }
 
     fn name(&self) -> MuxName;
-    fn ensure_session(&self, opts: &SessionOptions) -> Result<()>;
+    fn ensure_session(&self, _opts: &SessionOptions) -> Result<()> {
+        Ok(())
+    }
     /// Attach to a live session with the configured client options, without creating a missing one.
     fn attach_command(&self, name: &str, config: &crate::config::MultiplexerConfig) -> CommandSpec;
     /// Whether this backend version can drop or refuse a freshly attaching client.
@@ -1322,7 +1324,9 @@ pub trait MuxBackend: Send + Sync {
     ) -> Result<()>;
     /// Record the absolute target inherited by sidebars born later in the
     /// session. Zellij layouts read the room override directly.
-    fn record_sidebar_width_default(&self, session: &str, cols: u16) -> Result<()>;
+    fn record_sidebar_width_default(&self, _session: &str, _cols: u16) -> Result<()> {
+        Ok(())
+    }
     /// Apply a resolved room keymap; Zellij installs it through its plugin.
     fn apply_room_keymap(
         &self,
