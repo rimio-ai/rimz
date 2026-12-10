@@ -119,7 +119,6 @@ impl TmuxPresenceState {
             ControlLine::Nudge
             | ControlLine::WindowAdded
             | ControlLine::ClientSessionChanged { .. } => (vec![PresenceTransition::Nudge], None),
-            ControlLine::Ignore => (Vec::new(), None),
         }
     }
 
