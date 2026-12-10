@@ -705,3 +705,56 @@ fn kindless_inheriting_subagent_widening_capabilities_holds_pack_update() {
     assert!(accepted.status.success(), "{accepted:?}");
     assert_eq!(fixture.record()["sources"][0]["commit"], updated);
 }
+
+#[test]
+fn yolo_group_auto_approve_shows_both_modes_and_moving_to_yolo_holds_update() {
+    let fixture = Fixture::new();
+    let path = fixture.crew.join("agents/kiro_worker.md");
+    write(
+        &path,
+        "---\ndescription: Kiro worker\nharness: kiro\nmode: auto\n---\n",
+    );
+    publish(&fixture.crew);
+    install(&fixture, "crew");
+
+    // Moving auto -> auto-approve on a Yolo-group kind widens to Yolo transport and displays both
+    // the transport and recorded modes.
+    write(
+        &path,
+        "---\ndescription: Kiro worker\nharness: kiro\nmode: auto-approve\n---\n",
+    );
+    let aa_commit = publish(&fixture.crew);
+    let held_aa = fixture.run(&["packs", "update", "crew"]);
+    assert_eq!(held_aa.status.code(), Some(1), "{held_aa:?}");
+    let stdout_aa = String::from_utf8_lossy(&held_aa.stdout);
+    assert!(
+        stdout_aa.contains("kiro_worker (agents)")
+            && stdout_aa.contains("mode: yolo (recorded auto-approve) [widened]")
+            && stdout_aa.contains("Held crew: kiro_worker: mode."),
+        "auto -> auto-approve on kiro must display both modes and hold: {stdout_aa}"
+    );
+    let accepted_aa = fixture.run(&["packs", "update", "crew", "--yes"]);
+    assert!(accepted_aa.status.success(), "{accepted_aa:?}");
+    assert_eq!(fixture.record()["sources"][0]["commit"], aa_commit);
+
+    // Moving auto-approve -> yolo on a Yolo-group kind widens the recorded child ceiling and must
+    // hold again.
+    write(
+        &path,
+        "---\ndescription: Kiro worker\nharness: kiro\nmode: yolo\n---\n",
+    );
+    let yolo_commit = publish(&fixture.crew);
+    let held_yolo = fixture.run(&["packs", "update", "crew"]);
+    assert_eq!(held_yolo.status.code(), Some(1), "{held_yolo:?}");
+    let stdout_yolo = String::from_utf8_lossy(&held_yolo.stdout);
+    assert!(
+        stdout_yolo.contains("kiro_worker (agents)")
+            && stdout_yolo.contains("mode: yolo [widened]")
+            && stdout_yolo.contains("Held crew: kiro_worker: mode."),
+        "auto-approve -> yolo on kiro must hold as a recorded-mode widening: {stdout_yolo}"
+    );
+    assert_eq!(fixture.record()["sources"][0]["commit"], aa_commit);
+    let accepted_yolo = fixture.run(&["packs", "update", "crew", "--yes"]);
+    assert!(accepted_yolo.status.success(), "{accepted_yolo:?}");
+    assert_eq!(fixture.record()["sources"][0]["commit"], yolo_commit);
+}

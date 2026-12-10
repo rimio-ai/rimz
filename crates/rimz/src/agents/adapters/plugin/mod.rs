@@ -429,6 +429,11 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
                     auto: leak_strings(&launch.permission_args.auto),
                     yolo: leak_strings(&launch.permission_args.yolo),
                     plan: leak_strings(&launch.permission_args.plan),
+                    auto_approve: if launch.permission_args.yolo.is_empty() {
+                        super::AutoApproveSupport::Unsupported
+                    } else {
+                        super::AutoApproveSupport::RunsAsYolo
+                    },
                     ..LaunchPermissionArgs::EMPTY
                 },
                 max_turn_flag: None,

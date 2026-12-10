@@ -127,7 +127,8 @@ static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
         },
         // `DSH_PERMISSION_MODE` is read on fresh launches; dsh ignores it when resuming a session
         // that already recorded permission planes. `auto` is reserved and refused by dsh, so Auto
-        // downgrades to Ask (`workspace-write`). No default keeps `~/.dsh-tui/permission.json`.
+        // downgrades to Ask (`workspace-write`), while AutoApprove uses Yolo (`danger-full-access`)
+        // and records AutoApprove. No default keeps `~/.dsh-tui/permission.json`.
         permission: LaunchPermissionArgs {
             env: Some(PermissionEnv {
                 key: "DSH_PERMISSION_MODE",
@@ -143,6 +144,7 @@ static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
                 PermissionMode::Ask,
                 PermissionMode::Yolo,
             ],
+            auto_approve: super::AutoApproveSupport::RunsAsYolo,
             ..LaunchPermissionArgs::EMPTY
         },
         // Built-in `dsh-compaction-basic` ships with `auto: true`, `thresholdRatio: 0.8`,

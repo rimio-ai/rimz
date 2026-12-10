@@ -3906,7 +3906,41 @@ fn auto_approve_mode_replays_through_bare_and_profile_resume_and_remaps_ineligib
             .permission_args(Auto)
     );
 
-    // Ineligible Codex bare resume maps AutoApprove to Auto.
+    // Yolo-group kinds replay AutoApprove as recorded AutoApprove with Yolo argv.
+    let group_actual: Vec<_> = ["pi", "opencode", "kiro", "deepseek"]
+        .into_iter()
+        .map(|kind| {
+            let agent_kind = AgentKind::new_unchecked(kind);
+            let bare = resolve_posture(
+                PostureRequest {
+                    record: None,
+                    profile: None,
+                    kind: &agent_kind,
+                    stamped_mode: Some(AutoApprove),
+                    stamped_tier: None,
+                },
+                &empty,
+                None,
+            );
+            let expected_args = crate::agents::find_definition(kind)
+                .unwrap()
+                .spec()
+                .launch
+                .permission_args(PermissionMode::Yolo);
+            (kind, bare.launch.mode, bare.launch.args == expected_args)
+        })
+        .collect();
+    assert_eq!(
+        group_actual,
+        [
+            ("pi", Some(AutoApprove), true),
+            ("opencode", Some(AutoApprove), true),
+            ("kiro", Some(AutoApprove), true),
+            ("deepseek", Some(AutoApprove), true),
+        ]
+    );
+
+    // Unsupported Codex bare resume maps AutoApprove to Auto.
     let bare_codex = resolve_posture(
         PostureRequest {
             record: None,

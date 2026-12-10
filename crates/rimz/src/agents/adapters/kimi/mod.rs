@@ -156,6 +156,7 @@ static KIMI_DESCRIPTOR: AgentSpec = AgentSpec {
             auto: &["--auto"],
             yolo: &["--yolo"],
             plan: &["--plan"],
+            auto_approve: super::AutoApproveSupport::RunsAsYolo,
             ..super::LaunchPermissionArgs::EMPTY
         },
         max_turn_flag: None,

@@ -20,6 +20,7 @@ mod tests;
 pub struct EffectiveGrants {
     pub kind: AgentKind,
     pub mode: PermissionMode,
+    pub recorded_mode: PermissionMode,
     pub isolation: Isolation,
     pub tools: Option<BTreeMap<String, BTreeSet<String>>>,
     pub allowed_tools: BTreeSet<String>,
@@ -43,6 +44,7 @@ impl EffectiveGrants {
         Self {
             kind: kind.clone(),
             mode: PermissionMode::Ask,
+            recorded_mode: PermissionMode::Ask,
             isolation: machine,
             tools: None,
             allowed_tools: BTreeSet::new(),
@@ -50,11 +52,16 @@ impl EffectiveGrants {
     }
 
     fn of(profile: &ResolvedProfile, machine: Isolation) -> Self {
+        let permission = LaunchPermissionArgs::of_kind(&profile.kind);
+        let resolved = permission.resolve_mode(profile.launch.mode);
+        let mode = resolved
+            .map(|mode| permission.transport_mode(mode))
+            .unwrap_or(PermissionMode::Ask);
+        let recorded_mode = resolved.unwrap_or(PermissionMode::Ask);
         Self {
             kind: profile.kind.clone(),
-            mode: LaunchPermissionArgs::of_kind(&profile.kind)
-                .resolve_mode(profile.launch.mode)
-                .unwrap_or(PermissionMode::Ask),
+            mode,
+            recorded_mode,
             isolation: profile.isolation_default.unwrap_or(machine),
             tools: profile.tools.as_ref().map(|tools| {
                 // Beside `skills: []`, a grant's `Skill` reaches only RimZ's skills, which
@@ -97,7 +104,11 @@ impl EffectiveGrants {
             _ => false,
         };
         [
-            ("mode", self.mode.rank() > previous.mode.rank()),
+            (
+                "mode",
+                self.mode.rank() > previous.mode.rank()
+                    || self.recorded_mode.rank() > previous.recorded_mode.rank(),
+            ),
             ("isolation", self.isolation < previous.isolation),
             ("tools", tools),
             (
@@ -116,12 +127,16 @@ impl EffectiveGrants {
             return Self::unset(machine, &AgentKind::new_unchecked("inherit"));
         };
         let mut mode = first.mode;
+        let mut recorded_mode = first.recorded_mode;
         let mut isolation = first.isolation;
         let mut tools = first.tools;
         let mut allowed_tools = first.allowed_tools;
         for next in grants {
             if next.mode.rank() > mode.rank() {
                 mode = next.mode;
+            }
+            if next.recorded_mode.rank() > recorded_mode.rank() {
+                recorded_mode = next.recorded_mode;
             }
             if next.isolation < isolation {
                 isolation = next.isolation;
@@ -148,6 +163,7 @@ impl EffectiveGrants {
         Self {
             kind: AgentKind::new_unchecked("inherit"),
             mode,
+            recorded_mode,
             isolation,
             tools,
             allowed_tools,

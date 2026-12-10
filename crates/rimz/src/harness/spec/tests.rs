@@ -5454,12 +5454,28 @@ fn auto_approve_virtual_cells_parse_and_respect_adapter_support() {
     assert_eq!(claude_fast.launch.mode, Some(PermissionMode::AutoApprove));
     assert_eq!(claude_fast.launch.fast, Some(true));
 
-    for spec in [
-        "codex-auto-approve",
-        "opencode-auto-approve",
-        "pi-auto-approve",
-        "deepseek-auto-approve",
-        "agy-auto-approve",
+    for (spec, expected_args) in [
+        (
+            "codex-auto-approve",
+            crate::agents::find_definition("codex")
+                .unwrap()
+                .spec()
+                .launch
+                .permission_args(PermissionMode::Auto),
+        ),
+        ("opencode-auto-approve", vec!["--auto".to_owned()]),
+        ("pi-auto-approve", Vec::new()),
+        ("deepseek-auto-approve", Vec::new()),
+        (
+            "agy-auto-approve",
+            crate::agents::find_definition("antigravity")
+                .unwrap()
+                .spec()
+                .launch
+                .permission_args(PermissionMode::Auto),
+        ),
+        ("kiro-auto-approve", vec!["--trust-all-tools".to_owned()]),
+        ("hermes-auto-approve", vec!["--yolo".to_owned()]),
     ] {
         for suffix in ["", "-fast"] {
             let layout =
@@ -5471,15 +5487,13 @@ fn auto_approve_virtual_cells_parse_and_respect_adapter_support() {
                 Some(PermissionMode::AutoApprove),
                 "{spec}{suffix}"
             );
+            if suffix.is_empty() {
+                assert_eq!(cell.args, expected_args, "{spec}");
+            }
         }
     }
 
-    for spec in [
-        "amp-auto-approve",
-        "kiro-auto-approve",
-        "hermes-auto-approve",
-        "minimax-auto-approve",
-    ] {
+    for spec in ["amp-auto-approve", "minimax-auto-approve"] {
         for suffix in ["", "-fast"] {
             let layout =
                 parse_layout_spec(&format!("{spec}{suffix}"), &no_profiles(), &no_commands());

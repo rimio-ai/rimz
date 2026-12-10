@@ -175,6 +175,7 @@ static PI_DESCRIPTOR: AgentSpec = AgentSpec {
         permission: super::LaunchPermissionArgs {
             default: Some(crate::agents::PermissionMode::Auto),
             mapped_modes: [crate::agents::PermissionMode::Yolo; 4],
+            auto_approve: super::AutoApproveSupport::RunsAsYolo,
             ..super::LaunchPermissionArgs::EMPTY
         },
         max_turn_flag: None,

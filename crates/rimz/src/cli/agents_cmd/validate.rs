@@ -249,6 +249,30 @@ fn warnings(loaded: &LoadedDefinitions, machine: Isolation) -> Vec<Warning> {
                 .to_string(),
             });
         }
+        if !(profile.kind_base && row.namespace == "subagents")
+            && profile.mode == Some(rimz::agents::PermissionMode::AutoApprove)
+        {
+            let permission = adapter.spec().launch.permission;
+            let message = match permission
+                .resolve_mode(profile.mode)
+                .map(|mode| permission.transport_mode(mode))
+            {
+                Some(rimz::agents::PermissionMode::Yolo) => {
+                    Some(format!("auto-approve runs as yolo on {}", row.kind))
+                }
+                Some(rimz::agents::PermissionMode::Auto) => Some(format!(
+                    "{} stays on auto under auto-approve; permission prompts can stall an unattended seat",
+                    row.kind
+                )),
+                _ => None,
+            };
+            if let Some(message) = message {
+                warnings.push(Warning {
+                    path: row.source.clone(),
+                    message,
+                });
+            }
+        }
     }
     warnings
 }

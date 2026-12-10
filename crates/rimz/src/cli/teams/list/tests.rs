@@ -43,6 +43,48 @@ fn role_mode_reports_show_kind_defaults_and_mappings_even_with_invalid_peers() {
 }
 
 #[test]
+fn role_mode_reports_show_yolo_transport_for_auto_approve_group_kinds() {
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
+    for (kind, mode_label) in [
+        ("claude", "auto-approve"),
+        ("pi", "yolo"),
+        ("opencode", "yolo"),
+        ("kiro", "yolo"),
+        ("deepseek", "yolo"),
+        ("codex", "auto"),
+        ("droid", "auto"),
+    ] {
+        for broken in [false, true] {
+            let profiles: ProfilesConfig = serde_json::from_value(serde_json::json!({
+                "worker": {"agent": kind, "mode": "auto-approve"}
+            }))
+            .unwrap();
+            let mut team: Team =
+                toml::from_str("leader = 'lead'\nroles = [{role = 'lead', profile = 'worker'}]")
+                    .unwrap();
+            if broken {
+                let mut ghost = team.roles[0].clone();
+                ghost.role = "ghost".into();
+                ghost.profile = "missing".into();
+                team.roles.push(ghost);
+            }
+            let report = definition_report(
+                "pair",
+                &team,
+                &profiles,
+                &CommandsConfig::default(),
+                None,
+                Vec::new(),
+            );
+            actual.push((kind, broken, report.roles[0].mode.clone()));
+            expected.push((kind, broken, Some(mode_label.to_owned())));
+        }
+    }
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn keep_warm_reports_use_resolved_role_over_team_fields() {
     let team: Team = toml::from_str("keep-warm = {max = '6h', while = 'team.stage!=Done'}\nleader = 'lead'\nroles = [{role = 'lead', profile = 'claude'}, {role = 'helper', profile = 'claude', keep-warm = {max = 'off'}}, {role = 'cold', profile = 'claude', keep-warm = 'off'}]").unwrap();
     let report = definition_report(

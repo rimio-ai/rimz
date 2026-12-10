@@ -139,6 +139,7 @@ static COPILOT_DESCRIPTOR: AgentSpec = AgentSpec {
             auto: &["--autopilot"],
             yolo: &["--allow-all"],
             plan: &["--plan"],
+            auto_approve: super::AutoApproveSupport::RunsAsYolo,
             ..super::LaunchPermissionArgs::EMPTY
         },
         max_turn_flag: None,

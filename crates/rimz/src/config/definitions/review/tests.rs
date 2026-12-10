@@ -564,13 +564,64 @@ fn widening_ranks_auto_approve_between_auto_and_yolo() {
     assert!(auto.widened_from(&auto_approve).is_empty());
     assert!(auto_approve.widened_from(&yolo).is_empty());
 
-    // On an ineligible kind (Codex), mode: auto-approve maps to Auto and does not widen Auto.
-    let mut codex_auto = profile(Some(Auto), None, None, &[]);
-    codex_auto.agent = "codex".into();
-    let mut codex_aa = profile(Some(AutoApprove), None, None, &[]);
-    codex_aa.agent = "codex".into();
-    let g_auto = grants(codex_auto, Host);
-    let g_aa = grants(codex_aa, Host);
-    assert_eq!(g_aa.mode, Auto);
-    assert!(g_aa.widened_from(&g_auto).is_empty());
+    // On an unsupported kind (Codex, Droid), mode: auto-approve maps to Auto and does not widen
+    // Auto.
+    for kind in ["codex", "droid"] {
+        let mut kind_auto = profile(Some(Auto), None, None, &[]);
+        kind_auto.agent = kind.into();
+        let mut kind_aa = profile(Some(AutoApprove), None, None, &[]);
+        kind_aa.agent = kind.into();
+        let g_auto = grants(kind_auto, Host);
+        let g_aa = grants(kind_aa, Host);
+        assert_eq!(g_aa.mode, Auto, "{kind}");
+        assert!(g_aa.widened_from(&g_auto).is_empty(), "{kind}");
+    }
+
+    // On Yolo-group kinds, EffectiveGrants tracks both transport (Yolo) and recorded mode
+    // (AutoApprove): Auto -> AutoApprove widens to Yolo transport, and AutoApprove -> Yolo widens
+    // the recorded child-ceiling grant.
+    let group_actual: Vec<_> = ["opencode", "kiro", "deepseek", "omp"]
+        .into_iter()
+        .map(|kind| {
+            let mut p_auto = profile(Some(Auto), None, None, &[]);
+            p_auto.agent = kind.into();
+            let mut p_aa = profile(Some(AutoApprove), None, None, &[]);
+            p_aa.agent = kind.into();
+            let mut p_yolo = profile(Some(Yolo), None, None, &[]);
+            p_yolo.agent = kind.into();
+            let g_auto = grants(p_auto, Host);
+            let g_aa = grants(p_aa, Host);
+            let g_yolo = grants(p_yolo, Host);
+            (
+                kind,
+                g_aa.mode,
+                g_aa.recorded_mode,
+                g_aa.widened_from(&g_auto),
+                g_yolo.widened_from(&g_aa),
+                g_aa.widened_from(&g_yolo),
+            )
+        })
+        .collect();
+    let group_expected: Vec<_> = ["opencode", "kiro", "deepseek", "omp"]
+        .into_iter()
+        .map(|kind| (kind, Yolo, AutoApprove, vec!["mode"], vec!["mode"], vec![]))
+        .collect();
+    assert_eq!(group_actual, group_expected);
+
+    // Pi maps Auto to Yolo while AutoApprove records AutoApprove with Yolo transport, so
+    // AutoApprove -> Yolo widens the recorded ceiling while Auto -> AutoApprove does not widen.
+    let mut pi_auto = profile(Some(Auto), None, None, &[]);
+    pi_auto.agent = "pi".into();
+    let mut pi_aa = profile(Some(AutoApprove), None, None, &[]);
+    pi_aa.agent = "pi".into();
+    let mut pi_yolo = profile(Some(Yolo), None, None, &[]);
+    pi_yolo.agent = "pi".into();
+    let g_pi_auto = grants(pi_auto, Host);
+    let g_pi_aa = grants(pi_aa, Host);
+    let g_pi_yolo = grants(pi_yolo, Host);
+    assert_eq!(g_pi_aa.mode, Yolo);
+    assert_eq!(g_pi_aa.recorded_mode, AutoApprove);
+    assert!(g_pi_aa.widened_from(&g_pi_auto).is_empty());
+    assert_eq!(g_pi_yolo.widened_from(&g_pi_aa), ["mode"]);
+    assert!(g_pi_aa.widened_from(&g_pi_yolo).is_empty());
 }

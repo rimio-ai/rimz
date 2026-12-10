@@ -8911,7 +8911,7 @@ fn auto_approve_child_ceiling_enforces_rank_between_auto_and_yolo() {
 
 #[test]
 fn auto_approve_launch_keeps_claude_and_warns_ineligible_kinds() {
-    use PermissionMode::{Ask, Auto, AutoApprove, Yolo};
+    use PermissionMode::{Auto, AutoApprove, Yolo};
 
     let dir = tempfile::tempdir().unwrap();
     let mut machine = MachineConfig::default();
@@ -8946,14 +8946,13 @@ fn auto_approve_launch_keeps_claude_and_warns_ineligible_kinds() {
         "Claude should not emit remap warning: {warnings:?}"
     );
 
-    // Ineligible kinds remap to Auto's resolution and emit the manual warning with reason.
-    for (kind, expected_mode) in [
-        ("codex", Auto),
-        ("deepseek", Ask),
-        ("pi", Yolo),
-        ("antigravity", Auto),
-        ("grok", Auto),
-    ] {
+    // Yolo-group kinds record AutoApprove, render Yolo argv, and emit the runs-as-yolo notice.
+    let group_actual: Vec<_> = [
+        "pi", "omp", "opencode", "deepseek", "copilot", "qwen", "qoder", "kimi", "hermes", "muse",
+        "kiro",
+    ]
+    .into_iter()
+    .map(|kind| {
         let mut req = supervised_request(kind, "work");
         req.permission_mode = Some(AutoApprove);
         let (planned, warnings) = SupervisedPlan {
@@ -8965,33 +8964,251 @@ fn auto_approve_launch_keeps_claude_and_warns_ineligible_kinds() {
         }
         .run(dir.path());
         let launch = planned.unwrap();
-        assert_eq!(
-            planned_cell(&launch).launch.mode,
-            Some(expected_mode),
-            "{kind}"
-        );
+        let expected_args = crate::agents::find_definition(kind)
+            .unwrap()
+            .spec()
+            .launch
+            .permission_args(Yolo);
         let rendered: Vec<String> = warnings.iter().map(ToString::to_string).collect();
-        if expected_mode == Yolo {
-            assert!(
-                rendered.iter().any(|line| {
-                    line.contains(kind)
-                        && !line.contains("stays manual")
-                        && line.contains("has no permission prompts")
-                        && line.contains("launching in yolo mode")
-                }),
-                "{kind}: expected yolo remap warning without 'stays manual', got {rendered:?}"
-            );
-        } else {
-            assert!(
-                rendered.iter().any(|line| {
-                    line.contains(kind)
-                        && line.contains("stays manual")
-                        && line.contains(&format!("launching in {expected_mode} mode"))
-                }),
-                "{kind}: expected manual remap warning, got {rendered:?}"
-            );
+        (
+            kind,
+            planned_cell(&launch).launch.mode,
+            planned_cell(&launch).args == expected_args,
+            rendered.iter().any(|line| {
+                line == &format!("warning: `{kind}`: auto-approve runs as yolo on {kind}")
+            }),
+            rendered.iter().any(|line| {
+                line.contains("stays manual")
+                    || line.contains("has no permission prompts")
+                    || line.contains("launching in yolo mode")
+            }),
+        )
+    })
+    .collect();
+    let group_expected: Vec<_> = [
+        "pi", "omp", "opencode", "deepseek", "copilot", "qwen", "qoder", "kimi", "hermes", "muse",
+        "kiro",
+    ]
+    .into_iter()
+    .map(|kind| (kind, Some(AutoApprove), true, true, false))
+    .collect();
+    assert_eq!(group_actual, group_expected);
+
+    // Unsupported kinds remap to Auto and emit the manual warning with reason.
+    for kind in ["codex", "antigravity", "grok", "droid", "amp", "minimax"] {
+        let mut req = supervised_request(kind, "work");
+        req.permission_mode = Some(AutoApprove);
+        let (planned, warnings) = SupervisedPlan {
+            request: &req,
+            caller: None,
+            lane: None,
+            parent_isolation: None,
+            machine: &MachineConfig::default(),
         }
+        .run(dir.path());
+        let launch = planned.unwrap();
+        assert_eq!(planned_cell(&launch).launch.mode, Some(Auto), "{kind}");
+        let rendered: Vec<String> = warnings.iter().map(ToString::to_string).collect();
+        assert!(
+            rendered.iter().any(|line| {
+                line.contains(kind)
+                    && line.contains("no delayed press and no yolo transport")
+                    && line.contains("stays manual")
+                    && line.contains("launching in auto mode")
+            }),
+            "{kind}: expected manual remap warning, got {rendered:?}"
+        );
     }
+}
+
+#[test]
+fn auto_approve_cross_kind_child_ceiling_and_scoped_yolo_notice() {
+    use crate::config::Isolation::Scoped;
+    use PermissionMode::{Auto, AutoApprove, Yolo};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut machine = MachineConfig::default();
+    machine.agents.isolation = Scoped;
+    machine.subagents.profiles.0.insert(
+        "claude_yolo".to_owned(),
+        configured_profile("claude", Some(Yolo), None, None, None, None),
+    );
+    machine.subagents.profiles.0.insert(
+        "kiro_yolo".to_owned(),
+        configured_profile("kiro", Some(Yolo), None, None, None, None),
+    );
+
+    let run_case = |parent_kind: &str,
+                    parent_mode: PermissionMode,
+                    child_spec: &str,
+                    explicit: Option<PermissionMode>| {
+        let mut caller =
+            crate::agents::AgentState::stub(parent_kind, "parent", AgentStatus::Running);
+        caller.mode = Some(parent_mode);
+        let mut req = supervised_request(child_spec, "work");
+        req.subagent = true;
+        req.permission_mode = explicit;
+        let (planned, warnings) = SupervisedPlan {
+            request: &req,
+            caller: Some(&caller),
+            lane: None,
+            parent_isolation: Some(Scoped),
+            machine: &machine,
+        }
+        .run(dir.path());
+        match planned {
+            Ok(launch) => {
+                let cell = planned_cell(&launch);
+                Ok((
+                    cell.launch.mode,
+                    cell.args.clone(),
+                    launch.permission_clamp.as_ref().map(|c| c.mode),
+                    launch.yolo_sandbox,
+                    warnings.iter().any(|w| {
+                        w.to_string()
+                            .contains(&format!("auto-approve runs as yolo on {}", cell.kind))
+                    }),
+                ))
+            }
+            Err(err) => Err(err.to_string().contains("exceeds parent mode")),
+        }
+    };
+
+    let claude_auto_args = crate::agents::find_definition("claude")
+        .unwrap()
+        .spec()
+        .launch
+        .permission_args(Auto);
+    let kiro_yolo_args = crate::agents::find_definition("kiro")
+        .unwrap()
+        .spec()
+        .launch
+        .permission_args(Yolo);
+
+    let actual = vec![
+        (
+            "pi(aa)->claude(aa)",
+            run_case("pi", AutoApprove, "claude", Some(AutoApprove)),
+        ),
+        (
+            "pi(aa)->claude_yolo(default)",
+            run_case("pi", AutoApprove, "claude_yolo", None),
+        ),
+        (
+            "pi(aa)->claude(yolo)",
+            run_case("pi", AutoApprove, "claude", Some(Yolo)),
+        ),
+        (
+            "claude(aa)->pi(default)",
+            run_case("claude", AutoApprove, "pi", None),
+        ),
+        (
+            "claude(aa)->pi(aa)",
+            run_case("claude", AutoApprove, "pi", Some(AutoApprove)),
+        ),
+        (
+            "claude(aa)->pi(yolo)",
+            run_case("claude", AutoApprove, "pi", Some(Yolo)),
+        ),
+        (
+            "claude(aa)->kiro(aa)",
+            run_case("claude", AutoApprove, "kiro", Some(AutoApprove)),
+        ),
+        (
+            "claude(aa)->kiro_yolo(default)",
+            run_case("claude", AutoApprove, "kiro_yolo", None),
+        ),
+        (
+            "claude(aa)->kiro(yolo)",
+            run_case("claude", AutoApprove, "kiro", Some(Yolo)),
+        ),
+        (
+            "claude(auto)->kiro(aa)",
+            run_case("claude", Auto, "kiro", Some(AutoApprove)),
+        ),
+    ];
+    let expected = vec![
+        (
+            "pi(aa)->claude(aa)",
+            Ok((
+                Some(AutoApprove),
+                claude_auto_args.clone(),
+                None,
+                false,
+                false,
+            )),
+        ),
+        (
+            "pi(aa)->claude_yolo(default)",
+            Ok((
+                Some(AutoApprove),
+                claude_auto_args,
+                Some(AutoApprove),
+                false,
+                false,
+            )),
+        ),
+        ("pi(aa)->claude(yolo)", Err(true)),
+        (
+            "claude(aa)->pi(default)",
+            Ok((Some(AutoApprove), Vec::new(), Some(AutoApprove), true, true)),
+        ),
+        (
+            "claude(aa)->pi(aa)",
+            Ok((Some(AutoApprove), Vec::new(), None, true, true)),
+        ),
+        ("claude(aa)->pi(yolo)", Err(true)),
+        (
+            "claude(aa)->kiro(aa)",
+            Ok((Some(AutoApprove), kiro_yolo_args.clone(), None, true, true)),
+        ),
+        (
+            "claude(aa)->kiro_yolo(default)",
+            Ok((
+                Some(AutoApprove),
+                kiro_yolo_args,
+                Some(AutoApprove),
+                true,
+                true,
+            )),
+        ),
+        ("claude(aa)->kiro(yolo)", Err(true)),
+        ("claude(auto)->kiro(aa)", Err(true)),
+    ];
+    assert_eq!(actual, expected);
+
+    // Resume-path check_child_permission_mode enforces the same cross-kind ceiling.
+    let resume_actual = [
+        ("claude", Some(AutoApprove), Some(AutoApprove)),
+        ("claude", Some(AutoApprove), Some(Yolo)),
+        ("pi", Some(AutoApprove), Some(AutoApprove)),
+        ("pi", Some(AutoApprove), Some(Yolo)),
+        ("pi", Some(AutoApprove), None),
+        ("kiro", Some(AutoApprove), Some(AutoApprove)),
+        ("kiro", Some(AutoApprove), Some(Yolo)),
+        ("kiro", Some(Auto), Some(AutoApprove)),
+    ]
+    .map(|(kind, parent, child)| {
+        (
+            kind,
+            parent,
+            child,
+            check_child_permission_mode(&AgentKind::new_unchecked(kind), parent, child).is_ok(),
+        )
+    });
+    assert_eq!(
+        resume_actual,
+        [
+            ("claude", Some(AutoApprove), Some(AutoApprove), true),
+            ("claude", Some(AutoApprove), Some(Yolo), false),
+            ("pi", Some(AutoApprove), Some(AutoApprove), true),
+            ("pi", Some(AutoApprove), Some(Yolo), false),
+            ("pi", Some(AutoApprove), None, false),
+            ("kiro", Some(AutoApprove), Some(AutoApprove), true),
+            ("kiro", Some(AutoApprove), Some(Yolo), false),
+            ("kiro", Some(Auto), Some(AutoApprove), false),
+        ]
+    );
 }
 
 #[test]

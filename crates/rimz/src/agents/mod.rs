@@ -132,8 +132,9 @@ pub use definition::{
     SamePaneSessionPolicy, Toggle, UserCapability, Variant, resolve_plan_capacity,
 };
 use definition::{
-    CodeModeSwitch, FastSwitch, LaunchPermissionArgs, LaunchSpec, PresetMatchers, PromptStyle,
-    SessionCommand, StaticPresetMatcher, TurnLifecycleReadiness, program_names_kind,
+    AutoApproveSupport, CodeModeSwitch, FastSwitch, LaunchPermissionArgs, LaunchSpec,
+    PresetMatchers, PromptStyle, SessionCommand, StaticPresetMatcher, TurnLifecycleReadiness,
+    program_names_kind,
 };
 pub use delegated_account::expects_usage_reading;
 pub use emblems::{Emblem, EmblemTint};

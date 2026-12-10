@@ -2555,7 +2555,7 @@ fn process_compiler_stamps_or_clears_the_declared_code_mode_env() {
 
 #[test]
 fn process_compiler_stamps_or_clears_deepseek_permission_mode_env() {
-    use crate::agents::PermissionMode::{Ask, Auto, Plan, Yolo};
+    use crate::agents::PermissionMode::{Ask, Auto, AutoApprove, Plan, Yolo};
 
     const KEY: &str = "DSH_PERMISSION_MODE";
     const MARKER: &str = "RIMZ_PERMISSION_MODE_ENV";
@@ -2607,6 +2607,10 @@ fn process_compiler_stamps_or_clears_deepseek_permission_mode_env() {
         stamped("workspace-write")
     );
     assert_eq!(
+        compile("deepseek", Some(AutoApprove), &[]),
+        stamped("danger-full-access")
+    );
+    assert_eq!(
         compile("deepseek", Some(Yolo), &[]),
         stamped("danger-full-access")
     );
@@ -2653,6 +2657,7 @@ fn process_compiler_stamps_or_clears_deepseek_permission_mode_env() {
     assert!(ask_mode_enforced(ds_launch, &[], Some(Auto)));
     assert!(!ask_mode_enforced(ds_launch, &[], None));
     assert!(!ask_mode_enforced(ds_launch, &[], Some(Plan)));
+    assert!(!ask_mode_enforced(ds_launch, &[], Some(AutoApprove)));
     assert!(!ask_mode_enforced(ds_launch, &[], Some(Yolo)));
 }
 
@@ -3092,6 +3097,52 @@ fn process_compiler_places_mini_before_options_and_translates_auto_approve() {
         })
         .unzip();
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn process_compiler_translates_opencode_mini_auto_approve_while_keeping_mode() {
+    use crate::agents::PermissionMode::AutoApprove;
+
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    std::fs::write(
+        home.path().join("agents/mini_aa.md"),
+        "---\ndescription: OpenCode mini auto-approve\nharness: opencode-mini\nmode: auto-approve\n---\nWork.\n",
+    )
+    .unwrap();
+    let machine =
+        crate::config::MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path())
+            .unwrap();
+    let cell = crate::harness::spec::profile_cell("mini_aa", &machine.agents.profiles).unwrap();
+    assert_eq!(cell.launch.mode, Some(AutoApprove));
+    assert_eq!(cell.args, ["mini", "--auto"]);
+
+    let mut req = team_request("opencode");
+    req.action = ExecAction::Launch {
+        prompt: None,
+        extra_args: cell.args.clone(),
+    };
+    req.identity.params.mode = cell.launch.mode;
+    let process = compile_agent_process_with_extra_env(
+        None,
+        project.path(),
+        &req,
+        project.path(),
+        &BTreeMap::new(),
+        &LaunchReminders::default(),
+    )
+    .unwrap();
+    assert_eq!(process.provider_argv, ["opencode", "mini", "--standalone"]);
+    assert_eq!(
+        process
+            .env
+            .get("RIMZ_LAUNCH_AUTO_APPROVE")
+            .map(String::as_str),
+        Some("1")
+    );
+    assert!(!process.unset.contains("RIMZ_LAUNCH_AUTO_APPROVE"));
+    assert_eq!(req.identity.params.mode, Some(AutoApprove));
 }
 
 #[test]

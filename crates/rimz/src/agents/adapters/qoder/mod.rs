@@ -230,6 +230,7 @@ static QODER_DESCRIPTOR: AgentSpec = AgentSpec {
             auto: &["--permission-mode", "auto"],
             plan: &["--permission-mode", "plan"],
             yolo: &["--dangerously-skip-permissions"],
+            auto_approve: super::AutoApproveSupport::RunsAsYolo,
             ..super::LaunchPermissionArgs::EMPTY
         },
         presets: super::PresetMatchers {
