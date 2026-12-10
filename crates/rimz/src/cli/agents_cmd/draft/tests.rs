@@ -2237,6 +2237,127 @@ fn set_flag_replaces_appends_removes_and_preserves_other_bytes() {
             None,
             "brain --root /other",
         ),
+        // Removing tokens between a bare `-w`/`--worktree` and a value-shaped word guards the
+        // worktree flag with `--worktree=` so clap does not rebind the neighbour as its name.
+        (
+            "remove fast between bare -w and prompt guards worktree",
+            "brain -w --fast fix",
+            Slot::Fast,
+            None,
+            "brain --worktree= fix",
+        ),
+        (
+            "remove fast between bare --worktree and prompt guards worktree",
+            "brain --worktree --fast fix",
+            Slot::Fast,
+            None,
+            "brain --worktree= fix",
+        ),
+        (
+            "empty flag-slot value between bare -w and prompt guards worktree",
+            "brain -w --fast fix",
+            Slot::Fast,
+            Some(""),
+            "brain --worktree= fix",
+        ),
+        (
+            "remove model between bare -w and prompt guards worktree",
+            "brain -w --model opus fix",
+            Slot::Model,
+            None,
+            "brain --worktree= fix",
+        ),
+        (
+            "remove tier between bare -w and prompt guards worktree",
+            "brain -w --tier senior fix",
+            Slot::Tier,
+            None,
+            "brain --worktree= fix",
+        ),
+        (
+            "remove harness between bare -w and prompt guards worktree",
+            "brain -w --harness claude fix",
+            Slot::Harness,
+            None,
+            "brain --worktree= fix",
+        ),
+        (
+            "remove effort between bare -w and prompt guards worktree",
+            "brain -w --effort high fix",
+            Slot::Effort,
+            None,
+            "brain --worktree= fix",
+        ),
+        (
+            "remove mode between bare -w and prompt guards worktree",
+            "brain -w --yolo fix",
+            Slot::Mode,
+            None,
+            "brain --worktree= fix",
+        ),
+        (
+            "remove placement between bare -w and prompt guards worktree",
+            "brain -w --new-tab fix",
+            Slot::Placement,
+            None,
+            "brain --worktree= fix",
+        ),
+        (
+            "remove background between bare -w and prompt guards worktree",
+            "brain -w --bg fix",
+            Slot::Background,
+            None,
+            "brain --worktree= fix",
+        ),
+        (
+            "remove name between bare -w and prompt guards worktree",
+            "brain -w -n lead fix",
+            Slot::Name,
+            None,
+            "brain --worktree= fix",
+        ),
+        (
+            "duplicate model removal on replace between bare -w and prompt guards worktree",
+            "brain --model opus -w --model sonnet fix",
+            Slot::Model,
+            Some("neon"),
+            "brain --model neon --worktree= fix",
+        ),
+        (
+            "duplicate mode removal on replace between bare --worktree and prompt guards worktree",
+            "brain --ask --worktree --yolo fix",
+            Slot::Mode,
+            Some("--auto-approve"),
+            "brain --auto-approve --worktree= fix",
+        ),
+        (
+            "remove fast between bare -w and standalone backslash leaves -w bare",
+            "brain -w --fast \\",
+            Slot::Fast,
+            None,
+            "brain -w \\",
+        ),
+        (
+            "remove fast between bare -w and surviving flag leaves -w bare",
+            "brain -w --fast --bg fix",
+            Slot::Fast,
+            None,
+            "brain -w --bg fix",
+        ),
+        (
+            "remove fast between named -w and prompt leaves -w untouched",
+            "brain -w feat --fast fix",
+            Slot::Fast,
+            None,
+            "brain -w feat fix",
+        ),
+        (
+            "remove fast between bare -w and passthrough leaves -w bare",
+            "brain -w --fast -- --verbose",
+            Slot::Fast,
+            None,
+            "brain -w -- --verbose",
+        ),
     ];
 
     let actual: Vec<(&str, String)> = cases
@@ -2768,6 +2889,161 @@ proptest! {
             (LaunchDraft::parse(&query), LaunchDraft::parse(&actual))
         {
             assert_slot_reads_back(after.slots(), slot, value);
+        }
+    }
+}
+
+fn clear_slot(slots: &mut OwnedSlots, slot: Slot) {
+    match slot {
+        Slot::Model => slots.model = None,
+        Slot::Tier => slots.tier = None,
+        Slot::Harness => slots.harness = None,
+        Slot::Effort => slots.effort = None,
+        Slot::Fast => slots.fast = None,
+        Slot::Mode => slots.mode = None,
+        Slot::Place => slots.place = None,
+        Slot::Placement => slots.placement = None,
+        Slot::Background => slots.bg = false,
+        Slot::Name => slots.name = None,
+        Slot::Prompt => slots.prompt = None,
+    }
+}
+
+fn arb_ready_query_tokens() -> impl Strategy<Value = Vec<&'static str>> {
+    (
+        prop_oneof![
+            Just(None),
+            Just(Some("--model opus")),
+            Just(Some("--tier senior")),
+        ],
+        prop_oneof![Just(None), Just(Some("--harness claude"))],
+        prop_oneof![Just(None), Just(Some("--effort high"))],
+        prop_oneof![Just(None), Just(Some("--fast")), Just(Some("--no-fast"))],
+        prop_oneof![
+            Just(None),
+            Just(Some("--ask")),
+            Just(Some("--auto-approve")),
+            Just(Some("--yolo")),
+        ],
+        prop_oneof![
+            Just(None),
+            Just(Some("-w")),
+            Just(Some("--worktree")),
+            Just(Some("-w feat")),
+            Just(Some("--cwd '/tmp/my dir'")),
+        ],
+        prop_oneof![
+            Just(None),
+            Just(Some("--new-tab")),
+            Just(Some("--new-pane")),
+        ],
+        prop_oneof![Just(None), Just(Some("--bg"))],
+        prop_oneof![Just(None), Just(Some("-n lead"))],
+        prop_oneof![
+            Just(None),
+            Just(Some("fix")),
+            Just(Some("'fix auth'")),
+            Just(Some("--prompt 'fix auth'")),
+        ],
+        prop_oneof![
+            Just(None),
+            Just(Some("--budget 5.123")),
+            Just(Some("--report")),
+        ],
+    )
+        .prop_flat_map(
+            |(
+                model_or_tier,
+                harness,
+                effort,
+                fast,
+                mode,
+                place,
+                placement,
+                bg,
+                name,
+                prompt,
+                extra,
+            )| {
+                let tokens: Vec<&'static str> = [
+                    model_or_tier,
+                    harness,
+                    effort,
+                    fast,
+                    mode,
+                    place,
+                    placement,
+                    bg,
+                    name,
+                    prompt,
+                    extra,
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                Just(tokens).prop_shuffle()
+            },
+        )
+}
+
+fn arb_edit_slot_and_value() -> impl Strategy<Value = (Slot, Option<&'static str>)> {
+    prop_oneof![
+        4 => arb_slot_and_value(),
+        1 => Just((Slot::Fast, Some(""))),
+        1 => Just((Slot::Mode, Some("   "))),
+        1 => Just((Slot::Place, Some(""))),
+        1 => Just((Slot::Placement, Some(""))),
+        1 => Just((Slot::Background, Some(""))),
+    ]
+}
+
+proptest! {
+    #[test]
+    fn set_flag_leaves_every_other_slot_unchanged(
+        tokens in arb_ready_query_tokens(),
+        passthrough in prop_oneof![Just(None), Just(Some("-- --verbose"))],
+        (slot, value) in arb_edit_slot_and_value(),
+    ) {
+        let mut parts = vec!["brainstormer"];
+        parts.extend(tokens);
+        if let Some(pt) = passthrough {
+            parts.push(pt);
+        }
+        let query = parts.join(" ");
+        let edited = set_flag(&query, slot, value);
+
+        if let (DraftParse::Ready(before), DraftParse::Ready(after)) =
+            (LaunchDraft::parse(&query), LaunchDraft::parse(&edited))
+        {
+            let mut before_other = OwnedSlots::from_borrowed(before.slots());
+            let mut after_other = OwnedSlots::from_borrowed(after.slots());
+            clear_slot(&mut before_other, slot);
+            clear_slot(&mut after_other, slot);
+            prop_assert_eq!(
+                after_other,
+                before_other,
+                "edit changed a slot other than {:?}: query={:?} value={:?} edited={:?}",
+                slot,
+                query,
+                value,
+                edited
+            );
+            prop_assert_eq!(
+                &after.args.overrides.passthrough,
+                &before.args.overrides.passthrough,
+                "edit changed passthrough: query={:?} slot={:?} value={:?} edited={:?}",
+                query,
+                slot,
+                value,
+                edited
+            );
+            let effective_value = value.filter(|raw| {
+                !matches!(
+                    slot,
+                    Slot::Fast | Slot::Mode | Slot::Place | Slot::Placement | Slot::Background
+                ) || !raw.trim().is_empty()
+            });
+            assert_slot_reads_back(after.slots(), slot, effective_value);
         }
     }
 

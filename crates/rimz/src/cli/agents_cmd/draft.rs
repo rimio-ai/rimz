@@ -1350,6 +1350,7 @@ struct ScannedItem {
     last_idx: usize,
     slot: Option<Slot>,
     dangling_value_flag: bool,
+    bare_worktree: bool,
     unterminated: bool,
 }
 
@@ -1383,6 +1384,7 @@ fn scan_launch_tokens(
                 last_idx: i,
                 slot: None,
                 dangling_value_flag: false,
+                bare_worktree: false,
                 unterminated: is_unterminated(i),
             });
             i += 1;
@@ -1400,6 +1402,7 @@ fn scan_launch_tokens(
                 last_idx: i,
                 slot: None,
                 dangling_value_flag: false,
+                bare_worktree: false,
                 unterminated: is_unterminated(i),
             });
             i += 1;
@@ -1424,11 +1427,20 @@ fn scan_launch_tokens(
                 let last_idx = i + consumed;
                 let dangling_value_flag =
                     !has_inline_value && consumed < min_values && !arg.is_require_equals_set();
+                // `--worktree` (`-w`) is the only visible, non-`require_equals`, popup-allowed
+                // launch flag with an optional value (`--report` requires `=`, `--resume` is
+                // refused by the popup, and retired flags are hidden).
+                let bare_worktree = arg.get_id() == "worktree"
+                    && !has_inline_value
+                    && !arg.is_require_equals_set()
+                    && min_values == 0
+                    && consumed < max_values;
                 items.push(ScannedItem {
                     first_idx: i,
                     last_idx,
                     slot,
                     dangling_value_flag,
+                    bare_worktree,
                     unterminated: is_unterminated(last_idx),
                 });
                 i = last_idx + 1;
@@ -1438,6 +1450,7 @@ fn scan_launch_tokens(
                     last_idx: i,
                     slot: None,
                     dangling_value_flag: false,
+                    bare_worktree: false,
                     unterminated: is_unterminated(i),
                 });
                 i += 1;
@@ -1451,6 +1464,7 @@ fn scan_launch_tokens(
             last_idx: i,
             slot,
             dangling_value_flag: false,
+            bare_worktree: false,
             unterminated: is_unterminated(i),
         });
         i += 1;
@@ -1543,6 +1557,7 @@ pub(in crate::cli) fn set_flag(query: &str, slot: Slot, value: Option<&str>) -> 
     }
 
     let mut edits: Vec<(usize, usize, String)> = Vec::with_capacity(matched.len());
+    let replaced_item_idx = replacement.as_ref().map(|_| matched[0]);
     if let Some(mut text) = replacement {
         let first = &scanned.items[matched[0]];
         if slot == Slot::Place
@@ -1559,6 +1574,26 @@ pub(in crate::cli) fn set_flag(query: &str, slot: Slot, value: Option<&str>) -> 
         ));
     }
 
+    // After the cuts are known, any surviving bare `-w`/`--worktree` directly followed by a
+    // surviving value-shaped word that a cut made adjacent is respelled `--worktree=` so clap
+    // keeps it as a generated worktree instead of consuming the neighbour.
+    for (item_idx, item) in scanned.items.iter().enumerate() {
+        if replaced_item_idx == Some(item_idx) || !survives[item.first_idx] || !item.bare_worktree {
+            continue;
+        }
+        if let Some(next_idx) = ((item.last_idx + 1)..words.len()).find(|&idx| survives[idx])
+            && next_idx > item.last_idx + 1
+            && !words[next_idx].standalone_backslash
+            && is_value_token(&words[next_idx].word)
+        {
+            edits.push((
+                words[item.first_idx].start,
+                words[item.last_idx].end,
+                "--worktree=".to_owned(),
+            ));
+        }
+    }
+
     for &item_idx in &matched[remove_start..] {
         let item = &scanned.items[item_idx];
         let has_surviving_before = survives[..item.first_idx].iter().any(|&s| s);
@@ -1571,6 +1606,8 @@ pub(in crate::cli) fn set_flag(query: &str, slot: Slot, value: Option<&str>) -> 
         };
         edits.push((cut_start, cut_end, String::new()));
     }
+
+    edits.sort_by_key(|&(start, end, _)| (start, end));
 
     let mut out = String::with_capacity(query.len());
     let mut cursor = 0;
