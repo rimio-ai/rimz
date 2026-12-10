@@ -4688,8 +4688,8 @@ error: room root /workspace/rimz differs from current Git root /workspace/other-
     assert!(
         rendered.contains("NEEDS AN ANSWER")
             && rendered.contains("worktree `old-spike` is not")
-            && rendered.contains("Enter runs it in")
-            && rendered.contains("this terminal so you can answer."),
+            && rendered.contains("Enter runs it in this terminal so you")
+            && rendered.contains("can answer."),
         "needs-an-answer details block missing:\n{rendered}"
     );
     let footer = footer_row(&mut state, 100, 30);
@@ -4756,9 +4756,10 @@ error: room root /workspace/rimz differs from current Git root /workspace/other-
     ));
     assert!(
         root_rendered.contains("NEEDS AN ANSWER")
-            && root_rendered.contains("--root /workspace/other-repo")
-            && root_rendered.contains("Enter runs it")
-            && root_rendered.contains("in this terminal so you can answer."),
+            && root_rendered.contains("pass --root")
+            && root_rendered.contains("/workspace/other-repo")
+            && root_rendered.contains("Enter runs it in this terminal so you")
+            && root_rendered.contains("can answer."),
         "cross-repo needs-an-answer block must show --root and ending sentence:\n{root_rendered}"
     );
 
@@ -7511,5 +7512,142 @@ fn merge_skips_conflicting_opener_place_and_surfaces_merge_errors() {
             notice: "forced merge conflict".to_owned(),
             hint: "fix the flag to launch",
         })
+    );
+}
+
+#[test]
+fn needs_answer_block_preserves_whole_stderr_with_warning_block() {
+    let refusal_code = i32::from(rimz::launcher::UnattendedRefusal::EXIT_CODE);
+    let root_differs_stderr = "\
+rimz: warning: the room root and current Git root differ
+  room root: /workspace/rimz
+  current git root: /workspace/other-repo
+  the worktree will be created under the current Git root's configured worktree directory
+  this room will not list, remove, or garbage-collect that cross-repo worktree
+error: room root /workspace/rimz differs from current Git root /workspace/other-repo; pass --root /workspace/other-repo (or run from the room's checkout) for a non-interactive launch
+";
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    let summary = state.current_launch_summary().expect("summary");
+    state.begin_launch(summary);
+    state.finish_launch(LaunchChildOutcome::from_exit(
+        Some(refusal_code),
+        root_differs_stderr.to_owned(),
+    ));
+
+    let needs = state.launch_needs_answer().expect("needs answer state");
+    assert!(
+        needs
+            .detail
+            .contains("rimz: warning: the room root and current Git root differ"),
+        "NEEDS AN ANSWER detail must include leading warning block: {:?}",
+        needs.detail
+    );
+    assert!(
+        needs.detail.contains(
+            "this room will not list, remove, or garbage-collect that cross-repo worktree"
+        ),
+        "NEEDS AN ANSWER detail must keep cross-repo warning lines: {:?}",
+        needs.detail
+    );
+    assert!(
+        needs.detail.contains("--root /workspace/other-repo")
+            && needs
+                .detail
+                .ends_with("Enter runs it in this terminal so you can answer."),
+        "NEEDS AN ANSWER detail must end with the error and Enter sentence: {:?}",
+        needs.detail
+    );
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "this launch asks: room root /workspace/rimz differs from current Git root /workspace/other-repo; pass --root /workspace/other-repo (or run from the room's checkout) for a non-interactive launch".to_owned(),
+        })
+    );
+    let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        rendered.contains("NEEDS AN ANSWER")
+            && rendered.contains("garbage-collect that cross-repo")
+            && rendered.contains("pass --root")
+            && rendered.contains("/workspace/other-repo")
+            && rendered.contains("Enter runs it in this terminal so you"),
+        "rendered NEEDS AN ANSWER block must show warning context and --root:\n{rendered}"
+    );
+}
+
+#[test]
+fn unpinning_statsless_pin_clears_launch_result_when_selection_changes() {
+    const CASE_ENV: &str = "RIMZ_PALETTE_UNPIN_CLEARS_RESULT_CASE";
+    let test_name = std::any::type_name_of_val(
+        &unpinning_statsless_pin_clears_launch_result_when_selection_changes,
+    )
+    .split_once("::")
+    .expect("crate prefix")
+    .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    use rimz::config::{CombinationFields, CombinationKey};
+
+    let pin_key = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("neon".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let catalog = fixtures::fixture_catalog();
+    let now = fixtures::fixture_now();
+    rimz::launch_history::pin(&pin_key).expect("pin");
+    let view = rimz::launch_history::view(now, |name| name == "brainstormer").expect("view");
+    let history = FoldedHistory::from_view(view, &catalog);
+    assert_eq!(history.pins.len(), 1);
+    assert!(history.pins[0].stats.is_none());
+
+    let mut state = picker_test_state(None, history);
+    let summary = state.current_launch_summary().expect("summary");
+    state.begin_launch(summary);
+    state.finish_launch(LaunchChildOutcome::from_exit(
+        Some(i32::from(rimz::launcher::UnattendedRefusal::EXIT_CODE)),
+        "error: worktree `old-spike` is not RimZ-managed\n".to_owned(),
+    ));
+    assert!(state.launch_needs_answer().is_some());
+
+    state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
+    assert!(
+        state.launch_needs_answer().is_none(),
+        "unpinning stats-less pin must clear NeedsAnswer when selected row changes"
+    );
+    assert!(state.launch_failure().is_none());
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: "unpinned brainstormer · neon · high".to_owned(),
+        })
+    );
+    let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        !rendered.contains("NEEDS AN ANSWER"),
+        "rendered details must not keep stale NEEDS AN ANSWER block:\n{rendered}"
+    );
+
+    rimz::launch_history::pin(&pin_key).expect("re-pin");
+    let view2 = rimz::launch_history::view(now, |name| name == "brainstormer").expect("view2");
+    let mut failed_state = picker_test_state(None, FoldedHistory::from_view(view2, &catalog));
+    let summary2 = failed_state.current_launch_summary().expect("summary2");
+    failed_state.begin_launch(summary2);
+    failed_state.finish_launch(LaunchChildOutcome::from_exit(
+        Some(1),
+        "error: launch failed\n".to_owned(),
+    ));
+    assert!(failed_state.launch_failure().is_some());
+    failed_state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
+    assert!(
+        failed_state.launch_failure().is_none(),
+        "unpinning stats-less pin must clear Failed when selected row changes"
     );
 }

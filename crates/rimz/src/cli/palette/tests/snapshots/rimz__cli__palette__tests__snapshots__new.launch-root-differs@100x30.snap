@@ -17,18 +17,18 @@ expression: buffer_text(&buffer)
                                                           │   prompt  none
                                                           │ ───────────────────────────────────────
                                                           │ NEEDS AN ANSWER
-                                                          │ room root /workspace/rimz differs from
-                                                          │ current Git root /workspace/other-repo;
-                                                          │ pass --root /workspace/other-repo (or
-                                                          │ run from the room's checkout) for a
-                                                          │ non-interactive launch. Enter runs it
-                                                          │ in this terminal so you can answer.
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
+                                                          │ …
+                                                          │ directory
+                                                          │ this room will not list, remove, or
+                                                          │ garbage-collect that cross-repo
+                                                          │ worktree
+                                                          │ error: room root /workspace/rimz
+                                                          │ differs from current Git root
+                                                          │ /workspace/other-repo; pass --root
+                                                          │ /workspace/other-repo (or run from the
+                                                          │ room's checkout) for a non-interactive
+                                                          │ launch
+                                                          │ Enter runs it in this terminal so you
+                                                          │ can answer.
  ⚠ this launch asks: room root /workspace/rimz differs from current Git root /workspace/other-repo;…
  $ rimz agents launch brainstormer --model neon    ⏎ answer in the terminal  ⇥ options  esc for j/k
