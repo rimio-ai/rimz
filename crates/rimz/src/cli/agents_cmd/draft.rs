@@ -3,6 +3,7 @@
 //! and previewed as the single agent it resolves to. The palette's entry into the launch
 //! grammar (`cli/AGENTS.md`, "Command boundaries").
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -10,7 +11,7 @@ use std::sync::OnceLock;
 use anyhow::Result;
 use clap::{ArgAction, CommandFactory, FromArgMatches};
 
-use super::{AgentLaunchArgs, AgentsSubcmd, explain, launch_resolve};
+use super::{AgentLaunchArgs, AgentsSubcmd, LaunchOverrideArgs, explain, launch_resolve};
 use crate::cli::{Cli, Subcmd, try_parse_cli_matches_from};
 
 /// Clap argument ids [`LaunchDraft::argv`] renders in fixed slots. Every other argument given
@@ -171,6 +172,7 @@ pub(in crate::cli) struct PreviewContext<'a> {
     pub(in crate::cli) effective: &'a rimz::config::effective::LaunchAgents,
     pub(in crate::cli) room: Option<(&'a rimz::RuntimePaths, &'a rimz::StatePaths)>,
     pub(in crate::cli) lane: Option<&'a rimz::ids::LaneName>,
+    pub(in crate::cli) cwd: &'a Path,
 }
 
 /// Single-seat resolution preview produced without sandbox preflight, plan compilation, or I/O
@@ -440,6 +442,7 @@ impl LaunchDraft {
             .or(ctx.lane)
             .filter(|_| !self.args.subagent_profile);
 
+        let overrides = overrides_with_cwd(&self.args.overrides, ctx.cwd);
         let finalized = launch_resolve::resolve_finalized_layout(
             ctx.snapshot,
             ctx.machine,
@@ -447,7 +450,7 @@ impl LaunchDraft {
             scope,
             Some(spec),
             self.args.prompt(),
-            &self.args.overrides,
+            &overrides,
             self.args.cohort.budget,
             self.args.max_turns,
             lane,
@@ -477,6 +480,37 @@ impl LaunchDraft {
             .as_deref()
             .expect("required launch-spec group guarantees a spec on every Ready draft")
     }
+}
+
+/// Resolve relative prompt-file paths against `cwd` before calling the layout resolver. Absolute
+/// paths stay unchanged so `sandbox::map_caller_path` keeps the launch's own reading.
+fn overrides_with_cwd<'a>(
+    overrides: &'a LaunchOverrideArgs,
+    cwd: &Path,
+) -> Cow<'a, LaunchOverrideArgs> {
+    let needs_resolve = overrides
+        .system_prompt_file
+        .as_deref()
+        .is_some_and(Path::is_relative)
+        || overrides
+            .append_system_prompt_files
+            .iter()
+            .any(|path| path.is_relative());
+    if !needs_resolve {
+        return Cow::Borrowed(overrides);
+    }
+    let mut resolved = overrides.clone();
+    if let Some(path) = resolved.system_prompt_file.as_mut()
+        && path.is_relative()
+    {
+        *path = cwd.join(&*path);
+    }
+    for path in &mut resolved.append_system_prompt_files {
+        if path.is_relative() {
+            *path = cwd.join(&*path);
+        }
+    }
+    Cow::Owned(resolved)
 }
 
 fn cli_command() -> &'static clap::Command {
