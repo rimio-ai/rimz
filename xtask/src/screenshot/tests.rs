@@ -448,6 +448,7 @@ fn sheet_and_clip_failures_leave_no_partial_output_file() {
     let clip_opts = ClipScreenshotOptions {
         dir: missing_ansi_dir,
         window: None,
+        format: clip::ClipFormat::Mp4,
         output: Some(clip_out.clone()),
     };
     assert!(render_clips(temp.path(), &clip_opts).is_err());
@@ -470,6 +471,7 @@ fn sheet_and_clip_failures_leave_no_partial_output_file() {
     let clip_opts = ClipScreenshotOptions {
         dir: unequal_dir,
         window: None,
+        format: clip::ClipFormat::Mp4,
         output: Some(unequal_out.clone()),
     };
     let err = render_clips(temp.path(), &clip_opts)
@@ -534,6 +536,7 @@ fn sheet_and_clip_failures_leave_no_partial_output_file() {
     let collide_clip_opts = ClipScreenshotOptions {
         dir: collide_dir,
         window: None,
+        format: clip::ClipFormat::Mp4,
         output: None,
     };
     let clip_err = render_clips(temp.path(), &collide_clip_opts)
@@ -679,7 +682,7 @@ fn full_size_pngs_carry_retina_phys_while_sheets_and_clip_frames_stay_untagged()
         "contact sheet PNG must stay untagged: {sheet_chunks:?}"
     );
 
-    // 4. Clip temp frames (`clip::encode_clip_mp4_with`) stay untagged.
+    // 4. Clip temp frames (`clip::encode_clip_with`) stay untagged.
     let stub_ffmpeg = stub_dir.join("ffmpeg");
     let captured_clip_frame = stub_dir.join("captured-clip-frame.png");
     write_executable_stub(
@@ -691,11 +694,12 @@ fn full_size_pngs_carry_retina_phys_while_sheets_and_clip_frames_stay_untagged()
     let frames = index::load_rendered_frames(&scenario_dir, selected, |_| Ok(()))
         .expect("load rendered frames");
     let clip_out = temp.path().join("out/clip.mp4");
-    clip::encode_clip_mp4_with(
+    clip::encode_clip_with(
         temp.path(),
         &scenario_dir,
         &frames,
         &clip_out,
+        clip::ClipFormat::Mp4,
         |root, svg, output, density| {
             rasterize_svg_to_png_with(root, stub_rsvg_str, svg, output, density)
         },
@@ -756,5 +760,159 @@ fn scenario_options_default_pixel_auto_forward_to_play_and_reject_invalid_values
     assert!(
         live_err.contains("--pixel"),
         "live/pane capture rejection must name --pixel: {live_err}"
+    );
+}
+
+#[test]
+fn clip_format_option_defaults_to_mp4_accepts_gif_and_rejects_invalid_values() {
+    let default_opts = parse_clip_screenshot_options(&["frames".into()]).expect("default clip");
+    assert_eq!(default_opts.format, clip::ClipFormat::Mp4);
+
+    let mp4_opts =
+        parse_clip_screenshot_options(&["frames".into(), "--format".into(), "mp4".into()])
+            .expect("parse --format mp4");
+    assert_eq!(mp4_opts.format, clip::ClipFormat::Mp4);
+
+    let gif_opts = parse_clip_screenshot_options(&[
+        "frames".into(),
+        "--format".into(),
+        "gif".into(),
+        "-o".into(),
+        "pilot.gif".into(),
+    ])
+    .expect("parse --format gif");
+    assert_eq!(gif_opts.format, clip::ClipFormat::Gif);
+    assert_eq!(gif_opts.output, Some(PathBuf::from("pilot.gif")));
+
+    let invalid_err =
+        parse_clip_screenshot_options(&["frames".into(), "--format".into(), "webp".into()])
+            .expect_err("invalid --format value must fail")
+            .to_string();
+    assert!(
+        invalid_err.contains("--format")
+            && invalid_err.contains("webp")
+            && invalid_err.contains("mp4")
+            && invalid_err.contains("gif"),
+        "invalid --format error must name flag, value, and choices: {invalid_err}"
+    );
+
+    let default_gif_out = output_path_with_ext(
+        Path::new("/repo"),
+        None,
+        "clip-pilot",
+        clip::ClipFormat::Gif.ext(),
+        "clip",
+    )
+    .expect("default gif output");
+    assert!(
+        default_gif_out
+            .to_string_lossy()
+            .starts_with("/repo/target/screenshots/rimz-sidebar-clip-pilot-")
+            && default_gif_out.extension().and_then(OsStr::to_str) == Some("gif"),
+        "unexpected default gif path: {}",
+        default_gif_out.display()
+    );
+
+    let wrong_ext_err = output_path_with_ext(
+        Path::new("/repo"),
+        Some(PathBuf::from("pilot.mp4")),
+        "clip-pilot",
+        clip::ClipFormat::Gif.ext(),
+        "clip",
+    )
+    .expect_err("gif format must reject .mp4 output path")
+    .to_string();
+    assert!(
+        wrong_ext_err.contains(".gif"),
+        "mismatched gif output extension must name .gif: {wrong_ext_err}"
+    );
+}
+
+#[test]
+fn clip_gif_encode_keeps_temp_frames_untagged_and_refuses_over_3mb() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let stub_dir = temp.path().join("stubs");
+    fs::create_dir_all(&stub_dir).expect("mkdir stubs");
+    fs::write(
+        stub_dir.join("fixture.png"),
+        png::test_helpers::minimal_untagged_png(),
+    )
+    .expect("write fixture PNG");
+
+    let stub_rsvg = stub_dir.join("rsvg-convert");
+    write_executable_stub(
+        &stub_rsvg,
+        "#!/bin/sh\nset -eu\ncp \"$(dirname \"$0\")/fixture.png\" \"$2\"\n",
+    );
+    let stub_rsvg_str = stub_rsvg.to_str().expect("utf8 stub rsvg path");
+
+    let scenario_dir = temp.path().join("frames/pilot");
+    fs::create_dir_all(&scenario_dir).expect("mkdir scenario");
+    fs::write(
+        scenario_dir.join("index.jsonl"),
+        "{\"frame\":0,\"t_ms\":0,\"beat\":0,\"label\":\"open\",\"changed\":[],\"key\":true,\"text\":\"0000.txt\",\"ansi\":\"0000.ansi\"}\n",
+    )
+    .expect("write index");
+    fs::write(scenario_dir.join("0000.ansi"), "hello\n").expect("write ansi");
+    let rows = index::read_index(&scenario_dir).expect("read index");
+    let selected = index::select_frames(&scenario_dir, rows, None, 1).expect("select frames");
+    let frames = index::load_rendered_frames(&scenario_dir, selected, |_| Ok(()))
+        .expect("load rendered frames");
+
+    // 1. GIF under limit installs cleanly and keeps its temp frame untagged.
+    let small_ffmpeg = stub_dir.join("ffmpeg-small");
+    write_executable_stub(
+        &small_ffmpeg,
+        "#!/bin/sh\nset -eu\nmanifest=\"\"\nprev=\"\"\nlast=\"\"\nfor arg in \"$@\"; do\n  if [ \"$prev\" = \"-i\" ]; then manifest=\"$arg\"; fi\n  prev=\"$arg\"\n  last=\"$arg\"\ndone\ncp \"$(dirname \"$manifest\")/frame_000000.png\" \"$(dirname \"$0\")/gif-frame.png\"\nprintf 'stub-gif' > \"$last\"\n",
+    );
+    let small_out = temp.path().join("out/small.gif");
+    clip::encode_clip_with(
+        temp.path(),
+        &scenario_dir,
+        &frames,
+        &small_out,
+        clip::ClipFormat::Gif,
+        |root, svg, output, density| {
+            rasterize_svg_to_png_with(root, stub_rsvg_str, svg, output, density)
+        },
+        small_ffmpeg.to_str().expect("utf8 stub path"),
+    )
+    .expect("small GIF must succeed");
+    assert_eq!(fs::read(&small_out).expect("read small gif"), b"stub-gif");
+    let temp_frame_chunks = png::test_helpers::parse_chunks(
+        &fs::read(stub_dir.join("gif-frame.png")).expect("read temp frame"),
+    );
+    assert!(
+        !temp_frame_chunks.iter().any(|c| &c.chunk_type == b"pHYs"),
+        "GIF clip temp frame must stay untagged: {temp_frame_chunks:?}"
+    );
+
+    // 2. GIF over 3 MB is refused and leaves no file at the output path.
+    let big_ffmpeg = stub_dir.join("ffmpeg-big");
+    write_executable_stub(
+        &big_ffmpeg,
+        "#!/bin/sh\nset -eu\nlast=\"\"\nfor arg in \"$@\"; do last=\"$arg\"; done\ndd if=/dev/zero of=\"$last\" bs=1000 count=3001 2>/dev/null\n",
+    );
+    let big_out = temp.path().join("out/big.gif");
+    let err = clip::encode_clip_with(
+        temp.path(),
+        &scenario_dir,
+        &frames,
+        &big_out,
+        clip::ClipFormat::Gif,
+        |root, svg, output, density| {
+            rasterize_svg_to_png_with(root, stub_rsvg_str, svg, output, density)
+        },
+        big_ffmpeg.to_str().expect("utf8 stub path"),
+    )
+    .expect_err("oversized GIF must be refused")
+    .to_string();
+    assert!(
+        err.contains("big.gif") && err.contains("3 MB"),
+        "oversized GIF error must name output path and 3 MB limit: {err}"
+    );
+    assert!(
+        !big_out.exists(),
+        "refused GIF must leave no file at output path"
     );
 }

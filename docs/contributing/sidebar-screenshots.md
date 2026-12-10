@@ -1,10 +1,10 @@
 # Sidebar screenshots
 
-`cargo xtask screenshot` renders sidebar ANSI into PNGs, contact sheets, and MP4 clips so visual review can happen from the same captured frames.
+`cargo xtask screenshot` renders sidebar ANSI into PNGs, contact sheets, and MP4 or GIF clips so visual review can happen from the same captured frames.
 
 Scenario captures include the kitty-graphics pixel art (context meters, budget bars, provider logos, and pixel pets) that `sidebar play --pixel auto` emits: `scenario` defaults to `--pixel auto`, and `--pixel off` gives cell-mode captures. Live pane captures (`live` and `pane`) receive no kitty image transmits from the multiplexer, so live kitty transport and its Ghostty replay are checked in [Pixel graphics](./sidebar-live-check.md#pixel-graphics). For clock, stage-flip, and click-routing checks in a disposable room, use the [sidebar live check](./sidebar-live-check.md).
 
-`xtask` parses ANSI captures directly into an SVG using RimZ's vendored TokyoNight Night palette (`crates/rimz/themes/alacritty/TokyoNight Night.toml`) and rasterizes the SVG with `rsvg-convert` (and encodes MP4 clips through `ffmpeg`). The command writes outputs under `target/screenshots/` by default and prints each path as it lands.
+`xtask` parses ANSI captures directly into an SVG using RimZ's vendored TokyoNight Night palette (`crates/rimz/themes/alacritty/TokyoNight Night.toml`) and rasterizes the SVG with `rsvg-convert` (and encodes MP4 and GIF clips through `ffmpeg`). The command writes outputs under `target/screenshots/` by default and prints each path as it lands.
 
 ## Bootstrap
 
@@ -22,7 +22,7 @@ rsvg-convert --version
 fc-match "Cascadia Code NF"
 fc-list ':charset=2442' family
 fc-list ':charset=29c9' family
-# Optional, for `cargo xtask screenshot clip` (MP4 export):
+# Optional, for `cargo xtask screenshot clip` (MP4 and GIF export):
 sudo apt-get install -y ffmpeg
 ```
 
@@ -46,13 +46,13 @@ Live sidebar state can also be captured as line-oriented terminal output without
 
 `cargo xtask screenshot sheet <dir> [--window A..B] [--every N] [--columns N] [--output PATH]` reads each `index.jsonl` at or under `<dir>`, selects index rows with an `.ansi` file (optionally bounded to `A <= t_ms <= B` by `--window` in `sidebar play --motion` duration grammar and stepped by `--every N`, keeping the first), and rasterizes one half-scale contact-sheet PNG per scenario (default 6 columns, each tile headed by its frame number, timestamp, beat label, and a `KEY` mark on key frames). Sheets default to `target/screenshots/` so `sidebar play --frames` cleanup leaves them untouched. A sheet whose pixel size would exceed `rsvg-convert`'s 32767px side limit (186 frames at the default 60×60 size and 6 columns) fails before rasterizing with the frame count and narrowing flags, and `--output` with more than one scenario is refused.
 
-`cargo xtask screenshot clip <dir> [--window A..B] [--output PATH]` rasterizes each selected `.ansi` frame at full size and encodes one H.264 `yuv420p` MP4 per scenario through `ffmpeg` (probed by `clip` alone), showing each frame from its `t_ms` to the next frame's timestamp and holding the last frame for one second (odd dimensions are padded to even with `#1a1b26`). Clips default to `target/screenshots/`, refuse frames of unequal size within one scenario, and refuse `--output` with more than one scenario.
+`cargo xtask screenshot clip <dir> [--window A..B] [--format mp4|gif] [--output PATH]` rasterizes each selected `.ansi` frame at full size and encodes one clip per scenario through `ffmpeg` (probed by `clip` alone), showing each frame from its `t_ms` to the next frame's timestamp and holding the last frame for one second. `--format` defaults to `mp4` (H.264 `yuv420p`, with odd dimensions padded to even with `#1a1b26`); `--format gif` encodes a looping GIF (`-loop 0`) from the same rasterized frames and concat timing, warns on stderr over 1 MB, and refuses over 3 MB without modifying any existing output. Clips default to `target/screenshots/`, refuse frames of unequal size within one scenario, and refuse `--output` with more than one scenario.
 
 Set `RIMZ_BIN=/path/to/rimz` to capture with a specific binary. Without it, `xtask` runs the current checkout through `cargo run --quiet -p rimz --bin rimz --features testkit -- ...`.
 
 ## Scripted playback
 
-`sidebar play` is hidden and requires a `testkit` build. Checked-in stories live in `crates/rimz/scenarios/`: `pilot.scn` animates delegation, a countdown, an ask held by a layout freeze, its release, and completion. The other files cover the former still scenes, including both clock glyph sets. Cards contain only state their provider can reach on a default configuration.
+`sidebar play` is hidden and requires a `testkit` build. Checked-in stories live in `crates/rimz/scenarios/`: `pilot.scn` animates delegation, a countdown, an ask held by a layout freeze, its release, and completion beside the `dashboard` provider panels. The other files cover the former still scenes, including both clock glyph sets. Cards contain only state their provider can reach on a default configuration.
 
 A measured Codex preset card with a `272k` usable window and no RimZ launch count shows Codex's own point over the inferred raw capacity (`257k/286k`) on compaction scale, with fill toward that point. Codex cards without a reported window show no context label or wall.
 
@@ -63,6 +63,13 @@ cargo xtask screenshot frames "$TMPDIR/sidebar-frames"
 cargo xtask screenshot sheet "$TMPDIR/sidebar-frames" --window 6s..9s
 cargo xtask screenshot clip "$TMPDIR/sidebar-frames" --window 6s..9s
 cargo xtask screenshot scenario crates/rimz/scenarios/pilot.scn --at 17s -o "$TMPDIR/sidebar-ask.png"
+```
+
+To regenerate the committed README animation (`docs/rimz-pilot.gif`) from `crates/rimz/scenarios/pilot.scn`:
+
+```sh
+COLORTERM=truecolor env -u NO_COLOR cargo run --quiet -p rimz --bin rimz --features testkit -- sidebar play crates/rimz/scenarios/pilot.scn --frames "$TMPDIR/pilot-frames" --motion 0s..25s --pixel auto
+cargo xtask screenshot clip "$TMPDIR/pilot-frames" --format gif -o docs/rimz-pilot.gif
 ```
 
 On a terminal, `sidebar play <file.scn>...` plays inline with one fixed-width column per file. Columns must fit at launch; later resizes clip them. Space pauses, left/right seeks to a beat, `r` restarts, `h` hides the reserved status row, and `q`, Escape or Ctrl-C quits. Other input follows the pointer to the column's native input path. A saved file reloads at its current time; a bad save keeps the last good story playing and shows its parse error, even when the status row is hidden.
@@ -85,7 +92,7 @@ agent @coder codex in #design
 9s @coder done "shipped"
 ```
 
-Presets are `empty`, `fleet`, `provider`, `cockpit`, `focus`, `economy`, `reach`, `clocks`, `clocks-done`, `workflow` (a rowless queued run), `not-tracked` (the three reporting-gap reasons), and `redeem` (one stacked provider block per banked reset-credit marker state); declarations and beats may follow and address their handles. Use `glyphs nerd-font` for the alternate clock icons, or `pets <pet>` for a companion. Other agent verbs are `idle`, `waits <duration> ["reason"]`, `fails "reason"`, `leaves`, and `set context <pct>%|cost $<usd>|tokens <n>|model <name>`. UI beats support `select`, `expand`, `collapse`, or `click @handle`, `key <key>`, and `scroll up|down [n]`. Handle-targeted UI beats address root cards, not spawned children; a child target is refused with its parent handle. Unknown names suggest a correction; undeclared handles and states the provider cannot reach are refused with a line, column and fix.
+Presets are `empty`, `dashboard` (Claude and Codex provider panels with subscription windows and no agents), `fleet`, `provider`, `cockpit`, `focus`, `economy`, `reach`, `clocks`, `clocks-done`, `workflow` (a rowless queued run), `not-tracked` (the three reporting-gap reasons), and `redeem` (one stacked provider block per banked reset-credit marker state); declarations and beats may follow and address their handles. Use `glyphs nerd-font` for the alternate clock icons, or `pets <pet>` for a companion. Other agent verbs are `idle`, `waits <duration> ["reason"]`, `fails "reason"`, `leaves`, and `set context <pct>%|cost $<usd>|tokens <n>|model <name>`. UI beats support `select`, `expand`, `collapse`, or `click @handle`, `key <key>`, and `scroll up|down [n]`. Handle-targeted UI beats address root cards, not spawned children; a child target is refused with its parent handle. Unknown names suggest a correction; undeclared handles and states the provider cannot reach are refused with a line, column and fix.
 
 ## Palette fixture frames
 
@@ -104,7 +111,7 @@ Palette fixtures do not use `⑂` (`U+2442`) or `⧉` (`U+29C9`), so `fonts-noto
 
 ## Fidelity
 
-Live capture reads the multiplexer grid and renders it directly from ANSI into SVG; content, layout, ANSI colours, and glyphs are the review target. The frame matches Ghostty's 2× Retina geometry with Cascadia Code NF at 13pt and `adjust-cell-height = 2`: 26px glyphs, integer 15×32px cells, and 4px padding. A 60×60 frame is 908×1928px (`cols * 15 + 8` by `rows * 32 + 8`), and `rsvg-convert` rasterizes the SVG 1:1 without resizing. Full-size PNGs (`live`, `pane`, `scenario`, and `frames`, palette fixture frames included) carry a 144 DPI `pHYs` chunk (`5669` pixels per metre on both axes, unit `1`) directly after `IHDR` so viewers on 2× Retina displays open a 60×60 capture at its true 454×964pt size; half-scale contact sheets and temporary clip frames stay untagged (MP4 streams carry no pixel-density tag).
+Live capture reads the multiplexer grid and renders it directly from ANSI into SVG; content, layout, ANSI colours, and glyphs are the review target. The frame matches Ghostty's 2× Retina geometry with Cascadia Code NF at 13pt and `adjust-cell-height = 2`: 26px glyphs, integer 15×32px cells, and 4px padding. A 60×60 frame is 908×1928px (`cols * 15 + 8` by `rows * 32 + 8`), and `rsvg-convert` rasterizes the SVG 1:1 without resizing. Full-size PNGs (`live`, `pane`, `scenario`, and `frames`, palette fixture frames included) carry a 144 DPI `pHYs` chunk (`5669` pixels per metre on both axes, unit `1`) directly after `IHDR` so viewers on 2× Retina displays open a 60×60 capture at its true 454×964pt size; half-scale contact sheets and temporary clip frames stay untagged (MP4 and GIF streams carry no pixel-density tag).
 
 On macOS, 13pt × 2 gives 26 device pixels; Ghostty rounds Cascadia's advance (`26 × 1200 / 2048 = 15.234375px`) to 15px, and Cascadia's typo metrics give `round(26 × (1900 + 480) / 2048) + 2 = 32px` rows, since `adjust-cell-height = 2` adds two device pixels split evenly above and below the glyph. Default 2pt window padding becomes 4px.
 
