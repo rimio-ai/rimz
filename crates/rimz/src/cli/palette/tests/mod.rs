@@ -2805,6 +2805,31 @@ fn commands_read_error_keeps_sidebar_selection_and_shows_alarm_notice() {
 }
 
 #[test]
+fn commands_read_error_keeps_the_chosen_target_for_the_next_refresh() {
+    let mut state = PaletteState::new(Mode::Cards, Some(pane(1)), "room");
+    state.refresh(cards(), true);
+    state.move_selection(1);
+    state.set_query(">".to_owned());
+    let chosen = state.target().expect("chosen target").id.clone();
+    let mut opener = PaletteState::new(Mode::Commands, Some(pane(1)), "room");
+    opener.refresh(cards(), true);
+    assert_ne!(
+        opener.target().map(|card| card.id.clone()),
+        Some(chosen.clone()),
+        "the chosen target must differ from the opener's card"
+    );
+
+    state.set_read_error("reading the room: unexpected EOF".to_owned());
+    state.refresh(cards(), true);
+
+    assert_eq!(
+        state.target().map(|card| card.id.clone()),
+        Some(chosen),
+        "a read error must not hand the commands to the opener's card"
+    );
+}
+
+#[test]
 fn commands_read_error_resets_lost_for_selection_and_yields_to_action_notice() {
     let mut state = PaletteState::new(Mode::Commands, Some(pane(1)), "room");
     state.refresh(cards(), true);

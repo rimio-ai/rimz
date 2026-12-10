@@ -1429,11 +1429,14 @@ impl PaletteState {
         let previous = std::mem::replace(&mut self.cards, cards);
         self.room_state = room_state;
         let selected = selected.map(|id| same_card(&previous, &self.cards, &id).unwrap_or(id));
+        // A read error empties the card list without saying the target left, so the chosen
+        // target is kept until a good refresh can rule on it; `target` falls back meanwhile.
+        let read_error = matches!(self.room_state, RoomState::ReadError(_));
         self.card_target = self
             .card_target
             .take()
             .map(|id| same_card(&previous, &self.cards, &id).unwrap_or(id))
-            .filter(|id| self.cards.iter().any(|card| card.id == *id));
+            .filter(|id| read_error || self.cards.iter().any(|card| card.id == *id));
         self.selected = self
             .entries()
             .iter()
