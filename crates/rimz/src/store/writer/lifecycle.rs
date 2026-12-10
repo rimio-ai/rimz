@@ -583,7 +583,7 @@ fn stage_lifecycle_events(
 
 /// Compute the lifecycle transition for `observation` against `agents` and whether the store
 /// writer appends its primary event to the event log.
-pub(crate) fn primary_lifecycle_decision(
+fn primary_lifecycle_decision(
     agents: &AgentRollup,
     kind: &AgentKind,
     observation: &AgentLifecycleObservation,
@@ -600,11 +600,7 @@ pub(crate) fn primary_lifecycle_decision(
 }
 
 /// Sidecar occupancy retired by a lagging-compaction close, if `observation` triggers one.
-///
-/// The store writer's close-time retirement rule, shared with sample replay through
-/// [`stage_lifecycle_events`], which supplies the sidecar occupancy from memory instead of reading
-/// on-disk sidecars.
-pub(crate) fn retired_context_tokens_for_compaction(
+fn retired_context_tokens_for_compaction(
     kind: &AgentKind,
     row: Option<&AgentState>,
     observation: &AgentLifecycleObservation,

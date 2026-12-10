@@ -1,9 +1,5 @@
 //! Kind-neutral replay collector for the versioned adapter sample corpus.
 //!
-//! Drives each adapter's own hook, statusline, local-context, and local-session decoders over
-//! isolated temporary provider homes and a temporary event log folded with [`RollupCursor::fold`],
-//! then projects cards through [`SidebarSnapshot`] at sample time.
-//!
 //! Reachable code: `cli/` is binary-only, so report values the CLI builds must come from a
 //! library projection; and `cargo xtask invariants` rejects `crate::sidebar` here despite
 //! `#[cfg(test)]` (only `tests.rs`, `*_tests.rs`, and `tests/` paths are exempt).
@@ -16,53 +12,358 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use jiff::Timestamp;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 
 use crate::agent_activity::{self, ToolRun};
 use crate::agents::context::record::AgentContextRecord;
 use crate::agents::context::{AgentContext, AgentTurnError, TurnSettleOutcome};
-use crate::agents::definition::{AgentDefinition, LocalSessionDiscovery};
-use crate::agents::lifecycle::{AskKind, LifecycleSignal, TurnPhase};
+use crate::agents::definition::{AgentDefinition, LocalSessionDiscovery, PermissionMode};
+use crate::agents::folder_trust::FolderTrust;
+use crate::agents::lifecycle::{LifecycleSignal, TurnPhase};
 use crate::agents::local_session_cache::normalized_workspace_inputs;
+use crate::agents::login::{BirthLoginErr, ProviderLogin};
+use crate::agents::open_ask::read_open_ask_at;
 use crate::agents::pricing;
 use crate::agents::registry::definition_by_kind;
 use crate::agents::samples::{
     ChannelInput, Checkpoint, CheckpointAccountCapacity, CheckpointAccountEntitlement,
     CheckpointAccountExtraCredits, CheckpointAccountLogin, CheckpointAccountPlan,
-    CheckpointAccountWindow, CheckpointCompactionScale, CheckpointHistoryEffort,
-    CheckpointHistoryFastPricing, CheckpointHistoryMessage, CheckpointHistoryModel,
-    CheckpointHistoryProvider, CheckpointHistorySpend, CheckpointHistorySpendDedup,
-    CheckpointHistorySubagentSpend, CheckpointPostCompactionEstimate, CheckpointPromptCacheClock,
-    CheckpointReportedContextWindow, CheckpointSessionElapsed, CheckpointSessionLinesChanged,
-    CheckpointSessionUsage, CheckpointToolRepeat, Provenance, Sample, Step, replay_prices_path,
-    resolve_provider_home, validate_relative_provider_path,
+    CheckpointAccountWindow, CheckpointAskAnswer, CheckpointAskDelivery, CheckpointAskOption,
+    CheckpointAskOwner, CheckpointAskQuestion, CheckpointBackgroundShell,
+    CheckpointCompactionScale, CheckpointDelegatedWait, CheckpointFolderTrust,
+    CheckpointHistoryEffort, CheckpointHistoryFastPricing, CheckpointHistoryMessage,
+    CheckpointHistoryModel, CheckpointHistoryProvider, CheckpointHistorySpend,
+    CheckpointHistorySpendDedup, CheckpointHistorySubagentSpend, CheckpointHookTrust,
+    CheckpointListedAsk, CheckpointOpenAsk, CheckpointOpenAskEvent,
+    CheckpointPostCompactionEstimate, CheckpointPromptCacheClock, CheckpointQueuedAsk,
+    CheckpointRecordedAnswer, CheckpointReportedContextWindow, CheckpointSessionElapsed,
+    CheckpointSessionLinesChanged, CheckpointSessionUsage, CheckpointShownScript,
+    CheckpointSubAgent, CheckpointSubAgentHeading, CheckpointSubAgentTokens,
+    CheckpointSubagentTurnDedup, CheckpointToolRepeat, FileRoot, Provenance, Sample, Step,
+    replay_prices_path, resolve_sample_tokens, resolve_sample_tokens_str, restore_sample_tokens,
+    validate_relative_provider_path,
 };
 use crate::agents::spending;
-use crate::agents::state::{AgentState, AgentStatus};
+use crate::agents::state::{AgentState, AgentStatus, AskDelivery, settled_outcome};
 use crate::agents::{
-    AgentHookClass, AgentLifecycleObservation, ContextObservation, HookOutput,
-    LocalContextRefreshCtx, LocalSessionObservation, PROVIDER_PERMISSION_ASK_EVENT,
-    PROVIDER_REST_EVENT, RefreshTrigger,
+    AgentHookClass, AgentLifecycleObservation, BACKGROUND_SCRIPT_SHOWN_AFTER,
+    BackgroundScriptReport, BackgroundShell, BackgroundShellReport, ContextObservation, HookOutput,
+    LaunchParams, LocalContextRefreshCtx, LocalSessionObservation, NativeAnswerContext,
+    PROVIDER_PERMISSION_ASK_EVENT, PROVIDER_REST_EVENT, RefreshTrigger, SessionOrigin,
+    SpawnedSubagent, single_line_description, usable_description,
 };
 use crate::config::ContextMeterScale;
 use crate::disk::paths::{RuntimePaths, StatePaths};
-use crate::ids::{AgentKind, AgentSessionId, MuxName, PaneId, WorkspaceId};
+use crate::ids::{AgentKind, AgentSessionId, AskId, MuxName, PaneId, WorkspaceId};
 use crate::pane::PaneRef;
-use crate::store::event::EventEnvelope;
+use crate::proc::command::program_label;
+use crate::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
 use crate::store::event_log;
 use crate::store::runtime::RuntimeProjection;
-use crate::store::snapshot::{AgentCard, RollupCursor, SidebarRow, SidebarSnapshot};
+use crate::store::snapshot::{
+    AgentCard, RollupCursor, SidebarRow, SidebarSnapshot, SidebarSubAgent, SubAgentTokens,
+};
+use crate::store::subagent_context::{self, SubagentReporter};
+use crate::store::writer::{
+    AgentLifecycleIntent, PlannedLifecycleEvent, PlannedLifecycleEvents, plan_lifecycle_events,
+};
+use crate::transcript::{self, TranscriptEntry, TranscriptKind};
 
 const SYNTHETIC_SESSION_NAME: &str = "support-report-sample";
 const SYNTHETIC_PANE_RAW_ID: &str = "%1";
+const SYNTHETIC_LAUNCH_AGENT_ID: &str = "launch_support_report_sample";
+const SYNTHETIC_LAUNCH_AGENT_NAME: &str = "sample-agent";
+
+#[derive(Default)]
+struct AgentAskProgress {
+    open_ask: Option<(AskId, Option<String>)>,
+    open_ask_event: CheckpointOpenAskEvent,
+    retired_ask_ordinal: Option<u32>,
+    is_parked: bool,
+    left_parked: bool,
+    active_background_shells: BTreeSet<String>,
+    background_shell_removed_by_report: bool,
+    turn_active: bool,
+    current_turn_interrupted: bool,
+    running_native_children: BTreeSet<AgentSessionId>,
+    interrupted_native_children: BTreeSet<AgentSessionId>,
+}
+
+#[derive(Default)]
+struct AskTracker {
+    ordinals: HashMap<AskId, u32>,
+    per_agent: BTreeMap<(AgentKind, AgentSessionId), AgentAskProgress>,
+    input_touched_agents: BTreeSet<(AgentKind, AgentSessionId)>,
+}
+
+impl AskTracker {
+    fn begin_lifecycle_input(&mut self) {
+        self.input_touched_agents.clear();
+    }
+
+    fn ordinal_of(&mut self, id: &AskId) -> u32 {
+        let next = self.ordinals.len() as u32 + 1;
+        *self.ordinals.entry(id.clone()).or_insert(next)
+    }
+
+    fn existing_ordinal(&self, id: &AskId) -> Option<u32> {
+        self.ordinals.get(id).copied()
+    }
+
+    fn sync_planned_event(
+        &mut self,
+        agent: &AgentDefinition,
+        agent_state: Option<&AgentState>,
+        key: &(AgentKind, AgentSessionId),
+        event: &PlannedLifecycleEvent,
+        hook_payload: Option<&serde_json::Value>,
+        raw_was_subagent_stopped: bool,
+    ) {
+        let event_name = event.event_name.as_deref();
+        let signal = &event.signal;
+        let is_state_snapshot = event.is_state_snapshot;
+        let background_shells = event.background_shells.as_ref();
+        let current_open = agent_state.and_then(|state| {
+            for queued in &state.queued_asks {
+                self.ordinal_of(&queued.id);
+            }
+            state.open_ask.as_ref().map(|ask| {
+                self.ordinal_of(&ask.id);
+                (ask.id.clone(), ask.native_key.clone())
+            })
+        });
+        let child_parent_key = agent_state.and_then(|state| {
+            if state.is_provider_subagent()
+                && let Some(parent_id) = state.parent_agent_id.clone()
+            {
+                let parent_kind = state
+                    .parent_agent_kind
+                    .clone()
+                    .unwrap_or_else(|| state.kind.clone());
+                Some((parent_kind, parent_id))
+            } else {
+                None
+            }
+        });
+        let progress = self.per_agent.entry(key.clone()).or_default();
+        if let Some(state) = agent_state
+            && !is_state_snapshot
+        {
+            let curr_shells: BTreeSet<String> = state
+                .background_shells
+                .iter()
+                .map(|shell| shell.id.clone())
+                .collect();
+            let was_parked = progress.is_parked;
+            let now_parked =
+                state.status == AgentStatus::Running && state.phase == TurnPhase::Parked;
+            let parked_work_empty = progress.running_native_children.is_empty()
+                && curr_shells.is_empty()
+                && state.background_scripts.is_empty();
+            let task_notification_resume = matches!(signal, LifecycleSignal::TurnStarted { .. })
+                && hook_payload.is_some_and(crate::agents::payload::is_task_notification_turn);
+            let leaving_edge = task_notification_resume
+                || !matches!(
+                    signal,
+                    LifecycleSignal::Registered
+                        | LifecycleSignal::Ended
+                        | LifecycleSignal::TurnStarted { .. }
+                        | LifecycleSignal::TurnInterrupted { .. }
+                        | LifecycleSignal::Compacting
+                        | LifecycleSignal::CompactionEnded { .. }
+                        | LifecycleSignal::AwaitingInput { .. }
+                );
+            progress.left_parked = was_parked && !now_parked && parked_work_empty && leaving_edge;
+            progress.is_parked = now_parked;
+            let removed_any = progress
+                .active_background_shells
+                .iter()
+                .any(|id| !curr_shells.contains(id));
+            let removed_by_report = removed_any
+                && matches!(
+                    background_shells,
+                    Some(
+                        BackgroundShellReport::Finished { .. }
+                            | BackgroundShellReport::Snapshot { .. }
+                    )
+                );
+            if removed_by_report {
+                progress.background_shell_removed_by_report = true;
+            } else if removed_any
+                || !curr_shells.is_empty()
+                || matches!(signal, LifecycleSignal::Registered | LifecycleSignal::Ended)
+            {
+                progress.background_shell_removed_by_report = false;
+            }
+            progress.active_background_shells = curr_shells;
+
+            if !state.is_provider_subagent() {
+                let was_active = progress.turn_active;
+                progress.current_turn_interrupted = matches!(
+                    signal,
+                    LifecycleSignal::TurnInterrupted { .. }
+                        if was_active && state.status == AgentStatus::Idle
+                ) && (agent.spec().kind != "grok"
+                    || is_grok_user_interrupt(agent, event_name, hook_payload));
+                progress.turn_active =
+                    matches!(state.status, AgentStatus::Running | AgentStatus::Waiting);
+            }
+        }
+        if !is_state_snapshot {
+            let (candidate_event, candidate_retired_ordinal) =
+                match (&progress.open_ask, &current_open) {
+                    (Some((prev_id, prev_key)), Some((curr_id, _))) if prev_id == curr_id => {
+                        let event = if let (
+                            Some(prev_key),
+                            LifecycleSignal::ToolUsed {
+                                native_key: Some(incoming_key),
+                                ..
+                            },
+                        ) = (prev_key.as_deref(), signal)
+                            && prev_key != incoming_key
+                            && !is_placeholder_tool_key(agent, prev_key)
+                            && !is_placeholder_tool_key(agent, incoming_key)
+                            && is_tool_completion_event(event_name)
+                        {
+                            CheckpointOpenAskEvent::KeptUnrelatedTool
+                        } else if prev_key.is_some()
+                            && matches!(
+                                signal,
+                                LifecycleSignal::TurnEnded {
+                                    errored: false,
+                                    parked_on_background: true,
+                                    ..
+                                }
+                            )
+                        {
+                            CheckpointOpenAskEvent::KeptParkedTurnEnd
+                        } else {
+                            CheckpointOpenAskEvent::KeptOther
+                        };
+                        (event, None)
+                    }
+                    (Some((prev_id, _)), None) => {
+                        let event = if event_name == Some("SubagentAskAnswered") {
+                            CheckpointOpenAskEvent::RetiredSubagentAskAnswered
+                        } else if matches!(signal, LifecycleSignal::TurnEnded { errored: true, .. })
+                        {
+                            CheckpointOpenAskEvent::RetiredErrorTurnEnd
+                        } else if matches!(signal, LifecycleSignal::Registered)
+                            && is_resume_registered(agent, event.origin, event_name, hook_payload)
+                        {
+                            CheckpointOpenAskEvent::RetiredResume
+                        } else {
+                            CheckpointOpenAskEvent::RetiredOther
+                        };
+                        (event, self.ordinals.get(prev_id).copied())
+                    }
+                    _ => (CheckpointOpenAskEvent::None, None),
+                };
+            let already_touched = !self.input_touched_agents.insert(key.clone());
+            if !already_touched
+                || open_ask_event_rank(candidate_event)
+                    > open_ask_event_rank(progress.open_ask_event)
+            {
+                progress.open_ask_event = candidate_event;
+                progress.retired_ask_ordinal = candidate_retired_ordinal;
+            }
+        }
+        progress.open_ask = current_open;
+
+        if let (Some(state), Some(parent_key)) = (agent_state, child_parent_key) {
+            let parent = self.per_agent.entry(parent_key).or_default();
+            if state.status == AgentStatus::Running {
+                parent
+                    .running_native_children
+                    .insert(state.agent_id.clone());
+                parent.interrupted_native_children.remove(&state.agent_id);
+            } else if !is_state_snapshot && state.status != AgentStatus::Waiting {
+                let was_running = parent.running_native_children.remove(&state.agent_id);
+                if was_running {
+                    let is_interrupted_stop = event.reconciled_interrupted
+                        || (matches!(signal, LifecycleSignal::TurnInterrupted { .. })
+                            && is_affirmative_child_turn_interrupted(
+                                agent,
+                                event_name,
+                                hook_payload,
+                            ))
+                        || (!raw_was_subagent_stopped
+                            && matches!(signal, LifecycleSignal::SubagentStopped { .. })
+                            && is_grok_user_interrupt(agent, event_name, hook_payload));
+                    if is_interrupted_stop {
+                        parent
+                            .interrupted_native_children
+                            .insert(state.agent_id.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    fn open_ask_event(&self, agent_state: &AgentState) -> CheckpointOpenAskEvent {
+        let key = (agent_state.kind.clone(), agent_state.agent_id.clone());
+        self.per_agent
+            .get(&key)
+            .map_or(CheckpointOpenAskEvent::None, |progress| {
+                progress.open_ask_event
+            })
+    }
+
+    fn retired_ask_ordinal(&self, agent_state: &AgentState) -> Option<u32> {
+        let key = (agent_state.kind.clone(), agent_state.agent_id.clone());
+        self.per_agent
+            .get(&key)
+            .and_then(|progress| progress.retired_ask_ordinal)
+    }
+
+    fn left_parked(&self, agent_state: &AgentState) -> bool {
+        let key = (agent_state.kind.clone(), agent_state.agent_id.clone());
+        self.per_agent
+            .get(&key)
+            .is_some_and(|progress| progress.left_parked)
+    }
+
+    fn background_shell_removed_by_report(&self, agent_state: &AgentState) -> bool {
+        let key = (agent_state.kind.clone(), agent_state.agent_id.clone());
+        self.per_agent
+            .get(&key)
+            .is_some_and(|progress| progress.background_shell_removed_by_report)
+    }
+
+    fn interrupted_native_children(&self, agent_state: &AgentState) -> Vec<String> {
+        let key = (agent_state.kind.clone(), agent_state.agent_id.clone());
+        self.per_agent.get(&key).map_or_else(Vec::new, |progress| {
+            progress
+                .interrupted_native_children
+                .iter()
+                .map(|id| id.as_str().to_owned())
+                .collect()
+        })
+    }
+
+    fn turn_interrupted(&self, agent_state: &AgentState) -> bool {
+        let key = (agent_state.kind.clone(), agent_state.agent_id.clone());
+        let by_lifecycle = self
+            .per_agent
+            .get(&key)
+            .is_some_and(|progress| progress.current_turn_interrupted);
+        let by_context = agent_state.turn_started_at.is_some()
+            && settled_outcome(
+                agent_state.status,
+                agent_state.context.as_ref(),
+                agent_state.last_activity,
+            ) == Some(TurnSettleOutcome::Interrupted);
+        by_lifecycle || by_context
+    }
+}
 
 /// Adapters whose `spending_sources` ignores `login_env` and reads ambient host directories.
 /// Replay refuses history walks for these adapters instead of reading the host machine's home.
 const AMBIENT_SPEND_SOURCE_ADAPTERS: &[&str] = &["copilot", "kimi"];
 
 /// Projected card values observed at one checkpoint.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct CheckpointProjected {
     pub(super) status: Option<AgentStatus>,
     pub(super) context_fill_pct: Option<u8>,
@@ -119,6 +420,29 @@ pub(super) struct CheckpointProjected {
     pub(super) history_fast_pricing: Option<CheckpointHistoryFastPricing>,
     pub(super) history_spend_dedup: Option<CheckpointHistorySpendDedup>,
     pub(super) history_subagent_spend: Option<CheckpointHistorySubagentSpend>,
+    pub(super) open_ask: Option<CheckpointOpenAsk>,
+    pub(super) open_ask_event: Option<CheckpointOpenAskEvent>,
+    pub(super) retired_ask_ordinal: Option<u32>,
+    pub(super) listed_asks: Option<Vec<CheckpointListedAsk>>,
+    pub(super) ask_detail_present: Option<bool>,
+    pub(super) extra_questions: Option<usize>,
+    pub(super) queued_asks: Option<Vec<CheckpointQueuedAsk>>,
+    pub(super) recorded_answers: Option<Vec<CheckpointRecordedAnswer>>,
+    pub(super) permission_settled: Option<bool>,
+    pub(super) folder_trust: CheckpointFolderTrust,
+    pub(super) hook_trust: CheckpointHookTrust,
+    pub(super) sub_agents: Option<Vec<CheckpointSubAgent>>,
+    pub(super) subagent_heading: Option<CheckpointSubAgentHeading>,
+    pub(super) subagent_turn_dedup: Option<CheckpointSubagentTurnDedup>,
+    pub(super) child_tool_calls: Option<BTreeMap<String, u32>>,
+    pub(super) delegated_wait: Option<CheckpointDelegatedWait>,
+    pub(super) parent_left_parked: Option<bool>,
+    pub(super) background_shells: Option<Vec<CheckpointBackgroundShell>>,
+    pub(super) background_shell_removed_by_report: Option<bool>,
+    pub(super) shown_scripts: Option<Vec<CheckpointShownScript>>,
+    pub(super) yielding_scripts: Option<usize>,
+    pub(super) interrupted_native_children: Option<Vec<String>>,
+    pub(super) turn_interrupted: Option<bool>,
 }
 
 /// History fields projected through the production spending and transcript library seams.
@@ -135,6 +459,7 @@ struct ProjectedHistory {
     fast_pricing: Option<CheckpointHistoryFastPricing>,
     spend_dedup: Option<CheckpointHistorySpendDedup>,
     subagent_spend: Option<CheckpointHistorySubagentSpend>,
+    subagent_turn_dedup: Option<CheckpointSubagentTurnDedup>,
 }
 
 /// A sample checkpoint whose asserted fields did not match the projected card.
@@ -214,7 +539,10 @@ pub(super) fn replay_sample_with_prices_json(
     let _managed_pricing = pricing::managed_pricing_isolation::ignore_host();
     let agent = definition_by_kind(&sample.adapter)
         .map_err(|err| format!("resolving adapter `{}`: {err}", sample.adapter))?;
-    let provider_home = TempDir::new().map_err(|err| format!("creating provider home: {err}"))?;
+    let staged_root = TempDir::new().map_err(|err| format!("creating staged root: {err}"))?;
+    let provider_home = create_canonical_subdir(staged_root.path(), "provider_home")?;
+    let fake_home = create_canonical_subdir(staged_root.path(), "home")?;
+    let staged_workspace = create_canonical_subdir(staged_root.path(), "workspace")?;
     let state_root = TempDir::new().map_err(|err| format!("creating state dir: {err}"))?;
     let workspace_id = WorkspaceId::from_project_root(Path::new(&sample.workspace));
     let paths = StatePaths::under(workspace_id.clone(), state_root.path())
@@ -237,10 +565,25 @@ pub(super) fn replay_sample_with_prices_json(
         None => seed_replay_pricing_cache(&pricing_cache_path)?,
     }
 
-    let login_env = provider_login_env(agent, provider_home.path());
+    let login_env = provider_login_env(agent, &provider_home);
+    let mut trust_login_env = login_env.clone();
+    trust_login_env.insert("HOME".to_owned(), fake_home.to_string_lossy().into_owned());
     let kind_id = agent.spec().kind_id();
 
+    if let Some(mode) = sample.permission_mode {
+        append_staged_launch(
+            &workspace_id,
+            &kind_id,
+            &sample.workspace,
+            mode,
+            sample.clock_epoch,
+            &paths,
+        )?;
+    }
+
     let mut cursor = RollupCursor::new();
+    let mut ask_tracker = AskTracker::default();
+    let mut staged_files: BTreeSet<PathBuf> = BTreeSet::new();
     let mut context_records: BTreeMap<(AgentKind, AgentSessionId), AgentContextRecord> =
         BTreeMap::new();
     let mut probe_captures = super::account_tests::ReplayProbeCapture::default();
@@ -258,17 +601,42 @@ pub(super) fn replay_sample_with_prices_json(
                 match &input.channel {
                     ChannelInput::Transcript { path, rows }
                     | ChannelInput::SessionFile { path, rows } => {
-                        append_jsonl_rows(provider_home.path(), path, rows, step_time)?;
+                        append_jsonl_rows(
+                            &provider_home,
+                            &fake_home,
+                            &staged_workspace,
+                            path,
+                            rows,
+                            step_time,
+                        )?;
                     }
-                    ChannelInput::File { path, content } => {
-                        write_staged_file(provider_home.path(), path, content, step_time)?;
+                    ChannelInput::File {
+                        root,
+                        path,
+                        content,
+                    } => {
+                        write_staged_file(
+                            *root,
+                            &provider_home,
+                            &fake_home,
+                            &staged_workspace,
+                            path,
+                            content,
+                            step_time,
+                            &mut staged_files,
+                        )?;
                     }
                     ChannelInput::ProbeResponse { response } => {
                         probe_captures.record(response);
                     }
                     ChannelInput::Hook { event, payload } => {
                         saw_rimz_ingress = true;
-                        let resolved = resolve_provider_home(payload, provider_home.path());
+                        let resolved = resolve_sample_tokens(
+                            payload,
+                            &provider_home,
+                            &fake_home,
+                            &staged_workspace,
+                        );
                         let wall_before = Timestamp::now();
                         let mut decoded = agent
                             .decode_hook(event, &resolved, &login_env)
@@ -285,28 +653,96 @@ pub(super) fn replay_sample_with_prices_json(
                                 &mut cursor,
                                 &context_records,
                                 &pricing_cache_path,
+                                &mut ask_tracker,
                                 &decoded,
+                                &staged_workspace,
+                                &login_env,
                                 step_time,
                             )?;
                             continue;
                         }
-                        // The rest of this arm follows hook lifecycle handling step for step
-                        // (`handle_lifecycle_frame` and `manage_agent_context` under
-                        // `hook_drain/lifecycle/`). Replay appends envelopes without the store's
-                        // hook receipt, so the receipt-gated paths are not mirrored: cache-ping
-                        // edges, the side-conversation host touch, and stale or superseded reports.
                         let event_name = decoded.event_name().to_owned();
                         let ends_session = decoded.ends_session();
                         let records_progress = decoded.records_progress();
+                        let opens_native_subagent = decoded.opens_native_subagent();
                         let hook_turn_error = decoded.turn_error().cloned();
+                        let decoded_context_agent_id = decoded.context_agent_id().cloned();
+                        let event_agent_id = decoded.event_agent_id().cloned();
+                        let is_state_snapshot = decoded
+                            .lifecycle()
+                            .is_some_and(AgentLifecycleObservation::is_state_snapshot);
+                        if is_state_snapshot {
+                            if let Some(mut obs) = decoded.take_observed_context() {
+                                normalize_context_observation(&mut obs, step_time);
+                                record_context_observation(
+                                    agent,
+                                    &obs,
+                                    step_time,
+                                    &mut context_records,
+                                );
+                            }
+                            if let Some(mut obs) = decoded.take_lifecycle() {
+                                normalize_lifecycle_clocks(
+                                    &mut obs,
+                                    wall_before,
+                                    wall_after,
+                                    step_time,
+                                );
+                                record_lifecycle_observation(
+                                    agent,
+                                    &workspace_id,
+                                    &paths,
+                                    &mut cursor,
+                                    &context_records,
+                                    &pricing_cache_path,
+                                    &mut ask_tracker,
+                                    &event_name,
+                                    obs,
+                                    Some(&resolved),
+                                    opens_native_subagent,
+                                    &staged_workspace,
+                                    &login_env,
+                                    step_time,
+                                )?;
+                            }
+                            continue;
+                        }
+                        let recorded = if let Some(mut obs) = decoded.take_lifecycle() {
+                            normalize_lifecycle_clocks(
+                                &mut obs,
+                                wall_before,
+                                wall_after,
+                                step_time,
+                            );
+                            record_lifecycle_observation(
+                                agent,
+                                &workspace_id,
+                                &paths,
+                                &mut cursor,
+                                &context_records,
+                                &pricing_cache_path,
+                                &mut ask_tracker,
+                                &event_name,
+                                obs,
+                                Some(&resolved),
+                                opens_native_subagent,
+                                &staged_workspace,
+                                &login_env,
+                                step_time,
+                            )?
+                        } else {
+                            None
+                        };
+                        if event_name == PROVIDER_PERMISSION_ASK_EVENT && recorded.is_none() {
+                            continue;
+                        }
                         let (
                             observed_agent_id,
                             parent_agent_id,
                             root_tool_used,
                             tool_call,
-                            is_state_snapshot,
                             subagent_stopped_parent,
-                        ) = match decoded.lifecycle() {
+                        ) = match recorded.as_ref().map(|item| &item.observation) {
                             Some(obs) => {
                                 let parent = obs.parent_agent_id.clone();
                                 let root_tool = parent.is_none()
@@ -325,7 +761,6 @@ pub(super) fn replay_sample_with_prices_json(
                                     parent,
                                     root_tool,
                                     tool_call,
-                                    obs.is_state_snapshot(),
                                     subagent_stopped_parent,
                                 )
                             }
@@ -334,39 +769,12 @@ pub(super) fn replay_sample_with_prices_json(
                                 None,
                                 false,
                                 agent.tool_call_signature(&event_name, &resolved, None),
-                                false,
                                 None,
                             ),
                         };
-                        let decoded_context_agent_id = decoded.context_agent_id().cloned();
                         let context_agent_id = observed_agent_id
                             .or_else(|| decoded_context_agent_id.clone())
-                            .or_else(|| decoded.event_agent_id().cloned());
-                        if is_state_snapshot {
-                            if let Some(mut obs) = decoded.take_observed_context() {
-                                normalize_context_observation(&mut obs, step_time);
-                                record_context_observation(
-                                    agent,
-                                    &obs,
-                                    step_time,
-                                    &mut context_records,
-                                );
-                            }
-                            if let Some(obs) = decoded.take_lifecycle() {
-                                append_lifecycle_observation(
-                                    agent,
-                                    &workspace_id,
-                                    &paths,
-                                    &mut cursor,
-                                    &context_records,
-                                    &pricing_cache_path,
-                                    &event_name,
-                                    obs,
-                                    step_time,
-                                )?;
-                            }
-                            continue;
-                        }
+                            .or(event_agent_id);
                         if let Some(agent_id) = context_agent_id.as_ref() {
                             if ends_session {
                                 context_records.remove(&(kind_id.clone(), agent_id.clone()));
@@ -434,23 +842,28 @@ pub(super) fn replay_sample_with_prices_json(
                                 );
                             }
                         }
-                        if let Some(obs) = decoded.take_lifecycle() {
-                            append_lifecycle_observation(
-                                agent,
-                                &workspace_id,
-                                &paths,
-                                &mut cursor,
-                                &context_records,
-                                &pricing_cache_path,
-                                &event_name,
-                                obs,
-                                step_time,
+                        record_replay_native_answer(
+                            agent,
+                            &paths,
+                            &mut cursor,
+                            &decoded,
+                            recorded.as_ref(),
+                            step_time,
+                        )?;
+                        if let Some(recorded) = recorded.as_ref() {
+                            record_replay_conversation(
+                                agent, &paths, &decoded, recorded, step_time,
                             )?;
                         }
                     }
                     ChannelInput::Statusline { payload } => {
                         saw_rimz_ingress = true;
-                        let resolved = resolve_provider_home(payload, provider_home.path());
+                        let resolved = resolve_sample_tokens(
+                            payload,
+                            &provider_home,
+                            &fake_home,
+                            &staged_workspace,
+                        );
                         let _clock = crate::utils::time::pin_clock(step_time);
                         if let Some(mut obs) = agent.observe_context(agent.spec().kind, &resolved) {
                             agent.attach_context_cost(
@@ -483,38 +896,24 @@ pub(super) fn replay_sample_with_prices_json(
                                             &decoded,
                                         ) && let Some(obs) = decoded.take_lifecycle()
                                         {
-                                            let admitted = !matches!(
-                                                obs.signal,
-                                                LifecycleSignal::AwaitingInput { .. }
-                                            ) || {
-                                                let (_, rollup, _) =
-                                                    cursor.fold(&paths).map_err(|err| {
-                                                        format!("folding event log: {err}")
-                                                    })?;
-                                                obs.agent_id
-                                                    .as_ref()
-                                                    .and_then(|id| {
-                                                        rollup.find(agent.spec().kind, id)
-                                                    })
-                                                    .is_some_and(|row| {
-                                                        row.admits_provider_permission_ask(
-                                                            step_time,
-                                                        )
-                                                    })
-                                            };
-                                            if admitted {
-                                                append_lifecycle_observation(
-                                                    agent,
-                                                    &workspace_id,
-                                                    &paths,
-                                                    &mut cursor,
-                                                    &context_records,
-                                                    &pricing_cache_path,
-                                                    PROVIDER_PERMISSION_ASK_EVENT,
-                                                    obs,
-                                                    step_time,
-                                                )?;
-                                            }
+                                            let opens_native_subagent =
+                                                decoded.opens_native_subagent();
+                                            record_lifecycle_observation(
+                                                agent,
+                                                &workspace_id,
+                                                &paths,
+                                                &mut cursor,
+                                                &context_records,
+                                                &pricing_cache_path,
+                                                &mut ask_tracker,
+                                                PROVIDER_PERMISSION_ASK_EVENT,
+                                                obs,
+                                                Some(&resolved),
+                                                opens_native_subagent,
+                                                &staged_workspace,
+                                                &login_env,
+                                                step_time,
+                                            )?;
                                         }
                                     }
                                     PROVIDER_REST_EVENT => {
@@ -533,7 +932,10 @@ pub(super) fn replay_sample_with_prices_json(
                                                 &mut cursor,
                                                 &context_records,
                                                 &pricing_cache_path,
+                                                &mut ask_tracker,
                                                 &decoded,
+                                                &staged_workspace,
+                                                &login_env,
                                                 step_time,
                                             )?;
                                         }
@@ -541,6 +943,29 @@ pub(super) fn replay_sample_with_prices_json(
                                     _ => {}
                                 }
                             }
+                        }
+                    }
+                    ChannelInput::SubagentStatusline { payload } => {
+                        saw_rimz_ingress = true;
+                        let resolved = resolve_sample_tokens(
+                            payload,
+                            &provider_home,
+                            &fake_home,
+                            &staged_workspace,
+                        );
+                        let mut observations = agent.observe_subagent_context(&resolved);
+                        for obs in &mut observations {
+                            obs.context.observed_at = step_time;
+                        }
+                        if !observations.is_empty() {
+                            subagent_context::write_observations(
+                                &runtime_paths,
+                                agent,
+                                &resolved,
+                                &observations,
+                                SubagentReporter::StatusLine,
+                            )
+                            .map_err(|err| format!("writing subagent context sidecar: {err}"))?;
                         }
                     }
                 }
@@ -588,8 +1013,10 @@ pub(super) fn replay_sample_with_prices_json(
                         )
                     })
                     .collect();
+                let subagent_contexts = subagent_context::read_all(&runtime_paths);
                 snapshot = snapshot
                     .with_agent_context(context_records.values().cloned().collect())
+                    .with_subagent_context(subagent_contexts)
                     .with_agent_activity(&activities)
                     .with_live_panes(panes, None);
 
@@ -619,7 +1046,7 @@ pub(super) fn replay_sample_with_prices_json(
                     Some(project_history_for_replay(
                         agent,
                         sample,
-                        provider_home.path(),
+                        &provider_home,
                         state_root.path(),
                         &runtime_paths,
                         &login_env,
@@ -637,17 +1064,37 @@ pub(super) fn replay_sample_with_prices_json(
                 };
 
                 let projected = project_checkpoint(
+                    agent,
                     &snapshot,
+                    &paths,
+                    &kind_id,
                     &synthetic_pane_id(),
                     sample.clock_epoch,
                     projected_account,
                     projected_history,
-                );
-                if !checkpoint_met(checkpoint, &projected) {
+                    &staged_workspace,
+                    &sample.workspace,
+                    &trust_login_env,
+                    &staged_files,
+                    &mut ask_tracker,
+                )?;
+                let resolved_checkpoint = resolve_checkpoint_tokens(
+                    checkpoint,
+                    &provider_home,
+                    &fake_home,
+                    &staged_workspace,
+                )?;
+                if !checkpoint_met(&resolved_checkpoint, &projected) {
+                    let redacted = restore_projected_tokens(
+                        &projected,
+                        &provider_home,
+                        &fake_home,
+                        &staged_workspace,
+                    )?;
                     unmet.push(UnmetCheckpoint {
                         checkpoint: checkpoint_index,
                         expected: checkpoint.as_ref().clone(),
-                        projected,
+                        projected: redacted,
                     });
                 }
                 checkpoint_index += 1;
@@ -662,13 +1109,22 @@ pub(super) fn replay_sample_with_prices_json(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn project_checkpoint(
+    agent: &AgentDefinition,
     snapshot: &SidebarSnapshot,
+    paths: &StatePaths,
+    kind_id: &AgentKind,
     pane_id: &PaneId,
     clock_epoch: Timestamp,
     account: Option<super::account_tests::ProjectedAccount>,
     history: Option<ProjectedHistory>,
-) -> CheckpointProjected {
+    staged_workspace: &Path,
+    sample_workspace: &str,
+    login_env: &BTreeMap<String, String>,
+    staged_files: &BTreeSet<PathBuf>,
+    ask_tracker: &mut AskTracker,
+) -> Result<CheckpointProjected, String> {
     let agent_row_count = snapshot.rows().filter(|row| row.is_agent()).count();
     let row = snapshot.rows().find(|row| {
         row.is_agent()
@@ -687,13 +1143,230 @@ fn project_checkpoint(
         snapshot
             .agents
             .iter()
-            .find(|state| state.kind.as_str() == row.name && state.agent_id.as_str() == row.id)
+            .find(|state| state.kind == *kind_id && state.agent_id.as_str() == row.id)
     });
     let agent_reported_window = tokens
         .and_then(|tokens| tokens.context_window_size)
         .is_some()
         || agent_state.is_some_and(|state| state.usage.context_window.is_some());
-    CheckpointProjected {
+    let open_ask = agent_state.map(|state| match state.open_ask.as_ref() {
+        Some(ask) => CheckpointOpenAsk::Present {
+            kind: ask.kind,
+            ordinal: ask_tracker.ordinal_of(&ask.id),
+        },
+        None => CheckpointOpenAsk::Absent,
+    });
+    let open_ask_event = agent_state.map(|state| ask_tracker.open_ask_event(state));
+    let retired_ask_ordinal = agent_state.and_then(|state| ask_tracker.retired_ask_ordinal(state));
+    let listed_asks = match agent_state {
+        Some(root) => {
+            let mut views: Vec<(Timestamp, bool, String, u32, CheckpointListedAsk)> = Vec::new();
+            let ask_owners = std::iter::once((root, CheckpointAskOwner::Parent)).chain(
+                snapshot
+                    .agents
+                    .iter()
+                    .filter(|child| {
+                        child.is_provider_subagent()
+                            && child.parent_agent_kind.as_ref().unwrap_or(&child.kind) == &root.kind
+                            && child.parent_agent_id.as_ref() == Some(&root.agent_id)
+                    })
+                    .map(|child| {
+                        (
+                            child,
+                            CheckpointAskOwner::Child {
+                                child_id: child.agent_id.to_string(),
+                            },
+                        )
+                    }),
+            );
+            for (state, owner) in ask_owners {
+                for (ask, delivery) in state.actionable_asks() {
+                    if delivery == AskDelivery::Blocking
+                        && state.attention_ask(snapshot.now).is_none()
+                    {
+                        continue;
+                    }
+                    if let Some(detail) =
+                        read_open_ask_at(paths, state, Some(&ask.id), snapshot.now)
+                            .map_err(|err| format!("reading open ask: {err}"))?
+                    {
+                        let ordinal = ask_tracker.ordinal_of(&detail.open.id);
+                        let child_sort_key = match &owner {
+                            CheckpointAskOwner::Parent => String::new(),
+                            CheckpointAskOwner::Child { child_id } => child_id.clone(),
+                        };
+                        let questions = detail
+                            .questions
+                            .into_iter()
+                            .map(|question| CheckpointAskQuestion {
+                                question: question.question,
+                                options: question
+                                    .options
+                                    .into_iter()
+                                    .map(|option| CheckpointAskOption {
+                                        label: option.label,
+                                        description: option.description,
+                                    })
+                                    .collect(),
+                                multi_select: question.multi_select,
+                            })
+                            .collect();
+                        views.push((
+                            detail.open.since,
+                            !owner.is_parent(),
+                            child_sort_key,
+                            ordinal,
+                            CheckpointListedAsk {
+                                owner: owner.clone(),
+                                ordinal,
+                                kind: detail.open.kind,
+                                delivery: match detail.delivery {
+                                    AskDelivery::Blocking => CheckpointAskDelivery::Blocking,
+                                    AskDelivery::Async => CheckpointAskDelivery::Async,
+                                    AskDelivery::Raised => CheckpointAskDelivery::Raised,
+                                },
+                                detail: detail.open.detail,
+                                context: detail.context,
+                                questions: Some(questions),
+                            },
+                        ));
+                    }
+                }
+            }
+            views.sort_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| a.1.cmp(&b.1))
+                    .then_with(|| a.2.cmp(&b.2))
+                    .then_with(|| a.3.cmp(&b.3))
+            });
+            Some(views.into_iter().map(|(_, _, _, _, item)| item).collect())
+        }
+        None => None,
+    };
+    let queued_asks = card.map(|card| {
+        card.queued_asks
+            .iter()
+            .map(|ask| CheckpointQueuedAsk {
+                ordinal: ask_tracker.ordinal_of(&ask.id),
+                detail: ask.detail.clone(),
+            })
+            .collect()
+    });
+    let recorded_answers = match agent_state {
+        Some(state) => {
+            let read = transcript::read_since(paths, transcript::recent_floor_at(snapshot.now))
+                .map_err(|err| format!("reading transcript answers: {err}"))?;
+            let items = read
+                .entries
+                .into_iter()
+                .filter(|entry| {
+                    entry.entry == TranscriptKind::Answer
+                        && entry.kind == *kind_id
+                        && entry.agent_id == state.agent_id
+                })
+                .filter_map(|entry| {
+                    let ask_ordinal = entry
+                        .id
+                        .as_ref()
+                        .and_then(|id| ask_tracker.existing_ordinal(id))?;
+                    let answers = entry
+                        .answers
+                        .into_iter()
+                        .map(|answer| CheckpointAskAnswer {
+                            question: answer.question,
+                            chosen: answer.chosen,
+                            note: answer.note,
+                        })
+                        .collect();
+                    Some(CheckpointRecordedAnswer {
+                        ask_ordinal,
+                        answers,
+                    })
+                })
+                .collect();
+            Some(items)
+        }
+        None => None,
+    };
+    let permission_settled = agent_state.map(AgentState::permission_settled);
+    let folder_trust = project_folder_trust(
+        agent,
+        staged_workspace,
+        sample_workspace,
+        login_env,
+        staged_files,
+    );
+    let hook_trust = project_hook_trust(agent, kind_id, login_env);
+    let sub_agents = card.map(|card| {
+        card.sub_agents
+            .iter()
+            .map(|child| project_sub_agent(child, clock_epoch))
+            .collect()
+    });
+    let subagent_heading = card.map(|card| {
+        let total_cost_usd = card.sub_agents.iter().fold(None, |total, child| {
+            spending::sum_optional_cost(total, child.cost_usd)
+        });
+        CheckpointSubAgentHeading {
+            count: card.sub_agents.len(),
+            cost_micro_usd: total_cost_usd.and_then(usd_to_micros),
+        }
+    });
+    let child_tool_calls = card.map(|card| {
+        let current_native_ids: BTreeSet<&str> = card
+            .current_sub_agents()
+            .filter(|child| child.provider_native)
+            .map(|child| child.id.as_str())
+            .collect();
+        let mut totals: BTreeMap<String, u32> = BTreeMap::new();
+        for state in snapshot.agents.iter() {
+            if state.kind == *kind_id
+                && state.is_provider_subagent()
+                && current_native_ids.contains(state.agent_id.as_str())
+            {
+                for (tool, &count) in &state.tool_calls {
+                    let total = totals.entry(tool.clone()).or_default();
+                    *total = total.saturating_add(count);
+                }
+            }
+        }
+        totals
+    });
+    let delegated_wait = card.map(|card| match card.delegated_wait.as_ref() {
+        Some(wait) => CheckpointDelegatedWait::Present {
+            child_id: wait.child_id.clone(),
+            handle: wait.handle.clone(),
+            detail: wait.detail.clone(),
+        },
+        None => CheckpointDelegatedWait::Absent,
+    });
+    let parent_left_parked = agent_state.map(|state| ask_tracker.left_parked(state));
+    let background_shells = card.map(|card| {
+        card.background_shells
+            .iter()
+            .map(|shell| CheckpointBackgroundShell {
+                label: shell_display_label(shell),
+                started_at_offset_ms: shell.started_at.as_millisecond()
+                    - clock_epoch.as_millisecond(),
+            })
+            .collect()
+    });
+    let background_shell_removed_by_report =
+        agent_state.map(|state| ask_tracker.background_shell_removed_by_report(state));
+    let shown_scripts = card.map(|card| {
+        card.shown_scripts(snapshot.now)
+            .map(|script| CheckpointShownScript {
+                label: script.label.clone(),
+                started_at_offset_ms: script.started_at.as_millisecond()
+                    - clock_epoch.as_millisecond(),
+            })
+            .collect()
+    });
+    let yielding_scripts = agent_state.map(|state| count_yielding_scripts(state, snapshot.now));
+    let interrupted_native_children =
+        agent_state.map(|state| ask_tracker.interrupted_native_children(state));
+    let turn_interrupted = agent_state.map(|state| ask_tracker.turn_interrupted(state));
+    Ok(CheckpointProjected {
         status: card.map(|card| card.status),
         context_fill_pct: card.and_then(AgentCard::context_gauge_percent),
         card_present: card.is_some(),
@@ -831,7 +1504,30 @@ fn project_checkpoint(
         history_fast_pricing: history.as_ref().and_then(|hist| hist.fast_pricing),
         history_spend_dedup: history.as_ref().and_then(|hist| hist.spend_dedup),
         history_subagent_spend: history.as_ref().and_then(|hist| hist.subagent_spend),
-    }
+        open_ask,
+        open_ask_event,
+        retired_ask_ordinal,
+        listed_asks,
+        ask_detail_present: card.map(|card| card.ask_detail.is_some()),
+        extra_questions: card.map(|card| card.extra_questions),
+        queued_asks,
+        recorded_answers,
+        permission_settled,
+        folder_trust,
+        hook_trust,
+        sub_agents,
+        subagent_heading,
+        subagent_turn_dedup: history.as_ref().and_then(|hist| hist.subagent_turn_dedup),
+        child_tool_calls,
+        delegated_wait,
+        parent_left_parked,
+        background_shells,
+        background_shell_removed_by_report,
+        shown_scripts,
+        yielding_scripts,
+        interrupted_native_children,
+        turn_interrupted,
+    })
 }
 
 pub(super) fn usd_to_micros(usd: f64) -> Option<u64> {
@@ -843,6 +1539,194 @@ fn percent_to_bps(percent: f64) -> Option<u16> {
         .then(|| (percent * 100.0).round().clamp(0.0, 10_000.0) as u16)
 }
 
+fn project_sub_agent(child: &SidebarSubAgent, clock_epoch: Timestamp) -> CheckpointSubAgent {
+    CheckpointSubAgent {
+        id: child.id.clone(),
+        provider_native: child.provider_native,
+        name: child.name.clone(),
+        description: child.description.clone(),
+        model: child.model.clone(),
+        effort: child.effort.clone(),
+        tokens: child.tokens.map(|tokens| match tokens {
+            SubAgentTokens::Window(count) => CheckpointSubAgentTokens::Window(count),
+            SubAgentTokens::Total(count) => CheckpointSubAgentTokens::Total(count),
+        }),
+        status: child.status,
+        phase: child.phase,
+        compacting: child.compacting,
+        compaction_count: child.compaction_count,
+        cost_micro_usd: child.cost_usd.and_then(usd_to_micros),
+        last_activity_offset_ms: Some(
+            child.last_activity.as_millisecond() - clock_epoch.as_millisecond(),
+        ),
+    }
+}
+
+fn shell_display_label(shell: &BackgroundShell) -> Option<String> {
+    shell
+        .description
+        .as_deref()
+        .filter(|value| usable_description(value))
+        .and_then(single_line_description)
+        .or_else(|| {
+            shell
+                .command
+                .as_deref()
+                .map(program_label)
+                .filter(|label| !label.trim().is_empty())
+        })
+}
+
+fn count_yielding_scripts(state: &AgentState, now: Timestamp) -> usize {
+    let held_key = (!state.is_reviewing_permission(now) && state.is_awaiting_input())
+        .then(|| {
+            state
+                .open_ask
+                .as_ref()
+                .and_then(|ask| ask.native_key.as_deref())
+        })
+        .flatten();
+    let Some(key) = held_key else {
+        return 0;
+    };
+    state
+        .background_scripts
+        .iter()
+        .filter(|script| {
+            script.held_by.as_deref() == Some(key)
+                && now.duration_since(script.started_at) >= BACKGROUND_SCRIPT_SHOWN_AFTER
+        })
+        .count()
+}
+
+struct RecordedReplayLifecycle {
+    observation: AgentLifecycleObservation,
+    waiting_cleared: bool,
+    cleared_ask_id: Option<AskId>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_lifecycle_observation(
+    agent: &AgentDefinition,
+    workspace_id: &WorkspaceId,
+    paths: &StatePaths,
+    cursor: &mut RollupCursor,
+    context_records: &BTreeMap<(AgentKind, AgentSessionId), AgentContextRecord>,
+    pricing_cache_path: &Path,
+    ask_tracker: &mut AskTracker,
+    event_name: &str,
+    mut obs: AgentLifecycleObservation,
+    hook_payload: Option<&serde_json::Value>,
+    opens_native_subagent: bool,
+    default_workspace: &Path,
+    login_env: &BTreeMap<String, String>,
+    step_time: Timestamp,
+) -> Result<Option<RecordedReplayLifecycle>, String> {
+    let is_state_snapshot = obs.is_state_snapshot();
+    let raw_was_subagent_stopped = matches!(obs.signal, LifecycleSignal::SubagentStopped { .. });
+
+    let (_, pre_rollup, _) = cursor
+        .fold(paths)
+        .map_err(|err| format!("folding event log: {err}"))?;
+    if event_name == PROVIDER_PERMISSION_ASK_EVENT
+        && matches!(obs.signal, LifecycleSignal::AwaitingInput { .. })
+    {
+        let admitted = obs
+            .agent_id
+            .as_ref()
+            .and_then(|id| pre_rollup.find(agent.spec().kind, id))
+            .is_some_and(|row| row.admits_provider_permission_ask(step_time));
+        if !admitted {
+            return Ok(None);
+        }
+    }
+
+    ask_tracker.begin_lifecycle_input();
+    obs.pane_id.get_or_insert_with(synthetic_pane_id);
+    let released = if !is_state_snapshot
+        && let Some(payload) = hook_payload
+        && let Some(derived) =
+            obs.resolved_keyed_ask(agent, payload, |id| pre_rollup.find(agent.spec().kind, id))
+    {
+        append_lifecycle_observation(
+            agent,
+            workspace_id,
+            paths,
+            cursor,
+            context_records,
+            pricing_cache_path,
+            ask_tracker,
+            AgentLifecycleObservation::ASK_CALL_RESOLVED_EVENT,
+            &derived,
+            None,
+            &[],
+            false,
+            step_time,
+        )?;
+        true
+    } else {
+        false
+    };
+    let correlate_rollup = if released {
+        cursor
+            .fold(paths)
+            .map_err(|err| format!("folding event log: {err}"))?
+            .1
+    } else {
+        pre_rollup
+    };
+    obs.correlate_subagent(
+        agent,
+        correlate_rollup.iter(),
+        default_workspace,
+        opens_native_subagent,
+        || login_env,
+    );
+
+    let mut rollup_cache = None;
+    let mut fold_err = None;
+    obs.assign_ask_ids(|id| {
+        if rollup_cache.is_none() && fold_err.is_none() {
+            match cursor.fold(paths) {
+                Ok((_, rollup, _)) => rollup_cache = Some(rollup),
+                Err(err) => fold_err = Some(format!("folding event log: {err}")),
+            }
+        }
+        rollup_cache
+            .as_ref()
+            .and_then(|rollup| rollup.find(agent.spec().kind, id))
+            .cloned()
+    });
+    if let Some(err) = fold_err {
+        return Err(err);
+    }
+
+    let spawned_subagents = obs.spawned_subagents(agent, Some(default_workspace), || login_env);
+    let planned = append_lifecycle_observation(
+        agent,
+        workspace_id,
+        paths,
+        cursor,
+        context_records,
+        pricing_cache_path,
+        ask_tracker,
+        event_name,
+        &obs,
+        hook_payload,
+        &spawned_subagents,
+        raw_was_subagent_stopped,
+        step_time,
+    )?;
+    let waiting_cleared = planned.receipt.waiting_cleared;
+    let cleared_ask_id = planned.receipt.cleared_ask_id;
+
+    Ok(Some(RecordedReplayLifecycle {
+        observation: obs,
+        waiting_cleared,
+        cleared_ask_id,
+    }))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn append_lifecycle_observation(
     agent: &AgentDefinition,
@@ -851,10 +1735,15 @@ fn append_lifecycle_observation(
     cursor: &mut RollupCursor,
     context_records: &BTreeMap<(AgentKind, AgentSessionId), AgentContextRecord>,
     pricing_cache_path: &Path,
+    ask_tracker: &mut AskTracker,
     event_name: &str,
-    mut obs: AgentLifecycleObservation,
+    obs: &AgentLifecycleObservation,
+    hook_payload: Option<&serde_json::Value>,
+    spawned_subagents: &[SpawnedSubagent],
+    raw_was_subagent_stopped: bool,
     step_time: Timestamp,
-) -> Result<(), String> {
+) -> Result<PlannedLifecycleEvents, String> {
+    let mut obs = obs.clone();
     obs.pane_id.get_or_insert_with(synthetic_pane_id);
     let (_, rollup, _) = cursor
         .fold(paths)
@@ -865,39 +1754,44 @@ fn append_lifecycle_observation(
         || Some(runtime_snapshot(workspace_id, rollup.iter(), step_time).agents),
         || pricing::cached_book(pricing_cache_path),
     );
-    let row = obs
+    let known_side = obs
         .agent_id
         .as_ref()
-        .and_then(|agent_id| rollup.find(agent.spec().kind, agent_id));
-    let (transition, append_primary) =
-        crate::store::writer::primary_lifecycle_decision(&rollup, &kind_id, &obs);
-    if !append_primary {
-        return Ok(());
-    }
-    if let Some(retired) = crate::store::writer::retired_context_tokens_for_compaction(
-        &kind_id,
-        row,
-        &obs,
-        transition,
-        |agent_id| {
-            context_records
-                .get(&(kind_id.clone(), agent_id.clone()))
-                .and_then(|record| record.context.tokens.as_ref())
-                .and_then(|tokens| tokens.used_tokens())
-        },
-    ) {
-        obs.retired_context_tokens = Some(retired);
-    }
-    let mut envelope = EventEnvelope::agent_lifecycle(
-        workspace_id.clone(),
-        SYNTHETIC_SESSION_NAME,
-        agent.spec().kind,
+        .is_some_and(|agent_id| cursor.is_side_session(agent_id));
+    let intent = AgentLifecycleIntent {
+        session_name: SYNTHETIC_SESSION_NAME,
+        agent_kind: kind_id.clone(),
         event_name,
-        &obs,
-    );
-    envelope.timestamp = step_time;
-    event_log::append(&paths.events_log, &envelope)
-        .map_err(|err| format!("appending lifecycle event: {err}"))
+        observation: &obs,
+        spawned_subagents,
+    };
+    let planned = plan_lifecycle_events(workspace_id, &intent, &rollup, known_side, |agent_id| {
+        context_records
+            .get(&(kind_id.clone(), agent_id.clone()))
+            .and_then(|record| record.context.tokens.as_ref())
+            .and_then(|tokens| tokens.used_tokens())
+    });
+    for item in &planned.events {
+        let mut envelope = item.envelope.clone();
+        envelope.timestamp = step_time;
+        event_log::append(&paths.events_log, &envelope)
+            .map_err(|err| format!("appending lifecycle event: {err}"))?;
+        if let Some(event_agent_id) = item.agent_id.as_ref() {
+            let (_, item_rollup, _) = cursor
+                .fold(paths)
+                .map_err(|err| format!("folding event log: {err}"))?;
+            let key = (kind_id.clone(), event_agent_id.clone());
+            ask_tracker.sync_planned_event(
+                agent,
+                item_rollup.find(agent.spec().kind, event_agent_id),
+                &key,
+                item,
+                hook_payload,
+                raw_was_subagent_stopped,
+            );
+        }
+    }
+    Ok(planned)
 }
 
 /// The runtime projection of `store/snapshot/assemble.rs::finalize_snapshot`, evaluated at sample
@@ -921,6 +1815,279 @@ fn runtime_snapshot<'a>(
     snapshot
 }
 
+fn record_replay_native_answer(
+    agent: &AgentDefinition,
+    paths: &StatePaths,
+    cursor: &mut RollupCursor,
+    decoded: &HookOutput,
+    recorded: Option<&RecordedReplayLifecycle>,
+    step_time: Timestamp,
+) -> Result<(), String> {
+    let Some(agent_id) = decoded.event_agent_id() else {
+        return Ok(());
+    };
+    let (_, rollup, _) = cursor
+        .fold(paths)
+        .map_err(|err| format!("folding event log for native answer: {err}"))?;
+    let state = rollup.find(agent.spec().kind, agent_id);
+    let Some(entry) = decoded.native_answer_entry(
+        paths,
+        NativeAnswerContext {
+            kind: agent.spec().kind_id(),
+            at: step_time,
+            state,
+            waiting_cleared: recorded.is_some_and(|recorded| recorded.waiting_cleared),
+            cleared_ask_id: recorded.and_then(|recorded| recorded.cleared_ask_id.clone()),
+            require_ask_id: false,
+        },
+        |_| false,
+    ) else {
+        return Ok(());
+    };
+    transcript::append_answer_if_missing_at(paths, &entry, step_time)
+        .map_err(|err| format!("appending native ask answer: {err}"))?;
+    Ok(())
+}
+
+fn record_replay_conversation(
+    agent: &AgentDefinition,
+    paths: &StatePaths,
+    decoded: &HookOutput,
+    recorded: &RecordedReplayLifecycle,
+    step_time: Timestamp,
+) -> Result<(), String> {
+    let obs = &recorded.observation;
+    if obs.parent_agent_id.is_some() && obs.ask_queue.is_none() {
+        return Ok(());
+    }
+    let Some(agent_id) = obs.agent_id.clone() else {
+        return Ok(());
+    };
+    let kind = agent.spec().kind_id();
+    let entry_base = |entry_kind, text: String| {
+        let mut entry =
+            TranscriptEntry::new(step_time, kind.clone(), agent_id.clone(), entry_kind, text);
+        entry.name = obs.agent_name.clone();
+        entry.profile = obs.launch.profile.clone();
+        entry.role = obs.launch.role.clone();
+        entry
+    };
+    let (queued_asks, queued_answers) =
+        obs.ask_queue_transcript_entries(true, &entry_base, |_| false);
+    for entry in queued_asks {
+        transcript::append(paths, &entry)
+            .map_err(|err| format!("appending queued ask transcript entry: {err}"))?;
+    }
+    for entry in queued_answers {
+        transcript::append_answer_if_missing_at(paths, &entry, step_time)
+            .map_err(|err| format!("appending queued answer transcript entry: {err}"))?;
+    }
+    if obs.parent_agent_id.is_some() {
+        return Ok(());
+    }
+    match &obs.signal {
+        LifecycleSignal::TurnStarted { .. }
+        | LifecycleSignal::CompactionEnded { failed: false, .. } => {
+            if let Some(prompt) = obs.prompt.as_deref() {
+                let sections = crate::store::message::classify_submitted_prompt(prompt, &[], &[]);
+                if let Some((index, ask_id)) =
+                    crate::store::message::human_answer_for_prompt_sections(
+                        paths,
+                        &kind,
+                        &agent_id,
+                        step_time,
+                        &obs.signal,
+                        recorded.waiting_cleared,
+                        &sections,
+                        |idx| &sections[idx].origin,
+                        || None,
+                        |_| false,
+                    )
+                {
+                    let mut entry =
+                        entry_base(TranscriptKind::Prompt, sections[index].text.clone());
+                    entry.make_human_answer(ask_id);
+                    transcript::append_answer_if_missing_at(paths, &entry, step_time)
+                        .map_err(|err| format!("appending human answer transcript entry: {err}"))?;
+                }
+            }
+        }
+        LifecycleSignal::AwaitingInput { .. } => {
+            if let Some(entry) = obs.blocking_ask_transcript_entry(
+                decoded.final_message(),
+                decoded.questions(),
+                entry_base,
+            ) {
+                transcript::append(paths, &entry)
+                    .map_err(|err| format!("appending blocking ask transcript entry: {err}"))?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn append_staged_launch(
+    workspace_id: &WorkspaceId,
+    kind_id: &AgentKind,
+    workspace: &str,
+    mode: PermissionMode,
+    clock_epoch: Timestamp,
+    paths: &StatePaths,
+) -> Result<(), String> {
+    let agent_id = AgentSessionId::from(SYNTHETIC_LAUNCH_AGENT_ID);
+    let mut envelope = EventEnvelope::agent_launched(
+        workspace_id.clone(),
+        SYNTHETIC_SESSION_NAME,
+        kind_id,
+        AgentLaunchPayload {
+            agent_id: agent_id.clone(),
+            launch_id: Some(agent_id),
+            system_prompt_digest: None,
+            agent_name: SYNTHETIC_LAUNCH_AGENT_NAME.to_owned(),
+            agent_name_explicit: false,
+            launch: LaunchParams {
+                mode: Some(mode),
+                ..LaunchParams::default()
+            },
+            state: AgentLaunchState::Starting,
+            run_id: None,
+            pane_id: Some(synthetic_pane_id()),
+            runtime_owner: None,
+            worktree_path: Some(workspace.to_owned()),
+            worktree_branch: None,
+            prompt: None,
+            description: None,
+        },
+    );
+    envelope.timestamp = clock_epoch;
+    event_log::append(&paths.events_log, &envelope)
+        .map_err(|err| format!("appending staged launch event: {err}"))
+}
+
+fn create_canonical_subdir(root: &Path, name: &str) -> Result<PathBuf, String> {
+    let dir = root.join(name);
+    fs::create_dir_all(&dir)
+        .map_err(|err| format!("creating staged dir `{}`: {err}", dir.display()))?;
+    Ok(fs::canonicalize(&dir).unwrap_or(dir))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_staged_file(
+    root: FileRoot,
+    provider_home: &Path,
+    fake_home: &Path,
+    staged_workspace: &Path,
+    relative_path: &str,
+    content: &str,
+    step_time: Timestamp,
+    staged_files: &mut BTreeSet<PathBuf>,
+) -> Result<(), String> {
+    let rel = validate_relative_provider_path(relative_path)?;
+    let base = match root {
+        FileRoot::ProviderHome => provider_home,
+        FileRoot::Home => fake_home,
+        FileRoot::Workspace => staged_workspace,
+    };
+    let full = base.join(rel);
+    if let Some(parent) = full.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("creating staged dir `{}`: {err}", parent.display()))?;
+    }
+    let expanded = resolve_sample_tokens_str(content, provider_home, fake_home, staged_workspace);
+    let mut file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&full)
+        .map_err(|err| format!("opening staged file `{}`: {err}", full.display()))?;
+    file.write_all(expanded.as_bytes())
+        .map_err(|err| format!("writing staged file `{}`: {err}", full.display()))?;
+    set_staged_mtime(&file, &full, step_time)?;
+    if let Ok(canonical) = fs::canonicalize(&full) {
+        staged_files.insert(canonical);
+    }
+    staged_files.insert(full);
+    Ok(())
+}
+
+fn is_staged_file(path: &Path, staged_files: &BTreeSet<PathBuf>) -> bool {
+    if staged_files.contains(path) {
+        return true;
+    }
+    path.canonicalize()
+        .is_ok_and(|canonical| staged_files.contains(&canonical))
+}
+
+fn normalize_workspace_key(key: &Path, staged_workspace: &Path, sample_workspace: &str) -> String {
+    if let Ok(rel) = key.strip_prefix(staged_workspace) {
+        if rel.as_os_str().is_empty() {
+            return sample_workspace.to_owned();
+        }
+        return Path::new(sample_workspace)
+            .join(rel)
+            .to_string_lossy()
+            .into_owned();
+    }
+    key.to_string_lossy().into_owned()
+}
+
+fn project_folder_trust(
+    agent: &AgentDefinition,
+    staged_workspace: &Path,
+    sample_workspace: &str,
+    login_env: &BTreeMap<String, String>,
+    staged_files: &BTreeSet<PathBuf>,
+) -> CheckpointFolderTrust {
+    if staged_files.is_empty() {
+        return CheckpointFolderTrust::Absent;
+    }
+    let Some(trust) = agent.folder_trust(staged_workspace, None, login_env) else {
+        return CheckpointFolderTrust::Absent;
+    };
+    match trust {
+        FolderTrust::Decided => CheckpointFolderTrust::Decided,
+        FolderTrust::Restricted { key } => CheckpointFolderTrust::Restricted {
+            answer_location: normalize_workspace_key(&key, staged_workspace, sample_workspace),
+        },
+        FolderTrust::Undecided(gap) => {
+            if !is_staged_file(&gap.path, staged_files) {
+                return CheckpointFolderTrust::Absent;
+            }
+            CheckpointFolderTrust::Undecided {
+                answer_location: normalize_workspace_key(
+                    &gap.key,
+                    staged_workspace,
+                    sample_workspace,
+                ),
+            }
+        }
+    }
+}
+
+fn project_hook_trust(
+    agent: &AgentDefinition,
+    kind_id: &AgentKind,
+    login_env: &BTreeMap<String, String>,
+) -> CheckpointHookTrust {
+    if agent.hook_trust_choice().is_none() {
+        return CheckpointHookTrust::Absent;
+    }
+    match ProviderLogin::default_for(kind_id.clone()).health(login_env) {
+        Ok(()) => CheckpointHookTrust::Trusted,
+        Err(BirthLoginErr::HooksMissing { .. }) => CheckpointHookTrust::HooksMissing,
+        Err(BirthLoginErr::HooksDisabled { .. }) => CheckpointHookTrust::HooksDisabled,
+        Err(BirthLoginErr::HooksUntrusted {
+            hooks, fix, choice, ..
+        }) => CheckpointHookTrust::HooksUntrusted {
+            hooks: hooks.into_string(),
+            fix: fix.into_string(),
+            choice: choice.map(str::to_owned),
+        },
+        Err(_) => CheckpointHookTrust::Absent,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_provider_rest(
     agent: &AgentDefinition,
@@ -929,7 +2096,10 @@ fn apply_provider_rest(
     cursor: &mut RollupCursor,
     context_records: &BTreeMap<(AgentKind, AgentSessionId), AgentContextRecord>,
     pricing_cache_path: &Path,
+    ask_tracker: &mut AskTracker,
     decoded: &HookOutput,
+    default_workspace: &Path,
+    login_env: &BTreeMap<String, String>,
     step_time: Timestamp,
 ) -> Result<(), String> {
     let Some(agent_id) = decoded.event_agent_id() else {
@@ -944,26 +2114,32 @@ fn apply_provider_rest(
     let Some(obs) = row.provider_rest_observation(decoded, step_time) else {
         return Ok(());
     };
-    append_lifecycle_observation(
+    record_lifecycle_observation(
         agent,
         workspace_id,
         paths,
         cursor,
         context_records,
         pricing_cache_path,
+        ask_tracker,
         decoded.event_name(),
         obs,
+        None,
+        false,
+        default_workspace,
+        login_env,
         step_time,
-    )
+    )?;
+    Ok(())
 }
 
 fn provider_login_env(agent: &AgentDefinition, provider_home: &Path) -> BTreeMap<String, String> {
-    let home = provider_home.to_string_lossy().into_owned();
-    agent
-        .config_home_env_keys()
-        .iter()
-        .map(|&key| (key.to_owned(), home.clone()))
-        .collect()
+    let provider_dir = provider_home.to_string_lossy().into_owned();
+    let mut env = BTreeMap::new();
+    for &key in agent.config_home_env_keys() {
+        env.insert(key.to_owned(), provider_dir.clone());
+    }
+    env
 }
 
 fn synthetic_pane_id() -> PaneId {
@@ -986,6 +2162,8 @@ fn synthetic_live_pane(agent: &AgentDefinition, workspace: &str) -> PaneRef {
 
 fn append_jsonl_rows(
     provider_home: &Path,
+    fake_home: &Path,
+    staged_workspace: &Path,
     relative_path: &str,
     rows: &[serde_json::Value],
     step_time: Timestamp,
@@ -1002,34 +2180,12 @@ fn append_jsonl_rows(
         .open(&full)
         .map_err(|err| format!("opening staged file `{}`: {err}", full.display()))?;
     for row in rows {
-        let encoded = serde_json::to_string(row)
+        let resolved = resolve_sample_tokens(row, provider_home, fake_home, staged_workspace);
+        let encoded = serde_json::to_string(&resolved)
             .map_err(|err| format!("encoding staged JSONL row for `{relative_path}`: {err}"))?;
         writeln!(file, "{encoded}")
             .map_err(|err| format!("writing staged JSONL row for `{relative_path}`: {err}"))?;
     }
-    set_staged_mtime(&file, &full, step_time)
-}
-
-fn write_staged_file(
-    provider_home: &Path,
-    relative_path: &str,
-    content: &str,
-    step_time: Timestamp,
-) -> Result<(), String> {
-    let rel = validate_relative_provider_path(relative_path)?;
-    let full = provider_home.join(rel);
-    if let Some(parent) = full.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("creating staged dir `{}`: {err}", parent.display()))?;
-    }
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(&full)
-        .map_err(|err| format!("opening staged file `{}`: {err}", full.display()))?;
-    file.write_all(content.as_bytes())
-        .map_err(|err| format!("writing staged file `{}`: {err}", full.display()))?;
     set_staged_mtime(&file, &full, step_time)
 }
 
@@ -1066,10 +2222,9 @@ fn project_history_for_replay(
                 .is_some_and(|pane| pane.pane_id == *pane_id)
     });
     let agent_state = row.and_then(|row| {
-        snapshot
-            .agents
-            .iter()
-            .find(|state| state.kind.as_str() == row.name && state.agent_id.as_str() == row.id)
+        snapshot.agents.iter().find(|state| {
+            state.kind.as_str() == agent.spec().kind && state.agent_id.as_str() == row.id
+        })
     });
 
     let mut projected = ProjectedHistory::default();
@@ -1110,18 +2265,20 @@ fn project_history_for_replay(
         );
     }
 
-    let breakdown =
-        if checkpoint.history_effort.is_some() || checkpoint.history_subagent_spend.is_some() {
-            agent_state.map(|state| {
-                spending::slot_effort_breakdown_with_env(
-                    &[spending::EffortSessionRef::from_state(state)],
-                    login_env,
-                    &prices,
-                )
-            })
-        } else {
-            None
-        };
+    let breakdown = if checkpoint.history_effort.is_some()
+        || checkpoint.history_subagent_spend.is_some()
+        || checkpoint.subagent_turn_dedup.is_some()
+    {
+        agent_state.map(|state| {
+            spending::slot_effort_breakdown_with_env(
+                &[spending::EffortSessionRef::from_state(state)],
+                login_env,
+                &prices,
+            )
+        })
+    } else {
+        None
+    };
 
     if let Some(breakdown) = breakdown.as_ref()
         && breakdown.total.tokens.display_total() > 0
@@ -1273,7 +2430,8 @@ fn project_history_for_replay(
 
     let need_counted = checkpoint.history_fast_pricing.is_some()
         || checkpoint.history_spend_dedup.is_some()
-        || checkpoint.history_subagent_spend.is_some();
+        || checkpoint.history_subagent_spend.is_some()
+        || checkpoint.subagent_turn_dedup.is_some();
     let counted: Vec<(&Path, &spending::CachedEntry)> = if need_counted {
         walker
             .counted_entries_with_paths(&files)
@@ -1358,18 +2516,30 @@ fn project_history_for_replay(
         });
     }
 
-    if checkpoint.history_subagent_spend.is_some() {
-        let companion_paths: BTreeSet<PathBuf> = agent_state
+    let (session_paths, companion_paths): (Vec<PathBuf>, BTreeSet<PathBuf>) = if checkpoint
+        .history_subagent_spend
+        .is_some()
+        || checkpoint.subagent_turn_dedup.is_some()
+    {
+        agent_state
             .map(|state| {
                 let prior = state.transcript_path.as_deref().map(Path::new);
                 let main_path = agent.session_transcript(state.agent_id.as_str(), prior, login_env);
-                agent
-                    .session_spend_transcripts(state.agent_id.as_str(), prior, login_env)
-                    .into_iter()
-                    .filter(|path| main_path.as_ref() != Some(path))
-                    .collect()
+                let session_paths =
+                    agent.session_spend_transcripts(state.agent_id.as_str(), prior, login_env);
+                let companion_paths = session_paths
+                    .iter()
+                    .filter(|path| main_path.as_ref() != Some(*path))
+                    .cloned()
+                    .collect();
+                (session_paths, companion_paths)
             })
-            .unwrap_or_default();
+            .unwrap_or_default()
+    } else {
+        Default::default()
+    };
+
+    if checkpoint.history_subagent_spend.is_some() {
         let subagent_child_ids: BTreeSet<&str> = breakdown
             .as_ref()
             .map(|b| b.subagents.keys().map(String::as_str).collect())
@@ -1403,6 +2573,117 @@ fn project_history_for_replay(
             stats_usd_micros: usd_to_micros(stats_usd).unwrap_or(0),
             effort_subagents,
             effort_tokens,
+        });
+    }
+
+    if checkpoint.subagent_turn_dedup.is_some() {
+        let canonicalize_or_clone =
+            |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let session_path_set: BTreeSet<PathBuf> = session_paths
+            .iter()
+            .map(|path| canonicalize_or_clone(path))
+            .collect();
+        let companion_path_set: BTreeSet<PathBuf> = companion_paths
+            .iter()
+            .map(|path| canonicalize_or_clone(path))
+            .collect();
+        let parsed_files: Vec<(bool, Vec<spending::CachedEntry>)> = session_paths
+            .iter()
+            .map(|path| {
+                let canon = canonicalize_or_clone(path);
+                let file_is_child = spending::subagent_child_id(path).is_some()
+                    || companion_path_set.contains(&canon);
+                let entries = agent
+                    .parse_spend(path, None, &prices)
+                    .entries
+                    .into_iter()
+                    .filter(|entry| entry.ts_secs >= year_start)
+                    .collect();
+                (file_is_child, entries)
+            })
+            .collect();
+        let mut main_chain = spending::SidechainDedup::default();
+        let mut child_chain = spending::SidechainDedup::default();
+        for (file_is_child, entries) in &parsed_files {
+            for entry in entries {
+                if *file_is_child || entry.is_sidechain {
+                    child_chain.insert(entry);
+                } else {
+                    main_chain.insert(entry);
+                }
+            }
+        }
+        let mut raw_tokens = 0u64;
+        let mut raw_usd = 0.0f64;
+        let mut raw_child_tokens = 0u64;
+        let mut raw_child_usd = 0.0f64;
+        for entry in main_chain.into_counted() {
+            raw_tokens = raw_tokens.saturating_add(entry_display_tokens(entry));
+            raw_usd += entry.cost_usd;
+        }
+        for entry in child_chain.into_counted() {
+            let tokens = entry_display_tokens(entry);
+            raw_tokens = raw_tokens.saturating_add(tokens);
+            raw_usd += entry.cost_usd;
+            raw_child_tokens = raw_child_tokens.saturating_add(tokens);
+            raw_child_usd += entry.cost_usd;
+        }
+        let mut stats_tokens = 0u64;
+        let mut stats_usd = 0.0f64;
+        let mut stats_child_tokens = 0u64;
+        let mut stats_child_usd = 0.0f64;
+        for (path, entry) in &counted {
+            let canon = canonicalize_or_clone(path);
+            if !session_path_set.contains(&canon) {
+                continue;
+            }
+            let tokens = entry_display_tokens(entry);
+            stats_tokens = stats_tokens.saturating_add(tokens);
+            stats_usd += entry.cost_usd;
+            if spending::subagent_child_id(path).is_some()
+                || companion_path_set.contains(&canon)
+                || entry.is_sidechain
+            {
+                stats_child_tokens = stats_child_tokens.saturating_add(tokens);
+                stats_child_usd += entry.cost_usd;
+            }
+        }
+        let effort_tokens = breakdown
+            .as_ref()
+            .map_or(0, |b| b.total.tokens.display_total());
+        let effort_usd_micros = breakdown
+            .as_ref()
+            .and_then(|b| b.total.cost_usd)
+            .and_then(usd_to_micros)
+            .unwrap_or(0);
+        let effort_subagent_tokens = breakdown.as_ref().map_or(0, |b| {
+            b.subagents
+                .values()
+                .map(|slot| slot.tokens.display_total())
+                .sum()
+        });
+        let effort_subagent_usd_micros = breakdown
+            .as_ref()
+            .and_then(|b| {
+                b.subagents.values().fold(None, |total, slot| {
+                    spending::sum_optional_cost(total, slot.cost_usd)
+                })
+            })
+            .and_then(usd_to_micros)
+            .unwrap_or(0);
+        projected.subagent_turn_dedup = Some(CheckpointSubagentTurnDedup {
+            raw_tokens,
+            raw_usd_micros: usd_to_micros(raw_usd).unwrap_or(0),
+            raw_child_tokens,
+            raw_child_usd_micros: usd_to_micros(raw_child_usd).unwrap_or(0),
+            stats_tokens,
+            stats_usd_micros: usd_to_micros(stats_usd).unwrap_or(0),
+            stats_child_tokens,
+            stats_child_usd_micros: usd_to_micros(stats_child_usd).unwrap_or(0),
+            effort_tokens,
+            effort_usd_micros,
+            effort_subagent_tokens,
+            effort_subagent_usd_micros,
         });
     }
 
@@ -1469,6 +2750,35 @@ fn relative_provider_path(provider_home: &Path, path: &Path) -> Result<String, S
     Ok(parts.join("/"))
 }
 
+pub(super) fn normalize_lifecycle_clocks(
+    obs: &mut AgentLifecycleObservation,
+    wall_before: Timestamp,
+    wall_after: Timestamp,
+    step_time: Timestamp,
+) {
+    let shift = |ts: &mut Timestamp| {
+        if *ts >= wall_before && *ts <= wall_after {
+            *ts = step_time;
+        }
+    };
+    if let Some(report) = &mut obs.background_shells {
+        match report {
+            BackgroundShellReport::Started { shell } => shift(&mut shell.started_at),
+            BackgroundShellReport::Snapshot { shells } => {
+                for shell in shells {
+                    shift(&mut shell.started_at);
+                }
+            }
+            BackgroundShellReport::Finished { .. } => {}
+        }
+    }
+    if let Some(report) = &mut obs.background_scripts
+        && let BackgroundScriptReport::Started { script } = report
+    {
+        shift(&mut script.started_at);
+    }
+}
+
 /// Move a decoder-stamped hook turn-error marker from the wall clock onto the replay clock while
 /// preserving `refill_at`'s offset from `at` and leaving payload-sourced timestamps untouched.
 pub(super) fn normalize_hook_turn_error(
@@ -1533,6 +2843,110 @@ fn record_hook_turn_error(
     record.merge_turn_error(agent.spec().kind, marker, step_time);
 }
 
+fn open_ask_event_rank(event: CheckpointOpenAskEvent) -> u8 {
+    match event {
+        CheckpointOpenAskEvent::RetiredSubagentAskAnswered
+        | CheckpointOpenAskEvent::RetiredErrorTurnEnd
+        | CheckpointOpenAskEvent::RetiredResume => 4,
+        CheckpointOpenAskEvent::RetiredOther => 3,
+        CheckpointOpenAskEvent::KeptUnrelatedTool | CheckpointOpenAskEvent::KeptParkedTurnEnd => 2,
+        CheckpointOpenAskEvent::KeptOther => 1,
+        CheckpointOpenAskEvent::None => 0,
+    }
+}
+
+fn is_tool_completion_event(event_name: Option<&str>) -> bool {
+    let Some(name) = event_name else {
+        return false;
+    };
+    matches!(
+        name,
+        "PostToolUse"
+            | "PostToolUseFailure"
+            | "post_tool_use"
+            | "post_tool_use_failure"
+            | "postToolUse"
+            | "postToolUseFailure"
+            | "tool_result"
+            | "tool_end"
+            | "post_tool_call"
+            | "tool_after"
+            | "tool_execution_end"
+            | "ui_prompt_end"
+            | "tool_approval_resolved"
+    ) || name.starts_with("PostToolUse:")
+}
+
+fn is_placeholder_tool_key(agent: &AgentDefinition, key: &str) -> bool {
+    agent.spec().kind == "deepseek" && matches!(key, "deepseek:tool_start" | "deepseek:tool_end")
+}
+
+fn is_resume_registered(
+    agent: &AgentDefinition,
+    origin: Option<SessionOrigin>,
+    event_name: Option<&str>,
+    hook_payload: Option<&serde_json::Value>,
+) -> bool {
+    if matches!(
+        origin,
+        Some(SessionOrigin::Forked | SessionOrigin::SideConversation)
+    ) || event_name == Some("on_session_reset")
+    {
+        return false;
+    }
+    if agent.spec().kind == "pi" && event_name == Some("session_start") {
+        return hook_payload
+            .and_then(|payload| payload.get("reason"))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|reason| reason.eq_ignore_ascii_case("resume"));
+    }
+    match hook_payload
+        .and_then(|payload| payload.get("source"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("resume") => true,
+        Some("load") => agent.spec().kind == "grok" && origin.is_none(),
+        Some(_) | None => false,
+    }
+}
+
+fn is_grok_user_interrupt(
+    agent: &AgentDefinition,
+    event_name: Option<&str>,
+    hook_payload: Option<&serde_json::Value>,
+) -> bool {
+    agent.spec().kind == "grok"
+        && event_name == Some("StopCancelled")
+        && hook_payload
+            .and_then(|payload| payload.get("reason"))
+            .and_then(serde_json::Value::as_str)
+            == Some("user_interrupt")
+}
+
+fn is_affirmative_child_turn_interrupted(
+    agent: &AgentDefinition,
+    event_name: Option<&str>,
+    hook_payload: Option<&serde_json::Value>,
+) -> bool {
+    match agent.spec().kind {
+        "grok" => is_grok_user_interrupt(agent, event_name, hook_payload),
+        "deepseek" => {
+            event_name == Some("turn_end")
+                && matches!(
+                    hook_payload
+                        .and_then(|payload| payload.get("reason"))
+                        .and_then(|reason| reason.get("kind"))
+                        .and_then(serde_json::Value::as_str),
+                    Some("aborted" | "interrupted")
+                )
+        }
+        "codex" => true,
+        _ => false,
+    }
+}
+
 fn record_context_observation(
     agent: &AgentDefinition,
     obs: &ContextObservation,
@@ -1595,13 +3009,7 @@ fn refresh_local_context_for_agents(
         }
         let key = (state.kind.clone(), state.agent_id.clone());
         let prior = context_records.get(&key);
-        let open_permission_since = (state.status == AgentStatus::Waiting
-            && state
-                .open_ask
-                .as_ref()
-                .is_some_and(|ask| ask.kind == AskKind::Permission))
-        .then_some(state.waiting_since)
-        .flatten();
+        let open_permission_since = state.settleable_permission_since();
         let model_hint = state
             .model
             .as_deref()
@@ -1637,6 +3045,32 @@ fn refresh_local_context_for_agents(
             record.apply_local_refresh(agent.spec(), refresh, checkpoint_time);
         }
     }
+}
+
+fn resolve_checkpoint_tokens(
+    checkpoint: &Checkpoint,
+    provider_home: &Path,
+    fake_home: &Path,
+    workspace: &Path,
+) -> Result<Checkpoint, String> {
+    let value = serde_json::to_value(checkpoint)
+        .map_err(|err| format!("serializing checkpoint for token expansion: {err}"))?;
+    let resolved = resolve_sample_tokens(&value, provider_home, fake_home, workspace);
+    serde_json::from_value(resolved)
+        .map_err(|err| format!("deserializing resolved checkpoint: {err}"))
+}
+
+fn restore_projected_tokens(
+    projected: &CheckpointProjected,
+    provider_home: &Path,
+    fake_home: &Path,
+    workspace: &Path,
+) -> Result<CheckpointProjected, String> {
+    let value = serde_json::to_value(projected)
+        .map_err(|err| format!("serializing projected checkpoint for token redaction: {err}"))?;
+    let restored = restore_sample_tokens(&value, provider_home, fake_home, workspace);
+    serde_json::from_value(restored)
+        .map_err(|err| format!("deserializing redacted projected checkpoint: {err}"))
 }
 
 fn checkpoint_met(checkpoint: &Checkpoint, projected: &CheckpointProjected) -> bool {
@@ -1825,4 +3259,140 @@ fn checkpoint_met(checkpoint: &Checkpoint, projected: &CheckpointProjected) -> b
         && checkpoint
             .history_subagent_spend
             .is_none_or(|expected| projected.history_subagent_spend == Some(expected))
+        && checkpoint
+            .open_ask
+            .as_ref()
+            .is_none_or(|expected| projected.open_ask.as_ref() == Some(expected))
+        && checkpoint
+            .open_ask_event
+            .is_none_or(|expected| projected.open_ask_event == Some(expected))
+        && checkpoint
+            .retired_ask_ordinal
+            .is_none_or(|expected| projected.retired_ask_ordinal == Some(expected))
+        && checkpoint.listed_asks.as_ref().is_none_or(|expected| {
+            projected
+                .listed_asks
+                .as_deref()
+                .is_some_and(|actual| listed_asks_match(expected, actual))
+        })
+        && checkpoint
+            .ask_detail_present
+            .is_none_or(|expected| projected.ask_detail_present == Some(expected))
+        && checkpoint
+            .extra_questions
+            .is_none_or(|expected| projected.extra_questions == Some(expected))
+        && checkpoint
+            .queued_asks
+            .as_ref()
+            .is_none_or(|expected| projected.queued_asks.as_ref() == Some(expected))
+        && checkpoint
+            .recorded_answers
+            .as_ref()
+            .is_none_or(|expected| projected.recorded_answers.as_ref() == Some(expected))
+        && checkpoint
+            .permission_settled
+            .is_none_or(|expected| projected.permission_settled == Some(expected))
+        && checkpoint
+            .folder_trust
+            .as_ref()
+            .is_none_or(|expected| &projected.folder_trust == expected)
+        && checkpoint
+            .hook_trust
+            .as_ref()
+            .is_none_or(|expected| &projected.hook_trust == expected)
+        && checkpoint.sub_agents.as_ref().is_none_or(|expected| {
+            projected
+                .sub_agents
+                .as_deref()
+                .is_some_and(|actual| sub_agents_match(expected, actual))
+        })
+        && checkpoint
+            .subagent_heading
+            .is_none_or(|expected| projected.subagent_heading == Some(expected))
+        && checkpoint
+            .subagent_turn_dedup
+            .is_none_or(|expected| projected.subagent_turn_dedup == Some(expected))
+        && checkpoint
+            .child_tool_calls
+            .as_ref()
+            .is_none_or(|expected| projected.child_tool_calls.as_ref() == Some(expected))
+        && checkpoint
+            .delegated_wait
+            .as_ref()
+            .is_none_or(|expected| projected.delegated_wait.as_ref() == Some(expected))
+        && checkpoint
+            .parent_left_parked
+            .is_none_or(|expected| projected.parent_left_parked == Some(expected))
+        && checkpoint
+            .background_shells
+            .as_ref()
+            .is_none_or(|expected| projected.background_shells.as_ref() == Some(expected))
+        && checkpoint
+            .background_shell_removed_by_report
+            .is_none_or(|expected| projected.background_shell_removed_by_report == Some(expected))
+        && checkpoint
+            .shown_scripts
+            .as_ref()
+            .is_none_or(|expected| projected.shown_scripts.as_ref() == Some(expected))
+        && checkpoint
+            .yielding_scripts
+            .is_none_or(|expected| projected.yielding_scripts == Some(expected))
+        && checkpoint
+            .interrupted_native_children
+            .as_ref()
+            .is_none_or(|expected| projected.interrupted_native_children.as_ref() == Some(expected))
+        && checkpoint
+            .turn_interrupted
+            .is_none_or(|expected| projected.turn_interrupted == Some(expected))
+}
+
+fn sub_agents_match(expected: &[CheckpointSubAgent], actual: &[CheckpointSubAgent]) -> bool {
+    expected.len() == actual.len()
+        && expected.iter().zip(actual).all(|(exp, act)| {
+            exp.id == act.id
+                && exp.provider_native == act.provider_native
+                && exp.name == act.name
+                && exp.status == act.status
+                && exp.phase == act.phase
+                && exp.compacting == act.compacting
+                && exp.compaction_count == act.compaction_count
+                && exp
+                    .description
+                    .as_ref()
+                    .is_none_or(|desc| act.description.as_ref() == Some(desc))
+                && exp
+                    .model
+                    .as_ref()
+                    .is_none_or(|model| act.model.as_ref() == Some(model))
+                && exp
+                    .effort
+                    .as_ref()
+                    .is_none_or(|effort| act.effort.as_ref() == Some(effort))
+                && exp.tokens.is_none_or(|tokens| act.tokens == Some(tokens))
+                && exp
+                    .cost_micro_usd
+                    .is_none_or(|cost| act.cost_micro_usd == Some(cost))
+                && exp
+                    .last_activity_offset_ms
+                    .is_none_or(|offset| act.last_activity_offset_ms == Some(offset))
+        })
+}
+
+fn listed_asks_match(expected: &[CheckpointListedAsk], actual: &[CheckpointListedAsk]) -> bool {
+    expected.len() == actual.len()
+        && expected.iter().zip(actual).all(|(exp, act)| {
+            exp.owner == act.owner
+                && exp.ordinal == act.ordinal
+                && exp.kind == act.kind
+                && exp.delivery == act.delivery
+                && exp.detail == act.detail
+                && exp
+                    .context
+                    .as_ref()
+                    .is_none_or(|context| act.context.as_ref() == Some(context))
+                && exp
+                    .questions
+                    .as_ref()
+                    .is_none_or(|questions| act.questions.as_ref() == Some(questions))
+        })
 }

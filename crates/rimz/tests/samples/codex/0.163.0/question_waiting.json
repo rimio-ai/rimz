@@ -69,7 +69,30 @@
     },
     {
       "kind": "checkpoint",
-      "status": "waiting"
+      "status": "waiting",
+      "listed_asks": [
+        {
+          "ordinal": 1,
+          "kind": "question",
+          "delivery": "blocking",
+          "detail": "Pick a path?",
+          "questions": [
+            {
+              "question": "Pick a path?",
+              "options": [
+                {
+                  "label": "Blue (Recommended)",
+                  "description": "Safer rollout."
+                },
+                {
+                  "label": "Green",
+                  "description": "Faster rollout."
+                }
+              ]
+            }
+          ]
+        }
+      ]
     }
   ]
 }

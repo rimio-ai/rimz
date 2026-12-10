@@ -34,10 +34,7 @@ pub use lifecycle::{
     AgentLifecycleIntent, AgentLifecycleReceipt, DEFAULT_EVENT_LOG_ROTATE_BYTES, SideConversation,
 };
 #[cfg(test)]
-pub(crate) use lifecycle::{
-    PlannedLifecycleEvent, PlannedLifecycleEvents, plan_lifecycle_events,
-    primary_lifecycle_decision, retired_context_tokens_for_compaction,
-};
+pub(crate) use lifecycle::{PlannedLifecycleEvent, PlannedLifecycleEvents, plan_lifecycle_events};
 pub(crate) use queue::{BlockerUpdate, DeliverySweepUpdate};
 pub use queue::{
     BoundaryClaim, ConfirmedBatch, DeliveryAck, DeliveryAckMatch, DeliveryFailureDisposition,

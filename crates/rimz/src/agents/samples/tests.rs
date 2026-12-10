@@ -5,8 +5,8 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::{
-    CapturedProbe, ChannelInput, PROVIDER_HOME_TOKEN, Provenance, Sample, Step, corpus,
-    corpus_from, load_sample, parse_sample, resolve_provider_home,
+    CapturedProbe, ChannelInput, HOME_TOKEN, PROVIDER_HOME_TOKEN, Provenance, Sample, Step,
+    WORKSPACE_TOKEN, corpus, corpus_from, load_sample, parse_sample, resolve_sample_tokens,
 };
 use crate::agents::state::AgentStatus;
 use crate::agents::support_catalog;
@@ -121,7 +121,23 @@ fn rejects_missing_empty_and_invalid_metadata() {
     let err = parse_value(&extra_field).expect_err("unknown field must fail");
     assert_serde_reason(
         &err,
-        "unknown field `element_id`, expected one of `adapter`, `version`, `scenario`, `provenance`, `citation`, `clock_epoch`, `workspace`, `steps`",
+        "unknown field `element_id`, expected one of `adapter`, `version`, `scenario`, `provenance`, `citation`, `clock_epoch`, `workspace`, `permission_mode`, `steps`",
+    );
+
+    let mut with_mode = valid_sample_json();
+    with_mode["permission_mode"] = json!("auto");
+    let parsed_mode = parse_value(&with_mode).expect("valid permission_mode must parse");
+    assert_eq!(
+        parsed_mode.permission_mode,
+        Some(crate::agents::definition::PermissionMode::Auto)
+    );
+
+    let mut bad_mode = valid_sample_json();
+    bad_mode["permission_mode"] = json!("super");
+    let err = parse_value(&bad_mode).expect_err("unknown permission_mode must fail");
+    assert_serde_reason(
+        &err,
+        "unknown variant `super`, expected one of `auto`, `auto-approve`, `ask`, `yolo`, `plan`",
     );
 
     for bad_workspace in ["", "relative/workspace", "./sample"] {
@@ -224,6 +240,327 @@ fn rejects_invalid_steps_and_dangling_joins() {
     assert_eq!(
         err,
         "invalid sample: step 1: checkpoint `tool_repeat.count` must be nonzero"
+    );
+
+    let mut zero_open_ask_ordinal = valid_sample_json();
+    zero_open_ask_ordinal["steps"][1] = json!({
+        "kind": "checkpoint",
+        "open_ask": { "state": "present", "kind": "permission", "ordinal": 0 }
+    });
+    let err = parse_value(&zero_open_ask_ordinal).expect_err("zero open_ask.ordinal must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: checkpoint `open_ask.ordinal` must be >= 1"
+    );
+
+    let mut zero_listed_ordinal = valid_sample_json();
+    zero_listed_ordinal["steps"][1] = json!({
+        "kind": "checkpoint",
+        "listed_asks": [{ "ordinal": 0, "kind": "permission", "delivery": "blocking", "detail": "Bash: ls" }]
+    });
+    let err = parse_value(&zero_listed_ordinal).expect_err("zero listed_asks ordinal must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: checkpoint `listed_asks[].ordinal` must be >= 1"
+    );
+
+    let mut blank_listed_detail = valid_sample_json();
+    blank_listed_detail["steps"][1] = json!({
+        "kind": "checkpoint",
+        "listed_asks": [{ "ordinal": 1, "kind": "permission", "delivery": "blocking", "detail": "   " }]
+    });
+    let err = parse_value(&blank_listed_detail).expect_err("blank listed_asks detail must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: checkpoint `listed_asks[].detail` must not be empty"
+    );
+
+    let mut zero_queued_ordinal = valid_sample_json();
+    zero_queued_ordinal["steps"][1] = json!({
+        "kind": "checkpoint",
+        "queued_asks": [{ "ordinal": 0, "detail": "Pick one?" }]
+    });
+    let err = parse_value(&zero_queued_ordinal).expect_err("zero queued_asks ordinal must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: checkpoint `queued_asks[].ordinal` must be >= 1"
+    );
+
+    let mut blank_queued_detail = valid_sample_json();
+    blank_queued_detail["steps"][1] = json!({
+        "kind": "checkpoint",
+        "queued_asks": [{ "ordinal": 1, "detail": "  " }]
+    });
+    let err = parse_value(&blank_queued_detail).expect_err("blank queued_asks detail must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: checkpoint `queued_asks[].detail` must not be empty"
+    );
+
+    let mut bad_file_path = valid_sample_json();
+    bad_file_path["steps"][0]["channel"] = json!({
+        "type": "file",
+        "path": "../escape.json",
+        "content": "{}"
+    });
+    let err = parse_value(&bad_file_path).expect_err("parent-dir file path must fail");
+    assert!(
+        err.contains("step 0") && err.contains("must stay relative to provider home"),
+        "unexpected file path error: {err}"
+    );
+
+    let mut abs_file_path = valid_sample_json();
+    abs_file_path["steps"][0]["channel"] = json!({
+        "type": "file",
+        "root": "workspace",
+        "path": "/etc/passwd",
+        "content": ""
+    });
+    let err = parse_value(&abs_file_path).expect_err("absolute file path must fail");
+    assert!(
+        err.contains("step 0") && err.contains("must stay relative to provider home"),
+        "unexpected absolute file path error: {err}"
+    );
+
+    let mut blank_listed_context = valid_sample_json();
+    blank_listed_context["steps"][1] = json!({
+        "kind": "checkpoint",
+        "listed_asks": [{
+            "ordinal": 1,
+            "kind": "question",
+            "delivery": "blocking",
+            "context": "  "
+        }]
+    });
+    let err = parse_value(&blank_listed_context).expect_err("blank listed_asks context must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: checkpoint `listed_asks[].context` must not be empty"
+    );
+
+    let mut blank_question_text = valid_sample_json();
+    blank_question_text["steps"][1] = json!({
+        "kind": "checkpoint",
+        "listed_asks": [{
+            "ordinal": 1,
+            "kind": "question",
+            "delivery": "blocking",
+            "questions": [{ "question": " " }]
+        }]
+    });
+    let err = parse_value(&blank_question_text).expect_err("blank question text must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: checkpoint `listed_asks[].questions[].question` must not be empty"
+    );
+
+    let mut blank_opt_desc = valid_sample_json();
+    blank_opt_desc["steps"][1] = json!({
+        "kind": "checkpoint",
+        "listed_asks": [{
+            "ordinal": 1,
+            "kind": "question",
+            "delivery": "blocking",
+            "questions": [{
+                "question": "Pick?",
+                "options": [{ "label": "Yes", "description": "  " }]
+            }]
+        }]
+    });
+    let err = parse_value(&blank_opt_desc).expect_err("blank option description must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: checkpoint `listed_asks[].questions[].options[].description` must not be empty"
+    );
+
+    let mut zero_answer_ordinal = valid_sample_json();
+    zero_answer_ordinal["steps"][1] = json!({
+        "kind": "checkpoint",
+        "recorded_answers": [{ "ask_ordinal": 0, "answers": [{ "chosen": ["Yes"] }] }]
+    });
+    let err =
+        parse_value(&zero_answer_ordinal).expect_err("zero recorded answer ordinal must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: checkpoint `recorded_answers[].ask_ordinal` must be >= 1"
+    );
+
+    let mut empty_answers = valid_sample_json();
+    empty_answers["steps"][1] = json!({
+        "kind": "checkpoint",
+        "recorded_answers": [{ "ask_ordinal": 1, "answers": [] }]
+    });
+    let err = parse_value(&empty_answers).expect_err("empty recorded answers list must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: checkpoint `recorded_answers[].answers` must not be empty"
+    );
+
+    let mut blank_trust_loc = valid_sample_json();
+    blank_trust_loc["steps"][1] = json!({
+        "kind": "checkpoint",
+        "folder_trust": { "state": "undecided", "answer_location": " " }
+    });
+    let err =
+        parse_value(&blank_trust_loc).expect_err("blank folder_trust answer_location must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: checkpoint `folder_trust.answer_location` must not be empty"
+    );
+
+    let mut blank_hook_fix = valid_sample_json();
+    blank_hook_fix["steps"][1] = json!({
+        "kind": "checkpoint",
+        "hook_trust": { "state": "hooks_untrusted", "hooks": "Stop", "fix": "  " }
+    });
+    let err = parse_value(&blank_hook_fix).expect_err("blank hook_trust fix must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: checkpoint `hook_trust.fix` must not be empty"
+    );
+
+    let mut blank_child_owner = valid_sample_json();
+    blank_child_owner["steps"][1] = json!({
+        "kind": "checkpoint",
+        "listed_asks": [{
+            "owner": { "scope": "child", "child_id": "  " },
+            "ordinal": 1,
+            "kind": "question",
+            "delivery": "blocking"
+        }]
+    });
+    let err = parse_value(&blank_child_owner).expect_err("blank child ask owner must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: checkpoint `listed_asks[].owner.child_id` must not be empty"
+    );
+
+    let mut blank_subagent_id = valid_sample_json();
+    blank_subagent_id["steps"][1] = json!({
+        "kind": "checkpoint",
+        "sub_agents": [{
+            "id": "  ",
+            "provider_native": true,
+            "name": "Explore",
+            "status": "running"
+        }]
+    });
+    let err = parse_value(&blank_subagent_id).expect_err("blank sub_agents[].id must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: checkpoint `sub_agents[].id` must not be empty"
+    );
+
+    let mut blank_subagent_name = valid_sample_json();
+    blank_subagent_name["steps"][1] = json!({
+        "kind": "checkpoint",
+        "sub_agents": [{
+            "id": "child-1",
+            "provider_native": true,
+            "name": "  ",
+            "status": "running"
+        }]
+    });
+    let err = parse_value(&blank_subagent_name).expect_err("blank sub_agents[].name must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: checkpoint `sub_agents[].name` must not be empty"
+    );
+
+    for field in ["description", "model", "effort"] {
+        let mut blank_sub = valid_sample_json();
+        blank_sub["steps"][1] = json!({
+            "kind": "checkpoint",
+            "sub_agents": [{
+                "id": "child-1",
+                "provider_native": true,
+                "name": "Explore",
+                field: "  ",
+                "status": "running"
+            }]
+        });
+        let err =
+            parse_value(&blank_sub).expect_err(&format!("blank sub_agents[].{field} must fail"));
+        assert_eq!(
+            err,
+            format!("invalid sample: step 1: checkpoint `sub_agents[].{field}` must not be empty")
+        );
+    }
+
+    let mut zero_child_tokens = valid_sample_json();
+    zero_child_tokens["steps"][1] = json!({
+        "kind": "checkpoint",
+        "sub_agents": [{
+            "id": "child-1",
+            "provider_native": true,
+            "name": "Explore",
+            "tokens": { "kind": "window", "count": 0 },
+            "status": "running"
+        }]
+    });
+    let err = parse_value(&zero_child_tokens).expect_err("zero child tokens must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: checkpoint `sub_agents[].tokens.count` must be nonzero"
+    );
+
+    let mut zero_child_tool_call = valid_sample_json();
+    zero_child_tool_call["steps"][1] = json!({
+        "kind": "checkpoint",
+        "child_tool_calls": { "Read": 0 }
+    });
+    let err =
+        parse_value(&zero_child_tool_call).expect_err("zero child_tool_calls count must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: checkpoint `child_tool_calls[Read]` must be nonzero"
+    );
+
+    let mut blank_delegated_child = valid_sample_json();
+    blank_delegated_child["steps"][1] = json!({
+        "kind": "checkpoint",
+        "delegated_wait": { "state": "present", "child_id": "  ", "handle": "Explore" }
+    });
+    let err =
+        parse_value(&blank_delegated_child).expect_err("blank delegated_wait.child_id must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: checkpoint `delegated_wait.child_id` must not be empty"
+    );
+
+    let mut blank_shell_label = valid_sample_json();
+    blank_shell_label["steps"][1] = json!({
+        "kind": "checkpoint",
+        "background_shells": [{ "label": "  ", "started_at_offset_ms": 0 }]
+    });
+    let err =
+        parse_value(&blank_shell_label).expect_err("blank background_shells[].label must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: checkpoint `background_shells[].label` must not be empty"
+    );
+
+    let mut blank_script_label = valid_sample_json();
+    blank_script_label["steps"][1] = json!({
+        "kind": "checkpoint",
+        "shown_scripts": [{ "label": "  ", "started_at_offset_ms": 0 }]
+    });
+    let err = parse_value(&blank_script_label).expect_err("blank shown_scripts[].label must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: checkpoint `shown_scripts[].label` must not be empty"
+    );
+
+    let mut blank_interrupted_child = valid_sample_json();
+    blank_interrupted_child["steps"][1] = json!({
+        "kind": "checkpoint",
+        "interrupted_native_children": ["  "]
+    });
+    let err = parse_value(&blank_interrupted_child)
+        .expect_err("blank interrupted_native_children[] must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: checkpoint `interrupted_native_children[]` must not be empty"
     );
 
     let mut backwards_clock = valid_sample_json();
@@ -408,7 +745,14 @@ fn accepts_valid_sample_and_resolves_clock_and_provider_home() {
                     "session_id": "s1",
                     "transcript_path": format!("{PROVIDER_HOME_TOKEN}/sessions/s1.jsonl"),
                     "agent_transcript_path": format!("{PROVIDER_HOME_TOKEN}/sessions/s1-child.jsonl"),
-                    "nested": [format!("{PROVIDER_HOME_TOKEN}/sessions/s1.jsonl"), 42]
+                    "workspace_uri": format!("file://{WORKSPACE_TOKEN}"),
+                    "home_path": format!("{HOME_TOKEN}/.config"),
+                    "nested": [format!("{PROVIDER_HOME_TOKEN}/sessions/s1.jsonl"), 42],
+                    "by_path": {
+                        format!("{WORKSPACE_TOKEN}/bin/check"): 1,
+                        format!("{PROVIDER_HOME_TOKEN}/cfg"): 2,
+                        format!("{HOME_TOKEN}/.rc"): 3
+                    }
                 }
             }
         },
@@ -448,14 +792,43 @@ fn accepts_valid_sample_and_resolves_clock_and_provider_home() {
         panic!("expected hook step");
     };
     assert_eq!(event, "UserPromptSubmit");
-    let resolved = resolve_provider_home(payload, Path::new("/tmp/home-1"));
-    assert_eq!(resolved["transcript_path"], "/tmp/home-1/sessions/s1.jsonl");
+    let resolved = resolve_sample_tokens(
+        payload,
+        Path::new("/tmp/user-1/.claude"),
+        Path::new("/tmp/user-1"),
+        Path::new("/tmp/ws-1"),
+    );
+    assert_eq!(
+        resolved["transcript_path"],
+        "/tmp/user-1/.claude/sessions/s1.jsonl"
+    );
     assert_eq!(
         resolved["agent_transcript_path"],
-        "/tmp/home-1/sessions/s1-child.jsonl"
+        "/tmp/user-1/.claude/sessions/s1-child.jsonl"
     );
-    assert_eq!(resolved["nested"][0], "/tmp/home-1/sessions/s1.jsonl");
+    assert_eq!(resolved["workspace_uri"], "file:///tmp/ws-1");
+    assert_eq!(resolved["home_path"], "/tmp/user-1/.config");
+    assert_eq!(
+        resolved["nested"][0],
+        "/tmp/user-1/.claude/sessions/s1.jsonl"
+    );
     assert_eq!(resolved["nested"][1], 42);
+    assert_eq!(resolved["by_path"]["/tmp/ws-1/bin/check"], 1);
+    assert_eq!(resolved["by_path"]["/tmp/user-1/.claude/cfg"], 2);
+    assert_eq!(resolved["by_path"]["/tmp/user-1/.rc"], 3);
+    let restored = super::restore_sample_tokens(
+        &resolved,
+        Path::new("/tmp/user-1/.claude"),
+        Path::new("/tmp/user-1"),
+        Path::new("/tmp/ws-1"),
+    );
+    assert_eq!(restored, *payload);
+
+    let mut invalid_retired_ordinal = valid_sample_json();
+    invalid_retired_ordinal["steps"] = json!([
+        { "kind": "checkpoint", "retired_ask_ordinal": 0 }
+    ]);
+    assert!(parse_value(&invalid_retired_ordinal).is_err());
 
     let Step::Checkpoint(checkpoint) = &sample.steps[3] else {
         panic!("expected checkpoint step");
@@ -912,7 +1285,9 @@ fn checked_in_corpus_payloads_contain_no_unsanitized_paths_emails_or_tokens() {
                 }
             };
             match &input.channel {
-                ChannelInput::Hook { payload, .. } | ChannelInput::Statusline { payload } => {
+                ChannelInput::Hook { payload, .. }
+                | ChannelInput::Statusline { payload }
+                | ChannelInput::SubagentStatusline { payload } => {
                     walk_strings(payload, &mut check_text);
                 }
                 ChannelInput::Transcript { rows, .. } | ChannelInput::SessionFile { rows, .. } => {
@@ -920,7 +1295,7 @@ fn checked_in_corpus_payloads_contain_no_unsanitized_paths_emails_or_tokens() {
                         walk_strings(value, &mut check_text);
                     }
                 }
-                ChannelInput::File { path, content } => {
+                ChannelInput::File { path, content, .. } => {
                     check_text(path);
                     check_text(content);
                 }
@@ -1138,4 +1513,48 @@ fn parses_remaining_account_and_prompt_cache_checkpoint_fields() {
         });
         parse_value(&variant_doc).expect("extra_credits variant parses");
     }
+}
+
+#[test]
+fn subagent_statusline_channel_validates_payload_and_provider_paths() {
+    let valid = json!({
+        "adapter": "claude",
+        "version": "2.1.300",
+        "scenario": "native_subagent",
+        "provenance": "synthetic",
+        "citation": "synthetic subagent_statusline schema test",
+        "clock_epoch": "2026-10-09T12:00:00Z",
+        "workspace": "/workspace/sample",
+        "steps": [
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "subagent_statusline",
+                    "payload": {
+                        "columns": 80,
+                        "tasks": [{
+                            "id": "child-1",
+                            "agentType": "Explore",
+                            "description": "Inspect lifecycle transitions"
+                        }]
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "status": "running"
+            }
+        ]
+    });
+    parse_value(&valid).expect("valid subagent_statusline sample parses");
+
+    let mut bad_path = valid;
+    bad_path["steps"][0]["channel"]["payload"]["transcript_path"] =
+        json!("/abs/host/transcript.jsonl");
+    let err = parse_value(&bad_path).expect_err("literal absolute transcript_path must fail");
+    assert!(
+        err.contains(PROVIDER_HOME_TOKEN),
+        "expected provider_home rejection, got: {err}"
+    );
 }

@@ -18,8 +18,8 @@ use crate::agents::samples::{
     CapturedProbe, ChannelInput, Checkpoint, CheckpointAccountCapacity,
     CheckpointAccountEntitlement, CheckpointAccountExtraCredits, CheckpointAccountLogin,
     CheckpointAccountPlan, CheckpointAccountStatus, CheckpointAccountWindow,
-    CheckpointAccountWindowScope, CheckpointPromptCacheClock, InputStep, LoadedSample, Provenance,
-    Sample, Step, corpus, validate_sample,
+    CheckpointAccountWindowScope, CheckpointPromptCacheClock, FileRoot, InputStep, LoadedSample,
+    Provenance, Sample, Step, corpus, validate_sample,
 };
 use crate::agents::support_report::collector::replay_sample;
 use crate::agents::support_report::{ElementOutcome, build_report, render_report_json};
@@ -338,10 +338,12 @@ fn codex_account_status_sample(clock_epoch: Timestamp) -> Sample {
         citation: "hand-written codex auth.json + wham/usage fixture for account replay".to_owned(),
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
                 channel: ChannelInput::File {
+                    root: FileRoot::ProviderHome,
                     path: "auth.json".to_owned(),
                     content: json!({
                         "auth_mode": "chatgpt",
@@ -469,10 +471,12 @@ fn claude_account_status_sample(clock_epoch: Timestamp) -> Sample {
                 .to_owned(),
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
                 channel: ChannelInput::File {
+                    root: FileRoot::ProviderHome,
                     path: ".credentials.json".to_owned(),
                     content: json!({
                         "claudeAiOauth": {
@@ -590,10 +594,12 @@ fn antigravity_account_status_sample(clock_epoch: Timestamp) -> Sample {
             .to_owned(),
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
                 channel: ChannelInput::File {
+                    root: FileRoot::ProviderHome,
                     path: "antigravity-oauth-token".to_owned(),
                     content: json!({ "id_token_email": "agy-sample-user" }).to_string(),
                 },
@@ -826,10 +832,12 @@ fn unmatched_account_probes_fail_offline_without_spawning_or_observing() {
         citation: "unmatched HTTP probe fixture".to_owned(),
         clock_epoch: epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
                 channel: ChannelInput::File {
+                    root: FileRoot::ProviderHome,
                     path: "auth.json".to_owned(),
                     content: json!({
                         "auth_mode": "chatgpt",
@@ -880,10 +888,12 @@ fn unmatched_account_probes_fail_offline_without_spawning_or_observing() {
         citation: "unmatched subprocess probe fixture".to_owned(),
         clock_epoch: epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
                 channel: ChannelInput::File {
+                    root: FileRoot::ProviderHome,
                     path: ".credentials.json".to_owned(),
                     content: "{}".to_owned(),
                 },
@@ -933,10 +943,12 @@ fn ambient_env_adapters_are_refused_loudly_without_probing() {
             citation: "ambient-env refusal test".to_owned(),
             clock_epoch: epoch,
             workspace: "/workspace/sample".to_owned(),
+            permission_mode: None,
             steps: vec![
                 Step::Input(InputStep {
                     offset_ms: 0,
                     channel: ChannelInput::File {
+                        root: FileRoot::ProviderHome,
                         path: "marker.json".to_owned(),
                         content: "{}".to_owned(),
                     },
@@ -1185,6 +1197,7 @@ fn codex_stop(session_id: &str) -> ChannelInput {
 fn claude_credentials_file(refresh_token: &str, clock_epoch: Timestamp) -> ChannelInput {
     let expires_at_ms = clock_epoch.as_millisecond() + 3_600_000;
     ChannelInput::File {
+        root: FileRoot::ProviderHome,
         path: ".credentials.json".to_owned(),
         content: json!({
             "claudeAiOauth": {
@@ -1248,6 +1261,7 @@ fn codex_billing_mode_sample(clock_epoch: Timestamp) -> Sample {
         citation: "hand-written codex auth.json API-key vs ChatGPT subscription fixture".to_owned(),
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -1256,6 +1270,7 @@ fn codex_billing_mode_sample(clock_epoch: Timestamp) -> Sample {
             Step::Input(InputStep {
                 offset_ms: 500,
                 channel: ChannelInput::File {
+                    root: FileRoot::ProviderHome,
                     path: "auth.json".to_owned(),
                     content: json!({
                         "OPENAI_API_KEY": "api-key-sample-token"
@@ -1271,6 +1286,7 @@ fn codex_billing_mode_sample(clock_epoch: Timestamp) -> Sample {
             Step::Input(InputStep {
                 offset_ms: 2_000,
                 channel: ChannelInput::File {
+                    root: FileRoot::ProviderHome,
                     path: "auth.json".to_owned(),
                     content: json!({
                         "auth_mode": "chatgpt",
@@ -1300,6 +1316,7 @@ fn claude_billing_mode_sample(clock_epoch: Timestamp) -> Sample {
         citation: "hand-written claude auth status apiKey vs claude.ai fixture".to_owned(),
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -1353,6 +1370,7 @@ fn claude_signed_out_sample(clock_epoch: Timestamp) -> Sample {
                 .to_owned(),
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -1407,10 +1425,12 @@ fn codex_other_rate_window_sample(clock_epoch: Timestamp) -> Sample {
         citation: "hand-written codex wham/usage daily (1440m) window fixture".to_owned(),
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
                 channel: ChannelInput::File {
+                    root: FileRoot::ProviderHome,
                     path: "auth.json".to_owned(),
                     content: json!({
                         "auth_mode": "chatgpt",
@@ -1467,6 +1487,7 @@ fn claude_model_sub_limit_sample(clock_epoch: Timestamp) -> Sample {
         citation: "hand-written claude oauth/usage weekly_scoped model limit fixture".to_owned(),
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -1556,6 +1577,7 @@ fn claude_extra_credits_sample(clock_epoch: Timestamp) -> Sample {
         citation: "hand-written claude oauth/usage extra_usage fixture".to_owned(),
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -1618,10 +1640,12 @@ fn codex_extra_credits_sample(clock_epoch: Timestamp) -> Sample {
         citation: "hand-written codex wham/usage credits balance + unlimited fixture".to_owned(),
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
                 channel: ChannelInput::File {
+                    root: FileRoot::ProviderHome,
                     path: "auth.json".to_owned(),
                     content: json!({
                         "auth_mode": "chatgpt",
@@ -1708,6 +1732,7 @@ fn claude_gateway_spend_limit_sample(clock_epoch: Timestamp) -> Sample {
         citation: "hand-written claude statusline rate_limits.spend_limit fixture".to_owned(),
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -1765,6 +1790,7 @@ fn claude_lapsed_subscription_sample(clock_epoch: Timestamp) -> Sample {
             .to_owned(),
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -1830,6 +1856,7 @@ fn claude_credential_switch_sample(clock_epoch: Timestamp) -> Sample {
             .to_owned(),
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -2022,10 +2049,12 @@ fn codex_credential_switch_drop_sample(clock_epoch: Timestamp) -> Sample {
         citation: "hand-written codex auth.json switch dropping prior account windows".to_owned(),
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
                 channel: ChannelInput::File {
+                    root: FileRoot::ProviderHome,
                     path: "auth.json".to_owned(),
                     content: json!({
                         "auth_mode": "chatgpt",
@@ -2084,6 +2113,7 @@ fn codex_credential_switch_drop_sample(clock_epoch: Timestamp) -> Sample {
             Step::Input(InputStep {
                 offset_ms: 15_000,
                 channel: ChannelInput::File {
+                    root: FileRoot::ProviderHome,
                     path: "auth.json".to_owned(),
                     content: json!({
                         "auth_mode": "chatgpt",
@@ -2124,6 +2154,7 @@ fn claude_prompt_cache_countdown_sample(clock_epoch: Timestamp) -> Sample {
         citation: "hand-written claude completed-turn fixture for prompt_cache_clock".to_owned(),
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -2154,6 +2185,7 @@ fn codex_prompt_cache_countdown_sample(clock_epoch: Timestamp) -> Sample {
         citation: "hand-written codex completed-turn fixture for prompt_cache_clock".to_owned(),
         clock_epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -2230,6 +2262,7 @@ fn billing_mode_requires_both_modes_and_rejects_unknown_default_false() {
         citation: "codex login status unknown metering negative fixture".to_owned(),
         clock_epoch: epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -2309,6 +2342,7 @@ fn signed_out_status_observes_explicit_logout_and_rejects_unavailable_or_missing
         citation: "failed auth probe negative fixture".to_owned(),
         clock_epoch: epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -2352,6 +2386,7 @@ fn signed_out_status_observes_explicit_logout_and_rejects_unavailable_or_missing
         citation: "sessionless signed_out negative fixture".to_owned(),
         clock_epoch: epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -2392,6 +2427,7 @@ fn signed_out_status_observes_explicit_logout_and_rejects_unavailable_or_missing
         citation: "single signed-out checkpoint without prior login negative fixture".to_owned(),
         clock_epoch: epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -2612,6 +2648,7 @@ fn extra_credits_observes_provider_amounts_and_rejects_disabled_bare_ceiling_or_
         citation: "unmetered API-key negative extra_credits fixture".to_owned(),
         clock_epoch: epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -3247,6 +3284,7 @@ fn prompt_cache_countdown_observes_clock_with_request_and_rejects_ttl_only_or_of
         citation: "TTL-only open turn negative fixture for prompt_cache_clock".to_owned(),
         clock_epoch: epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -3289,6 +3327,7 @@ fn prompt_cache_countdown_observes_clock_with_request_and_rejects_ttl_only_or_of
             .to_owned(),
         clock_epoch: epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -3465,6 +3504,7 @@ fn failed_reprobe_retains_last_known_login_status() {
         citation: "signed-in probe followed by failed re-probe keeping last known login".to_owned(),
         clock_epoch: epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,
@@ -3531,6 +3571,7 @@ fn trait_default_probe_account_without_sign_out_step_does_not_observe_signed_out
         citation: "adapter without login probe and no sign-out step".to_owned(),
         clock_epoch: epoch,
         workspace: "/workspace/sample".to_owned(),
+        permission_mode: None,
         steps: vec![
             Step::Input(InputStep {
                 offset_ms: 0,

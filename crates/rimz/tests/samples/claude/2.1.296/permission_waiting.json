@@ -46,7 +46,20 @@
     },
     {
       "kind": "checkpoint",
-      "status": "waiting"
+      "status": "waiting",
+      "open_ask": {
+        "state": "present",
+        "kind": "permission",
+        "ordinal": 1
+      },
+      "listed_asks": [
+        {
+          "ordinal": 1,
+          "kind": "permission",
+          "delivery": "blocking",
+          "detail": "Bash: echo ok"
+        }
+      ]
     }
   ]
 }

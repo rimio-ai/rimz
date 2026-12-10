@@ -63,7 +63,30 @@
     },
     {
       "kind": "checkpoint",
-      "status": "waiting"
+      "status": "waiting",
+      "listed_asks": [
+        {
+          "ordinal": 1,
+          "kind": "question",
+          "delivery": "blocking",
+          "detail": "Which option should be used?",
+          "questions": [
+            {
+              "question": "Which option should be used?",
+              "options": [
+                {
+                  "label": "Alpha",
+                  "description": "Keep current layout."
+                },
+                {
+                  "label": "Beta",
+                  "description": "Use flat layout."
+                }
+              ]
+            }
+          ]
+        }
+      ]
     }
   ]
 }

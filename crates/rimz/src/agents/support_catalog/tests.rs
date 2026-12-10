@@ -62,23 +62,28 @@ fn validate_element_classification(
                 check.scenario
             ));
         }
-        if !matches!(obs.area, Area::Asks | Area::Subagents | Area::Control)
-            && check.witnesses.is_empty()
-        {
+        if check.witnesses.is_empty() {
             return Err(format!(
                 "{:?} observation `{id}` cannot use empty witnesses",
                 obs.area
             ));
         }
         for witness in check.witnesses {
-            if let CheckWitness::StatusIn(statuses) = witness {
+            let status_slice = match witness {
+                CheckWitness::StatusIn(statuses) => Some(("StatusIn", *statuses)),
+                CheckWitness::AskRetiredByErrorWithStatusIn(statuses) => {
+                    Some(("AskRetiredByErrorWithStatusIn", *statuses))
+                }
+                _ => None,
+            };
+            if let Some((variant, statuses)) = status_slice {
                 if statuses.is_empty() {
-                    return Err(format!("observation `{id}` has empty `StatusIn` witness"));
+                    return Err(format!("observation `{id}` has empty `{variant}` witness"));
                 }
                 for (idx, status) in statuses.iter().enumerate() {
                     if statuses[..idx].contains(status) {
                         return Err(format!(
-                            "observation `{id}` has duplicate status {status:?} in `StatusIn`"
+                            "observation `{id}` has duplicate status {status:?} in `{variant}`"
                         ));
                     }
                 }
@@ -297,7 +302,7 @@ fn catalog_integrity_holds() {
 }
 
 #[test]
-fn with_scenario_is_allowed_only_outside_state_and_never_paired_with_not_replay_provable() {
+fn every_scenario_bound_element_requires_non_empty_witnesses_and_excludes_not_replay_provable() {
     let registered: BTreeSet<&str> = samples::SCENARIOS.iter().map(|spec| spec.slug).collect();
 
     let unclassified_non_state = ObservationElement::new(
@@ -312,65 +317,82 @@ fn with_scenario_is_allowed_only_outside_state_and_never_paired_with_not_replay_
             .contains("must carry a check or `not_replay_provable`")
     );
 
-    for (id, area, scenario) in [
-        ("asks.pending_witness", Area::Asks, "permission_waiting"),
+    for element in OBSERVATION_ELEMENTS {
+        if let Some(check) = element.check {
+            assert!(
+                !check.witnesses.is_empty(),
+                "scenario-bound observation `{}` must carry non-empty witnesses",
+                element.id
+            );
+        }
+        assert!(
+            validate_element_classification(element, &registered).is_ok(),
+            "observation `{}` must pass classification validation",
+            element.id
+        );
+    }
+
+    for (id, row, area, scenario) in [
+        ("state.pending_witness", "T1", Area::State, "turn_starts"),
+        (
+            "live_figures.pending_witness",
+            "T2",
+            Area::LiveFigures,
+            "context_fill",
+        ),
+        (
+            "history.pending_witness",
+            "T3",
+            Area::History,
+            "context_fill",
+        ),
+        (
+            "account.pending_witness",
+            "T4",
+            Area::Account,
+            "account_status",
+        ),
+        (
+            "asks.pending_witness",
+            "T5",
+            Area::Asks,
+            "permission_waiting",
+        ),
         (
             "subagents.pending_witness",
+            "T6",
             Area::Subagents,
             "native_subagent",
         ),
         (
             "control.pending_witness",
+            "T7",
             Area::Control,
             "denial_vs_interrupt",
         ),
     ] {
-        let allowed = ObservationElement::new(
-            id,
-            "T1",
-            area,
-            "Remaining area element awaiting later witness kinds.",
-        )
-        .with_scenario(scenario);
-        assert!(
-            validate_element_classification(&allowed, &registered).is_ok(),
-            "empty witnesses must stay allowed in {area:?}"
-        );
-        assert_eq!(allowed.check.unwrap().witnesses, &[]);
-    }
-
-    for (id, area, scenario) in [
-        ("state.pending_witness", Area::State, "turn_starts"),
-        (
-            "live_figures.pending_witness",
-            Area::LiveFigures,
-            "context_fill",
-        ),
-        ("history.pending_witness", Area::History, "context_fill"),
-        ("account.pending_witness", Area::Account, "account_status"),
-    ] {
         let disallowed = ObservationElement::new(
             id,
-            "T2",
+            row,
             area,
-            "Wired area element must not omit witnesses.",
+            "Scenario-bound element must carry witnesses.",
         )
-        .with_scenario(scenario);
+        .with_check(scenario, &[]);
         assert!(
             validate_element_classification(&disallowed, &registered)
                 .unwrap_err()
                 .contains("cannot use empty witnesses"),
-            "empty witnesses must be rejected in {area:?}"
+            "{area:?} `{id}` must reject empty witnesses"
         );
     }
 
     let both = ObservationElement::new(
-        "asks.both",
-        "T3",
-        Area::Asks,
-        "Cannot carry both scenario and not_replay_provable.",
+        "subagents.both",
+        "T8",
+        Area::Subagents,
+        "Cannot carry both check and not_replay_provable.",
     )
-    .with_scenario("permission_waiting")
+    .with_check("native_subagent", &[CheckWitness::NativeChildCost])
     .not_replay_provable(NotReplayProvableReason::NeedsLiveLaunch);
     assert!(
         validate_element_classification(&both, &registered)
@@ -477,7 +499,7 @@ fn catalog_serialization_matches_report_contract() {
             "predicate": auto_review.predicate,
             "check": {
                 "scenario": "auto_review_permission",
-                "witnesses": []
+                "witnesses": [{"auto_review_permission_settled": true}]
             },
             "not_replay_provable": null
         })
@@ -498,7 +520,7 @@ fn catalog_serialization_matches_report_contract() {
             "predicate": folder_trust.predicate,
             "check": {
                 "scenario": "untrusted_folder",
-                "witnesses": []
+                "witnesses": [{"untrusted_folder_guidance": true}]
             },
             "not_replay_provable": null
         })
@@ -1306,6 +1328,1264 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
         ),
     ] {
         assert_eq!(serde_json::to_value(witness).unwrap(), expected_json);
+    }
+
+    let waiting_open = Checkpoint {
+        status: Some(AgentStatus::Waiting),
+        open_ask: Some(samples::CheckpointOpenAsk::Present {
+            kind: AskKind::Permission,
+            ordinal: 1,
+        }),
+        open_ask_event: Some(samples::CheckpointOpenAskEvent::KeptUnrelatedTool),
+        listed_asks: Some(vec![samples::CheckpointListedAsk {
+            owner: samples::CheckpointAskOwner::Parent,
+            ordinal: 1,
+            kind: AskKind::Permission,
+            delivery: samples::CheckpointAskDelivery::Blocking,
+            detail: Some("Bash: echo ok".to_owned()),
+            context: None,
+            questions: None,
+        }]),
+        ..Checkpoint::default()
+    };
+    for witness in [
+        CheckWitness::WaitingWithListedBlockingAsk(AskKind::Permission),
+        CheckWitness::WaitingAskKeptAfterUnrelatedTool,
+    ] {
+        assert!(!witness.matches(&empty, Some(0)), "{witness:?} on empty");
+        assert!(witness.matches(&waiting_open, Some(0)), "{witness:?}");
+    }
+    let waiting_kept_parked = Checkpoint {
+        open_ask_event: Some(samples::CheckpointOpenAskEvent::KeptParkedTurnEnd),
+        ..waiting_open.clone()
+    };
+    assert!(CheckWitness::WaitingAskKeptAfterParkedTurnEnd.matches(&waiting_kept_parked, Some(0)));
+    assert!(
+        !CheckWitness::WaitingAskKeptAfterUnrelatedTool.matches(&waiting_kept_parked, Some(0)),
+        "parked turn end must not satisfy WaitingAskKeptAfterUnrelatedTool"
+    );
+    assert!(
+        !CheckWitness::WaitingAskKeptAfterParkedTurnEnd.matches(&waiting_open, Some(0)),
+        "unrelated tool must not satisfy WaitingAskKeptAfterParkedTurnEnd"
+    );
+    let waiting_open_no_detail = Checkpoint {
+        status: Some(AgentStatus::Waiting),
+        listed_asks: Some(vec![samples::CheckpointListedAsk {
+            owner: samples::CheckpointAskOwner::Parent,
+            ordinal: 1,
+            kind: AskKind::Permission,
+            delivery: samples::CheckpointAskDelivery::Blocking,
+            detail: None,
+            context: None,
+            questions: None,
+        }]),
+        ..Checkpoint::default()
+    };
+    assert!(
+        CheckWitness::WaitingWithListedBlockingAsk(AskKind::Permission)
+            .matches(&waiting_open_no_detail, Some(0)),
+        "listed blocking permission without detail must match"
+    );
+    assert!(
+        !CheckWitness::WaitingWithListedBlockingAsk(AskKind::PlanApproval)
+            .matches(&waiting_open, Some(0))
+    );
+
+    let cleared_idle = Checkpoint {
+        status: Some(AgentStatus::Idle),
+        open_ask: Some(samples::CheckpointOpenAsk::Absent),
+        open_ask_event: Some(samples::CheckpointOpenAskEvent::RetiredResume),
+        retired_ask_ordinal: Some(1),
+        ..Checkpoint::default()
+    };
+    assert!(CheckWitness::AskRetiredByResume.matches(&cleared_idle, Some(0)));
+    assert!(CheckWitness::WaitingAskCleared.matches_steps(&[
+        samples::Step::Checkpoint(Box::new(waiting_open.clone())),
+        samples::Step::Checkpoint(Box::new(cleared_idle.clone())),
+    ]));
+    assert!(!CheckWitness::WaitingAskCleared.matches_steps(&[
+        samples::Step::Checkpoint(Box::new(cleared_idle.clone())),
+        samples::Step::Checkpoint(Box::new(waiting_open.clone())),
+    ]));
+    assert!(!CheckWitness::WaitingAskCleared.matches_steps(&[
+        samples::Step::Checkpoint(Box::new(waiting_open.clone())),
+        samples::Step::Checkpoint(Box::new(Checkpoint {
+            retired_ask_ordinal: Some(2),
+            ..cleared_idle.clone()
+        })),
+    ]));
+    assert!(!CheckWitness::WaitingAskCleared.matches_steps(&[
+        samples::Step::Checkpoint(Box::new(waiting_open.clone())),
+        samples::Step::Checkpoint(Box::new(Checkpoint {
+            retired_ask_ordinal: None,
+            ..cleared_idle.clone()
+        })),
+    ]));
+    assert!(
+        !CheckWitness::AskRetiredByErrorWithStatusIn(&[AgentStatus::Failed, AgentStatus::Paused])
+            .matches(&cleared_idle, Some(0))
+    );
+    assert!(!CheckWitness::SuccessWithoutOpenAsk.matches(&cleared_idle, Some(0)));
+
+    let cleared_failed = Checkpoint {
+        status: Some(AgentStatus::Failed),
+        open_ask: Some(samples::CheckpointOpenAsk::Absent),
+        open_ask_event: Some(samples::CheckpointOpenAskEvent::RetiredErrorTurnEnd),
+        ..Checkpoint::default()
+    };
+    assert!(
+        CheckWitness::AskRetiredByErrorWithStatusIn(&[AgentStatus::Failed, AgentStatus::Paused])
+            .matches(&cleared_failed, Some(0))
+    );
+    assert!(!CheckWitness::AskRetiredByResume.matches(&cleared_failed, Some(0)));
+
+    let plain_success = Checkpoint {
+        status: Some(AgentStatus::Success),
+        open_ask: Some(samples::CheckpointOpenAsk::Absent),
+        ..Checkpoint::default()
+    };
+    assert!(CheckWitness::SuccessWithoutOpenAsk.matches(&plain_success, Some(0)));
+    assert!(!CheckWitness::WaitingAskCleared.matches_steps(&[
+        samples::Step::Checkpoint(Box::new(waiting_open.clone())),
+        samples::Step::Checkpoint(Box::new(plain_success.clone())),
+    ]));
+
+    let multi_q = Checkpoint {
+        status: Some(AgentStatus::Waiting),
+        open_ask: Some(samples::CheckpointOpenAsk::Present {
+            kind: AskKind::Question,
+            ordinal: 1,
+        }),
+        extra_questions: Some(1),
+        ask_detail_present: Some(false),
+        ..Checkpoint::default()
+    };
+    assert!(CheckWitness::QuestionExtraCount.matches(&multi_q, Some(0)));
+    assert!(CheckWitness::WaitingDetailFreeQuestion.matches(&multi_q, Some(0)));
+
+    let queued_running = Checkpoint {
+        status: Some(AgentStatus::Running),
+        queued_asks: Some(vec![samples::CheckpointQueuedAsk {
+            ordinal: 1,
+            detail: "Pick?".to_owned(),
+        }]),
+        listed_asks: Some(vec![samples::CheckpointListedAsk {
+            owner: samples::CheckpointAskOwner::Parent,
+            ordinal: 1,
+            kind: AskKind::Question,
+            delivery: samples::CheckpointAskDelivery::Async,
+            detail: Some("Pick?".to_owned()),
+            context: None,
+            questions: None,
+        }]),
+        ..Checkpoint::default()
+    };
+    assert!(CheckWitness::RunningWithQueuedAsks.matches(&queued_running, Some(0)));
+
+    let ask_negatives: [(CheckWitness, Checkpoint); 15] = [
+        (
+            CheckWitness::WaitingAskCleared,
+            Checkpoint {
+                status: Some(AgentStatus::Running),
+                open_ask: Some(samples::CheckpointOpenAsk::Absent),
+                open_ask_event: Some(samples::CheckpointOpenAskEvent::RetiredOther),
+                retired_ask_ordinal: Some(1),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::WaitingWithListedBlockingAsk(AskKind::Permission),
+            Checkpoint {
+                status: Some(AgentStatus::Waiting),
+                listed_asks: Some(vec![]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::WaitingWithListedBlockingAsk(AskKind::Permission),
+            Checkpoint {
+                status: Some(AgentStatus::Waiting),
+                listed_asks: Some(vec![samples::CheckpointListedAsk {
+                    owner: samples::CheckpointAskOwner::Parent,
+                    ordinal: 1,
+                    kind: AskKind::Permission,
+                    delivery: samples::CheckpointAskDelivery::Async,
+                    detail: None,
+                    context: None,
+                    questions: None,
+                }]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::WaitingWithListedBlockingAsk(AskKind::Permission),
+            Checkpoint {
+                status: Some(AgentStatus::Running),
+                listed_asks: Some(vec![samples::CheckpointListedAsk {
+                    owner: samples::CheckpointAskOwner::Parent,
+                    ordinal: 1,
+                    kind: AskKind::Permission,
+                    delivery: samples::CheckpointAskDelivery::Blocking,
+                    detail: Some("Bash: echo ok".to_owned()),
+                    context: None,
+                    questions: None,
+                }]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::QuestionExtraCount,
+            Checkpoint {
+                open_ask: Some(samples::CheckpointOpenAsk::Present {
+                    kind: AskKind::Question,
+                    ordinal: 1,
+                }),
+                extra_questions: Some(0),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::RunningWithQueuedAsks,
+            Checkpoint {
+                status: Some(AgentStatus::Running),
+                queued_asks: Some(Vec::new()),
+                listed_asks: Some(Vec::new()),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::RunningWithQueuedAsks,
+            Checkpoint {
+                status: Some(AgentStatus::Waiting),
+                queued_asks: queued_running.queued_asks.clone(),
+                listed_asks: queued_running.listed_asks.clone(),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::SuccessWithoutOpenAsk,
+            Checkpoint {
+                status: Some(AgentStatus::Success),
+                open_ask: Some(samples::CheckpointOpenAsk::Present {
+                    kind: AskKind::Question,
+                    ordinal: 1,
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::WaitingAskKeptAfterUnrelatedTool,
+            Checkpoint {
+                status: Some(AgentStatus::Waiting),
+                open_ask: Some(samples::CheckpointOpenAsk::Present {
+                    kind: AskKind::Question,
+                    ordinal: 1,
+                }),
+                open_ask_event: Some(samples::CheckpointOpenAskEvent::None),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::WaitingAskKeptAfterUnrelatedTool,
+            Checkpoint {
+                status: Some(AgentStatus::Waiting),
+                open_ask: Some(samples::CheckpointOpenAsk::Present {
+                    kind: AskKind::Question,
+                    ordinal: 1,
+                }),
+                open_ask_event: Some(samples::CheckpointOpenAskEvent::KeptOther),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::WaitingAskKeptAfterParkedTurnEnd,
+            Checkpoint {
+                status: Some(AgentStatus::Waiting),
+                open_ask: Some(samples::CheckpointOpenAsk::Present {
+                    kind: AskKind::Question,
+                    ordinal: 1,
+                }),
+                open_ask_event: Some(samples::CheckpointOpenAskEvent::KeptUnrelatedTool),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AskRetiredByErrorWithStatusIn(&[
+                AgentStatus::Failed,
+                AgentStatus::Paused,
+            ]),
+            Checkpoint {
+                status: Some(AgentStatus::Failed),
+                open_ask: Some(samples::CheckpointOpenAsk::Absent),
+                open_ask_event: Some(samples::CheckpointOpenAskEvent::RetiredOther),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AskRetiredByResume,
+            Checkpoint {
+                status: Some(AgentStatus::Idle),
+                open_ask: Some(samples::CheckpointOpenAsk::Absent),
+                open_ask_event: Some(samples::CheckpointOpenAskEvent::None),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AskRetiredByResume,
+            Checkpoint {
+                status: Some(AgentStatus::Idle),
+                open_ask: Some(samples::CheckpointOpenAsk::Absent),
+                open_ask_event: Some(samples::CheckpointOpenAskEvent::RetiredOther),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::WaitingDetailFreeQuestion,
+            Checkpoint {
+                status: Some(AgentStatus::Waiting),
+                open_ask: Some(samples::CheckpointOpenAsk::Present {
+                    kind: AskKind::Question,
+                    ordinal: 1,
+                }),
+                ask_detail_present: Some(true),
+                ..Checkpoint::default()
+            },
+        ),
+    ];
+    for (witness, checkpoint) in ask_negatives {
+        assert!(
+            !witness.matches(&checkpoint, Some(0)),
+            "negative ask checkpoint {checkpoint:?} must not match {witness:?}"
+        );
+    }
+
+    for (witness, expected_json) in [
+        (
+            CheckWitness::WaitingAskCleared,
+            json!({ "waiting_ask_cleared": true }),
+        ),
+        (
+            CheckWitness::WaitingWithListedBlockingAsk(AskKind::Permission),
+            json!({ "waiting_with_listed_blocking_ask": "permission" }),
+        ),
+        (
+            CheckWitness::WaitingWithListedBlockingAsk(AskKind::PlanApproval),
+            json!({ "waiting_with_listed_blocking_ask": "plan_approval" }),
+        ),
+        (
+            CheckWitness::QuestionExtraCount,
+            json!({ "question_extra_count": true }),
+        ),
+        (
+            CheckWitness::RunningWithQueuedAsks,
+            json!({ "running_with_queued_asks": true }),
+        ),
+        (
+            CheckWitness::SuccessWithoutOpenAsk,
+            json!({ "success_without_open_ask": true }),
+        ),
+        (
+            CheckWitness::WaitingAskKeptAfterUnrelatedTool,
+            json!({ "waiting_ask_kept_after_unrelated_tool": true }),
+        ),
+        (
+            CheckWitness::AskRetiredByErrorWithStatusIn(&[
+                AgentStatus::Failed,
+                AgentStatus::Paused,
+            ]),
+            json!({ "ask_retired_by_error_with_status_in": ["failed", "paused"] }),
+        ),
+        (
+            CheckWitness::AskRetiredByResume,
+            json!({ "ask_retired_by_resume": true }),
+        ),
+        (
+            CheckWitness::WaitingAskKeptAfterParkedTurnEnd,
+            json!({ "waiting_ask_kept_after_parked_turn_end": true }),
+        ),
+        (
+            CheckWitness::WaitingDetailFreeQuestion,
+            json!({ "waiting_detail_free_question": true }),
+        ),
+        (
+            CheckWitness::ListedQuestionWithContext,
+            json!({ "listed_question_with_context": true }),
+        ),
+        (
+            CheckWitness::ListedQuestionWithDescribedOption,
+            json!({ "listed_question_with_described_option": true }),
+        ),
+        (
+            CheckWitness::ListedQuestionMultiSelect,
+            json!({ "listed_question_multi_select": true }),
+        ),
+        (
+            CheckWitness::RecordedAskAnswer,
+            json!({ "recorded_ask_answer": true }),
+        ),
+        (
+            CheckWitness::AutoReviewPermissionSettled,
+            json!({ "auto_review_permission_settled": true }),
+        ),
+        (
+            CheckWitness::UntrustedFolderGuidance,
+            json!({ "untrusted_folder_guidance": true }),
+        ),
+        (
+            CheckWitness::HooksUntrustedWithRemedy,
+            json!({ "hooks_untrusted_with_remedy": true }),
+        ),
+        (
+            CheckWitness::NativeChildSettled,
+            json!({ "native_child_settled": true }),
+        ),
+        (
+            CheckWitness::NativeChildNamed,
+            json!({ "native_child_named": true }),
+        ),
+        (
+            CheckWitness::NativeChildModel,
+            json!({ "native_child_model": true }),
+        ),
+        (
+            CheckWitness::NativeChildEffort,
+            json!({ "native_child_effort": true }),
+        ),
+        (
+            CheckWitness::NativeChildTokens,
+            json!({ "native_child_tokens": true }),
+        ),
+        (
+            CheckWitness::NativeChildWorking,
+            json!({ "native_child_working": true }),
+        ),
+        (
+            CheckWitness::NativeChildCompacting,
+            json!({ "native_child_compacting": true }),
+        ),
+        (
+            CheckWitness::NativeChildParked,
+            json!({ "native_child_parked": true }),
+        ),
+        (
+            CheckWitness::NativeChildStatus(AgentStatus::Failed),
+            json!({ "native_child_status": "failed" }),
+        ),
+        (
+            CheckWitness::NativeChildToolActivity,
+            json!({ "native_child_tool_activity": true }),
+        ),
+        (
+            CheckWitness::NativeChildCompactingIsolated,
+            json!({ "native_child_compacting_isolated": true }),
+        ),
+        (
+            CheckWitness::NativeChildCompactionCount,
+            json!({ "native_child_compaction_count": true }),
+        ),
+        (
+            CheckWitness::ParentParkedRunning,
+            json!({ "parent_parked_running": true }),
+        ),
+        (
+            CheckWitness::ParentLeftParked,
+            json!({ "parent_left_parked": true }),
+        ),
+        (
+            CheckWitness::BackgroundShellListed,
+            json!({ "background_shell_listed": true }),
+        ),
+        (
+            CheckWitness::BackgroundShellRemoved,
+            json!({ "background_shell_removed": true }),
+        ),
+        (
+            CheckWitness::BackgroundScriptShown,
+            json!({ "background_script_shown": true }),
+        ),
+        (
+            CheckWitness::BackgroundScriptYieldsToOpenAsk,
+            json!({ "background_script_yields_to_open_ask": true }),
+        ),
+        (
+            CheckWitness::ChildWaitingDelegated,
+            json!({ "child_waiting_delegated": true }),
+        ),
+        (
+            CheckWitness::ChildQuestionListed,
+            json!({ "child_question_listed": true }),
+        ),
+        (
+            CheckWitness::ParentWaitClearedByChild,
+            json!({ "parent_wait_cleared_by_child": true }),
+        ),
+        (
+            CheckWitness::InterruptedNativeChildStopped,
+            json!({ "interrupted_native_child_stopped": true }),
+        ),
+        (
+            CheckWitness::NativeChildDescription,
+            json!({ "native_child_description": true }),
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(witness).unwrap(), expected_json);
+    }
+
+    let detailed_question = Checkpoint {
+        listed_asks: Some(vec![samples::CheckpointListedAsk {
+            owner: samples::CheckpointAskOwner::Parent,
+            ordinal: 1,
+            kind: AskKind::Question,
+            delivery: samples::CheckpointAskDelivery::Blocking,
+            detail: Some("Which targets?".to_owned()),
+            context: Some("I checked both modules.".to_owned()),
+            questions: Some(vec![samples::CheckpointAskQuestion {
+                question: "Which targets?".to_owned(),
+                options: vec![samples::CheckpointAskOption {
+                    label: "Linux".to_owned(),
+                    description: Some("Run Linux CI".to_owned()),
+                }],
+                multi_select: true,
+            }]),
+        }]),
+        recorded_answers: Some(vec![samples::CheckpointRecordedAnswer {
+            ask_ordinal: 1,
+            answers: vec![samples::CheckpointAskAnswer {
+                question: Some("Which targets?".to_owned()),
+                chosen: vec!["Linux".to_owned()],
+                note: None,
+            }],
+        }]),
+        status: Some(AgentStatus::Running),
+        permission_settled: Some(true),
+        folder_trust: Some(samples::CheckpointFolderTrust::Undecided {
+            answer_location: "/workspace/sample".to_owned(),
+        }),
+        hook_trust: Some(samples::CheckpointHookTrust::HooksUntrusted {
+            hooks: "Stop".to_owned(),
+            fix: "run /hooks inside codex and trust the RimZ hooks".to_owned(),
+            choice: Some("choose \"Trust all and continue\"".to_owned()),
+        }),
+        ..Checkpoint::default()
+    };
+    for witness in [
+        CheckWitness::ListedQuestionWithContext,
+        CheckWitness::ListedQuestionWithDescribedOption,
+        CheckWitness::ListedQuestionMultiSelect,
+        CheckWitness::RecordedAskAnswer,
+        CheckWitness::AutoReviewPermissionSettled,
+        CheckWitness::UntrustedFolderGuidance,
+        CheckWitness::HooksUntrustedWithRemedy,
+    ] {
+        assert!(!witness.matches(&empty, Some(0)), "{witness:?} on empty");
+        assert!(witness.matches(&detailed_question, Some(0)), "{witness:?}");
+    }
+    assert!(CheckWitness::UntrustedFolderGuidance.matches(
+        &Checkpoint {
+            folder_trust: Some(samples::CheckpointFolderTrust::Restricted {
+                answer_location: "/workspace/sample".to_owned(),
+            }),
+            ..Checkpoint::default()
+        },
+        Some(0),
+    ));
+
+    let task_b_negatives: [(CheckWitness, Checkpoint); 10] = [
+        (
+            CheckWitness::ListedQuestionWithContext,
+            Checkpoint {
+                listed_asks: Some(vec![samples::CheckpointListedAsk {
+                    owner: samples::CheckpointAskOwner::Parent,
+                    ordinal: 1,
+                    kind: AskKind::Question,
+                    delivery: samples::CheckpointAskDelivery::Blocking,
+                    detail: Some("Pick?".to_owned()),
+                    context: None,
+                    questions: Some(vec![samples::CheckpointAskQuestion {
+                        question: "Pick?".to_owned(),
+                        options: Vec::new(),
+                        multi_select: false,
+                    }]),
+                }]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::ListedQuestionWithDescribedOption,
+            Checkpoint {
+                listed_asks: Some(vec![samples::CheckpointListedAsk {
+                    owner: samples::CheckpointAskOwner::Parent,
+                    ordinal: 1,
+                    kind: AskKind::Question,
+                    delivery: samples::CheckpointAskDelivery::Blocking,
+                    detail: Some("Pick?".to_owned()),
+                    context: None,
+                    questions: Some(vec![samples::CheckpointAskQuestion {
+                        question: "Pick?".to_owned(),
+                        options: vec![samples::CheckpointAskOption {
+                            label: "Yes".to_owned(),
+                            description: None,
+                        }],
+                        multi_select: false,
+                    }]),
+                }]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::ListedQuestionWithDescribedOption,
+            Checkpoint {
+                listed_asks: Some(vec![samples::CheckpointListedAsk {
+                    owner: samples::CheckpointAskOwner::Parent,
+                    ordinal: 1,
+                    kind: AskKind::Permission,
+                    delivery: samples::CheckpointAskDelivery::Blocking,
+                    detail: Some("Bash: ls".to_owned()),
+                    context: None,
+                    questions: Some(vec![samples::CheckpointAskQuestion {
+                        question: "Bash: ls".to_owned(),
+                        options: vec![samples::CheckpointAskOption {
+                            label: "Allow".to_owned(),
+                            description: Some("Static permission option".to_owned()),
+                        }],
+                        multi_select: false,
+                    }]),
+                }]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::ListedQuestionMultiSelect,
+            Checkpoint {
+                listed_asks: Some(vec![samples::CheckpointListedAsk {
+                    owner: samples::CheckpointAskOwner::Parent,
+                    ordinal: 1,
+                    kind: AskKind::Question,
+                    delivery: samples::CheckpointAskDelivery::Blocking,
+                    detail: Some("Pick?".to_owned()),
+                    context: None,
+                    questions: Some(vec![samples::CheckpointAskQuestion {
+                        question: "Pick?".to_owned(),
+                        options: Vec::new(),
+                        multi_select: false,
+                    }]),
+                }]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::RecordedAskAnswer,
+            Checkpoint {
+                recorded_answers: Some(Vec::new()),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AutoReviewPermissionSettled,
+            Checkpoint {
+                status: Some(AgentStatus::Running),
+                permission_settled: Some(false),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AutoReviewPermissionSettled,
+            Checkpoint {
+                status: Some(AgentStatus::Success),
+                permission_settled: Some(true),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::UntrustedFolderGuidance,
+            Checkpoint {
+                folder_trust: Some(samples::CheckpointFolderTrust::Decided),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HooksUntrustedWithRemedy,
+            Checkpoint {
+                hook_trust: Some(samples::CheckpointHookTrust::HooksMissing),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HooksUntrustedWithRemedy,
+            Checkpoint {
+                hook_trust: Some(samples::CheckpointHookTrust::HooksUntrusted {
+                    hooks: "Stop".to_owned(),
+                    fix: "run /hooks".to_owned(),
+                    choice: None,
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+    ];
+    for (witness, checkpoint) in task_b_negatives {
+        assert!(
+            !witness.matches(&checkpoint, Some(0)),
+            "negative Task B checkpoint {checkpoint:?} must not match {witness:?}"
+        );
+    }
+
+    let working_child = samples::CheckpointSubAgent {
+        id: "child-1".to_owned(),
+        provider_native: true,
+        name: "Explore".to_owned(),
+        description: Some("Inspect modules".to_owned()),
+        model: Some("claude-haiku-4-5".to_owned()),
+        effort: Some("medium".to_owned()),
+        tokens: Some(samples::CheckpointSubAgentTokens::Window(2400)),
+        status: AgentStatus::Running,
+        phase: TurnPhase::Reasoning,
+        compacting: false,
+        compaction_count: 1,
+        cost_micro_usd: Some(4200),
+        last_activity_offset_ms: Some(1000),
+    };
+    let working_checkpoint = Checkpoint {
+        tool_calls: Some(std::collections::BTreeMap::new()),
+        child_tool_calls: Some(std::collections::BTreeMap::from([("Grep".to_owned(), 1)])),
+        sub_agents: Some(vec![working_child.clone()]),
+        ..Checkpoint::default()
+    };
+    for witness in [
+        CheckWitness::NativeChildStatus(AgentStatus::Running),
+        CheckWitness::NativeChildNamed,
+        CheckWitness::NativeChildModel,
+        CheckWitness::NativeChildEffort,
+        CheckWitness::NativeChildTokens,
+        CheckWitness::NativeChildWorking,
+        CheckWitness::NativeChildToolActivity,
+        CheckWitness::NativeChildCompactionCount,
+    ] {
+        assert!(!witness.matches(&empty, Some(500)), "{witness:?} on empty");
+        assert!(
+            witness.matches(&working_checkpoint, Some(500)),
+            "{witness:?}"
+        );
+    }
+
+    let settled_child = samples::CheckpointSubAgent {
+        status: AgentStatus::Success,
+        phase: TurnPhase::Idle,
+        ..working_child.clone()
+    };
+    let failed_child = samples::CheckpointSubAgent {
+        id: "child-2".to_owned(),
+        status: AgentStatus::Failed,
+        phase: TurnPhase::Idle,
+        ..working_child.clone()
+    };
+    let settled_checkpoint = Checkpoint {
+        sub_agents: Some(vec![settled_child, failed_child]),
+        ..Checkpoint::default()
+    };
+    assert!(CheckWitness::NativeChildSettled.matches(&settled_checkpoint, Some(500)));
+    assert!(
+        CheckWitness::NativeChildStatus(AgentStatus::Success)
+            .matches(&settled_checkpoint, Some(500))
+    );
+    assert!(
+        CheckWitness::NativeChildStatus(AgentStatus::Failed)
+            .matches(&settled_checkpoint, Some(500))
+    );
+
+    let waiting_child_cp = Checkpoint {
+        sub_agents: Some(vec![samples::CheckpointSubAgent {
+            status: AgentStatus::Waiting,
+            phase: TurnPhase::Idle,
+            ..working_child.clone()
+        }]),
+        delegated_wait: Some(samples::CheckpointDelegatedWait::Present {
+            child_id: "child-1".to_owned(),
+            handle: "Explore".to_owned(),
+            detail: Some("Bash: ls".to_owned()),
+        }),
+        listed_asks: Some(vec![samples::CheckpointListedAsk {
+            owner: samples::CheckpointAskOwner::Child {
+                child_id: "child-1".to_owned(),
+            },
+            ordinal: 1,
+            kind: AskKind::Question,
+            delivery: samples::CheckpointAskDelivery::Blocking,
+            detail: Some("Pick target?".to_owned()),
+            context: None,
+            questions: None,
+        }]),
+        ..Checkpoint::default()
+    };
+    assert!(
+        CheckWitness::NativeChildStatus(AgentStatus::Waiting).matches(&waiting_child_cp, Some(500))
+    );
+    assert!(!CheckWitness::ChildWaitingDelegated.matches(&waiting_child_cp, Some(500)));
+    assert!(CheckWitness::ChildQuestionListed.matches(&waiting_child_cp, Some(500)));
+
+    let waiting_child_permission_cp = Checkpoint {
+        listed_asks: Some(vec![samples::CheckpointListedAsk {
+            owner: samples::CheckpointAskOwner::Child {
+                child_id: "child-1".to_owned(),
+            },
+            ordinal: 1,
+            kind: AskKind::Permission,
+            delivery: samples::CheckpointAskDelivery::Blocking,
+            detail: Some("Bash: ls".to_owned()),
+            context: None,
+            questions: None,
+        }]),
+        ..waiting_child_cp.clone()
+    };
+    assert!(CheckWitness::ChildWaitingDelegated.matches(&waiting_child_permission_cp, Some(500)));
+    assert!(!CheckWitness::ChildQuestionListed.matches(&waiting_child_permission_cp, Some(500)));
+
+    let compacting_child_cp = Checkpoint {
+        compacting: Some(false),
+        sub_agents: Some(vec![samples::CheckpointSubAgent {
+            compacting: true,
+            ..working_child.clone()
+        }]),
+        ..Checkpoint::default()
+    };
+    assert!(CheckWitness::NativeChildCompacting.matches(&compacting_child_cp, Some(500)));
+    assert!(CheckWitness::NativeChildCompactingIsolated.matches(&compacting_child_cp, Some(500)));
+    assert!(!CheckWitness::NativeChildWorking.matches(&compacting_child_cp, Some(500)));
+
+    let parked_child_cp = Checkpoint {
+        status: Some(AgentStatus::Running),
+        phase: Some(TurnPhase::Parked),
+        sub_agents: Some(vec![samples::CheckpointSubAgent {
+            phase: TurnPhase::Parked,
+            ..working_child.clone()
+        }]),
+        ..Checkpoint::default()
+    };
+    assert!(CheckWitness::NativeChildParked.matches(&parked_child_cp, Some(500)));
+    assert!(!CheckWitness::NativeChildWorking.matches(&parked_child_cp, Some(500)));
+    assert!(CheckWitness::ParentParkedRunning.matches(&parked_child_cp, Some(500)));
+
+    let parent_left_parked = Checkpoint {
+        phase: Some(TurnPhase::Idle),
+        parent_left_parked: Some(true),
+        ..Checkpoint::default()
+    };
+    assert!(CheckWitness::ParentLeftParked.matches(&parent_left_parked, Some(500)));
+
+    let shells_listed = Checkpoint {
+        background_shells: Some(vec![samples::CheckpointBackgroundShell {
+            label: Some("cargo check".to_owned()),
+            started_at_offset_ms: 500,
+        }]),
+        ..Checkpoint::default()
+    };
+    assert!(CheckWitness::BackgroundShellListed.matches(&shells_listed, Some(500)));
+
+    let shells_removed = Checkpoint {
+        background_shells: Some(Vec::new()),
+        background_shell_removed_by_report: Some(true),
+        ..Checkpoint::default()
+    };
+    assert!(CheckWitness::BackgroundShellRemoved.matches(&shells_removed, Some(500)));
+
+    let script_shown = Checkpoint {
+        shown_scripts: Some(vec![samples::CheckpointShownScript {
+            label: "long script".to_owned(),
+            started_at_offset_ms: 500,
+        }]),
+        ..Checkpoint::default()
+    };
+    assert!(CheckWitness::BackgroundScriptShown.matches(&script_shown, Some(500)));
+
+    let script_yields = Checkpoint {
+        status: Some(AgentStatus::Waiting),
+        open_ask: Some(samples::CheckpointOpenAsk::Present {
+            kind: AskKind::Question,
+            ordinal: 1,
+        }),
+        shown_scripts: Some(Vec::new()),
+        yielding_scripts: Some(1),
+        ..Checkpoint::default()
+    };
+    assert!(CheckWitness::BackgroundScriptYieldsToOpenAsk.matches(&script_yields, Some(500)));
+
+    let task_c_negatives: [(CheckWitness, Checkpoint, Option<u32>); 15] = [
+        (
+            CheckWitness::NativeChildStatus(AgentStatus::Running),
+            Checkpoint {
+                sub_agents: Some(vec![samples::CheckpointSubAgent {
+                    provider_native: false,
+                    ..working_child.clone()
+                }]),
+                ..Checkpoint::default()
+            },
+            Some(500),
+        ),
+        (
+            CheckWitness::NativeChildNamed,
+            Checkpoint {
+                sub_agents: Some(vec![samples::CheckpointSubAgent {
+                    id: "abcdef12-3456".to_owned(),
+                    name: degraded_subagent_label("abcdef12-3456"),
+                    ..working_child.clone()
+                }]),
+                ..Checkpoint::default()
+            },
+            Some(500),
+        ),
+        (
+            CheckWitness::NativeChildToolActivity,
+            Checkpoint {
+                tool_calls: Some(std::collections::BTreeMap::from([("Grep".to_owned(), 1)])),
+                child_tool_calls: Some(std::collections::BTreeMap::from([("Grep".to_owned(), 1)])),
+                sub_agents: Some(vec![working_child.clone()]),
+                ..Checkpoint::default()
+            },
+            Some(500),
+        ),
+        (
+            CheckWitness::NativeChildToolActivity,
+            Checkpoint {
+                tool_calls: Some(std::collections::BTreeMap::new()),
+                child_tool_calls: Some(std::collections::BTreeMap::from([("Grep".to_owned(), 1)])),
+                sub_agents: Some(vec![working_child.clone()]),
+                ..Checkpoint::default()
+            },
+            Some(1000),
+        ),
+        (
+            CheckWitness::NativeChildCompactingIsolated,
+            Checkpoint {
+                compacting: Some(true),
+                sub_agents: Some(vec![samples::CheckpointSubAgent {
+                    compacting: true,
+                    ..working_child.clone()
+                }]),
+                ..Checkpoint::default()
+            },
+            Some(500),
+        ),
+        (
+            CheckWitness::NativeChildCompactionCount,
+            Checkpoint {
+                sub_agents: Some(vec![samples::CheckpointSubAgent {
+                    status: AgentStatus::Success,
+                    compaction_count: 1,
+                    ..working_child.clone()
+                }]),
+                ..Checkpoint::default()
+            },
+            Some(500),
+        ),
+        (
+            CheckWitness::ParentParkedRunning,
+            Checkpoint {
+                status: Some(AgentStatus::Idle),
+                phase: Some(TurnPhase::Parked),
+                ..Checkpoint::default()
+            },
+            Some(500),
+        ),
+        (
+            CheckWitness::ParentLeftParked,
+            Checkpoint {
+                phase: Some(TurnPhase::Idle),
+                parent_left_parked: Some(false),
+                ..Checkpoint::default()
+            },
+            Some(500),
+        ),
+        (
+            CheckWitness::BackgroundShellListed,
+            Checkpoint {
+                background_shells: Some(vec![samples::CheckpointBackgroundShell {
+                    label: None,
+                    started_at_offset_ms: 500,
+                }]),
+                ..Checkpoint::default()
+            },
+            Some(500),
+        ),
+        (
+            CheckWitness::BackgroundShellRemoved,
+            Checkpoint {
+                background_shells: Some(Vec::new()),
+                background_shell_removed_by_report: Some(false),
+                ..Checkpoint::default()
+            },
+            Some(500),
+        ),
+        (
+            CheckWitness::BackgroundScriptShown,
+            Checkpoint {
+                shown_scripts: Some(Vec::new()),
+                ..Checkpoint::default()
+            },
+            Some(500),
+        ),
+        (
+            CheckWitness::BackgroundScriptYieldsToOpenAsk,
+            Checkpoint {
+                status: Some(AgentStatus::Waiting),
+                open_ask: Some(samples::CheckpointOpenAsk::Present {
+                    kind: AskKind::Question,
+                    ordinal: 1,
+                }),
+                shown_scripts: Some(Vec::new()),
+                yielding_scripts: Some(0),
+                ..Checkpoint::default()
+            },
+            Some(500),
+        ),
+        (
+            CheckWitness::ChildWaitingDelegated,
+            Checkpoint {
+                sub_agents: Some(vec![working_child]),
+                delegated_wait: Some(samples::CheckpointDelegatedWait::Present {
+                    child_id: "child-1".to_owned(),
+                    handle: "Explore".to_owned(),
+                    detail: None,
+                }),
+                ..Checkpoint::default()
+            },
+            Some(500),
+        ),
+        (
+            CheckWitness::ChildQuestionListed,
+            Checkpoint {
+                listed_asks: Some(vec![samples::CheckpointListedAsk {
+                    owner: samples::CheckpointAskOwner::Parent,
+                    ordinal: 1,
+                    kind: AskKind::Question,
+                    delivery: samples::CheckpointAskDelivery::Blocking,
+                    detail: Some("Parent Q?".to_owned()),
+                    context: None,
+                    questions: None,
+                }]),
+                ..Checkpoint::default()
+            },
+            Some(500),
+        ),
+        (
+            CheckWitness::ChildQuestionListed,
+            Checkpoint {
+                listed_asks: Some(vec![samples::CheckpointListedAsk {
+                    owner: samples::CheckpointAskOwner::Child {
+                        child_id: "child-1".to_owned(),
+                    },
+                    ordinal: 1,
+                    kind: AskKind::Permission,
+                    delivery: samples::CheckpointAskDelivery::Blocking,
+                    detail: Some("Bash: ls".to_owned()),
+                    context: None,
+                    questions: None,
+                }]),
+                ..Checkpoint::default()
+            },
+            Some(500),
+        ),
+    ];
+    for (witness, checkpoint, prior) in task_c_negatives {
+        assert!(
+            !witness.matches(&checkpoint, prior),
+            "negative Task C checkpoint {checkpoint:?} must not match {witness:?}"
+        );
+    }
+
+    let child_with_desc = samples::CheckpointSubAgent {
+        id: "child-d".to_owned(),
+        provider_native: true,
+        name: "Explore".to_owned(),
+        description: Some("Inspect lifecycle transitions".to_owned()),
+        model: None,
+        effort: None,
+        tokens: None,
+        status: AgentStatus::Running,
+        phase: TurnPhase::Reasoning,
+        compacting: false,
+        compaction_count: 0,
+        cost_micro_usd: None,
+        last_activity_offset_ms: Some(1000),
+    };
+    let cleared_parent_wait = Checkpoint {
+        status: Some(AgentStatus::Running),
+        open_ask: Some(samples::CheckpointOpenAsk::Absent),
+        open_ask_event: Some(samples::CheckpointOpenAskEvent::RetiredSubagentAskAnswered),
+        sub_agents: Some(vec![child_with_desc.clone()]),
+        ..Checkpoint::default()
+    };
+    assert!(CheckWitness::ParentWaitClearedByChild.matches(&cleared_parent_wait, Some(500)));
+    assert!(CheckWitness::NativeChildDescription.matches(&cleared_parent_wait, Some(500)));
+
+    let stopped_without_hook = Checkpoint {
+        interrupted_native_children: Some(vec![child_with_desc.id.clone()]),
+        sub_agents: Some(vec![samples::CheckpointSubAgent {
+            status: AgentStatus::Success,
+            phase: TurnPhase::Idle,
+            ..child_with_desc.clone()
+        }]),
+        ..Checkpoint::default()
+    };
+    assert!(CheckWitness::InterruptedNativeChildStopped.matches(&stopped_without_hook, Some(500)));
+    let stopped_idle = Checkpoint {
+        interrupted_native_children: Some(vec![child_with_desc.id.clone()]),
+        sub_agents: Some(vec![samples::CheckpointSubAgent {
+            status: AgentStatus::Idle,
+            phase: TurnPhase::Idle,
+            ..child_with_desc.clone()
+        }]),
+        ..Checkpoint::default()
+    };
+    assert!(CheckWitness::InterruptedNativeChildStopped.matches(&stopped_idle, Some(500)));
+
+    let task_d_negatives = [
+        (
+            CheckWitness::ParentWaitClearedByChild,
+            Checkpoint {
+                status: Some(AgentStatus::Waiting),
+                open_ask: Some(samples::CheckpointOpenAsk::Absent),
+                open_ask_event: Some(samples::CheckpointOpenAskEvent::RetiredSubagentAskAnswered),
+                sub_agents: Some(vec![child_with_desc.clone()]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::ParentWaitClearedByChild,
+            Checkpoint {
+                status: Some(AgentStatus::Running),
+                open_ask: Some(samples::CheckpointOpenAsk::Absent),
+                open_ask_event: Some(samples::CheckpointOpenAskEvent::RetiredOther),
+                sub_agents: Some(vec![child_with_desc.clone()]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::ParentWaitClearedByChild,
+            Checkpoint {
+                status: Some(AgentStatus::Running),
+                open_ask: Some(samples::CheckpointOpenAsk::Absent),
+                open_ask_event: Some(samples::CheckpointOpenAskEvent::RetiredSubagentAskAnswered),
+                sub_agents: Some(Vec::new()),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::InterruptedNativeChildStopped,
+            Checkpoint {
+                interrupted_native_children: Some(vec![child_with_desc.id.clone()]),
+                sub_agents: Some(vec![child_with_desc.clone()]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::InterruptedNativeChildStopped,
+            Checkpoint {
+                interrupted_native_children: Some(vec![child_with_desc.id.clone()]),
+                sub_agents: Some(vec![samples::CheckpointSubAgent {
+                    status: AgentStatus::Waiting,
+                    phase: TurnPhase::Idle,
+                    ..child_with_desc.clone()
+                }]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::InterruptedNativeChildStopped,
+            Checkpoint {
+                interrupted_native_children: Some(Vec::new()),
+                sub_agents: Some(vec![samples::CheckpointSubAgent {
+                    status: AgentStatus::Success,
+                    phase: TurnPhase::Idle,
+                    ..child_with_desc.clone()
+                }]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::InterruptedNativeChildStopped,
+            Checkpoint {
+                interrupted_native_children: Some(vec![child_with_desc.id.clone()]),
+                sub_agents: Some(Vec::new()),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::InterruptedNativeChildStopped,
+            Checkpoint {
+                interrupted_native_children: Some(vec!["other-child".to_owned()]),
+                sub_agents: Some(vec![samples::CheckpointSubAgent {
+                    status: AgentStatus::Success,
+                    phase: TurnPhase::Idle,
+                    ..child_with_desc.clone()
+                }]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::NativeChildDescription,
+            Checkpoint {
+                sub_agents: Some(vec![samples::CheckpointSubAgent {
+                    description: None,
+                    ..child_with_desc.clone()
+                }]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::NativeChildDescription,
+            Checkpoint {
+                sub_agents: Some(vec![samples::CheckpointSubAgent {
+                    description: Some("   ".to_owned()),
+                    ..child_with_desc
+                }]),
+                ..Checkpoint::default()
+            },
+        ),
+    ];
+    for (witness, checkpoint) in task_d_negatives {
+        assert!(!witness.matches(&empty, Some(500)), "{witness:?} on empty");
+        assert!(
+            !witness.matches(&checkpoint, Some(500)),
+            "negative subagent checkpoint {checkpoint:?} must not match {witness:?}"
+        );
+    }
+
+    let c14_positive = Checkpoint {
+        status: Some(AgentStatus::Idle),
+        turn_interrupted: Some(true),
+        ..Checkpoint::default()
+    };
+    assert!(CheckWitness::IdleAfterTurnInterrupted.matches(&c14_positive, Some(500)));
+    assert_eq!(
+        serde_json::to_value(CheckWitness::IdleAfterTurnInterrupted).unwrap(),
+        serde_json::json!({ "idle_after_turn_interrupted": true })
+    );
+    for negative in [
+        empty,
+        Checkpoint {
+            status: Some(AgentStatus::Idle),
+            turn_interrupted: Some(false),
+            ..Checkpoint::default()
+        },
+        Checkpoint {
+            status: Some(AgentStatus::Idle),
+            turn_interrupted: None,
+            ..Checkpoint::default()
+        },
+        Checkpoint {
+            status: Some(AgentStatus::Running),
+            turn_interrupted: Some(true),
+            ..Checkpoint::default()
+        },
+        Checkpoint {
+            status: Some(AgentStatus::Success),
+            turn_interrupted: Some(true),
+            ..Checkpoint::default()
+        },
+    ] {
+        assert!(
+            !CheckWitness::IdleAfterTurnInterrupted.matches(&negative, Some(500)),
+            "negative C14 checkpoint {negative:?} must not match IdleAfterTurnInterrupted"
+        );
     }
 }
 
@@ -2411,6 +3691,219 @@ fn remaining_account_and_cache_clock_witnesses_match_and_serialize() {
         (
             CheckWitness::AccountCredentialSwitch,
             json!({ "account_credential_switch": true }),
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(witness).unwrap(), expected_json);
+    }
+}
+
+#[test]
+fn subagent_cost_and_dedup_witnesses_match_and_serialize() {
+    let empty = Checkpoint::default();
+    let priced_child = samples::CheckpointSubAgent {
+        id: "child-cost".to_owned(),
+        provider_native: true,
+        name: "Explore".to_owned(),
+        description: Some("Audit spend".to_owned()),
+        model: Some("claude-sonnet-4-6".to_owned()),
+        effort: Some("medium".to_owned()),
+        tokens: Some(samples::CheckpointSubAgentTokens::Window(1_000)),
+        status: AgentStatus::Running,
+        phase: TurnPhase::Reasoning,
+        compacting: false,
+        compaction_count: 0,
+        cost_micro_usd: Some(6_000),
+        last_activity_offset_ms: Some(1_000),
+    };
+    let positive = Checkpoint {
+        sub_agents: Some(vec![priced_child.clone()]),
+        subagent_heading: Some(samples::CheckpointSubAgentHeading {
+            count: 1,
+            cost_micro_usd: Some(6_000),
+        }),
+        subagent_turn_dedup: Some(samples::CheckpointSubagentTurnDedup {
+            raw_tokens: 3_000,
+            raw_usd_micros: 15_000,
+            raw_child_tokens: 1_800,
+            raw_child_usd_micros: 9_000,
+            stats_tokens: 1_800,
+            stats_usd_micros: 9_000,
+            stats_child_tokens: 600,
+            stats_child_usd_micros: 3_000,
+            effort_tokens: 1_800,
+            effort_usd_micros: 9_000,
+            effort_subagent_tokens: 600,
+            effort_subagent_usd_micros: 3_000,
+        }),
+        ..Checkpoint::default()
+    };
+
+    assert!(CheckWitness::NativeChildCost.matches(&positive, Some(500)));
+    assert!(CheckWitness::SubagentHeadingCountAndCost.matches(&positive, Some(500)));
+    assert!(CheckWitness::SubagentTurnDedup.matches(&positive, Some(500)));
+
+    let negatives = [
+        (
+            CheckWitness::NativeChildCost,
+            Checkpoint {
+                sub_agents: Some(vec![samples::CheckpointSubAgent {
+                    cost_micro_usd: None,
+                    ..priced_child.clone()
+                }]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::NativeChildCost,
+            Checkpoint {
+                sub_agents: Some(vec![samples::CheckpointSubAgent {
+                    cost_micro_usd: Some(0),
+                    ..priced_child.clone()
+                }]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::NativeChildCost,
+            Checkpoint {
+                sub_agents: Some(vec![samples::CheckpointSubAgent {
+                    provider_native: false,
+                    ..priced_child
+                }]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::SubagentHeadingCountAndCost,
+            Checkpoint {
+                subagent_heading: Some(samples::CheckpointSubAgentHeading {
+                    count: 0,
+                    cost_micro_usd: Some(6_000),
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::SubagentHeadingCountAndCost,
+            Checkpoint {
+                subagent_heading: Some(samples::CheckpointSubAgentHeading {
+                    count: 1,
+                    cost_micro_usd: None,
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::SubagentHeadingCountAndCost,
+            Checkpoint {
+                subagent_heading: Some(samples::CheckpointSubAgentHeading {
+                    count: 1,
+                    cost_micro_usd: Some(0),
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::SubagentTurnDedup,
+            Checkpoint {
+                subagent_turn_dedup: Some(samples::CheckpointSubagentTurnDedup {
+                    raw_tokens: 3_000,
+                    raw_usd_micros: 15_000,
+                    raw_child_tokens: 1_800,
+                    raw_child_usd_micros: 9_000,
+                    stats_tokens: 3_000,
+                    stats_usd_micros: 15_000,
+                    stats_child_tokens: 1_800,
+                    stats_child_usd_micros: 9_000,
+                    effort_tokens: 3_000,
+                    effort_usd_micros: 15_000,
+                    effort_subagent_tokens: 1_800,
+                    effort_subagent_usd_micros: 9_000,
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::SubagentTurnDedup,
+            Checkpoint {
+                subagent_turn_dedup: Some(samples::CheckpointSubagentTurnDedup {
+                    raw_tokens: 3_000,
+                    raw_usd_micros: 0,
+                    raw_child_tokens: 1_800,
+                    raw_child_usd_micros: 0,
+                    stats_tokens: 1_800,
+                    stats_usd_micros: 0,
+                    stats_child_tokens: 600,
+                    stats_child_usd_micros: 0,
+                    effort_tokens: 1_800,
+                    effort_usd_micros: 0,
+                    effort_subagent_tokens: 600,
+                    effort_subagent_usd_micros: 0,
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::SubagentTurnDedup,
+            Checkpoint {
+                subagent_turn_dedup: Some(samples::CheckpointSubagentTurnDedup {
+                    raw_tokens: 3_000,
+                    raw_usd_micros: 15_000,
+                    raw_child_tokens: 1_800,
+                    raw_child_usd_micros: 9_000,
+                    stats_tokens: 1_800,
+                    stats_usd_micros: 9_000,
+                    stats_child_tokens: 1_800,
+                    stats_child_usd_micros: 9_000,
+                    effort_tokens: 1_800,
+                    effort_usd_micros: 9_000,
+                    effort_subagent_tokens: 1_800,
+                    effort_subagent_usd_micros: 9_000,
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::SubagentTurnDedup,
+            Checkpoint {
+                subagent_turn_dedup: Some(samples::CheckpointSubagentTurnDedup {
+                    raw_tokens: 3_000,
+                    raw_usd_micros: 15_000,
+                    raw_child_tokens: 1_800,
+                    raw_child_usd_micros: 9_000,
+                    stats_tokens: 1_800,
+                    stats_usd_micros: 9_000,
+                    stats_child_tokens: 600,
+                    stats_child_usd_micros: 3_000,
+                    effort_tokens: 1_200,
+                    effort_usd_micros: 6_000,
+                    effort_subagent_tokens: 0,
+                    effort_subagent_usd_micros: 0,
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+    ];
+    for (witness, checkpoint) in negatives {
+        assert!(!witness.matches(&empty, Some(500)), "{witness:?} on empty");
+        assert!(
+            !witness.matches(&checkpoint, Some(500)),
+            "negative subagent checkpoint {checkpoint:?} must not match {witness:?}"
+        );
+    }
+
+    for (witness, expected_json) in [
+        (
+            CheckWitness::SubagentTurnDedup,
+            json!({ "subagent_turn_dedup": true }),
+        ),
+        (
+            CheckWitness::NativeChildCost,
+            json!({ "native_child_cost": true }),
+        ),
+        (
+            CheckWitness::SubagentHeadingCountAndCost,
+            json!({ "subagent_heading_count_and_cost": true }),
         ),
     ] {
         assert_eq!(serde_json::to_value(witness).unwrap(), expected_json);

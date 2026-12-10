@@ -263,7 +263,10 @@
     {
       "kind": "checkpoint",
       "status": "success",
-      "effort": "low"
+      "effort": "low",
+      "open_ask": {
+        "state": "absent"
+      }
     }
   ]
 }

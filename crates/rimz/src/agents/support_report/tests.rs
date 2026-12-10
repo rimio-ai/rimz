@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use super::collector::{admit_decoded_hook, normalize_hook_turn_error};
+use super::collector::{admit_decoded_hook, normalize_hook_turn_error, normalize_lifecycle_clocks};
 use super::{
     AcceptedBaseline, ElementOutcome, REPORT_SCHEMA_VERSION, baseline_path, build_report,
     build_report_with_elements, first_diff_summary, parse_baseline, read_baseline, render_baseline,
@@ -152,12 +152,28 @@ fn write_fixture_sample(
     scenario: &str,
     steps: Value,
 ) -> PathBuf {
+    write_fixture_sample_with_mode(root, adapter, version, scenario, None, steps)
+}
+
+fn write_fixture_sample_with_mode(
+    root: &Path,
+    adapter: &str,
+    version: &str,
+    scenario: &str,
+    permission_mode: Option<&str>,
+    steps: Value,
+) -> PathBuf {
     let path = root
         .join(adapter)
         .join(version)
         .join(format!("{scenario}.json"));
+    assert!(
+        !path.exists(),
+        "fixture path already exists (overwrite collision): {}",
+        path.display()
+    );
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let doc = json!({
+    let mut doc = json!({
         "adapter": adapter,
         "version": version,
         "scenario": scenario,
@@ -167,6 +183,9 @@ fn write_fixture_sample(
         "workspace": "/workspace/sample",
         "steps": steps,
     });
+    if let Some(mode) = permission_mode {
+        doc["permission_mode"] = json!(mode);
+    }
     fs::write(&path, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
     path
 }
@@ -2443,7 +2462,7 @@ fn wrong_witness_checkpoint_value_leaves_element_untested_with_unmet_record() {
 }
 
 #[test]
-fn with_scenario_empty_witnesses_never_observes_even_when_sample_replays_cleanly() {
+fn empty_witness_slice_never_observes_even_when_sample_replays_cleanly() {
     let dir = TempDir::new().unwrap();
     write_fixture_sample(
         dir.path(),
@@ -2452,16 +2471,16 @@ fn with_scenario_empty_witnesses_never_observes_even_when_sample_replays_cleanly
         "turn_starts",
         claude_turn_starts_steps("00000000-0000-4000-8000-000000001098"),
     );
-    let loaded = corpus_from(dir.path()).expect("with_scenario fixture loads");
+    let loaded = corpus_from(dir.path()).expect("empty-witness fixture loads");
     let elements = [ObservationElement::new(
         "live_figures.pending_witness",
         "T99",
         Area::LiveFigures,
-        "Element wired with_scenario awaits later witness kinds.",
+        "Element carrying an empty witness slice must never observe.",
     )
-    .with_scenario("turn_starts")];
+    .with_check("turn_starts", &[])];
     let report =
-        build_report_with_elements(&loaded, &elements).expect("with_scenario report builds");
+        build_report_with_elements(&loaded, &elements).expect("empty-witness report builds");
     let scenario = find_adapter(&report, "claude")
         .versions
         .iter()
@@ -4135,4 +4154,9720 @@ fn replay_normalizes_unnormalized_antigravity_sample_workspace() {
         "unnormalized Antigravity workspace must replay transcript wait: {:?}",
         replayed.unmet
     );
+}
+
+struct AskWitnessFixtureCase {
+    adapter: &'static str,
+    version: &'static str,
+    scenario: &'static str,
+    permission_mode: Option<&'static str>,
+    expected_observed: &'static [&'static str],
+    steps: Value,
+}
+
+fn codex_untrusted_hooks_toml() -> String {
+    let mut out = String::new();
+    for (event, matcher) in [
+        ("SessionStart", Some("startup|resume|clear|compact")),
+        ("UserPromptSubmit", None),
+        ("SubagentStart", Some(".*")),
+        ("SubagentStop", Some(".*")),
+        ("Stop", None),
+        ("Interrupt", None),
+        ("PermissionRequest", Some(".*")),
+        ("PreToolUse", Some(".*")),
+        ("PostToolUse", Some(".*")),
+        ("PreCompact", Some(".*")),
+        ("PostCompact", Some(".*")),
+    ] {
+        out.push_str(&format!("[[hooks.{event}]]\n"));
+        if let Some(matcher) = matcher {
+            out.push_str(&format!("matcher = \"{matcher}\"\n"));
+        }
+        out.push_str(
+            "hooks = [{ type = \"command\", command = \"RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source codex\", timeout = 10 }]\n\n",
+        );
+    }
+    out
+}
+
+fn hermes_installed_hooks_yaml() -> String {
+    let mut out = String::from("hooks:\n");
+    for event in [
+        "on_session_start",
+        "on_session_reset",
+        "pre_llm_call",
+        "post_tool_call",
+        "on_session_end",
+        "post_api_request",
+        "on_human_input_request",
+        "on_human_input_resolved",
+        "subagent_start",
+        "subagent_stop",
+    ] {
+        out.push_str(&format!(
+            "  {event}:\n    - command: rimz hooks feed --source hermes\n      timeout: 10\n"
+        ));
+    }
+    out
+}
+
+fn hermes_trusted_allowlist_json() -> String {
+    let approvals: Vec<Value> = [
+        "on_session_start",
+        "on_session_reset",
+        "pre_llm_call",
+        "post_tool_call",
+        "on_session_end",
+        "post_api_request",
+        "on_human_input_request",
+        "on_human_input_resolved",
+        "subagent_start",
+        "subagent_stop",
+    ]
+    .into_iter()
+    .map(|event| {
+        json!({
+            "event": event,
+            "command": "rimz hooks feed --source hermes"
+        })
+    })
+    .collect();
+    json!({ "approvals": approvals }).to_string()
+}
+
+fn ask_witness_fixture_cases() -> Vec<AskWitnessFixtureCase> {
+    let claude_hook = |offset_ms: u32, event: &str, payload: Value| {
+        json!({
+            "kind": "input",
+            "offset_ms": offset_ms,
+            "channel": { "type": "hook", "event": event, "payload": payload }
+        })
+    };
+    let codex_hook = |offset_ms: u32, event: &str, payload: Value| {
+        json!({
+            "kind": "input",
+            "offset_ms": offset_ms,
+            "channel": { "type": "hook", "event": event, "payload": payload }
+        })
+    };
+    let staged_file = |offset_ms: u32, root: Option<&str>, path: &str, content: &str| {
+        let mut channel = json!({
+            "type": "file",
+            "path": path,
+            "content": content
+        });
+        if let Some(root) = root {
+            channel["root"] = json!(root);
+        }
+        json!({
+            "kind": "input",
+            "offset_ms": offset_ms,
+            "channel": channel
+        })
+    };
+
+    vec![
+        AskWitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "ask_answered",
+            permission_mode: None,
+            expected_observed: &["asks.waiting_clears", "asks.pane_answers_recorded"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002001",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Ask before proceeding."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002001",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_ask_s64",
+                    "tool_input": {
+                        "questions": [{
+                            "question": "Proceed with migration?",
+                            "options": [{ "label": "Yes" }, { "label": "No" }]
+                        }]
+                    }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "question", "ordinal": 1 },
+                    "open_ask_event": "none"
+                },
+                claude_hook(1500, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002001",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_ask_s64",
+                    "tool_response": {
+                        "answers": { "Proceed with migration?": "Yes" }
+                    }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_other",
+                    "retired_ask_ordinal": 1,
+                    "recorded_answers": [{
+                        "ask_ordinal": 1,
+                        "answers": [{
+                            "question": "Proceed with migration?",
+                            "chosen": ["Yes"]
+                        }]
+                    }]
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.316",
+            scenario: "ask_answered",
+            permission_mode: None,
+            expected_observed: &["asks.waiting_clears"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002316",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Derived AskCallResolved followed by sibling PostToolUse keeps retired_other."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002316",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_ask_s64_derived",
+                    "tool_input": {
+                        "questions": [{ "question": "Ship?", "options": [{ "label": "Yes" }] }]
+                    }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "question", "ordinal": 1 },
+                    "open_ask_event": "none"
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000002316.jsonl",
+                        "rows": [{
+                            "type": "user",
+                            "message": {
+                                "role": "user",
+                                "content": [{
+                                    "type": "tool_result",
+                                    "tool_use_id": "toolu_ask_s64_derived",
+                                    "content": "Yes"
+                                }]
+                            }
+                        }]
+                    }
+                },
+                claude_hook(1500, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002316",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Read",
+                    "tool_use_id": "toolu_sibling_after_s64_resolve",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000002316.jsonl",
+                    "tool_input": { "file_path": "/workspace/sample/README.md" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_other",
+                    "retired_ask_ordinal": 1
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.305",
+            scenario: "ask_answered",
+            permission_mode: None,
+            expected_observed: &["asks.waiting_clears", "asks.pane_answers_recorded"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002021",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Ask a clarifying question."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002021",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_ask_a47_prompt",
+                    "tool_input": {
+                        "questions": [{
+                            "question": "Which branch should I target?"
+                        }]
+                    }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "question", "ordinal": 1 },
+                    "open_ask_event": "none"
+                },
+                claude_hook(1500, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002021",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Target main."
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_other",
+                    "retired_ask_ordinal": 1,
+                    "recorded_answers": [{
+                        "ask_ordinal": 1,
+                        "answers": [{
+                            "chosen": ["Target main."]
+                        }]
+                    }]
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "permission_waiting",
+            permission_mode: None,
+            expected_observed: &["asks.permission_waiting", "asks.shell_permission_listed"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002002",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Run the smoke check."
+                })),
+                claude_hook(1000, "PermissionRequest", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002002",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PermissionRequest",
+                    "tool_name": "Bash",
+                    "tool_input": { "command": "echo ok" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "permission", "ordinal": 1 },
+                    "listed_asks": [{
+                        "ordinal": 1,
+                        "kind": "permission",
+                        "delivery": "blocking",
+                        "detail": "Bash: echo ok"
+                    }]
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.309",
+            scenario: "permission_waiting",
+            permission_mode: None,
+            expected_observed: &["asks.permission_waiting", "asks.shell_permission_listed"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002099",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Read the workspace README."
+                })),
+                claude_hook(1000, "PermissionRequest", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002099",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PermissionRequest",
+                    "tool_name": "Bash",
+                    "tool_input": { "command": "cat {{workspace}}/README.md" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "permission", "ordinal": 1 },
+                    "listed_asks": [{
+                        "ordinal": 1,
+                        "kind": "permission",
+                        "delivery": "blocking",
+                        "detail": "Bash: cat {{workspace}}/README.md"
+                    }]
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "codex",
+            version: "0.163.0",
+            scenario: "permission_waiting",
+            permission_mode: None,
+            expected_observed: &["asks.permission_waiting", "asks.shell_permission_listed"],
+            steps: json!([
+                codex_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000002014",
+                    "turn_id": "turn-perm-codex",
+                    "transcript_path": null,
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "model": "gpt-5.5-codex",
+                    "permission_mode": "default",
+                    "prompt": "Run the smoke check."
+                })),
+                codex_hook(1000, "PermissionRequest", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000002014",
+                    "turn_id": "turn-perm-codex",
+                    "transcript_path": null,
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PermissionRequest",
+                    "model": "gpt-5.5-codex",
+                    "permission_mode": "default",
+                    "tool_name": "Bash",
+                    "tool_input": { "command": "echo ok" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "permission", "ordinal": 1 },
+                    "listed_asks": [{
+                        "ordinal": 1,
+                        "kind": "permission",
+                        "delivery": "blocking"
+                    }]
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "edit_permission",
+            permission_mode: None,
+            expected_observed: &["asks.edit_permission_listed"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002003",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Edit README."
+                })),
+                claude_hook(1000, "PermissionRequest", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002003",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PermissionRequest",
+                    "tool_name": "Edit",
+                    "tool_input": {
+                        "file_path": "/workspace/sample/README.md",
+                        "old_string": "old",
+                        "new_string": "new"
+                    }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "listed_asks": [{
+                        "ordinal": 1,
+                        "kind": "permission",
+                        "delivery": "blocking",
+                        "detail": "Edit: README.md"
+                    }]
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "network_permission",
+            permission_mode: None,
+            expected_observed: &["asks.network_permission_listed"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002004",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Fetch the spec."
+                })),
+                claude_hook(1000, "PermissionRequest", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002004",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PermissionRequest",
+                    "tool_name": "WebFetch",
+                    "tool_input": { "url": "https://example.com/spec" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "listed_asks": [{
+                        "ordinal": 1,
+                        "kind": "permission",
+                        "delivery": "blocking",
+                        "detail": "WebFetch: https://example.com/spec"
+                    }]
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "plan_approval",
+            permission_mode: None,
+            expected_observed: &["asks.plan_approval_waiting"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002005",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Draft the migration plan."
+                })),
+                claude_hook(1000, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002005",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "ExitPlanMode",
+                    "tool_use_id": "toolu_plan_a14",
+                    "tool_input": { "plan": "1. Extract helper\n2. Add tests" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "plan_approval", "ordinal": 1 },
+                    "listed_asks": [{
+                        "ordinal": 1,
+                        "kind": "plan_approval",
+                        "delivery": "blocking",
+                        "detail": "Requesting plan approval:"
+                    }]
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "multi_question",
+            permission_mode: None,
+            expected_observed: &["asks.multi_select_marked", "asks.extra_questions_count"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002006",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Ask two clarifying questions."
+                })),
+                claude_hook(1000, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002006",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_multi_a22",
+                    "tool_input": {
+                        "questions": [
+                            {
+                                "question": "Which targets?",
+                                "multiSelect": true,
+                                "options": [{ "label": "Linux" }, { "label": "macOS" }]
+                            },
+                            {
+                                "question": "Include benchmarks?",
+                                "options": [{ "label": "Yes" }, { "label": "No" }]
+                            }
+                        ]
+                    }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "question", "ordinal": 1 },
+                    "extra_questions": 1,
+                    "ask_detail_present": true,
+                    "listed_asks": [{
+                        "ordinal": 1,
+                        "kind": "question",
+                        "delivery": "blocking",
+                        "detail": "Which targets?",
+                        "questions": [
+                            {
+                                "question": "Which targets?",
+                                "options": [{ "label": "Linux" }, { "label": "macOS" }],
+                                "multi_select": true
+                            },
+                            {
+                                "question": "Include benchmarks?",
+                                "options": [{ "label": "Yes" }, { "label": "No" }]
+                            }
+                        ]
+                    }]
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "codex",
+            version: "0.163.0",
+            scenario: "queued_questions",
+            permission_mode: None,
+            expected_observed: &["asks.queued_questions_listed"],
+            steps: json!([
+                codex_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000002007",
+                    "turn_id": "turn-async-1",
+                    "transcript_path": null,
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "model": "gpt-5.5-codex",
+                    "permission_mode": "default",
+                    "prompt": "Continue while queueing questions."
+                })),
+                codex_hook(1000, "PostToolUse", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000002007",
+                    "turn_id": "turn-async-1",
+                    "transcript_path": null,
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "model": "gpt-5.5-codex",
+                    "permission_mode": "default",
+                    "tool_name": "request_user_input_async",
+                    "tool_use_id": "call_async_a23",
+                    "tool_input": {
+                        "questions": [
+                            { "title": "Prefer staged rollout?", "options": ["Yes", "No"] },
+                            { "title": "Notify channel?", "options": ["Yes", "No"] }
+                        ]
+                    },
+                    "tool_response": "{\"accepted\":true}"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "none",
+                    "queued_asks": [
+                        { "ordinal": 1, "detail": "Prefer staged rollout?" },
+                        { "ordinal": 2, "detail": "Notify channel?" }
+                    ],
+                    "listed_asks": [
+                        {
+                            "ordinal": 1,
+                            "kind": "question",
+                            "delivery": "async",
+                            "detail": "Prefer staged rollout?"
+                        },
+                        {
+                            "ordinal": 2,
+                            "kind": "question",
+                            "delivery": "async",
+                            "detail": "Notify channel?"
+                        }
+                    ]
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "turn_ends",
+            permission_mode: None,
+            expected_observed: &["state.turn_ends", "asks.plain_reply_not_ask"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002008",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Summarize layout."
+                })),
+                claude_hook(1500, "Stop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002008",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": false,
+                    "last_assistant_message": "Done."
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "success",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "none"
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "unrelated_tool_wait",
+            permission_mode: None,
+            expected_observed: &["asks.unrelated_tool_keeps_ask"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002009",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Read while asking."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002009",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_ask_a45",
+                    "tool_input": {
+                        "questions": [{ "question": "Keep waiting?", "options": [{ "label": "Yes" }] }]
+                    }
+                })),
+                claude_hook(1500, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002009",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Read",
+                    "tool_use_id": "toolu_sibling_a45",
+                    "tool_input": { "file_path": "/workspace/sample/README.md" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "question", "ordinal": 1 },
+                    "open_ask_event": "kept_unrelated_tool"
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "error_retires_ask",
+            permission_mode: None,
+            expected_observed: &["asks.error_retires_ask"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002010",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Ask then hit API error."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002010",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_ask_a50",
+                    "tool_input": {
+                        "questions": [{ "question": "Approve step?", "options": [{ "label": "Yes" }] }]
+                    }
+                })),
+                claude_hook(1500, "StopFailure", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002010",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "StopFailure",
+                    "error": "api_error",
+                    "last_assistant_message": "API Error: Bad Request"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "failed",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_error_turn_end"
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "parked_keeps_ask",
+            permission_mode: None,
+            expected_observed: &["asks.parked_keeps_ask"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002011",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Ask while background task runs."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002011",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_ask_a51",
+                    "tool_input": {
+                        "questions": [{ "question": "Continue after build?", "options": [{ "label": "Yes" }] }]
+                    }
+                })),
+                claude_hook(1500, "Stop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002011",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": false,
+                    "background_tasks": [{
+                        "id": "bg-1",
+                        "type": "shell",
+                        "status": "running",
+                        "description": "cargo check"
+                    }]
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "question", "ordinal": 1 },
+                    "open_ask_event": "kept_parked_turn_end"
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "resume_clears_ask",
+            permission_mode: None,
+            expected_observed: &["asks.resume_clears_stale_ask"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002012",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Open ask before detach."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002012",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_ask_a55",
+                    "tool_input": {
+                        "questions": [{ "question": "Resume later?", "options": [{ "label": "Yes" }] }]
+                    }
+                })),
+                claude_hook(2000, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002012",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "resume"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_resume"
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "pi",
+            version: "0.84.0",
+            scenario: "resume_clears_ask",
+            permission_mode: None,
+            expected_observed: &["asks.resume_clears_stale_ask"],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "before_agent_start",
+                        "payload": {
+                            "session_id": "pi-sess-a55-resume",
+                            "cwd": "/workspace/sample",
+                            "prompt": "Open Pi ask before resume."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "tool_call",
+                        "payload": {
+                            "session_id": "pi-sess-a55-resume",
+                            "cwd": "/workspace/sample",
+                            "tool_name": "ask_user_question",
+                            "tool_call_id": "pi-call-a55-resume",
+                            "tool_input": {
+                                "questions": [{ "question": "Resume Pi later?" }]
+                            }
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 2000,
+                    "channel": {
+                        "type": "hook",
+                        "event": "session_start",
+                        "payload": {
+                            "session_id": "pi-sess-a55-resume",
+                            "cwd": "/workspace/sample",
+                            "reason": "resume"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_resume"
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "grok",
+            version: "0.3.69",
+            scenario: "resume_clears_ask",
+            permission_mode: None,
+            expected_observed: &["asks.resume_clears_stale_ask"],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "UserPromptSubmit",
+                        "payload": {
+                            "sessionId": "grok-sess-a55-load",
+                            "cwd": "/workspace/sample",
+                            "prompt": "Open Grok ask before source=load resume."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "Notification",
+                        "payload": {
+                            "sessionId": "grok-sess-a55-load",
+                            "cwd": "/workspace/sample",
+                            "notificationType": "permission_prompt",
+                            "message": "Tool permission requested",
+                            "promptId": "grok-p-load"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 2000,
+                    "channel": {
+                        "type": "hook",
+                        "event": "SessionStart",
+                        "payload": {
+                            "sessionId": "grok-sess-a55-load",
+                            "cwd": "/workspace/sample",
+                            "source": "load"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_resume"
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "detail_free_question",
+            permission_mode: None,
+            expected_observed: &["asks.detail_free_question_waits"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002013",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Open a detail-free question."
+                })),
+                claude_hook(1000, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002013",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_bare_a72",
+                    "tool_input": {}
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "question", "ordinal": 1 },
+                    "ask_detail_present": false
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "question_waiting",
+            permission_mode: None,
+            expected_observed: &[
+                "asks.question_waiting",
+                "asks.question_context_shown",
+                "asks.question_options_shown",
+            ],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002022",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Pick a layout."
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000002022.jsonl",
+                        "rows": [{
+                            "type": "assistant",
+                            "message": {
+                                "role": "assistant",
+                                "content": [{
+                                    "type": "text",
+                                    "text": "I compared the current and flat layouts."
+                                }]
+                            }
+                        }]
+                    }
+                },
+                claude_hook(1000, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000002022",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000002022.jsonl",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_ask_a18_a19",
+                    "tool_input": {
+                        "questions": [{
+                            "question": "Which layout should I use?",
+                            "options": [
+                                { "label": "Alpha", "description": "Keep current layout." },
+                                { "label": "Beta", "description": "Use flat layout." }
+                            ]
+                        }]
+                    }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "listed_asks": [{
+                        "ordinal": 1,
+                        "kind": "question",
+                        "delivery": "blocking",
+                        "detail": "Which layout should I use?",
+                        "context": "I compared the current and flat layouts.",
+                        "questions": [{
+                            "question": "Which layout should I use?",
+                            "options": [
+                                { "label": "Alpha", "description": "Keep current layout." },
+                                { "label": "Beta", "description": "Use flat layout." }
+                            ]
+                        }]
+                    }]
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "codex",
+            version: "0.163.0",
+            scenario: "question_waiting",
+            permission_mode: None,
+            expected_observed: &["asks.question_waiting", "asks.question_options_shown"],
+            steps: json!([
+                codex_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000002023",
+                    "turn_id": "turn-q-codex",
+                    "transcript_path": null,
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "model": "gpt-5.5-codex",
+                    "permission_mode": "default",
+                    "prompt": "Pick a route."
+                })),
+                codex_hook(1000, "PreToolUse", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000002023",
+                    "turn_id": "turn-q-codex",
+                    "transcript_path": null,
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "model": "gpt-5.5-codex",
+                    "permission_mode": "default",
+                    "tool_name": "request_user_input",
+                    "tool_use_id": "call_q_a19_codex",
+                    "tool_input": {
+                        "questions": [{
+                            "id": "route",
+                            "header": "Route",
+                            "question": "Pick a path?",
+                            "options": [
+                                { "label": "Blue", "description": "Safer rollout." },
+                                { "label": "Green", "description": "Faster rollout." }
+                            ]
+                        }]
+                    }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "listed_asks": [{
+                        "ordinal": 1,
+                        "kind": "question",
+                        "delivery": "blocking",
+                        "detail": "Pick a path?",
+                        "questions": [{
+                            "question": "Pick a path?",
+                            "options": [
+                                { "label": "Blue", "description": "Safer rollout." },
+                                { "label": "Green", "description": "Faster rollout." }
+                            ]
+                        }]
+                    }]
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "codex",
+            version: "0.163.0",
+            scenario: "auto_review_permission",
+            permission_mode: Some("auto"),
+            expected_observed: &["asks.auto_review_settles"],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "session_file",
+                        "path": "sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000002024.jsonl",
+                        "rows": [{
+                            "timestamp": "2026-10-09T12:00:01Z",
+                            "type": "response_item",
+                            "payload": {
+                                "type": "custom_tool_call",
+                                "name": "exec",
+                                "call_id": "call_auto_a11",
+                                "input": "echo ok"
+                            }
+                        }]
+                    }
+                },
+                codex_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000002024",
+                    "turn_id": "turn-auto-1",
+                    "transcript_path": "{{provider_home}}/sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000002024.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "model": "gpt-5.5-codex",
+                    "permission_mode": "auto",
+                    "prompt": "Run the auto-reviewed script."
+                })),
+                codex_hook(1000, "PermissionRequest", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000002024",
+                    "turn_id": "turn-auto-1",
+                    "transcript_path": "{{provider_home}}/sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000002024.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PermissionRequest",
+                    "model": "gpt-5.5-codex",
+                    "permission_mode": "auto",
+                    "tool_name": "Bash",
+                    "tool_input": { "command": "echo ok" }
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 2000,
+                    "channel": {
+                        "type": "session_file",
+                        "path": "sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000002024.jsonl",
+                        "rows": [{
+                            "timestamp": "2026-10-09T12:00:02Z",
+                            "type": "response_item",
+                            "payload": {
+                                "type": "custom_tool_call_output",
+                                "call_id": "call_auto_a11",
+                                "output": "Script completed\nWall time 0.1s\nOutput:\nok"
+                            }
+                        }]
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "offset_ms": 65000,
+                    "status": "running",
+                    "permission_settled": true
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "untrusted_folder",
+            permission_mode: None,
+            expected_observed: &["asks.untrusted_folder_guidance"],
+            steps: json!([
+                staged_file(0, None, ".claude.json", "{}\n"),
+                {
+                    "kind": "checkpoint",
+                    "folder_trust": {
+                        "state": "undecided",
+                        "answer_location": "/workspace/sample"
+                    }
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "codex",
+            version: "0.163.0",
+            scenario: "untrusted_folder",
+            permission_mode: None,
+            expected_observed: &["asks.untrusted_folder_guidance"],
+            steps: json!([
+                staged_file(
+                    0,
+                    None,
+                    "config.toml",
+                    "[projects.\"{{workspace}}\"]\ntrust_level = \"untrusted\"\n",
+                ),
+                {
+                    "kind": "checkpoint",
+                    "folder_trust": {
+                        "state": "restricted",
+                        "answer_location": "/workspace/sample"
+                    }
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "codex",
+            version: "0.163.1",
+            scenario: "untrusted_folder",
+            permission_mode: None,
+            expected_observed: &["asks.untrusted_folder_guidance"],
+            steps: json!([
+                staged_file(0, Some("workspace"), ".git/HEAD", "ref: refs/heads/main\n"),
+                staged_file(0, None, "config.toml", ""),
+                {
+                    "kind": "checkpoint",
+                    "folder_trust": {
+                        "state": "undecided",
+                        "answer_location": "/workspace/sample"
+                    }
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "antigravity",
+            version: "1.5.25",
+            scenario: "untrusted_folder",
+            permission_mode: None,
+            expected_observed: &["asks.untrusted_folder_guidance"],
+            steps: json!([
+                staged_file(0, None, "settings.json", "{\"trustedWorkspaces\": []}\n"),
+                {
+                    "kind": "checkpoint",
+                    "folder_trust": {
+                        "state": "undecided",
+                        "answer_location": "/workspace/sample"
+                    }
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "antigravity",
+            version: "1.5.25",
+            scenario: "permission_waiting",
+            permission_mode: None,
+            expected_observed: &["asks.shell_permission_listed"],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "PreInvocation",
+                        "payload": {
+                            "conversationId": "00000000-0000-4000-8000-000000003103",
+                            "workspacePaths": ["/workspace/sample"],
+                            "modelName": "gemini-4-neon-low",
+                            "lastUserInput": "Run echo ok.",
+                            "hookEventName": "PreInvocation",
+                            "cwd": "/workspace/sample",
+                            "invocationNum": 0,
+                            "initialNumSteps": 1
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "statusline",
+                        "payload": {
+                            "cwd": "/workspace/sample",
+                            "session_id": "00000000-0000-4000-8000-000000003103",
+                            "conversation_id": "00000000-0000-4000-8000-000000003103",
+                            "model": {
+                                "id": "Gemini 4 Neon (Low)",
+                                "display_name": "Gemini 4 Neon (Low)",
+                                "effort": "low"
+                            },
+                            "workspace": {
+                                "current_dir": "/workspace/sample",
+                                "project_dir": "/workspace/sample"
+                            },
+                            "version": "1.5.25",
+                            "product": "antigravity",
+                            "agent_state": "tool_use",
+                            "tool_confirmation_pending": true
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "permission", "ordinal": 1 },
+                    "listed_asks": [{
+                        "ordinal": 1,
+                        "kind": "permission",
+                        "delivery": "blocking"
+                    }]
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "grok",
+            version: "2.0.7",
+            scenario: "untrusted_folder",
+            permission_mode: None,
+            expected_observed: &["asks.untrusted_folder_guidance"],
+            steps: json!([
+                staged_file(0, None, "trusted_folders.toml", ""),
+                {
+                    "kind": "checkpoint",
+                    "folder_trust": {
+                        "state": "undecided",
+                        "answer_location": "/workspace/sample"
+                    }
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "qoder",
+            version: "0.1.33",
+            scenario: "untrusted_folder",
+            permission_mode: None,
+            expected_observed: &["asks.untrusted_folder_guidance"],
+            steps: json!([
+                staged_file(0, None, "settings.json", "{}\n"),
+                {
+                    "kind": "checkpoint",
+                    "folder_trust": {
+                        "state": "undecided",
+                        "answer_location": "/workspace/sample"
+                    }
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "codex",
+            version: "0.163.0",
+            scenario: "untrusted_hooks",
+            permission_mode: None,
+            expected_observed: &["asks.hook_trust_consent"],
+            steps: json!([
+                staged_file(0, None, "config.toml", &codex_untrusted_hooks_toml()),
+                {
+                    "kind": "checkpoint",
+                    "hook_trust": {
+                        "state": "hooks_untrusted",
+                        "hooks": "SessionStart, UserPromptSubmit, SubagentStart, SubagentStop, Stop, PermissionRequest, PreToolUse, PostToolUse, PreCompact, PostCompact",
+                        "fix": "run /hooks inside codex and trust the RimZ hooks",
+                        "choice": "choose \"Trust all and continue\""
+                    }
+                }
+            ]),
+        },
+        AskWitnessFixtureCase {
+            adapter: "hermes",
+            version: "0.22.2",
+            scenario: "untrusted_hooks",
+            permission_mode: None,
+            expected_observed: &["asks.hook_trust_consent"],
+            steps: json!([
+                staged_file(0, None, "config.yaml", &hermes_installed_hooks_yaml()),
+                {
+                    "kind": "checkpoint",
+                    "hook_trust": {
+                        "state": "hooks_untrusted",
+                        "hooks": "on_session_start, on_session_reset, pre_llm_call, post_tool_call, on_session_end, post_api_request, on_human_input_request, on_human_input_resolved, subagent_start, subagent_stop",
+                        "fix": "launch hermes in a terminal and answer y to each RimZ hook prompt",
+                        "choice": "answer y to each RimZ hook prompt"
+                    }
+                }
+            ]),
+        },
+    ]
+}
+
+#[test]
+fn ask_witness_kinds_observe_through_fixture_replay() {
+    let dir = TempDir::new().unwrap();
+    let cases = ask_witness_fixture_cases();
+    for case in &cases {
+        write_fixture_sample_with_mode(
+            dir.path(),
+            case.adapter,
+            case.version,
+            case.scenario,
+            case.permission_mode,
+            case.steps.clone(),
+        );
+    }
+
+    let loaded = corpus_from(dir.path()).expect("ask witness fixture corpus loads");
+    let report = build_report(&loaded).expect("ask witness fixture corpus replays");
+
+    for case in &cases {
+        let version = find_adapter(&report, case.adapter)
+            .versions
+            .iter()
+            .find(|entry| entry.version == case.version)
+            .unwrap_or_else(|| panic!("missing version {} {}", case.adapter, case.version));
+        let scenario = version
+            .scenarios
+            .iter()
+            .find(|entry| entry.scenario == case.scenario)
+            .unwrap_or_else(|| panic!("missing scenario {}", case.scenario));
+        assert!(
+            scenario.unmet.is_empty(),
+            "ask fixture `{} {} {}` had unmet checkpoints: {:#?}",
+            case.adapter,
+            case.version,
+            case.scenario,
+            scenario.unmet
+        );
+        for &element_id in case.expected_observed {
+            assert!(
+                matches!(
+                    find_outcome(&report, case.adapter, case.version, element_id),
+                    ElementOutcome::Observed { scenario, .. } if *scenario == case.scenario
+                ),
+                "expected `{element_id}` to be observed via `{}` on {} {}, got {:?}",
+                case.scenario,
+                case.adapter,
+                case.version,
+                find_outcome(&report, case.adapter, case.version, element_id)
+            );
+        }
+    }
+}
+
+#[test]
+fn ask_witness_failing_evidence_leaves_elements_untested() {
+    let claude_hook = |offset_ms: u32, event: &str, payload: Value| {
+        json!({
+            "kind": "input",
+            "offset_ms": offset_ms,
+            "channel": { "type": "hook", "event": event, "payload": payload }
+        })
+    };
+    let codex_hook = |offset_ms: u32, event: &str, payload: Value| {
+        json!({
+            "kind": "input",
+            "offset_ms": offset_ms,
+            "channel": { "type": "hook", "event": event, "payload": payload }
+        })
+    };
+    let staged_file = |offset_ms: u32, root: Option<&str>, path: &str, content: &str| {
+        let mut channel = json!({
+            "type": "file",
+            "path": path,
+            "content": content
+        });
+        if let Some(root) = root {
+            channel["root"] = json!(root);
+        }
+        json!({
+            "kind": "input",
+            "offset_ms": offset_ms,
+            "channel": channel
+        })
+    };
+
+    let cases: Vec<(&str, &str, &str, &str, Value)> = vec![
+        (
+            "claude",
+            "2.1.301",
+            "ask_answered",
+            "asks.waiting_clears",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003001",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "No ask opened."
+                })),
+                claude_hook(1000, "Stop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003001",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": false,
+                    "last_assistant_message": "Done."
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "success",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "none"
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.302",
+            "ask_answered",
+            "asks.waiting_clears",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003002",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Open ask and never answer."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003002",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_unanswered",
+                    "tool_input": { "questions": [{ "question": "Proceed?" }] }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "question", "ordinal": 1 },
+                    "open_ask_event": "none"
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.317",
+            "ask_answered",
+            "asks.waiting_clears",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006317",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Ask 1 retires before ask 2 waits."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006317",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_early_cleared_1",
+                    "tool_input": { "questions": [{ "question": "Early?" }] }
+                })),
+                claude_hook(1000, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006317",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_early_cleared_1",
+                    "tool_response": { "answers": { "Early?": "Yes" } }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_other",
+                    "retired_ask_ordinal": 1
+                },
+                claude_hook(1500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006317",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_late_waiting_2",
+                    "tool_input": { "questions": [{ "question": "Still waiting?" }] }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "question", "ordinal": 2 },
+                    "open_ask_event": "none"
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.321",
+            "ask_answered",
+            "asks.waiting_clears",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006321",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Wait checkpoint for ask 1 then cleared checkpoint for unwaited ask 2."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006321",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_waited_1",
+                    "tool_input": { "questions": [{ "question": "First?" }] }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "question", "ordinal": 1 },
+                    "open_ask_event": "none"
+                },
+                claude_hook(1000, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006321",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_waited_1",
+                    "tool_response": { "answers": { "First?": "Yes" } }
+                })),
+                claude_hook(1500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006321",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_unwaited_2",
+                    "tool_input": { "questions": [{ "question": "Second?" }] }
+                })),
+                claude_hook(2000, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006321",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_unwaited_2",
+                    "tool_response": { "answers": { "Second?": "Yes" } }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_other",
+                    "retired_ask_ordinal": 2
+                }
+            ]),
+        ),
+        (
+            "codex",
+            "0.163.6",
+            "ask_answered",
+            "asks.waiting_clears",
+            json!([
+                codex_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000006008",
+                    "turn_id": "turn-1",
+                    "transcript_path": null,
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "model": "gpt-5.5-codex",
+                    "permission_mode": "default",
+                    "prompt": "Queue async question then block."
+                })),
+                codex_hook(500, "PostToolUse", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000006008",
+                    "turn_id": "turn-1",
+                    "transcript_path": null,
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "model": "gpt-5.5-codex",
+                    "permission_mode": "default",
+                    "tool_name": "request_user_input_async",
+                    "tool_use_id": "call_async_s64",
+                    "tool_input": {
+                        "questions": [{ "title": "Async question?", "options": ["Yes", "No"] }]
+                    },
+                    "tool_response": "{\"accepted\":true}"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "none"
+                },
+                codex_hook(1000, "PermissionRequest", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000006008",
+                    "turn_id": "turn-1",
+                    "transcript_path": null,
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PermissionRequest",
+                    "model": "gpt-5.5-codex",
+                    "permission_mode": "default",
+                    "tool_name": "Bash",
+                    "tool_input": { "command": "echo hi" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "permission", "ordinal": 2 },
+                    "open_ask_event": "none"
+                }
+            ]),
+        ),
+        (
+            "antigravity",
+            "1.5.25",
+            "permission_waiting",
+            "asks.shell_permission_listed",
+            json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "PreInvocation",
+                        "payload": {
+                            "conversationId": "00000000-0000-4000-8000-000000003003",
+                            "workspacePaths": ["/workspace/sample"],
+                            "modelName": "gemini-4-neon-low",
+                            "lastUserInput": "Run echo ok.",
+                            "hookEventName": "PreInvocation",
+                            "cwd": "/workspace/sample",
+                            "invocationNum": 0,
+                            "initialNumSteps": 1
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "statusline",
+                        "payload": {
+                            "cwd": "/workspace/sample",
+                            "session_id": "00000000-0000-4000-8000-000000003003",
+                            "conversation_id": "00000000-0000-4000-8000-000000003003",
+                            "model": {
+                                "id": "Gemini 4 Neon (Low)",
+                                "display_name": "Gemini 4 Neon (Low)",
+                                "effort": "low"
+                            },
+                            "workspace": {
+                                "current_dir": "/workspace/sample",
+                                "project_dir": "/workspace/sample"
+                            },
+                            "version": "1.5.25",
+                            "product": "antigravity",
+                            "agent_state": "idle",
+                            "tool_confirmation_pending": true
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "absent" },
+                    "listed_asks": []
+                }
+            ]),
+        ),
+        (
+            "antigravity",
+            "1.5.26",
+            "permission_waiting",
+            "asks.shell_permission_listed",
+            json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "PreInvocation",
+                        "payload": {
+                            "conversationId": "00000000-0000-4000-8000-000000003026",
+                            "workspacePaths": ["/workspace/sample"],
+                            "modelName": "gemini-4-neon-low",
+                            "lastUserInput": "Finish before statusline confirmation.",
+                            "hookEventName": "PreInvocation",
+                            "cwd": "/workspace/sample",
+                            "invocationNum": 0,
+                            "initialNumSteps": 1
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "Stop",
+                        "payload": {
+                            "conversationId": "00000000-0000-4000-8000-000000003026",
+                            "workspacePaths": ["/workspace/sample"],
+                            "hookEventName": "Stop",
+                            "cwd": "/workspace/sample",
+                            "fullyIdle": true,
+                            "terminationReason": "NO_TOOL_CALL"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "statusline",
+                        "payload": {
+                            "cwd": "/workspace/sample",
+                            "session_id": "00000000-0000-4000-8000-000000003026",
+                            "conversation_id": "00000000-0000-4000-8000-000000003026",
+                            "model": {
+                                "id": "Gemini 4 Neon (Low)",
+                                "display_name": "Gemini 4 Neon (Low)",
+                                "effort": "low"
+                            },
+                            "workspace": {
+                                "current_dir": "/workspace/sample",
+                                "project_dir": "/workspace/sample"
+                            },
+                            "version": "1.5.26",
+                            "product": "antigravity",
+                            "agent_state": "tool_use",
+                            "tool_confirmation_pending": true
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "status": "success",
+                    "open_ask": { "state": "absent" },
+                    "listed_asks": []
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.301",
+            "edit_permission",
+            "asks.edit_permission_listed",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003004",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Question instead of edit permission."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003004",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_wrong_kind",
+                    "tool_input": { "questions": [{ "question": "Edit README?" }] }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "listed_asks": [{
+                        "ordinal": 1,
+                        "kind": "question",
+                        "delivery": "blocking",
+                        "detail": "Edit README?"
+                    }]
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.301",
+            "network_permission",
+            "asks.network_permission_listed",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003005",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Plan approval instead of network permission."
+                })),
+                claude_hook(1000, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003005",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "ExitPlanMode",
+                    "tool_use_id": "toolu_plan_wrong_a4",
+                    "tool_input": { "plan": "1. Check URL" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "listed_asks": [{
+                        "ordinal": 1,
+                        "kind": "plan_approval",
+                        "delivery": "blocking",
+                        "detail": "Requesting plan approval:"
+                    }]
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.301",
+            "plan_approval",
+            "asks.plan_approval_waiting",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003006",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Permission instead of plan."
+                })),
+                claude_hook(500, "PermissionRequest", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003006",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PermissionRequest",
+                    "tool_name": "Bash",
+                    "tool_input": { "command": "echo plan" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "listed_asks": [{
+                        "ordinal": 1,
+                        "kind": "permission",
+                        "delivery": "blocking",
+                        "detail": "Bash: echo plan"
+                    }]
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.301",
+            "multi_question",
+            "asks.extra_questions_count",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003007",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Single question only."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003007",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_single_q",
+                    "tool_input": {
+                        "questions": [{ "question": "Only one?", "options": [{ "label": "Yes" }] }]
+                    }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "question", "ordinal": 1 },
+                    "extra_questions": 0
+                }
+            ]),
+        ),
+        (
+            "codex",
+            "0.163.1",
+            "queued_questions",
+            "asks.queued_questions_listed",
+            json!([
+                codex_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000003008",
+                    "turn_id": "turn-async-neg",
+                    "transcript_path": null,
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "model": "gpt-5.5-codex",
+                    "permission_mode": "default",
+                    "prompt": "Async question rejected."
+                })),
+                codex_hook(1000, "PostToolUse", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000003008",
+                    "turn_id": "turn-async-neg",
+                    "transcript_path": null,
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "model": "gpt-5.5-codex",
+                    "permission_mode": "default",
+                    "tool_name": "request_user_input_async",
+                    "tool_use_id": "call_async_neg",
+                    "tool_input": {
+                        "questions": [{ "title": "Not accepted?", "options": ["Yes"] }]
+                    },
+                    "tool_response": "{\"accepted\":false}"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "queued_asks": [],
+                    "listed_asks": []
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.301",
+            "turn_ends",
+            "asks.plain_reply_not_ask",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003009",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Ends in a question."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003009",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_a25_neg",
+                    "tool_input": { "questions": [{ "question": "Need more info?" }] }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "question", "ordinal": 1 }
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.301",
+            "unrelated_tool_wait",
+            "asks.unrelated_tool_keeps_ask",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003010",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "No later input after ask."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003010",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_a45_no_input",
+                    "tool_input": { "questions": [{ "question": "Wait?" }] }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "question", "ordinal": 1 },
+                    "open_ask_event": "none"
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.302",
+            "unrelated_tool_wait",
+            "asks.unrelated_tool_keeps_ask",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003011",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Keyless ask cleared by tool."
+                })),
+                claude_hook(500, "PermissionRequest", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003011",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PermissionRequest",
+                    "tool_name": "Bash",
+                    "tool_input": { "command": "echo hi" }
+                })),
+                claude_hook(1500, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003011",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Read",
+                    "tool_use_id": "toolu_read_keyless",
+                    "tool_input": { "file_path": "/workspace/sample/README.md" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_other"
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.303",
+            "unrelated_tool_wait",
+            "asks.unrelated_tool_keeps_ask",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003012",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Ask resolved in transcript."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003012",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_resolved_a45",
+                    "tool_input": { "questions": [{ "question": "Proceed?" }] }
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000003012.jsonl",
+                        "rows": [{
+                            "type": "user",
+                            "message": {
+                                "role": "user",
+                                "content": [{
+                                    "type": "tool_result",
+                                    "tool_use_id": "toolu_resolved_a45",
+                                    "content": "Yes"
+                                }]
+                            }
+                        }]
+                    }
+                },
+                claude_hook(1500, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003012",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Read",
+                    "tool_use_id": "toolu_sibling_after_resolve",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000003012.jsonl",
+                    "tool_input": { "file_path": "/workspace/sample/README.md" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_other",
+                    "retired_ask_ordinal": 1
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.304",
+            "unrelated_tool_wait",
+            "asks.unrelated_tool_keeps_ask",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006004",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Keyless permission then compaction."
+                })),
+                claude_hook(500, "PermissionRequest", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006004",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PermissionRequest",
+                    "tool_name": "Bash",
+                    "tool_input": { "command": "echo hi" }
+                })),
+                claude_hook(1500, "PreCompact", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006004",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreCompact",
+                    "trigger": "auto"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "compacting": true,
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_other"
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.305",
+            "unrelated_tool_wait",
+            "asks.unrelated_tool_keeps_ask",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006005",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Parked stop is not an unrelated tool."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006005",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_ask_b3_parked",
+                    "tool_input": {
+                        "questions": [{ "question": "Continue?", "options": [{ "label": "Yes" }] }]
+                    }
+                })),
+                claude_hook(1500, "Stop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006005",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": false,
+                    "background_tasks": [{
+                        "id": "bg-1",
+                        "type": "shell",
+                        "status": "running",
+                        "description": "cargo check"
+                    }]
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "question", "ordinal": 1 },
+                    "open_ask_event": "kept_parked_turn_end"
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.306",
+            "unrelated_tool_wait",
+            "asks.unrelated_tool_keeps_ask",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006006",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Dropped pre-tool hook must not count."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006006",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_ask_b3_dropped",
+                    "tool_input": {
+                        "questions": [{ "question": "Wait?", "options": [{ "label": "Yes" }] }]
+                    }
+                })),
+                claude_hook(1500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006006",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "Read",
+                    "tool_use_id": "toolu_pre_read_dropped",
+                    "tool_input": { "file_path": "/workspace/sample/README.md" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "question", "ordinal": 1 },
+                    "open_ask_event": "none"
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.314",
+            "unrelated_tool_wait",
+            "asks.unrelated_tool_keeps_ask",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006314",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Kept PreToolUse REPL start must not satisfy unrelated tool completion."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006314",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_ask_a45_repl",
+                    "tool_input": { "questions": [{ "question": "Proceed?" }] }
+                })),
+                claude_hook(1500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006314",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "REPL",
+                    "tool_use_id": "toolu_repl_not_completion",
+                    "tool_input": { "description": "index repo" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "question", "ordinal": 1 },
+                    "open_ask_event": "kept_other"
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.315",
+            "unrelated_tool_wait",
+            "asks.unrelated_tool_keeps_ask",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006315",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Keyless PostToolUse must not satisfy unrelated tool completion."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006315",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_ask_a45_keyless_post",
+                    "tool_input": { "questions": [{ "question": "Proceed?" }] }
+                })),
+                claude_hook(1500, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006315",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Read",
+                    "tool_input": { "file_path": "/workspace/sample/README.md" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "question", "ordinal": 1 },
+                    "open_ask_event": "kept_other"
+                }
+            ]),
+        ),
+        (
+            "deepseek",
+            "0.2.2",
+            "unrelated_tool_wait",
+            "asks.unrelated_tool_keeps_ask",
+            json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "turn_start",
+                        "payload": {
+                            "session_id": "ds-sess-a45-placeholder",
+                            "cwd": "/workspace/sample",
+                            "turn": 1,
+                            "prompt": "DeepSeek tool_end without call_id takes placeholder key."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "approval_request",
+                        "payload": {
+                            "session_id": "ds-sess-a45-placeholder",
+                            "cwd": "/workspace/sample",
+                            "tool_name": "run_shell",
+                            "call_id": "call-ds-ask-a45",
+                            "reason": "Run command"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "tool_end",
+                        "payload": {
+                            "session_id": "ds-sess-a45-placeholder",
+                            "cwd": "/workspace/sample",
+                            "tool_name": "read_file"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "permission", "ordinal": 1 },
+                    "open_ask_event": "kept_other"
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.301",
+            "error_retires_ask",
+            "asks.error_retires_ask",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003013",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Fail without opening ask."
+                })),
+                claude_hook(1000, "StopFailure", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003013",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "StopFailure",
+                    "error": "api_error",
+                    "last_assistant_message": "API Error: Bad Request"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "failed",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "none"
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.307",
+            "error_retires_ask",
+            "asks.error_retires_ask",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006009",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Answer ask then hit error later."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006009",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_b5_answered_first",
+                    "tool_input": { "questions": [{ "question": "Proceed?" }] }
+                })),
+                claude_hook(1000, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006009",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_b5_answered_first",
+                    "tool_response": { "answers": { "Proceed?": "Yes" } }
+                })),
+                claude_hook(2000, "StopFailure", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006009",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "StopFailure",
+                    "error": "api_error",
+                    "last_assistant_message": "API Error: Bad Request"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "failed",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "none"
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.309",
+            "error_retires_ask",
+            "asks.error_retires_ask",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006011",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Child asks, parent fails."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006011",
+                    "agent_id": "child-b5-a50",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(1000, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006011",
+                    "agent_id": "child-b5-a50",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_child_b5_a50",
+                    "tool_input": { "questions": [{ "question": "Child?" }] }
+                })),
+                claude_hook(1500, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006011",
+                    "agent_id": "child-b5-a50",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_child_b5_a50"
+                })),
+                claude_hook(2000, "StopFailure", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006011",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "StopFailure",
+                    "error": "api_error",
+                    "last_assistant_message": "API Error: Bad Request"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "failed",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "none"
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.301",
+            "parked_keeps_ask",
+            "asks.parked_keeps_ask",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003014",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Sibling tool is not a parked turn end."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003014",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_a51_sibling",
+                    "tool_input": { "questions": [{ "question": "Wait?" }] }
+                })),
+                claude_hook(1500, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003014",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Read",
+                    "tool_use_id": "toolu_other_a51",
+                    "tool_input": { "file_path": "/workspace/sample/README.md" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "question", "ordinal": 1 },
+                    "open_ask_event": "kept_unrelated_tool"
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.302",
+            "parked_keeps_ask",
+            "asks.parked_keeps_ask",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003015",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Resolved ask before parked Stop."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003015",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_resolved_a51",
+                    "tool_input": { "questions": [{ "question": "Continue?" }] }
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000003015.jsonl",
+                        "rows": [{
+                            "type": "user",
+                            "message": {
+                                "role": "user",
+                                "content": [{
+                                    "type": "tool_result",
+                                    "tool_use_id": "toolu_resolved_a51",
+                                    "content": "Yes"
+                                }]
+                            }
+                        }]
+                    }
+                },
+                claude_hook(1500, "Stop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003015",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": false,
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000003015.jsonl",
+                    "background_tasks": [{
+                        "id": "bg-1",
+                        "type": "shell",
+                        "status": "running",
+                        "description": "cargo check"
+                    }]
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "phase": "parked",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_other",
+                    "retired_ask_ordinal": 1
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.301",
+            "resume_clears_ask",
+            "asks.resume_clears_stale_ask",
+            json!([
+                claude_hook(0, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003016",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "startup"
+                })),
+                claude_hook(1000, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003016",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "resume"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "none"
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.308",
+            "resume_clears_ask",
+            "asks.resume_clears_stale_ask",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006010",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Answer ask then resume later."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006010",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_b5_answered_resume",
+                    "tool_input": { "questions": [{ "question": "Proceed?" }] }
+                })),
+                claude_hook(1000, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006010",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_b5_answered_resume",
+                    "tool_response": { "answers": { "Proceed?": "Yes" } }
+                })),
+                claude_hook(2000, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006010",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "resume"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "none"
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.310",
+            "resume_clears_ask",
+            "asks.resume_clears_stale_ask",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006012",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Child asks, parent resumes."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006012",
+                    "agent_id": "child-b5-a55",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(1000, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006012",
+                    "agent_id": "child-b5-a55",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_child_b5_a55",
+                    "tool_input": { "questions": [{ "question": "Child?" }] }
+                })),
+                claude_hook(1500, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006012",
+                    "agent_id": "child-b5-a55",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_child_b5_a55"
+                })),
+                claude_hook(2000, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006012",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "resume"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "none"
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.313",
+            "resume_clears_ask",
+            "asks.resume_clears_stale_ask",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006113",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Open ask before SessionStart clear."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006113",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_ask_a55_clear",
+                    "tool_input": {
+                        "questions": [{ "question": "Clear later?", "options": [{ "label": "Yes" }] }]
+                    }
+                })),
+                claude_hook(2000, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006113",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "clear"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_other"
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.319",
+            "resume_clears_ask",
+            "asks.resume_clears_stale_ask",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006119",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Open ask before SessionStart startup."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006119",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_ask_a55_startup",
+                    "tool_input": {
+                        "questions": [{ "question": "Startup later?", "options": [{ "label": "Yes" }] }]
+                    }
+                })),
+                claude_hook(2000, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006119",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "startup"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_other"
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.320",
+            "resume_clears_ask",
+            "asks.resume_clears_stale_ask",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006120",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Open ask before SessionStart fork."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006120",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_ask_a55_fork",
+                    "tool_input": {
+                        "questions": [{ "question": "Fork later?", "options": [{ "label": "Yes" }] }]
+                    }
+                })),
+                claude_hook(2000, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006120",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "fork"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_other"
+                }
+            ]),
+        ),
+        (
+            "pi",
+            "0.84.4",
+            "resume_clears_ask",
+            "asks.resume_clears_stale_ask",
+            json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "before_agent_start",
+                        "payload": {
+                            "session_id": "pi-sess-a55-reload",
+                            "cwd": "/workspace/sample",
+                            "prompt": "Open Pi ask before session_start reload."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "tool_call",
+                        "payload": {
+                            "session_id": "pi-sess-a55-reload",
+                            "cwd": "/workspace/sample",
+                            "tool_name": "ask_user_question",
+                            "tool_call_id": "pi-call-a55-reload",
+                            "tool_input": {
+                                "questions": [{ "question": "Reload later?" }]
+                            }
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 2000,
+                    "channel": {
+                        "type": "hook",
+                        "event": "session_start",
+                        "payload": {
+                            "session_id": "pi-sess-a55-reload",
+                            "cwd": "/workspace/sample",
+                            "reason": "reload"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_other"
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.322",
+            "resume_clears_ask",
+            "asks.resume_clears_stale_ask",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006122",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Open ask before source-less SessionStart."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006122",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_ask_a55_no_source",
+                    "tool_input": {
+                        "questions": [{ "question": "Proceed?" }]
+                    }
+                })),
+                claude_hook(2000, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006122",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_other"
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.323",
+            "resume_clears_ask",
+            "asks.resume_clears_stale_ask",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006123",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Open ask before non-string source SessionStart."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006123",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_ask_a55_non_string_source",
+                    "tool_input": {
+                        "questions": [{ "question": "Proceed?" }]
+                    }
+                })),
+                claude_hook(2000, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006123",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": 42
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_other"
+                }
+            ]),
+        ),
+        (
+            "grok",
+            "0.3.64",
+            "resume_clears_ask",
+            "asks.resume_clears_stale_ask",
+            json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "UserPromptSubmit",
+                        "payload": {
+                            "sessionId": "grok-sess-a55-no-source",
+                            "cwd": "/workspace/sample",
+                            "prompt": "Open ask before source-less Grok SessionStart."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "Notification",
+                        "payload": {
+                            "sessionId": "grok-sess-a55-no-source",
+                            "cwd": "/workspace/sample",
+                            "notificationType": "permission_prompt",
+                            "message": "Tool permission requested",
+                            "promptId": "grok-p-nosrc"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 2000,
+                    "channel": {
+                        "type": "hook",
+                        "event": "SessionStart",
+                        "payload": {
+                            "sessionId": "grok-sess-a55-no-source",
+                            "cwd": "/workspace/sample"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_other"
+                }
+            ]),
+        ),
+        (
+            "grok",
+            "0.3.66",
+            "resume_clears_ask",
+            "asks.resume_clears_stale_ask",
+            json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "UserPromptSubmit",
+                        "payload": {
+                            "sessionId": "grok-sess-a55-pi-reason",
+                            "cwd": "/workspace/sample",
+                            "prompt": "Non-Pi adapter reason=resume must not count."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "Notification",
+                        "payload": {
+                            "sessionId": "grok-sess-a55-pi-reason",
+                            "cwd": "/workspace/sample",
+                            "notificationType": "permission_prompt",
+                            "message": "Tool permission requested",
+                            "promptId": "grok-p-reason"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 2000,
+                    "channel": {
+                        "type": "hook",
+                        "event": "SessionStart",
+                        "payload": {
+                            "sessionId": "grok-sess-a55-pi-reason",
+                            "cwd": "/workspace/sample",
+                            "reason": "resume"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_other"
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.324",
+            "resume_clears_ask",
+            "asks.resume_clears_stale_ask",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006124",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Open ask before non-Grok source=load SessionStart."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006124",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_ask_a55_claude_load",
+                    "tool_input": {
+                        "questions": [{ "question": "Proceed?" }]
+                    }
+                })),
+                claude_hook(2000, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006124",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "load"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_other"
+                }
+            ]),
+        ),
+        (
+            "pi",
+            "0.84.5",
+            "resume_clears_ask",
+            "asks.resume_clears_stale_ask",
+            json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "before_agent_start",
+                        "payload": {
+                            "session_id": "pi-sess-a55-reload-stray-source",
+                            "cwd": "/workspace/sample",
+                            "prompt": "Open Pi ask before reload with stray source=resume."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "tool_call",
+                        "payload": {
+                            "session_id": "pi-sess-a55-reload-stray-source",
+                            "cwd": "/workspace/sample",
+                            "tool_name": "ask_user_question",
+                            "tool_call_id": "pi-call-a55-reload-stray-source",
+                            "tool_input": {
+                                "questions": [{ "question": "Reload with stray source?" }]
+                            }
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 2000,
+                    "channel": {
+                        "type": "hook",
+                        "event": "session_start",
+                        "payload": {
+                            "session_id": "pi-sess-a55-reload-stray-source",
+                            "cwd": "/workspace/sample",
+                            "reason": "reload",
+                            "source": "resume"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_other"
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.301",
+            "detail_free_question",
+            "asks.detail_free_question_waits",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003017",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Question with detail."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003017",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_detailed_a72",
+                    "tool_input": { "questions": [{ "question": "Has detail?" }] }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "question", "ordinal": 1 },
+                    "ask_detail_present": true
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.301",
+            "question_waiting",
+            "asks.question_context_shown",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003020",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Ask without context."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003020",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_a18_no_ctx",
+                    "tool_input": {
+                        "questions": [{
+                            "question": "Pick one?",
+                            "options": [{ "label": "A" }, { "label": "B" }]
+                        }]
+                    }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "listed_asks": [{
+                        "ordinal": 1,
+                        "kind": "question",
+                        "delivery": "blocking",
+                        "detail": "Pick one?",
+                        "questions": [{
+                            "question": "Pick one?",
+                            "options": [{ "label": "A" }, { "label": "B" }]
+                        }]
+                    }]
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.302",
+            "question_waiting",
+            "asks.question_context_shown",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003021",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Bare question fallback."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003021",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_a18_fallback",
+                    "tool_input": {}
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "listed_asks": [{
+                        "ordinal": 1,
+                        "kind": "question",
+                        "delivery": "blocking",
+                        "questions": [{ "question": "question" }]
+                    }]
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.303",
+            "question_waiting",
+            "asks.question_options_shown",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003022",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Options without descriptions."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003022",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_a19_no_desc",
+                    "tool_input": {
+                        "questions": [{
+                            "question": "Continue?",
+                            "options": [{ "label": "Yes" }, { "label": "No" }]
+                        }]
+                    }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "listed_asks": [{
+                        "ordinal": 1,
+                        "kind": "question",
+                        "delivery": "blocking",
+                        "detail": "Continue?",
+                        "questions": [{
+                            "question": "Continue?",
+                            "options": [{ "label": "Yes" }, { "label": "No" }]
+                        }]
+                    }]
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.304",
+            "question_waiting",
+            "asks.question_options_shown",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003023",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Permission static option fallback."
+                })),
+                claude_hook(500, "PermissionRequest", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003023",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PermissionRequest",
+                    "tool_name": "Bash",
+                    "tool_input": { "command": "echo hi" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "listed_asks": [{
+                        "ordinal": 1,
+                        "kind": "permission",
+                        "delivery": "blocking",
+                        "detail": "Bash: echo hi"
+                    }]
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.302",
+            "multi_question",
+            "asks.multi_select_marked",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003024",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Two single-select questions."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003024",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_a21_single",
+                    "tool_input": {
+                        "questions": [
+                            {
+                                "question": "Primary target?",
+                                "multiSelect": false,
+                                "options": [{ "label": "Linux" }, { "label": "macOS" }]
+                            },
+                            {
+                                "question": "Include tests?",
+                                "multiSelect": false,
+                                "options": [{ "label": "Yes" }, { "label": "No" }]
+                            }
+                        ]
+                    }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "listed_asks": [{
+                        "ordinal": 1,
+                        "kind": "question",
+                        "delivery": "blocking",
+                        "detail": "Primary target?",
+                        "questions": [
+                            {
+                                "question": "Primary target?",
+                                "options": [{ "label": "Linux" }, { "label": "macOS" }]
+                            },
+                            {
+                                "question": "Include tests?",
+                                "options": [{ "label": "Yes" }, { "label": "No" }]
+                            }
+                        ]
+                    }]
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.303",
+            "ask_answered",
+            "asks.pane_answers_recorded",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003025",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Clear ask without answer."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003025",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_a47_no_ans",
+                    "tool_input": { "questions": [{ "question": "Proceed?" }] }
+                })),
+                claude_hook(1500, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003025",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_a47_no_ans"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_other",
+                    "recorded_answers": []
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.304",
+            "ask_answered",
+            "asks.pane_answers_recorded",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003026",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Answer without prior ask."
+                })),
+                claude_hook(1000, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003026",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_a47_orphan",
+                    "tool_response": {
+                        "answers": { "Orphan?": "Yes" }
+                    }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "open_ask_event": "none",
+                    "recorded_answers": []
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.311",
+            "ask_answered",
+            "asks.pane_answers_recorded",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006020",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Ask a clarifying question."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006020",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_b7_notice",
+                    "tool_input": {
+                        "questions": [{ "question": "Which branch?" }]
+                    }
+                })),
+                claude_hook(1500, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006020",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Type: NOTICE\nFrom: @rimz\nContent:\nDeadline approaching."
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_other",
+                    "recorded_answers": []
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.312",
+            "ask_answered",
+            "asks.pane_answers_recorded",
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006021",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Ask a clarifying question."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006021",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_b7_agent_msg",
+                    "tool_input": {
+                        "questions": [{ "question": "Which branch?" }]
+                    }
+                })),
+                claude_hook(1500, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006021",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Type: AGENT_MESSAGE\nFrom: @lead\nContent:\nPlease rebase onto main."
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_other",
+                    "recorded_answers": []
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.301",
+            "untrusted_folder",
+            "asks.untrusted_folder_guidance",
+            json!([
+                claude_hook(0, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000003027",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "startup"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "folder_trust": { "state": "absent" }
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.302",
+            "untrusted_folder",
+            "asks.untrusted_folder_guidance",
+            json!([
+                staged_file(
+                    0,
+                    None,
+                    ".claude.json",
+                    "{\"projects\": {\"{{workspace}}\": {\"hasTrustDialogAccepted\": true}}}\n",
+                ),
+                {
+                    "kind": "checkpoint",
+                    "folder_trust": { "state": "decided" }
+                }
+            ]),
+        ),
+        (
+            "pi",
+            "0.58.0",
+            "untrusted_folder",
+            "asks.untrusted_folder_guidance",
+            json!([
+                staged_file(0, None, "settings.json", "{}\n"),
+                {
+                    "kind": "checkpoint",
+                    "folder_trust": { "state": "absent" }
+                }
+            ]),
+        ),
+        (
+            "codex",
+            "0.163.15",
+            "untrusted_folder",
+            "asks.untrusted_folder_guidance",
+            json!([
+                staged_file(0, Some("workspace"), ".git/HEAD", "ref: refs/heads/main\n"),
+                {
+                    "kind": "checkpoint",
+                    "folder_trust": { "state": "absent" }
+                }
+            ]),
+        ),
+        (
+            "codex",
+            "0.163.2",
+            "untrusted_hooks",
+            "asks.hook_trust_consent",
+            json!([
+                staged_file(0, None, "config.toml", ""),
+                {
+                    "kind": "checkpoint",
+                    "hook_trust": { "state": "hooks_missing" }
+                }
+            ]),
+        ),
+        (
+            "hermes",
+            "0.22.3",
+            "untrusted_hooks",
+            "asks.hook_trust_consent",
+            json!([
+                staged_file(0, None, "config.yaml", &hermes_installed_hooks_yaml()),
+                staged_file(
+                    0,
+                    None,
+                    "shell-hooks-allowlist.json",
+                    &hermes_trusted_allowlist_json(),
+                ),
+                {
+                    "kind": "checkpoint",
+                    "hook_trust": { "state": "trusted" }
+                }
+            ]),
+        ),
+    ];
+
+    struct ModeFailingCase {
+        adapter: &'static str,
+        version: &'static str,
+        scenario: &'static str,
+        mode: Option<&'static str>,
+        element_id: &'static str,
+        steps: Value,
+    }
+
+    let mode_cases = vec![
+        ModeFailingCase {
+            adapter: "codex",
+            version: "0.163.2",
+            scenario: "auto_review_permission",
+            mode: Some("auto"),
+            element_id: "asks.auto_review_settles",
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "session_file",
+                        "path": "sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000003028.jsonl",
+                        "rows": [{
+                            "timestamp": "2026-10-09T12:00:01Z",
+                            "type": "response_item",
+                            "payload": {
+                                "type": "custom_tool_call",
+                                "name": "exec",
+                                "call_id": "call_in_review",
+                                "input": "echo pending"
+                            }
+                        }]
+                    }
+                },
+                codex_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000003028",
+                    "turn_id": "turn-in-review",
+                    "transcript_path": "{{provider_home}}/sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000003028.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "model": "gpt-5.5-codex",
+                    "permission_mode": "auto",
+                    "prompt": "Still under auto review."
+                })),
+                codex_hook(1000, "PermissionRequest", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000003028",
+                    "turn_id": "turn-in-review",
+                    "transcript_path": "{{provider_home}}/sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000003028.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PermissionRequest",
+                    "model": "gpt-5.5-codex",
+                    "permission_mode": "auto",
+                    "tool_name": "Bash",
+                    "tool_input": { "command": "echo pending" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "offset_ms": 1500,
+                    "status": "running",
+                    "permission_settled": false
+                }
+            ]),
+        },
+        ModeFailingCase {
+            adapter: "codex",
+            version: "0.163.3",
+            scenario: "auto_review_permission",
+            mode: Some("ask"),
+            element_id: "asks.auto_review_settles",
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "session_file",
+                        "path": "sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000003029.jsonl",
+                        "rows": [{
+                            "timestamp": "2026-10-09T12:00:01Z",
+                            "type": "response_item",
+                            "payload": {
+                                "type": "custom_tool_call",
+                                "name": "exec",
+                                "call_id": "call_non_auto",
+                                "input": "echo ok"
+                            }
+                        }]
+                    }
+                },
+                codex_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000003029",
+                    "turn_id": "turn-non-auto",
+                    "transcript_path": "{{provider_home}}/sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000003029.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "model": "gpt-5.5-codex",
+                    "permission_mode": "default",
+                    "prompt": "Manual approval launch."
+                })),
+                codex_hook(1000, "PermissionRequest", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000003029",
+                    "turn_id": "turn-non-auto",
+                    "transcript_path": "{{provider_home}}/sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000003029.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PermissionRequest",
+                    "model": "gpt-5.5-codex",
+                    "permission_mode": "default",
+                    "tool_name": "Bash",
+                    "tool_input": { "command": "echo ok" }
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 2000,
+                    "channel": {
+                        "type": "session_file",
+                        "path": "sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000003029.jsonl",
+                        "rows": [{
+                            "timestamp": "2026-10-09T12:00:02Z",
+                            "type": "response_item",
+                            "payload": {
+                                "type": "custom_tool_call_output",
+                                "call_id": "call_non_auto",
+                                "output": "Script completed\nWall time 0.1s\nOutput:\nok"
+                            }
+                        }]
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "offset_ms": 65000,
+                    "status": "waiting",
+                    "permission_settled": false
+                }
+            ]),
+        },
+        ModeFailingCase {
+            adapter: "codex",
+            version: "0.163.4",
+            scenario: "auto_review_permission",
+            mode: Some("auto"),
+            element_id: "asks.auto_review_settles",
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "session_file",
+                        "path": "sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000006002.jsonl",
+                        "rows": [{
+                            "timestamp": "2026-10-09T12:00:01Z",
+                            "type": "response_item",
+                            "payload": {
+                                "type": "custom_tool_call",
+                                "name": "exec",
+                                "call_id": "call_b2_first",
+                                "input": "echo first"
+                            }
+                        }]
+                    }
+                },
+                codex_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000006002",
+                    "turn_id": "turn-b2-1",
+                    "transcript_path": "{{provider_home}}/sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000006002.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "model": "gpt-5.5-codex",
+                    "permission_mode": "auto",
+                    "prompt": "Run two commands."
+                })),
+                codex_hook(1000, "PermissionRequest", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000006002",
+                    "turn_id": "turn-b2-1",
+                    "transcript_path": "{{provider_home}}/sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000006002.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PermissionRequest",
+                    "model": "gpt-5.5-codex",
+                    "permission_mode": "auto",
+                    "tool_name": "Bash",
+                    "tool_input": { "command": "echo first" }
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 2000,
+                    "channel": {
+                        "type": "session_file",
+                        "path": "sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000006002.jsonl",
+                        "rows": [{
+                            "timestamp": "2026-10-09T12:00:02Z",
+                            "type": "response_item",
+                            "payload": {
+                                "type": "custom_tool_call_output",
+                                "call_id": "call_b2_first",
+                                "output": "Script completed\nWall time 0.1s\nOutput:\nfirst"
+                            }
+                        }]
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "offset_ms": 2500,
+                    "status": "running"
+                },
+                codex_hook(5000, "PermissionRequest", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000006002",
+                    "turn_id": "turn-b2-1",
+                    "transcript_path": "{{provider_home}}/sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000006002.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PermissionRequest",
+                    "model": "gpt-5.5-codex",
+                    "permission_mode": "auto",
+                    "tool_name": "Bash",
+                    "tool_input": { "command": "echo second" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "offset_ms": 6000,
+                    "status": "running",
+                    "permission_settled": false
+                }
+            ]),
+        },
+        ModeFailingCase {
+            adapter: "codex",
+            version: "0.163.5",
+            scenario: "auto_review_permission",
+            mode: Some("auto"),
+            element_id: "asks.auto_review_settles",
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "session_file",
+                        "path": "sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000006003.jsonl",
+                        "rows": [{
+                            "timestamp": "2026-10-09T12:00:01Z",
+                            "type": "response_item",
+                            "payload": {
+                                "type": "custom_tool_call",
+                                "name": "exec",
+                                "call_id": "call_b2_turn1",
+                                "input": "echo turn1"
+                            }
+                        }]
+                    }
+                },
+                codex_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000006003",
+                    "turn_id": "turn-b2-a",
+                    "transcript_path": "{{provider_home}}/sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000006003.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "model": "gpt-5.5-codex",
+                    "permission_mode": "auto",
+                    "prompt": "Turn 1."
+                })),
+                codex_hook(1000, "PermissionRequest", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000006003",
+                    "turn_id": "turn-b2-a",
+                    "transcript_path": "{{provider_home}}/sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000006003.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PermissionRequest",
+                    "model": "gpt-5.5-codex",
+                    "permission_mode": "auto",
+                    "tool_name": "Bash",
+                    "tool_input": { "command": "echo turn1" }
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 2000,
+                    "channel": {
+                        "type": "session_file",
+                        "path": "sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000006003.jsonl",
+                        "rows": [{
+                            "timestamp": "2026-10-09T12:00:02Z",
+                            "type": "response_item",
+                            "payload": {
+                                "type": "custom_tool_call_output",
+                                "call_id": "call_b2_turn1",
+                                "output": "Script completed\nWall time 0.1s\nOutput:\nturn1"
+                            }
+                        }]
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "offset_ms": 2500,
+                    "status": "running"
+                },
+                codex_hook(3000, "Stop", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000006003",
+                    "turn_id": "turn-b2-a",
+                    "transcript_path": "{{provider_home}}/sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000006003.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "last_assistant_message": "Done."
+                })),
+                codex_hook(4000, "UserPromptSubmit", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000006003",
+                    "turn_id": "turn-b2-b",
+                    "transcript_path": "{{provider_home}}/sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000006003.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "model": "gpt-5.5-codex",
+                    "permission_mode": "auto",
+                    "prompt": "Turn 2 ordinary running."
+                })),
+                {
+                    "kind": "checkpoint",
+                    "offset_ms": 5000,
+                    "status": "running",
+                    "permission_settled": false
+                }
+            ]),
+        },
+    ];
+
+    let dir = TempDir::new().unwrap();
+    for (adapter, version, scenario, _, steps) in &cases {
+        write_fixture_sample(dir.path(), adapter, version, scenario, steps.clone());
+    }
+    for case in &mode_cases {
+        write_fixture_sample_with_mode(
+            dir.path(),
+            case.adapter,
+            case.version,
+            case.scenario,
+            case.mode,
+            case.steps.clone(),
+        );
+    }
+    let loaded = corpus_from(dir.path()).expect("failing-evidence ask corpus loads");
+    let report = build_report(&loaded).expect("failing-evidence ask corpus replays");
+
+    for (adapter, version, scenario, element_id) in
+        cases.iter().map(|(a, v, s, e, _)| (*a, *v, *s, *e)).chain(
+            mode_cases
+                .iter()
+                .map(|c| (c.adapter, c.version, c.scenario, c.element_id)),
+        )
+    {
+        let scenario_report = find_adapter(&report, adapter)
+            .versions
+            .iter()
+            .find(|entry| entry.version == version)
+            .unwrap_or_else(|| panic!("missing version {adapter} {version}"))
+            .scenarios
+            .iter()
+            .find(|entry| entry.scenario == scenario)
+            .unwrap_or_else(|| panic!("missing scenario {scenario}"));
+        assert!(
+            scenario_report.unmet.is_empty(),
+            "failing-evidence fixture `{adapter} {version} {scenario}` had unmet checkpoints: {:#?}",
+            scenario_report.unmet
+        );
+        assert_eq!(
+            *find_outcome(&report, adapter, version, element_id),
+            ElementOutcome::Untested,
+            "failing-evidence fixture `{adapter} {version} {scenario}` must leave `{element_id}` untested"
+        );
+    }
+}
+
+#[test]
+fn ask_witness_fixtures_are_deterministic_and_stable_under_clock_shift() {
+    let cases = ask_witness_fixture_cases();
+    let render_for_year = |year: u16| {
+        let dir = TempDir::new().unwrap();
+        let new_date = format!("{year:04}-10-09");
+        let new_slash = format!("{year:04}/10/09");
+        for case in &cases {
+            let mut steps = case.steps.clone();
+            shift_json_date_strings(
+                &mut steps,
+                "2026-10-09",
+                &new_date,
+                "2026/10/09",
+                &new_slash,
+            );
+            let path = dir
+                .path()
+                .join(case.adapter)
+                .join(case.version)
+                .join(format!("{}.json", case.scenario));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let mut doc = json!({
+                "adapter": case.adapter,
+                "version": case.version,
+                "scenario": case.scenario,
+                "provenance": "synthetic",
+                "citation": "synthetic ask clock-shift test fixture",
+                "clock_epoch": format!("{new_date}T12:00:00Z"),
+                "workspace": "/workspace/sample",
+                "steps": steps,
+            });
+            if let Some(mode) = case.permission_mode {
+                doc["permission_mode"] = json!(mode);
+            }
+            fs::write(&path, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+        }
+        let loaded = corpus_from(dir.path()).expect("clock-shifted ask fixture corpus loads");
+        build_report(&loaded).expect("clock-shifted ask fixture corpus replays")
+    };
+
+    let baseline = render_for_year(2026);
+    assert_eq!(
+        render_for_year(2026),
+        baseline,
+        "repeated ask replay must be deterministic despite random AskId minting"
+    );
+    for year in [2016u16, 2036u16] {
+        assert_eq!(
+            render_for_year(year),
+            baseline,
+            "ask witness fixtures must replay identically when shifted to {year}"
+        );
+    }
+}
+
+fn subagent_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
+    let claude_hook = |offset_ms: u32, event: &str, payload: Value| {
+        json!({
+            "kind": "input",
+            "offset_ms": offset_ms,
+            "channel": { "type": "hook", "event": event, "payload": payload }
+        })
+    };
+    let codex_hook = |offset_ms: u32, event: &str, payload: Value| {
+        json!({
+            "kind": "input",
+            "offset_ms": offset_ms,
+            "channel": { "type": "hook", "event": event, "payload": payload }
+        })
+    };
+
+    vec![
+        WitnessFixtureCase {
+            adapter: "codex",
+            version: "0.163.50",
+            scenario: "native_subagent",
+            expected_observed: &[
+                "subagents.child_appears_at_start",
+                "subagents.child_settles_on_stop",
+                "subagents.child_name_or_type",
+                "subagents.child_model",
+                "subagents.child_effort",
+                "subagents.child_own_tokens",
+                "subagents.child_tool_credit",
+            ],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "session_file",
+                        "path": "sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000004001.jsonl",
+                        "rows": [
+                            {
+                                "timestamp": "2026-10-09T12:00:00Z",
+                                "type": "session_meta",
+                                "payload": {
+                                    "id": "019a0000-0000-7000-8000-000000004001",
+                                    "thread_source": "user",
+                                    "cwd": "/workspace/sample"
+                                }
+                            }
+                        ]
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "session_file",
+                        "path": "sessions/2026/10/09/rollout-2026-10-09T12-00-01-019a0000-0000-7000-8000-000000004002.jsonl",
+                        "rows": [
+                            {
+                                "timestamp": "2026-10-09T12:00:00.5Z",
+                                "type": "session_meta",
+                                "payload": {
+                                    "id": "019a0000-0000-7000-8000-000000004002",
+                                    "thread_source": "subagent",
+                                    "parent_thread_id": "019a0000-0000-7000-8000-000000004001",
+                                    "agent_nickname": "Atlas",
+                                    "agent_path": "//root//research/explore/",
+                                    "agent_role": "explorer",
+                                    "multi_agent_version": "v2",
+                                    "source": {
+                                        "subagent": {
+                                            "thread_spawn": {
+                                                "parent_thread_id": "019a0000-0000-7000-8000-000000004001",
+                                                "depth": 1
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            {
+                                "timestamp": "2026-10-09T12:00:00.5Z",
+                                "type": "turn_context",
+                                "payload": {
+                                    "model": "gpt-5.5-codex-mini",
+                                    "effort": "high"
+                                }
+                            },
+                            {
+                                "timestamp": "2026-10-09T12:00:00.5Z",
+                                "type": "event_msg",
+                                "payload": {
+                                    "type": "token_count",
+                                    "info": {
+                                        "last_token_usage": {
+                                            "input_tokens": 300,
+                                            "cached_input_tokens": 200,
+                                            "cache_write_input_tokens": 50,
+                                            "output_tokens": 21,
+                                            "total_tokens": 321
+                                        },
+                                        "model_context_window": 1000
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                },
+                codex_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000004001",
+                    "turn_id": "turn-parent",
+                    "transcript_path": "{{provider_home}}/sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000004001.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Delegate search to a subagent."
+                })),
+                codex_hook(500, "SubagentStart", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000004001",
+                    "agent_id": "019a0000-0000-7000-8000-000000004002",
+                    "agent_type": "default",
+                    "transcript_path": "{{provider_home}}/sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000004001.jsonl",
+                    "agent_transcript_path": "{{provider_home}}/sessions/2026/10/09/rollout-2026-10-09T12-00-01-019a0000-0000-7000-8000-000000004002.jsonl",
+                    "cwd": "/workspace/sample"
+                })),
+                codex_hook(1000, "PostToolUse", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000004001",
+                    "agent_id": "019a0000-0000-7000-8000-000000004002",
+                    "agent_type": "default",
+                    "transcript_path": "{{provider_home}}/sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000004001.jsonl",
+                    "agent_transcript_path": "{{provider_home}}/sessions/2026/10/09/rollout-2026-10-09T12-00-01-019a0000-0000-7000-8000-000000004002.jsonl",
+                    "cwd": "/workspace/sample",
+                    "tool_name": "Grep"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "tool_calls": {},
+                    "child_tool_calls": { "Grep": 1 },
+                    "sub_agents": [{
+                        "id": "019a0000-0000-7000-8000-000000004002",
+                        "provider_native": true,
+                        "name": "Atlas",
+                        "model": "gpt-5.5-codex-mini",
+                        "effort": "high",
+                        "tokens": { "kind": "window", "count": 300 },
+                        "status": "running",
+                        "phase": "reasoning",
+                        "last_activity_offset_ms": 1000
+                    }]
+                },
+                codex_hook(2000, "SubagentStop", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000004001",
+                    "agent_id": "019a0000-0000-7000-8000-000000004002",
+                    "agent_type": "default",
+                    "transcript_path": "{{provider_home}}/sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000004001.jsonl",
+                    "agent_transcript_path": "{{provider_home}}/sessions/2026/10/09/rollout-2026-10-09T12-00-01-019a0000-0000-7000-8000-000000004002.jsonl",
+                    "cwd": "/workspace/sample"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "sub_agents": [{
+                        "id": "019a0000-0000-7000-8000-000000004002",
+                        "provider_native": true,
+                        "name": "Atlas",
+                        "status": "success",
+                        "phase": "idle"
+                    }]
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.350",
+            scenario: "child_lifecycle_states",
+            expected_observed: &["subagents.child_lifecycle_states"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004010",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Run child through all lifecycle states."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004010",
+                    "agent_id": "child-b12",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(1000, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004010",
+                    "agent_id": "child-b12",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Read",
+                    "tool_input": { "file_path": "/workspace/sample/README.md" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "sub_agents": [{
+                        "id": "child-b12",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "running",
+                        "phase": "reasoning"
+                    }]
+                },
+                claude_hook(1500, "PermissionRequest", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004010",
+                    "agent_id": "child-b12",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PermissionRequest",
+                    "tool_name": "Bash",
+                    "tool_input": { "command": "ls" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "sub_agents": [{
+                        "id": "child-b12",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "waiting"
+                    }]
+                },
+                claude_hook(2000, "PreCompact", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004010",
+                    "agent_id": "child-b12",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreCompact",
+                    "trigger": "auto"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "sub_agents": [{
+                        "id": "child-b12",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "running",
+                        "phase": "reasoning",
+                        "compacting": true
+                    }]
+                },
+                claude_hook(2500, "PostCompact", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004010",
+                    "agent_id": "child-b12",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostCompact",
+                    "trigger": "auto"
+                })),
+                claude_hook(3000, "Stop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004010",
+                    "agent_id": "child-b12",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": false,
+                    "background_tasks": [{
+                        "id": "bg-c1",
+                        "type": "shell",
+                        "status": "running",
+                        "description": "watch"
+                    }]
+                })),
+                {
+                    "kind": "checkpoint",
+                    "sub_agents": [{
+                        "id": "child-b12",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "running",
+                        "phase": "parked",
+                        "compaction_count": 1
+                    }]
+                },
+                claude_hook(3500, "SubagentStop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004010",
+                    "agent_id": "child-b12",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStop"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "sub_agents": [{
+                        "id": "child-b12",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "success",
+                        "compaction_count": 1
+                    }]
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "codex",
+            version: "0.163.50",
+            scenario: "child_stop_outcome",
+            expected_observed: &["subagents.child_stop_outcome"],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "session_file",
+                        "path": "sessions/2026/10/09/rollout-2026-10-09T12-00-02-019a0000-0000-7000-8000-000000004012.jsonl",
+                        "rows": [
+                            {
+                                "timestamp": "2026-10-09T12:00:01Z",
+                                "type": "session_meta",
+                                "payload": {
+                                    "id": "019a0000-0000-7000-8000-000000004012",
+                                    "thread_source": "subagent"
+                                }
+                            },
+                            {
+                                "timestamp": "2026-10-09T12:00:02Z",
+                                "type": "event_msg",
+                                "payload": {
+                                    "type": "stream_error",
+                                    "message": "child tool crashed"
+                                }
+                            }
+                        ]
+                    }
+                },
+                codex_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000004011",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Run two children."
+                })),
+                codex_hook(500, "SubagentStart", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000004011",
+                    "agent_id": "child-ok",
+                    "agent_type": "review",
+                    "cwd": "/workspace/sample"
+                })),
+                codex_hook(1000, "SubagentStop", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000004011",
+                    "agent_id": "child-ok",
+                    "agent_type": "review",
+                    "cwd": "/workspace/sample"
+                })),
+                codex_hook(1500, "SubagentStart", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000004011",
+                    "agent_id": "019a0000-0000-7000-8000-000000004012",
+                    "agent_type": "explorer",
+                    "cwd": "/workspace/sample"
+                })),
+                codex_hook(2000, "SubagentStop", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000004011",
+                    "agent_id": "019a0000-0000-7000-8000-000000004012",
+                    "agent_type": "explorer",
+                    "agent_transcript_path": "{{provider_home}}/sessions/2026/10/09/rollout-2026-10-09T12-00-02-019a0000-0000-7000-8000-000000004012.jsonl",
+                    "cwd": "/workspace/sample"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "sub_agents": [
+                        {
+                            "id": "child-ok",
+                            "provider_native": true,
+                            "name": "review",
+                            "status": "success"
+                        },
+                        {
+                            "id": "019a0000-0000-7000-8000-000000004012",
+                            "provider_native": true,
+                            "name": "explorer",
+                            "status": "failed"
+                        }
+                    ]
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.350",
+            scenario: "child_compaction",
+            expected_observed: &[
+                "subagents.child_compacting_isolated",
+                "subagents.child_compaction_count",
+            ],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004020",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Compact only inside the child."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004020",
+                    "agent_id": "child-compact",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(1000, "PreCompact", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004020",
+                    "agent_id": "child-compact",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreCompact",
+                    "trigger": "auto"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "compacting": false,
+                    "sub_agents": [{
+                        "id": "child-compact",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "running",
+                        "phase": "reasoning",
+                        "compacting": true
+                    }]
+                },
+                claude_hook(1500, "PostCompact", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004020",
+                    "agent_id": "child-compact",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostCompact",
+                    "trigger": "auto"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "compacting": false,
+                    "sub_agents": [{
+                        "id": "child-compact",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "running",
+                        "phase": "reasoning",
+                        "compacting": false,
+                        "compaction_count": 1
+                    }]
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.350",
+            scenario: "parent_parked_child",
+            expected_observed: &[
+                "subagents.parent_parked_on_child",
+                "subagents.parked_parent_settles",
+            ],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004030",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Park on async subagent."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004030",
+                    "agent_id": "child-bg",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(1000, "Stop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004030",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": false,
+                    "background_tasks": [{
+                        "id": "child-bg",
+                        "type": "agent",
+                        "status": "running",
+                        "description": "Explore"
+                    }]
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "phase": "parked",
+                    "parent_left_parked": false
+                },
+                claude_hook(1500, "SubagentStop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004030",
+                    "agent_id": "child-bg",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStop"
+                })),
+                claude_hook(2000, "Stop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004030",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": false,
+                    "background_tasks": [],
+                    "last_assistant_message": "Subagent completed."
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "success",
+                    "phase": "idle",
+                    "parent_left_parked": true
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.367",
+            scenario: "parent_parked_child",
+            expected_observed: &[
+                "subagents.parent_parked_on_child",
+                "subagents.parked_parent_settles",
+            ],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004067",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Park on async subagent and resume via task-notification."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004067",
+                    "agent_id": "child-bg-tn",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(1000, "Stop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004067",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": false,
+                    "background_tasks": [{
+                        "id": "child-bg-tn",
+                        "type": "agent",
+                        "status": "running",
+                        "description": "Explore"
+                    }]
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "phase": "parked",
+                    "parent_left_parked": false
+                },
+                claude_hook(1500, "SubagentStop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004067",
+                    "agent_id": "child-bg-tn",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStop"
+                })),
+                claude_hook(2000, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004067",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "<task-notification>\n<task-id>child-bg-tn</task-id>\n<status>completed</status>\n</task-notification>"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "phase": "reasoning",
+                    "parent_left_parked": true
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.368",
+            scenario: "parent_parked_child",
+            expected_observed: &[
+                "subagents.parent_parked_on_child",
+                "subagents.parked_parent_settles",
+            ],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004068",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Park on background REPL script then settle on later Stop."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004068",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "REPL",
+                    "tool_use_id": "toolu_repl_b27_stop",
+                    "tool_input": {
+                        "code": "await $`sleep 75`; 'slept'",
+                        "description": "long sleep"
+                    }
+                })),
+                claude_hook(1000, "Stop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004068",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": false,
+                    "background_tasks": [{
+                        "id": "code-b27-stop",
+                        "type": "code",
+                        "status": "running",
+                        "description": "long sleep"
+                    }]
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "phase": "parked",
+                    "parent_left_parked": false
+                },
+                claude_hook(2000, "Stop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004068",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": false,
+                    "background_tasks": [],
+                    "last_assistant_message": "Script finished."
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "success",
+                    "phase": "idle",
+                    "parent_left_parked": true
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.369",
+            scenario: "parent_parked_child",
+            expected_observed: &[
+                "subagents.parent_parked_on_child",
+                "subagents.parked_parent_settles",
+            ],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004069",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Park on background REPL script then settle on REPL PostToolUse."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004069",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "REPL",
+                    "tool_use_id": "toolu_repl_b27_post",
+                    "tool_input": {
+                        "code": "await $`sleep 75`; 'slept'",
+                        "description": "long sleep"
+                    }
+                })),
+                claude_hook(1000, "Stop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004069",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": false,
+                    "background_tasks": [{
+                        "id": "code-b27-post",
+                        "type": "code",
+                        "status": "running",
+                        "description": "long sleep"
+                    }]
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "phase": "parked",
+                    "parent_left_parked": false
+                },
+                claude_hook(2000, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004069",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "REPL",
+                    "tool_use_id": "toolu_repl_b27_post",
+                    "tool_input": {
+                        "code": "await $`sleep 75`; 'slept'",
+                        "description": "long sleep"
+                    },
+                    "tool_response": {
+                        "code": "await",
+                        "result": "slept",
+                        "stdout": "",
+                        "stderr": ""
+                    }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "phase": "acting",
+                    "parent_left_parked": true
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.350",
+            scenario: "background_shells",
+            expected_observed: &[
+                "subagents.background_shells_listed",
+                "subagents.background_shell_removed",
+            ],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004040",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Run background cargo check."
+                })),
+                claude_hook(500, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004040",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Bash",
+                    "tool_input": {
+                        "command": "cargo check",
+                        "description": "Check build"
+                    },
+                    "tool_response": {
+                        "stdout": "",
+                        "stderr": "",
+                        "backgroundTaskId": "bg-shell-1"
+                    }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "background_shells": [{
+                        "label": "Check build",
+                        "started_at_offset_ms": 500
+                    }],
+                    "background_shell_removed_by_report": false
+                },
+                claude_hook(2000, "Stop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004040",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": false,
+                    "background_tasks": [],
+                    "last_assistant_message": "Build finished."
+                })),
+                {
+                    "kind": "checkpoint",
+                    "background_shells": [],
+                    "background_shell_removed_by_report": true
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.350",
+            scenario: "background_script",
+            expected_observed: &["subagents.background_script_shown"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004050",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Run indexing script."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004050",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "REPL",
+                    "tool_use_id": "toolu_repl_b35",
+                    "tool_input": { "description": "index repo" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "offset_ms": 31000,
+                    "shown_scripts": [{
+                        "label": "index repo",
+                        "started_at_offset_ms": 500
+                    }],
+                    "yielding_scripts": 0
+                },
+                claude_hook(32000, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004050",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "repl_ask_b35",
+                    "tool_input": {
+                        "questions": [{ "question": "Continue indexing?" }]
+                    }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "question", "ordinal": 1 },
+                    "shown_scripts": [],
+                    "yielding_scripts": 1
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.350",
+            scenario: "child_permission",
+            expected_observed: &["asks.child_permission_attributed"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004060",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Spawn child that asks for permission."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004060",
+                    "agent_id": "child-a57",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(1000, "PermissionRequest", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004060",
+                    "agent_id": "child-a57",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PermissionRequest",
+                    "tool_name": "Bash",
+                    "tool_input": { "command": "ls -la" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "sub_agents": [{
+                        "id": "child-a57",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "waiting"
+                    }],
+                    "delegated_wait": {
+                        "state": "present",
+                        "child_id": "child-a57",
+                        "handle": "Explore",
+                        "detail": "Bash: ls -la"
+                    },
+                    "listed_asks": [{
+                        "owner": { "scope": "child", "child_id": "child-a57" },
+                        "ordinal": 1,
+                        "kind": "permission",
+                        "delivery": "blocking",
+                        "detail": "Bash: ls -la"
+                    }]
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.350",
+            scenario: "child_question",
+            expected_observed: &["asks.child_question_ask_id"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004070",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Spawn child that asks a question."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004070",
+                    "agent_id": "child-a58",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(1000, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004070",
+                    "agent_id": "child-a58",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_child_a58",
+                    "tool_input": {
+                        "questions": [{ "question": "Which branch?" }]
+                    }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "listed_asks": [{
+                        "owner": { "scope": "child", "child_id": "child-a58" },
+                        "ordinal": 1,
+                        "kind": "question",
+                        "delivery": "blocking",
+                        "detail": "Which branch?"
+                    }]
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "codex",
+            version: "0.163.50",
+            scenario: "denial_vs_interrupt",
+            expected_observed: &["control.interrupt_confirmed", "state.denial_vs_interrupt"],
+            steps: json!([
+                codex_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000004080",
+                    "turn_id": "turn-1",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Start turn to interrupt."
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running"
+                },
+                codex_hook(500, "Interrupt", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000004080",
+                    "turn_id": "turn-1",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Interrupt"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "turn_interrupted": true
+                },
+                codex_hook(1000, "UserPromptSubmit", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000004080",
+                    "turn_id": "turn-2",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Trigger refusal."
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 1400,
+                    "channel": {
+                        "type": "session_file",
+                        "path": "sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000004080.jsonl",
+                        "rows": [
+                            {
+                                "timestamp": "2026-10-09T12:00:01Z",
+                                "type": "event_msg",
+                                "payload": { "type": "task_started", "turn_id": "turn-2" }
+                            },
+                            {
+                                "timestamp": "2026-10-09T12:00:01.400Z",
+                                "type": "event_msg",
+                                "payload": {
+                                    "type": "stream_error",
+                                    "message": "Request refused by policy"
+                                }
+                            }
+                        ]
+                    }
+                },
+                codex_hook(1500, "Stop", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000004080",
+                    "turn_id": "turn-2",
+                    "cwd": "/workspace/sample",
+                    "transcript_path": "{{provider_home}}/sessions/2026/10/09/rollout-2026-10-09T12-00-00-019a0000-0000-7000-8000-000000004080.jsonl",
+                    "hook_event_name": "Stop"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "failed",
+                    "turn_error_label": "Request refused by policy"
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "grok",
+            version: "0.3.68",
+            scenario: "denial_vs_interrupt",
+            expected_observed: &["control.interrupt_confirmed"],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "UserPromptSubmit",
+                        "payload": {
+                            "sessionId": "grok-sess-c14-user-int",
+                            "cwd": "/workspace/sample",
+                            "prompt": "Start turn to interrupt."
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "status": "running"
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "StopCancelled",
+                        "payload": {
+                            "sessionId": "grok-sess-c14-user-int",
+                            "cwd": "/workspace/sample",
+                            "reason": "user_interrupt",
+                            "cancelledBy": "user"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "turn_interrupted": true
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "grok",
+            version: "0.3.50",
+            scenario: "native_subagent",
+            expected_observed: &[
+                "subagents.child_appears_at_start",
+                "subagents.child_settles_on_stop",
+                "subagents.child_name_or_type",
+                "subagents.child_tool_credit",
+            ],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "UserPromptSubmit",
+                        "payload": {
+                            "sessionId": "grok-parent-1",
+                            "cwd": "/workspace/sample",
+                            "prompt": "Run grok child."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "SubagentStart",
+                        "payload": {
+                            "sessionId": "grok-parent-1",
+                            "subagentId": "grok-child-1",
+                            "subagentType": "researcher",
+                            "cwd": "/workspace/sample"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "hook",
+                        "event": "PostToolUse",
+                        "payload": {
+                            "sessionId": "grok-child-1",
+                            "subagentType": "researcher",
+                            "toolName": "grep_search",
+                            "cwd": "/workspace/sample"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "tool_calls": {},
+                    "child_tool_calls": { "grep_search": 1 },
+                    "sub_agents": [{
+                        "id": "grok-child-1",
+                        "provider_native": true,
+                        "name": "researcher",
+                        "status": "running",
+                        "phase": "reasoning",
+                        "last_activity_offset_ms": 1000
+                    }]
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "Stop",
+                        "payload": {
+                            "sessionId": "grok-child-1",
+                            "subagentType": "researcher",
+                            "reason": "end_turn",
+                            "cwd": "/workspace/sample"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "sub_agents": [{
+                        "id": "grok-child-1",
+                        "provider_native": true,
+                        "name": "researcher",
+                        "status": "success"
+                    }]
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "opencode",
+            version: "1.2.50",
+            scenario: "native_subagent",
+            expected_observed: &[
+                "subagents.child_appears_at_start",
+                "subagents.child_settles_on_stop",
+                "subagents.child_name_or_type",
+                "subagents.child_model",
+                "subagents.child_effort",
+                "subagents.child_own_tokens",
+                "subagents.child_tool_credit",
+            ],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "chat_message",
+                        "payload": {
+                            "session_id": "ses_parent_oc",
+                            "cwd": "/workspace/sample",
+                            "prompt": "Run opencode child."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "SubagentStart",
+                        "payload": {
+                            "session_id": "ses_child_oc",
+                            "parent_session_id": "ses_parent_oc",
+                            "cwd": "/workspace/sample",
+                            "prompt": "review auth",
+                            "model": "claude-sonnet-4-6",
+                            "effort": "medium",
+                            "input_tokens": 600,
+                            "cache_read_input_tokens": 400
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "hook",
+                        "event": "tool_after",
+                        "payload": {
+                            "session_id": "ses_child_oc",
+                            "cwd": "/workspace/sample",
+                            "tool_name": "grep"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "tool_calls": {},
+                    "child_tool_calls": { "grep": 1 },
+                    "sub_agents": [{
+                        "id": "ses_child_oc",
+                        "provider_native": true,
+                        "name": "review auth",
+                        "model": "claude-sonnet-4-6",
+                        "effort": "medium",
+                        "tokens": { "kind": "window", "count": 1000 },
+                        "status": "running",
+                        "phase": "reasoning",
+                        "last_activity_offset_ms": 1000
+                    }]
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "SubagentStop",
+                        "payload": {
+                            "session_id": "ses_child_oc",
+                            "parent_session_id": "ses_parent_oc",
+                            "cwd": "/workspace/sample"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "sub_agents": [{
+                        "id": "ses_child_oc",
+                        "provider_native": true,
+                        "name": "review auth",
+                        "status": "success"
+                    }]
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "deepseek",
+            version: "0.2.50",
+            scenario: "native_subagent",
+            expected_observed: &[
+                "subagents.child_appears_at_start",
+                "subagents.child_settles_on_stop",
+                "subagents.child_tool_credit",
+            ],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "turn_start",
+                        "payload": {
+                            "session_id": "ds-parent-1",
+                            "cwd": "/workspace/sample",
+                            "turn": 1,
+                            "prompt": "Run deepseek child."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "subagent_start",
+                        "payload": {
+                            "session_id": "ds-parent-1",
+                            "parent_session_id": "ds-parent-1",
+                            "child_id": "ds-child-1",
+                            "cwd": "/workspace/sample"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "hook",
+                        "event": "tool_end",
+                        "payload": {
+                            "session_id": "ds-child-1",
+                            "cwd": "/workspace/sample",
+                            "tool_name": "read_file",
+                            "call_id": "call-ds-1"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "tool_calls": {},
+                    "child_tool_calls": { "read_file": 1 },
+                    "sub_agents": [{
+                        "id": "ds-child-1",
+                        "provider_native": true,
+                        "name": "subagent ds",
+                        "status": "running",
+                        "phase": "reasoning",
+                        "last_activity_offset_ms": 1000
+                    }]
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "subagent_end",
+                        "payload": {
+                            "session_id": "ds-parent-1",
+                            "parent_session_id": "ds-parent-1",
+                            "child_id": "ds-child-1",
+                            "cwd": "/workspace/sample"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "sub_agents": [{
+                        "id": "ds-child-1",
+                        "provider_native": true,
+                        "name": "subagent ds",
+                        "status": "success"
+                    }]
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "antigravity",
+            version: "1.5.50",
+            scenario: "native_subagent",
+            expected_observed: &[
+                "subagents.child_appears_at_start",
+                "subagents.child_settles_on_stop",
+                "subagents.child_model",
+                "subagents.child_effort",
+                "subagents.child_tool_credit",
+            ],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "PreInvocation",
+                        "payload": {
+                            "conversationId": "00000000-0000-4000-8000-000000004090",
+                            "workspacePaths": ["{{workspace}}"],
+                            "invocationNum": 0,
+                            "initialNumSteps": 1,
+                            "lastUserInput": "Run antigravity child.",
+                            "modelName": "claude-sonnet-4-6-medium"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "PreInvocation",
+                        "payload": {
+                            "conversationId": "00000000-0000-4000-8000-000000004091",
+                            "workspacePaths": ["{{workspace}}"],
+                            "invocationNum": 0,
+                            "initialNumSteps": 0,
+                            "lastUserInput": "",
+                            "modelName": "gemini-3-flash-high"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "hook",
+                        "event": "PostToolUse:observed",
+                        "payload": {
+                            "conversationId": "00000000-0000-4000-8000-000000004091",
+                            "workspacePaths": ["{{workspace}}"],
+                            "toolCall": { "name": "grep_search" },
+                            "modelName": "gemini-3-flash-high"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "tool_calls": {},
+                    "child_tool_calls": { "grep_search": 1 },
+                    "sub_agents": [{
+                        "id": "00000000-0000-4000-8000-000000004091",
+                        "provider_native": true,
+                        "name": "subagent 00000000",
+                        "model": "gemini-3-flash",
+                        "effort": "high",
+                        "status": "running",
+                        "phase": "reasoning",
+                        "last_activity_offset_ms": 1000
+                    }]
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "Stop",
+                        "payload": {
+                            "conversationId": "00000000-0000-4000-8000-000000004091",
+                            "workspacePaths": ["{{workspace}}"],
+                            "fullyIdle": true,
+                            "terminationReason": "NO_TOOL_CALL"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "sub_agents": [{
+                        "id": "00000000-0000-4000-8000-000000004091",
+                        "provider_native": true,
+                        "name": "subagent 00000000",
+                        "status": "success"
+                    }]
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.360",
+            scenario: "child_clears_wait",
+            expected_observed: &["subagents.child_clears_parent_wait"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004100",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Wait on child tool."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004100",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_b48_shared",
+                    "tool_input": {
+                        "questions": [{ "question": "Proceed with child edit?" }]
+                    }
+                })),
+                claude_hook(800, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004100",
+                    "agent_id": "child-b48",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "question", "ordinal": 1 },
+                    "open_ask_event": "none"
+                },
+                claude_hook(1200, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004100",
+                    "agent_id": "child-b48",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_b48_shared",
+                    "tool_response": {
+                        "answers": { "Proceed with child edit?": "Yes" }
+                    }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_subagent_ask_answered",
+                    "sub_agents": [{
+                        "id": "child-b48",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "running",
+                        "phase": "reasoning"
+                    }]
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.361",
+            scenario: "interrupted_subagent",
+            expected_observed: &["subagents.interrupted_child_stops"],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000004101.jsonl",
+                        "rows": [{
+                            "type": "user",
+                            "timestamp": "2026-10-09T12:00:00Z",
+                            "message": { "role": "user", "content": "Spawn then interrupt child." }
+                        }]
+                    }
+                },
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004101",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000004101.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Spawn then interrupt child."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004101",
+                    "agent_id": "child-b3-esc",
+                    "subagent_type": "Explore",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000004101.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "interrupted_native_children": [],
+                    "sub_agents": [{
+                        "id": "child-b3-esc",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "running",
+                        "phase": "reasoning"
+                    }]
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000004101/subagents/agent-child-b3-esc.jsonl",
+                        "rows": [{
+                            "type": "user",
+                            "agentId": "child-b3-esc",
+                            "isSidechain": true,
+                            "timestamp": "2026-10-09T12:00:01Z",
+                            "message": {
+                                "role": "user",
+                                "content": "[Request interrupted by user for tool use]"
+                            }
+                        }]
+                    }
+                },
+                claude_hook(1500, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004101",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000004101.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Read"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "interrupted_native_children": ["child-b3-esc"],
+                    "sub_agents": [{
+                        "id": "child-b3-esc",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "success"
+                    }]
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.363",
+            scenario: "interrupted_subagent",
+            expected_observed: &["subagents.interrupted_child_stops"],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000006018.jsonl",
+                        "rows": [{
+                            "type": "user",
+                            "timestamp": "2026-10-09T12:00:00Z",
+                            "message": { "role": "user", "content": "Two children." }
+                        }]
+                    }
+                },
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006018",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000006018.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Two children."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006018",
+                    "agent_id": "child-first-normal",
+                    "subagent_type": "Explore",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000006018.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(1000, "SubagentStop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006018",
+                    "agent_id": "child-first-normal",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStop"
+                })),
+                claude_hook(1500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006018",
+                    "agent_id": "child-second-interrupted",
+                    "subagent_type": "Explore",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000006018.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 2000,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000006018/subagents/agent-child-second-interrupted.jsonl",
+                        "rows": [{
+                            "type": "user",
+                            "agentId": "child-second-interrupted",
+                            "isSidechain": true,
+                            "timestamp": "2026-10-09T12:00:02Z",
+                            "message": {
+                                "role": "user",
+                                "content": "[Request interrupted by user for tool use]"
+                            }
+                        }]
+                    }
+                },
+                claude_hook(2500, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006018",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000006018.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Read"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "interrupted_native_children": ["child-second-interrupted"],
+                    "sub_agents": [
+                        {
+                            "id": "child-first-normal",
+                            "provider_native": true,
+                            "name": "Explore",
+                            "status": "success"
+                        },
+                        {
+                            "id": "child-second-interrupted",
+                            "provider_native": true,
+                            "name": "Explore",
+                            "status": "success"
+                        }
+                    ]
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "codex",
+            version: "0.163.60",
+            scenario: "interrupted_subagent",
+            expected_observed: &["subagents.interrupted_child_stops"],
+            steps: json!([
+                codex_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000004102",
+                    "turn_id": "turn-1",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Spawn codex child."
+                })),
+                codex_hook(500, "SubagentStart", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000004102",
+                    "agent_id": "child-codex-esc",
+                    "agent_type": "explorer",
+                    "cwd": "/workspace/sample"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "interrupted_native_children": [],
+                    "sub_agents": [{
+                        "id": "child-codex-esc",
+                        "provider_native": true,
+                        "name": "explorer",
+                        "status": "running",
+                        "phase": "reasoning"
+                    }]
+                },
+                codex_hook(1000, "Interrupt", json!({
+                    "session_id": "child-codex-esc",
+                    "turn_id": "turn-child-1",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Interrupt"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "interrupted_native_children": ["child-codex-esc"],
+                    "sub_agents": [{
+                        "id": "child-codex-esc",
+                        "provider_native": true,
+                        "name": "explorer",
+                        "status": "idle"
+                    }]
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "grok",
+            version: "0.3.60",
+            scenario: "interrupted_subagent",
+            expected_observed: &["subagents.interrupted_child_stops"],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "UserPromptSubmit",
+                        "payload": {
+                            "sessionId": "grok-parent-b3",
+                            "cwd": "/workspace/sample",
+                            "prompt": "Spawn grok child then cancel."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "SubagentStart",
+                        "payload": {
+                            "sessionId": "grok-parent-b3",
+                            "subagentId": "grok-child-b3",
+                            "subagentType": "researcher",
+                            "cwd": "/workspace/sample"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "interrupted_native_children": [],
+                    "sub_agents": [{
+                        "id": "grok-child-b3",
+                        "provider_native": true,
+                        "name": "researcher",
+                        "status": "running",
+                        "phase": "reasoning"
+                    }]
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "hook",
+                        "event": "StopCancelled",
+                        "payload": {
+                            "sessionId": "grok-child-b3",
+                            "subagentType": "researcher",
+                            "reason": "user_interrupt",
+                            "cancelledBy": "user",
+                            "cwd": "/workspace/sample"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1100,
+                    "channel": {
+                        "type": "hook",
+                        "event": "StopCancelled",
+                        "payload": {
+                            "sessionId": "grok-parent-b3",
+                            "reason": "user_interrupt",
+                            "cancelledBy": "user",
+                            "cwd": "/workspace/sample"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "interrupted_native_children": ["grok-child-b3"],
+                    "sub_agents": [{
+                        "id": "grok-child-b3",
+                        "provider_native": true,
+                        "name": "researcher",
+                        "status": "success"
+                    }]
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "deepseek",
+            version: "0.2.51",
+            scenario: "interrupted_subagent",
+            expected_observed: &["subagents.interrupted_child_stops"],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "turn_start",
+                        "payload": {
+                            "session_id": "ds-parent-b3-pos",
+                            "cwd": "/workspace/sample",
+                            "turn": 1,
+                            "prompt": "Spawn DeepSeek child then interrupt child turn."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "subagent_start",
+                        "payload": {
+                            "session_id": "ds-parent-b3-pos",
+                            "parent_session_id": "ds-parent-b3-pos",
+                            "child_id": "ds-child-b3-pos",
+                            "cwd": "/workspace/sample"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "hook",
+                        "event": "turn_end",
+                        "payload": {
+                            "session_id": "ds-child-b3-pos",
+                            "cwd": "/workspace/sample",
+                            "turn": 1,
+                            "reason": { "kind": "interrupted" }
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "interrupted_native_children": ["ds-child-b3-pos"],
+                    "sub_agents": [{
+                        "id": "ds-child-b3-pos",
+                        "provider_native": true,
+                        "name": "subagent ds",
+                        "status": "idle"
+                    }]
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.362",
+            scenario: "native_subagent",
+            expected_observed: &[
+                "subagents.child_appears_at_start",
+                "subagents.child_name_or_type",
+                "subagents.child_task_description",
+                "subagents.child_model",
+                "subagents.child_effort",
+            ],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004103",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Spawn described child."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004103",
+                    "agent_id": "child-b5",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "subagent_statusline",
+                        "payload": {
+                            "columns": 80,
+                            "tasks": [{
+                                "id": "child-b5",
+                                "agentType": "Explore",
+                                "model": "claude-haiku-4-5",
+                                "effort": "medium",
+                                "description": "Audit store lifecycle parity",
+                                "startTime": "2026-10-09T12:00:00.5Z"
+                            }]
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "sub_agents": [{
+                        "id": "child-b5",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "description": "Audit store lifecycle parity",
+                        "model": "claude-haiku-4-5",
+                        "effort": "medium",
+                        "status": "running",
+                        "phase": "reasoning"
+                    }]
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.364",
+            scenario: "native_subagent",
+            expected_observed: &[
+                "subagents.child_appears_at_start",
+                "subagents.child_name_or_type",
+                "subagents.child_task_description",
+                "subagents.child_model",
+                "subagents.child_effort",
+                "subagents.child_own_tokens",
+                "subagents.child_dollar_cost",
+                "subagents.heading_count_and_cost",
+            ],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000004104.jsonl",
+                        "rows": [{
+                            "type": "user",
+                            "timestamp": "2026-10-09T12:00:00Z",
+                            "message": { "role": "user", "content": "Run two priced children." }
+                        }]
+                    }
+                },
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004104",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000004104.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Run two priced children."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004104",
+                    "agent_id": "child-cost-1",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(600, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004104",
+                    "agent_id": "child-cost-2",
+                    "subagent_type": "Plan",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 800,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000004104/subagents/agent-child-cost-1.jsonl",
+                        "rows": [{
+                            "type": "assistant",
+                            "agentId": "child-cost-1",
+                            "isSidechain": true,
+                            "timestamp": "2026-10-09T12:00:00.8Z",
+                            "requestId": "req_child_cost_1a",
+                            "message": {
+                                "id": "msg_child_cost_1a",
+                                "role": "assistant",
+                                "model": "claude-sonnet-4-6",
+                                "content": [{ "type": "text", "text": "First child turn." }],
+                                "usage": { "input_tokens": 1000, "output_tokens": 200 }
+                            }
+                        }]
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 900,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000004104/subagents/agent-child-cost-2.jsonl",
+                        "rows": [{
+                            "type": "assistant",
+                            "agentId": "child-cost-2",
+                            "isSidechain": true,
+                            "timestamp": "2026-10-09T12:00:00.9Z",
+                            "requestId": "req_child_cost_2a",
+                            "message": {
+                                "id": "msg_child_cost_2a",
+                                "role": "assistant",
+                                "model": "claude-sonnet-4-6",
+                                "content": [{ "type": "text", "text": "Second child turn." }],
+                                "usage": { "input_tokens": 1500, "output_tokens": 300 }
+                            }
+                        }]
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "subagent_statusline",
+                        "payload": {
+                            "columns": 80,
+                            "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000004104.jsonl",
+                            "tasks": [
+                                {
+                                    "id": "child-cost-1",
+                                    "agentType": "Explore",
+                                    "effort": "medium",
+                                    "description": "Audit cost cursor advance",
+                                    "startTime": "2026-10-09T12:00:00.5Z"
+                                },
+                                {
+                                    "id": "child-cost-2",
+                                    "agentType": "Plan",
+                                    "effort": "high",
+                                    "description": "Sum heading spend",
+                                    "startTime": "2026-10-09T12:00:00.6Z"
+                                }
+                            ]
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1400,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000004104/subagents/agent-child-cost-1.jsonl",
+                        "rows": [{
+                            "type": "assistant",
+                            "agentId": "child-cost-1",
+                            "isSidechain": true,
+                            "timestamp": "2026-10-09T12:00:01.4Z",
+                            "requestId": "req_child_cost_1b",
+                            "message": {
+                                "id": "msg_child_cost_1b",
+                                "role": "assistant",
+                                "model": "claude-sonnet-4-6",
+                                "content": [{ "type": "text", "text": "Incremental child turn." }],
+                                "usage": { "input_tokens": 500, "output_tokens": 100 }
+                            }
+                        }]
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1500,
+                    "channel": {
+                        "type": "subagent_statusline",
+                        "payload": {
+                            "columns": 80,
+                            "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000004104.jsonl",
+                            "tasks": [
+                                {
+                                    "id": "child-cost-1",
+                                    "agentType": "Explore",
+                                    "effort": "medium",
+                                    "description": "Audit cost cursor advance",
+                                    "startTime": "2026-10-09T12:00:00.5Z"
+                                },
+                                {
+                                    "id": "child-cost-2",
+                                    "agentType": "Plan",
+                                    "effort": "high",
+                                    "description": "Sum heading spend",
+                                    "startTime": "2026-10-09T12:00:00.6Z"
+                                }
+                            ]
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "subagent_heading": {
+                        "count": 2,
+                        "cost_micro_usd": 18000
+                    },
+                    "sub_agents": [
+                        {
+                            "id": "child-cost-1",
+                            "provider_native": true,
+                            "name": "Explore",
+                            "description": "Audit cost cursor advance",
+                            "model": "claude-sonnet-4-6",
+                            "effort": "medium",
+                            "tokens": { "kind": "window", "count": 500 },
+                            "status": "running",
+                            "phase": "reasoning",
+                            "cost_micro_usd": 9000
+                        },
+                        {
+                            "id": "child-cost-2",
+                            "provider_native": true,
+                            "name": "Plan",
+                            "description": "Sum heading spend",
+                            "model": "claude-sonnet-4-6",
+                            "effort": "high",
+                            "tokens": { "kind": "window", "count": 1500 },
+                            "status": "running",
+                            "phase": "reasoning",
+                            "cost_micro_usd": 9000
+                        }
+                    ]
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.365",
+            scenario: "subagent_turn_dedup",
+            expected_observed: &["subagents.replayed_turn_deduped"],
+            steps: json!([
+                claude_hook(0, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004105",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000004105.jsonl",
+                    "cwd": "/workspace/sample",
+                    "source": "startup"
+                })),
+                claude_hook(100, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004105",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000004105.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Delegate to context-inheriting child."
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 400,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000004105.jsonl",
+                        "rows": [{
+                            "type": "assistant",
+                            "timestamp": "2026-10-09T12:00:00.4Z",
+                            "cwd": "/workspace/sample",
+                            "requestId": "req_parent_dedup",
+                            "message": {
+                                "id": "msg_parent_dedup",
+                                "role": "assistant",
+                                "model": "claude-sonnet-4-6",
+                                "content": [{ "type": "text", "text": "Parent turn." }],
+                                "usage": { "input_tokens": 1000, "output_tokens": 200 }
+                            }
+                        }]
+                    }
+                },
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004105",
+                    "agent_id": "child-dedup",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 800,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000004105/subagents/agent-child-dedup.jsonl",
+                        "rows": [
+                            {
+                                "type": "assistant",
+                                "agentId": "child-dedup",
+                                "isSidechain": true,
+                                "timestamp": "2026-10-09T12:00:00.4Z",
+                                "cwd": "/workspace/sample",
+                                "requestId": "req_parent_dedup",
+                                "message": {
+                                    "id": "msg_parent_dedup",
+                                    "role": "assistant",
+                                    "model": "claude-sonnet-4-6",
+                                    "content": [{ "type": "text", "text": "Parent turn." }],
+                                    "usage": { "input_tokens": 1000, "output_tokens": 200 }
+                                }
+                            },
+                            {
+                                "type": "assistant",
+                                "agentId": "child-dedup",
+                                "isSidechain": true,
+                                "timestamp": "2026-10-09T12:00:00.8Z",
+                                "cwd": "/workspace/sample",
+                                "requestId": "req_child_own",
+                                "message": {
+                                    "id": "msg_child_own",
+                                    "role": "assistant",
+                                    "model": "claude-sonnet-4-6",
+                                    "content": [{ "type": "text", "text": "Child turn." }],
+                                    "usage": { "input_tokens": 500, "output_tokens": 100 }
+                                }
+                            }
+                        ]
+                    }
+                },
+                claude_hook(1000, "SubagentStop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004105",
+                    "agent_id": "child-dedup",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStop"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "subagent_turn_dedup": {
+                        "raw_tokens": 3000,
+                        "raw_usd_micros": 15000,
+                        "raw_child_tokens": 1800,
+                        "raw_child_usd_micros": 9000,
+                        "stats_tokens": 1800,
+                        "stats_usd_micros": 9000,
+                        "stats_child_tokens": 600,
+                        "stats_child_usd_micros": 3000,
+                        "effort_tokens": 1800,
+                        "effort_usd_micros": 9000,
+                        "effort_subagent_tokens": 600,
+                        "effort_subagent_usd_micros": 3000
+                    }
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.366",
+            scenario: "subagent_turn_dedup",
+            expected_observed: &["subagents.replayed_turn_deduped"],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000004199.jsonl",
+                        "rows": [{
+                            "type": "assistant",
+                            "timestamp": "2026-10-09T12:00:00.1Z",
+                            "cwd": "/workspace/sample",
+                            "requestId": "req_unrelated_login_session",
+                            "message": {
+                                "id": "msg_unrelated_login_session",
+                                "role": "assistant",
+                                "model": "claude-sonnet-4-6",
+                                "content": [{ "type": "text", "text": "Unrelated session in same login." }],
+                                "usage": { "input_tokens": 4000, "output_tokens": 1000 }
+                            }
+                        }]
+                    }
+                },
+                claude_hook(0, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004106",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000004106.jsonl",
+                    "cwd": "/workspace/sample",
+                    "source": "startup"
+                })),
+                claude_hook(100, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004106",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000004106.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Unrelated session in same login must not hide real dedup."
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 400,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000004106.jsonl",
+                        "rows": [{
+                            "type": "assistant",
+                            "timestamp": "2026-10-09T12:00:00.4Z",
+                            "cwd": "/workspace/sample",
+                            "requestId": "req_parent_with_unrelated",
+                            "message": {
+                                "id": "msg_parent_with_unrelated",
+                                "role": "assistant",
+                                "model": "claude-sonnet-4-6",
+                                "content": [{ "type": "text", "text": "Parent turn." }],
+                                "usage": { "input_tokens": 1000, "output_tokens": 200 }
+                            }
+                        }]
+                    }
+                },
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004106",
+                    "agent_id": "child-dedup-unrelated",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 800,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000004106/subagents/agent-child-dedup-unrelated.jsonl",
+                        "rows": [
+                            {
+                                "type": "assistant",
+                                "agentId": "child-dedup-unrelated",
+                                "isSidechain": true,
+                                "timestamp": "2026-10-09T12:00:00.4Z",
+                                "cwd": "/workspace/sample",
+                                "requestId": "req_parent_with_unrelated",
+                                "message": {
+                                    "id": "msg_parent_with_unrelated",
+                                    "role": "assistant",
+                                    "model": "claude-sonnet-4-6",
+                                    "content": [{ "type": "text", "text": "Parent turn." }],
+                                    "usage": { "input_tokens": 1000, "output_tokens": 200 }
+                                }
+                            },
+                            {
+                                "type": "assistant",
+                                "agentId": "child-dedup-unrelated",
+                                "isSidechain": true,
+                                "timestamp": "2026-10-09T12:00:00.8Z",
+                                "cwd": "/workspace/sample",
+                                "requestId": "req_child_with_unrelated",
+                                "message": {
+                                    "id": "msg_child_with_unrelated",
+                                    "role": "assistant",
+                                    "model": "claude-sonnet-4-6",
+                                    "content": [{ "type": "text", "text": "Child turn." }],
+                                    "usage": { "input_tokens": 500, "output_tokens": 100 }
+                                }
+                            }
+                        ]
+                    }
+                },
+                claude_hook(1000, "SubagentStop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000004106",
+                    "agent_id": "child-dedup-unrelated",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStop"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "subagent_turn_dedup": {
+                        "raw_tokens": 3000,
+                        "raw_usd_micros": 15000,
+                        "raw_child_tokens": 1800,
+                        "raw_child_usd_micros": 9000,
+                        "stats_tokens": 1800,
+                        "stats_usd_micros": 9000,
+                        "stats_child_tokens": 600,
+                        "stats_child_usd_micros": 3000,
+                        "effort_tokens": 1800,
+                        "effort_usd_micros": 9000,
+                        "effort_subagent_tokens": 600,
+                        "effort_subagent_usd_micros": 3000
+                    }
+                }
+            ]),
+        },
+    ]
+}
+
+#[test]
+fn subagent_witness_kinds_observe_through_fixture_replay() {
+    let dir = TempDir::new().unwrap();
+    let cases = subagent_witness_fixture_cases();
+    for case in &cases {
+        write_fixture_sample(
+            dir.path(),
+            case.adapter,
+            case.version,
+            case.scenario,
+            case.steps.clone(),
+        );
+    }
+
+    let loaded = corpus_from(dir.path()).expect("subagent witness fixture corpus loads");
+    let report = build_report(&loaded).expect("subagent witness fixture corpus replays");
+
+    for case in &cases {
+        let scenario = find_adapter(&report, case.adapter)
+            .versions
+            .iter()
+            .find(|entry| entry.version == case.version)
+            .unwrap_or_else(|| panic!("missing version {} {}", case.adapter, case.version))
+            .scenarios
+            .iter()
+            .find(|entry| entry.scenario == case.scenario)
+            .unwrap_or_else(|| panic!("missing scenario {}", case.scenario));
+        assert!(
+            scenario.unmet.is_empty(),
+            "subagent fixture `{} {} {}` had unmet checkpoints: {:#?}",
+            case.adapter,
+            case.version,
+            case.scenario,
+            scenario.unmet
+        );
+        for &element_id in case.expected_observed {
+            assert!(
+                matches!(
+                    find_outcome(&report, case.adapter, case.version, element_id),
+                    ElementOutcome::Observed { scenario, .. } if *scenario == case.scenario
+                ),
+                "expected `{element_id}` to be observed via `{}` on {} {}, got {:?}",
+                case.scenario,
+                case.adapter,
+                case.version,
+                find_outcome(&report, case.adapter, case.version, element_id)
+            );
+        }
+    }
+}
+
+#[test]
+fn subagent_witness_failing_evidence_leaves_elements_untested() {
+    let claude_hook = |offset_ms: u32, event: &str, payload: Value| {
+        json!({
+            "kind": "input",
+            "offset_ms": offset_ms,
+            "channel": { "type": "hook", "event": event, "payload": payload }
+        })
+    };
+    let codex_hook = |offset_ms: u32, event: &str, payload: Value| {
+        json!({
+            "kind": "input",
+            "offset_ms": offset_ms,
+            "channel": { "type": "hook", "event": event, "payload": payload }
+        })
+    };
+
+    let cases: Vec<(&str, &str, &str, &[&str], Value)> = vec![
+        (
+            "claude",
+            "2.1.351",
+            "native_subagent",
+            &[
+                "subagents.child_appears_at_start",
+                "subagents.child_settles_on_stop",
+                "subagents.child_name_or_type",
+                "subagents.child_model",
+                "subagents.child_effort",
+                "subagents.child_own_tokens",
+                "subagents.child_tool_credit",
+            ],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005001",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "No child spawned."
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "sub_agents": [],
+                    "tool_calls": {},
+                    "child_tool_calls": {}
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.352",
+            "native_subagent",
+            &[
+                "subagents.child_settles_on_stop",
+                "subagents.child_name_or_type",
+                "subagents.child_model",
+                "subagents.child_effort",
+                "subagents.child_own_tokens",
+                "subagents.child_tool_credit",
+            ],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005002",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Minimal untyped child."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005002",
+                    "agent_id": "abcdef12-3456",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "tool_calls": {},
+                    "child_tool_calls": {},
+                    "sub_agents": [{
+                        "id": "abcdef12-3456",
+                        "provider_native": true,
+                        "name": "subagent abcdef12",
+                        "status": "running",
+                        "phase": "reasoning",
+                        "last_activity_offset_ms": 500
+                    }]
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.353",
+            "native_subagent",
+            &["subagents.child_tool_credit"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005003",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Parent runs tool instead of child."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005003",
+                    "agent_id": "child-b18-neg",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(1000, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005003",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Grep"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "tool_calls": { "Grep": 1 },
+                    "child_tool_calls": {},
+                    "sub_agents": [{
+                        "id": "child-b18-neg",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "running",
+                        "phase": "reasoning",
+                        "last_activity_offset_ms": 500
+                    }]
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.351",
+            "child_lifecycle_states",
+            &["subagents.child_lifecycle_states"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005010",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Only four of five states."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005010",
+                    "agent_id": "child-4-of-5",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "sub_agents": [{
+                        "id": "child-4-of-5",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "running",
+                        "phase": "reasoning"
+                    }]
+                },
+                claude_hook(1000, "PermissionRequest", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005010",
+                    "agent_id": "child-4-of-5",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PermissionRequest",
+                    "tool_name": "Bash",
+                    "tool_input": { "command": "ls" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "sub_agents": [{
+                        "id": "child-4-of-5",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "waiting"
+                    }]
+                },
+                claude_hook(1500, "PreCompact", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005010",
+                    "agent_id": "child-4-of-5",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreCompact",
+                    "trigger": "auto"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "sub_agents": [{
+                        "id": "child-4-of-5",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "running",
+                        "phase": "reasoning",
+                        "compacting": true
+                    }]
+                },
+                claude_hook(2000, "SubagentStop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005010",
+                    "agent_id": "child-4-of-5",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStop"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "sub_agents": [{
+                        "id": "child-4-of-5",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "success"
+                    }]
+                }
+            ]),
+        ),
+        (
+            "codex",
+            "0.163.51",
+            "child_stop_outcome",
+            &["subagents.child_stop_outcome"],
+            json!([
+                codex_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000005011",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Only succeeding child."
+                })),
+                codex_hook(500, "SubagentStart", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000005011",
+                    "agent_id": "child-only-ok",
+                    "agent_type": "review",
+                    "cwd": "/workspace/sample"
+                })),
+                codex_hook(1000, "SubagentStop", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000005011",
+                    "agent_id": "child-only-ok",
+                    "agent_type": "review",
+                    "cwd": "/workspace/sample"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "sub_agents": [{
+                        "id": "child-only-ok",
+                        "provider_native": true,
+                        "name": "review",
+                        "status": "success"
+                    }]
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.351",
+            "child_compaction",
+            &[
+                "subagents.child_compacting_isolated",
+                "subagents.child_compaction_count",
+            ],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005020",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Both parent and child compact."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005020",
+                    "agent_id": "child-both-compact",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(1000, "PreCompact", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005020",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreCompact",
+                    "trigger": "auto"
+                })),
+                claude_hook(1500, "PreCompact", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005020",
+                    "agent_id": "child-both-compact",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreCompact",
+                    "trigger": "auto"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "compacting": true,
+                    "sub_agents": [{
+                        "id": "child-both-compact",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "running",
+                        "phase": "reasoning",
+                        "compacting": true,
+                        "compaction_count": 0
+                    }]
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.351",
+            "parent_parked_child",
+            &[
+                "subagents.parent_parked_on_child",
+                "subagents.parked_parent_settles",
+            ],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005030",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Normal turn never parks."
+                })),
+                claude_hook(1000, "Stop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005030",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": false,
+                    "last_assistant_message": "Done without parking."
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "success",
+                    "phase": "idle",
+                    "parent_left_parked": false
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.397",
+            "parent_parked_child",
+            &["subagents.parked_parent_settles"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006097",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Park then SessionStart resume."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006097",
+                    "agent_id": "child-bg-resume",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(1000, "Stop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006097",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": false,
+                    "background_tasks": [{
+                        "id": "child-bg-resume",
+                        "type": "agent",
+                        "status": "running",
+                        "description": "Explore"
+                    }]
+                })),
+                claude_hook(2000, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006097",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "resume"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "phase": "idle",
+                    "parent_left_parked": false
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.398",
+            "parent_parked_child",
+            &["subagents.parked_parent_settles"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006098",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Park then SessionStart clear."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006098",
+                    "agent_id": "child-bg-clear",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(1000, "Stop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006098",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": false,
+                    "background_tasks": [{
+                        "id": "child-bg-clear",
+                        "type": "agent",
+                        "status": "running",
+                        "description": "Explore"
+                    }]
+                })),
+                claude_hook(2000, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006098",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "clear"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "phase": "idle",
+                    "parent_left_parked": false
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.400",
+            "parent_parked_child",
+            &["subagents.parked_parent_settles"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006100",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Park then SessionEnd."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006100",
+                    "agent_id": "child-bg-end",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(1000, "Stop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006100",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": false,
+                    "background_tasks": [{
+                        "id": "child-bg-end",
+                        "type": "agent",
+                        "status": "running",
+                        "description": "Explore"
+                    }]
+                })),
+                claude_hook(2000, "SessionEnd", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006100",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionEnd"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "card_present": false
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.401",
+            "parent_parked_child",
+            &["subagents.parked_parent_settles"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006101",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Park then new UserPromptSubmit turn start."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006101",
+                    "agent_id": "child-bg-turn-start",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(1000, "Stop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006101",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": false,
+                    "background_tasks": [{
+                        "id": "child-bg-turn-start",
+                        "type": "agent",
+                        "status": "running",
+                        "description": "Explore"
+                    }]
+                })),
+                claude_hook(2000, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006101",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Start a brand new turn."
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "phase": "reasoning",
+                    "parent_left_parked": false
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.402",
+            "parent_parked_child",
+            &["subagents.parked_parent_settles"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006102",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Park then root AskUserQuestion while child still runs."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006102",
+                    "agent_id": "child-bg-ask-over-park",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(1000, "Stop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006102",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": false,
+                    "background_tasks": [{
+                        "id": "child-bg-ask-over-park",
+                        "type": "agent",
+                        "status": "running",
+                        "description": "Explore"
+                    }]
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "phase": "parked",
+                    "parent_left_parked": false
+                },
+                claude_hook(1500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006102",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "tu-ask-over-park",
+                    "tool_input": {
+                        "questions": [{
+                            "question": "Continue while child runs?",
+                            "options": [{ "label": "Yes" }]
+                        }]
+                    }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "phase": "idle",
+                    "parent_left_parked": false
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.405",
+            "parent_parked_child",
+            &["subagents.parked_parent_settles"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006105",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Park then parent PostToolUse while child still runs."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006105",
+                    "agent_id": "child-bg-tool-still-running",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(1000, "Stop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006105",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": false,
+                    "background_tasks": [{
+                        "id": "child-bg-tool-still-running",
+                        "type": "agent",
+                        "status": "running",
+                        "description": "Explore"
+                    }]
+                })),
+                claude_hook(1500, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006105",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Read",
+                    "tool_use_id": "tu-read-still-running",
+                    "tool_input": { "file_path": "/workspace/sample/README.md" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "phase": "acting",
+                    "parent_left_parked": false
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.406",
+            "parent_parked_child",
+            &["subagents.parked_parent_settles"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006106",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Park then SubagentStop then root AskUserQuestion."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006106",
+                    "agent_id": "child-bg-stop-then-ask",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(1000, "Stop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006106",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": false,
+                    "background_tasks": [{
+                        "id": "child-bg-stop-then-ask",
+                        "type": "agent",
+                        "status": "running",
+                        "description": "Explore"
+                    }]
+                })),
+                claude_hook(1500, "SubagentStop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006106",
+                    "agent_id": "child-bg-stop-then-ask",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStop"
+                })),
+                claude_hook(2000, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006106",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "tu-ask-after-stop",
+                    "tool_input": {
+                        "questions": [{
+                            "question": "Pick next step?",
+                            "options": [{ "label": "Go" }]
+                        }]
+                    }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "phase": "idle",
+                    "parent_left_parked": false
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.407",
+            "parent_parked_child",
+            &["subagents.parked_parent_settles"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006107",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Park on background REPL script then nested repl_ PostToolUse while script runs."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006107",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "REPL",
+                    "tool_use_id": "toolu_repl_b27_neg",
+                    "tool_input": {
+                        "code": "await $`sleep 75`; 'slept'",
+                        "description": "long sleep"
+                    }
+                })),
+                claude_hook(1000, "Stop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006107",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": false,
+                    "background_tasks": [{
+                        "id": "code-b27-neg",
+                        "type": "code",
+                        "status": "running",
+                        "description": "long sleep"
+                    }]
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "phase": "parked",
+                    "parent_left_parked": false
+                },
+                claude_hook(1500, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006107",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Bash",
+                    "tool_use_id": "repl_nested_b27_neg",
+                    "tool_input": { "command": "sleep 75" },
+                    "tool_response": { "stdout": "", "stderr": "", "interrupted": false }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "phase": "acting",
+                    "parent_left_parked": false
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.351",
+            "background_shells",
+            &[
+                "subagents.background_shells_listed",
+                "subagents.background_shell_removed",
+            ],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005040",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "No background shell."
+                })),
+                {
+                    "kind": "checkpoint",
+                    "background_shells": [],
+                    "background_shell_removed_by_report": false
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.352",
+            "background_shells",
+            &["subagents.background_shells_listed"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005041",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Unlabeled background shell."
+                })),
+                claude_hook(500, "Stop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005041",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": false,
+                    "background_tasks": [{
+                        "id": "bg-unlabeled",
+                        "type": "shell",
+                        "status": "running"
+                    }]
+                })),
+                {
+                    "kind": "checkpoint",
+                    "background_shells": [{ "started_at_offset_ms": 500 }],
+                    "background_shell_removed_by_report": false
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.387",
+            "background_shells",
+            &["subagents.background_shell_removed"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006019",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Start shell then resume."
+                })),
+                claude_hook(500, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006019",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Bash",
+                    "tool_input": {
+                        "command": "cargo check",
+                        "description": "Check build"
+                    },
+                    "tool_response": {
+                        "stdout": "",
+                        "stderr": "",
+                        "backgroundTaskId": "bg-shell-b6"
+                    }
+                })),
+                claude_hook(1500, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006019",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "resume"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "background_shells": [],
+                    "background_shell_removed_by_report": false
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.351",
+            "background_script",
+            &["subagents.background_script_shown"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005050",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Short script under threshold."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005050",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "REPL",
+                    "tool_use_id": "toolu_repl_short",
+                    "tool_input": { "description": "quick script" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "offset_ms": 5000,
+                    "shown_scripts": [],
+                    "yielding_scripts": 0
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.352",
+            "background_script",
+            &["subagents.background_script_shown"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005051",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Direct ask does not hold script."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005051",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "REPL",
+                    "tool_use_id": "toolu_repl_direct",
+                    "tool_input": { "description": "index repo" }
+                })),
+                claude_hook(32000, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005051",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_direct_ask",
+                    "tool_input": {
+                        "questions": [{ "question": "Direct ask?" }]
+                    }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "question", "ordinal": 1 },
+                    "shown_scripts": [{
+                        "label": "index repo",
+                        "started_at_offset_ms": 500
+                    }],
+                    "yielding_scripts": 0
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.351",
+            "child_permission",
+            &["asks.child_permission_attributed"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005060",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Child without permission ask."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005060",
+                    "agent_id": "child-a57-neg",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "delegated_wait": { "state": "absent" },
+                    "sub_agents": [{
+                        "id": "child-a57-neg",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "running",
+                        "phase": "reasoning"
+                    }]
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.399",
+            "child_permission",
+            &["asks.child_permission_attributed"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006099",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Child question must not prove child permission."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006099",
+                    "agent_id": "child-a57-question-neg",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(1000, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006099",
+                    "agent_id": "child-a57-question-neg",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_child_question_for_a57_neg",
+                    "tool_input": {
+                        "questions": [{
+                            "question": "Which branch?",
+                            "options": [{ "label": "main" }]
+                        }]
+                    }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "sub_agents": [{
+                        "id": "child-a57-question-neg",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "waiting"
+                    }],
+                    "delegated_wait": {
+                        "state": "present",
+                        "child_id": "child-a57-question-neg",
+                        "handle": "Explore",
+                        "detail": "Which branch?"
+                    },
+                    "listed_asks": [{
+                        "owner": { "scope": "child", "child_id": "child-a57-question-neg" },
+                        "ordinal": 1,
+                        "kind": "question",
+                        "delivery": "blocking",
+                        "detail": "Which branch?"
+                    }]
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.351",
+            "child_question",
+            &["asks.child_question_ask_id"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005070",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Parent asks instead of child."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005070",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_parent_q",
+                    "tool_input": {
+                        "questions": [{ "question": "Parent question?" }]
+                    }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "listed_asks": [{
+                        "ordinal": 1,
+                        "kind": "question",
+                        "delivery": "blocking",
+                        "detail": "Parent question?"
+                    }]
+                }
+            ]),
+        ),
+        (
+            "codex",
+            "0.163.51",
+            "denial_vs_interrupt",
+            &["control.interrupt_confirmed"],
+            json!([
+                codex_hook(0, "SessionStart", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000005080",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "startup"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "turn_interrupted": false
+                }
+            ]),
+        ),
+        (
+            "codex",
+            "0.163.52",
+            "denial_vs_interrupt",
+            &["control.interrupt_confirmed"],
+            json!([
+                codex_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000005081",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Normal turn."
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "turn_interrupted": false
+                },
+                codex_hook(500, "Stop", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000005081",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "last_assistant_message": "Done."
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "success",
+                    "turn_interrupted": false
+                }
+            ]),
+        ),
+        (
+            "codex",
+            "0.163.53",
+            "denial_vs_interrupt",
+            &["control.interrupt_confirmed"],
+            json!([
+                codex_hook(0, "SessionStart", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000005082",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "startup"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "turn_interrupted": false
+                },
+                codex_hook(500, "UserPromptSubmit", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000005082",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Prompt without interrupt."
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "turn_interrupted": false
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.380",
+            "denial_vs_interrupt",
+            &["control.interrupt_confirmed"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006000",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Prompt before resume."
+                })),
+                claude_hook(1000, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006000",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "resume"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "turn_interrupted": false
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.381",
+            "denial_vs_interrupt",
+            &["control.interrupt_confirmed"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006001",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Prompt before clear."
+                })),
+                claude_hook(1000, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006001",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "clear"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "turn_interrupted": false
+                }
+            ]),
+        ),
+        (
+            "grok",
+            "0.3.67",
+            "denial_vs_interrupt",
+            &["control.interrupt_confirmed"],
+            json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "UserPromptSubmit",
+                        "payload": {
+                            "sessionId": "grok-sess-c14-perm-rej",
+                            "cwd": "/workspace/sample",
+                            "prompt": "Run tool then decline permission."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "StopCancelled",
+                        "payload": {
+                            "sessionId": "grok-sess-c14-perm-rej",
+                            "cwd": "/workspace/sample",
+                            "reason": "permission_rejected",
+                            "cancelledBy": "user"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "turn_interrupted": false
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.370",
+            "child_clears_wait",
+            &["subagents.child_clears_parent_wait"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005100",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Wait on parent ask."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005100",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_parent_key",
+                    "tool_input": {
+                        "questions": [{ "question": "Proceed?" }]
+                    }
+                })),
+                claude_hook(800, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005100",
+                    "agent_id": "child-b48-neg",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(1200, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005100",
+                    "agent_id": "child-b48-neg",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Read",
+                    "tool_use_id": "toolu_other_key"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "waiting",
+                    "open_ask": { "state": "present", "kind": "question", "ordinal": 1 },
+                    "open_ask_event": "none",
+                    "sub_agents": [{
+                        "id": "child-b48-neg",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "running",
+                        "phase": "reasoning"
+                    }]
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.382",
+            "child_clears_wait",
+            &["subagents.child_clears_parent_wait"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006007",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Parent clears its own ask."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006007",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_b4_parent_own",
+                    "tool_input": {
+                        "questions": [{ "question": "Proceed?" }]
+                    }
+                })),
+                claude_hook(800, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006007",
+                    "agent_id": "child-b4-parent-clear",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(1200, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006007",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_b4_parent_own",
+                    "tool_response": { "answers": { "Proceed?": "Yes" } }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "retired_other",
+                    "sub_agents": [{
+                        "id": "child-b4-parent-clear",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "running",
+                        "phase": "reasoning"
+                    }]
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.383",
+            "child_clears_wait",
+            &["subagents.child_clears_parent_wait"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006014",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Child asks on its own."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006014",
+                    "agent_id": "child-b4-only",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(800, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006014",
+                    "agent_id": "child-b4-only",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_b4_child_only",
+                    "tool_input": { "questions": [{ "question": "Child proceed?" }] }
+                })),
+                claude_hook(1200, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006014",
+                    "agent_id": "child-b4-only",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": "toolu_b4_child_only"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "open_ask": { "state": "absent" },
+                    "open_ask_event": "none",
+                    "sub_agents": [{
+                        "id": "child-b4-only",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "running",
+                        "phase": "acting"
+                    }]
+                }
+            ]),
+        ),
+        (
+            "codex",
+            "0.163.61",
+            "interrupted_subagent",
+            &["subagents.interrupted_child_stops"],
+            json!([
+                codex_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000005101",
+                    "turn_id": "turn-1",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Spawn codex child."
+                })),
+                codex_hook(500, "SubagentStart", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000005101",
+                    "agent_id": "child-still-running",
+                    "agent_type": "explorer",
+                    "cwd": "/workspace/sample"
+                })),
+                codex_hook(1000, "Interrupt", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000005101",
+                    "turn_id": "turn-1",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Interrupt"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "phase": "idle",
+                    "interrupted_native_children": [],
+                    "sub_agents": [{
+                        "id": "child-still-running",
+                        "provider_native": true,
+                        "name": "explorer",
+                        "status": "running",
+                        "phase": "reasoning"
+                    }]
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.371",
+            "interrupted_subagent",
+            &["subagents.interrupted_child_stops"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005102",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Normal child stop."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005102",
+                    "agent_id": "child-normal-stop",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(1000, "SubagentStop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005102",
+                    "agent_id": "child-normal-stop",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStop"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "interrupted_native_children": [],
+                    "sub_agents": [{
+                        "id": "child-normal-stop",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "success"
+                    }]
+                }
+            ]),
+        ),
+        (
+            "grok",
+            "0.3.61",
+            "interrupted_subagent",
+            &["subagents.interrupted_child_stops"],
+            json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "UserPromptSubmit",
+                        "payload": {
+                            "sessionId": "grok-parent-b3-neg",
+                            "cwd": "/workspace/sample",
+                            "prompt": "Normal grok child stop."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "SubagentStart",
+                        "payload": {
+                            "sessionId": "grok-parent-b3-neg",
+                            "subagentId": "grok-child-b3-neg",
+                            "subagentType": "researcher",
+                            "cwd": "/workspace/sample"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "hook",
+                        "event": "SubagentStop",
+                        "payload": {
+                            "sessionId": "grok-child-b3-neg",
+                            "subagentId": "grok-child-b3-neg",
+                            "subagentType": "researcher",
+                            "cwd": "/workspace/sample"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "interrupted_native_children": [],
+                    "sub_agents": [{
+                        "id": "grok-child-b3-neg",
+                        "provider_native": true,
+                        "name": "researcher",
+                        "status": "success"
+                    }]
+                }
+            ]),
+        ),
+        (
+            "codex",
+            "0.163.62",
+            "interrupted_subagent",
+            &["subagents.interrupted_child_stops"],
+            json!([
+                codex_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000005103",
+                    "turn_id": "turn-1",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "No child spawned."
+                })),
+                codex_hook(500, "Interrupt", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000005103",
+                    "turn_id": "turn-1",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Interrupt"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "interrupted_native_children": [],
+                    "sub_agents": []
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.384",
+            "interrupted_subagent",
+            &["subagents.interrupted_child_stops"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006015",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Child enters waiting."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006015",
+                    "agent_id": "child-waiting-b6",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(1000, "PermissionRequest", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006015",
+                    "agent_id": "child-waiting-b6",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PermissionRequest",
+                    "tool_name": "Bash",
+                    "tool_input": { "command": "ls" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "interrupted_native_children": [],
+                    "sub_agents": [{
+                        "id": "child-waiting-b6",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "waiting"
+                    }]
+                }
+            ]),
+        ),
+        (
+            "codex",
+            "0.163.66",
+            "interrupted_subagent",
+            &["subagents.interrupted_child_stops"],
+            json!([
+                codex_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000006016",
+                    "turn_id": "turn-1",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Turn 1 spawns child."
+                })),
+                codex_hook(500, "SubagentStart", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000006016",
+                    "agent_id": "child-superseded-no-int",
+                    "agent_type": "explorer",
+                    "cwd": "/workspace/sample"
+                })),
+                codex_hook(1500, "UserPromptSubmit", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000006016",
+                    "turn_id": "turn-2",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Turn 2 supersedes child without interrupt."
+                })),
+                {
+                    "kind": "checkpoint",
+                    "interrupted_native_children": [],
+                    "sub_agents": []
+                }
+            ]),
+        ),
+        (
+            "codex",
+            "0.163.67",
+            "interrupted_subagent",
+            &["subagents.interrupted_child_stops"],
+            json!([
+                codex_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000006022",
+                    "turn_id": "turn-1",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Turn 1 spawns child."
+                })),
+                codex_hook(500, "SubagentStart", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000006022",
+                    "agent_id": "child-superseded-after-int",
+                    "agent_type": "explorer",
+                    "cwd": "/workspace/sample"
+                })),
+                codex_hook(1000, "Interrupt", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000006022",
+                    "turn_id": "turn-1",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Interrupt"
+                })),
+                codex_hook(1500, "UserPromptSubmit", json!({
+                    "session_id": "019a0000-0000-7000-8000-000000006022",
+                    "turn_id": "turn-2",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Turn 2 supersedes child."
+                })),
+                {
+                    "kind": "checkpoint",
+                    "interrupted_native_children": [],
+                    "sub_agents": []
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.385",
+            "interrupted_subagent",
+            &["subagents.interrupted_child_stops"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006017",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Child ages out by ghost TTL."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006017",
+                    "agent_id": "child-ghost-ttl",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                claude_hook(10_900_000, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006017",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Read",
+                    "tool_use_id": "toolu_keep_parent_alive",
+                    "tool_input": { "file_path": "/workspace/sample/README.md" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "offset_ms": 11_000_000,
+                    "interrupted_native_children": [],
+                    "sub_agents": []
+                }
+            ]),
+        ),
+        (
+            "copilot",
+            "1.0.83",
+            "interrupted_subagent",
+            &["subagents.interrupted_child_stops"],
+            json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "userPromptSubmitted",
+                        "payload": {
+                            "sessionId": "copilot-parent-b3-normal-reconcile",
+                            "cwd": "/workspace/sample",
+                            "prompt": "Copilot child completes normally then parent postToolUse reconciles."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "session-state/copilot-parent-b3-normal-reconcile/events.jsonl",
+                        "rows": [{
+                            "type": "subagent.started",
+                            "timestamp": "2026-10-09T12:00:00.500Z",
+                            "data": {
+                                "toolCallId": "copilot-child-normal-complete",
+                                "agentName": "explore",
+                                "agentDisplayName": "Explore"
+                            }
+                        }]
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 600,
+                    "channel": {
+                        "type": "hook",
+                        "event": "userPromptSubmitted",
+                        "payload": {
+                            "sessionId": "copilot-child-normal-complete",
+                            "cwd": "/workspace/sample",
+                            "prompt": "Explore the repo."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "session-state/copilot-parent-b3-normal-reconcile/events.jsonl",
+                        "rows": [{
+                            "type": "subagent.completed",
+                            "timestamp": "2026-10-09T12:00:01.000Z",
+                            "data": {
+                                "toolCallId": "copilot-child-normal-complete",
+                                "agentName": "explore",
+                                "agentDisplayName": "Explore",
+                                "model": "claude-sonnet-4-5",
+                                "totalTokens": 1200
+                            }
+                        }]
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "postToolUse",
+                        "payload": {
+                            "sessionId": "copilot-parent-b3-normal-reconcile",
+                            "cwd": "/workspace/sample",
+                            "toolName": "read_file"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "interrupted_native_children": [],
+                    "sub_agents": [{
+                        "id": "copilot-child-normal-complete",
+                        "provider_native": true,
+                        "name": "explore",
+                        "status": "success"
+                    }]
+                }
+            ]),
+        ),
+        (
+            "copilot",
+            "1.0.84",
+            "interrupted_subagent",
+            &["subagents.interrupted_child_stops"],
+            json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "userPromptSubmitted",
+                        "payload": {
+                            "sessionId": "copilot-parent-b3-turn-end-reconcile",
+                            "cwd": "/workspace/sample",
+                            "prompt": "Copilot child completes normally then parent agentStop reconciles."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "session-state/copilot-parent-b3-turn-end-reconcile/events.jsonl",
+                        "rows": [{
+                            "type": "subagent.started",
+                            "timestamp": "2026-10-09T12:00:00.500Z",
+                            "data": {
+                                "toolCallId": "copilot-child-turn-end",
+                                "agentName": "explore",
+                                "agentDisplayName": "Explore"
+                            }
+                        }]
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 600,
+                    "channel": {
+                        "type": "hook",
+                        "event": "userPromptSubmitted",
+                        "payload": {
+                            "sessionId": "copilot-child-turn-end",
+                            "cwd": "/workspace/sample",
+                            "prompt": "Explore the repo."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "session-state/copilot-parent-b3-turn-end-reconcile/events.jsonl",
+                        "rows": [{
+                            "type": "subagent.completed",
+                            "timestamp": "2026-10-09T12:00:01.000Z",
+                            "data": {
+                                "toolCallId": "copilot-child-turn-end",
+                                "agentName": "explore",
+                                "agentDisplayName": "Explore"
+                            }
+                        }]
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "agentStop",
+                        "payload": {
+                            "sessionId": "copilot-parent-b3-turn-end-reconcile",
+                            "cwd": "/workspace/sample"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "interrupted_native_children": [],
+                    "sub_agents": [{
+                        "id": "copilot-child-turn-end",
+                        "provider_native": true,
+                        "name": "explore",
+                        "status": "success"
+                    }]
+                }
+            ]),
+        ),
+        (
+            "grok",
+            "0.3.62",
+            "interrupted_subagent",
+            &["subagents.interrupted_child_stops"],
+            json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "UserPromptSubmit",
+                        "payload": {
+                            "sessionId": "grok-parent-b3-normal-then-cancel",
+                            "cwd": "/workspace/sample",
+                            "prompt": "Grok child stops with end_turn before parent StopCancelled."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "SubagentStart",
+                        "payload": {
+                            "sessionId": "grok-parent-b3-normal-then-cancel",
+                            "subagentId": "grok-child-end-turn",
+                            "subagentType": "researcher",
+                            "cwd": "/workspace/sample"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "hook",
+                        "event": "Stop",
+                        "payload": {
+                            "sessionId": "grok-child-end-turn",
+                            "subagentType": "researcher",
+                            "reason": "end_turn",
+                            "cwd": "/workspace/sample"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "StopCancelled",
+                        "payload": {
+                            "sessionId": "grok-parent-b3-normal-then-cancel",
+                            "reason": "user_interrupt",
+                            "cancelledBy": "user",
+                            "cwd": "/workspace/sample"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "interrupted_native_children": [],
+                    "sub_agents": [{
+                        "id": "grok-child-end-turn",
+                        "provider_native": true,
+                        "name": "researcher",
+                        "status": "success"
+                    }]
+                }
+            ]),
+        ),
+        (
+            "grok",
+            "0.3.63",
+            "interrupted_subagent",
+            &["subagents.interrupted_child_stops"],
+            json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "UserPromptSubmit",
+                        "payload": {
+                            "sessionId": "grok-parent-b3-runtime-cancel",
+                            "cwd": "/workspace/sample",
+                            "prompt": "Grok child cancelled by runtime no_progress not user_interrupt."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "SubagentStart",
+                        "payload": {
+                            "sessionId": "grok-parent-b3-runtime-cancel",
+                            "subagentId": "grok-child-no-progress",
+                            "subagentType": "researcher",
+                            "cwd": "/workspace/sample"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "hook",
+                        "event": "StopCancelled",
+                        "payload": {
+                            "sessionId": "grok-child-no-progress",
+                            "subagentType": "researcher",
+                            "reason": "no_progress",
+                            "cancelledBy": "runtime",
+                            "cwd": "/workspace/sample"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "interrupted_native_children": [],
+                    "sub_agents": [{
+                        "id": "grok-child-no-progress",
+                        "provider_native": true,
+                        "name": "researcher",
+                        "status": "failed"
+                    }]
+                }
+            ]),
+        ),
+        (
+            "grok",
+            "0.3.65",
+            "interrupted_subagent",
+            &["subagents.interrupted_child_stops"],
+            json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "UserPromptSubmit",
+                        "payload": {
+                            "sessionId": "grok-parent-b3-no-type",
+                            "cwd": "/workspace/sample",
+                            "prompt": "Grok child StopCancelled omitting subagentType with reason no_progress."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "SubagentStart",
+                        "payload": {
+                            "sessionId": "grok-parent-b3-no-type",
+                            "subagentId": "grok-child-no-type",
+                            "subagentType": "researcher",
+                            "cwd": "/workspace/sample"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "hook",
+                        "event": "StopCancelled",
+                        "payload": {
+                            "sessionId": "grok-child-no-type",
+                            "reason": "no_progress",
+                            "cancelledBy": "runtime",
+                            "cwd": "/workspace/sample"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "interrupted_native_children": [],
+                    "sub_agents": [{
+                        "id": "grok-child-no-type",
+                        "provider_native": true,
+                        "name": "researcher",
+                        "status": "idle"
+                    }]
+                }
+            ]),
+        ),
+        (
+            "deepseek",
+            "0.2.2",
+            "interrupted_subagent",
+            &["subagents.interrupted_child_stops"],
+            json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "turn_start",
+                        "payload": {
+                            "session_id": "ds-parent-b3-unknown",
+                            "cwd": "/workspace/sample",
+                            "turn": 1,
+                            "prompt": "DeepSeek child turn_end with unknown reason kind."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "subagent_start",
+                        "payload": {
+                            "session_id": "ds-parent-b3-unknown",
+                            "parent_session_id": "ds-parent-b3-unknown",
+                            "child_id": "ds-child-b3-unknown",
+                            "cwd": "/workspace/sample"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "hook",
+                        "event": "turn_end",
+                        "payload": {
+                            "session_id": "ds-child-b3-unknown",
+                            "cwd": "/workspace/sample",
+                            "turn": 1,
+                            "reason": { "kind": "unrecognized_future_reason" }
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "interrupted_native_children": [],
+                    "sub_agents": [{
+                        "id": "ds-child-b3-unknown",
+                        "provider_native": true,
+                        "name": "subagent ds",
+                        "status": "idle"
+                    }]
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.372",
+            "native_subagent",
+            &["subagents.child_task_description"],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005104",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Undescribed child."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000005104",
+                    "agent_id": "child-b5-neg",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "sub_agents": [{
+                        "id": "child-b5-neg",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "running",
+                        "phase": "reasoning"
+                    }]
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.390",
+            "native_subagent",
+            &[
+                "subagents.child_dollar_cost",
+                "subagents.heading_count_and_cost",
+            ],
+            json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006020",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Child with no transcript."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006020",
+                    "agent_id": "child-no-cost",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "subagent_statusline",
+                        "payload": {
+                            "columns": 80,
+                            "tasks": [{
+                                "id": "child-no-cost",
+                                "agentType": "Explore",
+                                "description": "No transcript path",
+                                "startTime": "2026-10-09T12:00:00.5Z"
+                            }]
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "subagent_heading": { "count": 1 },
+                    "sub_agents": [{
+                        "id": "child-no-cost",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "running",
+                        "phase": "reasoning"
+                    }]
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.391",
+            "native_subagent",
+            &[
+                "subagents.child_dollar_cost",
+                "subagents.heading_count_and_cost",
+            ],
+            json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000006021.jsonl",
+                        "rows": [{
+                            "type": "user",
+                            "timestamp": "2026-10-09T12:00:00Z",
+                            "message": { "role": "user", "content": "Unpriced child." }
+                        }]
+                    }
+                },
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006021",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000006021.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Unpriced child."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006021",
+                    "agent_id": "child-unpriced",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 800,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000006021/subagents/agent-child-unpriced.jsonl",
+                        "rows": [{
+                            "type": "assistant",
+                            "agentId": "child-unpriced",
+                            "isSidechain": true,
+                            "timestamp": "2026-10-09T12:00:00.8Z",
+                            "requestId": "req_unpriced_child",
+                            "message": {
+                                "id": "msg_unpriced_child",
+                                "role": "assistant",
+                                "model": "unpriced-test-model",
+                                "content": [{ "type": "text", "text": "Unpriced reply." }],
+                                "usage": { "input_tokens": 1000, "output_tokens": 200 }
+                            }
+                        }]
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "subagent_statusline",
+                        "payload": {
+                            "columns": 80,
+                            "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000006021.jsonl",
+                            "tasks": [{
+                                "id": "child-unpriced",
+                                "agentType": "Explore",
+                                "description": "Unpriced model",
+                                "startTime": "2026-10-09T12:00:00.5Z"
+                            }]
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "subagent_heading": { "count": 1 },
+                    "sub_agents": [{
+                        "id": "child-unpriced",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "model": "unpriced-test-model",
+                        "status": "running",
+                        "phase": "reasoning"
+                    }]
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.392",
+            "native_subagent",
+            &[
+                "subagents.child_dollar_cost",
+                "subagents.heading_count_and_cost",
+            ],
+            json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000006022.jsonl",
+                        "rows": [{
+                            "type": "user",
+                            "timestamp": "2026-10-09T12:00:00Z",
+                            "message": { "role": "user", "content": "Zero-cost child." }
+                        }]
+                    }
+                },
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006022",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000006022.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Zero-cost child."
+                })),
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006022",
+                    "agent_id": "child-zero-cost",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 800,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000006022/subagents/agent-child-zero-cost.jsonl",
+                        "rows": [{
+                            "type": "user",
+                            "agentId": "child-zero-cost",
+                            "isSidechain": true,
+                            "timestamp": "2026-10-09T12:00:00.8Z",
+                            "message": { "role": "user", "content": "Prompt only, no assistant usage." }
+                        }]
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "subagent_statusline",
+                        "payload": {
+                            "columns": 80,
+                            "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000006022.jsonl",
+                            "tasks": [{
+                                "id": "child-zero-cost",
+                                "agentType": "Explore",
+                                "description": "Zero usage",
+                                "startTime": "2026-10-09T12:00:00.5Z"
+                            }]
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "subagent_heading": { "count": 1, "cost_micro_usd": 0 },
+                    "sub_agents": [{
+                        "id": "child-zero-cost",
+                        "provider_native": true,
+                        "name": "Explore",
+                        "status": "running",
+                        "phase": "reasoning",
+                        "cost_micro_usd": 0
+                    }]
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.393",
+            "subagent_turn_dedup",
+            &["subagents.replayed_turn_deduped"],
+            json!([
+                claude_hook(0, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006023",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000006023.jsonl",
+                    "cwd": "/workspace/sample",
+                    "source": "startup"
+                })),
+                claude_hook(100, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006023",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000006023.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Double-counted replay."
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 400,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000006023.jsonl",
+                        "rows": [{
+                            "type": "assistant",
+                            "timestamp": "2026-10-09T12:00:00.4Z",
+                            "cwd": "/workspace/sample",
+                            "requestId": "req_parent_nodup",
+                            "message": {
+                                "id": "msg_parent_nodup",
+                                "role": "assistant",
+                                "model": "claude-sonnet-4-6",
+                                "content": [{ "type": "text", "text": "Parent turn." }],
+                                "usage": { "input_tokens": 1000, "output_tokens": 200 }
+                            }
+                        }]
+                    }
+                },
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006023",
+                    "agent_id": "child-nodup",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 800,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000006023/subagents/agent-child-nodup.jsonl",
+                        "rows": [
+                            {
+                                "type": "assistant",
+                                "agentId": "child-nodup",
+                                "isSidechain": true,
+                                "timestamp": "2026-10-09T12:00:00.4Z",
+                                "cwd": "/workspace/sample",
+                                "requestId": "req_replayed_unmatched",
+                                "message": {
+                                    "id": "msg_replayed_unmatched",
+                                    "role": "assistant",
+                                    "model": "claude-sonnet-4-6",
+                                    "content": [{ "type": "text", "text": "Parent turn." }],
+                                    "usage": { "input_tokens": 1000, "output_tokens": 200 }
+                                }
+                            },
+                            {
+                                "type": "assistant",
+                                "agentId": "child-nodup",
+                                "isSidechain": true,
+                                "timestamp": "2026-10-09T12:00:00.8Z",
+                                "cwd": "/workspace/sample",
+                                "requestId": "req_child_nodup_own",
+                                "message": {
+                                    "id": "msg_child_nodup_own",
+                                    "role": "assistant",
+                                    "model": "claude-sonnet-4-6",
+                                    "content": [{ "type": "text", "text": "Child turn." }],
+                                    "usage": { "input_tokens": 500, "output_tokens": 100 }
+                                }
+                            }
+                        ]
+                    }
+                },
+                claude_hook(1000, "SubagentStop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006023",
+                    "agent_id": "child-nodup",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStop"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "subagent_turn_dedup": {
+                        "raw_tokens": 3000,
+                        "raw_usd_micros": 15000,
+                        "raw_child_tokens": 1800,
+                        "raw_child_usd_micros": 9000,
+                        "stats_tokens": 3000,
+                        "stats_usd_micros": 15000,
+                        "stats_child_tokens": 1800,
+                        "stats_child_usd_micros": 9000,
+                        "effort_tokens": 3000,
+                        "effort_usd_micros": 15000,
+                        "effort_subagent_tokens": 1800,
+                        "effort_subagent_usd_micros": 9000
+                    }
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.394",
+            "subagent_turn_dedup",
+            &["subagents.replayed_turn_deduped"],
+            json!([
+                claude_hook(0, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006024",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000006024.jsonl",
+                    "cwd": "/workspace/sample",
+                    "source": "startup"
+                })),
+                claude_hook(100, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006024",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000006024.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Unpriced replay dedup."
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 400,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000006024.jsonl",
+                        "rows": [{
+                            "type": "assistant",
+                            "timestamp": "2026-10-09T12:00:00.4Z",
+                            "cwd": "/workspace/sample",
+                            "requestId": "req_parent_unpriced",
+                            "message": {
+                                "id": "msg_parent_unpriced",
+                                "role": "assistant",
+                                "model": "unpriced-test-model",
+                                "content": [{ "type": "text", "text": "Parent turn." }],
+                                "usage": { "input_tokens": 1000, "output_tokens": 200 }
+                            }
+                        }]
+                    }
+                },
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006024",
+                    "agent_id": "child-unpriced-dedup",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 800,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000006024/subagents/agent-child-unpriced-dedup.jsonl",
+                        "rows": [
+                            {
+                                "type": "assistant",
+                                "agentId": "child-unpriced-dedup",
+                                "isSidechain": true,
+                                "timestamp": "2026-10-09T12:00:00.4Z",
+                                "cwd": "/workspace/sample",
+                                "requestId": "req_parent_unpriced",
+                                "message": {
+                                    "id": "msg_parent_unpriced",
+                                    "role": "assistant",
+                                    "model": "unpriced-test-model",
+                                    "content": [{ "type": "text", "text": "Parent turn." }],
+                                    "usage": { "input_tokens": 1000, "output_tokens": 200 }
+                                }
+                            },
+                            {
+                                "type": "assistant",
+                                "agentId": "child-unpriced-dedup",
+                                "isSidechain": true,
+                                "timestamp": "2026-10-09T12:00:00.8Z",
+                                "cwd": "/workspace/sample",
+                                "requestId": "req_child_unpriced_own",
+                                "message": {
+                                    "id": "msg_child_unpriced_own",
+                                    "role": "assistant",
+                                    "model": "unpriced-test-model",
+                                    "content": [{ "type": "text", "text": "Child turn." }],
+                                    "usage": { "input_tokens": 500, "output_tokens": 100 }
+                                }
+                            }
+                        ]
+                    }
+                },
+                claude_hook(1000, "SubagentStop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006024",
+                    "agent_id": "child-unpriced-dedup",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStop"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "subagent_turn_dedup": {
+                        "raw_tokens": 3000,
+                        "raw_usd_micros": 0,
+                        "raw_child_tokens": 1800,
+                        "raw_child_usd_micros": 0,
+                        "stats_tokens": 1800,
+                        "stats_usd_micros": 0,
+                        "stats_child_tokens": 600,
+                        "stats_child_usd_micros": 0,
+                        "effort_tokens": 1800,
+                        "effort_usd_micros": 0,
+                        "effort_subagent_tokens": 600,
+                        "effort_subagent_usd_micros": 0
+                    }
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.395",
+            "subagent_turn_dedup",
+            &["subagents.replayed_turn_deduped"],
+            json!([
+                claude_hook(0, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006095",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000006095.jsonl",
+                    "cwd": "/workspace/sample",
+                    "source": "startup"
+                })),
+                claude_hook(100, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006095",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000006095.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Two-block child message with no parent turn replayed."
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 400,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000006095.jsonl",
+                        "rows": [{
+                            "type": "assistant",
+                            "timestamp": "2026-10-09T12:00:00.4Z",
+                            "cwd": "/workspace/sample",
+                            "requestId": "req_parent_twoblock",
+                            "message": {
+                                "id": "msg_parent_twoblock",
+                                "role": "assistant",
+                                "model": "claude-sonnet-4-6",
+                                "content": [{ "type": "text", "text": "Parent turn." }],
+                                "usage": { "input_tokens": 1000, "output_tokens": 200 }
+                            }
+                        }]
+                    }
+                },
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006095",
+                    "agent_id": "child-twoblock",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 800,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000006095/subagents/agent-child-twoblock.jsonl",
+                        "rows": [
+                            {
+                                "type": "assistant",
+                                "agentId": "child-twoblock",
+                                "isSidechain": true,
+                                "timestamp": "2026-10-09T12:00:00.7Z",
+                                "cwd": "/workspace/sample",
+                                "requestId": "req_child_twoblock",
+                                "message": {
+                                    "id": "msg_child_twoblock",
+                                    "role": "assistant",
+                                    "model": "claude-sonnet-4-6",
+                                    "content": [{ "type": "thinking", "thinking": "Inspecting." }],
+                                    "usage": { "input_tokens": 500, "output_tokens": 100 }
+                                }
+                            },
+                            {
+                                "type": "assistant",
+                                "agentId": "child-twoblock",
+                                "isSidechain": true,
+                                "timestamp": "2026-10-09T12:00:00.8Z",
+                                "cwd": "/workspace/sample",
+                                "requestId": "req_child_twoblock",
+                                "message": {
+                                    "id": "msg_child_twoblock",
+                                    "role": "assistant",
+                                    "model": "claude-sonnet-4-6",
+                                    "content": [{ "type": "text", "text": "Child answer." }],
+                                    "usage": { "input_tokens": 500, "output_tokens": 100 }
+                                }
+                            }
+                        ]
+                    }
+                },
+                claude_hook(1000, "SubagentStop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006095",
+                    "agent_id": "child-twoblock",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStop"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "subagent_turn_dedup": {
+                        "raw_tokens": 1800,
+                        "raw_usd_micros": 9000,
+                        "raw_child_tokens": 600,
+                        "raw_child_usd_micros": 3000,
+                        "stats_tokens": 1800,
+                        "stats_usd_micros": 9000,
+                        "stats_child_tokens": 600,
+                        "stats_child_usd_micros": 3000,
+                        "effort_tokens": 1800,
+                        "effort_usd_micros": 9000,
+                        "effort_subagent_tokens": 600,
+                        "effort_subagent_usd_micros": 3000
+                    }
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.396",
+            "subagent_turn_dedup",
+            &["subagents.replayed_turn_deduped"],
+            json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000006099.jsonl",
+                        "rows": [
+                            {
+                                "type": "assistant",
+                                "timestamp": "2026-10-09T12:00:00.1Z",
+                                "cwd": "/workspace/sample",
+                                "requestId": "req_unrelated_dup",
+                                "message": {
+                                    "id": "msg_unrelated_dup",
+                                    "role": "assistant",
+                                    "model": "claude-sonnet-4-6",
+                                    "content": [{ "type": "text", "text": "Unrelated dup 1." }],
+                                    "usage": { "input_tokens": 1000, "output_tokens": 200 }
+                                }
+                            },
+                            {
+                                "type": "assistant",
+                                "isSidechain": true,
+                                "timestamp": "2026-10-09T12:00:00.1Z",
+                                "cwd": "/workspace/sample",
+                                "requestId": "req_unrelated_dup",
+                                "message": {
+                                    "id": "msg_unrelated_dup",
+                                    "role": "assistant",
+                                    "model": "claude-sonnet-4-6",
+                                    "content": [{ "type": "text", "text": "Unrelated dup 2." }],
+                                    "usage": { "input_tokens": 1000, "output_tokens": 200 }
+                                }
+                            }
+                        ]
+                    }
+                },
+                claude_hook(0, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006096",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000006096.jsonl",
+                    "cwd": "/workspace/sample",
+                    "source": "startup"
+                })),
+                claude_hook(100, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006096",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000006096.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Unrelated session duplicate must not fake dedup on this session."
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 400,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000006096.jsonl",
+                        "rows": [{
+                            "type": "assistant",
+                            "timestamp": "2026-10-09T12:00:00.4Z",
+                            "cwd": "/workspace/sample",
+                            "requestId": "req_parent_no_replay_with_unrelated",
+                            "message": {
+                                "id": "msg_parent_no_replay_with_unrelated",
+                                "role": "assistant",
+                                "model": "claude-sonnet-4-6",
+                                "content": [{ "type": "text", "text": "Parent turn." }],
+                                "usage": { "input_tokens": 1000, "output_tokens": 200 }
+                            }
+                        }]
+                    }
+                },
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006096",
+                    "agent_id": "child-no-replay-unrelated",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 800,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000006096/subagents/agent-child-no-replay-unrelated.jsonl",
+                        "rows": [{
+                            "type": "assistant",
+                            "agentId": "child-no-replay-unrelated",
+                            "isSidechain": true,
+                            "timestamp": "2026-10-09T12:00:00.8Z",
+                            "cwd": "/workspace/sample",
+                            "requestId": "req_child_no_replay_unrelated",
+                            "message": {
+                                "id": "msg_child_no_replay_unrelated",
+                                "role": "assistant",
+                                "model": "claude-sonnet-4-6",
+                                "content": [{ "type": "text", "text": "Child own turn." }],
+                                "usage": { "input_tokens": 500, "output_tokens": 100 }
+                            }
+                        }]
+                    }
+                },
+                claude_hook(1000, "SubagentStop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006096",
+                    "agent_id": "child-no-replay-unrelated",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStop"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "subagent_turn_dedup": {
+                        "raw_tokens": 1800,
+                        "raw_usd_micros": 9000,
+                        "raw_child_tokens": 600,
+                        "raw_child_usd_micros": 3000,
+                        "stats_tokens": 1800,
+                        "stats_usd_micros": 9000,
+                        "stats_child_tokens": 600,
+                        "stats_child_usd_micros": 3000,
+                        "effort_tokens": 1800,
+                        "effort_usd_micros": 9000,
+                        "effort_subagent_tokens": 600,
+                        "effort_subagent_usd_micros": 3000
+                    }
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.403",
+            "subagent_turn_dedup",
+            &["subagents.replayed_turn_deduped"],
+            json!([
+                claude_hook(0, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006103",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000006103.jsonl",
+                    "cwd": "/workspace/sample",
+                    "source": "startup"
+                })),
+                claude_hook(100, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006103",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000006103.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Child message written both inline as sidechain and in companion file."
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 400,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000006103.jsonl",
+                        "rows": [
+                            {
+                                "type": "assistant",
+                                "timestamp": "2026-10-09T12:00:00.4Z",
+                                "cwd": "/workspace/sample",
+                                "requestId": "req_parent_a1_inline",
+                                "message": {
+                                    "id": "msg_parent_a1_inline",
+                                    "role": "assistant",
+                                    "model": "claude-sonnet-4-6",
+                                    "content": [{ "type": "text", "text": "Parent turn." }],
+                                    "usage": { "input_tokens": 1000, "output_tokens": 200 }
+                                }
+                            },
+                            {
+                                "type": "assistant",
+                                "isSidechain": true,
+                                "timestamp": "2026-10-09T12:00:00.8Z",
+                                "cwd": "/workspace/sample",
+                                "requestId": "req_child_a1_inline_dup",
+                                "message": {
+                                    "id": "msg_child_a1_inline_dup",
+                                    "role": "assistant",
+                                    "model": "claude-sonnet-4-6",
+                                    "content": [{ "type": "text", "text": "Child inline copy." }],
+                                    "usage": { "input_tokens": 500, "output_tokens": 100 }
+                                }
+                            }
+                        ]
+                    }
+                },
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006103",
+                    "agent_id": "child-a1-inline",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 800,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000006103/subagents/agent-child-a1-inline.jsonl",
+                        "rows": [{
+                            "type": "assistant",
+                            "agentId": "child-a1-inline",
+                            "isSidechain": true,
+                            "timestamp": "2026-10-09T12:00:00.8Z",
+                            "cwd": "/workspace/sample",
+                            "requestId": "req_child_a1_inline_dup",
+                            "message": {
+                                "id": "msg_child_a1_inline_dup",
+                                "role": "assistant",
+                                "model": "claude-sonnet-4-6",
+                                "content": [{ "type": "text", "text": "Child companion copy." }],
+                                "usage": { "input_tokens": 500, "output_tokens": 100 }
+                            }
+                        }]
+                    }
+                },
+                claude_hook(1000, "SubagentStop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006103",
+                    "agent_id": "child-a1-inline",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStop"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "subagent_turn_dedup": {
+                        "raw_tokens": 1800,
+                        "raw_usd_micros": 9000,
+                        "raw_child_tokens": 600,
+                        "raw_child_usd_micros": 3000,
+                        "stats_tokens": 1800,
+                        "stats_usd_micros": 9000,
+                        "stats_child_tokens": 600,
+                        "stats_child_usd_micros": 3000,
+                        "effort_tokens": 1800,
+                        "effort_usd_micros": 9000,
+                        "effort_subagent_tokens": 0,
+                        "effort_subagent_usd_micros": 0
+                    }
+                }
+            ]),
+        ),
+        (
+            "claude",
+            "2.1.404",
+            "subagent_turn_dedup",
+            &["subagents.replayed_turn_deduped"],
+            json!([
+                claude_hook(0, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006104",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000006104.jsonl",
+                    "cwd": "/workspace/sample",
+                    "source": "startup"
+                })),
+                claude_hook(100, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006104",
+                    "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000006104.jsonl",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Child message duplicated across two companion files."
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 400,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000006104.jsonl",
+                        "rows": [{
+                            "type": "assistant",
+                            "timestamp": "2026-10-09T12:00:00.4Z",
+                            "cwd": "/workspace/sample",
+                            "requestId": "req_parent_a1_twofiles",
+                            "message": {
+                                "id": "msg_parent_a1_twofiles",
+                                "role": "assistant",
+                                "model": "claude-sonnet-4-6",
+                                "content": [{ "type": "text", "text": "Parent turn." }],
+                                "usage": { "input_tokens": 1000, "output_tokens": 200 }
+                            }
+                        }]
+                    }
+                },
+                claude_hook(500, "SubagentStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006104",
+                    "agent_id": "child-a1-first",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStart"
+                })),
+                {
+                    "kind": "input",
+                    "offset_ms": 800,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000006104/subagents/agent-child-a1-first.jsonl",
+                        "rows": [{
+                            "type": "assistant",
+                            "agentId": "child-a1-first",
+                            "isSidechain": true,
+                            "timestamp": "2026-10-09T12:00:00.8Z",
+                            "cwd": "/workspace/sample",
+                            "requestId": "req_child_a1_twofiles_dup",
+                            "message": {
+                                "id": "msg_child_a1_twofiles_dup",
+                                "role": "assistant",
+                                "model": "claude-sonnet-4-6",
+                                "content": [{ "type": "text", "text": "Child companion 1." }],
+                                "usage": { "input_tokens": 500, "output_tokens": 100 }
+                            }
+                        }]
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 900,
+                    "channel": {
+                        "type": "transcript",
+                        "path": "projects/sample/00000000-0000-4000-8000-000000006104/subagents/agent-child-a1-second.jsonl",
+                        "rows": [{
+                            "type": "assistant",
+                            "agentId": "child-a1-second",
+                            "isSidechain": true,
+                            "timestamp": "2026-10-09T12:00:00.8Z",
+                            "cwd": "/workspace/sample",
+                            "requestId": "req_child_a1_twofiles_dup",
+                            "message": {
+                                "id": "msg_child_a1_twofiles_dup",
+                                "role": "assistant",
+                                "model": "claude-sonnet-4-6",
+                                "content": [{ "type": "text", "text": "Child companion 2." }],
+                                "usage": { "input_tokens": 500, "output_tokens": 100 }
+                            }
+                        }]
+                    }
+                },
+                claude_hook(1000, "SubagentStop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000006104",
+                    "agent_id": "child-a1-first",
+                    "subagent_type": "Explore",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SubagentStop"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "subagent_turn_dedup": {
+                        "raw_tokens": 1800,
+                        "raw_usd_micros": 9000,
+                        "raw_child_tokens": 600,
+                        "raw_child_usd_micros": 3000,
+                        "stats_tokens": 1800,
+                        "stats_usd_micros": 9000,
+                        "stats_child_tokens": 600,
+                        "stats_child_usd_micros": 3000,
+                        "effort_tokens": 1800,
+                        "effort_usd_micros": 9000,
+                        "effort_subagent_tokens": 600,
+                        "effort_subagent_usd_micros": 3000
+                    }
+                }
+            ]),
+        ),
+    ];
+
+    let dir = TempDir::new().unwrap();
+    for (adapter, version, scenario, _, steps) in &cases {
+        write_fixture_sample(dir.path(), adapter, version, scenario, steps.clone());
+    }
+    let loaded = corpus_from(dir.path()).expect("failing-evidence subagent corpus loads");
+    let report = build_report(&loaded).expect("failing-evidence subagent corpus replays");
+
+    for (adapter, version, scenario, elements, _) in &cases {
+        let scenario_report = find_adapter(&report, adapter)
+            .versions
+            .iter()
+            .find(|entry| entry.version == *version)
+            .unwrap_or_else(|| panic!("missing version {adapter} {version}"))
+            .scenarios
+            .iter()
+            .find(|entry| entry.scenario == *scenario)
+            .unwrap_or_else(|| panic!("missing scenario {scenario}"));
+        assert!(
+            scenario_report.unmet.is_empty(),
+            "failing-evidence fixture `{adapter} {version} {scenario}` had unmet checkpoints: {:#?}",
+            scenario_report.unmet
+        );
+        for &element_id in *elements {
+            assert_eq!(
+                *find_outcome(&report, adapter, version, element_id),
+                ElementOutcome::Untested,
+                "failing-evidence fixture `{adapter} {version} {scenario}` must leave `{element_id}` untested"
+            );
+        }
+    }
+}
+
+#[test]
+fn subagent_witness_fixtures_are_deterministic_and_stable_under_clock_shift() {
+    let cases = subagent_witness_fixture_cases();
+    let render_for_year = |year: u16| {
+        let dir = TempDir::new().unwrap();
+        let new_date = format!("{year:04}-10-09");
+        let new_slash = format!("{year:04}/10/09");
+        for case in &cases {
+            let mut steps = case.steps.clone();
+            shift_json_date_strings(
+                &mut steps,
+                "2026-10-09",
+                &new_date,
+                "2026/10/09",
+                &new_slash,
+            );
+            let path = dir
+                .path()
+                .join(case.adapter)
+                .join(case.version)
+                .join(format!("{}.json", case.scenario));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let doc = json!({
+                "adapter": case.adapter,
+                "version": case.version,
+                "scenario": case.scenario,
+                "provenance": "synthetic",
+                "citation": "synthetic subagent clock-shift test fixture",
+                "clock_epoch": format!("{new_date}T12:00:00Z"),
+                "workspace": "/workspace/sample",
+                "steps": steps,
+            });
+            fs::write(&path, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+        }
+        let loaded = corpus_from(dir.path()).expect("clock-shifted subagent fixture corpus loads");
+        build_report(&loaded).expect("clock-shifted subagent fixture corpus replays")
+    };
+
+    let baseline = render_for_year(2026);
+    assert_eq!(
+        render_for_year(2026),
+        baseline,
+        "repeated subagent replay must be deterministic"
+    );
+    for year in [2016u16, 2036u16] {
+        assert_eq!(
+            render_for_year(year),
+            baseline,
+            "subagent witness fixtures must replay identically when shifted to {year}"
+        );
+    }
+}
+
+#[test]
+fn lifecycle_clock_normalization_shifts_wall_clock_shell_and_script_stamps() {
+    use crate::agents::lifecycle::LifecycleSignal;
+    use crate::agents::{
+        AgentLifecycleObservation, BackgroundScript, BackgroundScriptReport, BackgroundShell,
+        BackgroundShellReport,
+    };
+    use jiff::Timestamp;
+
+    let wall_before: Timestamp = "2026-12-09T10:00:00Z".parse().unwrap();
+    let wall_stamp: Timestamp = "2026-12-09T10:00:00.5Z".parse().unwrap();
+    let wall_after: Timestamp = "2026-12-09T10:00:01Z".parse().unwrap();
+    let payload_stamp: Timestamp = "2026-10-09T12:00:00.25Z".parse().unwrap();
+    let step_time: Timestamp = "2026-10-09T12:00:05Z".parse().unwrap();
+
+    let mut started_obs =
+        AgentLifecycleObservation::new(None, LifecycleSignal::TurnStarted { turn_id: None });
+    started_obs.background_shells = Some(BackgroundShellReport::Started {
+        shell: BackgroundShell {
+            id: "s1".to_owned(),
+            command: Some("sleep 5".to_owned()),
+            description: None,
+            started_at: wall_stamp,
+        },
+    });
+    started_obs.background_scripts = Some(BackgroundScriptReport::Started {
+        script: BackgroundScript {
+            id: "r1".to_owned(),
+            description: Some("script".to_owned()),
+            started_at: wall_stamp,
+            held_by: None,
+        },
+    });
+    normalize_lifecycle_clocks(&mut started_obs, wall_before, wall_after, step_time);
+    assert_eq!(
+        started_obs.background_shells,
+        Some(BackgroundShellReport::Started {
+            shell: BackgroundShell {
+                id: "s1".to_owned(),
+                command: Some("sleep 5".to_owned()),
+                description: None,
+                started_at: step_time,
+            },
+        })
+    );
+    assert_eq!(
+        started_obs.background_scripts,
+        Some(BackgroundScriptReport::Started {
+            script: BackgroundScript {
+                id: "r1".to_owned(),
+                description: Some("script".to_owned()),
+                started_at: step_time,
+                held_by: None,
+            },
+        })
+    );
+
+    let mut snapshot_obs =
+        AgentLifecycleObservation::new(None, LifecycleSignal::TurnStarted { turn_id: None });
+    snapshot_obs.background_shells = Some(BackgroundShellReport::Snapshot {
+        shells: vec![
+            BackgroundShell {
+                id: "wall".to_owned(),
+                command: None,
+                description: Some("from wall".to_owned()),
+                started_at: wall_stamp,
+            },
+            BackgroundShell {
+                id: "payload".to_owned(),
+                command: None,
+                description: Some("from payload".to_owned()),
+                started_at: payload_stamp,
+            },
+        ],
+    });
+    normalize_lifecycle_clocks(&mut snapshot_obs, wall_before, wall_after, step_time);
+    let Some(BackgroundShellReport::Snapshot { shells }) = snapshot_obs.background_shells else {
+        panic!("expected snapshot report");
+    };
+    assert_eq!(shells[0].started_at, step_time);
+    assert_eq!(shells[1].started_at, payload_stamp);
+}
+
+#[test]
+fn unmet_checkpoint_projected_restores_staged_path_tokens() {
+    let dir = TempDir::new().unwrap();
+    write_fixture_sample(
+        dir.path(),
+        "claude",
+        "2.1.318",
+        "permission_waiting",
+        json!([
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "hook",
+                    "event": "UserPromptSubmit",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000006318",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "UserPromptSubmit",
+                        "prompt": "read {{provider_home}}/p"
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 200,
+                "channel": {
+                    "type": "hook",
+                    "event": "UserPromptSubmit",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000006318",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "UserPromptSubmit",
+                        "prompt": "check {{home}}/.config"
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 350,
+                "channel": {
+                    "type": "hook",
+                    "event": "PostToolUse",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000006318",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "PostToolUse",
+                        "tool_name": "{{workspace}}/bin/check",
+                        "tool_use_id": "toolu_mapkey_ws"
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 400,
+                "channel": {
+                    "type": "hook",
+                    "event": "PostToolUse",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000006318",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "PostToolUse",
+                        "tool_name": "{{provider_home}}/tool",
+                        "tool_use_id": "toolu_mapkey_ph"
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 450,
+                "channel": {
+                    "type": "hook",
+                    "event": "PostToolUse",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000006318",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "PostToolUse",
+                        "tool_name": "{{home}}/.local/bin/tool",
+                        "tool_use_id": "toolu_mapkey_home"
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 500,
+                "channel": {
+                    "type": "hook",
+                    "event": "PermissionRequest",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000006318",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "PermissionRequest",
+                        "tool_name": "Bash",
+                        "tool_input": {
+                            "command": "ls {{workspace}}/src"
+                        }
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "status": "waiting",
+                "listed_asks": [{
+                    "ordinal": 1,
+                    "kind": "permission",
+                    "delivery": "blocking",
+                    "detail": "Bash: mismatch"
+                }]
+            }
+        ]),
+    );
+    let loaded = corpus_from(dir.path()).expect("fixture loads");
+    let replayed = super::replay_sample(&loaded[0].sample).expect("fixture replays");
+    assert_eq!(replayed.unmet.len(), 1);
+    let projected = &replayed.unmet[0].projected;
+    assert_eq!(
+        projected.first_prompt.as_deref(),
+        Some("read {{provider_home}}/p")
+    );
+    assert_eq!(projected.prompt.as_deref(), Some("check {{home}}/.config"));
+    let listed = projected
+        .listed_asks
+        .as_ref()
+        .expect("listed asks projected");
+    assert_eq!(
+        listed[0].detail.as_deref(),
+        Some("Bash: ls {{workspace}}/src")
+    );
+    let calls = projected.tool_calls.as_ref().expect("tool_calls projected");
+    assert_eq!(calls.get("{{workspace}}/bin/check"), Some(&1));
+    assert_eq!(calls.get("{{provider_home}}/tool"), Some(&1));
+    assert_eq!(calls.get("{{home}}/.local/bin/tool"), Some(&1));
 }
