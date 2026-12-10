@@ -107,7 +107,7 @@ Qwen 0.25.1 or newer is required. An older readable version refuses the launch w
 
 RimZ adds no model by default (`default_model: None`). Qwen's `security.auth.selectedType` can route the session to a provider with its own model catalog, so a RimZ default could name a model that provider lacks. A Markdown definition's model preset adds `--model` explicitly.
 
-The `system-prompt-file` preset travels in the environment, never in argv. The exec wrapper sets `QWEN_SYSTEM_MD` to the user's resolved base path when there are no fragments, or to the composed artifact when there are ([fleet.md](../harness/fleet.md#system-prompt-composition)). Qwen reads that file as a verbatim replacement of its base prompt, so prompt contents never enter the process argv. The preset's matcher (`PresetArgMatcher::EnvPathVar`) finds no argv occurrence, so a `--system-prompt` in a profile's `args` is not removed. It reaches Qwen beside `QWEN_SYSTEM_MD`, and the upstream reference does not record which of the two Qwen applies.
+The `system-prompt-file` preset travels in the environment, never in argv. The exec wrapper sets `QWEN_SYSTEM_MD` to the user's resolved base path when there are no fragments, or to the composed artifact when there are ([fleet.md](../harness/fleet.md#system-prompt-composition)). Qwen reads that file as a verbatim replacement of its base prompt, so prompt contents never enter the process argv. The preset's matcher (`PresetArgMatcher::EnvPathVar`) finds no argv occurrence, so a `--system-prompt` passed after `--` is not removed. It reaches Qwen beside `QWEN_SYSTEM_MD`, and the upstream reference does not record which of the two Qwen applies.
 
 ## Context and transcript
 
