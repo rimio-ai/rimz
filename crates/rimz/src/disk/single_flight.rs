@@ -46,20 +46,7 @@ pub(crate) enum Coordination<T> {
 /// drop (the flock also auto-releases when the fd closes or the process exits),
 /// so the producer keeps it alive across its produce-and-write.
 pub(crate) struct ProducerGuard {
-    file: std::fs::File,
-}
-
-impl Drop for ProducerGuard {
-    fn drop(&mut self) {
-        // Best-effort: a failed unlock only defers release to fd close.
-        let _ = self.file.unlock();
-    }
-}
-
-impl std::fmt::Debug for ProducerGuard {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ProducerGuard").finish_non_exhaustive()
-    }
+    _file: super::lock::LockFile,
 }
 
 /// Elect one producer for a refresh window via the advisory lock at
@@ -102,7 +89,9 @@ pub(crate) fn coordinate<T>(
         // miss and acquiring the lock, so re-check before doing the work.
         Ok(()) => match fresh() {
             Some(value) => Coordination::Shared(value),
-            None => Coordination::Produce(ProducerGuard { file }),
+            None => Coordination::Produce(ProducerGuard {
+                _file: super::lock::LockFile(file),
+            }),
         },
         // A peer is producing: poll briefly for its write, then return a typed
         // timeout. Legacy `coalesce` maps that timeout to its local fallback;
