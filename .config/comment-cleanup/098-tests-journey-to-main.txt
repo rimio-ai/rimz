@@ -1,0 +1,11 @@
+crates/rimz/tests/integration/journey
+crates/rimz/tests/integration/list.rs
+crates/rimz/tests/integration/list_pets.rs
+crates/rimz/tests/integration/list_themes.rs
+crates/rimz/tests/integration/loop_kinds.rs
+crates/rimz/tests/integration/loop_list.rs
+crates/rimz/tests/integration/loop_overlap.rs
+crates/rimz/tests/integration/loop_rows.rs
+crates/rimz/tests/integration/loop_schedule.rs
+crates/rimz/tests/integration/lsp.rs
+crates/rimz/tests/integration/main.rs

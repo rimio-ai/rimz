@@ -1,0 +1,16 @@
+crates/rimz/src/cli/asks.rs
+crates/rimz/src/cli/budget.rs
+crates/rimz/src/cli/codex.rs
+crates/rimz/src/cli/complete.rs
+crates/rimz/src/cli/config.rs
+crates/rimz/src/cli/coverage
+crates/rimz/src/cli/coverage.rs
+crates/rimz/src/cli/ctx.rs
+crates/rimz/src/cli/daemon.rs
+crates/rimz/src/cli/events.rs
+crates/rimz/src/cli/first_run
+crates/rimz/src/cli/first_run.rs
+crates/rimz/src/cli/folder_trust.rs
+crates/rimz/src/cli/gc.rs
+crates/rimz/src/cli/gc_tests.rs
+crates/rimz/src/cli/help.rs

@@ -1,0 +1,17 @@
+crates/rimz/src/agents/skills
+crates/rimz/src/agents/skills.rs
+crates/rimz/src/agents/state
+crates/rimz/src/agents/state.rs
+crates/rimz/src/agents/support_catalog
+crates/rimz/src/agents/support_catalog.rs
+crates/rimz/src/agents/support_levels.rs
+crates/rimz/src/agents/support_report
+crates/rimz/src/agents/testkit.rs
+crates/rimz/src/agents/tests
+crates/rimz/src/agents/tools
+crates/rimz/src/agents/tools.rs
+crates/rimz/src/agents/transcript.rs
+crates/rimz/src/agents/transcript_fs.rs
+crates/rimz/src/agents/turns.rs
+crates/rimz/src/agents/version.rs
+crates/rimz/src/agents/yaml_splice.rs

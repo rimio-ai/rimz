@@ -1,0 +1,7 @@
+crates/rimz/src/config/definitions/frontmatter.rs
+crates/rimz/src/config/definitions/inventory.rs
+crates/rimz/src/config/definitions/project.rs
+crates/rimz/src/config/definitions/review
+crates/rimz/src/config/definitions/review.rs
+crates/rimz/src/config/definitions/team.rs
+crates/rimz/src/config/definitions/traits.rs

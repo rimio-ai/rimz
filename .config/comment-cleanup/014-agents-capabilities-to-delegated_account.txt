@@ -1,0 +1,10 @@
+crates/rimz/src/agents/capabilities.rs
+crates/rimz/src/agents/conformance.rs
+crates/rimz/src/agents/context
+crates/rimz/src/agents/context.rs
+crates/rimz/src/agents/credits
+crates/rimz/src/agents/credits.rs
+crates/rimz/src/agents/definition
+crates/rimz/src/agents/definition.rs
+crates/rimz/src/agents/delegated_account
+crates/rimz/src/agents/delegated_account.rs

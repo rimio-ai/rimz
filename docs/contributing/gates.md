@@ -172,9 +172,23 @@ Inside the sandbox every `common::Env` and live `ZellijNamespace` owns narrower 
 
 ## Architectural invariants
 
-`cargo xtask invariants` is a grep-and-shape gate over the tracked tree. Its matches are shallow strings, so it is a cheap trip-wire beside the type system and review, never a substitute for either. It guards boundaries the compiler can't see: hook-stdout decision-channel integrity, sidebar/store import separation, spend-parser and diagnostic-write confinement, built-in support-report confinement to coverage reporting, fsync calls staying in `disk/atomic.rs`, pane-primitive use, the render snapshot clock, the sidebar image-permit mint, [UI-color provenance](../guide/theme.md#color-slots), CLI color-carrier provenance, single-home provider-brand resolution, glyph provenance, vendored presence-plugin freshness, the inline-test size gate, and the deep-journey backend prefix that schedules a test in its live-mux group. The authoritative set is the `ensure_*` list in [xtask/src/invariants.rs](../../xtask/src/invariants.rs). A new boundary lands there as an `ensure_*` check with a self-test. The greps cover Rust and Markdown alike, each `AGENTS.md` included: describe a boundary in prose and leave the banned path unwritten.
+`cargo xtask invariants` is a grep-and-shape gate over the tracked tree. Its matches are shallow strings, so it is a cheap trip-wire beside the type system and review, never a substitute for either. It guards boundaries the compiler can't see: hook-stdout decision-channel integrity, sidebar/store import separation, spend-parser and diagnostic-write confinement, built-in support-report confinement to coverage reporting, fsync calls staying in `disk/atomic.rs`, pane-primitive use, the render snapshot clock, the sidebar image-permit mint, [UI-color provenance](../guide/theme.md#color-slots), CLI color-carrier provenance, single-home provider-brand resolution, glyph provenance, vendored presence-plugin freshness, the inline-test size gate, the deep-journey backend prefix that schedules a test in its live-mux group, and [the comment check](#the-comment-check). The authoritative set is the `ensure_*` list in [xtask/src/invariants.rs](../../xtask/src/invariants.rs). A new boundary lands there as an `ensure_*` check with a self-test. The greps cover Rust and Markdown alike, each `AGENTS.md` included: describe a boundary in prose and leave the banned path unwritten.
 
 A boundary on who may construct a value (a permit, a grant, a proof that a check ran) is held by the compiler before any grep. Give the type a file to itself and keep its field private: a module and every module under it can write a private-field literal, so a type declared in a `mod.rs` can be forged from each child. The `ensure_*` check is then needed only for what the compiler cannot see, the call sites of the named constructor. `ImagePermit` in [pixel/permit.rs](../../crates/rimz/src/sidebar_pane/pixel/permit.rs) is the shape, with `ensure_image_permit_minted_only_by_host` holding its one mint.
+
+### The comment check
+
+The comment check scans tracked `.rs` files under `crates/rimz/src`, `crates/rimz/tests`, `crates/rimz-presence-zellij`, and `xtask`, and rejects every Rust comment outside the kinds [Where knowledge lives](../../AGENTS.md#where-knowledge-lives) permits.
+
+The check reads one file's syntax at a time, not rendered output or the module tree, so it admits some comments the rule does not permit. Review and cleanup judge these by the rule:
+
+- A doc comment on a hidden clap argument, on an `Args` struct used only through `#[command(flatten)]`, or on a schema item `rimz workflow types` leaves out.
+- Any one-line comment beside a production `unwrap`, `expect`, or panic, whatever it says.
+- The same comment in test-only code the check reads as production: a `#[cfg(test)]` statement, and an unmarked helper in a file that only its parent's `#[cfg(test)] mod name;` line makes test-only.
+
+Files covered by `.config/comment-cleanup/` are skipped until cleaned. Each file in that directory lists one repo-relative file or directory prefix per line and nothing else; every line must cover at least one tracked in-scope Rust file, no file may be covered twice, and an empty area file fails the check. An absent or empty directory skips nothing.
+
+The directory only shrinks: an area leaves it when its cleanup deletes its file from `.config/comment-cleanup/`. Storing one file per area lets parallel passes retire neighbouring areas without merge conflicts, whereas two branches deleting adjacent lines of one list file conflict.
 
 ## The conform ratchet
 

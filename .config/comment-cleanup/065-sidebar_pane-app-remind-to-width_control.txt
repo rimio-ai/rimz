@@ -1,0 +1,16 @@
+crates/rimz/src/sidebar_pane/app/remind.rs
+crates/rimz/src/sidebar_pane/app/selection
+crates/rimz/src/sidebar_pane/app/selection.rs
+crates/rimz/src/sidebar_pane/app/socket.rs
+crates/rimz/src/sidebar_pane/app/state
+crates/rimz/src/sidebar_pane/app/state.rs
+crates/rimz/src/sidebar_pane/app/timing.rs
+crates/rimz/src/sidebar_pane/app/tmux_watch.rs
+crates/rimz/src/sidebar_pane/app/transcript_watch
+crates/rimz/src/sidebar_pane/app/transcript_watch.rs
+crates/rimz/src/sidebar_pane/app/view_effects.rs
+crates/rimz/src/sidebar_pane/app/view_state.rs
+crates/rimz/src/sidebar_pane/app/views
+crates/rimz/src/sidebar_pane/app/views.rs
+crates/rimz/src/sidebar_pane/app/width_control
+crates/rimz/src/sidebar_pane/app/width_control.rs

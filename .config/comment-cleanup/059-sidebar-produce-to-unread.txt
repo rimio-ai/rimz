@@ -1,0 +1,9 @@
+crates/rimz/src/sidebar/produce
+crates/rimz/src/sidebar/read_marks.rs
+crates/rimz/src/sidebar/scenario
+crates/rimz/src/sidebar/stall.rs
+crates/rimz/src/sidebar/test_support.rs
+crates/rimz/src/sidebar/tests
+crates/rimz/src/sidebar/timing.rs
+crates/rimz/src/sidebar/unread
+crates/rimz/src/sidebar/unread.rs

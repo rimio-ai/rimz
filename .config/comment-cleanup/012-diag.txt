@@ -1,0 +1,2 @@
+crates/rimz/src/diag
+crates/rimz/src/diag.rs

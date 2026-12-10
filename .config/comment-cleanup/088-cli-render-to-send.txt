@@ -1,0 +1,5 @@
+crates/rimz/src/cli/render
+crates/rimz/src/cli/reset.rs
+crates/rimz/src/cli/room
+crates/rimz/src/cli/select.rs
+crates/rimz/src/cli/send.rs

@@ -1,0 +1,14 @@
+crates/rimz/src/harness/ancestry
+crates/rimz/src/harness/ancestry.rs
+crates/rimz/src/harness/assist_log
+crates/rimz/src/harness/assist_log.rs
+crates/rimz/src/harness/auto_approve
+crates/rimz/src/harness/auto_approve.rs
+crates/rimz/src/harness/auto_continue
+crates/rimz/src/harness/auto_continue.rs
+crates/rimz/src/harness/auto_gc.rs
+crates/rimz/src/harness/auto_redeem
+crates/rimz/src/harness/auto_redeem.rs
+crates/rimz/src/harness/block
+crates/rimz/src/harness/board.rs
+crates/rimz/src/harness/mod.rs

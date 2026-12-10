@@ -1,0 +1,7 @@
+crates/rimz/src/config/definitions/agent.rs
+crates/rimz/src/config/definitions/builtin.rs
+crates/rimz/src/config/definitions/catalog.rs
+crates/rimz/src/config/definitions/contest.rs
+crates/rimz/src/config/definitions/customization.rs
+crates/rimz/src/config/definitions/mod.rs
+crates/rimz/src/config/definitions/tests.rs

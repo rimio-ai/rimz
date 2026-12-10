@@ -1,0 +1,10 @@
+crates/rimz/src/sidebar_pane/app/loop_state
+crates/rimz/src/sidebar_pane/app/loop_state.rs
+crates/rimz/src/sidebar_pane/app/mirror_queue
+crates/rimz/src/sidebar_pane/app/mirror_queue.rs
+crates/rimz/src/sidebar_pane/app/notify.rs
+crates/rimz/src/sidebar_pane/app/paint.rs
+crates/rimz/src/sidebar_pane/app/plane
+crates/rimz/src/sidebar_pane/app/plane.rs
+crates/rimz/src/sidebar_pane/app/play
+crates/rimz/src/sidebar_pane/app/play.rs

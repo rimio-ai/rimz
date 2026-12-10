@@ -1,0 +1,5 @@
+crates/rimz/src/cli/doctor/render
+crates/rimz/src/cli/doctor/render.rs
+crates/rimz/src/cli/doctor/runtime
+crates/rimz/src/cli/doctor/runtime.rs
+crates/rimz/src/cli/doctor/watermark.rs

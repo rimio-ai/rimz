@@ -1,0 +1,16 @@
+crates/rimz/src/lsp/check
+crates/rimz/src/lsp/check.rs
+crates/rimz/src/lsp/history.rs
+crates/rimz/src/lsp/installed.rs
+crates/rimz/src/lsp/invoke
+crates/rimz/src/lsp/invoke.rs
+crates/rimz/src/lsp/memory.rs
+crates/rimz/src/lsp/protocol.rs
+crates/rimz/src/lsp/query
+crates/rimz/src/lsp/query.rs
+crates/rimz/src/lsp/reconcile.rs
+crates/rimz/src/lsp/registry.rs
+crates/rimz/src/lsp/retire.rs
+crates/rimz/src/lsp/server.rs
+crates/rimz/src/lsp/usage
+crates/rimz/src/lsp/usage.rs

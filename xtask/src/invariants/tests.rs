@@ -1893,3 +1893,579 @@ fn support_report_is_confined_to_reporting() {
 
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn comment_check_admits_each_allowed_kind_and_ignores_strings_and_out_of_scope() {
+    let root = temp_repo_root("comments-allowed");
+    let cli = root.join("crates/rimz/src/cli/sample.rs");
+    let show = root.join("crates/rimz/src/cli/agents_cmd/show.rs");
+    let pane = root.join("crates/rimz/src/cli/supervised/pane.rs");
+    let sessions = root.join("crates/rimz/src/sidebar/refresh/sessions.rs");
+    let prod = root.join("crates/rimz/src/sample.rs");
+    let test_file = root.join("crates/rimz/src/sample_tests.rs");
+    let out_of_scope = root.join("crates/rimz/build.rs");
+    let bench_file = root.join("crates/rimz/benches/hot.rs");
+    for path in [
+        &cli,
+        &show,
+        &pane,
+        &sessions,
+        &prod,
+        &test_file,
+        &out_of_scope,
+        &bench_file,
+    ] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    std::fs::write(
+        &cli,
+        concat!(
+            "/// Top-level CLI doc.\n",
+            "#[derive(clap::Parser)]\n",
+            "struct RootCli {\n",
+            "    /// Field help.\n",
+            "    #[arg(long)]\n",
+            "    name: String,\n",
+            "}\n",
+            "/// Args container doc.\n",
+            "#[derive(Debug, Args)]\n",
+            "struct SubArgs {\n",
+            "    /// Flag help.\n",
+            "    #[arg(short)]\n",
+            "    flag: bool,\n",
+            "}\n",
+            "/// Subcommand enum doc.\n",
+            "#[derive(Subcommand)]\n",
+            "enum Cmd {\n",
+            "    /// Variant about.\n",
+            "    Run {\n",
+            "        /// Struct-variant field help.\n",
+            "        #[arg(long)]\n",
+            "        target: String,\n",
+            "    },\n",
+            "    /// Nested subcommand about.\n",
+            "    #[command(subcommand)]\n",
+            "    Nested(SubArgs),\n",
+            "}\n",
+            "#[derive(ValueEnum)]\n",
+            "enum Mode {\n",
+            "    /// Variant value help.\n",
+            "    Fast,\n",
+            "}\n",
+            "/// Combined ValueEnum + JsonSchema container doc.\n",
+            "#[derive(ValueEnum, schemars::JsonSchema)]\n",
+            "enum SchemaMode {\n",
+            "    /// Variant doc.\n",
+            "    Normal,\n",
+            "}\n",
+            "/// JsonSchema container doc.\n",
+            "#[derive(JsonSchema)]\n",
+            "enum Block {\n",
+            "    /// Variant doc.\n",
+            "    Step {\n",
+            "        /// Variant field doc.\n",
+            "        #[arg(skip)]\n",
+            "        id: String,\n",
+            "    },\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+
+    std::fs::write(
+        &prod,
+        concat!(
+            "const URL: &str = \"https://example.com//path\";\n",
+            "const BLOCK: &str = \"/* not a comment */\";\n",
+            "const RAW: &str = r#\"/// not a doc\n/* also not */\"#;\n",
+            "const BRAW: &[u8] = br#\"// not a comment\"#;\n",
+            "const QUOTE: char = '\"';\n",
+            "const ESC: char = '\\'';\n",
+            "#[cfg(test)]\n",
+            "fn test_only() {}\n",
+            "fn demo(items: &[i32], ptr: *const i32) -> i32 {\n",
+            "    // items validated non-empty at entry.\n",
+            "    let first = items.first().unwrap();\n",
+            "    let second = items.last().expect(\"non-empty\"); // validated above\n",
+            "    // chain starts here and ends in unwrap.\n",
+            "    let third = items\n",
+            "        .iter()\n",
+            "        .next()\n",
+            "        .unwrap();\n",
+            "    let fourth = items\n",
+            "        .iter()\n",
+            "        // directly above unwrap call.\n",
+            "        .unwrap();\n",
+            "    let Some(fifth) = items.first() else {\n",
+            "        // let-else unreachable.\n",
+            "        unreachable!(\"checked non-empty\");\n",
+            "    };\n",
+            "    // one-line let-else unreachable.\n",
+            "    let Some(sixth) = items.first() else { unreachable!() };\n",
+            "    // macro holding unwrap.\n",
+            "    let _ = vec![items.first().unwrap()];\n",
+            "    let _ = match *first {\n",
+            "        0 => 1,\n",
+            "        // impossible branch.\n",
+            "        _ => unreachable!(),\n",
+            "    };\n",
+            "    if *second < 0 {\n",
+            "        // guarded invariant.\n",
+            "        panic!(\"negative\");\n",
+            "    }\n",
+            "    // SAFETY: pointer is aligned and valid for this read.\n",
+            "    // Second line of the safety justification.\n",
+            "    let deref = unsafe { *ptr };\n",
+            "    let deref2 = unsafe { *ptr }; // SAFETY: valid pointer.\n",
+            "    #[expect(unsafe_code, reason = \"ptr valid\")]\n",
+            "    // SAFETY: directly above unsafe block.\n",
+            "    unsafe {\n",
+            "        let _ = *ptr;\n",
+            "    }\n",
+            "    *first + *second + *third + *fourth + *fifth + *sixth + deref + deref2\n",
+            "}\n",
+            "// SAFETY: caller guarantees invariants.\n",
+            "#[expect(unsafe_code, reason = \"ffi\")]\n",
+            "unsafe fn raw_op() {}\n",
+            "// SAFETY: foreign ABI matches declarations.\n",
+            "unsafe extern \"C\" {\n",
+            "    fn raw_ext();\n",
+            "}\n",
+            "// SAFETY: allocator contract holds.\n",
+            "#[expect(unsafe_code, reason = \"trait\")]\n",
+            "unsafe impl Send for Holder {}\n",
+            "// SAFETY: marker trait contract.\n",
+            "unsafe trait Marker {}\n",
+            "// SAFETY: static export name matches symbol.\n",
+            "#[cfg(unix)]\n",
+            "#[expect(unsafe_code, reason = \"export\")]\n",
+            "#[unsafe(export_name = \"sym\")]\n",
+            "static SYM: u8 = 0;\n",
+            "struct Holder;\n",
+        ),
+    )
+    .unwrap();
+
+    std::fs::write(
+        &test_file,
+        concat!(
+            "fn fixture(ptr: *const i32) -> i32 {\n",
+            "    // SAFETY: safety notes remain allowed in tests.\n",
+            "    unsafe { *ptr }\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+
+    std::fs::write(
+        &show,
+        concat!(
+            "fn f(backend: &Backend) {\n",
+            "    backend\n",
+            "        // rimz-invariant: explicit-agent-show-capture\n",
+            "        .capture_pane();\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        &pane,
+        concat!(
+            "fn f(backend: &Backend) {\n",
+            "    // rimz-invariant: run-failure-capture\n",
+            "    backend.capture_pane();\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        &sessions,
+        concat!(
+            "fn f(backend: &Backend) {\n",
+            "    // rimz-invariant: codex-turn-death-confirmation\n",
+            "    if let Ok(_) = backend.capture_pane() {}\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+
+    std::fs::write(
+        &out_of_scope,
+        "// out of scope build script\nfn main() {}\n",
+    )
+    .unwrap();
+    std::fs::write(&bench_file, "// out of scope bench\nfn main() {}\n").unwrap();
+
+    let files = [
+        cli,
+        show,
+        pane,
+        sessions,
+        prod,
+        test_file,
+        out_of_scope,
+        bench_file,
+    ];
+    comments::ensure_no_disallowed_comments(&root, &files).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn comment_check_rejects_every_near_miss_and_formats_actionable_failure() {
+    let cases: &[(&str, &str, &str, usize)] = &[
+        (
+            "non_derive_doc",
+            "crates/rimz/src/a.rs",
+            "/// Plain struct doc.\nstruct Plain;\n",
+            1,
+        ),
+        (
+            "non_derive_block_doc",
+            "crates/rimz/src/a.rs",
+            "/** Plain fn doc. */\nfn plain() {}\n",
+            1,
+        ),
+        (
+            "derive_block_doc",
+            "crates/rimz/src/cli/a.rs",
+            "#[derive(Args)]\nstruct A {\n    /** Block field help. */\n    #[arg(long)]\n    verbose: bool,\n}\n",
+            3,
+        ),
+        (
+            "inner_line_doc",
+            "crates/rimz/src/cli/a.rs",
+            "//! Module header.\n#[derive(Args)]\nstruct Cli {}\n",
+            1,
+        ),
+        (
+            "inner_block_doc",
+            "crates/rimz/src/a.rs",
+            "/*! Inner block doc. */\nfn f() {}\n",
+            1,
+        ),
+        (
+            "plain_block_comment",
+            "crates/rimz/src/a.rs",
+            "fn f() { /* note */ let _ = 1; }\n",
+            1,
+        ),
+        (
+            "value_enum_container_doc",
+            "crates/rimz/src/cli/a.rs",
+            "/// Dropped ValueEnum container doc.\n#[derive(ValueEnum)]\nenum Mode { Fast }\n",
+            1,
+        ),
+        (
+            "flatten_field_doc",
+            "crates/rimz/src/cli/a.rs",
+            "#[derive(Args)]\nstruct A {\n    /// Dropped flatten doc.\n    #[command(flatten)]\n    inner: B,\n}\n",
+            3,
+        ),
+        (
+            "subcommand_field_doc",
+            "crates/rimz/src/cli/a.rs",
+            "#[derive(Args)]\nstruct A {\n    /// Dropped subcommand field doc.\n    #[command(subcommand)]\n    cmd: Cmd,\n}\n",
+            3,
+        ),
+        (
+            "skip_field_doc",
+            "crates/rimz/src/cli/a.rs",
+            "#[derive(Args)]\nstruct A {\n    /// Dropped skip doc.\n    #[arg(skip = 1)]\n    hidden: u8,\n}\n",
+            3,
+        ),
+        (
+            "from_global_field_doc",
+            "crates/rimz/src/cli/a.rs",
+            "#[derive(Args)]\nstruct A {\n    /// Dropped from_global doc.\n    #[arg(from_global)]\n    flag: bool,\n}\n",
+            3,
+        ),
+        (
+            "subcommand_flatten_variant_doc",
+            "crates/rimz/src/cli/a.rs",
+            "#[derive(Subcommand)]\nenum Cmd {\n    /// Dropped flatten variant doc.\n    #[command(flatten)]\n    Extra(Other),\n}\n",
+            3,
+        ),
+        (
+            "subcommand_skip_variant_doc",
+            "crates/rimz/src/cli/a.rs",
+            "#[derive(Subcommand)]\nenum Cmd {\n    /// Dropped skip variant doc.\n    #[command(skip)]\n    Hidden,\n}\n",
+            3,
+        ),
+        (
+            "value_enum_skip_variant_doc",
+            "crates/rimz/src/cli/a.rs",
+            "#[derive(ValueEnum)]\nenum Mode {\n    /// Dropped skipped value doc.\n    #[value(skip)]\n    Hidden,\n}\n",
+            3,
+        ),
+        (
+            "two_line_panic_note",
+            "crates/rimz/src/a.rs",
+            "fn f(x: Option<u8>) {\n    // line one\n    // line two\n    let _ = x.unwrap();\n}\n",
+            2,
+        ),
+        (
+            "above_plus_trailing_panic_note",
+            "crates/rimz/src/a.rs",
+            "fn f(x: Option<u8>) {\n    // above\n    let _ = x.unwrap(); // trailing\n}\n",
+            2,
+        ),
+        (
+            "note_beside_test_file_unwrap",
+            "crates/rimz/src/a_tests.rs",
+            "fn t(x: Option<u8>) {\n    // narration\n    let _ = x.unwrap();\n}\n",
+            2,
+        ),
+        (
+            "note_beside_integration_test_unwrap",
+            "crates/rimz/tests/integration/a.rs",
+            "fn t(x: Option<u8>) {\n    // narration\n    let _ = x.unwrap();\n}\n",
+            2,
+        ),
+        (
+            "note_beside_cfg_test_unwrap",
+            "crates/rimz/src/a.rs",
+            "#[cfg(test)]\nmod tests {\n    fn t(x: Option<u8>) {\n        // narration\n        let _ = x.unwrap();\n    }\n}\n",
+            4,
+        ),
+        (
+            "note_beside_test_fn_unwrap",
+            "crates/rimz/src/a.rs",
+            "#[test]\nfn t() {\n    // narration\n    let _ = Some(1).unwrap();\n}\n",
+            3,
+        ),
+        (
+            "note_beside_tokio_test_unwrap",
+            "crates/rimz/src/a.rs",
+            "#[tokio::test]\nasync fn t() {\n    // narration\n    let _ = Some(1).unwrap();\n}\n",
+            3,
+        ),
+        (
+            "note_beside_cfg_test_fn_unwrap",
+            "crates/rimz/src/a.rs",
+            "#[cfg(test)]\nfn helper(x: Option<u8>) {\n    // narration\n    let _ = x.unwrap();\n}\n",
+            3,
+        ),
+        (
+            "note_beside_cfg_test_impl_unwrap",
+            "crates/rimz/src/a.rs",
+            "#[cfg(test)]\nimpl A {\n    fn helper(x: Option<u8>) {\n        // narration\n        let _ = x.unwrap();\n    }\n}\n",
+            4,
+        ),
+        (
+            "note_beside_cfg_test_method_unwrap",
+            "crates/rimz/src/a.rs",
+            "impl A {\n    #[cfg(test)]\n    fn helper(x: Option<u8>) {\n        // narration\n        let _ = x.unwrap();\n    }\n}\n",
+            4,
+        ),
+        (
+            "note_above_no_panic",
+            "crates/rimz/src/a.rs",
+            "fn f(x: Option<u8>) {\n    // narration\n    let _ = x.unwrap_or(0);\n}\n",
+            2,
+        ),
+        (
+            "note_above_string_holding_unwrap",
+            "crates/rimz/src/a.rs",
+            "fn f() {\n    // narration\n    let _ = \"x.unwrap()\";\n}\n",
+            2,
+        ),
+        (
+            "note_above_if_block_with_nested_unwrap",
+            "crates/rimz/src/a.rs",
+            "fn f(b: bool, x: Option<u8>) {\n    // explains block\n    if b {\n        let _ = x.unwrap();\n    }\n}\n",
+            2,
+        ),
+        (
+            "note_above_multiline_let_else",
+            "crates/rimz/src/a.rs",
+            "fn f(x: Option<u8>) -> u8 {\n    // above let-else\n    let Some(v) = x else {\n        unreachable!();\n    };\n    v\n}\n",
+            2,
+        ),
+        (
+            "note_above_block_match_arm",
+            "crates/rimz/src/a.rs",
+            "fn f(x: u8) -> u8 {\n    match x {\n        0 => 1,\n        // above block arm\n        _ => {\n            unreachable!();\n        }\n    }\n}\n",
+            4,
+        ),
+        (
+            "note_above_macro_rules_with_unwrap",
+            "crates/rimz/src/a.rs",
+            "// above macro_rules\nmacro_rules! m {\n    () => {\n        let _ = x.unwrap();\n    };\n}\n",
+            1,
+        ),
+        (
+            "safety_away_from_unsafe",
+            "crates/rimz/src/a.rs",
+            "fn f() {\n    // SAFETY: nothing unsafe here.\n    let _ = 1;\n}\n",
+            2,
+        ),
+        (
+            "safety_separated_by_blank_line",
+            "crates/rimz/src/a.rs",
+            "fn f(p: *const u8) {\n    // SAFETY: blank line breaks adjacency.\n\n    let _ = unsafe { *p };\n}\n",
+            2,
+        ),
+        (
+            "safety_above_unwrap_without_unsafe",
+            "crates/rimz/src/a.rs",
+            "fn f(x: Option<u8>) {\n    // SAFETY: not an unsafe site.\n    let _ = x.unwrap();\n}\n",
+            2,
+        ),
+        (
+            "marker_in_wrong_file",
+            "crates/rimz/src/other.rs",
+            "fn f(b: &B) {\n    // rimz-invariant: run-failure-capture\n    b.capture_pane();\n}\n",
+            2,
+        ),
+        (
+            "marker_away_from_capture_call",
+            "crates/rimz/src/cli/supervised/pane.rs",
+            "fn f() {\n    // rimz-invariant: run-failure-capture\n    let _ = 1;\n}\n",
+            2,
+        ),
+        (
+            "doc_inside_macro_rules",
+            "crates/rimz/src/a.rs",
+            "macro_rules! m {\n    () => {\n        /// Macro doc.\n        pub struct Generated;\n    };\n}\n",
+            3,
+        ),
+    ];
+
+    for (label, relative, source, expected_line) in cases {
+        let root = temp_repo_root(&format!("comments-reject-{label}"));
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, source).unwrap();
+
+        let err = comments::ensure_no_disallowed_comments(&root, std::slice::from_ref(&path))
+            .expect_err(&format!("case `{label}` must be rejected"))
+            .to_string();
+        assert!(
+            err.contains(&format!("{relative}:{expected_line}")),
+            "case `{label}` missing `{relative}:{expected_line}` in:\n{err}"
+        );
+        assert!(
+            err.contains("Where knowledge lives") && err.contains("AGENTS.md"),
+            "case `{label}` missing AGENTS.md pointer in:\n{err}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn comment_check_area_directory_skips_covered_files_and_validates_entries() {
+    let root = temp_repo_root("comments-areas");
+    let skipped_dir_file = root.join("crates/rimz/src/skipped/a.rs");
+    let sibling_unskipped = root.join("crates/rimz/src/skipped_extra.rs");
+    let skipped_exact = root.join("xtask/src/one.rs");
+    let clean = root.join("crates/rimz-presence-zellij/src/lib.rs");
+    for path in [
+        &skipped_dir_file,
+        &sibling_unskipped,
+        &skipped_exact,
+        &clean,
+    ] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    }
+    std::fs::write(&skipped_dir_file, "// dirty in skipped dir\nfn a() {}\n").unwrap();
+    std::fs::write(&skipped_exact, "// dirty exact file\nfn b() {}\n").unwrap();
+    std::fs::write(&sibling_unskipped, "// dirty sibling\nfn c() {}\n").unwrap();
+    std::fs::write(&clean, "fn d() {}\n").unwrap();
+
+    let areas = root.join(".config/comment-cleanup");
+    std::fs::create_dir_all(&areas).unwrap();
+    std::fs::write(
+        areas.join("001-part.txt"),
+        "crates/rimz/src/skipped\nxtask/src/one.rs\n",
+    )
+    .unwrap();
+
+    let files = [
+        skipped_dir_file.clone(),
+        sibling_unskipped.clone(),
+        skipped_exact.clone(),
+        clean.clone(),
+    ];
+    let err = comments::ensure_no_disallowed_comments(&root, &files)
+        .expect_err("sibling outside skipped dir must still be checked")
+        .to_string();
+    assert!(
+        err.contains("crates/rimz/src/skipped_extra.rs:1"),
+        "expected sibling violation:\n{err}"
+    );
+    assert!(
+        !err.contains("crates/rimz/src/skipped/a.rs"),
+        "covered directory file must be skipped:\n{err}"
+    );
+    assert!(
+        !err.contains("xtask/src/one.rs"),
+        "covered exact file must be skipped:\n{err}"
+    );
+
+    std::fs::write(&sibling_unskipped, "fn c() {}\n").unwrap();
+    comments::ensure_no_disallowed_comments(&root, &files).unwrap();
+
+    std::fs::write(areas.join("002-missing.txt"), "crates/rimz/src/nope.rs\n").unwrap();
+    let err = comments::ensure_no_disallowed_comments(&root, &files)
+        .expect_err("path covering no tracked Rust file must fail")
+        .to_string();
+    assert!(
+        err.contains("002-missing.txt:1") && err.contains("crates/rimz/src/nope.rs"),
+        "{err}"
+    );
+    std::fs::remove_file(areas.join("002-missing.txt")).unwrap();
+
+    std::fs::write(
+        areas.join("002-overlap.txt"),
+        "crates/rimz/src/skipped/a.rs\n",
+    )
+    .unwrap();
+    let err = comments::ensure_no_disallowed_comments(&root, &files)
+        .expect_err("overlapping area lines must fail")
+        .to_string();
+    assert!(err.contains("002-overlap.txt:1"), "{err}");
+    std::fs::remove_file(areas.join("002-overlap.txt")).unwrap();
+
+    std::fs::write(areas.join("002-empty.txt"), "").unwrap();
+    let err = comments::ensure_no_disallowed_comments(&root, &files)
+        .expect_err("empty area file must fail")
+        .to_string();
+    assert!(err.contains("002-empty.txt"), "{err}");
+    std::fs::remove_file(areas.join("002-empty.txt")).unwrap();
+
+    std::fs::write(
+        areas.join("002-bad.txt"),
+        "crates/rimz/src/skipped_extra.rs # note\n",
+    )
+    .unwrap();
+    let err = comments::ensure_no_disallowed_comments(&root, &files)
+        .expect_err("line with extra text must fail")
+        .to_string();
+    assert!(
+        err.contains("002-bad.txt:1") && err.contains("covers no tracked in-scope Rust file"),
+        "{err}"
+    );
+    std::fs::remove_file(areas.join("002-bad.txt")).unwrap();
+
+    std::fs::write(areas.join("002-blank.txt"), "\n").unwrap();
+    let err = comments::ensure_no_disallowed_comments(&root, &files)
+        .expect_err("blank line must fail")
+        .to_string();
+    assert!(
+        err.contains("002-blank.txt:1") && err.contains("covers no tracked in-scope Rust file"),
+        "{err}"
+    );
+    std::fs::remove_file(areas.join("002-blank.txt")).unwrap();
+
+    std::fs::remove_file(areas.join("001-part.txt")).unwrap();
+    let err = comments::ensure_no_disallowed_comments(&root, &files)
+        .expect_err("empty area directory skips nothing")
+        .to_string();
+    assert!(
+        err.contains("crates/rimz/src/skipped/a.rs:1") && err.contains("xtask/src/one.rs:1"),
+        "{err}"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}

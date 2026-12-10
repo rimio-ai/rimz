@@ -1,0 +1,15 @@
+crates/rimz/src/cli/agents_cmd/attribution
+crates/rimz/src/cli/agents_cmd/attribution.rs
+crates/rimz/src/cli/agents_cmd/auto_approve.rs
+crates/rimz/src/cli/agents_cmd/auto_continue.rs
+crates/rimz/src/cli/agents_cmd/auto_redeem.rs
+crates/rimz/src/cli/agents_cmd/budget_park.rs
+crates/rimz/src/cli/agents_cmd/cache_keepalive.rs
+crates/rimz/src/cli/agents_cmd/call_timeout.rs
+crates/rimz/src/cli/agents_cmd/ceiling_compact.rs
+crates/rimz/src/cli/agents_cmd/check.rs
+crates/rimz/src/cli/agents_cmd/compact.rs
+crates/rimz/src/cli/agents_cmd/draft
+crates/rimz/src/cli/agents_cmd/draft.rs
+crates/rimz/src/cli/agents_cmd/mod.rs
+crates/rimz/src/cli/agents_cmd/tests.rs

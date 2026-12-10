@@ -1,0 +1,6 @@
+crates/rimz/src/cli/statusline.rs
+crates/rimz/src/cli/subagents
+crates/rimz/src/cli/submit.rs
+crates/rimz/src/cli/supervised
+crates/rimz/src/cli/supervised.rs
+crates/rimz/src/cli/tab.rs

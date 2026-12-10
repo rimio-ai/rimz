@@ -1,0 +1,10 @@
+crates/rimz/src/cli/loop_cmd/add.rs
+crates/rimz/src/cli/loop_cmd/add_tests.rs
+crates/rimz/src/cli/loop_cmd/condition.rs
+crates/rimz/src/cli/loop_cmd/explain.rs
+crates/rimz/src/cli/loop_cmd/list.rs
+crates/rimz/src/cli/loop_cmd/list_render.rs
+crates/rimz/src/cli/loop_cmd/list_tests.rs
+crates/rimz/src/cli/loop_cmd/list_watch.rs
+crates/rimz/src/cli/loop_cmd/list_watch_tests.rs
+crates/rimz/src/cli/loop_cmd/mod.rs

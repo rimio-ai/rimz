@@ -1,0 +1,5 @@
+crates/rimz/src/sidebar_pane/pixel
+crates/rimz/src/sidebar_pane/supervise
+crates/rimz/src/sidebar_pane/supervise.rs
+crates/rimz/src/sidebar_pane/view
+crates/rimz/src/sidebar_pane/view.rs

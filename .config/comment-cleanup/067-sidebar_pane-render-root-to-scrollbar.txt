@@ -1,0 +1,13 @@
+crates/rimz/src/sidebar_pane/render/animation.rs
+crates/rimz/src/sidebar_pane/render/chrome.rs
+crates/rimz/src/sidebar_pane/render/compose.rs
+crates/rimz/src/sidebar_pane/render/fmt.rs
+crates/rimz/src/sidebar_pane/render/frame_rows.rs
+crates/rimz/src/sidebar_pane/render/heights.rs
+crates/rimz/src/sidebar_pane/render/interaction.rs
+crates/rimz/src/sidebar_pane/render/labels
+crates/rimz/src/sidebar_pane/render/layout.rs
+crates/rimz/src/sidebar_pane/render/mod.rs
+crates/rimz/src/sidebar_pane/render/odometer.rs
+crates/rimz/src/sidebar_pane/render/scroll_ease.rs
+crates/rimz/src/sidebar_pane/render/scrollbar.rs
