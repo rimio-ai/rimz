@@ -2245,7 +2245,7 @@ error: worktree `stage-file` has work in progress; launch fresh with `rimz agent
 
 const EXIT_NAME_TAKEN_STDERR: &str = "\
 warning: active session holds agent name `level-kernel`
-  pane tmux:%2 in #main
+  pane tmux:%2 in #root
 error: agent name `level-kernel` is already in use
   pick another name with `-n <name>` or omit `-n` to generate one
 ";
