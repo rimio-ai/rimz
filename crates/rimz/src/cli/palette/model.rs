@@ -1123,7 +1123,7 @@ impl PaletteState {
                         let name = flow.name.trim();
                         let place = flow.place.as_ref().unwrap_or(&Place::New);
                         let action = Action {
-                            args: launch_args(&flow.profile, place, name, ""),
+                            args: launch_args(&flow.profile, place, name, &flow.prompt),
                             effect: Effect::Launch,
                         };
                         let enabled = setup.name_refusal(name).is_none();
@@ -1371,7 +1371,7 @@ impl PaletteState {
                     highlight: None,
                     action: refusal
                         .is_none()
-                        .then(|| launch(launch_args(&flow.profile, &place, name, "")))
+                        .then(|| launch(launch_args(&flow.profile, &place, name, &flow.prompt)))
                         .flatten(),
                 }]
             }
