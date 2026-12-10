@@ -408,7 +408,15 @@ pub(super) fn run(root: &Path, raw: &[String]) -> Result<()> {
         base_facts.attach_snapshot_metrics(&paths)?;
         current.attach_snapshot_metrics(&paths)?;
     }
-    let report = build_report(root, base, paths, contract.as_ref(), &base_facts, &current)?;
+    let report = build_report(
+        root,
+        base,
+        &base_commit,
+        paths,
+        contract.as_ref(),
+        &base_facts,
+        &current,
+    )?;
     let rendered = if args.output.json {
         render_json(&report, &args.output)?
     } else {
@@ -487,6 +495,7 @@ fn parse_args(args: &[String]) -> Result<Option<Args>> {
 fn build_report(
     root: &Path,
     base_name: String,
+    base_commit: &str,
     paths: Vec<PathBuf>,
     contract: Option<&PassContract>,
     base: &Facts,
@@ -517,7 +526,7 @@ fn build_report(
     let base_surface = boundary_surfaces(base, &paths);
     let current_surface = boundary_surfaces(current, &paths);
     let evidence = evidence(base, current, &paths);
-    let changed = sources::changed_paths(root, &base_name)?;
+    let changed = sources::changed_paths(root, base_commit)?;
     let (changed_inside, changed_outside) = split_changed_paths(&changed, &paths);
     let production = size_delta(base, current, &paths, false);
     let tests = size_delta(base, current, &paths, true);

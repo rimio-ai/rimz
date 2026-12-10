@@ -14,7 +14,7 @@ The verbs map onto an architecture review pass, and the pass contract is where t
 
 ```toml
 version = 2
-# base: pin the merge-base SHA; changed-path checking diffs against the ref as written
+# base: ref or merge-base SHA; resolved to the merge base with HEAD for both trees and changed paths
 base = "<merge-base SHA>"
 paths = ["crates/rimz/src/message", "crates/rimz/src/cli/agents_cmd"]
 max-production-sloc-delta = -60
@@ -126,7 +126,7 @@ cargo xtask atlas inspect --module crates/rimz/src/store --json --section verdic
 
 ```toml
 version = 2
-# base: pin the merge-base SHA; changed-path checking diffs against the ref as written
+# base: ref or merge-base SHA; resolved to the merge base with HEAD for both trees and changed paths
 base = "<merge-base SHA>"
 kind = "seam"
 paths = ["crates/rimz/src/store", "crates/rimz/src/agents"]

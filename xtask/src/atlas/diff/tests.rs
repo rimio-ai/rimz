@@ -1946,3 +1946,69 @@ fn diff_unmeasured_evidence_still_drifts_and_renders_parse_failures() {
             .is_some_and(serde_json::Value::is_null)
     );
 }
+
+#[test]
+fn diff_run_changed_paths_uses_resolved_merge_base_while_keeping_base_name() {
+    let (root, _base) = git_diff_fixture();
+    git_in(root.path(), &["branch", "-M", "main"]);
+    git_in(root.path(), &["checkout", "-q", "-b", "feature"]);
+    git_in(root.path(), &["checkout", "-q", "main"]);
+    fs::write(root.path().join("README.md"), "trunk advanced\n").unwrap();
+    git_commit_in(root.path(), "advance main");
+    git_in(root.path(), &["checkout", "-q", "feature"]);
+    fs::write(
+        root.path().join("src/store.rs"),
+        "pub fn open() {}\n// branch change\n",
+    )
+    .unwrap();
+
+    let contracts = tempfile::tempdir().unwrap();
+    let contract_path = contracts.path().join("pass.toml");
+    fs::write(
+        &contract_path,
+        "version = 2\nbase = \"main\"\npaths = [\"src/store.rs\"]\nmax-production-sloc-delta = 0\n",
+    )
+    .unwrap();
+    let json_out = contracts.path().join("report.json");
+    let md_out = contracts.path().join("report.md");
+
+    run(
+        root.path(),
+        &[
+            "--expect",
+            contract_path.to_str().unwrap(),
+            "--json",
+            "--out",
+            json_out.to_str().unwrap(),
+        ]
+        .map(String::from),
+    )
+    .unwrap();
+    run(
+        root.path(),
+        &[
+            "--expect",
+            contract_path.to_str().unwrap(),
+            "--out",
+            md_out.to_str().unwrap(),
+        ]
+        .map(String::from),
+    )
+    .unwrap();
+
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&json_out).unwrap()).unwrap();
+    assert_eq!(json["files"]["inside"], serde_json::json!(["src/store.rs"]));
+    assert_eq!(json["files"]["outside"], serde_json::json!([]));
+
+    let markdown = fs::read_to_string(&md_out).unwrap();
+    assert!(
+        markdown.starts_with("# Atlas diff — main → working tree\n"),
+        "{markdown}"
+    );
+    assert!(
+        markdown.contains("| changed paths | landed | all changes are inside contract paths |"),
+        "{markdown}"
+    );
+    assert!(!markdown.contains("README.md"), "{markdown}");
+}
