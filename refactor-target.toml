@@ -82,7 +82,7 @@ surface-budget = 2
 [[module]]
 path = "crates/rimz/src/fs_watch.rs"
 allowed-dependencies = []
-surface-budget = 4
+surface-budget = 1
 
 [[module]]
 path = "crates/rimz/src/lsp"
@@ -245,7 +245,7 @@ allowed-dependencies = [
     "sock",
     "utils",
 ]
-surface-budget = 362
+surface-budget = 354
 
 [[module]]
 path = "crates/rimz/src/packs"
@@ -1202,7 +1202,7 @@ reason = "The CLI driver retains waits, stream rendering, verify re-prompts, ret
 [[verdict]]
 kind = "item"
 key = "disk::usage::FileIdentity"
-reason = "Per-walk (dev, ino) dedupe; parse_cache::FileStamp keys on mtime and length and temp_sweep counts nlink exhaustion, so the three identities are different rules, not one."
+reason = "Per-walk (dev, ino) dedupe; parse_cache::FileStamp keys a parse on length, mtime, device and inode and temp_sweep counts nlink exhaustion, so the three identities are different rules, not one."
 
 [[verdict]]
 kind = "item"
@@ -2223,3 +2223,28 @@ reason = "Distinct Zellij log shapes retain neighbor-aware disconnect pairing, l
 kind = "item"
 key = "cli::doctor::mux_log::scan_tail"
 reason = "After mirror types and duplicate bookkeeping are deleted, the ordered read, assemble, cutoff, group and cap pipeline remains. Pins preserve first and last dated occurrences, last-occurrence ordering, first sample and truncation accumulation; further single-use splits delete nothing (pass 29c)."
+
+[[verdict]]
+kind = "item"
+key = "disk::single_flight::coalesce"
+reason = "Five callers want three outcomes (Shared, Produce, ProduceLocal); cfbfe3b500 added the cause-aware twin coordinate, which three callers use to tell unavailable from contention (pass r1-002)."
+
+[[verdict]]
+kind = "item"
+key = "disk::atomic::write_executable_bytes_atomically"
+reason = "Sets mode 0o755 on the temp file before atomic rename so the executable bit is present as soon as the destination appears (f7e1b41538); collapsing onto write_bytes_atomically_mode repeats the mode at every caller (pass r1-002)."
+
+[[verdict]]
+kind = "item"
+key = "disk::atomic::sweep_stale_temp_siblings"
+reason = "Production callers pass a one-hour min_age; the parameter is the test seam that lets disk::atomic::tests exercise stale removal with Duration::ZERO without waiting (pass r1-002)."
+
+[[verdict]]
+kind = "item"
+key = "disk::retention::TRACE_MAX_BYTES"
+reason = "Separate retention policy for sidebar refresh traces that equals ROTATING_LOG_MAX_BYTES; kept apart rather than collapsed into the diagnostic log cap without a product decision (pass r1-002)."
+
+[[verdict]]
+kind = "item"
+key = "disk::usage::StorageKind"
+reason = "StorageKind::label carries the user-visible home and runtime labels shared by doctor and uninstall; moving the labels into cli moves code sideways across two commands (pass r1-002)."

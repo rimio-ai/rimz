@@ -20,37 +20,37 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | --- | --- | --- | --- | --- |
 | `address` | holds; landed pass-14 | `b269429c2` | 30 | grammar, renderer, pane binding and launch lineage at L4; one channel reconciler. |
 | `agents` | holds; landed pass-18a | `045e858e8` | 30 | root exports only outside-spelled names; hook representation private; install defaults stay trait defaults. |
-| `agents/(root)` | holds; landed pass-31b; pass-33h | `62bcf1c8c` | 30 | outside-spelled facade with signature-floor exceptions; one launch-dir refusal enum whose variants carry what they print, and refreshes built from `Default`. |
-| `agents/state` | holds; landed pass-31b; pass-33i | `db35ae4ce` | 30 | one displayed-status rung order (`walk_rungs`) for the agent and the sidebar row, reached from the store only through `project_display`; one prompt rule and error-marker projection with direct current-layout decoding. |
-| `agents/folder_trust` | holds; landed pass-31b | `62bcf1c8c` | 30 | room-login rows require the known repo root while adapter decisions remain optional-root; grant errors stay strings, since every consumer renders them. |
+| `agents/(root)` | holds; landed pass-31b; pass-33h | `00b2438bd` | 30 | outside-spelled facade with signature-floor exceptions; one launch-dir refusal enum whose variants carry what they print, and refreshes built from `Default`. |
+| `agents/state` | holds; landed pass-31b; pass-33i | `59ec5e7ff` | 30 | one displayed-status rung order (`walk_rungs`) for the agent and the sidebar row, reached from the store only through `project_display`; one prompt rule and error-marker projection with direct current-layout decoding. |
+| `agents/folder_trust` | holds; landed pass-31b | `00b2438bd` | 30 | room-login rows require the known repo root while adapter decisions remain optional-root; grant errors stay strings, since every consumer renders them. |
 | `agents/account_links` | holds; landed pass-31b | `ac8b4038a` | 30 | guarded settings sharing with signature-floored error and report types. |
 | `agents/provider_file` | holds; landed pass-31b | `ac8b4038a` | 30 | symlink-following writer also serves pricing snapshots under the provider-file invariant. |
-| `agents/context` | holds; landed pass-18a; pass-33h | `62bcf1c8c` | 30 | observation, usage and record helpers visible only as far as their readers. |
+| `agents/context` | holds; landed pass-18a; pass-33h | `00b2438bd` | 30 | observation, usage and record helpers visible only as far as their readers. |
 | `agents/definition` | holds; landed pass-18a; pass-32a | `6ea09c504` | 30 | with `agents`; the spec declares the hook-context reply shape (`HookContextReply`) and `AgentDefinition::attach_hook_context` is its one writer. |
 | `agents/adapters` | landed pass-2 | — | — | sibling families are provider policy over shared helpers; interiors are per-adapter rows. |
 | `agents/adapters/(root)` | holds | `4a82d6b28` | 30 | module declarations and the registry; nothing escapes `agents`. |
 | `agents/adapters/install_report` | holds | `4a82d6b28` | 30 | `report_files` is `pub(super)` for the sibling installers. |
-| `agents/adapters/claude` | holds; landed pass-9; pass-27a; pass-32a; pass-33g | `9e71cb50b` | 30 | one-of hook payload (`ClaudeHook`) parsed once per hook, one ask decision and payload parser, proc-owned ancestry, three distinct home rules, child-cost fold, remote trio, and `deny_native_tool` (multi-value `--disallowedTools`, either denial order, 696a4d504); pane discovery keyed by its account alone with window groups carrying their rank, and the pane `refresh`, spend fold, hook decoder and remote blockers recorded inherent. |
-| `agents/adapters/codex` | holds; landed pass-9; pass-31c; pass-33g | `9e71cb50b` | 30 | one-of hook payload, `config_home` as the one home rule, one spend emission tail; one framed transport and handshake; pane names indexed per workspace once, the full scan ordered by `revision_order`, and the permission, trust, discovery, spend and settle hotspots recorded inherent. |
+| `agents/adapters/claude` | holds; landed pass-9; pass-27a; pass-32a; pass-33g | `5e21c0c9e` | 30 | one-of hook payload (`ClaudeHook`) parsed once per hook, one ask decision and payload parser, proc-owned ancestry, three distinct home rules, child-cost fold, remote trio, and `deny_native_tool` (multi-value `--disallowedTools`, either denial order, 696a4d504); pane discovery keyed by its account alone with window groups carrying their rank, and the pane `refresh`, spend fold, hook decoder and remote blockers recorded inherent. |
+| `agents/adapters/codex` | holds; landed pass-9; pass-31c; pass-33g | `5e21c0c9e` | 30 | one-of hook payload, `config_home` as the one home rule, one spend emission tail; one framed transport and handshake; pane names indexed per workspace once, the full scan ordered by `revision_order`, and the permission, trust, discovery, spend and settle hotspots recorded inherent. |
 | `agents/adapters/kimi` | holds; landed pass-19c | `d3a951a73` | 30 | registry adapter is the sole escaping item. |
 | `agents/adapters/qwen` | holds; landed pass-19c | `d3a951a73` | 30 | registry adapter is the sole escaping item. |
-| `agents/adapters/copilot` | holds; landed pass-20c; pass-33g | `9e71cb50b` | 30 | registry adapter is the sole escaping item; payload types floored (caveat 13); ask signals built through one constructor, with `decode_hook` recorded inherent. |
+| `agents/adapters/copilot` | holds; landed pass-20c; pass-33g | `5e21c0c9e` | 30 | registry adapter is the sole escaping item; payload types floored (caveat 13); ask signals built through one constructor, with `decode_hook` recorded inherent. |
 | `agents/adapters/antigravity` | holds; landed pass-20c | `e55c49fd4` | 30 | registry adapter is the sole escaping item. |
 | `agents/adapters/pi` | holds; landed pass-21c | `dde310cbf` | 30 | registry adapter is the sole escaping item. |
 | `agents/adapters/opencode` | holds; landed pass-21c | `dde310cbf` | 30 | registry adapter only; tolerant payload decode (now the shared `decode_or_default`) and `sqlite_io` adapter hold. |
-| `agents/adapters/plugin` | holds; landed pass-21c | `62bcf1c8c` | 30 | `agents::plugins` re-exports stay `pub` for the binary; `PluginAdapter` private; manifest and check errors stay strings that consumers render or persist. |
+| `agents/adapters/plugin` | holds; landed pass-21c | `00b2438bd` | 30 | `agents::plugins` re-exports stay `pub` for the binary; `PluginAdapter` private; manifest and check errors stay strings that consumers render or persist. |
 | `agents/adapters/grok` | holds; landed pass-21c | `dde310cbf` | 30 | registry adapter is the sole escaping item. |
 | `agents/adapters/droid` | holds; landed pass-21c | `dde310cbf` | 30 | registry adapter is the sole escaping item. |
 | `agents/adapters/kiro` | holds; landed pass-21c | `dde310cbf` | 30 | registry adapter is the sole escaping item. |
 | `agents/adapters/amp` | holds; landed pass-21c | `dde310cbf` | 30 | registry adapter only; tolerant payload decode (now the shared `decode_or_default`) holds. |
 | `agents/attribution` | holds | `2f84d791a` | 30 | report types stay `pub`: the binary's renderer reads their fields in production. |
-| `agents/lifecycle` | holds; landed pass-22c; pass-33a | `e7a1369ee` | 30 | tool effect typed; turn and compaction flags hold as orthogonal facts. |
+| `agents/lifecycle` | holds; landed pass-22c; pass-33a | `dcf9d7e4a` | 30 | tool effect typed; turn and compaction flags hold as orthogonal facts. |
 | `agents/pricing` | holds; landed pass-22c | `ca23feb3b` | 30 | rate model private; `PriceBook` and cached-book entries public for binary, bench and integration. |
 | `agents/spending` | holds; landed pass-13; pass-33 | `21e72ec88` | 30 | one writer per cache, one engine election, one mode through the walk with one persisted acknowledgement, keyed fold windows; walker, ledger and migration residuals are fix-pinned state machines. |
 | `agents/capabilities` | holds; landed pass-32a | `6ea09c504` | 30 | trait floor unchanged with hook-context attachment moved to the spec: trait methods have no own visibility and `AgentDefinition` hands out `dyn AgentIntegration`: all ten traits stay `pub`. |
 | `agents/hook_types` | holds; landed pass-24b | `6f49ccef0` | 30 | hook representation at `pub(super)`; `HookRouting` and two binary-called `HookOutput` readers stay `pub`. |
-| `agents/account` | holds; landed pass-24b; pass-33h | `62bcf1c8c` | 30 | cache schema and reset-credit types stay `pub` for the integration crate; the harness holds the adapter's `ResetCreditOffer` itself. |
-| `agents/credits` | holds; landed pass-24b; pass-33h | `62bcf1c8c` | 30 | OAuth transport `pub(super)` classifies a transport failure once; probe and snapshot types floored by signature. |
+| `agents/account` | holds; landed pass-24b; pass-33h | `00b2438bd` | 30 | cache schema and reset-credit types stay `pub` for the integration crate; the harness holds the adapter's `ResetCreditOffer` itself. |
+| `agents/credits` | holds; landed pass-24b; pass-33h | `00b2438bd` | 30 | OAuth transport `pub(super)` classifies a transport failure once; probe and snapshot types floored by signature. |
 | `agents/managed_json_hooks` | holds; landed pass-24b | `6f49ccef0` | 30 | JSON hook merge backend reachable only from `agents`. |
 | `agents/managed_statusline` | holds; landed pass-24b | `6f49ccef0` | 30 | escapes nothing. |
 | `agents/settings_json` | holds; landed pass-24b | `6f49ccef0` | 30 | strict JSON primitives `pub(super)`; install path stays strict, tolerant read is `jsonc`. |
@@ -59,7 +59,7 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `agents/transcript_fs` | holds; landed pass-25 | `4a82d6b28` | 30 | tail readers at `agents` reach; its lossy visitor propagates inner errors. |
 | `agents/registry` | holds; landed pass-24b | `6f49ccef0` | 30 | catalog lookups stay `pub` for the binary. |
 | `agents/runtime_control` | holds; landed pass-24b | `6f49ccef0` | 30 | forwarders are the `agents` boundary; issue and error types floored by signature. |
-| `agents/login` | holds; landed pass-24b; pass-33h | `62bcf1c8c` | 30 | one precedence ladder yields a room account's name and source; history pools ask `ProviderLogin::pool`. |
+| `agents/login` | holds; landed pass-24b; pass-33h | `00b2438bd` | 30 | one precedence ladder yields a room account's name and source; history pools ask `ProviderLogin::pool`. |
 | `agents/delegated_account` | holds; landed pass-24b | `6f49ccef0` | 30 | delegated OAuth usage is an `agents` interior. |
 | `agents/identity` | holds; landed pass-24b | `6f49ccef0` | 30 | resolvers `pub(super)`. |
 | `agents/locate` | holds; landed pass-24b | `6f49ccef0` | 30 | install-file discovery no longer escapes. |
@@ -68,7 +68,7 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `agents/session` | holds; landed pass-24b | `6f49ccef0` | 30 | `DaemonSessionEvidence` floored by `SessionCapability`. |
 | `agents/observation` | holds; landed pass-24b | `6f49ccef0` | 30 | observation field and signature types stay `pub`. |
 | `agents/petname` | holds; landed pass-24b | `6f49ccef0` | 30 | reserved words and `valid_agent_name` stay `pub` for the binary. |
-| `agents/local_session_cache` | holds; landed pass-24b; pass-33h | `62bcf1c8c` | 30 | `IncrementalCatalog::refresh` answers whether it enumerated; `ValueRefresh` floored at `pub(super)` (caveat 13). |
+| `agents/local_session_cache` | holds; landed pass-24b; pass-33h | `00b2438bd` | 30 | `IncrementalCatalog::refresh` answers whether it enumerated; `ValueRefresh` floored at `pub(super)` (caveat 13). |
 | `agents/jsonc` | holds; landed pass-24b | `6f49ccef0` | 30 | the only JSONC entry point. |
 | `agents/version` | holds; landed pass-24b | `6f49ccef0` | 30 | escapes nothing. |
 | `agents/model_display` | holds; landed pass-24b | `6f49ccef0` | 30 | `ParsedModel`, `RenderedModel`, `home_series`, `home_series_owner`, and `display_model_for_kind` share one model parse and series-aware render. |
@@ -117,7 +117,8 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `config/worktree` | holds; landed pass-24a | `2a9ec66e5` | 30 | base parse errors left the façade. |
 | `daemon_view` | holds; landed pass-15c | `944c8120e` | 30 | background-view specs and repair; both cycles held by intent. |
 | `diag` | holds; landed pass-16 | `b90a229cb` | 30 | evidence vocabulary and append mechanics at L3 below store; one sink admission point. |
-| `disk` | holds; landed pass-31e | `6581643a3` | 30 | the constructor family holds as ambient and explicit-root pairs; the raw runtime builder is private. |
+| `disk` | holds; landed pass-31e; pass-r1-002 | `5c8538cb9` | 30 | the constructor family holds as ambient and explicit-root pairs with private raw runtime builder; one parse-cache key, one lock guard core, surface narrowed to its readers. |
+| `fs_watch` | holds; landed pass-r1-002 | `5c8538cb9` | 30 | one constructor over notify with file-open events masked off. |
 | `harness` | landed pass-5; pass-7; pass-8; pass-14; pass-20a; pass-23b; pass-25; pass-32c | — | — | policy reaching down; never reaches `sidebar`: usage refresh returns, its CLI entry publishes; the supervised launch plan and verify settlement are harness calls. |
 | `harness/schedule` | holds; landed pass-14; pass-23b; pass-28e | `38acd72cb` | 30 | one arming rule and one check gate with `run_command`, `team_lifecycle_signals` and `build_entry` inherent by verdict. |
 | `harness/resume` | holds; landed pass-32d | `292a99451` | 30 | the resolver core is fallible with one degrade policy, and cohort restore has one arm per posture source. |
@@ -152,9 +153,9 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `harness/launch_env` | holds | `38b487c52` | 30 | already `pub(super)`; `LaunchEnv` floored by the launch reminders render. |
 | `harness/launch_plan` | holds; landed pass-24c; pass-32b | `19681d1bf` | 30 | error and warning types floor `compile`/`apply`; `prepare_exec` is the exec wrapper's one launch-decision entry. |
 | `harness/(root)` | holds; landed pass-24c | `e083557ba` | 30 | declarations and re-exports. |
-| `ids` | holds; landed pass-5; pass-16; pass-24c; pass-34a | `d83cf44d0` | 30 | one `InvalidId` parse error (`FromStr::Err`, beside `UnknownMux`, `InvalidTeamInstanceId` and `InvalidLane`), shared string-trait and label macros, and crate-only lane helpers. |
+| `ids` | holds; landed pass-5; pass-16; pass-24c; pass-34a | `ccd385fc2` | 30 | one `InvalidId` parse error (`FromStr::Err`, beside `UnknownMux`, `InvalidTeamInstanceId` and `InvalidLane`), shared string-trait and label macros, and crate-only lane helpers. |
 | `lsp` | holds; landed pass-26a | `1ec086301` | 30 | one sweep, memory measure, parsed target and lease list; domain presentation and broker RAII hold. |
-| `message` | holds; landed pass-31a; pass-33c | `d4f8e5a02` | 30 | each attempt's batch fate settles in `execute_attempt`; send drops two unconstructed `SendErr` variants; approved SLOC ceiling +23 for request type and struct-literal composition at seven call sites. |
+| `message` | holds; landed pass-31a; pass-33c | `f32dffda9` | 30 | each attempt's batch fate settles in `execute_attempt`; send drops two unconstructed `SendErr` variants; approved SLOC ceiling +23 for request type and struct-literal composition at seven call sites. |
 | `mux` | holds; landed pass-18c | `9ba3585b9` | 30 | planner verdicts private; `SplitPaneOptions::from_command` owns the pane-command projection. |
 | `mux/(root)` | holds; landed pass-18c | `9ba3585b9` | 30 | with `mux`. |
 | `mux/tmux` | holds; landed pass-18c | `9ba3585b9` | 30 | with `mux`. |
@@ -181,7 +182,7 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `room` | holds; landed pass-28f | `f4084e548` | 30 | owns live-tab admission and managed birth with source-specific ownership. |
 | `sandbox` | holds; landed pass-28f; pass-31d | `2f84d791a` | 30 | launch preflight admits skills before probing isolation; callers run `plan` then `apply`. |
 | `sidebar` | landed pass-4 | — | — | fusion, host refresh lanes, own cadences; interiors have rows. |
-| `sidebar/(root)` | holds; landed pass-23c; pass-33f | `2958a8190` | 30 | one data plane; final folds reconcile runtime records only through `engine::reconcile_final_fold`, and `attention` is private; `pub` items are binary, bench or integration reached, or signature floors. |
+| `sidebar/(root)` | holds; landed pass-23c; pass-33f | `30f5ddab5` | 30 | one data plane; final folds reconcile runtime records only through `engine::reconcile_final_fold`, and `attention` is private; `pub` items are binary, bench or integration reached, or signature floors. |
 | `sidebar/refresh` | holds; landed pass-29e | `eb03b2204` | 30 | one rate-limit transaction and one `pub` account-cache publish entry, sharing keyed fusion behind one producer/login boundary. |
 | `sidebar/consumer` | holds; landed pass-23c | `1830bd0c6` | 30 | published-cache readers; renderer adoption and its bench retired. |
 | `sidebar/frame` | holds; landed pass-23c | `1830bd0c6` | 30 | `PaneFrame` wire public field by field. |
@@ -190,9 +191,9 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `sidebar/observe` | holds; landed pass-20b | `b96a0f293` | 30 | `observe_into` owns detection, send and drop accounting. |
 | `sidebar/presence` | holds; landed pass-20b | `b96a0f293` | 30 | `ingest_zellij_wake` is one transaction. |
 | `sidebar/notify` | holds; landed pass-20b | `b96a0f293` | 30 | debounce, link-health episodes and delivery are distinct policies. |
-| `sidebar/timing` | holds; landed pass-23c; pass-24c; pass-33f | `2958a8190` | 30 | the cadences and TTLs the lanes and the renderer share; a bound one module owns lives with it. |
+| `sidebar/timing` | holds; landed pass-23c; pass-24c; pass-33f | `30f5ddab5` | 30 | the cadences and TTLs the lanes and the renderer share; a bound one module owns lives with it. |
 | `sidebar/cache` | holds; landed pass-23c | `1830bd0c6` | 30 | with `sidebar/(root)`. |
-| `sidebar/unread` | holds; landed pass-23c; pass-33f | `2958a8190` | 30 | the reconciler and `UnreadEpisodes::reconcile` are `pub(super)`; `ReconcileOutcome` floors the entry. |
+| `sidebar/unread` | holds; landed pass-23c; pass-33f | `30f5ddab5` | 30 | the reconciler and `UnreadEpisodes::reconcile` are `pub(super)`; `ReconcileOutcome` floors the entry. |
 | `sidebar/read_marks` | holds; landed pass-23c | `1830bd0c6` | 30 | with `sidebar/(root)`. |
 | `sidebar/fuse` | holds; landed pass-23c; pass-33b | `fa35aa62a` | 30 | command events reach rows only through the snapshot's tenant transition, so fusion keeps no carry list. |
 | `sidebar/meter` | holds; landed pass-23c | `1830bd0c6` | 30 | with `sidebar/(root)`. |
@@ -200,7 +201,7 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `sidebar/body_filter` | holds; landed pass-23c | `1830bd0c6` | 30 | with `sidebar/(root)`. |
 | `sidebar/agent_projection` | holds; landed pass-23c | `1830bd0c6` | 30 | with `sidebar/(root)`. |
 | `sidebar/workspace_projection` | holds; landed pass-23c | `1830bd0c6` | 30 | with `sidebar/(root)`. |
-| `sidebar_pane/app` | holds; landed pass-26b; pass-33e; pass-33f | `2958a8190` | 30 | loop clock mechanics consume one render animation answer; selection dispatch arms issue every viewport request and its helpers stay private; fetch and playback reach final-fold reconciliation through one sidebar entry; work budgets live with their readers. |
+| `sidebar_pane/app` | holds; landed pass-26b; pass-33e; pass-33f | `30f5ddab5` | 30 | loop clock mechanics consume one render animation answer; selection dispatch arms issue every viewport request and its helpers stay private; fetch and playback reach final-fold reconciliation through one sidebar entry; work budgets live with their readers. |
 | `sidebar_pane/pets` | holds; landed pass-22a | `1b6ece679` | 30 | preview types `pub` for the CLI. |
 | `sidebar_pane/pixel` | holds; landed pass-22a; pass-28b | `83b184ffb` | 30 | placeholder encoding lives in the leaf `pixel_wire`. |
 | `sidebar_pane/supervise` | holds; landed pass-22a | `1b6ece679` | 30 | supervisor entry points `pub` for the CLI. |
@@ -210,10 +211,10 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `sidebar_pane/render/animation` | holds; landed pass-26b | `be91f3434` | 30 | cadence decision is now render's, contradicting pass 23c. |
 | `sidebar_pane/render/(root)` | holds; landed pass-26b | `be91f3434` | 30 | one live draw entry and pane-reach selectors. |
 | `sidebar_pane/render/compose` | holds; landed pass-18b | `045f8bfe6` | 30 | render bundle; frame types at pane reach. |
-| `sidebar_pane/render/sections` | holds; landed pass-33d | `46c659274` | 30 | provider bars and the card's latest call draw a reading resolved in the snapshot. |
+| `sidebar_pane/render/sections` | holds; landed pass-33d | `a62790d7e` | 30 | provider bars and the card's latest call draw a reading resolved in the snapshot. |
 | `sidebar_pane/(root)` | holds; landed pass-24c | `e083557ba` | 30 | declarations and re-exports. |
 | `sidebar_pane/view` | holds; landed pass-24c | `e083557ba` | 30 | the pane's body projection; row cap read by the CLI fixture. |
-| `sidebar_pane/render/ui_state` | holds; landed pass-26b; pass-33e | `608d58716` | 30 | pane-reach state owns the active roster projection; one-paint viewport facts go through `ViewState::request` and user toggles through `PresentationToggles`. |
+| `sidebar_pane/render/ui_state` | holds; landed pass-26b; pass-33e | `527ef6853` | 30 | pane-reach state owns the active roster projection; one-paint viewport facts go through `ViewState::request` and user toggles through `PresentationToggles`. |
 | `sidebar_pane/render/interaction` | holds; landed pass-24c | `e083557ba` | 30 | hit map pane-internal. |
 | `sidebar_pane/render/odometer` | holds; landed pass-24c | `e083557ba` | 30 | `Roll` floored by `TallyAnim`. |
 | `sidebar_pane/render/scrollbar` | holds; landed pass-24c | `e083557ba` | 30 | pane-internal. |
@@ -223,8 +224,8 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `store` | landed pass-1; pass-7; pass-8; pass-15a; pass-16; pass-17b; pass-21b; pass-27b | — | — | owns every record it persists, imports nothing above it. |
 | `store/(root)` | holds; landed pass-24c | `e083557ba` | 30 | `snapshot` `pub` for the integration crate. |
 | `store/snapshot` | holds; landed pass-28d | `b93ab174a` | 30 | view model crate-wide because the renderer decodes it; local-bind cascade and lifecycle fold inherent. |
-| `store/snapshot/view` | holds; landed pass-33b; pass-33d | `46c659274` | 30 | a command overlay keeps a row whose tenant stays and starts a new tenant with only the pane slot; `SidebarProviderPanel::budget` is the one quota reading, derived per call over the panel. |
-| `store/snapshot/row` | holds; landed pass-33d | `46c659274` | 30 | `AgentCard::call_split` composes the latest call, rich-correlated before lifecycle. |
+| `store/snapshot/view` | holds; landed pass-33b; pass-33d | `a62790d7e` | 30 | a command overlay keeps a row whose tenant stays and starts a new tenant with only the pane slot; `SidebarProviderPanel::budget` is the one quota reading, derived per call over the panel. |
+| `store/snapshot/row` | holds; landed pass-33d | `a62790d7e` | 30 | `AgentCard::call_split` composes the latest call, rich-correlated before lifecycle. |
 | `store/writer` | holds; landed pass-27b | `52b2358b0` | 30 | one log boundary; one queue terminal step; one lifecycle staging path. |
 | `store/event` | holds; landed pass-21b | `5e6580fb0` | 30 | legacy `message.removed` parse holds. |
 | `store/message` | holds; landed pass-21b; pass-29g | `0df251b8a` | 30 | submitted-prompt classifier, header grammar and codec hold; author vocabulary lives in `transcript`. |
@@ -244,24 +245,24 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `trust` | holds; landed pass-22b | `339310452` | 30 | `_with_roots` seams private except `grant_with_roots`. |
 | `wakeup` | holds; landed pass-24a | `2a9ec66e5` | 30 | the sidebar wire at L2 below `store`. |
 | `web` | holds; landed pass-28b | `83b184ffb` | 30 | `pixel_ttyd_pids` is the renderer's one read of current-page ttyd daemons. |
-| `pixel_wire` | holds; landed pass-28b | `83b184ffb` | 30 | leaf kitty placeholder encoding shared by native and browser renderers. |
+| `pixel_wire` | holds; landed pass-28b | `5c8538cb9` | 30 | leaf kitty placeholder encoding shared by native and browser renderers. |
 | `workspace` | holds; landed pass-22b | `339310452` | 30 | owns the room identity pin keys and `workspace.json`. |
 | `worktree` | holds; landed pass-8; pass-23b | `25faa1bf6` | 30 | landed proof at crate reach; request types named by `cli/worktree.rs`. |
 | `forge` | holds; landed pass-8; pass-24c | `e083557ba` | 30 | URL forwarders deleted; `PrLink` floored by `RefreshedLanes::pr_states`. |
 | `osc` | holds; landed pass-8; pass-24c | `e083557ba` | 30 | one escape writer. |
-| `build_id` | holds; landed pass-8; pass-24c; pass-34a | `d83cf44d0` | 30 | one short-hex descriptor step (`short_build_id`) behind `of_file` and `of_bytes`; `warm` crate-internal; `current_if_ready` deferred. |
+| `build_id` | holds; landed pass-8; pass-24c; pass-34a | `ccd385fc2` | 30 | one short-hex descriptor step (`short_build_id`) behind `of_file` and `of_bytes`; `warm` crate-internal; `current_if_ready` deferred. |
 | `(root)` | holds; landed pass-24c | `e083557ba` | 30 | `lib.rs` declarations and public re-exports. |
 | `channel` | holds; landed pass-24c | `e083557ba` | 30 | record types named by `cli/channel.rs`. |
 | `daemon_content` | holds; landed pass-24c | `e083557ba` | 30 | stats supervisor and Claude host wrapper. |
-| `lane` | holds; landed pass-24c; pass-34a | `d83cf44d0` | 30 | `WorkLane` and crate-internal counters are the observability lane's vocabulary. |
+| `lane` | holds; landed pass-24c; pass-34a | `ccd385fc2` | 30 | `WorkLane` and crate-internal counters are the observability lane's vocabulary. |
 | `observability` | holds; landed pass-24c | `e083557ba` | 30 | entry points reached from `main.rs`. |
-| `sock` | holds; landed pass-24c; pass-34a | `d83cf44d0` | 30 | `SocketPathTooLong` is a `disk::paths` error variant; `SockBudget` checks AF_UNIX path bounds and `SocketGuard` removes the socket on drop. |
-| `tui` | holds; landed pass-24c; pass-34a | `d83cf44d0` | 30 | `TuiLogWriter` built in `main.rs`; `TerminalModeGuard` holds its four exits behind one mouse-mode writer and private `restore_terminal`. |
+| `sock` | holds; landed pass-24c; pass-34a | `ccd385fc2` | 30 | `SocketPathTooLong` is a `disk::paths` error variant; `SockBudget` checks AF_UNIX path bounds and `SocketGuard` removes the socket on drop. |
+| `tui` | holds; landed pass-24c; pass-34a | `ccd385fc2` | 30 | `TuiLogWriter` built in `main.rs`; `TerminalModeGuard` holds its four exits behind one mouse-mode writer and private `restore_terminal`. |
 | `uninstall` | holds; landed pass-24c | `e083557ba` | 30 | machine-wide entry points `pub` for the CLI. |
-| `update` | holds; landed pass-24c; pass-34a | `d83cf44d0` | 30 | error, release and stage entry points serve the CLI spinner with deduplicated local error constructors. |
-| `utils` | holds; landed pass-24c; pass-34a | `d83cf44d0` | 30 | leaf helpers hold with `filter` internals and `time::Result` crate-internal (`TermError` floored) and `tokens::estimate` public for integration probes. |
-| `blocker` | holds | `d83cf44d0` | 30 | `Blocker`, `Fix` and `Surface` carry start-precondition problems and sensitive-surface tags for the library and CLI. |
-| `testkit` | holds | `d83cf44d0` | 30 | `#[cfg(feature = "testkit")]`, no production surface. |
+| `update` | holds; landed pass-24c; pass-34a | `ccd385fc2` | 30 | error, release and stage entry points serve the CLI spinner with deduplicated local error constructors. |
+| `utils` | holds; landed pass-24c; pass-34a | `ccd385fc2` | 30 | leaf helpers hold with `filter` internals and `time::Result` crate-internal (`TermError` floored) and `tokens::estimate` public for integration probes. |
+| `blocker` | holds | `ccd385fc2` | 30 | `Blocker`, `Fix` and `Surface` carry start-precondition problems and sensitive-surface tags for the library and CLI. |
+| `testkit` | holds | `ccd385fc2` | 30 | `#[cfg(feature = "testkit")]`, no production surface. |
 
 ## Admission intents
 
@@ -309,9 +310,14 @@ Refactor candidates a pass judged real but could not land, each with its concret
 - `store/writer` ↔ `harness/rebirth`: `record_agents_ended` repeats reap's `append_ended_sessions`; batching them changes partial-failure shape. Waits for a rebirth pass that owns both.
 - `message`: `compact_idle` absorbing idle preflight needs `CompactErr` to separate a pre-queue refusal-check failure from a publication failure (dropping the preflight today changes assist records on a raced refusal and on a store read failure).
 - `store/message` ↔ `address`: header literals spelled on both sides; a store-owned composer measured line-neutral. Waits for a header grammar change.
-- `disk`: `PathErr` and `StatePaths::under_named` measure as narrowable to `pub(crate)` (`inspect --brief`); a `disk` pass that takes visibility in scope checks the integration and bench reach first.
-- `disk::parse_cache`: fold the `(mtime,len)` key onto the full `FileStamp`. Waits for a `store/snapshot` or `disk` pass that takes cache identity in scope.
+- `disk`: `StatePaths::under_named` can narrow to `pub(crate)` once `crates/rimz/benches/hotpath.rs` stops calling it; `PathErr` stays `pub` (`crates/rimz/src/cli/loop_timer.rs`, `crates/rimz/src/cli/room/mod.rs`, and public error conversions).
 - `agent_activity` ↔ `store/sidecar`: `agent_activity::read_for_keys_with_holds` and `store::sidecar::read_for_keys_with_holds` are near-duplicate keyed stat-gated readers (per-path stamp, deferred holds, prune to the queried keys); the copy that drifted kept a `(mtime, len)` key and made the held-sidecar enrich test flaky. One keyed stamp cache in `disk::parse_cache` needs a crate-visible type and atlas admissions, and the store keeps its sidecar cache private. Waits for a pass that owns `disk::parse_cache` with both callers.
+- `disk/parse_cache` ↔ callers: keyed stat-gated parse caches outside `disk` (`crates/rimz/src/agent_activity.rs`, `crates/rimz/src/store/sidecar.rs`, `crates/rimz/src/worktree.rs::MarkerParses`, and the `SEGMENTS` maps in `crates/rimz/src/agents/spending/session_roles.rs` and `crates/rimz/src/agents/spending/session_effort.rs`) can share one type in `disk::parse_cache`, alongside one loader for the eight single-slot `get_stamped`/`store_stamped` miss-load-store sites. Waits for a pass owning `disk::parse_cache` with those callers.
+- `disk/lock` ↔ callers: hand-rolled lock guards outside `disk` (`crates/rimz/src/store/sidecar.rs::RecordLock`, `crates/rimz/src/message/deliver.rs::SweepRunGuard`), the zero-timeout acquire in `crates/rimz/src/sidebar/mod.rs::heal_session`, and `coordinate` used as a try-lock in `crates/rimz/src/agents/spending/service.rs` wait for passes owning those callers; inside `disk`, `crates/rimz/src/disk/lease.rs::Lease` (whose `Drop` unlocks before calling `remove_if_free`) remains outside `disk::lock::LockFile`.
+- `disk/atomic` ↔ callers: atomic publication hand-rolled outside `disk/atomic.rs` (`crates/rimz/src/update.rs::install_over`, `crates/rimz/src/packs/transaction.rs::Transaction::stage`), the redundant `create_dir_all` in `crates/rimz/src/store/ingress.rs::write_cursor`, and the temp-sibling sweep duplicated by `crates/rimz/src/store/gc/temp_sweep.rs` wait for passes owning those callers.
+- `disk/retention` ↔ callers: six machine logs hard-code a 4 MiB rotating cap (`crates/rimz/src/diag/focus_repair.rs`, `crates/rimz/src/diag/hook_feed.rs`, `crates/rimz/src/diag/lsp.rs`, `crates/rimz/src/harness/assist_log.rs`, `crates/rimz/src/harness/schedule/run_log.rs`, `crates/rimz/src/lsp/history.rs`) that a named constant in `disk::retention` can carry; whether `TRACE_MAX_BYTES` shares one policy with `ROTATING_LOG_MAX_BYTES` is a product question.
+- `disk/paths` ↔ `workflow_run`: `crates/rimz/src/disk/paths.rs::WorkflowRunPaths::files` is `#[cfg(test)] pub(crate)` because `crates/rimz/src/harness/workflow_run/files.rs`, `crates/rimz/src/harness/workflow_run/mod.rs`, and `crates/rimz/src/store/workflow_run.rs` join `"files"` by hand; those three callers should adopt the accessor and lift its test gate.
+- `docs/internals`: sentences about `disk` constants owned by other passes stay in place until their owning passes land (`docs/internals/store.md` Write classes parenthetical on `write_bytes_atomically_mode` for spending, `docs/internals/diagnostics.md` Audit retention values for store gc, and `docs/internals/performance.md` keyed-cache user list sentences about message history and sidecars for store).
 - `build_id::current_if_ready`: its only reader is behind a non-default feature. Waits for atlas to index feature-gated items.
 - `ids` ↔ `harness/plan`: `crates/rimz/src/ids.rs::AgentSessionId::is_provisional`, `crates/rimz/src/harness/plan.rs::mint_launch_id` and `crates/rimz/src/testkit/mod.rs::seed_live_launch_text` each spell the `launch_` prefix; owning it in one `AgentSessionId` constructor edits `harness` beyond migrating a caller. Waits for a `harness/plan` pass.
 - `testkit` ↔ `xtask`: `crates/rimz/src/testkit/sandbox.rs::sandbox_processes` and `xtask/src/sandbox.rs::sandbox_processes` are parallel process-tree walkers with matching rules; merging them needs an `xtask` edit outside the library pass.
