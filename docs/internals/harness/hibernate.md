@@ -112,7 +112,7 @@ An agent that already has a `Stage::Swap` entry skips every rest and debt check:
 | 6 | `WakeClock` | A wake stamp's grace has not run out ([Grace stamps](#grace-stamps)). |
 | 7 | `NoScope` | No scope with this workspace's prefix was found, or the provider is not in it. |
 | 8 | `ForeignProcess { pid, comm }` | A member is neither on the provider's in-scope ancestor chain (such as `bwrap` and `sh`) nor able to reach the provider through its parent chain. Siblings under those ancestors are foreign, and so is a member whose chain breaks on an unreadable parent. `comm` is `unknown` when the member's own command cannot be read. |
-| 9 | `Owed`, `Message`, `OpenRun` | `idle_stop::debt`: an owed wake, a queued message, or an open run. |
+| 9 | `Owed`, `Message`, `OpenRun` | `idle_stop::debt`: an owed wake, a queued message, or an open turn-lifecycle run (`RunLifecycle::Session` runs settle as their session closes, so they do not hold swap; they refuse unload as `SupervisedRun`). |
 
 `swap_holds` shares idle-stop's resting, rest-clock, and debt predicates. It does not take idle-stop's board or tree vetoes. `Policy::lenient` resolves `swap_schedule` and `unload_after` independently alongside the keep-warm definitions once, before any decision.
 

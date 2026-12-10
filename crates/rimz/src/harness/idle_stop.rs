@@ -173,7 +173,10 @@ pub(super) fn debt(
     if messages.iter().any(|message| open_message(message, agent)) {
         return Ok(Some(Hold::Message));
     }
-    if runs.iter().any(|run| open_run(run, agent)) {
+    if runs
+        .iter()
+        .any(|run| open_run(run, agent) && stop_cancels(run))
+    {
         return Ok(Some(Hold::OpenRun));
     }
     Ok(None)
@@ -223,11 +226,7 @@ pub fn decide(
         return Ok(Verdict::Hold(Hold::Clock));
     }
     let messages = store.list_messages()?;
-    let runs: Vec<RunRecord> = super::run::listing(store.paths())?
-        .iter()
-        .filter(|run| stop_cancels(run))
-        .cloned()
-        .collect();
+    let runs = super::run::listing(store.paths())?;
     if let Some(hold) = debt(store, &messages, &runs, agent)? {
         return Ok(Verdict::Hold(hold));
     }

@@ -168,8 +168,31 @@ fn hibernate_swap_agent(
     apply_clock: bool,
     recheck: &mut impl FnMut() -> Result<Option<(AgentState, bool)>, HibernateErr>,
 ) -> Result<HibernateOutcome, HibernateErr> {
+    hibernate_swap_agent_with(
+        store,
+        target,
+        policy,
+        schedule,
+        apply_clock,
+        recheck,
+        &mut ScopeView::probe,
+        &mut cgroup::reclaim,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn hibernate_swap_agent_with(
+    store: &Store,
+    target: &HibernateTarget<'_>,
+    policy: &Policy,
+    schedule: crate::config::Schedule,
+    apply_clock: bool,
+    recheck: &mut impl FnMut() -> Result<Option<(AgentState, bool)>, HibernateErr>,
+    probe: &mut impl FnMut(&AgentKind, &WorkspaceId, u32, bool) -> ScopeView,
+    reclaim: &mut impl FnMut(&ScopePath, u64) -> Result<ReclaimReport, CgroupErr>,
+) -> Result<HibernateOutcome, HibernateErr> {
     let clock = apply_clock.then_some(schedule.after);
-    let scope = ScopeView::probe(
+    let scope = probe(
         &target.agent.kind,
         &store.paths().workspace_id,
         target.root_pid,
@@ -218,7 +241,7 @@ fn hibernate_swap_agent(
                 refused = Some(Hold::Ended);
                 return Ok(false);
             };
-            let fresh_scope = ScopeView::probe(
+            let fresh_scope = probe(
                 &fresh_agent.kind,
                 &store.paths().workspace_id,
                 target.root_pid,
@@ -243,7 +266,7 @@ fn hibernate_swap_agent(
             }
             Ok(true)
         },
-        |bytes| cgroup::reclaim(path, bytes),
+        |bytes| reclaim(path, bytes),
     )?;
     match report {
         Some(report) => Ok(HibernateOutcome::Entered(EnteredStage::Swap {
@@ -310,14 +333,16 @@ fn check_unload_holds(
         return Ok(Some(hold));
     }
     let messages = store.list_messages()?;
-    let runs = crate::harness::run::list(store.paths()).map_err(StoreErr::from)?;
+    let runs = crate::harness::run::listing(store.paths()).map_err(StoreErr::from)?;
     if let Some(hold) = crate::harness::idle_stop::debt(store, &messages, &runs, agent)? {
         return Ok(Some(shared_hold(hold)));
     }
     if runs.iter().any(|run| {
-        run.kind == agent.kind
-            && run.agent_id.as_ref() == Some(&agent.agent_id)
-            && (!run.status.is_terminal() || run.keep)
+        if run.status.is_terminal() {
+            run.keep && run.matches_stopped_agent(agent)
+        } else {
+            run.matches_agent(agent)
+        }
     }) {
         return Ok(Some(Hold::SupervisedRun));
     }
@@ -791,8 +816,35 @@ pub(super) fn run_request_with(
     request: &HibernateHelperRequest,
     config: &MachineConfig,
     replay_refusal: Option<&str>,
+    refresh: impl FnMut() -> crate::store::snapshot::Result<crate::store::snapshot::SidebarSnapshot>,
+    append_assist: impl FnMut(AssistRecord),
+) -> Result<(), HibernateErr> {
+    run_request_with_swap(
+        store,
+        project_root,
+        snapshot,
+        request,
+        config,
+        replay_refusal,
+        refresh,
+        append_assist,
+        ScopeView::probe,
+        cgroup::reclaim,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_request_with_swap(
+    store: &Store,
+    project_root: Option<&Path>,
+    snapshot: &crate::store::snapshot::SidebarSnapshot,
+    request: &HibernateHelperRequest,
+    config: &MachineConfig,
+    replay_refusal: Option<&str>,
     mut refresh: impl FnMut() -> crate::store::snapshot::Result<crate::store::snapshot::SidebarSnapshot>,
     mut append_assist: impl FnMut(AssistRecord),
+    mut probe: impl FnMut(&AgentKind, &WorkspaceId, u32, bool) -> ScopeView,
+    mut reclaim: impl FnMut(&ScopePath, u64) -> Result<ReclaimReport, CgroupErr>,
 ) -> Result<(), HibernateErr> {
     let admission = Admission::read(store.runtime_paths());
     if !config.agents.hibernate.enabled() || !admission.any_available() {
@@ -947,7 +999,16 @@ pub(super) fn run_request_with(
             let Some(schedule) = policy.swap_schedule else {
                 return Ok(());
             };
-            match hibernate_swap_agent(store, &target, &policy, schedule, true, &mut recheck) {
+            match hibernate_swap_agent_with(
+                store,
+                &target,
+                &policy,
+                schedule,
+                true,
+                &mut recheck,
+                &mut probe,
+                &mut reclaim,
+            ) {
                 Ok(HibernateOutcome::Entered(EnteredStage::Swap { reclaimed_bytes })) => {
                     clear_hold_pacing(store.runtime_paths(), &request.kind, &request.agent_id);
                     append_assist(AssistRecord {
@@ -1015,7 +1076,7 @@ pub(super) fn run_request_with(
                 &path,
                 schedule,
                 jiff::Timestamp::now(),
-                |bytes| cgroup::reclaim(&path, bytes),
+                |bytes| reclaim(&path, bytes),
             );
             match result {
                 Ok(None) => Ok(()),
