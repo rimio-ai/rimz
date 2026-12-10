@@ -84,7 +84,10 @@ pub enum ProjectTasksErr {
         field: &'static str,
         fix: &'static str,
     },
-    #[error("task `{task}` must repeat; set `cron` for project tasks")]
+    #[error(
+        "task `{task}` must repeat: a repository cannot delete its own one-shot row; set `cron`, \
+         or `repeat = true` beside `when`"
+    )]
     MustRepeat { task: String },
     #[error(
         "project task `{task}` sets `auto-approve`; declare it in a local profile or pass --auto-approve on a local task"
@@ -1563,10 +1566,8 @@ fn reject_project_task_state_fields(
             "wait",
             "wait-meta",
             "deadline",
+            "expires",
             "watch",
-            "when",
-            "for",
-            "each-worktree",
             "loop-task",
             "booked-by",
         ] {
@@ -1582,13 +1583,8 @@ fn reject_project_task_state_fields(
                             "wait provenance is machine state; arm it with `rimz shell` or `rimz watch`"
                         }
                         "deadline" => "poll-until deadlines are machine state; remove `deadline`",
+                        "expires" => "self-wait expiry is machine state; remove `expires`",
                         "watch" => "watched commands are machine state; use `rimz shell`",
-                        "when" | "for" => {
-                            "project tasks cannot use conditions yet; add it with `rimz loop add` without `--project`"
-                        }
-                        "each-worktree" => {
-                            "per-worktree fan-out is machine state; add it with `rimz loop add` without `--project`"
-                        }
                         "loop-task" => {
                             "resident subscription provenance is machine state; remove `loop-task`"
                         }
