@@ -39,8 +39,9 @@ fn write_publish_stamp(paths: &StatePaths, extent: Option<event_log::LogExtent>)
     }
 }
 
-/// The cheap pre-lock cadence gate: one open of the ~40-byte stamp decides
-/// whether this tail pays the checkpoint.
+/// The cheap cadence gate: one open of the ~40-byte stamp decides whether
+/// this tail pays the checkpoint, checked pre-lock in `Store::publish_tail`
+/// and again under `locks/publish.lock` in `Store::publish_snapshot_now`.
 fn publish_due(paths: &StatePaths) -> bool {
     use std::io::Read;
 
@@ -103,20 +104,24 @@ impl Store {
     pub(super) fn publish_tail(&self, force: bool) {
         sync_log_debounced(&self.inner.paths);
         if force || publish_due(&self.inner.paths) {
-            self.publish_snapshot_now();
+            self.publish_snapshot_now(force);
         }
     }
 
     /// Catch the snapshot caches up to the live log, after the workspace lock
-    /// released and the wakeups went out. Serialized on its own advisory lock
-    /// so concurrent publishers group-commit.
-    fn publish_snapshot_now(&self) {
+    /// released and the wakeups went out. Serialized on `locks/publish.lock`:
+    /// once it holds the lock, a non-forced tail re-reads `publish_due` and
+    /// skips when an earlier publisher already satisfied the gate.
+    fn publish_snapshot_now(&self, force: bool) {
         if !crate::workspace::record::store_maintenance_allowed(&self.inner.paths.workspace_record)
         {
             return;
         }
         let publish = || -> Result<()> {
             let _guard = lock::WorkspaceLock::acquire(&self.inner.paths.publish_lock)?;
+            if !force && !publish_due(&self.inner.paths) {
+                return Ok(());
+            }
             let snapshot = snapshot::rebuild(&self.inner.paths)?;
             write_publish_stamp(&self.inner.paths, snapshot.reflects_log);
             Ok(())
@@ -135,8 +140,10 @@ impl Store {
             warn!(error = %err, "event-log repair failed; run `rimz gc`");
             return;
         }
-        // The repair republished when it cut; re-running covers the
-        // found-intact race for the cost of an O(0-delta) fold.
+        // The repair republished without writing a stamp when it cut, so
+        // re-running restores the stamp; in the found-intact race a non-forced
+        // re-run skips if a peer already stamped a fresh checkpoint, and
+        // otherwise covers it at O(0-delta) fold cost.
         if let Err(err) = publish() {
             warn!(error = %err, "snapshot publish failed after event-log repair");
         }
@@ -173,6 +180,38 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::{AgentLifecycleObservation, LifecycleSignal};
+    use crate::disk::paths::RuntimePaths;
+    use crate::ids::{AgentSessionId, WorkspaceId};
+
+    fn lifecycle(workspace_id: &WorkspaceId, agent_id: &str) -> EventEnvelope {
+        let observation = AgentLifecycleObservation::new(
+            Some(AgentSessionId::from(agent_id)),
+            LifecycleSignal::Registered,
+        );
+        EventEnvelope::agent_lifecycle(
+            workspace_id.clone(),
+            "rimz-test",
+            "claude",
+            "SessionStart",
+            &observation,
+        )
+    }
+
+    fn log_len(store: &Store) -> u64 {
+        std::fs::metadata(&store.paths().events_log)
+            .expect("events log metadata")
+            .len()
+    }
+
+    fn pin_stamp_fresh(stamp: &std::path::Path) {
+        std::fs::File::options()
+            .write(true)
+            .open(stamp)
+            .expect("stamp exists")
+            .set_modified(SystemTime::now())
+            .expect("refresh stamp mtime");
+    }
 
     #[test]
     fn publish_gate_boundaries() {
@@ -208,5 +247,72 @@ mod tests {
                 "{label}",
             );
         }
+    }
+
+    #[test]
+    fn publish_snapshot_now_rechecks_gate_under_lock_unless_forced() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let workspace_id = WorkspaceId::from_project_root(dir.path());
+        let paths = StatePaths::under(workspace_id.clone(), dir.path()).expect("state paths");
+        let runtime = RuntimePaths::under(workspace_id.clone(), dir.path()).expect("runtime paths");
+        let store = Store::open(paths, runtime).expect("open store");
+        let stamp = store
+            .paths()
+            .checkpoint_publish_stamp()
+            .expect("bound publish stamp");
+
+        // First append publishes and seeds the cadence stamp.
+        store
+            .append_event(&lifecycle(&workspace_id, "first"))
+            .expect("first append");
+        let first_len = log_len(&store);
+        let first_latest = snapshot::read_fresh_latest(store.paths()).expect("first publish lands");
+        assert_eq!(
+            first_latest.reflects_log.map(|extent| extent.offset),
+            Some(first_len),
+            "first checkpoint should reflect first append"
+        );
+        let first_stamp_bytes = std::fs::read(&stamp).expect("read seeded stamp");
+
+        // Second append with a fresh stamp skips pre-lock, leaving the store in
+        // the state a tail sees after losing the `publish_lock` race.
+        pin_stamp_fresh(&stamp);
+        store
+            .append_event(&lifecycle(&workspace_id, "second"))
+            .expect("second append");
+        let second_len = log_len(&store);
+        let after_skip = snapshot::read_fresh_latest(store.paths());
+        assert!(
+            after_skip.is_none(),
+            "pre-lock gate should skip second append, got {:?}",
+            after_skip.as_ref().map(|s| s.reflects_log)
+        );
+
+        // Re-entering `publish_snapshot_now(false)` (a tail that passed pre-lock
+        // and waited on `publish_lock`) re-checks `publish_due` and skips.
+        pin_stamp_fresh(&stamp);
+        store.publish_snapshot_now(false);
+        let after_recheck = snapshot::read_fresh_latest(store.paths());
+        assert!(
+            after_recheck.is_none(),
+            "non-forced publish_snapshot_now must skip when stamp is fresh, got {:?}",
+            after_recheck.as_ref().map(|s| s.reflects_log)
+        );
+        assert_eq!(
+            std::fs::read(&stamp).expect("read stamp after skip"),
+            first_stamp_bytes,
+            "skipped publish must not rewrite publish.stamp"
+        );
+
+        // A forced publish still rebuilds under the lock despite the fresh stamp.
+        pin_stamp_fresh(&stamp);
+        store.publish_snapshot_now(true);
+        let after_force =
+            snapshot::read_fresh_latest(store.paths()).expect("forced publish must land");
+        assert_eq!(
+            after_force.reflects_log.map(|extent| extent.offset),
+            Some(second_len),
+            "forced checkpoint should reach log end"
+        );
     }
 }
