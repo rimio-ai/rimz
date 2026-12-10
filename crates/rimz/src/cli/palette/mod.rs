@@ -21,7 +21,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
 use jiff::Timestamp;
 use ratatui::Terminal;
-use ratatui::backend::CrosstermBackend;
+use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use ratatui::crossterm::terminal::{self, ClearType};
 use ratatui::crossterm::{cursor, execute};
@@ -50,7 +50,7 @@ use model::{
     Action, ChildOutcome, Effect, KeyOutcome, LaunchChildOutcome, PaletteState, candidates,
     command_line,
 };
-use new_draft::{LaunchingSummary, PreviewEnv, PreviewWorker};
+use new_draft::{LaunchingSummary, PreviewEnv, PreviewRequest, PreviewWorker};
 use ui::{PaletteTheme, render};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
@@ -79,16 +79,16 @@ impl LaunchLoader {
         state_paths: &StatePaths,
         mux: MuxName,
         state: &mut PaletteState,
-    ) {
+    ) -> bool {
         if !matches!(self, Self::Idle) {
-            return;
+            return false;
         }
         let workspace = workspace.clone();
         let runtime_paths = runtime_paths.clone();
         let state_paths = state_paths.clone();
         self.start_with_env(Instant::now(), state, move || {
             load_launch(&workspace, &runtime_paths, &state_paths, mux)
-        });
+        })
     }
 
     fn start_with_env(
@@ -96,19 +96,23 @@ impl LaunchLoader {
         started: Instant,
         state: &mut PaletteState,
         work: impl FnOnce() -> (LaunchDataState, Option<Arc<PreviewEnv>>) + Send + 'static,
-    ) {
+    ) -> bool {
         let (tx, rx) = mpsc::sync_channel(1);
         match std::thread::Builder::new()
             .name("rimz-palette-launch".to_owned())
             .spawn(move || {
                 let _ = tx.send(work());
             }) {
-            Ok(_) => *self = Self::Pending { started, rx },
+            Ok(_) => {
+                *self = Self::Pending { started, rx };
+                false
+            }
             Err(error) => {
                 *self = Self::Done;
                 state.set_launch_state(LaunchDataState::ConfigError(format!(
                     "loading machine config: {error}"
                 )));
+                true
             }
         }
     }
@@ -422,6 +426,67 @@ fn spawn_launch_in_frame(
     }
 }
 
+struct LoopDriver {
+    dirty: bool,
+    page_size: usize,
+    defer_first_refresh: bool,
+    next_refresh: Instant,
+}
+
+impl LoopDriver {
+    fn new(defer_first_refresh: bool, next_refresh: Instant) -> Self {
+        Self {
+            dirty: true,
+            page_size: 1,
+            defer_first_refresh,
+            next_refresh,
+        }
+    }
+
+    fn mark_dirty(&mut self, changed: bool) {
+        self.dirty |= changed;
+    }
+
+    fn draw_if_dirty<B: Backend>(
+        &mut self,
+        terminal: &mut Terminal<B>,
+        state: &mut PaletteState,
+        theme: &PaletteTheme,
+    ) -> Result<(bool, Option<PreviewRequest>)>
+    where
+        B::Error: std::error::Error + Send + Sync + 'static,
+    {
+        if !self.dirty {
+            return Ok((false, None));
+        }
+        let mut preview_needed = None;
+        terminal.draw(|frame| {
+            self.page_size = ui::body_height(frame.area());
+            preview_needed = render(frame, state, theme);
+        })?;
+        self.dirty = false;
+        Ok((true, preview_needed))
+    }
+
+    fn apply_event(
+        &mut self,
+        event: Option<Event>,
+        state: &mut PaletteState,
+    ) -> Option<KeyOutcome> {
+        match event {
+            Some(Event::Resize(_, _)) => {
+                self.dirty = true;
+                None
+            }
+            Some(Event::Key(key)) if key.kind != KeyEventKind::Release => {
+                self.dirty = true;
+                Some(state.handle_key(key.code, key.modifiers, self.page_size))
+            }
+            _ => None,
+        }
+    }
+}
+
 fn run_terminal(
     ctx: &Ctx,
     mode: Mode,
@@ -457,7 +522,8 @@ fn run_terminal(
     let mut preview_worker = PreviewWorker::new();
     let mut next_refresh = Instant::now();
     if repeat {
-        if let Some(snapshot) = refresh(&mut state, &mut reader, ctx) {
+        let (_, snapshot) = refresh(&mut state, &mut reader, ctx);
+        if let Some(snapshot) = snapshot {
             preview_worker.set_snapshot(Some(snapshot));
         }
         next_refresh = Instant::now() + REFRESH_INTERVAL;
@@ -482,7 +548,7 @@ fn run_terminal(
     }
     // Opening in `+` draws the empty launch frame before reading the room snapshot or waiting
     // on profiles, overlapping the first snapshot read with the launch worker.
-    let mut defer_first_refresh = mode == Mode::New && !repeat;
+    let mut driver = LoopDriver::new(mode == Mode::New && !repeat, next_refresh);
     loop {
         if let Some(running) = running_launch.as_mut() {
             if let Some(outcome) = running.poll() {
@@ -490,6 +556,7 @@ fn run_terminal(
                 running_launch = None;
                 record_last_launch_if_succeeded(&last_launch, &launched_args, &outcome);
                 state.finish_launch(outcome);
+                driver.mark_dirty(true);
                 if state.closed {
                     return Ok(());
                 }
@@ -497,39 +564,47 @@ fn run_terminal(
                 let elapsed = running.started.elapsed();
                 let tick_nanos = crate::cli::spinner::SPINNER_TICK.as_nanos().max(1);
                 let frame = (elapsed.as_nanos() / tick_nanos) as usize;
-                state.tick_launch(elapsed, frame);
+                driver.mark_dirty(state.tick_launch(elapsed, frame));
             }
         }
         if state.mode() == Mode::New {
-            launch_loader.ensure_started(
+            driver.mark_dirty(launch_loader.ensure_started(
                 &ctx.workspace,
                 ctx.runtime(),
                 ctx.store.paths(),
                 mux,
                 &mut state,
-            );
+            ));
         }
-        launch_loader.poll(Instant::now(), &mut state, Some(&mut preview_worker));
-        preview_worker.poll(&mut state);
-        if !defer_first_refresh && Instant::now() >= next_refresh {
-            if let Some(snapshot) = refresh(&mut state, &mut reader, ctx) {
+        driver.mark_dirty(launch_loader.poll(
+            Instant::now(),
+            &mut state,
+            Some(&mut preview_worker),
+        ));
+        driver.mark_dirty(preview_worker.poll(&mut state));
+        if !driver.defer_first_refresh && Instant::now() >= driver.next_refresh {
+            let (changed, snapshot) = refresh(&mut state, &mut reader, ctx);
+            driver.mark_dirty(changed);
+            if let Some(snapshot) = snapshot {
                 preview_worker.set_snapshot(Some(snapshot));
             }
-            next_refresh = Instant::now() + REFRESH_INTERVAL;
+            driver.next_refresh = Instant::now() + REFRESH_INTERVAL;
         }
-        let mut page_size = 1usize;
-        let mut preview_needed = None;
-        terminal.draw(|frame| {
-            page_size = ui::body_height(frame.area());
-            preview_needed = render(frame, &mut state, &theme);
-        })?;
-        if defer_first_refresh {
-            defer_first_refresh = false;
-            if let Some(snapshot) = refresh(&mut state, &mut reader, ctx) {
+        let (_, preview_needed) = driver.draw_if_dirty(&mut terminal, &mut state, &theme)?;
+        if driver.defer_first_refresh {
+            driver.defer_first_refresh = false;
+            let (changed, snapshot) = refresh(&mut state, &mut reader, ctx);
+            driver.mark_dirty(changed);
+            if let Some(snapshot) = snapshot {
                 preview_worker.set_snapshot(Some(snapshot));
             }
-            next_refresh = Instant::now() + REFRESH_INTERVAL;
-            if launch_loader.poll(Instant::now(), &mut state, Some(&mut preview_worker)) {
+            driver.next_refresh = Instant::now() + REFRESH_INTERVAL;
+            driver.mark_dirty(launch_loader.poll(
+                Instant::now(),
+                &mut state,
+                Some(&mut preview_worker),
+            ));
+            if driver.dirty {
                 continue;
             }
         }
@@ -543,16 +618,15 @@ fn run_terminal(
             running_launch.is_some(),
             preview_worker.is_busy(),
         );
-        if !event::poll(timeout)? {
-            continue;
-        }
-        let Event::Key(key) = event::read()? else {
+        let event = if event::poll(timeout)? {
+            Some(event::read()?)
+        } else {
+            None
+        };
+        let Some(outcome) = driver.apply_event(event, &mut state) else {
             continue;
         };
-        if key.kind == KeyEventKind::Release {
-            continue;
-        }
-        match state.handle_key(key.code, key.modifiers, page_size) {
+        match outcome {
             KeyOutcome::Continue => {}
             KeyOutcome::Close => return Ok(()),
             KeyOutcome::Activate => {
@@ -614,20 +688,19 @@ fn refresh(
     state: &mut PaletteState,
     reader: &mut PublishedSnapshotReader,
     ctx: &Ctx,
-) -> Option<Arc<SidebarSnapshot>> {
+) -> (bool, Option<Arc<SidebarSnapshot>>) {
     if !published_frame_exists(ctx.runtime(), &ctx.workspace.session_name) {
-        state.refresh(Vec::new(), false);
-        return None;
+        return (state.refresh(Vec::new(), false), None);
     }
     match reader.read_with_config(ctx.store.paths(), MachineConfig::load_settings_lenient()) {
         Ok(snapshot) => {
-            state.refresh(candidates(&snapshot), true);
-            Some(Arc::new(snapshot))
+            let changed = state.refresh(candidates(&snapshot), true);
+            (changed, Some(Arc::new(snapshot)))
         }
-        Err(error) => {
-            state.set_read_error(format!("reading the room: {error}"));
-            None
-        }
+        Err(error) => (
+            state.set_read_error(format!("reading the room: {error}")),
+            None,
+        ),
     }
 }
 
