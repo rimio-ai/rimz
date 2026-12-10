@@ -117,7 +117,7 @@ Each token marker keeps one color everywhere: `◇` blue, `↘` deep red, `↗` 
 
 | mark | meaning |
 |------|---------|
-| `⑂ name` | a lane with a home checkout, named by its label; a muted `· branch` follows when the checkout's branch differs from the label |
+| `⑂ name` | a lane with a home checkout, named by its label; `· branch` follows when the checkout's branch differs from the label (muted after a worktree label, and on the root lane `root ·` is muted while the glyph and branch take header weight) |
 | `↩ name` | a worktree group whose work has landed |
 | `# name` | a channel stamped on a row written before lanes were stored, with no listed marker-backed checkout |
 | `✓` `✕` `◌` beside the name | the trunk's HEAD-commit CI, or a branch's open or merged pull request's CI: passing, failing, running |
@@ -375,7 +375,7 @@ A resting fast-mode card at L2 (54 columns):
  ────────────────────────────────────────────────────
  ? 0   ! 0   ⏸︎ 0   ✓ 0                ⢿ 0   ☾ 0   ○ 1
 
-▎⑂ main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
 ▌○ codex · Sol 6.1 ϟ · xhigh                    $1.00▐
 ▌  Ship the badge                                    ▐
  ────────────────────────────────────────────────────
@@ -666,7 +666,7 @@ A waiting or failed card looks like any other card with `?` or `!` in the lead. 
 When a turn dies on a provider API error, the description shows the provider's error text for as long as the `!` holds:
 
 ```
-▎⑂ main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
 ▌! claude · Opus 4.8 · high · 200k              $1.27▐
 ▌  API Error: Bad Request                            ▐
 ▌  ▣ ━━━━━━━━━━━╺━╺────────────────────── 38.2%      ▐
@@ -744,12 +744,13 @@ Not-tracked rows sort as process rows do, never count in the cockpit, and fold u
 Each group starts with a header. Its left side names the work, and its right side shows where the work stands against the trunk.
 
 ```
+▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄ +12 -3🮇    ← root lane: "root ·" quiet, branch bold
 ▎⑂ feature-migration ◌ #91 ┄┄┄┄ ⇡3 ⇣1  +230 -23  ⑃ main🮇    ← diverged, open PR #91, CI running
 ▎⑂ fresh-fork ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄ ≡ main🮇    ← pristine: no commits of its own
 ▎↩ feature-landed ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄ ✓ main🮇    ← merged: safe to remove
 ```
 
-On the left: `⑂` or `↩`, the lane's label (`main` for the trunk), a muted `· branch` when the checkout's branch differs from that label, the CI verdict (`✓` passing, `✕` failing, `◌` running), and the pull request number when the branch has one. An open or merged pull request supplies the CI verdict; a non-trunk branch without one shows no CI glyph, while the trunk shows its own HEAD-commit CI. Closed pull requests show no CI glyph. The team badge goes on the pipeline line when one is drawn, on the roster line when the group is folded, and on the header otherwise. In terminals that support hyperlinks, each PR number opens its pull request. A same-repository stack on GitHub or Gitea replaces the single badge with its levels, bottom first: `#522→#530→#540,#541`. Commas join PRs branching from the same level, where the display stops. The stack appears only when the entire run fits beside the full name and CI; otherwise only the branch's own PR number remains. A group outside the project root and not among its listed worktrees adds a muted `· repo` qualifier naming its repo folder, unless that would repeat the label. Colliding labels use the shortest path suffix that tells the checkouts apart; foreign groups deepen their qualifier by the same rule. When the header runs out of room, the name shortens first, then the pull request number is dropped, then the CI verdict last.
+On the left: `⑂` or `↩`, the lane's label (`root` for the project checkout's root lane), and `· branch` whenever the checkout's branch differs from that label, followed by the CI verdict (`✓` passing, `✕` failing, `◌` running) and the pull request number when the branch has one. On non-root groups, the glyph and label take the bold header weight and `· branch` is muted. On the root lane, when a branch is shown beside `root`, emphasis swaps so the branch reads first: `root ·` takes the muted unbolded tone while the fork glyph and branch take the bold header weight; with no branch shown (detached HEAD or a branch named `root`), `⑂ root` keeps the bold header weight. A clipped header keeps each part's tone. An open or merged pull request supplies the CI verdict; a non-trunk branch without one shows no CI glyph, while the trunk shows its own HEAD-commit CI. Closed pull requests show no CI glyph. The team badge goes on the pipeline line when one is drawn, on the roster line when the group is folded, and on the header otherwise. In terminals that support hyperlinks, each PR number opens its pull request. A same-repository stack on GitHub or Gitea replaces the single badge with its levels, bottom first: `#522→#530→#540,#541`. Commas join PRs branching from the same level, where the display stops. The stack appears only when the entire run fits beside the full name and CI; otherwise only the branch's own PR number remains. A group outside the project root and not among its listed worktrees adds a muted `· repo` qualifier naming its repo folder, unless that would repeat the label. Colliding labels use the shortest path suffix that tells the checkouts apart; foreign groups deepen their qualifier by the same rule. When the header runs out of room, the name shortens first, then the pull request number is dropped, then the CI verdict last.
 
 On the right: commits ahead of and behind the trunk with zero counts left out, then lines added and removed, then the trunk marker. The line counts include committed, staged, unstaged, and untracked work, so work that `git diff` does not show still counts. The first marker that applies is shown:
 
@@ -779,7 +780,7 @@ No selection, compact cards:
  ────────────────────────────────────────────────────
  ? 0   ! 0   ⏸︎ 0   ✓ 0                ⢿ 0   ☾ 0   ○ 2
 
- ⑂ main · forge
+ ⑂ root · main · forge
  ○ planner · Opus
  ○ coder · Opus
 
@@ -793,7 +794,7 @@ No selection, compact cards:
 ```
 
 ```
-▎⑂ main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇    ← selected group: lane spine and dotted seal
+▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇    ← selected group: lane spine and dotted seal
 ▌? claude                                              ▐    ← selected card: bright spine on both edges
 ▌  permission                                          ▐
 ▌  ▢ ──────────────────────────────────────  0.0%      ▐
@@ -810,7 +811,7 @@ No selection, compact cards:
 
 Panes with no channel or known containing place (scripts, CI, stray shells) collect under the dim `external` divider, after active project groups and before the inactive chip. An agent launched outside the project groups at its own checkout's root, or at its directory when no repository holds it. An agent's git root can make a foreign place outside the project; shells beneath it join that group. The external divider keeps a `? n` or `! n` count so an untethered ask still shows.
 
-A room opened on a plain directory groups git-backed agents by their checkout, each under a full header. The panes the directory itself holds sit under a bold `main` header, the root's channel, with no glyph or git figures, because a plain directory has no trunk to compare against.
+A room opened on a plain directory groups git-backed agents by their checkout, each under a full header. The panes the directory itself holds sit under a bold `root` header, the root's channel, with no glyph or git figures, because a plain directory has no trunk to compare against.
 
 ```
 ▎⑂ query-engine · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄ ⇡2  +12 -3🮇    ← a checkout inside the directory: full header
@@ -819,7 +820,7 @@ A room opened on a plain directory groups git-backed agents by their checkout, e
 ▌  ▢ ──────────────────────────────────────  0.0%      ▐
 ▌  ▤ 0                                                 ▐
 
- main                                                       ← the directory's own group: name only
+ root                                                       ← the directory's own group: name only
  ○ zsh
 ```
 
@@ -865,7 +866,7 @@ An open pull request, drafts included, does the same for its worktree. A listed 
 A group shows at most six rows in their section order, folding excess idle cards and process rows, including not-tracked rows, behind a dim `+K more`. Click it to show every row, and click `− less` to fold them again. The unfold survives focus changes and layout-hold expiry; it clears when you fold it or no row past the cap can hide. Working, waiting, failed, paused, done, unread, and selected cards are never folded. When only process panes remain hot, the first hot process row is also exempt, but cooled shells are not. While a filter is active the cap is off, and rows and groups that do not match are hidden.
 
 ```
- ⑂ main
+ ⑂ root · main
  ○ codex
  ○ codex
  ○ codex

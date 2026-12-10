@@ -39,7 +39,7 @@ A handle resolves through the shortest unique name for a running agent:
 
 The `@` sigil is required, so a stray word never reaches an agent: `rimz message coder "…"` fails with ``agent target `coder` must start with `@` (try `@coder`)`` rather than guessing. A raw pane id (`tmux:%1`, `zellij:terminal_3`) is the one address that needs no sigil. Handles are minted when an agent launches, and [the agents guide](./fleet.md) covers how kinds, profiles, and team roles become them.
 
-**Reach across channels with `#channel`.** `@codex` reaches the Codex in your current channel; `@codex#feat-a` reaches the one working the `feat-a` worktree from anywhere in the workspace. Use `rimz message @codex#main "…"` to reach the project's root channel. An agent keeps its card's channel even when it runs a command from the main checkout, so changing directory does not accidentally address another lane. The flags `--channel <name>` and `--worktree <name>` are the same restriction in flag form, and conflict with each other.
+**Reach across channels with `#channel`.** `@codex` reaches the Codex in your current channel; `@codex#feat-a` reaches the one working the `feat-a` worktree from anywhere in the workspace. Use `rimz message @codex#root "…"` to reach the project's root channel. An agent keeps its card's channel even when it runs a command from the main checkout, so changing directory does not accidentally address another channel. The flags `--channel <name>` and `--worktree <name>` are the same restriction in flag form, and conflict with each other.
 
 ## Channels
 
@@ -50,7 +50,7 @@ A channel is never created or removed on its own: it is derived from what backs 
 - **A Git worktree.** Every agent working an isolated worktree shares that channel, named for the worktree ([worktrees guide](./worktrees.md)).
 - **An explicit `--channel`.** A launch with `--channel design` puts its agents in `#design`, a lane with no branch and no directory behind it. It lasts while agents run in it.
 - **A team in place.** A named team launched at the room root gets a channel of its own, named after the team: `rimz teams forge` at the root runs in `#forge` ([teams guide](./teams.md)).
-- **The checkout.** Agents with no other channel take their checkout's own lane: `#main` anywhere under the project root, a worktree's lane anywhere inside it, and a group of its own for a directory outside both. `#main` is the root's only name: the project's directory name is an ordinary channel name and does not reach the root's agents.
+- **The checkout.** Agents with no other channel take their checkout's own channel: `#root` anywhere under the project root, a worktree's channel anywhere inside it, and a group of its own for a directory outside both. `#root` is the root's only name: the project's directory name is an ordinary channel name and does not reach the root's agents.
 
 An agent's channel is decided once, when it launches, and it keeps it through restarts, forks, and resumes. A child launched without flags joins its parent's channel; launched into another checkout with `--cwd`, it joins that checkout's lane instead.
 
@@ -61,7 +61,7 @@ rimz agents list --all                           # every lane that has agents, w
 rimz worktree list                               # every worktree lane, with or without agents
 ```
 
-A `--channel` name takes ASCII letters, numbers, `_`, and `-`. Channels and checkouts share one namespace: `--channel auth` is refused while a worktree named `auth` exists, except inside that worktree, where it is the worktree's own lane; `--channel main` at the project root is the root lane and is refused anywhere else; a name live agents hold in another checkout is refused until they end; and both `rimz worktree new auth` and a launch that would create worktree `auth` are refused while live agents hold channel `#auth`. How channels render on screen, with their headers and groups, is [the sidebar guide](./sidebar.md); the launch flags are in [cli/agents.md](../reference/cli/agents.md#channel-worktree-and-placement).
+A `--channel` name takes ASCII letters, numbers, `_`, and `-`. Channels and checkouts share one namespace: `--channel auth` is refused while a worktree named `auth` exists, except inside that worktree, where it is the worktree's own channel; `--channel root` at the project root is the root channel and is refused anywhere else; a name live agents hold in another checkout is refused until they end; and both `rimz worktree new auth` and a launch that would create worktree `auth` are refused while live agents hold channel `#auth`. How channels render on screen, with their headers and groups, is [the sidebar guide](./sidebar.md); the launch flags are in [cli/agents.md](../reference/cli/agents.md#channel-worktree-and-placement).
 
 ## Park, steer, interrupt, or schedule
 
