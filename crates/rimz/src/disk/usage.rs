@@ -4,7 +4,6 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 
 use crate::disk::paths;
@@ -118,17 +117,11 @@ struct FileIdentity {
     inode: u64,
 }
 
-#[cfg(unix)]
 fn file_identity(meta: &fs::Metadata) -> Option<FileIdentity> {
     meta.is_file().then(|| FileIdentity {
         device: meta.dev(),
         inode: meta.ino(),
     })
-}
-
-#[cfg(not(unix))]
-fn file_identity(_meta: &fs::Metadata) -> Option<FileIdentity> {
-    None
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -359,7 +352,6 @@ mod tests {
         assert_eq!(dir_size(&temp.path().join("missing")), 0);
     }
 
-    #[cfg(unix)]
     #[test]
     fn dir_size_does_not_follow_symlinks() {
         use std::os::unix::fs::symlink;
@@ -378,7 +370,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn dir_size_counts_hardlinked_payload_once() {
         let temp = tempdir().unwrap();
@@ -393,7 +384,6 @@ mod tests {
         assert_eq!(dir_size(&root), expected);
     }
 
-    #[cfg(unix)]
     #[test]
     fn allocated_size_counts_blocks_once_without_following_links() {
         use std::os::unix::fs::symlink;
@@ -531,7 +521,6 @@ mod tests {
             && folder.largest.is_none()));
     }
 
-    #[cfg(unix)]
     #[test]
     fn measure_room_counts_hardlink_names_without_following_symlinks() {
         let temp = tempdir().unwrap();
@@ -576,7 +565,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn measure_follows_a_symlinked_home_root_only() {
         let temp = tempdir().unwrap();

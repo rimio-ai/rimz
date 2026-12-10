@@ -27,7 +27,6 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io;
-#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -67,14 +66,8 @@ impl FileStamp {
             len: meta.len(),
             modified_secs: modified.as_ref().map_or(0, |duration| duration.as_secs()),
             modified_nanos: modified.map_or(0, |duration| duration.subsec_nanos()),
-            #[cfg(unix)]
             device: meta.dev(),
-            #[cfg(not(unix))]
-            device: 0,
-            #[cfg(unix)]
             inode: meta.ino(),
-            #[cfg(not(unix))]
-            inode: 0,
         }
     }
 }

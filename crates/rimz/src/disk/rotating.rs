@@ -4,7 +4,6 @@
 
 use std::fs::OpenOptions;
 use std::io::{BufRead, Seek, SeekFrom};
-#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -34,14 +33,8 @@ struct Generation {
 impl Generation {
     fn of(metadata: &std::fs::Metadata) -> Self {
         Self {
-            #[cfg(unix)]
             device: metadata.dev(),
-            #[cfg(not(unix))]
-            device: 0,
-            #[cfg(unix)]
             inode: metadata.ino(),
-            #[cfg(not(unix))]
-            inode: 0,
             len: metadata.len(),
         }
     }
