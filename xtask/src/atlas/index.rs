@@ -218,7 +218,7 @@ fn ensure_keyed(
     files::remove_stale_file(&staged)?;
 
     eprintln!(
-        "atlas: generating rust-analyzer SCIP index for {label} (key {key}; this can take over a minute, then caches under {})",
+        "atlas: generating rust-analyzer SCIP index for {label} (key {key}; this can take several minutes on a loaded host, so an agent runs it under `rimz shell`; it then caches under {})",
         cache_dir.display()
     );
     let output = run_scip(
