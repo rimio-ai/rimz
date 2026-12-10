@@ -44,6 +44,10 @@ expression: json
     "status": "home_missing",
     "sub_provider": null,
     "version": null,
+    "window_readings": {
+      "5h": null,
+      "7d": null
+    },
     "windows": []
   },
   {
@@ -85,6 +89,10 @@ expression: json
     "status": "home_missing",
     "sub_provider": null,
     "version": null,
+    "window_readings": {
+      "5h": null,
+      "7d": null
+    },
     "windows": []
   }
 ]

@@ -1035,6 +1035,341 @@ fn window_of_span_selects_the_unscoped_window_projected_at_now() {
 }
 
 #[test]
+fn window_reading_projects_clocks_placeholders_and_longer_window_limits() {
+    let now = Timestamp::from_second(2_000_000_000).unwrap();
+    let at = |secs: i64| now + SignedDuration::from_secs(secs);
+    let five_hours = WindowSpan::FiveHour.minutes();
+    let week = WindowSpan::SevenDay.minutes();
+    let month = 30 * 24 * 60;
+    let raw = |mins: u32, used: Option<u8>, resets_at: Option<Timestamp>| RateLimitWindow {
+        used_percentage: used,
+        resets_at,
+        duration_mins: Some(mins),
+        observed_at: Some(at(-60)),
+        ..RateLimitWindow::default()
+    };
+    let reading = |remaining, resets_at, lifted, clock| {
+        Some(ProjectedWindow {
+            remaining_percentage: remaining,
+            resets_at,
+            lifted,
+            clock,
+        })
+    };
+
+    let cases: Vec<(
+        &str,
+        Vec<RateLimitWindow>,
+        WindowSpan,
+        Option<ProjectedWindow>,
+    )> = vec![
+        (
+            "active running",
+            vec![raw(five_hours, Some(40), Some(at(3_600)))],
+            WindowSpan::FiveHour,
+            reading(Some(60), Some(at(3_600)), false, Some(WindowClock::Running)),
+        ),
+        (
+            "spent running",
+            vec![raw(five_hours, Some(100), Some(at(3_600)))],
+            WindowSpan::FiveHour,
+            reading(Some(0), Some(at(3_600)), false, Some(WindowClock::Running)),
+        ),
+        (
+            "not started fresh sliding",
+            vec![RateLimitWindow {
+                observed_at: Some(at(-30)),
+                ..raw(five_hours, Some(1), Some(at(-30 + 5 * 3_600)))
+            }],
+            WindowSpan::FiveHour,
+            reading(Some(100), None, false, Some(WindowClock::NotStarted)),
+        ),
+        (
+            "not started codex 99% placeholder",
+            vec![raw(five_hours, Some(99), None)],
+            WindowSpan::FiveHour,
+            reading(Some(100), None, false, Some(WindowClock::NotStarted)),
+        ),
+        (
+            "not started antigravity just_reset placeholder",
+            vec![raw(five_hours, Some(0), None)],
+            WindowSpan::FiveHour,
+            reading(Some(100), None, false, Some(WindowClock::NotStarted)),
+        ),
+        (
+            "lapsed sliding from spent",
+            vec![raw(five_hours, Some(100), Some(at(-300)))],
+            WindowSpan::FiveHour,
+            reading(Some(100), None, false, Some(WindowClock::Lapsed)),
+        ),
+        (
+            "lapsed sliding at exact boundary",
+            vec![raw(week, Some(70), Some(now))],
+            WindowSpan::SevenDay,
+            reading(Some(100), None, false, Some(WindowClock::Lapsed)),
+        ),
+        (
+            "lapsed fixed period steps forward",
+            vec![RateLimitWindow {
+                fixed_period: true,
+                ..raw(week, Some(80), Some(at(-60)))
+            }],
+            WindowSpan::SevenDay,
+            reading(
+                Some(100),
+                Some(at(-60 + 7 * 86_400)),
+                false,
+                Some(WindowClock::Lapsed),
+            ),
+        ),
+        (
+            "active fixed period at zero usage",
+            vec![RateLimitWindow {
+                fixed_period: true,
+                ..raw(week, Some(0), Some(at(7 * 86_400)))
+            }],
+            WindowSpan::SevenDay,
+            reading(
+                Some(100),
+                Some(at(7 * 86_400)),
+                false,
+                Some(WindowClock::Running),
+            ),
+        ),
+        (
+            "lifted ignores usage and reset",
+            vec![RateLimitWindow {
+                lifted: true,
+                ..raw(five_hours, Some(100), Some(at(3_600)))
+            }],
+            WindowSpan::FiveHour,
+            reading(Some(100), None, true, None),
+        ),
+        (
+            "bare unknown without spent longer window",
+            vec![
+                raw(five_hours, None, None),
+                raw(week, Some(40), Some(at(86_400))),
+            ],
+            WindowSpan::FiveHour,
+            reading(None, None, false, None),
+        ),
+        (
+            "unknown usage with future reset keeps reset without clock",
+            vec![raw(week, None, Some(at(86_400)))],
+            WindowSpan::SevenDay,
+            reading(None, Some(at(86_400)), false, None),
+        ),
+        (
+            "undated spent has zero remaining and no clock",
+            vec![raw(five_hours, Some(100), None)],
+            WindowSpan::FiveHour,
+            reading(Some(0), None, false, None),
+        ),
+        (
+            "antigravity bare 5h forced spent by spent 7d",
+            vec![
+                raw(five_hours, None, None),
+                raw(week, Some(100), Some(at(3 * 86_400))),
+            ],
+            WindowSpan::FiveHour,
+            reading(Some(0), None, false, None),
+        ),
+        (
+            "antigravity bare 5h recovers to unknown once 7d lapses",
+            vec![
+                raw(five_hours, None, None),
+                raw(week, Some(100), Some(at(-60))),
+            ],
+            WindowSpan::FiveHour,
+            reading(None, None, false, None),
+        ),
+        (
+            "unspent running 5h forced spent by spent 7d drops non-refilling reset",
+            vec![
+                raw(five_hours, Some(20), Some(at(3_600))),
+                raw(week, Some(100), Some(at(3 * 86_400))),
+            ],
+            WindowSpan::FiveHour,
+            reading(Some(0), None, false, Some(WindowClock::Running)),
+        ),
+        (
+            "lapsed 5h forced spent by spent 7d keeps lapsed clock",
+            vec![
+                raw(five_hours, Some(80), Some(at(-300))),
+                raw(week, Some(100), Some(at(3 * 86_400))),
+            ],
+            WindowSpan::FiveHour,
+            reading(Some(0), None, false, Some(WindowClock::Lapsed)),
+        ),
+        (
+            "not started 5h forced spent by spent 7d keeps not_started clock",
+            vec![
+                raw(five_hours, Some(99), None),
+                raw(week, Some(100), Some(at(3 * 86_400))),
+            ],
+            WindowSpan::FiveHour,
+            reading(Some(0), None, false, Some(WindowClock::NotStarted)),
+        ),
+        (
+            "already spent 5h keeps its own later reset beside spent 7d",
+            vec![
+                raw(five_hours, Some(100), Some(at(3 * 3_600))),
+                raw(week, Some(100), Some(at(3_600))),
+            ],
+            WindowSpan::FiveHour,
+            reading(
+                Some(0),
+                Some(at(3 * 3_600)),
+                false,
+                Some(WindowClock::Running),
+            ),
+        ),
+        (
+            "spent 30d forces 7d spent",
+            vec![
+                raw(week, Some(30), Some(at(2 * 86_400))),
+                raw(month, Some(100), Some(at(10 * 86_400))),
+            ],
+            WindowSpan::SevenDay,
+            reading(Some(0), None, false, Some(WindowClock::Running)),
+        ),
+        (
+            "lifted spent 7d does not force 5h spent",
+            vec![
+                raw(five_hours, Some(20), Some(at(3_600))),
+                RateLimitWindow {
+                    lifted: true,
+                    ..raw(week, Some(100), Some(at(3 * 86_400)))
+                },
+            ],
+            WindowSpan::FiveHour,
+            reading(Some(80), Some(at(3_600)), false, Some(WindowClock::Running)),
+        ),
+        (
+            "spent model sub-cap neither matches nor forces unscoped 5h",
+            vec![
+                raw(five_hours, Some(20), Some(at(3_600))),
+                RateLimitWindow {
+                    scope: Some(crate::agents::RateLimitWindowScope {
+                        id: "model:opus".into(),
+                        label: "Opus".into(),
+                    }),
+                    ..raw(week, Some(100), Some(at(3 * 86_400)))
+                },
+            ],
+            WindowSpan::FiveHour,
+            reading(Some(80), Some(at(3_600)), false, Some(WindowClock::Running)),
+        ),
+        (
+            "duplicate unscoped span reads last",
+            vec![
+                raw(week, Some(80), Some(at(3_600))),
+                raw(week, Some(15), Some(at(7_200))),
+            ],
+            WindowSpan::SevenDay,
+            reading(Some(85), Some(at(7_200)), false, Some(WindowClock::Running)),
+        ),
+        (
+            "absent span returns none",
+            vec![raw(five_hours, Some(20), Some(at(3_600)))],
+            WindowSpan::SevenDay,
+            None,
+        ),
+    ];
+
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|(name, windows, span, _)| {
+            (
+                *name,
+                ProviderCapacity::from_windows(windows.clone()).window_reading(*span, now),
+            )
+        })
+        .collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|(name, _, _, expected)| (*name, *expected))
+        .collect();
+    assert_eq!(actual, expected);
+
+    // `window_readings` bundles both spans under `5h` and `7d`.
+    let both = ProviderCapacity::from_windows(vec![
+        raw(five_hours, None, None),
+        raw(week, Some(100), Some(at(3 * 86_400))),
+    ])
+    .window_readings(now);
+    assert_eq!(
+        both,
+        ProjectedWindows {
+            five_hour: reading(Some(0), None, false, None),
+            seven_day: reading(
+                Some(0),
+                Some(at(3 * 86_400)),
+                false,
+                Some(WindowClock::Running)
+            ),
+        }
+    );
+}
+
+#[test]
+fn from_rate_limits_cache_matches_scope_and_applies_identity_floor() {
+    let now = Timestamp::from_second(2_000_000_000).unwrap();
+    let key: LoginKey = "pi@default".parse().unwrap();
+    let scope = ProviderAccountScope::sub_provider("anthropic", "oauth");
+    let before = now - SignedDuration::from_secs(120);
+    let after = now - SignedDuration::from_secs(10);
+    let floor_ms = (now - SignedDuration::from_secs(60)).as_millisecond() as u64;
+    let stamped = |mins, used, obs| RateLimitWindow {
+        used_percentage: Some(used),
+        resets_at: Some(now + SignedDuration::from_secs(3_600)),
+        duration_mins: Some(mins),
+        observed_at: Some(obs),
+        ..RateLimitWindow::default()
+    };
+    let mut cache = RateLimitsCache::default();
+    cache.entries.insert(
+        AccountUsageKey::new(key.clone(), scope.clone()),
+        RateLimitCacheEntry {
+            scope: scope.clone(),
+            limits: AgentRateLimits {
+                windows: vec![stamped(300, 90, before), stamped(10_080, 25, after)],
+            },
+            ..Default::default()
+        },
+    );
+
+    // Wrong scope misses the entry.
+    assert_eq!(
+        ProviderCapacity::from_rate_limits_cache(
+            &cache,
+            &key,
+            &ProviderAccountScope::KindWide,
+            None,
+        ),
+        None
+    );
+
+    // Matching scope filters out pre-floor windows while keeping post-floor ones.
+    let capacity =
+        ProviderCapacity::from_rate_limits_cache(&cache, &key, &scope, Some(floor_ms)).unwrap();
+    assert_eq!(capacity.window_reading(WindowSpan::FiveHour, now), None);
+    assert_eq!(
+        capacity
+            .window_reading(WindowSpan::SevenDay, now)
+            .and_then(|reading| reading.remaining_percentage),
+        Some(75)
+    );
+
+    // Entry whose windows are all older than the floor still returns Some(empty), not None.
+    let future_floor_ms = (now + SignedDuration::from_secs(60)).as_millisecond() as u64;
+    let floored =
+        ProviderCapacity::from_rate_limits_cache(&cache, &key, &scope, Some(future_floor_ms));
+    assert_eq!(floored, Some(ProviderCapacity::default()));
+}
+
+#[test]
 fn a_standing_refusal_vetoes_its_model_on_its_login_only() {
     let now = Timestamp::from_second(2_000_000_000).unwrap();
     let (_dir, runtime) = runtime();

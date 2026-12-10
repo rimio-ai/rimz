@@ -27,6 +27,7 @@ fn account_label_titles_use_the_theme_with_or_without_a_panel() {
                 day_cutoff_secs: None,
                 config: &config,
                 installed: &BTreeSet::new(),
+                rate_limits: &RateLimitsCache::default(),
                 spend_step: &|_| SpendStep::Subscription,
             },
         );
@@ -133,6 +134,7 @@ fn merged(reports: &[ProviderReport], now: Timestamp) -> Vec<AccountRow> {
                 .cloned()
                 .map(|window| AccountWindowView::new(window, now))
                 .collect(),
+            window_readings: report.window_readings,
             quota_week: None,
             extra_credits: report.extra_credits.clone(),
             reset_credits: report.reset_credits.clone(),
@@ -206,6 +208,7 @@ fn assemble_reports(
                 day_cutoff_secs: None,
                 config: &MachineConfig::default(),
                 installed: &rimz::agents::known_kinds().map(str::to_owned).collect(),
+                rate_limits: &RateLimitsCache::default(),
                 spend_step: &|_| SpendStep::Subscription,
             },
         ),
@@ -301,6 +304,7 @@ fn plan_label_key_and_capacity_come_from_one_reading() {
         day_cutoff_secs: None,
         config: &config,
         installed: &BTreeSet::new(),
+        rate_limits: &RateLimitsCache::default(),
         spend_step: &|_| SpendStep::Subscription,
     };
     let named = |plan: &str, name: Option<&str>| AgentAccount {
@@ -488,6 +492,7 @@ fn undecided_report_keeps_unknown_metering_with_or_without_a_panel() {
         day_cutoff_secs: None,
         config: &config,
         installed: &BTreeSet::new(),
+        rate_limits: &RateLimitsCache::default(),
         spend_step: &|_| SpendStep::Subscription,
     };
     let outcomes: Vec<_> = [Some(&panel), None]
@@ -593,6 +598,7 @@ fn lapsed_provider_report_does_not_restore_the_cached_plan() {
             day_cutoff_secs: None,
             config: &config,
             installed: &BTreeSet::new(),
+            rate_limits: &RateLimitsCache::default(),
             spend_step: &|_| SpendStep::Subscription,
         },
     );
@@ -2238,6 +2244,7 @@ fn local_day_spend_uses_the_configured_timezone_and_agents_use_login_not_pool() 
             .map(|day| day.timestamp().as_second().max(0) as u64),
         config: &config,
         installed: &rimz::agents::known_kinds().map(str::to_owned).collect(),
+        rate_limits: &RateLimitsCache::default(),
         spend_step: &|_| SpendStep::Subscription,
     };
     let render = |spending: &ProviderSpendingCache| {
@@ -2300,6 +2307,7 @@ fn absent_binary_is_hidden_unless_all_lists_its_login_state() {
         day_cutoff_secs: None,
         config: &config,
         installed: &installed,
+        rate_limits: &RateLimitsCache::default(),
         spend_step: &|_| SpendStep::Subscription,
     };
     let reports = merged(
@@ -2961,6 +2969,7 @@ fn report_rows_show_the_panel_plan_and_windows_for_every_adapter() {
                 day_cutoff_secs: None,
                 config: &config,
                 installed: &BTreeSet::new(),
+                rate_limits: &RateLimitsCache::default(),
                 spend_step: &|_| SpendStep::Subscription,
             },
         );
@@ -3018,6 +3027,7 @@ ultra = { units = 500 }
             day_cutoff_secs: None,
             config: &config,
             installed: &BTreeSet::new(),
+            rate_limits: &RateLimitsCache::default(),
             spend_step: &|_| SpendStep::Subscription,
         };
         let report = build_report(
@@ -3146,6 +3156,7 @@ fn window_json_reports_state_and_remaining_percentage_for_every_state() {
         day_cutoff_secs: None,
         config: &config,
         installed: &BTreeSet::new(),
+        rate_limits: &RateLimitsCache::default(),
         spend_step: &|_| SpendStep::Subscription,
     };
     let report = build_report(
@@ -3249,6 +3260,7 @@ fn cached_panel_projection_and_window_state_share_one_clock() {
             day_cutoff_secs: None,
             config: &config,
             installed: &BTreeSet::new(),
+            rate_limits: &RateLimitsCache::default(),
             spend_step: &|_| SpendStep::Subscription,
         },
     );
@@ -3267,6 +3279,333 @@ fn cached_panel_projection_and_window_state_share_one_clock() {
     );
     assert_eq!(five_hour["state"], "ready");
     assert_eq!(five_hour["remaining_percentage"], 100);
+}
+
+#[test]
+fn window_readings_separate_not_started_from_lapsed_and_read_unprojected_cache() {
+    use rimz::agents::account::{AccountUsageKey, RateLimitCacheEntry, RateLimitsCache};
+    use rimz::agents::context::WindowSource;
+
+    let now = Timestamp::now()
+        .round(jiff::Unit::Second)
+        .expect("whole second")
+        + SignedDuration::from_hours(48);
+    let at = |secs: i64| now + SignedDuration::from_secs(secs);
+    let win = |mins, used, resets_at, observed_at| RateLimitWindow {
+        duration_mins: Some(mins),
+        used_percentage: used,
+        resets_at,
+        observed_at: Some(observed_at),
+        source: WindowSource::Authoritative,
+        ..Default::default()
+    };
+
+    let build_json = |kind: &str,
+                      account_fact: AgentAccount,
+                      scope: ProviderAccountScope,
+                      cached_windows: Vec<RateLimitWindow>,
+                      record: Option<ProviderRecord>,
+                      mutate_panel: &dyn Fn(&mut SidebarProviderPanel)| {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = rimz::ids::WorkspaceId::from_project_root(dir.path());
+        let runtime = rimz::RuntimePaths::under(workspace, dir.path()).unwrap();
+        let config = MachineConfig::default();
+        let login = ProviderLogin::default_for(AgentKind::new_unchecked(kind));
+        let mut limits = RateLimitsCache::default();
+        limits.entries.insert(
+            AccountUsageKey::new(login.key(), scope.clone()),
+            RateLimitCacheEntry {
+                scope,
+                limits: rimz::agents::AgentRateLimits {
+                    windows: cached_windows,
+                },
+                ..Default::default()
+            },
+        );
+        rimz::disk::atomic::write_temp_then_rename_cache(
+            &RateLimitsCache::shared_path(&runtime),
+            &limits,
+        )
+        .unwrap();
+        let mut panels = rimz::sidebar::enrich::provider_panels_from_caches(
+            &runtime,
+            &rimz::agents::RoomLoginSet::native(),
+            &config,
+            BTreeMap::from([(login.key(), account_fact)]),
+            &ProviderSpendingCache::default(),
+            now,
+        );
+        let mut panel = panels.iter_mut().find(|panel| panel.kind == kind);
+        if let Some(panel) = panel.as_deref_mut() {
+            mutate_panel(panel);
+        }
+        let report = build_report(
+            &login,
+            record.as_ref(),
+            panel.as_deref(),
+            &ProviderSpendingCache::default(),
+            &ReportContext {
+                now,
+                day_cutoff_secs: None,
+                config: &config,
+                installed: &BTreeSet::new(),
+                rate_limits: &limits,
+                spend_step: &|_| SpendStep::Subscription,
+            },
+        );
+        serde_json::to_value(&merged(&[report], now)[0]).unwrap()
+    };
+
+    // 1. Lapsed 5h beside active 7d: panel `windows` rolls 5h to `ready`, while
+    //    `window_readings["5h"]` reports `clock: "lapsed"`, `remaining_percentage: 100`.
+    let lapsed_5h = build_json(
+        "codex",
+        account("plus", true),
+        ProviderAccountScope::KindWide,
+        vec![
+            win(300, Some(100), Some(at(-300)), at(-3_600)),
+            win(10_080, Some(25), Some(at(100 * 3_600)), at(-3_600)),
+        ],
+        None,
+        &|_| {},
+    );
+
+    // 2. Fresh not-started 5h beside active 7d: panel `windows` is also `ready`, while
+    //    `window_readings["5h"]` reports `clock: "not_started"` (distinct from `lapsed`).
+    let fresh_5h = build_json(
+        "codex",
+        account("plus", true),
+        ProviderAccountScope::KindWide,
+        vec![
+            win(300, Some(1), Some(at(-30 + 5 * 3_600)), at(-30)),
+            win(10_080, Some(25), Some(at(100 * 3_600)), at(-30)),
+        ],
+        None,
+        &|_| {},
+    );
+
+    // 3. Lapsed 7d (longest window expired): panel `windows` wipes BOTH windows to `unknown`, while
+    //    `window_readings` still projects both from unprojected cache (`lapsed`, 100%).
+    let lapsed_7d = build_json(
+        "codex",
+        account("plus", true),
+        ProviderAccountScope::KindWide,
+        vec![
+            win(300, Some(60), Some(at(-7_200)), at(-10_800)),
+            win(10_080, Some(80), Some(at(-60)), at(-10_800)),
+        ],
+        None,
+        &|_| {},
+    );
+
+    // 4. Antigravity spent week + bare 5h: raw `windows` keeps 5h `unknown` without
+    //    `remaining_percentage`, while `window_readings["5h"]` reads 0% with null clock/reset.
+    let antigravity_spent = build_json(
+        "antigravity",
+        account("pro", true),
+        ProviderAccountScope::KindWide,
+        vec![
+            win(300, None, None, at(-60)),
+            win(10_080, Some(100), Some(at(3 * 86_400)), at(-60)),
+        ],
+        None,
+        &|_| {},
+    );
+
+    // 5. Sub-provider-scoped panel (Pi/Anthropic) reads its scoped cache entry.
+    let pi_scope = ProviderAccountScope::sub_provider("anthropic", "oauth");
+    let pi_account = AgentAccount {
+        scope: pi_scope.clone(),
+        sub_provider: Some("anthropic".to_owned()),
+        ..account("max_5x", true)
+    };
+    let pi_scoped = build_json(
+        "pi",
+        pi_account,
+        pi_scope,
+        vec![win(300, Some(35), Some(at(3_600)), at(-60))],
+        None,
+        &|_| {},
+    );
+
+    // 6. Suppressed rows (lapsed entitlement, unmetered, logged out, pre-floor cache) return nulls.
+    let lapsed_entitlement = build_json(
+        "claude",
+        account("pro", true),
+        ProviderAccountScope::KindWide,
+        vec![win(300, Some(20), Some(at(3_600)), at(-60))],
+        None,
+        &|panel| {
+            panel.entitlement = Entitlement::Lapsed { since_ms: 1 };
+            panel.windows.clear();
+        },
+    );
+    let unmetered = build_json(
+        "claude",
+        account("api", false),
+        ProviderAccountScope::KindWide,
+        vec![win(300, Some(20), Some(at(3_600)), at(-60))],
+        None,
+        &|_| {},
+    );
+    let logged_out_record = ProviderRecord {
+        login: Some(rimz::agents::account::RecordedLogin::LoggedOut),
+        login_at_ms: Some(at(-30).as_millisecond() as u64),
+        ..ProviderRecord::default()
+    };
+    let logged_out = build_json(
+        "claude",
+        account("pro", true),
+        ProviderAccountScope::KindWide,
+        vec![win(300, Some(20), Some(at(3_600)), at(-60))],
+        Some(logged_out_record),
+        &|_| {},
+    );
+    let mut floored_record = ProviderRecord::default();
+    floored_record.stamps.floor_at_ms = Some(at(-10).as_millisecond() as u64);
+    let floored = build_json(
+        "codex",
+        account("plus", true),
+        ProviderAccountScope::KindWide,
+        vec![win(300, Some(20), Some(at(3_600)), at(-60))],
+        Some(floored_record),
+        &|_| {},
+    );
+
+    let win_state = |json: &serde_json::Value, mins: u64| {
+        json["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["duration_mins"] == mins)
+            .map(|w| w["state"].clone())
+    };
+    let actual = vec![
+        ("lapsed_5h_raw_state", win_state(&lapsed_5h, 300).unwrap()),
+        ("lapsed_5h_projected", lapsed_5h["window_readings"].clone()),
+        ("fresh_5h_raw_state", win_state(&fresh_5h, 300).unwrap()),
+        ("fresh_5h_projected", fresh_5h["window_readings"].clone()),
+        (
+            "lapsed_7d_raw_5h_state",
+            win_state(&lapsed_7d, 300).unwrap(),
+        ),
+        (
+            "lapsed_7d_raw_7d_state",
+            win_state(&lapsed_7d, 10_080).unwrap(),
+        ),
+        ("lapsed_7d_projected", lapsed_7d["window_readings"].clone()),
+        (
+            "antigravity_raw_5h_state",
+            win_state(&antigravity_spent, 300).unwrap(),
+        ),
+        (
+            "antigravity_projected",
+            antigravity_spent["window_readings"].clone(),
+        ),
+        ("pi_scoped_projected", pi_scoped["window_readings"].clone()),
+        (
+            "lapsed_entitlement",
+            lapsed_entitlement["window_readings"].clone(),
+        ),
+        ("unmetered", unmetered["window_readings"].clone()),
+        ("logged_out", logged_out["window_readings"].clone()),
+        ("floored", floored["window_readings"].clone()),
+    ];
+    let expected = vec![
+        ("lapsed_5h_raw_state", serde_json::json!("ready")),
+        (
+            "lapsed_5h_projected",
+            serde_json::json!({
+                "5h": {
+                    "remaining_percentage": 100,
+                    "resets_at": null,
+                    "lifted": false,
+                    "clock": "lapsed",
+                },
+                "7d": {
+                    "remaining_percentage": 75,
+                    "resets_at": at(100 * 3_600).to_string(),
+                    "lifted": false,
+                    "clock": "running",
+                },
+            }),
+        ),
+        ("fresh_5h_raw_state", serde_json::json!("ready")),
+        (
+            "fresh_5h_projected",
+            serde_json::json!({
+                "5h": {
+                    "remaining_percentage": 100,
+                    "resets_at": null,
+                    "lifted": false,
+                    "clock": "not_started",
+                },
+                "7d": {
+                    "remaining_percentage": 75,
+                    "resets_at": at(100 * 3_600).to_string(),
+                    "lifted": false,
+                    "clock": "running",
+                },
+            }),
+        ),
+        ("lapsed_7d_raw_5h_state", serde_json::json!("unknown")),
+        ("lapsed_7d_raw_7d_state", serde_json::json!("unknown")),
+        (
+            "lapsed_7d_projected",
+            serde_json::json!({
+                "5h": {
+                    "remaining_percentage": 100,
+                    "resets_at": null,
+                    "lifted": false,
+                    "clock": "lapsed",
+                },
+                "7d": {
+                    "remaining_percentage": 100,
+                    "resets_at": null,
+                    "lifted": false,
+                    "clock": "lapsed",
+                },
+            }),
+        ),
+        ("antigravity_raw_5h_state", serde_json::json!("unknown")),
+        (
+            "antigravity_projected",
+            serde_json::json!({
+                "5h": {
+                    "remaining_percentage": 0,
+                    "resets_at": null,
+                    "lifted": false,
+                    "clock": null,
+                },
+                "7d": {
+                    "remaining_percentage": 0,
+                    "resets_at": at(3 * 86_400).to_string(),
+                    "lifted": false,
+                    "clock": "running",
+                },
+            }),
+        ),
+        (
+            "pi_scoped_projected",
+            serde_json::json!({
+                "5h": {
+                    "remaining_percentage": 65,
+                    "resets_at": at(3_600).to_string(),
+                    "lifted": false,
+                    "clock": "running",
+                },
+                "7d": null,
+            }),
+        ),
+        (
+            "lapsed_entitlement",
+            serde_json::json!({ "5h": null, "7d": null }),
+        ),
+        ("unmetered", serde_json::json!({ "5h": null, "7d": null })),
+        ("logged_out", serde_json::json!({ "5h": null, "7d": null })),
+        ("floored", serde_json::json!({ "5h": null, "7d": null })),
+    ];
+    assert_eq!(actual, expected);
 }
 
 #[test]
