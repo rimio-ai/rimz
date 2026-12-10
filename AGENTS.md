@@ -32,16 +32,16 @@ The house style is explicit Rust ([rust-conventions.md](./docs/contributing/rust
 - A refactor you noticed on the way becomes a note unless it blocks you.
 - Update the [code map](#code-map) when modules move, [ARCHITECTURE.md](./ARCHITECTURE.md) when runtime shape changes, and [DESIGN.md](./DESIGN.md) only when an invariant changes.
 - Leave [CHANGELOG.md](./CHANGELOG.md) untouched in a pull request, except for moved-page link retargets ([docs/AGENTS.md](./docs/AGENTS.md)).
-- Do not read `examples/` unless the user asks: it is sample configuration for users to copy, never authority on behaviour.
-- A change to any Markdown file, an `AGENTS.md` included, follows [docs/AGENTS.md](./docs/AGENTS.md).
+- Do not read `examples/` unless asked; it is sample user configuration, never authority on behaviour.
+- Follow [docs/AGENTS.md](./docs/AGENTS.md) for any Markdown file, `AGENTS.md` included.
 
 ## Before a change
 
-- **Rule on every writer and reader.** Before you change a predicate, guard, lookup, default, or when a field is set or cleared, list every writer and reader (`rimz lsp refs`, `rimz lsp callers`) and decide what each does under the new rule ([edge cases](./docs/contributing/running-gates.md#tests-outside-the-change)).
-- **Name what a guard protects before you drop it.** Before you remove a condition, premise, or check, read why it is there (rustdoc, `git log -S '<condition>'`), say in the plan or hand-off what still protects that case, and delete any branches left redundant around it.
-- **Delete what a removed call served.** When a change removes a call or stops reading an input, delete each orphaned callee (and its `refactor-target.toml` lines) and any trigger that existed only for it; gate a test-only survivor to `#[cfg(test)]`, or move its tests to its replacement and delete it.
-- **Sweep the sentences you made false.** After a changed rule, name, set, output, path, argv, or refusal, grep the old stems across `docs/`, `AGENTS.md`, comments, help text, tests, and `refactor-target.toml`, and fix each hit before hand-off ([Sweeps](./docs/AGENTS.md#sweeps)).
-- **Run the tests that name what you changed.** Grep `crates/rimz/src` and `crates/rimz/tests` for the field, command, or message you changed, and run each module that names it ([Tests outside the change](./docs/contributing/running-gates.md#tests-outside-the-change)).
+- **Rule on every writer and reader.** Before changing a predicate, guard, lookup, default, or field lifecycle, list every writer and reader (`rimz lsp refs`, `rimz lsp callers`) and decide what each does under the new rule ([edge cases](./docs/contributing/running-gates.md#tests-outside-the-change)).
+- **Name what a guard protects before dropping it.** Before removing a condition, premise, or check, read why it exists (rustdoc, `git log -S '<condition>'`), state in the plan or hand-off what still protects that case, and delete branches left redundant around it.
+- **Delete what a removed call served.** When removing a call or input read, delete orphaned callees (and their `refactor-target.toml` entries) and triggers that existed only for it; gate a test-only survivor to `#[cfg(test)]`, or move its tests to the replacement and delete it.
+- **Sweep the sentences you made false.** After changing a rule, name, set, output, path, argv, or refusal, grep the old stems across `docs/`, `AGENTS.md`, comments, help text, tests, and `refactor-target.toml`, and fix each hit before hand-off ([Sweeps](./docs/AGENTS.md#sweeps)).
+- **Run the tests that name what you changed.** Grep `crates/rimz/src` and `crates/rimz/tests` for the changed field, command, or message, and run each matching module ([Tests outside the change](./docs/contributing/running-gates.md#tests-outside-the-change)).
 
 ## Testing
 
@@ -49,43 +49,43 @@ The house style is explicit Rust ([rust-conventions.md](./docs/contributing/rust
 
 - While iterating, run `cargo xtask fmt --fix`, then `cargo xtask check`, then `cargo xtask lint`.
 - Run `cargo xtask gate` before a PR or hand-off (with `RIMZ_XTASK_TIMEOUT=60m` on a cold or loaded tree). Escalate past it ([cross-check, journey, live, perf, externals, full CI](./docs/contributing/gates.md#past-gate)) when the change touches those surfaces, their fixtures, or shared infrastructure.
-- Run one Cargo-family command at a time in a worktree. When another worktree's Cargo process holds the lock, start yours and let it queue.
-- From a room shell, run tests only through `cargo xtask test` or `cargo xtask stress`, never a bare `cargo test`, `cargo nextest run`, or a test binary: those resolve the shell's `RIMZ_HOME`/`HOME`/`XDG_*`.
+- Run one Cargo-family command at a time in a worktree; when another worktree's Cargo process holds the lock, start yours and let it queue.
+- From a room shell, run tests only through `cargo xtask test` or `cargo xtask stress`, never bare `cargo test`, `cargo nextest run`, or a test binary (those resolve the shell's `RIMZ_HOME`/`HOME`/`XDG_*`).
 - Run no stress batch, mass repeat, or parallel copies of a test unless the user asks or allows it: the host is shared.
 - Stage new files with `git add -N` before `cargo xtask invariants` or a gate: the check reads tracked files only.
-- Read [running-gates.md](./docs/contributing/running-gates.md) before you [rebase](./docs/contributing/running-gates.md#rebasing) or select a test; [Writing a test](./docs/contributing/rust-conventions.md#writing-a-test) before you write or delete a test; [flakes.md](./docs/contributing/flakes.md) before you run the live tier, leave a failure unfixed, or debug a flake; and [probes.md](./docs/contributing/probes.md) before you plan a real provider turn, build a probe, isolate a home, or run a branch binary against real state.
+- Read [running-gates.md](./docs/contributing/running-gates.md) before [rebasing](./docs/contributing/running-gates.md#rebasing) or selecting a test, [Writing a test](./docs/contributing/rust-conventions.md#writing-a-test) before writing or deleting a test, [flakes.md](./docs/contributing/flakes.md) before running the live tier, leaving a failure unfixed, or debugging a flake, and [probes.md](./docs/contributing/probes.md) before planning a real provider turn, building a probe, isolating a home, or running a branch binary against real state.
 
 ## Code map
 
 Runtime shape and the single-binary rationale live in [ARCHITECTURE.md](./ARCHITECTURE.md); each module's `//!` header is the per-file authority.
 
-**Repository**: `crates/rimz/` (binary, library, `benches/`, `scenarios/`, embedded `presence/`, `pricing/`, `themes/`, `keymaps/`), `crates/rimz-presence-zellij/` (Zellij presence plugin), `docs/` (`docs/externals/` mirrors upstream), `xtask/` (task runner, gates, contributor automation), [`loops/`](./loops/README.md) (repository loop tasks), `examples/`, `ci/`, `docker/`, `scripts/`, `supply-chain/`.
+**Repository**: `crates/rimz/` (binary, library, benches, scenarios, embedded assets), `crates/rimz-presence-zellij/` (Zellij presence plugin), `docs/` (`docs/externals/` mirrors upstream), `xtask/` (task runner and gates), [`loops/`](./loops/README.md) (repository loop tasks), `examples/`, `ci/`, `docker/`, `scripts/`, `supply-chain/`.
 
 **Subsystems** in `crates/rimz/src/`, each carrying its own `AGENTS.md` contract:
 
 - `cli/`: command parsing, subcommand `run(...)` handlers, shared `cli/render/` output.
-- `agents/`: provider-neutral agent catalog, capability contracts, state rollup, handle minting, provider adapters, spend/pricing/accounts, login resolution.
+- `agents/`: provider catalog, capability contracts, adapters, state rollup, spend/pricing, logins.
 - `room/`: managed-room context, birth/reset/teardown lifecycle, health gating.
-- `sandbox/`: Linux bubblewrap mount views, provider-home binds, per-agent temp units, skill views, capability preflight.
-- `harness/`: layout IR, runtime profile resolution, teams and stage flips, launch plan and argv, supervised runs, workflows (script replay and advancement), hook drainer, loop scheduling and signals, resume/rebirth, hibernation, notes.
-- `message/`: park-vs-live dispatch, live-pane send, shared turn reader, scheduled wakeups, synthetic card text.
-- `store/`: durable store: snapshot schema, framed event log, hook ingress and drain cursor, message queue, run and workflow records, GC.
-- `mux/`: Zellij/tmux seam: live snapshot, subprocess engine, reconcile planner, recovery, focus anchor, per-pane write lock.
-- `sidebar/`: data plane: presence ingestion, host production, pulled-truth/event fusion, projection fold, heavy-lane refresh.
-- `sidebar_pane/`: native renderer: per-pane supervisor, per-session host, attach wire, pets, ratatui edge.
+- `sandbox/`: Linux bubblewrap mount views, temp units, skill views, capability preflight.
+- `harness/`: layout IR, profiles, teams, launch plans, supervised runs, workflows, hook drainer, loops, resume/hibernation, notes.
+- `message/`: park-vs-live dispatch, live-pane send, turn reader, wakeups, synthetic cards.
+- `store/`: durable store (snapshots, event log, hook ingress, message queue, run/workflow records, GC).
+- `mux/`: Zellij/tmux seam (live snapshots, subprocess engine, reconciliation, recovery, focus, pane locks).
+- `sidebar/`: data plane (presence ingestion, host production, projection fold, heavy-lane refresh).
+- `sidebar_pane/`: native ratatui renderer (supervisor, session host, attach wire, pets).
 - `remote/`: SSH grammar, reconnect policy, link health, `remote.toml`.
 - `diag/`: diagnostic-only JSONL append surfaces.
-- `config/`: machine settings, profile and team definitions, `rimz config` editing, config templates.
+- `config/`: machine settings, profile/team definitions, `rimz config` editing, templates.
 - `mcp/`: `rimz mcp serve` server, tool catalog, wording.
 
 **Top-level modules** in `crates/rimz/src/`:
 
-- `launcher/`: launch orchestration, checkout creation, session swaps and molt, agent tree stop, message recipient-miss recovery, agent and team joins, workflow waits, production workflow host.
-- `launch_history`: machine-wide launch combination history, frecency ranking, eviction, and pins.
-- `disk`: atomic publish, home and workspace paths, JSONL append, locks and leases, usage and output measurement.
-- `address`: agent-address grammar, pane binding, launch-instance grouping, and the `agents list` selector. `workspace`: resolution and the room identity pin. `web`, `worktree`, `forge` (with PR state).
-- `transcript`, `pane` (identity and classification), `pixel_wire` (kitty placeholder encoding), `sock`, `ids`, `trust`, `wakeup` (the sidebar wire).
+- `launcher/`: launch orchestration, checkouts, session swaps/molt, agent stops, joins, recipient-miss recovery, workflow host and waits.
+- `launch_history`: machine-wide launch history, frecency ranking, and pins.
+- `disk`: atomic publish, paths, JSONL append, locks/leases, usage measurement.
+- `address` (address grammar, pane binding, `agents list` selector), `workspace` (resolution, room identity pin), `web`, `worktree`, `forge` (PR state).
+- `transcript`, `pane` (identity and classification), `pixel_wire` (kitty placeholder encoding), `sock`, `ids`, `trust`, `wakeup` (sidebar wire).
 - `utils::{time, path, parallel, tokens, env}`, `fs_watch`, `theme`.
 - Background views (`dashboard` and `rimzd`): `daemon_view`, `daemon_content`, `reload`, `remote_control`.
 - `observability`, `agent_activity`, `lane`, `proc`, `osc`, `build_id`, `child_process`, `tui`, `testkit`.
-- `blocker` (start preconditions), `update` and `uninstall` (install lifecycle), `packs/` (pack sources), `lsp/` (shared language servers), `mcp_tools` (the `rimz mcp serve` tool runner).
+- `blocker` (start preconditions), `update` and `uninstall` (install lifecycle), `packs/` (pack sources), `lsp/` (shared language servers), `mcp_tools` (`rimz mcp serve` tool runner).
