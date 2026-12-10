@@ -22,8 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::agents::PermissionMode;
-use crate::config::{ConfigFileDiagnosis, Team};
+use crate::config::ConfigFileDiagnosis;
 use crate::disk::atomic::{self, write_bytes_atomically};
 use crate::disk::paths::rimz_home;
 use crate::ids::{RoomLogins, WorkspaceId};
@@ -169,9 +168,6 @@ pub struct BirthPromptOffer {
 pub struct SurfaceSummary {
     pub lsp_servers: Vec<String>,
     pub task_names: Vec<String>,
-    pub profiles: Vec<String>,
-    pub subagent_profiles: Vec<String>,
-    pub teams: Vec<String>,
     pub env_agents: Vec<String>,
     pub accounts: Vec<String>,
     pub definitions: Vec<String>,
@@ -247,9 +243,6 @@ impl SurfaceSummary {
                 })
                 .collect(),
             task_names: config.tasks.keys().cloned().collect(),
-            profiles: config.profiles.keys().cloned().collect(),
-            subagent_profiles: config.subagents.profiles.keys().cloned().collect(),
-            teams: config.teams().keys().cloned().collect(),
             env_agents: config
                 .agent_entries()
                 .iter()
@@ -823,9 +816,9 @@ fn remove_birth_prompt_dismissal(path: &Path) {
 ///
 /// The hash input is canonical JSON over `ExecutableSurface`, so struct
 /// field order is fixed, `BTreeMap` keys sort, and `Option::None` serializes
-/// as `null`. Empty `lsp_servers`, `subagent_profiles`, `accounts`,
-/// `definitions`, and `workflows` collections are omitted for compatibility
-/// with grants made before they existed. The wire format is `sha256:<hex>`.
+/// as `null`. Empty `lsp_servers`, `accounts`, `definitions`, and `workflows`
+/// collections are omitted for compatibility with grants made before they
+/// existed. The wire format is `sha256:<hex>`.
 /// Changing this projection is a product-invariant change that must land
 /// alongside a doc update in
 /// [`docs/internals/harness/trust.md`](../../docs/internals/harness/trust.md).
@@ -1434,8 +1427,6 @@ pub struct ProjectConfig {
     lsp: ProjectLsp,
     packs: Option<toml::Value>,
     pub agents: ProjectAgents,
-    pub profiles: BTreeMap<String, ProjectProfile>,
-    pub subagents: ProjectSubagents,
     pub tasks: BTreeMap<String, ProjectTask>,
     pub hooks: Vec<HookConfig>,
     pub env: BTreeMap<String, String>,
@@ -1458,28 +1449,11 @@ struct ProjectLspServer {
     editor_check_on_save: Option<bool>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct ProjectSubagents {
-    pub profiles: BTreeMap<String, ProjectProfile>,
-}
-
 impl ProjectConfig {
     fn agent_entries(&self) -> &[AgentConfig] {
         match &self.agents {
             ProjectAgents::Entries(entries) => entries,
             ProjectAgents::Table(_) | ProjectAgents::Empty => &[],
-        }
-    }
-
-    fn teams(&self) -> &BTreeMap<String, Team> {
-        match &self.agents {
-            ProjectAgents::Entries(_) | ProjectAgents::Empty => {
-                static EMPTY: std::sync::LazyLock<BTreeMap<String, Team>> =
-                    std::sync::LazyLock::new(BTreeMap::new);
-                &EMPTY
-            }
-            ProjectAgents::Table(table) => &table.teams,
         }
     }
 }
@@ -1493,11 +1467,11 @@ pub enum ProjectAgents {
     Empty,
 }
 
+/// Lenient marker for table-shaped `[agents]` sections (such as `env-reminder` or retired
+/// `[agents.teams.*]` rows) so trust status accepts them without hashing removed TOML rows.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
-pub struct ProjectAgentsTable {
-    pub teams: BTreeMap<String, Team>,
-}
+pub struct ProjectAgentsTable {}
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -1505,31 +1479,6 @@ pub struct AgentConfig {
     pub name: String,
     pub launch_command: Option<String>,
     pub env: BTreeMap<String, String>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct ProjectProfile {
-    /// Retired `agent` key kept raw so a non-string value still hashes and leaves trust status
-    /// readable while the profile loader refuses that row alone.
-    pub agent: Option<toml::Value>,
-    pub harness: Option<String>,
-    pub extends: Option<String>,
-    pub skills: Option<Vec<crate::config::SkillName>>,
-    pub mcps: Option<Vec<crate::config::McpName>>,
-    pub mode: Option<String>,
-    pub model: Option<String>,
-    pub effort: Option<String>,
-    #[serde(rename = "auto-compact")]
-    pub auto_compact: Option<String>,
-    #[serde(rename = "system-prompt-file")]
-    pub system_prompt_file: Option<String>,
-    #[serde(rename = "append-system-prompt-files")]
-    pub append_system_prompt_files: Option<Vec<String>>,
-    pub args: Option<String>,
-    pub fast: Option<crate::agents::Toggle>,
-    #[serde(rename = "code-mode")]
-    pub code_mode: Option<crate::agents::Toggle>,
 }
 
 /// A project loop row as the trust hash reads it. Its command-executing fields stay raw TOML: a
@@ -1573,18 +1522,18 @@ pub struct HookConfig {
 /// files, and claiming repository workflows into just the fields and file
 /// digests the trust hash covers. Serialized as JSON so the byte order is
 /// stable across runs (struct field order is fixed, `BTreeMap` keys sort,
-/// `Option::None` serializes as `null`). Empty `lsp_servers`,
-/// `subagent_profiles`, `accounts`, `definitions`, and `workflows` collections
-/// are omitted to preserve existing grants.
+/// `Option::None` serializes as `null`). Empty `lsp_servers`, `accounts`,
+/// `definitions`, and `workflows` collections are omitted to preserve existing
+/// grants.
 #[derive(Serialize)]
 struct ExecutableSurface<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     lsp_servers: Vec<ExecutableLspServer<'a>>,
     agents: Vec<ExecutableAgent<'a>>,
-    profiles: Vec<ExecutableProfile<'a>>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    subagent_profiles: Vec<ExecutableProfile<'a>>,
-    teams: Vec<ExecutableTeam<'a>>,
+    // Kept as empty arrays after TOML profile and team rows retired so
+    // existing row-less grants keep their pinned hash.
+    profiles: [(); 0],
+    teams: [(); 0],
     tasks: Vec<ExecutableTask<'a>>,
     hooks: Vec<ExecutableHook<'a>>,
     env: &'a BTreeMap<String, String>,
@@ -1610,98 +1559,6 @@ struct ExecutableAgent<'a> {
     name: &'a str,
     launch_command: Option<&'a str>,
     env: &'a BTreeMap<String, String>,
-}
-
-fn serialize_retired_agent<S: serde::Serializer>(
-    value: &Option<&toml::Value>,
-    serializer: S,
-) -> std::result::Result<S::Ok, S::Error> {
-    match value {
-        // A written `agent = ""` refuses its row while an absent key launches, so it must not
-        // share the absent key's "". `NaN` and infinity also serialize as JSON null; all of those
-        // rows refuse, so no launching row shares a hash with a refusing row.
-        Some(toml::Value::String(raw)) if raw.is_empty() => serializer.serialize_unit(),
-        Some(raw) => raw.serialize(serializer),
-        None => serializer.serialize_str(""),
-    }
-}
-
-#[derive(Serialize)]
-struct ExecutableProfile<'a> {
-    name: &'a str,
-    #[serde(serialize_with = "serialize_retired_agent")]
-    agent: Option<&'a toml::Value>,
-    // `harness` and `extends` replace `agent`; serialized only when set, so
-    // unconverted rows keep their pinned hash.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    harness: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    extends: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    skills: Option<&'a [crate::config::SkillName]>,
-    // MCP servers shape provider argv; serialized only when set, so pinned
-    // hashes hold.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    mcps: Option<&'a [crate::config::McpName]>,
-    mode: Option<&'a str>,
-    model: Option<&'a str>,
-    effort: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    auto_compact: Option<&'a str>,
-    system_prompt_file: Option<&'a str>,
-    // Keep the legacy singular projection key so configs without fragments
-    // retain their pinned executable-surface hash.
-    #[serde(rename = "append_system_prompt_file")]
-    append_system_prompt_files: Option<&'a [String]>,
-    args: Option<&'a str>,
-    // Fast shapes provider argv and cost, and an explicit off differs from
-    // unset; serialized only when set, so pinned hashes hold.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    fast: Option<crate::agents::Toggle>,
-    // Code mode shapes provider argv and env; serialized only when set, so
-    // pinned hashes hold.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    code_mode: Option<crate::agents::Toggle>,
-}
-
-#[derive(Serialize)]
-struct ExecutableTeam<'a> {
-    name: &'a str,
-    layout: Option<&'a str>,
-    roles: Vec<ExecutableRole<'a>>,
-    // The team prompt layer is skipped when absent so configs without it keep
-    // their pinned hash; `scratch-files` is neither a prompt nor a command.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    consensus_file: Option<String>,
-    // Trait names, not repo files; skipped when empty so pinned hashes hold.
-    #[serde(skip_serializing_if = "<[String]>::is_empty")]
-    consensus: &'a [String],
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    append_system_prompt_files: Vec<String>,
-}
-
-// `owns`, `flip-compact`, and profile/role `smart_compact` deliberately stay outside the
-// executable projection: they shape RimZ policy, not a launched command.
-#[derive(Serialize)]
-struct ExecutableRole<'a> {
-    role: &'a str,
-    profile: &'a str,
-    #[serde(skip_serializing_if = "<[crate::config::TeamSignalBinding]>::is_empty")]
-    signals: &'a [crate::config::TeamSignalBinding],
-    mode: Option<&'static str>,
-    model: Option<&'a str>,
-    effort: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    auto_compact: Option<&'a str>,
-    system_prompt_file: Option<String>,
-    // Keep the legacy singular projection key so configs without fragments
-    // retain their pinned executable-surface hash.
-    #[serde(rename = "append_system_prompt_file")]
-    append_system_prompt_files: Option<Vec<String>>,
-    args: Option<&'a str>,
-    // A role's `fast` override; serialized only when set, so pinned hashes hold.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    fast: Option<crate::agents::Toggle>,
 }
 
 #[derive(Serialize)]
@@ -1739,38 +1596,6 @@ struct ExecutableTask<'a> {
     repeat: Option<&'a toml::Value>,
 }
 
-fn permission_mode_name(mode: PermissionMode) -> &'static str {
-    match mode {
-        PermissionMode::Auto => "auto",
-        PermissionMode::AutoApprove => "auto-approve",
-        PermissionMode::Ask => "ask",
-        PermissionMode::Yolo => "yolo",
-        PermissionMode::Plan => "plan",
-    }
-}
-
-impl<'a> ExecutableProfile<'a> {
-    fn from_profile(name: &'a str, p: &'a ProjectProfile) -> Self {
-        Self {
-            name,
-            agent: p.agent.as_ref(),
-            harness: p.harness.as_deref(),
-            extends: p.extends.as_deref(),
-            skills: p.skills.as_deref(),
-            mcps: p.mcps.as_deref(),
-            mode: p.mode.as_deref(),
-            model: p.model.as_deref(),
-            effort: p.effort.as_deref(),
-            auto_compact: p.auto_compact.as_deref(),
-            system_prompt_file: p.system_prompt_file.as_deref(),
-            append_system_prompt_files: p.append_system_prompt_files.as_deref(),
-            args: p.args.as_deref(),
-            fast: p.fast,
-            code_mode: p.code_mode,
-        }
-    }
-}
-
 impl<'a> ExecutableSurface<'a> {
     fn from_parts(
         config: &'a ProjectConfig,
@@ -1804,63 +1629,8 @@ impl<'a> ExecutableSurface<'a> {
                     env: &a.env,
                 })
                 .collect(),
-            profiles: config
-                .profiles
-                .iter()
-                .map(|(name, p)| ExecutableProfile::from_profile(name.as_str(), p))
-                .collect(),
-            subagent_profiles: config
-                .subagents
-                .profiles
-                .iter()
-                .map(|(name, p)| ExecutableProfile::from_profile(name.as_str(), p))
-                .collect(),
-            teams: config
-                .teams()
-                .iter()
-                .map(|(name, team)| ExecutableTeam {
-                    name: name.as_str(),
-                    layout: team.layout.as_deref(),
-                    roles: team
-                        .roles
-                        .iter()
-                        .map(|role| ExecutableRole {
-                            role: role.role.as_str(),
-                            profile: role.profile.as_str(),
-                            signals: &role.signals,
-                            mode: role.mode.map(permission_mode_name),
-                            model: role.model.as_deref(),
-                            effort: role.effort.as_deref(),
-                            auto_compact: role.auto_compact.as_deref(),
-                            system_prompt_file: role
-                                .system_prompt_file
-                                .as_ref()
-                                .map(|path| path.origin().to_string_lossy().into_owned()),
-                            append_system_prompt_files: (!role
-                                .append_system_prompt_files
-                                .is_empty())
-                            .then(|| {
-                                role.append_system_prompt_files
-                                    .iter()
-                                    .map(|path| path.origin().to_string_lossy().into_owned())
-                                    .collect()
-                            }),
-                            args: role.args.as_deref(),
-                            fast: role.fast,
-                        })
-                        .collect(),
-                    consensus_file: team
-                        .consensus_file
-                        .as_ref()
-                        .map(|path| path.to_string_lossy().into_owned()),
-                    consensus: &team.consensus,
-                    append_system_prompt_files: team
-                        .append_system_prompt_files
-                        .iter()
-                        .map(|path| path.origin().to_string_lossy().into_owned())
-                        .collect(),
-                })
-                .collect(),
+            profiles: [],
+            teams: [],
             tasks: config
                 .tasks
                 .iter()

@@ -22,7 +22,6 @@ fn project_key_bindings_do_not_enter_the_executable_surface() {
         executable_surface_hash(&configured)
     );
     assert!(configured.hooks.is_empty());
-    assert!(configured.profiles.is_empty());
     assert!(configured.env.is_empty());
 }
 
@@ -125,20 +124,30 @@ fn fresh_config_reports_untrusted() {
 #[test]
 fn birth_prompt_offers_current_hash_and_summary_for_untrusted_config() {
     let dir = project_with(
-        "[tasks.sync]\nargs = [\"git\", \"pull\"]\ntimeout = \"5m\"\nevery = \"1h\"\n\n[profiles.planner]\nharness = \"claude\"\n\n[subagents.profiles.reviewer]\nharness = \"codex\"\n\n[agents.teams.review]\nlayout = \"planner\"\n\n[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"planner\"\n\n[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n",
+        "[tasks.sync]\nargs = [\"git\", \"pull\"]\ntimeout = \"5m\"\nevery = \"1h\"\n\n[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n",
+    );
+    write_definition_file(
+        dir.path(),
+        "agents/planner.md",
+        "---\nharness: claude\n---\n",
+    );
+    write_definition_file(
+        dir.path(),
+        "teams/review.md",
+        "---\nroles:\n  - role: planner\n    profile: planner\n---\nReview.\n",
     );
     let config = tempdir().expect("config root");
     let offer = birth_prompt_with_roots(dir.path(), config.path())
         .expect("birth prompt")
         .expect("offer");
-    let project_config = read_project_config(&dir.path().join(CONFIG_REL))
-        .expect("read config")
-        .expect("config present");
+    let report = status_with_roots(dir.path(), config.path()).expect("status");
 
-    assert_eq!(offer.current_hash, executable_surface_hash(&project_config));
+    assert_eq!(Some(offer.current_hash), report.current_hash);
     assert_eq!(offer.summary.task_names, vec!["sync".to_owned()]);
-    assert_eq!(offer.summary.profiles, vec!["planner".to_owned()]);
-    assert_eq!(offer.summary.teams, vec!["review".to_owned()]);
+    assert_eq!(
+        offer.summary.definitions,
+        vec!["agents/planner.md".to_owned(), "teams/review.md".to_owned()]
+    );
     assert_eq!(offer.summary.hooks, 1);
 }
 
@@ -209,59 +218,32 @@ fn editing_command_field_demotes_to_stale() {
 }
 
 #[test]
-fn editing_profile_field_demotes_to_stale() {
-    for (section, before, after) in [
+fn retired_toml_profile_and_team_rows_do_not_enter_the_trust_hash() {
+    let baseline = executable_surface_hash(&ProjectConfig::default());
+    for (before, after) in [
         (
-            "profiles",
-            "harness = \"claude\"\nargs = \"--safe\"\n",
-            "harness = \"codex\"\nargs = \"--safe\"\n",
+            "[profiles.planner]\nharness = \"claude\"\nargs = \"--safe\"\n",
+            "[profiles.planner]\nharness = \"codex\"\nappend-system-prompt-file = \"x.md\"\n",
         ),
         (
-            "subagents.profiles",
-            "harness = \"claude\"\nargs = \"--safe\"\n",
-            "harness = \"codex\"\nargs = \"--safe\"\n",
+            "[subagents.profiles.reviewer]\nextends = \"base\"\nagent = 7\n",
+            "[subagents.profiles.reviewer]\nextends = \"other\"\nagent = \"claude\"\n",
         ),
         (
-            "profiles",
-            "extends = \"base\"\nargs = \"--safe\"\n",
-            "extends = \"other\"\nargs = \"--safe\"\n",
-        ),
-        (
-            "subagents.profiles",
-            "extends = \"base\"\nargs = \"--safe\"\n",
-            "extends = \"other\"\nargs = \"--safe\"\n",
-        ),
-        (
-            "profiles",
-            "agent = \"claude\"\nargs = \"--safe\"\n",
-            "agent = \"codex\"\nargs = \"--safe\"\n",
-        ),
-        (
-            "subagents.profiles",
-            "agent = \"claude\"\nargs = \"--safe\"\n",
-            "agent = \"codex\"\nargs = \"--safe\"\n",
+            "[[agents.teams.review.roles]]\nrole = \"lead\"\nprofile = \"claude\"\n",
+            "[agents.teams.review]\nlayout = \"lead\"\n[[agents.teams.review.roles]]\nrole = \"lead\"\nprofile = \"codex\"\nmode = \"auto-approve\"\n",
         ),
     ] {
-        let dir = project_with(&format!("[{section}.planner]\n{before}"));
+        let dir = project_with(before);
         let config = tempdir().expect("config root");
-        grant_with_roots(dir.path(), config.path()).expect("grant");
+        let granted = grant_with_roots(dir.path(), config.path()).expect("grant");
+        assert_eq!(granted.current_hash.as_deref(), Some(baseline.as_str()));
 
-        std::fs::write(
-            dir.path().join(".rimz/config.toml"),
-            format!("[{section}.planner]\n{after}"),
-        )
-        .expect("rewrite");
+        std::fs::write(dir.path().join(".rimz/config.toml"), after).expect("rewrite");
 
         let report = status_with_roots(dir.path(), config.path()).expect("status");
-        assert_eq!(
-            report.state,
-            TrustState::Stale,
-            "{section}: {before} -> {after}"
-        );
-        assert_ne!(
-            report.current_hash, report.granted_hash,
-            "{section}: {before} -> {after}"
-        );
+        assert_eq!(report.state, TrustState::Trusted, "{before} -> {after}");
+        assert_eq!(report.current_hash, report.granted_hash);
     }
 }
 
@@ -457,56 +439,6 @@ fn condition_and_fanout_task_fields_stale_a_granted_workspace() {
             "{field}: changing field must stale grant"
         );
     }
-}
-
-#[test]
-fn keep_warm_team_role_and_profile_fields_do_not_enter_trust_hash() {
-    let base: ProjectConfig = toml::from_str("[profiles.worker]\nharness = 'claude'\n[agents.teams.mill]\nroles = [{role = 'lead', profile = 'worker'}]").unwrap();
-    let configured: ProjectConfig = toml::from_str("[profiles.worker]\nharness = 'claude'\nkeep-warm = '2h'\n[agents.teams.mill]\nkeep-warm = { max = '6h', while = 'team.stage!=Done' }\nroles = [{role = 'lead', profile = 'worker', keep-warm = '1h'}]").unwrap();
-    assert_eq!(base.teams().len(), 1, "base team must be parsed");
-    assert_eq!(
-        configured.teams().len(),
-        1,
-        "configured team must be parsed"
-    );
-    let team = serde_json::to_value(&configured.teams()["mill"]).unwrap();
-    assert_eq!(
-        team["keep-warm"],
-        serde_json::json!({"max": "6h", "while": "team.stage!=Done"})
-    );
-    assert_eq!(team["roles"][0]["keep-warm"], "1h");
-    assert_eq!(
-        executable_surface_hash(&base),
-        executable_surface_hash(&configured)
-    );
-}
-
-#[test]
-fn smart_compact_role_and_profile_fields_do_not_enter_trust_hash() {
-    let base: ProjectConfig = toml::from_str(
-        "[profiles.worker]\nharness = 'claude'\n[agents.teams.mill]\n\
-         roles = [{role = 'lead', profile = 'worker'}]",
-    )
-    .unwrap();
-    let actual: Vec<_> = ["200k", "70%", "off"]
-        .map(|raw| {
-            let configured: ProjectConfig = toml::from_str(&format!(
-                "[profiles.worker]\nharness = 'claude'\nsmart-compact = '{raw}'\n\
-             [agents.teams.mill]\n\
-             roles = [{{role = 'lead', profile = 'worker', smart-compact = '{raw}'}}]",
-            ))
-            .unwrap();
-            let team = serde_json::to_value(&configured.teams()["mill"]).unwrap();
-            (
-                team["roles"][0]["smart-compact"].clone(),
-                executable_surface_hash(&configured) == executable_surface_hash(&base),
-            )
-        })
-        .into();
-    assert_eq!(
-        actual,
-        ["200000", "70%", "off"].map(|value| (serde_json::json!(value), true))
-    );
 }
 
 #[test]
@@ -789,28 +721,6 @@ fn lsp_default_trust_hash_is_unchanged() {
 
 #[test]
 fn hash_covers_every_documented_surface_field() {
-    // `empty-dir` shapes placement, not executable configuration.
-    for section in ["profiles", "subagents.profiles"] {
-        let base: ProjectConfig =
-            toml::from_str(&format!("[{section}.x]\nharness = 'claude'\n")).unwrap();
-        for enabled in [true, false] {
-            let configured: ProjectConfig = toml::from_str(&format!(
-                "[{section}.x]\nharness = 'claude'\nempty-dir = {enabled}\n"
-            ))
-            .unwrap();
-            assert_eq!(
-                executable_surface_hash(&base),
-                executable_surface_hash(&configured)
-            );
-        }
-    }
-    // An unmarked `mcps` entry serializes as its bare name, as the string list
-    // it replaced did, so a hash pinned before marks existed holds.
-    let entry: crate::config::McpName = "rimz-lsp".parse().unwrap();
-    assert_eq!(
-        serde_json::to_value(&entry).unwrap(),
-        serde_json::json!("rimz-lsp")
-    );
     // One config per documented executable-surface field. Any two must
     // hash to distinct values; if a future refactor drops a field from
     // `ExecutableSurface`, two cases collide and this test fires. A field
@@ -818,11 +728,10 @@ fn hash_covers_every_documented_surface_field() {
     // surface that carries it. A field only collides when some other case is
     // identical but for it, so each surface opens with a bare case its
     // optional fields pair against: the empty config, `[[agents]]` with only
-    // a name, `[profiles.x]`, `[tasks.x]`, a team with roles and no `layout`.
-    // A required field is paired by varying it instead. Every field the
-    // projection serializes was checked field by field against this list, by
-    // dropping it and confirming the collision, so a new field needs its
-    // pair, not just its case.
+    // a name, `[tasks.x]`. A required field is paired by varying it instead.
+    // Every field the projection serializes was checked field by field
+    // against this list, by dropping it and confirming the collision, so a
+    // new field needs its pair, not just its case.
     let cases = [
         "",
         "[lsp.servers.x]\n",
@@ -836,74 +745,6 @@ fn hash_covers_every_documented_surface_field() {
         "[[agents]]\nname = \"claude\"\nlaunch_command = \"claude code\"\n",
         "[[agents]]\nname = \"codex\"\nlaunch_command = \"claude code\"\n",
         "[[agents]]\nname = \"claude\"\nenv = { PATH = \"/opt/llms/bin\" }\n",
-        "[profiles.x]\n",
-        "[profiles.x]\nharness = \"claude\"\n",
-        "[profiles.x]\nharness = \"codex\"\n",
-        "[profiles.x]\nextends = \"base\"\n",
-        "[profiles.x]\nextends = \"other\"\n",
-        "[profiles.x]\nharness = \"claude\"\nextends = \"base\"\n",
-        "[profiles.x]\nagent = \"claude\"\nharness = \"claude\"\n",
-        "[profiles.x]\nagent = 7\n",
-        "[profiles.x]\nagent = \"7\"\n",
-        "[profiles.x]\nagent = \"claude\"\n",
-        "[profiles.x]\nagent = \"codex\"\n",
-        "[subagents.profiles.x]\n",
-        "[subagents.profiles.x]\nharness = \"claude\"\n",
-        "[subagents.profiles.x]\nharness = \"codex\"\n",
-        "[subagents.profiles.x]\nextends = \"base\"\n",
-        "[subagents.profiles.x]\nextends = \"other\"\n",
-        "[subagents.profiles.x]\nharness = \"claude\"\nextends = \"base\"\n",
-        "[subagents.profiles.x]\nagent = \"claude\"\nharness = \"claude\"\n",
-        "[subagents.profiles.x]\nagent = 7\n",
-        "[subagents.profiles.x]\nagent = \"7\"\n",
-        "[subagents.profiles.x]\nagent = \"claude\"\n",
-        "[subagents.profiles.x]\nagent = \"codex\"\n",
-        "[profiles.x]\nharness = \"claude\"\nskills = []\n",
-        "[profiles.x]\nharness = \"claude\"\nskills = [\"merge\"]\n",
-        "[subagents.profiles.x]\nharness = \"claude\"\nskills = []\n",
-        "[subagents.profiles.x]\nharness = \"claude\"\nskills = [\"merge\"]\n",
-        "[profiles.x]\nharness = \"claude\"\nmcps = []\n",
-        "[profiles.x]\nharness = \"claude\"\nmcps = [\"rimz-lsp\"]\n",
-        "[profiles.x]\nharness = \"claude\"\nmcps = [\"rimz-lsp:always\"]\n",
-        "[profiles.x]\nharness = \"claude\"\nmcps = [\"*\"]\n",
-        "[subagents.profiles.x]\nharness = \"claude\"\nmcps = []\n",
-        "[subagents.profiles.x]\nharness = \"claude\"\nmcps = [\"rimz-lsp\"]\n",
-        "[profiles.x]\nharness = \"claude\"\nmode = \"ask\"\n",
-        "[profiles.x]\nharness = \"claude\"\nmodel = \"opus\"\n",
-        "[profiles.x]\nharness = \"claude\"\neffort = \"low\"\n",
-        "[profiles.x]\nharness = \"claude\"\nauto-compact = \"200k\"\n",
-        "[subagents.profiles.x]\nharness = \"claude\"\nauto-compact = \"200k\"\n",
-        "[profiles.x]\nharness = \"claude\"\nsystem-prompt-file = \"prompts/x.md\"\n",
-        "[profiles.x]\nharness = \"claude\"\nappend-system-prompt-files = [\"prompts/a.md\"]\n",
-        "[profiles.x]\nharness = \"claude\"\nargs = \"--profile x\"\n",
-        "[profiles.x]\nharness = \"claude\"\nfast = true\n",
-        "[subagents.profiles.x]\nharness = \"claude\"\nfast = true\n",
-        "[profiles.x]\nharness = \"claude\"\nfast = false\n",
-        "[subagents.profiles.x]\nharness = \"claude\"\nfast = false\n",
-        "[profiles.x]\nharness = \"claude\"\ncode-mode = true\n",
-        "[subagents.profiles.x]\nharness = \"claude\"\ncode-mode = true\n",
-        "[profiles.x]\nharness = \"claude\"\ncode-mode = false\n",
-        "[subagents.profiles.x]\nharness = \"claude\"\ncode-mode = false\n",
-        "[profiles.y]\nharness = \"claude\"\n",
-        "[agents.teams.review]\nlayout = \"planner,coder\"\n\n[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"x\"\n[[agents.teams.review.roles]]\nrole = \"coder\"\nprofile = \"x\"\n",
-        "[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"x\"\n[[agents.teams.review.roles]]\nrole = \"coder\"\nprofile = \"x\"\n",
-        "[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"x\"\n",
-        "[[agents.teams.audit.roles]]\nrole = \"planner\"\nprofile = \"x\"\n",
-        "[[agents.teams.review.roles]]\nrole = \"coder\"\nprofile = \"x\"\n",
-        "[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"y\"\n",
-        "[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"x\"\nmode = \"ask\"\n",
-        "[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"x\"\nmodel = \"opus\"\n",
-        "[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"x\"\neffort = \"low\"\n",
-        "[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"x\"\nauto-compact = \"200k\"\n",
-        "[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"x\"\nsystem-prompt-file = \"prompts/planner.md\"\n",
-        "[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"x\"\nappend-system-prompt-files = [\"prompts/a.md\"]\n",
-        "[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"x\"\nargs = \"--role planner\"\n",
-        "[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"x\"\nfast = true\n",
-        "[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"x\"\nfast = false\n",
-        "[agents.teams.review]\nconsensus-file = \"prompts/consensus.md\"\n[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"x\"\n",
-        "[agents.teams.review]\nappend-system-prompt-files = [\"prompts/pipeline.md\"]\n[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"x\"\n",
-        "[agents.teams.review]\nconsensus = [\"reflect\"]\n[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"x\"\n",
-        "[agents.teams.review]\nconsensus = [\"reflect\", \"house\"]\n[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"x\"\n",
         "[tasks.x]\n",
         "[tasks.y]\n",
         "[tasks.x]\nargs = [\"cargo\", \"test\"]\n",
@@ -944,41 +785,6 @@ fn hash_covers_every_documented_surface_field() {
             "executable surface must accept `{text}`: {config:?}"
         );
         let config = config.unwrap();
-        assert!(
-            hashes.insert(executable_surface_hash(&config)),
-            "case `{text}` collided with another surface case",
-        );
-    }
-    let role = "[[agents.teams.review.roles]]\nrole = \"coder\"\nprofile = \"codex\"\n";
-    let binding = "{ signal = \"ci.failed\" }";
-    let second = "{ signal = \"pr.merged\" }";
-    for text in [
-        format!("{role}signals = [{binding}]"),
-        format!(
-            "{role}signals = [{}]",
-            binding.replace("ci.failed", "ci.passed")
-        ),
-        format!("{}signals = [{binding}]", role.replace("coder", "planner")),
-        format!(
-            "{role}signals = [{{ signal = \"ci.failed\", match = {{ branch = \"feature\" }} }}]"
-        ),
-        format!("{role}signals = [{{ signal = \"ci.failed\", match = {{ branch = \"main\" }} }}]"),
-        format!("{role}signals = [{{ signal = \"ci.failed\", match = {{ branch = \"*\" }} }}]"),
-        format!("{role}signals = [{{ signal = \"ci.failed\", match = {{ path = \"feature\" }} }}]"),
-        format!("{role}signals = [{{ signal = \"ci.failed\", prompt = \"Repair CI\" }}]"),
-        format!("{role}signals = [{{ signal = \"ci.failed\", prompt = \"Inspect CI\" }}]"),
-        format!("{role}signals = [{binding}, {second}]"),
-        format!("{role}signals = [{second}, {binding}]"),
-        format!(
-            "{role}signals = [{binding}]\n{}",
-            role.replace("coder", "planner")
-        ),
-        format!(
-            "{role}{}signals = [{binding}]",
-            role.replace("coder", "planner")
-        ),
-    ] {
-        let config: ProjectConfig = toml::from_str(&text).expect("parse team signals");
         assert!(
             hashes.insert(executable_surface_hash(&config)),
             "case `{text}` collided with another surface case",
@@ -1228,79 +1034,6 @@ fn hash_covers_every_documented_surface_field() {
 }
 
 #[test]
-fn auto_fast_profile_keeps_its_executable_surface_shape() {
-    // An explicit `fast = false` is a choice that changes argv on resume and
-    // under a provider default, so it hashes apart from auto (the surface
-    // list covers that); an absent key adds nothing, so pinned hashes hold.
-    let bare: ProjectConfig = toml::from_str("[profiles.x]\nharness = \"claude\"\n").expect("bare");
-    let empty_definitions = BTreeMap::new();
-    let empty_workflows = BTreeMap::new();
-    let surface = serde_json::to_value(
-        ExecutableSurface::from_parts(&bare, &empty_definitions, &empty_workflows).profiles,
-    )
-    .expect("profile surface");
-    assert!(surface[0].get("fast").is_none(), "{surface}");
-    assert!(surface[0].get("code_mode").is_none(), "{surface}");
-
-    // `true` and `false` keep a boolean's bytes; `"auto"` hashes apart from absent.
-    let hash = |fields: &str| {
-        let config: ProjectConfig =
-            toml::from_str(&format!("[profiles.x]\nharness = \"claude\"\n{fields}"))
-                .expect("profile");
-        let surface = serde_json::to_value(
-            ExecutableSurface::from_parts(&config, &empty_definitions, &empty_workflows).profiles,
-        )
-        .unwrap();
-        (surface, executable_surface_hash(&config))
-    };
-    for (written, spelled) in [("true", "\"on\""), ("false", "\"off\"")] {
-        let (surface, boolean) = hash(&format!("fast = {written}\ncode-mode = {written}\n"));
-        assert_eq!(
-            surface[0]["fast"],
-            serde_json::json!(written == "true"),
-            "{surface}"
-        );
-        assert_eq!(
-            surface[0]["code_mode"],
-            serde_json::json!(written == "true")
-        );
-        let (_, word) = hash(&format!("fast = {spelled}\ncode-mode = {spelled}\n"));
-        assert_eq!(boolean, word, "{written} and {spelled} are one choice");
-    }
-    let (surface, auto) = hash("fast = \"auto\"\ncode-mode = \"auto\"\n");
-    assert_eq!(surface[0]["fast"], "auto", "{surface}");
-    assert_eq!(surface[0]["code_mode"], "auto", "{surface}");
-    assert_ne!(auto, hash("").1);
-    // The legacy `"unset"` reads as `auto` and hashes as it.
-    assert_eq!(hash("fast = \"unset\"\ncode-mode = \"unset\"\n").1, auto);
-}
-
-#[test]
-fn empty_team_signals_preserve_executable_surface_hash() {
-    let legacy = "[agents.teams.review]\nlayout = \"coder\"\n[[agents.teams.review.roles]]\nrole = \"coder\"\nprofile = \"codex\"\n";
-    let config: ProjectConfig = toml::from_str(legacy).expect("legacy team");
-    let explicit: ProjectConfig =
-        toml::from_str(&format!("{legacy}signals = []\n")).expect("empty signals");
-    let no_pieces: ProjectConfig = toml::from_str(&legacy.replace(
-        "layout = \"coder\"\n",
-        "layout = \"coder\"\nconsensus = []\n",
-    ))
-    .expect("empty consensus");
-    let empty_definitions = BTreeMap::new();
-    let empty_workflows = BTreeMap::new();
-    let snapshot = surface_snapshot(&config, &empty_definitions, &empty_workflows);
-    assert_eq!(snapshot.hash, executable_surface_hash(&explicit));
-    assert_eq!(snapshot.hash, executable_surface_hash(&no_pieces));
-    assert_eq!(
-        serde_json::to_string(
-            &ExecutableSurface::from_parts(&config, &empty_definitions, &empty_workflows).teams
-        )
-        .expect("team surface"),
-        r#"[{"name":"review","layout":"coder","roles":[{"role":"coder","profile":"codex","mode":null,"model":null,"effort":null,"system_prompt_file":null,"append_system_prompt_file":null,"args":null}]}]"#,
-    );
-}
-
-#[test]
 fn project_accounts_apply_only_under_trust_and_leave_old_hashes_alone() {
     let config = tempdir().expect("config root");
     let dir = project_with("[accounts]\nclaude = \"work\"\n");
@@ -1401,98 +1134,33 @@ fn unconverted_profiles_and_profileless_configs_keep_pinned_hashes() {
     let profileless: ProjectConfig =
         toml::from_str("[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n")
             .unwrap();
-    // Pinned against the pre-change tree before `harness`/`extends` entered `ExecutableProfile`.
-    assert_eq!(
-        executable_surface_hash(&unconverted),
-        "sha256:c4118adf4af489f7150db7e5afe331b9593e4ef17fb59c2c9cd3fd0c0fed7f8f",
-    );
+    // Row-less grants keep their exact pinned hash because `profiles` and
+    // `teams` remain empty arrays in the projection. A repo carrying retired
+    // TOML profile or team rows re-keys once to the row-less hash.
     assert_eq!(
         executable_surface_hash(&profileless),
         "sha256:30c6655fd7aaa92c4a37a20db523d387bb3197d63bdd818d6a598b1f8e310703",
     );
-
-    // Converting an unconverted row to `harness` drifts the grant once for re-approval, and
-    // removing a stray `agent` line beside `harness` changes the hash in both profile tables.
-    for section in ["profiles", "subagents.profiles"] {
-        let old = project_with(&format!("[{section}.x]\nagent = \"claude\"\n"));
-        let home = tempdir().unwrap();
-        grant_with_roots(old.path(), home.path()).unwrap();
-        std::fs::write(
-            old.path().join(CONFIG_REL),
-            format!("[{section}.x]\nharness = \"claude\"\n"),
-        )
-        .unwrap();
-        let converted = status_with_roots(old.path(), home.path()).unwrap();
-        assert_eq!(
-            converted.state,
-            TrustState::Stale,
-            "{section}: convert agent->harness"
-        );
-
-        let both: ProjectConfig = toml::from_str(&format!(
-            "[{section}.x]\nharness = \"claude\"\nagent = \"claude\"\n"
-        ))
-        .unwrap();
-        let clean: ProjectConfig =
-            toml::from_str(&format!("[{section}.x]\nharness = \"claude\"\n")).unwrap();
-        assert_ne!(
-            executable_surface_hash(&both),
-            executable_surface_hash(&clean),
-            "{section}: removing stray agent beside harness must change hash",
-        );
-        let empty: ProjectConfig = toml::from_str(&format!(
-            "[{section}.x]\nharness = \"claude\"\nagent = \"\"\n"
-        ))
-        .unwrap();
-        assert_ne!(
-            executable_surface_hash(&empty),
-            executable_surface_hash(&clean),
-            "{section}: removing a refused empty agent beside harness must change hash",
-        );
-
-        // A non-string retired `agent` leaves trust status readable and hashes its raw value.
-        let raw_int = project_with(&format!("[{section}.bad]\nagent = 7\n"));
-        let raw_home = tempdir().unwrap();
-        let report_7 = status_with_roots(raw_int.path(), raw_home.path())
-            .unwrap_or_else(|err| panic!("{section}: agent = 7 must stay readable: {err}"));
-        assert_eq!(report_7.state, TrustState::Untrusted, "{section}");
-        std::fs::write(
-            raw_int.path().join(CONFIG_REL),
-            format!("[{section}.bad]\nagent = 8\n"),
-        )
-        .unwrap();
-        let report_8 = status_with_roots(raw_int.path(), raw_home.path()).unwrap();
-        assert_ne!(
-            report_7.current_hash, report_8.current_hash,
-            "{section}: raw agent = 7 and agent = 8 must hash apart"
-        );
-        std::fs::write(
-            raw_int.path().join(CONFIG_REL),
-            format!("[{section}.bad]\nagent = \"7\"\n"),
-        )
-        .unwrap();
-        let report_str = status_with_roots(raw_int.path(), raw_home.path()).unwrap();
-        assert_ne!(
-            report_7.current_hash, report_str.current_hash,
-            "{section}: raw agent = 7 and agent = \"7\" must hash apart"
-        );
-    }
-}
-
-#[test]
-fn auto_approve_role_mode_hashes_apart_from_auto() {
-    let auto: ProjectConfig = toml::from_str(
-        "[agents.teams.dev]\nlayout = \"lead\"\nroles = [{ role = \"lead\", profile = \"claude\", mode = \"auto\" }]\n",
-    )
-    .unwrap();
-    let auto_approve: ProjectConfig = toml::from_str(
-        "[agents.teams.dev]\nlayout = \"lead\"\nroles = [{ role = \"lead\", profile = \"claude\", mode = \"auto-approve\" }]\n",
-    )
-    .unwrap();
-    assert_ne!(
-        executable_surface_hash(&auto),
-        executable_surface_hash(&auto_approve)
+    assert_eq!(
+        executable_surface_hash(&unconverted),
+        executable_surface_hash(&ProjectConfig::default()),
     );
+    assert_ne!(
+        executable_surface_hash(&unconverted),
+        "sha256:c4118adf4af489f7150db7e5afe331b9593e4ef17fb59c2c9cd3fd0c0fed7f8f",
+    );
+
+    // Retired TOML rows carrying legacy or malformed inner keys still keep
+    // trust status readable while the loader refuses each row by name.
+    for section in ["profiles", "subagents.profiles"] {
+        let raw_int = project_with(&format!(
+            "[{section}.bad]\nagent = 7\nappend-system-prompt-file = \"x.md\"\n"
+        ));
+        let raw_home = tempdir().unwrap();
+        let report = status_with_roots(raw_int.path(), raw_home.path())
+            .unwrap_or_else(|err| panic!("{section}: retired row must stay readable: {err}"));
+        assert_eq!(report.state, TrustState::Untrusted, "{section}");
+    }
 }
 
 fn write_workflow_file(project_root: &Path, name: &str, rel: &str, body: &str) -> PathBuf {

@@ -1194,9 +1194,6 @@ fn write_project_trust_offer_to(
     writeln!(out, "{}", project_trust_copy(offer).header)?;
     writeln!(out, "until you trust it on this machine:")?;
     write_project_trust_list(&mut *out, "loop tasks", &summary.task_names)?;
-    write_project_trust_list(&mut *out, "profiles", &summary.profiles)?;
-    write_project_trust_list(&mut *out, "subagent profiles", &summary.subagent_profiles)?;
-    write_project_trust_list(&mut *out, "teams", &summary.teams)?;
     write_project_trust_list(&mut *out, "env for", &summary.env_agents)?;
     write_project_trust_list(&mut *out, "accounts", &summary.accounts)?;
     write_project_trust_list(&mut *out, "language servers", &summary.lsp_servers)?;
