@@ -225,9 +225,7 @@ fn create_run(store: &Store, checkout: &Path, name: &str) -> Result<PathBuf, Reg
         path: store.paths().team_notes_dir.clone(),
         source,
     })?;
-    let run = store
-        .paths()
-        .notes_run(crate::disk::paths::Class::TeamNotes, &relative);
+    let run = store.paths().team_notes_dir.join(&relative);
     run.canonicalize()
         .map_err(|source| RegisterErr::Io { path: run, source })
 }

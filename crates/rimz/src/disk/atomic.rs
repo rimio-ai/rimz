@@ -61,7 +61,7 @@ pub fn write_bytes_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 /// Durably replace a file with an exact mode, independent of the caller's umask.
-pub fn write_bytes_atomically_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+pub(crate) fn write_bytes_atomically_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     replace_whole_file(path, Fsync::Durable, Some(mode), |writer, tmp| {
         writer.write_all(bytes).map_err(AtomicErr::io(tmp))
     })
@@ -69,7 +69,7 @@ pub fn write_bytes_atomically_mode(path: &Path, bytes: &[u8], mode: u32) -> Resu
 
 /// Durably publish complete bytes without replacing an existing destination.
 /// The caller prepares the parent directory.
-pub fn write_bytes_if_absent_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+pub(crate) fn write_bytes_if_absent_mode(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     match write_bytes_new_mode(path, bytes, mode) {
         Err(AtomicErr::Exists { .. }) => sync_parent_dir(path),
         written => written,
@@ -129,7 +129,7 @@ pub(crate) fn publish_staged_replace(staged: &Path, destination: &Path) -> Resul
 
 /// Create a directory with an exact mode and durable parent entries.
 /// Missing ancestors follow the process umask.
-pub fn create_dir_all_mode(path: &Path, mode: u32) -> Result<()> {
+pub(crate) fn create_dir_all_mode(path: &Path, mode: u32) -> Result<()> {
     if path.is_dir() {
         return Ok(());
     }
@@ -159,7 +159,7 @@ pub fn create_dir_all_mode(path: &Path, mode: u32) -> Result<()> {
 
 /// Append a record, setting the exact mode only when creating its file.
 /// The caller prepares the parent directory.
-pub fn append_record_bytes_mode(path: &Path, line: &[u8], mode: u32) -> Result<()> {
+pub(crate) fn append_record_bytes_mode(path: &Path, line: &[u8], mode: u32) -> Result<()> {
     let (mut file, created) = match OpenOptions::new()
         .create_new(true)
         .append(true)

@@ -188,7 +188,7 @@ impl Class {
 #[derive(Clone, Debug)]
 pub struct HistoryPaths {
     pub events_log: PathBuf,
-    pub events_archive_dir: PathBuf,
+    pub(crate) events_archive_dir: PathBuf,
     pub last_death_marker: PathBuf,
 }
 
@@ -218,11 +218,11 @@ pub struct StatePaths {
     pub(crate) log_generation: PathBuf,
     pub messages_dir: PathBuf,
     pub message_history_dir: PathBuf,
-    pub fleet_budget_record: PathBuf,
+    pub(crate) fleet_budget_record: PathBuf,
     pub transcript_dir: PathBuf,
     pub runs_dir: PathBuf,
     /// The call records of `store::call`, one per launch.
-    pub calls_dir: PathBuf,
+    pub(crate) calls_dir: PathBuf,
     /// The terminal run-record files a listing has seen, each under its file stamp.
     pub(crate) terminal_runs_cache: PathBuf,
     pub cache_dir: PathBuf,
@@ -239,7 +239,7 @@ pub struct StatePaths {
     pub pending_recovery: PathBuf,
     pub idle_stop_requests: PathBuf,
     pub auto_approve_claims: PathBuf,
-    pub raised: PathBuf,
+    pub(crate) raised: PathBuf,
     pub hibernation: PathBuf,
     pub last_death_marker: PathBuf,
     pub doctor_watermark: PathBuf,
@@ -272,7 +272,7 @@ pub struct WorkflowRunPaths {
 
 impl WorkflowRunPaths {
     /// The answer log of one generation.
-    pub fn answers(&self, generation: u32) -> PathBuf {
+    pub(crate) fn answers(&self, generation: u32) -> PathBuf {
         self.home.join(format!("answers.{generation}.jsonl"))
     }
 
@@ -282,22 +282,23 @@ impl WorkflowRunPaths {
     }
 
     /// The sealed copies of one generation, one directory per script.
-    pub fn files(&self, generation: u32) -> PathBuf {
+    #[cfg(test)]
+    pub(crate) fn files(&self, generation: u32) -> PathBuf {
         self.home.join("files").join(generation.to_string())
     }
 
     /// The directory a command step runs with.
-    pub fn step(&self, number: u64) -> PathBuf {
+    pub(crate) fn step(&self, number: u64) -> PathBuf {
         self.home.join("steps").join(number.to_string())
     }
 
     /// The run-scoped directory step commands share across steps, nested calls, and resume.
-    pub fn shared(&self) -> PathBuf {
+    pub(crate) fn shared(&self) -> PathBuf {
         self.home.join("shared")
     }
 
     /// The results too large for a line of the answer log.
-    pub fn results(&self) -> PathBuf {
+    pub(crate) fn results(&self) -> PathBuf {
         self.home.join("results")
     }
 }
@@ -306,7 +307,7 @@ pub fn workflows_dir_under(home: &Path) -> PathBuf {
     home.join("workflows")
 }
 
-pub fn workflow_spec_file(dir: &Path) -> PathBuf {
+pub(crate) fn workflow_spec_file(dir: &Path) -> PathBuf {
     dir.join("workflow.toml")
 }
 
@@ -365,10 +366,6 @@ impl StatePaths {
         notes_dir_under(&self.home)
     }
 
-    pub fn notes_run(&self, class: Class, relative: &Path) -> PathBuf {
-        class.path_under(&self.root).join(relative)
-    }
-
     /// The machine-wide parent used for empty-dir folder trust.
     pub fn empty_dir_root(&self) -> PathBuf {
         self.empty_root.clone()
@@ -389,7 +386,7 @@ impl StatePaths {
 
     /// A run's home in the finished directory, which a home enters once, by a move from the
     /// live directory, and never leaves but to GC.
-    pub fn finished_workflow(&self, id: &crate::ids::WorkflowRunId) -> WorkflowPaths {
+    pub(crate) fn finished_workflow(&self, id: &crate::ids::WorkflowRunId) -> WorkflowPaths {
         WorkflowPaths::at(self.finished_workflows_dir().join(id.as_str()))
     }
 
@@ -419,12 +416,12 @@ impl StatePaths {
     }
 
     /// Every run home in the live directory.
-    pub fn workflow_runs(&self) -> Result<Vec<WorkflowPaths>> {
+    pub(crate) fn workflow_runs(&self) -> Result<Vec<WorkflowPaths>> {
         self.workflow_homes(&self.live_workflows_dir(), Self::workflow)
     }
 
     /// Every run home in the finished directory.
-    pub fn finished_workflow_runs(&self) -> Result<Vec<WorkflowPaths>> {
+    pub(crate) fn finished_workflow_runs(&self) -> Result<Vec<WorkflowPaths>> {
         self.workflow_homes(&self.finished_workflows_dir(), Self::finished_workflow)
     }
 
@@ -851,11 +848,11 @@ impl SpendingHistoryPaths {
         }
     }
 
-    pub fn roles_dir(&self) -> PathBuf {
+    pub(crate) fn roles_dir(&self) -> PathBuf {
         self.history_root.join("session-roles")
     }
 
-    pub fn effort_dir(&self) -> PathBuf {
+    pub(crate) fn effort_dir(&self) -> PathBuf {
         self.history_root.join("session-effort")
     }
 
@@ -871,7 +868,7 @@ impl SpendingHistoryPaths {
         self.roles_dir().join(format!("{year:04}.jsonl"))
     }
 
-    pub fn effort(&self, date: jiff::civil::Date) -> PathBuf {
+    pub(crate) fn effort(&self, date: jiff::civil::Date) -> PathBuf {
         self.effort_dir().join(format!("{date}.jsonl"))
     }
 
@@ -883,15 +880,15 @@ impl SpendingHistoryPaths {
         self.quota_dir().join(format!("{date}.jsonl"))
     }
 
-    pub fn format(&self) -> PathBuf {
+    pub(crate) fn format(&self) -> PathBuf {
         self.history_root.join("format")
     }
 
-    pub fn maintain_lock(&self) -> PathBuf {
+    pub(crate) fn maintain_lock(&self) -> PathBuf {
         self.history_root.join("maintain.lock")
     }
 
-    pub fn tagged_segment(path: &Path, tag: &str) -> PathBuf {
+    pub(crate) fn tagged_segment(path: &Path, tag: &str) -> PathBuf {
         path.with_file_name(format!(
             "{}.{tag}.jsonl",
             path.file_stem().unwrap_or_default().to_string_lossy()
@@ -902,7 +899,7 @@ impl SpendingHistoryPaths {
 #[derive(Clone, Debug)]
 pub struct RuntimePaths {
     pub workspace_id: WorkspaceId,
-    pub dir_name: WorkspaceDirName,
+    pub(crate) dir_name: WorkspaceDirName,
     /// `$XDG_RUNTIME_DIR` or its fallback; hardened, never RimZ-owned.
     runtime_root: PathBuf,
     /// `<runtime_root>/rimz`.
@@ -953,7 +950,7 @@ pub struct RuntimePaths {
     pub(crate) active_time_dir: PathBuf,
 }
 
-pub(crate) fn is_workspace_spending_file(name: &str) -> bool {
+fn is_workspace_spending_file(name: &str) -> bool {
     name.strip_prefix("workspace-spending.")
         .and_then(|rest| rest.strip_suffix(".json"))
         .is_some()
@@ -1320,12 +1317,7 @@ impl RuntimePaths {
         session: &str,
         client_id: u32,
     ) -> (PathBuf, PathBuf) {
-        let key = sidebar_host_key(MuxName::Zellij, session);
-        let name = format!("zellij-input-{key}-{client_id}");
-        (
-            self.lane_path(format!("{name}.json")),
-            self.lock_path(format!("{name}.lock")),
-        )
+        self.zellij_client_paths("zellij-input", session, client_id)
     }
 
     pub(crate) fn zellij_client_mode_paths(
@@ -1333,8 +1325,12 @@ impl RuntimePaths {
         session: &str,
         client_id: u32,
     ) -> (PathBuf, PathBuf) {
+        self.zellij_client_paths("zellij-mode", session, client_id)
+    }
+
+    fn zellij_client_paths(&self, stem: &str, session: &str, client_id: u32) -> (PathBuf, PathBuf) {
         let key = sidebar_host_key(MuxName::Zellij, session);
-        let name = format!("zellij-mode-{key}-{client_id}");
+        let name = format!("{stem}-{key}-{client_id}");
         (
             self.lane_path(format!("{name}.json")),
             self.lock_path(format!("{name}.lock")),
@@ -1615,7 +1611,7 @@ impl RuntimePaths {
             .join(format!("pricing.v{PRICING_CACHE_VERSION}.sqlite"))
     }
 
-    pub fn shared_pricing_refresh_path(&self) -> PathBuf {
+    pub(crate) fn shared_pricing_refresh_path(&self) -> PathBuf {
         self.persistent_shared_root
             .join(format!("pricing-refresh.v{PRICING_CACHE_VERSION}.json"))
     }
@@ -1810,7 +1806,7 @@ pub fn empty_dir_root() -> PathBuf {
 }
 
 /// Machine-wide parent of room-owned empty agent directories under an explicit home.
-pub fn empty_dir_root_under(home: &Path) -> PathBuf {
+fn empty_dir_root_under(home: &Path) -> PathBuf {
     home.join("empty")
 }
 
@@ -1938,7 +1934,7 @@ pub fn accounts_dir() -> PathBuf {
 /// provider kind, since every shared account of a kind moves entries into the
 /// same default home. It sits outside every provider home, and nothing sweeps
 /// this tree, so no holder loses it while idle.
-pub fn account_lock(kind: &crate::ids::AgentKind) -> PathBuf {
+pub(crate) fn account_lock(kind: &crate::ids::AgentKind) -> PathBuf {
     accounts_dir().join(".locks").join(format!("{kind}.lock"))
 }
 
@@ -1962,12 +1958,12 @@ pub fn loops_dir() -> PathBuf {
 }
 
 /// Machine-wide launch history directory under an explicit home.
-pub fn launch_history_dir_under(home: &Path) -> PathBuf {
+fn launch_history_dir_under(home: &Path) -> PathBuf {
     home.join("launch-history")
 }
 
 /// Machine-wide launch combination record, `<home>/launch-history/combinations.json`.
-pub fn launch_history_path() -> PathBuf {
+pub(crate) fn launch_history_path() -> PathBuf {
     launch_history_path_under(&rimz_home())
 }
 
@@ -1977,12 +1973,12 @@ pub fn launch_history_path_under(home: &Path) -> PathBuf {
 }
 
 /// Lock guarding read-modify-write updates to [`launch_history_path_under`].
-pub fn launch_history_lock_under(home: &Path) -> PathBuf {
+pub(crate) fn launch_history_lock_under(home: &Path) -> PathBuf {
     launch_history_dir_under(home).join("combinations.lock")
 }
 
 /// The output logs of loop fires' launch children, one `<fire id>.log` each.
-pub fn loop_launch_logs_dir() -> PathBuf {
+pub(crate) fn loop_launch_logs_dir() -> PathBuf {
     loops_dir().join("launches")
 }
 
@@ -2190,7 +2186,7 @@ pub fn legacy_roots_fix(legacy: &[PathBuf], home: &Path) -> String {
 
 /// The XDG config root. RimZ's own config lives under [`rimz_home`]; this
 /// locates user-level units RimZ installs for other programs (systemd).
-pub fn config_home() -> PathBuf {
+pub(crate) fn config_home() -> PathBuf {
     xdg_home("XDG_CONFIG_HOME", ".config")
 }
 

@@ -175,7 +175,7 @@ fn team_notes_checks_and_removal_hold_the_checkout_board_lock() {
         jiff::Timestamp::now(),
     )
     .unwrap();
-    let run = paths.notes_run(Class::TeamNotes, &relative);
+    let run = paths.team_notes_dir.join(&relative);
     let old = SystemTime::now() - Duration::from_secs(8 * 86_400);
     for path in [&run, &run.join("run.json")] {
         fs::File::open(path).unwrap().set_modified(old).unwrap();

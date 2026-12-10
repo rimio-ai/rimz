@@ -3,7 +3,6 @@
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
 use std::iter::Sum;
-use std::ops::AddAssign;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -101,18 +100,12 @@ fn tenths_label(tenths: u64) -> String {
     }
 }
 
-impl AddAssign for FileSummary {
-    fn add_assign(&mut self, other: Self) {
-        self.bytes += other.bytes;
-        self.lines += other.lines;
-        self.tokens += other.tokens;
-    }
-}
-
 impl Sum for FileSummary {
     fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
         iter.fold(Self::default(), |mut total, summary| {
-            total += summary;
+            total.bytes += summary.bytes;
+            total.lines += summary.lines;
+            total.tokens += summary.tokens;
             total
         })
     }

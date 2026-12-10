@@ -9,15 +9,15 @@ use std::os::unix::fs::MetadataExt;
 use crate::disk::paths;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DiskSpace {
-    pub free: u64,
-    pub total: u64,
+pub(crate) struct DiskSpace {
+    pub(crate) free: u64,
+    pub(crate) total: u64,
 }
 
 /// Available (unprivileged) space and capacity on the filesystem holding `path`.
 // The statvfs field widths differ by platform; conversion is a no-op on Linux.
 #[allow(clippy::useless_conversion)]
-pub fn disk_space(path: &Path) -> std::io::Result<DiskSpace> {
+pub(crate) fn disk_space(path: &Path) -> std::io::Result<DiskSpace> {
     #[cfg(any(test, feature = "testkit"))]
     if let Ok(raw) = std::env::var("RIMZ_TEST_DISK_SPACE") {
         let (free, total) = raw

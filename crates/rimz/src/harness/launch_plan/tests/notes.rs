@@ -27,7 +27,8 @@ fn a_team_seat_gets_its_checkout_team_run_on_host_and_in_the_sandbox() {
     )
     .unwrap();
     let team_run = state
-        .notes_run(crate::disk::paths::Class::TeamNotes, &team_relative)
+        .team_notes_dir
+        .join(&team_relative)
         .canonicalize()
         .unwrap();
     std::fs::write(team_run.join("blackboard.md"), "Stage: Build\n").unwrap();
