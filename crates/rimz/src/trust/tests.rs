@@ -363,6 +363,12 @@ fn a_mistyped_project_row_still_loads_trust_and_hashes_its_raw_command() {
             "command = ['true']\nrepeat = 'yes'",
             "command = ['true']\nrepeat = 'no'",
         ),
+        ("args = ['true']\nwhen = 1", "args = ['true']\nwhen = 2"),
+        ("args = ['true']\nfor = 5", "args = ['true']\nfor = 6"),
+        (
+            "args = ['true']\neach-worktree = 'yes'",
+            "args = ['true']\neach-worktree = 'no'",
+        ),
     ] {
         let text = |row: &str| format!("{valid}[tasks.bad]\n{row}\ncron = '0 * * * *'\n");
         let project = project_with(&text(bad));
@@ -394,6 +400,63 @@ fn task_labels_do_not_change_the_executable_hash() {
         executable_surface_hash(&base),
         "sha256:79edde54358bc81e61e2e57878b756437801f9257abd811dde9b3cfd69c9d886"
     );
+}
+
+#[test]
+fn repo_task_without_condition_fields_keeps_base_hash() {
+    let config: ProjectConfig = toml::from_str(
+        "[tasks.nightly]\nkind = \"shell\"\nargs = [\"cargo\", \"test\"]\ntimeout = \"15m\"\ncron = \"0 7 * * 1-5\"\n",
+    )
+    .unwrap();
+    // Pinned against base commit 05150e2a2f before `when`, `for`, and `each-worktree` entered
+    // `ExecutableTask`: omitting all three must keep the exact hash unchanged.
+    assert_eq!(
+        executable_surface_hash(&config),
+        "sha256:5182b6d22b95243740a08bdab9e462ccb24e3c23c5851bcab040656a5efe7f5f"
+    );
+    let json = surface_snapshot(&config, &BTreeMap::new()).json;
+    assert!(!json.contains("\"when\""), "{json}");
+    assert!(!json.contains("\"for\""), "{json}");
+    assert!(!json.contains("\"each-worktree\""), "{json}");
+}
+
+#[test]
+fn condition_and_fanout_task_fields_stale_a_granted_workspace() {
+    let base = "[tasks.nightly]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 * * * *\"\n";
+    let cases = [
+        ("when", "when = [\"pr=open\"]", "when = [\"ci=failed\"]"),
+        ("for", "for = \"5m\"", "for = \"10m\""),
+        (
+            "each-worktree",
+            "each-worktree = true",
+            "each-worktree = false",
+        ),
+    ];
+    for (field, added, changed) in cases {
+        let project = project_with(base);
+        let home = tempdir().unwrap();
+        let granted = grant_with_roots(project.path(), home.path()).unwrap();
+        assert_eq!(granted.state, TrustState::Trusted, "{field}: initial grant");
+
+        let with_field = format!("{base}{added}\n");
+        std::fs::write(project.path().join(CONFIG_REL), &with_field).unwrap();
+        let stale_added = status_with_roots(project.path(), home.path()).unwrap();
+        assert_eq!(
+            stale_added.state,
+            TrustState::Stale,
+            "{field}: adding field must stale grant"
+        );
+
+        grant_with_roots(project.path(), home.path()).unwrap();
+        let with_changed = format!("{base}{changed}\n");
+        std::fs::write(project.path().join(CONFIG_REL), &with_changed).unwrap();
+        let stale_changed = status_with_roots(project.path(), home.path()).unwrap();
+        assert_eq!(
+            stale_changed.state,
+            TrustState::Stale,
+            "{field}: changing field must stale grant"
+        );
+    }
 }
 
 #[test]
@@ -852,6 +915,12 @@ fn hash_covers_every_documented_surface_field() {
         "[tasks.x]\nargs = [\"-p\", \"go\"]\n",
         "[tasks.x]\nargs = [\"-p go\"]\n",
         "[tasks.x]\nworktree = \"deps\"\n",
+        "[tasks.x]\neach-worktree = true\n",
+        "[tasks.x]\neach-worktree = false\n",
+        "[tasks.x]\nwhen = [\"pr=open\"]\n",
+        "[tasks.x]\nwhen = [\"ci=failed\"]\n",
+        "[tasks.x]\nfor = \"5m\"\n",
+        "[tasks.x]\nfor = \"10m\"\n",
         "[tasks.x]\nrepeat = true\n",
         "[tasks.x]\ntimeout = \"2h\"\n",
         "[tasks.x]\nat = \"08:00\"\n",

@@ -1238,6 +1238,8 @@ pub struct ProjectTask {
     pub target: Option<toml::Value>,
     pub args: Option<toml::Value>,
     pub worktree: Option<toml::Value>,
+    #[serde(rename = "each-worktree")]
+    pub each_worktree: Option<toml::Value>,
     pub root: Option<PathBuf>,
     pub timeout: Option<toml::Value>,
     // `at`, `every`, `signal`, and `match` are keys the loader refuses on a project row; they
@@ -1245,6 +1247,9 @@ pub struct ProjectTask {
     pub at: Option<String>,
     pub every: Option<String>,
     pub cron: Option<String>,
+    pub when: Option<toml::Value>,
+    #[serde(rename = "for")]
+    pub hold: Option<toml::Value>,
     pub signal: Option<String>,
     #[serde(rename = "match")]
     pub matches: Option<BTreeMap<String, String>>,
@@ -1409,10 +1414,16 @@ struct ExecutableTask<'a> {
     args: Option<&'a toml::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     worktree: Option<&'a toml::Value>,
+    #[serde(rename = "each-worktree", skip_serializing_if = "Option::is_none")]
+    each_worktree: Option<&'a toml::Value>,
     timeout: Option<&'a toml::Value>,
     at: Option<&'a str>,
     every: Option<&'a str>,
     cron: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    when: Option<&'a toml::Value>,
+    #[serde(rename = "for", skip_serializing_if = "Option::is_none")]
+    hold: Option<&'a toml::Value>,
     signal: Option<&'a str>,
     #[serde(rename = "match")]
     matches: Option<&'a BTreeMap<String, String>>,
@@ -1551,10 +1562,13 @@ impl<'a> ExecutableSurface<'a> {
                     target: task.target.as_ref(),
                     args: task.args.as_ref(),
                     worktree: task.worktree.as_ref(),
+                    each_worktree: task.each_worktree.as_ref(),
                     timeout: task.timeout.as_ref(),
                     at: task.at.as_deref(),
                     every: task.every.as_deref(),
                     cron: task.cron.as_deref(),
+                    when: task.when.as_ref(),
+                    hold: task.hold.as_ref(),
                     signal: task.signal.as_deref(),
                     matches: task.matches.as_ref(),
                     repeat: task.repeat.as_ref(),
