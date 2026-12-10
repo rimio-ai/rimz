@@ -1945,7 +1945,7 @@ fn esc_ladder_steps_through_navigation_and_launch_steps_keeping_draft_text() {
     assert_eq!(new_wt.launch_step(), Some(Step::Name));
     assert_eq!(
         new_wt.footer(),
-        "$ rimz agents launch coder -w my-branch --from-trunk"
+        "$ rimz agents launch coder -w my-branch --from-trunk --prompt 'do work'"
     );
 }
 
