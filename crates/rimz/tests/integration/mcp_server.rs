@@ -5126,7 +5126,7 @@ fn lsp_server_selection_batch_failures_and_mcp_hints() {
                 root: root.clone(),
                 project: env.project_root.clone(),
                 server: name.into(),
-                settings_hash: format!("mcp-test-{name}"),
+                settings_hash: rimz::lsp::history::settings_hash(&cfg),
                 config: cfg,
                 policy: policy.clone(),
                 eager: false,

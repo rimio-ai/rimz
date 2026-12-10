@@ -112,6 +112,7 @@ struct Model {
     request_phase: RequestPhase,
     start_requested: bool,
     retiring: bool,
+    forced_retire: Option<StopReason>,
     refusal_epoch: u64,
     stop_epoch: u64,
     refusal: Option<super::admission::Shortfall>,
@@ -129,7 +130,7 @@ enum RequestPhase {
 
 enum Exit {
     Stopped(StopReason),
-    Retired,
+    Retired(Option<StopReason>),
 }
 
 impl Shared {
@@ -178,6 +179,27 @@ impl Model {
             && matches!(self.entry.state, State::Dormant { .. })
             && !self.start_requested
             && self.entry.attached.is_empty()
+    }
+
+    /// Force the broker to stop its server, drop attached editors with `reason`, and exit
+    /// without deleting its row or leases. Returns whether the entry state changed.
+    fn force_retire(&mut self, reason: StopReason) -> bool {
+        self.retiring = true;
+        self.start_requested = false;
+        if matches!(self.entry.state, State::Stopped { .. }) || self.forced_retire.is_some() {
+            return false;
+        }
+        let now = crate::utils::time::unix_now_ms();
+        self.forced_retire = Some(reason);
+        self.request_phase = RequestPhase::Closing;
+        self.stop_epoch += 1;
+        self.entry.state = State::Dormant {
+            since_ms: now,
+            reason: Some(reason),
+        };
+        self.entry.server_pid = None;
+        self.entry.server_start_token = None;
+        true
     }
 
     fn stop(&mut self, reason: StopReason) {
@@ -233,7 +255,8 @@ pub fn serve(mut request: ServeRequest) -> Result<()> {
     let mut details = json!({"broker_pid": std::process::id(), "leases": leases});
     match &result {
         Ok(Ok(Exit::Stopped(reason))) => details["reason"] = json!(reason),
-        Ok(Ok(Exit::Retired)) => details["reason"] = json!("retired"),
+        Ok(Ok(Exit::Retired(Some(reason)))) => details["reason"] = json!(reason),
+        Ok(Ok(Exit::Retired(None))) => details["reason"] = json!("retired"),
         Ok(Err(error)) => details["error"] = json!(error.to_string()),
         Err(payload) => {
             let message = payload
@@ -358,6 +381,7 @@ fn serve_inner(request: &mut ServeRequest, exit_shared: &mut Option<Arc<Shared>>
             request_phase: RequestPhase::Serving,
             start_requested: false,
             retiring: false,
+            forced_retire: None,
             refusal_epoch: 0,
             stop_epoch: 0,
             refusal: None,
@@ -403,10 +427,15 @@ fn serve_inner(request: &mut ServeRequest, exit_shared: &mut Option<Arc<Shared>>
                 shared.changed.notify_all();
                 break Exit::Stopped(reason);
             }
+            if let Some(reason) = model.forced_retire {
+                model.request_phase = RequestPhase::Closing;
+                shared.changed.notify_all();
+                break Exit::Retired(Some(reason));
+            }
             if model.should_retire() {
                 model.request_phase = RequestPhase::Closing;
                 shared.changed.notify_all();
-                break Exit::Retired;
+                break Exit::Retired(None);
             }
             if !eager && !model.start_requested {
                 let remaining = (last_housekeeping + Duration::from_secs(5))
@@ -468,13 +497,22 @@ fn serve_inner(request: &mut ServeRequest, exit_shared: &mut Option<Arc<Shared>>
         registry::publish(&model.entry)?;
         shared.changed.notify_all();
     };
-    // Retirement has no attached editors to receive the router's stop reason.
+    // Graceful retirement has no attached editors; forced retirement carries its stop reason.
     let close_reason = match reason {
-        Exit::Stopped(reason) => reason,
-        Exit::Retired => StopReason::Released,
+        Exit::Stopped(reason) | Exit::Retired(Some(reason)) => reason,
+        Exit::Retired(None) => StopReason::Released,
     };
     let _ = shared.router.send(router::RouterEvent::Close(close_reason));
     let _ = router.join();
+    if let Exit::Retired(Some(_)) = reason {
+        let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+        if !model.entry.attached.is_empty() {
+            model.entry.attached.clear();
+            if let Err(error) = registry::publish(&model.entry) {
+                tracing::warn!(%error, "cannot publish cleared editors on forced retire");
+            }
+        }
+    }
     // Before the registry lock: the main thread holds no lock while it waits on a socket.
     let abandoned = shared.requests.drain(Duration::from_secs(5));
     if abandoned > 0 {
@@ -486,7 +524,7 @@ fn serve_inner(request: &mut ServeRequest, exit_shared: &mut Option<Arc<Shared>>
             drop(_socket);
             std::fs::remove_dir_all(directory)?;
         }
-        Exit::Retired => drop(_socket),
+        Exit::Retired(_) => drop(_socket),
     }
     Ok(reason)
 }
@@ -507,6 +545,9 @@ fn prepare_start(shared: &Shared, request: &ServeRequest, eager: bool) -> Result
     if !eager && let Some(shortfall) = super::admission::admit_query(request, estimate)? {
         let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
         model.start_requested = false;
+        if model.forced_retire.is_some() || model.request_phase == RequestPhase::Closing {
+            return Ok(false);
+        }
         model.refusal_epoch += 1;
         model.refusal = Some(shortfall.clone());
         let _ = shared.router.send(router::RouterEvent::Refused(shortfall));
@@ -514,7 +555,11 @@ fn prepare_start(shared: &Shared, request: &ServeRequest, eager: bool) -> Result
         return Ok(false);
     }
     let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
-    if matches!(model.entry.state, State::Stopped { .. }) {
+    if matches!(model.entry.state, State::Stopped { .. })
+        || model.forced_retire.is_some()
+        || model.request_phase == RequestPhase::Closing
+    {
+        model.start_requested = false;
         return Ok(false);
     }
     let now = crate::utils::time::unix_now_ms();
@@ -858,7 +903,9 @@ fn housekeeping(shared: &Shared, request: &ServeRequest) -> Result<()> {
             .map_or_else(memory::Reading::default, memory::tree);
         model.lifetime_peak_kb = model.lifetime_peak_kb.max(reading.peak_kb);
         model.entry.peak_rss_kb = model.entry.peak_rss_kb.max(model.lifetime_peak_kb);
-        let reason = if !request.root.exists() {
+        let reason = if model.forced_retire.is_some() {
+            None
+        } else if !request.root.exists() {
             Some(StopReason::CheckoutRemoved)
         } else if let Some(reason) = model
             .lifecycle
@@ -1025,6 +1072,7 @@ mod tests {
             request_phase: RequestPhase::Serving,
             start_requested: false,
             retiring: false,
+            forced_retire: None,
             refusal_epoch: 0,
             stop_epoch: 0,
             refusal: None,
@@ -1079,6 +1127,73 @@ mod tests {
         assert_eq!(model.not_ready_since_ms, model.entry.started_at_ms);
         std::fs::remove_dir_all(registry::directory(&request.root, &request.server).unwrap())
             .unwrap();
+    }
+
+    #[test]
+    fn forced_retire_transitions_dormant_and_blocks_prepare_start() {
+        let root = tempfile::tempdir().unwrap();
+        let request = ServeRequest {
+            root: root.path().into(),
+            project: root.path().into(),
+            server: "rust".into(),
+            config: serde_json::from_value(json!({
+                "command": ["stub"], "extensions": ["rs"], "root-markers": []
+            }))
+            .unwrap(),
+            policy: Default::default(),
+            eager: true,
+            settings_hash: "s".into(),
+        };
+        let mut model = dormant_model(Some(StopReason::Idle));
+        model.entry.root = request.root.clone();
+        model.start_requested = true;
+        assert!(model.force_retire(StopReason::Untrusted));
+        assert!(!model.start_requested);
+        assert_eq!(model.forced_retire, Some(StopReason::Untrusted));
+        assert!(model.request_phase == RequestPhase::Closing);
+        assert_eq!(model.stop_epoch, 1);
+        assert!(matches!(
+            model.entry.state,
+            State::Dormant {
+                reason: Some(StopReason::Untrusted),
+                ..
+            }
+        ));
+        assert!(!model.force_retire(StopReason::Untrusted));
+
+        let shared = Shared {
+            policy: Default::default(),
+            settings: Arc::new(Mutex::new(Settings {
+                kind: LspServerKind::Generic,
+                options: Value::Null,
+                editor_check_on_save: None,
+            })),
+            router: mpsc::channel().0,
+            model: Mutex::new(model),
+            changed: Condvar::new(),
+            started: Instant::now(),
+            in_flight: std::sync::atomic::AtomicUsize::new(0),
+            editor_forwarding: std::sync::atomic::AtomicUsize::new(0),
+            requests: socket::Requests::default(),
+            #[cfg(feature = "testkit")]
+            ticks: Mutex::new(None),
+        };
+        assert!(!prepare_start(&shared, &request, true).unwrap());
+        assert!(matches!(
+            shared.model.lock().unwrap().entry.state,
+            State::Dormant {
+                reason: Some(StopReason::Untrusted),
+                ..
+            }
+        ));
+
+        let mut stopped = dormant_model(None);
+        stopped.entry.state = State::Stopped {
+            reason: StopReason::CheckoutRemoved,
+            at_ms: 1,
+        };
+        assert!(!stopped.force_retire(StopReason::Untrusted));
+        assert!(stopped.forced_retire.is_none());
     }
 
     #[test]

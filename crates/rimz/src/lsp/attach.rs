@@ -73,6 +73,15 @@ impl Target {
                     .into(),
             ));
         }
+        super::reconcile::run_logging(
+            super::reconcile::Scope::Server {
+                root: &self.root,
+                server: &self.server,
+            },
+            &self.servers,
+            &[],
+            "before attach",
+        );
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let entries = registry::sweep()?;

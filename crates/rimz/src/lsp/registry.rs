@@ -94,6 +94,9 @@ pub enum StopReason {
     #[serde(rename = "team done")]
     #[error("team done")]
     TeamDone,
+    #[serde(rename = "untrusted")]
+    #[error("untrusted")]
+    Untrusted,
 }
 
 impl StopReason {
@@ -638,6 +641,7 @@ mod tests {
             StopReason::Crashed,
             StopReason::StoppedByHand,
             StopReason::Recycled,
+            StopReason::Untrusted,
         ] {
             assert!(!reason.is_terminal(), "{reason} permits restart");
         }
@@ -645,7 +649,7 @@ mod tests {
 
     #[test]
     fn stop_reasons_preserve_wire_strings() {
-        for text in ["idle", "evicted", "team done", "recycled"] {
+        for text in ["idle", "evicted", "team done", "recycled", "untrusted"] {
             let reason = serde_json::from_value::<StopReason>(serde_json::json!(text));
             assert!(reason.is_ok(), "{text} must be a stop reason");
             assert_eq!(reason.as_ref().unwrap().to_string(), text);

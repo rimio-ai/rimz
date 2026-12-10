@@ -86,7 +86,7 @@ surface-budget = 4
 
 [[module]]
 path = "crates/rimz/src/lsp"
-surface-budget = 118
+surface-budget = 123
 
 [[module]]
 path = "crates/rimz/src/agent_activity.rs"

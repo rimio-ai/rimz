@@ -104,6 +104,33 @@ pub fn run(args: TrustArgs, globals: &GlobalFlags) -> Result<()> {
         }
         TrustSubcmd::Revoke => trust::revoke(&workspace.project_root).context("revoking trust")?,
     };
+    let mut stopped_lsp = Vec::new();
+    if matches!(command, TrustSubcmd::Revoke) {
+        match reconcile_revoked_lsp(&workspace) {
+            Ok(reconciled) => {
+                for warning in reconciled.warnings {
+                    writeln!(
+                        render::err(),
+                        "trust: lsp: {}",
+                        rimz::packs::one_line(&warning)
+                    )?;
+                }
+                stopped_lsp = reconciled.stopped;
+                stopped_lsp.sort_by(|left, right| {
+                    left.server
+                        .cmp(&right.server)
+                        .then_with(|| left.root.cmp(&right.root))
+                });
+            }
+            Err(warning) => {
+                writeln!(
+                    render::err(),
+                    "trust: lsp: {}",
+                    rimz::packs::one_line(&warning)
+                )?;
+            }
+        }
+    }
     let mut rows = match folder_trust::collect(&workspace) {
         Ok(rows) => rows,
         Err(error)
@@ -121,7 +148,7 @@ pub fn run(args: TrustArgs, globals: &GlobalFlags) -> Result<()> {
         Err(error) => return Err(error.context("resolving agent folder trust")),
     };
     if !args.json {
-        print_project_report(&report)?;
+        print_project_report(&report, &stopped_lsp)?;
     }
     let mut succeeded = true;
     if let TrustSubcmd::Grant { agents, .. } = command {
@@ -188,7 +215,7 @@ pub fn run(args: TrustArgs, globals: &GlobalFlags) -> Result<()> {
         }
     };
     if args.json {
-        print_json_report(&report, &rows, &empty_dir)?;
+        print_json_report(&report, &rows, &empty_dir, &stopped_lsp)?;
     } else {
         print_agent_report(&rows)?;
         print_empty_dir_report(&empty_dir, &rimz::disk::paths::empty_dir_root())?;
@@ -251,6 +278,12 @@ fn grant_empty_dir(kinds: Option<&[String]>, json: bool) -> Result<()> {
 }
 
 #[derive(Serialize)]
+struct StoppedLspJson {
+    server: String,
+    root: String,
+}
+
+#[derive(Serialize)]
 struct ReportJson<'a> {
     agents: Vec<folder_trust::Row>,
     empty_dir: Vec<folder_trust::Row>,
@@ -260,16 +293,36 @@ struct ReportJson<'a> {
     config_path: String,
     record_path: String,
     workflows: &'a [String],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    stopped_lsp_servers: Vec<StoppedLspJson>,
     current_hash: Option<&'a str>,
     granted_hash: Option<&'a str>,
     granted_at: Option<String>,
     surface_diff: Option<&'a [SurfaceDiffEntry]>,
 }
 
+fn reconcile_revoked_lsp(
+    workspace: &rimz::ResolvedWorkspace,
+) -> std::result::Result<rimz::lsp::reconcile::Report, String> {
+    let machine = rimz::config::MachineConfig::load().map_err(|error| format!("{error:#}"))?;
+    let effective = rimz::config::effective::load(&machine, workspace.launch_repo_root())
+        .map_err(|error| format!("{error:#}"))?;
+    rimz::lsp::reconcile::run(
+        rimz::lsp::reconcile::Scope::Project {
+            project: workspace.launch_repo_root(),
+            checkout: &workspace.worktree_root,
+        },
+        &effective.lsp_servers,
+        &effective.untrusted_lsp_servers,
+    )
+    .map_err(|error| error.to_string())
+}
+
 fn print_json_report(
     report: &TrustReport,
     rows: &[rimz::agents::FolderTrustRow],
     empty_dir: &[rimz::agents::empty_dir::AccountRow],
+    stopped_lsp: &[rimz::lsp::reconcile::ReconciledBroker],
 ) -> Result<()> {
     render::json_pretty(&ReportJson {
         agents: rows.iter().map(folder_trust::Row::from).collect(),
@@ -283,6 +336,13 @@ fn print_json_report(
         config_path: report.config_path.display().to_string(),
         record_path: report.record_path.display().to_string(),
         workflows: &report.workflows,
+        stopped_lsp_servers: stopped_lsp
+            .iter()
+            .map(|broker| StoppedLspJson {
+                server: broker.server.clone(),
+                root: broker.root.display().to_string(),
+            })
+            .collect(),
         current_hash: report.current_hash.as_deref(),
         granted_hash: report.granted_hash.as_deref(),
         granted_at: report.granted_at.map(|t| t.to_string()),
@@ -290,7 +350,10 @@ fn print_json_report(
     })
 }
 
-fn print_project_report(report: &TrustReport) -> Result<()> {
+fn print_project_report(
+    report: &TrustReport,
+    stopped_lsp: &[rimz::lsp::reconcile::ReconciledBroker],
+) -> Result<()> {
     let mut out = render::out();
     writeln!(
         out,
@@ -326,6 +389,26 @@ fn print_project_report(report: &TrustReport) -> Result<()> {
             .collect::<Vec<_>>()
             .join(", ");
         kv.push("workflows", render::cell(names));
+    }
+    if !stopped_lsp.is_empty() {
+        let project_root = std::fs::canonicalize(&report.project_root)
+            .unwrap_or_else(|_| report.project_root.clone());
+        let names = stopped_lsp
+            .iter()
+            .map(|broker| {
+                let server = rimz::packs::one_line(&broker.server);
+                if broker.root == project_root {
+                    server
+                } else {
+                    format!(
+                        "{server} ({})",
+                        rimz::packs::one_line(&broker.root.display().to_string())
+                    )
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        kv.push("stopped lsp", render::cell(names));
     }
     if let Some(hash) = &report.current_hash {
         kv.push(

@@ -198,6 +198,9 @@ impl Router {
             return Ok(());
         }
         let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+        if model.forced_retire.is_some() {
+            return Ok(());
+        }
         if !matches!(model.entry.state, State::Stopped { .. })
             && self.transport.as_ref().is_some_and(|transport| {
                 !model.entry.state.is_running()
@@ -237,7 +240,9 @@ impl Router {
         start_token: String,
     ) -> Result<ClientId> {
         let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
-        let refusal = if model.request_phase == RequestPhase::Closing {
+        let refusal = if let Some(reason) = model.forced_retire {
+            Some(reason.to_string())
+        } else if model.request_phase == RequestPhase::Closing {
             Some("broker is shutting down".to_owned())
         } else if let State::Stopped { reason, .. } = model.entry.state {
             Some(reason.to_string())
@@ -373,13 +378,19 @@ impl Router {
                     }
                     model.entry.attached = self.clients.attached();
                     model.entry.editor_check_on_save = check_on_save;
+                    if model.should_retire() {
+                        shared.changed.notify_all();
+                    }
                     if let Err(error) = registry::publish(&model.entry) {
                         tracing::warn!(%error, "cannot publish attached editors");
                     }
                 }
                 Action::RequestStart => {
                     let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
-                    if matches!(model.entry.state, State::Dormant { .. }) {
+                    if matches!(model.entry.state, State::Dormant { .. })
+                        && model.forced_retire.is_none()
+                        && model.request_phase == RequestPhase::Serving
+                    {
                         model.start_requested = true;
                         shared.changed.notify_all();
                     }
@@ -450,6 +461,7 @@ mod tests {
                 request_phase: RequestPhase::Serving,
                 start_requested: false,
                 retiring: false,
+                forced_retire: None,
                 refusal_epoch: 0,
                 stop_epoch: 0,
                 refusal: None,

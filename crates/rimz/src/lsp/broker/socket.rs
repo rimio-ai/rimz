@@ -77,7 +77,10 @@ enum Operation {
     },
     Hello,
     Status,
-    Retire,
+    Retire {
+        #[serde(default)]
+        reason: Option<StopReason>,
+    },
     Lease {
         launch_id: Option<LaunchId>,
         pid: u32,
@@ -304,7 +307,7 @@ fn respond(operation: Operation, shared: &Shared) -> Result<Value> {
     if model.request_phase == RequestPhase::Closing
         && !matches!(
             operation,
-            Operation::Hello | Operation::Status | Operation::Retire
+            Operation::Hello | Operation::Status | Operation::Retire { .. }
         )
     {
         return Err(LspErr::Protocol("broker is shutting down".into()));
@@ -315,7 +318,25 @@ fn respond(operation: Operation, shared: &Shared) -> Result<Value> {
             return Ok(json!({"state": model.entry.state, "elapsed_ms": shared.elapsed()}));
         }
         Operation::Status => return Ok(serde_json::to_value(&model.entry)?),
-        Operation::Retire => {
+        Operation::Retire {
+            reason: Some(reason),
+        } => {
+            if reason.is_terminal() {
+                return Err(LspErr::Protocol(
+                    "forced retire requires a non-terminal stop reason".into(),
+                ));
+            }
+            let changed = model.force_retire(reason);
+            let published = if changed {
+                registry::publish(&model.entry)
+            } else {
+                Ok(())
+            };
+            shared.changed.notify_all();
+            published?;
+            return Ok(json!({"ok": true, "exiting": true}));
+        }
+        Operation::Retire { reason: None } => {
             model.retiring = true;
             let exiting = model.request_phase == RequestPhase::Closing || model.should_retire();
             if exiting {
@@ -373,6 +394,9 @@ fn query_with_answer_timeout(
     let _: QueryRequest = serde_json::from_value(json!({"method": method, "params": params}))?;
     let deadline = Instant::now() + Duration::from_millis(wait_ms.min(110_000));
     let mut model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(reason) = model.forced_retire {
+        return Ok(json!({"error": {"code": -32003, "message": reason}}));
+    }
     if model.request_phase == RequestPhase::Closing
         && !matches!(model.entry.state, State::Stopped { .. })
     {
@@ -532,6 +556,7 @@ mod tests {
                 request_phase: RequestPhase::Serving,
                 start_requested: false,
                 retiring: false,
+                forced_retire: None,
                 refusal_epoch: 0,
                 stop_epoch: 0,
                 refusal: None,
@@ -768,7 +793,8 @@ mod tests {
             shared.model.lock().unwrap().request_phase = RequestPhase::Closing;
             for _ in 0..2 {
                 assert_eq!(
-                    respond(Operation::Retire, &shared).map_err(|error| error.to_string()),
+                    respond(Operation::Retire { reason: None }, &shared)
+                        .map_err(|error| error.to_string()),
                     Ok(json!({"ok": true, "exiting": true}))
                 );
             }
@@ -931,5 +957,25 @@ mod tests {
                 "language-server protocol: incomplete request"
             );
         });
+    }
+
+    #[test]
+    fn forced_retire_exits_serving_broker_with_untrusted_reason() {
+        let shared = shared(State::Ready);
+        let op: Operation = serde_json::from_str(r#"{"op":"retire","reason":"untrusted"}"#)
+            .expect("forced retire wire op must accept untrusted reason");
+        let reply = respond(op, &shared).expect("forced retire must succeed");
+        assert_eq!(reply, json!({"ok": true, "exiting": true}));
+        assert_eq!(
+            query(&shared, "workspace/symbol", json!({"query": "symbol"}), 0)
+                .map_err(|error| error.to_string()),
+            Ok(json!({"error": {"code": -32003, "message": "untrusted"}}))
+        );
+        let terminal: Operation =
+            serde_json::from_str(r#"{"op":"retire","reason":"checkout removed"}"#).unwrap();
+        assert!(
+            respond(terminal, &shared).is_err(),
+            "forced retire must reject terminal reasons"
+        );
     }
 }

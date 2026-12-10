@@ -10,6 +10,7 @@ pub mod invoke;
 pub mod memory;
 pub mod protocol;
 pub mod query;
+pub mod reconcile;
 pub mod registry;
 pub(crate) mod retire;
 mod server;

@@ -23,53 +23,83 @@ pub struct QueryContext {
     surface: query::Surface,
 }
 
-/// The checkout `cwd` lies in, the registry, and the configuration a revive reads for it.
+/// The checkout `cwd` lies in, the launch repository root owning its config and trust, the
+/// registry, and the configuration reconcile and revive read.
 struct Checkout {
     root: PathBuf,
+    project: PathBuf,
     entries: Vec<registry::Entry>,
     servers: BTreeMap<String, crate::config::LspServerConfig>,
-    workspace: crate::workspace::ResolvedWorkspace,
+    untrusted_servers: Vec<String>,
     machine: crate::config::MachineConfig,
     runtime: crate::RuntimePaths,
 }
 
 impl Checkout {
-    /// Resolve the checkout `cwd` lies in among `entries` and read its configuration.
+    /// Resolve the checkout `cwd` lies in among `entries` and read effective config, trust, and
+    /// runtime paths from that checkout's launch repository root. `fallback_root` supplies the
+    /// checkout root only when no registered checkout encloses `cwd` (an explicit `--root`).
     fn resolve(
         cwd: &Path,
-        root_override: Option<PathBuf>,
+        fallback_root: Option<&Path>,
         entries: Vec<registry::Entry>,
     ) -> Result<Self> {
-        let workspace = crate::workspace::WorkspaceResolver::resolve(cwd, root_override)?;
-        let root = registry::enclosing_checkout(cwd, &entries)
-            .unwrap_or(&workspace.worktree_root)
-            .to_owned();
+        let named = registry::enclosing_checkout(cwd, &entries).or(fallback_root);
+        let workspace = crate::workspace::WorkspaceResolver::resolve(named.unwrap_or(cwd), None)?;
+        let root = named.map_or_else(|| workspace.worktree_root.clone(), Path::to_owned);
+        let project = workspace.launch_repo_root().to_owned();
         let machine = crate::config::MachineConfig::load()?;
-        let config = crate::config::effective::load(&machine, workspace.launch_repo_root())?;
+        let config = crate::config::effective::load(&machine, &project)?;
         let runtime = crate::RuntimePaths::for_project_root(&workspace.project_root)?;
         Ok(Self {
             root,
+            project,
             entries,
             servers: config.lsp_servers,
-            workspace,
+            untrusted_servers: config.untrusted_lsp_servers,
             machine,
             runtime,
         })
     }
 
-    /// Respawn a dormant broker for each lost row of this checkout whose server is still
-    /// configured ([`super::admission::revive`]), rereading the registry after one.
-    fn revive(mut self) -> Result<Self> {
-        if super::admission::revive(&super::admission::AdmissionRequest {
+    /// Reconcile live brokers against effective config and trust (stale and untrusted at this
+    /// checkout, untrusted across every checkout of the project), respawn a dormant broker for
+    /// each lost leased row still configured, reread when either acts, and drop trust-affected
+    /// rows and dead unconfigured rows at this checkout so queries never route to them.
+    fn reconcile_and_revive(mut self) -> Result<Self> {
+        let report = super::reconcile::run_logging(
+            super::reconcile::Scope::Checkout {
+                checkout: &self.root,
+                project: &self.project,
+            },
+            &self.servers,
+            &self.untrusted_servers,
+            "before query",
+        );
+        let revived = super::admission::revive(&super::admission::AdmissionRequest {
             root: &self.root,
-            project: self.workspace.launch_repo_root(),
+            project: &self.project,
             servers: &self.servers,
-            untrusted_servers: &[],
+            untrusted_servers: &self.untrusted_servers,
             policy: &self.machine.lsp,
             runtime: &self.runtime,
-        })? {
+        })?;
+        if !report.stopped.is_empty() || revived {
             self.entries = registry::read_entries()?;
         }
+        self.entries.retain(|entry| {
+            if entry.root != self.root {
+                return true;
+            }
+            if super::reconcile::classify(entry, &self.servers, &self.untrusted_servers)
+                == super::reconcile::Disposition::Untrusted
+            {
+                return false;
+            }
+            self.servers.contains_key(&entry.server)
+                || entry.broker_is_alive()
+                || registry::is_live(entry)
+        });
         Ok(self)
     }
 }
@@ -106,8 +136,9 @@ impl Answered {
 
 impl QueryContext {
     /// Open the checkout `dir` (or `root_override`) lies in, reviving its admitted servers.
-    /// `pinned_room` is the room a verified pane pin names, which counts the usage unless
-    /// `root_override` is given.
+    /// Effective config and trust follow that checkout's launch repository root; `root_override`
+    /// selects the lookup path and usage room, and `pinned_room` counts usage when no override is
+    /// given.
     pub fn open(
         dir: &Path,
         root_override: Option<PathBuf>,
@@ -115,17 +146,18 @@ impl QueryContext {
         surface: query::Surface,
     ) -> Result<Self> {
         let cwd = std::fs::canonicalize(root_override.clone().unwrap_or_else(|| dir.to_owned()))?;
+        let fallback = root_override.as_ref().map(|_| cwd.as_path());
         let Checkout {
             root,
+            project,
             entries,
             servers,
-            workspace,
             ..
-        } = Checkout::resolve(&cwd, root_override.clone(), registry::read_entries()?)?.revive()?;
+        } = Checkout::resolve(&cwd, fallback, registry::read_entries()?)?.reconcile_and_revive()?;
         // The participant ladder departs from `resolve` only to follow a verified pane pin.
         let room = match root_override {
-            None => pinned_room.unwrap_or(workspace.project_root),
-            Some(_) => workspace.project_root,
+            None => pinned_room.unwrap_or(project),
+            Some(_) => cwd,
         };
         let folder = query_folder(&root, std::fs::canonicalize(dir));
         Ok(Self {
@@ -139,15 +171,17 @@ impl QueryContext {
         })
     }
 
-    /// Respawn a dormant broker for each lost row of the checkout `cwd` lies in, the step
-    /// [`QueryContext::open`] takes, for `rimz lsp status`, which then reads the registry.
-    /// A configuration the checkout cannot read skips the step, as status's other configuration
-    /// reads are best-effort; a registry read or a broker spawn that fails is the error.
+    /// Reconcile live brokers and respawn a dormant broker for each lost leased row of the
+    /// checkout `cwd` lies in, the step [`QueryContext::open`] takes, for `rimz lsp status`,
+    /// which then reads the registry. A configuration the checkout cannot read skips the step,
+    /// as status's other configuration reads are best-effort; a registry read or a broker spawn
+    /// that fails is the error.
     pub fn revive_lost(cwd: &Path) -> Result<()> {
-        let Ok(checkout) = Checkout::resolve(cwd, None, registry::read_entries()?) else {
+        let entries = registry::read_entries()?;
+        let Ok(checkout) = Checkout::resolve(cwd, None, entries) else {
             return Ok(());
         };
-        checkout.revive().map(drop)
+        checkout.reconcile_and_revive().map(drop)
     }
 
     /// Refuse a `server` that is neither configured nor registered for this checkout.
