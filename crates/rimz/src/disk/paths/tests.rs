@@ -1347,7 +1347,6 @@ fn validated_under_fails_fast_with_the_xdg_remedy() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn ensure_dirs_hardens_runtime_root_before_workspace_children() {
     use std::os::unix::fs::PermissionsExt;
@@ -1376,7 +1375,6 @@ fn ensure_dirs_hardens_runtime_root_before_workspace_children() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn ensure_dirs_rejects_symlinked_runtime_root() {
     use std::os::unix::fs::symlink;
@@ -1468,7 +1466,6 @@ fn store_catalog_documents_every_lifetime_class() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn ensure_temp_unit_creates_the_unit_and_room_shared_dir_private() {
     use std::os::unix::fs::PermissionsExt;

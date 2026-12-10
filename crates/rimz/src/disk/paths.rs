@@ -63,12 +63,10 @@ pub enum PathErr {
     },
     #[error("runtime path {path} is not a directory")]
     RuntimePathNotDirectory { path: PathBuf },
-    #[cfg(unix)]
     #[error(
         "runtime directory {path} is a symbolic link; set XDG_RUNTIME_DIR to a real private directory"
     )]
     RuntimeDirSymlink { path: PathBuf },
-    #[cfg(unix)]
     #[error(
         "runtime directory {path} is owned by uid {owner}, not uid {current}; set XDG_RUNTIME_DIR to a private directory you own"
     )]
@@ -77,7 +75,6 @@ pub enum PathErr {
         owner: u32,
         current: u32,
     },
-    #[cfg(unix)]
     #[error("runtime directory {path} is mode {mode:o}; expected no group or other permissions")]
     RuntimeDirInsecure { path: PathBuf, mode: u32 },
 }
@@ -1762,7 +1759,6 @@ fn mkdir_p(path: &Path) -> Result<()> {
     fs::create_dir_all(path).map_err(PathErr::io(path))
 }
 
-#[cfg(unix)]
 pub fn ensure_private_runtime_dir(path: &Path) -> Result<()> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 
@@ -1793,7 +1789,6 @@ pub fn ensure_private_runtime_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
 fn runtime_dir_metadata(path: &Path) -> Result<fs::Metadata> {
     let metadata = fs::symlink_metadata(path).map_err(PathErr::io(path))?;
     if metadata.file_type().is_symlink() {
@@ -1807,18 +1802,6 @@ fn runtime_dir_metadata(path: &Path) -> Result<fs::Metadata> {
         });
     }
     Ok(metadata)
-}
-
-#[cfg(not(unix))]
-pub fn ensure_private_runtime_dir(path: &Path) -> Result<()> {
-    mkdir_p(path)?;
-    let metadata = fs::metadata(path).map_err(PathErr::io(path))?;
-    if !metadata.is_dir() {
-        return Err(PathErr::RuntimePathNotDirectory {
-            path: path.to_path_buf(),
-        });
-    }
-    Ok(())
 }
 
 /// Machine-wide parent of room-owned empty agent directories.
@@ -2347,14 +2330,8 @@ fn sidebar_supervisor_key(runtime_root: &Path, mux: MuxName, session_name: &str)
     hex::encode(&digest[..6])
 }
 
-#[cfg(unix)]
 fn current_uid() -> u32 {
     nix::unistd::Uid::current().as_raw()
-}
-
-#[cfg(not(unix))]
-fn current_uid() -> u32 {
-    0
 }
 
 #[cfg(test)]

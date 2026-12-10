@@ -20,7 +20,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
-#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 #[derive(Debug, thiserror::Error)]
@@ -446,12 +445,10 @@ fn publish_temp_existing<E: From<AtomicErr>>(
 fn create_temp_file(path: &Path, mode: Option<u32>) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
     if let Some(mode) = mode {
         options.mode(mode);
     }
     let file = options.open(path)?;
-    #[cfg(unix)]
     if let Some(mode) = mode {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
     }
@@ -836,6 +833,8 @@ mod tests {
 
     #[test]
     fn executable_link_replaces_destination_and_survives_source_sweep() {
+        use std::os::unix::fs::MetadataExt;
+
         let dir = tempdir().unwrap();
         let source_dir = dir.path().join("builds/old");
         let source = source_dir.join("rimz");
@@ -845,14 +844,10 @@ mod tests {
 
         link_executable_atomically(&source, &destination).unwrap();
 
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            assert_eq!(
-                std::fs::metadata(&source).unwrap().ino(),
-                std::fs::metadata(&destination).unwrap().ino(),
-            );
-        }
+        assert_eq!(
+            std::fs::metadata(&source).unwrap().ino(),
+            std::fs::metadata(&destination).unwrap().ino(),
+        );
         std::fs::remove_dir_all(source_dir).unwrap();
         assert_eq!(std::fs::read(destination).unwrap(), b"stable build");
     }
@@ -936,7 +931,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn private_replacement_enforces_owner_only_mode() {
         let dir = tempdir().unwrap();
