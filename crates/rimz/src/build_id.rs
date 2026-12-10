@@ -33,14 +33,14 @@ pub fn current() -> Option<&'static str> {
     BUILD_ID.get_or_init(compute).as_deref()
 }
 
-/// Return this process's build id only if a prior [`warm`] or [`current`] call
+/// Return this process's build id only if a prior `warm` or [`current`] call
 /// has already computed it.
 pub fn current_if_ready() -> Option<&'static str> {
     BUILD_ID.get().and_then(Option::as_deref)
 }
 
 /// Start computing this process's build id on a background thread.
-pub fn warm() {
+pub(crate) fn warm() {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
         std::thread::spawn(|| {

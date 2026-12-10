@@ -490,7 +490,7 @@ impl fmt::Display for LaneName {
 /// What a lane's home checkout is to the room.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum LaneHome {
+pub(crate) enum LaneHome {
     /// The project checkout itself.
     Trunk,
     /// A RimZ-managed worktree of the project.
@@ -566,7 +566,7 @@ impl Lane {
         }
     }
 
-    pub fn home(&self) -> LaneHome {
+    pub(crate) fn home(&self) -> LaneHome {
         self.home
     }
 
@@ -580,7 +580,8 @@ impl Lane {
     }
 
     /// The home checkout's own lane.
-    pub fn own_lane(&self) -> Self {
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn own_lane(&self) -> Self {
         Self::own(self.home, self.path.clone())
     }
 
