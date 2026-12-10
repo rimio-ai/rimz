@@ -259,8 +259,6 @@ impl LaunchDraft {
 
     /// Typed borrowed view of every modelled slot and the unmodelled extra flags.
     pub(in crate::cli) fn slots(&self) -> DraftSlots<'_> {
-        let model = self.args.overrides.model.as_deref();
-        let tier = self.args.overrides.tier.filter(|_| model.is_none());
         let mode = if self.args.overrides.ask {
             Some(rimz::agents::PermissionMode::Ask)
         } else if self.args.overrides.auto_approve {
@@ -288,8 +286,8 @@ impl LaunchDraft {
 
         DraftSlots {
             spec: self.spec(),
-            model,
-            tier,
+            model: self.args.overrides.model.as_deref(),
+            tier: self.args.overrides.tier,
             harness: self.args.overrides.harness,
             effort: self.args.overrides.effort.as_deref(),
             fast: self.args.overrides.fast_override(),
@@ -876,38 +874,29 @@ fn is_launch_flag_arg(arg: &clap::Arg) -> bool {
 /// `cmd` (long or short; `-` and `--` included). Any complete flag spelling on `cmd` returns
 /// `false` so it parses as itself even when it is also a prefix of another flag.
 fn is_strict_flag_prefix(cmd: &clap::Command, token: &str) -> bool {
-    if !token.starts_with('-') || find_arg_by_flag(cmd, token).is_some() {
+    if token == "-" {
+        return cmd.get_arguments().any(|arg| {
+            is_launch_flag_arg(arg) && (arg.get_long().is_some() || arg.get_short().is_some())
+        });
+    }
+    let Some(rest) = token.strip_prefix("--") else {
+        return false;
+    };
+    if find_arg_by_flag(cmd, token).is_some() {
         return false;
     }
     let mut has_strict = false;
-    for arg in cmd.get_arguments().filter(|arg| is_launch_flag_arg(arg)) {
-        if let Some(longs) = arg.get_long_and_visible_aliases() {
-            for long in longs {
-                if let Some(rest) = token.strip_prefix("--") {
-                    if rest == long {
-                        return false;
-                    }
-                    if long.len() > rest.len() && long.starts_with(rest) {
-                        has_strict = true;
-                    }
-                } else if token == "-" {
-                    has_strict = true;
-                }
-            }
+    for long in cmd
+        .get_arguments()
+        .filter(|arg| is_launch_flag_arg(arg))
+        .filter_map(clap::Arg::get_long_and_visible_aliases)
+        .flatten()
+    {
+        if rest == long {
+            return false;
         }
-        if let Some(shorts) = arg.get_short_and_visible_aliases() {
-            for short in shorts {
-                if token == "-" {
-                    has_strict = true;
-                } else if let Some(rest) = token.strip_prefix('-')
-                    && !rest.starts_with('-')
-                {
-                    let mut buf = [0u8; 4];
-                    if rest == short.encode_utf8(&mut buf) {
-                        return false;
-                    }
-                }
-            }
+        if long.starts_with(rest) {
+            has_strict = true;
         }
     }
     has_strict
@@ -1075,6 +1064,23 @@ fn lex_spanned(input: &str) -> SpannedLex {
         AnsiCQuote,
     }
 
+    let finish_unterminated = |mut words: Vec<SpannedWord>,
+                               word: String,
+                               start: usize,
+                               standalone_backslash: bool,
+                               error: LexError| {
+        words.push(SpannedWord {
+            word,
+            start,
+            end: input.len(),
+            standalone_backslash,
+        });
+        SpannedLex {
+            words,
+            error: Some(error),
+        }
+    };
+
     let mut words = Vec::new();
     let mut current = String::new();
     let mut word_start: Option<usize> = None;
@@ -1123,18 +1129,13 @@ fn lex_spanned(input: &str) -> SpannedLex {
                         current.push(escaped);
                     }
                     None => {
-                        let standalone_backslash = word_start.is_none();
-                        let start = word_start.unwrap_or(idx);
-                        words.push(SpannedWord {
-                            word: std::mem::take(&mut current),
-                            start,
-                            end: input.len(),
-                            standalone_backslash,
-                        });
-                        return SpannedLex {
+                        return finish_unterminated(
                             words,
-                            error: Some(LexError::TrailingBackslash),
-                        };
+                            current,
+                            word_start.unwrap_or(idx),
+                            word_start.is_none(),
+                            LexError::TrailingBackslash,
+                        );
                     }
                 },
                 other => {
@@ -1169,19 +1170,7 @@ fn lex_spanned(input: &str) -> SpannedLex {
                         current.push('\\');
                         current.push(other);
                     }
-                    None => {
-                        let start = word_start.expect("double quote sets word_start");
-                        words.push(SpannedWord {
-                            word: std::mem::take(&mut current),
-                            start,
-                            end: input.len(),
-                            standalone_backslash: false,
-                        });
-                        return SpannedLex {
-                            words,
-                            error: Some(LexError::UnclosedQuote),
-                        };
-                    }
+                    None => break,
                 },
                 other => {
                     word_end = idx + other.len_utf8();
@@ -1239,19 +1228,7 @@ fn lex_spanned(input: &str) -> SpannedLex {
                         }
                     }
                     Some((_, 'c')) => match chars.peek().copied() {
-                        None => {
-                            let start = word_start.expect("ANSI-C quote sets word_start");
-                            words.push(SpannedWord {
-                                word: std::mem::take(&mut current),
-                                start,
-                                end: input.len(),
-                                standalone_backslash: false,
-                            });
-                            return SpannedLex {
-                                words,
-                                error: Some(LexError::UnclosedQuote),
-                            };
-                        }
+                        None => break,
                         Some((_, '\'')) => {
                             current.push('\\');
                             current.push('c');
@@ -1273,19 +1250,7 @@ fn lex_spanned(input: &str) -> SpannedLex {
                         current.push('\\');
                         current.push(other);
                     }
-                    None => {
-                        let start = word_start.expect("ANSI-C quote sets word_start");
-                        words.push(SpannedWord {
-                            word: std::mem::take(&mut current),
-                            start,
-                            end: input.len(),
-                            standalone_backslash: false,
-                        });
-                        return SpannedLex {
-                            words,
-                            error: Some(LexError::UnclosedQuote),
-                        };
-                    }
+                    None => break,
                 },
                 other => current.push(other),
             },
@@ -1306,16 +1271,7 @@ fn lex_spanned(input: &str) -> SpannedLex {
         }
         State::SingleQuote | State::DoubleQuote | State::AnsiCQuote => {
             let start = word_start.expect("quote state sets word_start");
-            words.push(SpannedWord {
-                word: current,
-                start,
-                end: input.len(),
-                standalone_backslash: false,
-            });
-            SpannedLex {
-                words,
-                error: Some(LexError::UnclosedQuote),
-            }
+            finish_unterminated(words, current, start, false, LexError::UnclosedQuote)
         }
     }
 }
