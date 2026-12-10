@@ -20,7 +20,8 @@ use crate::{ResolvedWorkspace, Store};
 
 type AgentKey = (AgentKind, AgentSessionId);
 
-/// How long a stop gives the pane of a run it cancelled to leave on its own before closing it.
+/// Backstop grace for a cancelled run's wrapper to settle on its own: used by a blocking run
+/// driver's Ctrl+C cleanup and while a cancelled kept run rebinds its pane.
 pub const STOP_BACKSTOP_GRACE: Duration = Duration::from_secs(3);
 const SUBAGENT_STOPPED_EVENT: &str = "rimz.subagent-stopped";
 
@@ -202,23 +203,19 @@ pub fn stop_run(store: &Store, agent: &AgentState) -> Result<Option<RunRecord>> 
     Ok(newest_run_for_agent(store, agent)?.filter(|run| run.peer.is_none()))
 }
 
-/// Stop every tree in `agents`, children before parents, running ready agents together in
-/// waves through the point-of-use lookup: each wave prepares its members (swap cancels,
-/// target picks, and run cancels), shares one departure wait (`STOP_BACKSTOP_GRACE`) over
-/// one hosting read per poll tick for cancelled non-kept runs, and then closes each pane a
-/// fresh point-of-use read says hosts it (holding a cancelled kept non-subagent run once per
-/// ending when a read before its close finds it unhosted), read again before the close
-/// whenever the stop did work since that read (cancelled a swap or a run, waited on a
-/// departure, thawed the pane, or closed a pane), with each close followed by a new read. No
-/// session is targeted by two endings in one stop: a second row resolving to an
-/// already-targeted session is skipped, returning an empty [`TreeStop`] for a skipped root.
-/// After the last close it waits once, up to the shared owner-exit bound, then sends one
-/// start-token-checked SIGTERM to each agent whose pane it closed, or whose run it cancelled,
-/// and whose process outlived the wait with no pane hosting it, and waits once more; it never
-/// sends SIGKILL. Returns one `TreeStop` per root, in order, judged by a read taken after the
-/// waits: an agent is stopped when no pane hosts it and its process is gone, its unknown
-/// process has a recorded end, or its never-bound launch is cancelled. A first read that
-/// fails stops nothing.
+/// Stop every tree in `agents`, children before parents, closing each pane a fresh point-of-use
+/// read says hosts it (holding a cancelled kept non-subagent run once per ending when a read
+/// before its close finds it unhosted), read again before the close whenever the stop did work
+/// since that read (cancelled a swap or a run, thawed the pane, or closed a pane), with each
+/// close followed by a new read. No session is targeted by two endings in one stop: a second row
+/// resolving to an already-targeted session is skipped, returning an empty [`TreeStop`] for a
+/// skipped root. After the last close it waits once, up to the shared owner-exit bound, then
+/// sends one start-token-checked SIGTERM to each agent whose pane it closed, or whose run it
+/// cancelled, and whose process outlived the wait with no pane hosting it, and waits once more; it
+/// never sends SIGKILL. Returns one `TreeStop` per root, in order, judged by a read taken after
+/// the waits: an agent is stopped when no pane hosts it and its process is gone, its unknown
+/// process has a recorded end, or its never-bound launch is cancelled. A first read that fails
+/// stops nothing.
 pub fn stop_resolved(
     room: StopRoom<'_>,
     snapshot: &SidebarSnapshot,
@@ -233,8 +230,7 @@ pub fn stop_resolved(
 /// What a caller adds to [`stop_resolved`].
 #[derive(Default)]
 pub struct StopTerms<'a> {
-    /// The run this stop settles: cancelled once the first read succeeds, and the agent it
-    /// names then gets the backstop grace to leave before any close, unless the run is kept.
+    /// The run this stop settles: cancelled once the first read succeeds.
     pub run: Option<&'a RunRecord>,
     /// Re-checked after the first read: `false` stops nothing and returns `None`.
     pub still_due: Option<&'a dyn Fn() -> bool>,
@@ -257,14 +253,13 @@ pub enum TabClose {
     /// Close the tab with a pane when the read gating the close finds the pane the last
     /// working pane of its tab and this process runs in no pane of it.
     WhenLast,
-    /// Every working pane of one tab is a target: its `panes`, as the caller listed them,
-    /// of which `loose` host no agent the stop is given. Ready agents run in waves, cancelling
-    /// runs and sharing one departure wait while panes of `panes` stay open; once every agent
-    /// has been ended, the stop closes the tab in one command, gated as a pane close is, and
-    /// polls each such agent as after a pane close. When the gating read gives the tab no
-    /// anchor (`HostingRead::tab_anchor`), or an agent's stop failed before its close, each
-    /// such agent's pane and each of `loose` closes on its own instead, and a failed agent's
-    /// pane stays.
+    /// Every working pane of one tab is a target: its `panes`, as the caller listed them, of
+    /// which `loose` host no agent the stop is given. Agents run children before parents,
+    /// cancelling runs while panes of `panes` stay open; once every agent has been ended, the
+    /// stop closes the tab in one command, gated as a pane close is, and polls each such agent
+    /// as after a pane close. When the gating read gives the tab no anchor
+    /// (`HostingRead::tab_anchor`), or an agent's stop failed before its close, each such agent's
+    /// pane and each of `loose` closes on its own instead, and a failed agent's pane stays.
     Whole {
         panes: Vec<PaneId>,
         loose: Vec<PaneId>,
@@ -336,8 +331,8 @@ pub fn stop_resolved_with(
 /// the run's launch, else the row of its exact session; never one found by name, and never a
 /// row that holds another launch now. A run that names no such row is done once cancelled.
 /// Otherwise the agent's tree is stopped as a stop of that agent is, with the run's agent awaited
-/// as one whose run this stop cancelled: the backstop grace (unless the run is kept) and the owner
-/// wait apply even when the run had already ended.
+/// as one whose run this stop cancelled: the owner wait applies even when the run had already
+/// ended.
 pub fn stop_run_agent(
     room: StopRoom<'_>,
     run: &RunRecord,
@@ -465,7 +460,7 @@ pub fn stamp_stopped_subagent_end(
 
 /// Stop every tree in `agents` through `stopper`, which holds the first read.
 fn stop_with_read(mut stopper: Stopper<'_>, agents: &[&AgentState]) -> Result<Vec<TreeStop>> {
-    let mut trees = stopper.end_waves(agents);
+    let mut trees = stopper.end_trees(agents);
     let tab = stopper.close_whole_tab(trees.iter_mut().flatten().collect());
     stopper.judge(trees.iter_mut().flatten().collect())?;
     tab.map_err(anyhow::Error::msg)?;
@@ -521,7 +516,7 @@ struct Ending {
     /// Its pane awaits the tab close of [`TabClose::Whole`].
     awaits_tab: bool,
     /// [`Stopper::await_kept_hold`] already ran for this ending, so a kept pane that never
-    /// returns spends `STOP_BACKSTOP_GRACE` at most once across `end_waves` and `close_each`.
+    /// returns spends `STOP_BACKSTOP_GRACE` at most once across `end_trees` and `close_each`.
     awaited_hold: bool,
     /// A reservation no wrapper had bound and no pane hosted at this stop's first read.
     unbound_unhosted: bool,
@@ -559,8 +554,8 @@ struct Stopper<'a> {
     peers: &'a [&'a AgentState],
     /// Every read after the first lists this read's backend.
     read: HostingRead,
-    /// No work of this stop (a cancel, a wait, a thaw, a close) sat between `read` and now,
-    /// so `read` may gate a close.
+    /// No work of this stop (a cancel, a thaw, a close) sat between `read` and now, so `read` may
+    /// gate a close.
     fresh: bool,
     tab: TabClose,
     run: Option<&'a RunRecord>,
@@ -568,7 +563,7 @@ struct Stopper<'a> {
     tracker: HashSet<AgentKey>,
 }
 
-/// One agent queued by [`Stopper::end_waves`] from the initial forest walk.
+/// One agent queued by [`Stopper::end_trees`] from the initial forest walk.
 struct PendingNode {
     tree_idx: usize,
     asked: AgentKey,
@@ -577,30 +572,20 @@ struct PendingNode {
     label: String,
     /// The parent handle shown in a subagent receipt; `None` for a root.
     parent: Option<String>,
-    /// Registered live launched children that must leave their wave before this node enters one.
-    waits_on: Vec<AgentKey>,
 }
 
 /// Outcome of [`Stopper::prepare`]: either skip this node because an earlier ending already
-/// targets its resolved session, or run it with whether it joins the shared departure wait.
+/// targets its resolved session, or continue to its close.
 enum Prepare {
     Skip,
-    Run { await_departure: bool },
-}
-
-/// One ready member of the current wave, pairing its ending with whether it joins the shared
-/// departure wait.
-struct WaveMember {
-    tree_idx: usize,
-    ending: Ending,
-    await_departure: bool,
+    Run,
 }
 
 impl Stopper<'_> {
-    /// Stop every tree in `agents`, children before parents, running ready agents together in
-    /// waves: each wave prepares its members, shares one departure wait for cancelled non-kept
-    /// runs, then closes each member's pane. No session is targeted by two endings in one stop.
-    fn end_waves(&mut self, agents: &[&AgentState]) -> Vec<Vec<Ending>> {
+    /// Stop every tree in `agents`, children before parents: for each agent in post-order,
+    /// prepare it (swap cancels, target pick, and run cancel) and then close its pane. No session
+    /// is targeted by two endings in one stop.
+    fn end_trees(&mut self, agents: &[&AgentState]) -> Vec<Vec<Ending>> {
         let mut trees: Vec<Vec<Ending>> = std::iter::repeat_with(Vec::new)
             .take(agents.len())
             .collect();
@@ -614,79 +599,53 @@ impl Stopper<'_> {
                 .clone();
             self.register_subtree(tree_idx, current, None, &mut registered, &mut pending);
         }
-        while !pending.is_empty() {
-            let still_pending: HashSet<AgentKey> =
-                pending.iter().map(|node| node.asked.clone()).collect();
-            let (ready, deferred): (Vec<_>, Vec<_>) = pending.into_iter().partition(|node| {
-                node.waits_on
-                    .iter()
-                    .all(|child| !still_pending.contains(child))
-            });
-            pending = deferred;
-
-            let mut wave = Vec::with_capacity(ready.len());
-            for node in ready {
-                if self.tracker.contains(&node.asked) {
-                    continue;
-                }
-                let mut ending = Ending {
-                    asked: node.asked,
-                    session: node.agent.clone(),
-                    handle: node.handle,
-                    label: node.label,
-                    parent: node.parent,
-                    closed: false,
-                    cancelled: false,
-                    still_hosted: false,
-                    awaits_tab: false,
-                    awaited_hold: false,
-                    unbound_unhosted: node.agent.agent_id.is_provisional()
-                        && node.agent.runtime_owner.is_none()
-                        && self
-                            .read
-                            .session_hosting(&node.agent.kind, &node.agent.agent_id)
-                            == Hosting::Nowhere,
-                    close_error: None,
-                    run: None,
-                    holds_run: false,
-                    left_run: false,
-                    signaled: false,
-                    outcome: None,
-                };
-                let await_departure = match self.prepare(&node.agent, &mut ending) {
-                    Ok(Prepare::Skip) => continue,
-                    Ok(Prepare::Run { await_departure }) => await_departure,
-                    Err(reason) => {
-                        ending.decide(Err(reason));
-                        false
-                    }
-                };
-                wave.push(WaveMember {
-                    tree_idx: node.tree_idx,
-                    ending,
-                    await_departure,
-                });
+        for node in pending {
+            if self.tracker.contains(&node.asked) {
+                continue;
             }
-
-            self.await_wave(&mut wave);
-
-            for mut member in wave {
-                if member.ending.outcome.is_none()
-                    && let Err(reason) = self.close(&mut member.ending)
-                {
-                    member.ending.decide(Err(reason));
-                }
-                // Record the session key after close too, in case `track` followed a re-key.
-                self.tracker.insert(member.ending.key());
-                trees[member.tree_idx].push(member.ending);
+            let mut ending = Ending {
+                asked: node.asked,
+                session: node.agent.clone(),
+                handle: node.handle,
+                label: node.label,
+                parent: node.parent,
+                closed: false,
+                cancelled: false,
+                still_hosted: false,
+                awaits_tab: false,
+                awaited_hold: false,
+                unbound_unhosted: node.agent.agent_id.is_provisional()
+                    && node.agent.runtime_owner.is_none()
+                    && self
+                        .read
+                        .session_hosting(&node.agent.kind, &node.agent.agent_id)
+                        == Hosting::Nowhere,
+                close_error: None,
+                run: None,
+                holds_run: false,
+                left_run: false,
+                signaled: false,
+                outcome: None,
+            };
+            match self.prepare(&node.agent, &mut ending) {
+                Ok(Prepare::Skip) => continue,
+                Ok(Prepare::Run) => {}
+                Err(reason) => ending.decide(Err(reason)),
             }
+            if ending.outcome.is_none()
+                && let Err(reason) = self.close(&mut ending)
+            {
+                ending.decide(Err(reason));
+            }
+            // Record the session key after close too, in case `track` followed a re-key.
+            self.tracker.insert(ending.key());
+            trees[node.tree_idx].push(ending);
         }
         trees
     }
 
-    /// Walk `agent`'s subtree once from the first read, live launched children first, recording
-    /// each agent at most once under the key it was asked for and linking every live launched
-    /// child already in `pending` so no parent row enters a wave before its children finish.
+    /// Walk `agent`'s subtree once from the first read in post-order (live launched children
+    /// before their parent), recording each agent at most once under the key it was asked for.
     fn register_subtree(
         &self,
         tree_idx: usize,
@@ -710,15 +669,8 @@ impl Stopper<'_> {
             })
             .cloned()
             .collect::<Vec<_>>();
-        let mut waits_on = Vec::with_capacity(children.len());
         for child in children {
-            let child_key = (child.kind.clone(), child.agent_id.clone());
             self.register_subtree(tree_idx, child, Some(label.clone()), registered, pending);
-            // Wait only on children already pushed to `pending` (strictly earlier indices):
-            // covers children registered here or by an earlier row, and ignores any cycle edge.
-            if pending.iter().any(|node| node.asked == child_key) {
-                waits_on.push(child_key);
-            }
         }
         pending.push(PendingNode {
             tree_idx,
@@ -727,7 +679,6 @@ impl Stopper<'_> {
             handle,
             label,
             parent,
-            waits_on,
         });
     }
 
@@ -773,13 +724,11 @@ impl Stopper<'_> {
         if cancelled_self {
             self.tracker.insert(ending.key());
             ending.decide(Ok(()));
-            return Ok(Prepare::Run {
-                await_departure: false,
-            });
+            return Ok(Prepare::Run);
         }
-        // Refresh only when this agent saw a swap or replacement, not on `self.fresh`: a
-        // wave peer's run cancel marks `self.fresh` false, and the audit rows above already
-        // catch any replacement of this agent that bound since the last read.
+        // Refresh only when this agent saw a swap or replacement, not on `self.fresh`: an
+        // earlier agent's work may have marked `self.fresh` false, and the audit rows above
+        // already catch any replacement of this agent that bound since the last read.
         if target_stale {
             self.refresh()?;
         }
@@ -822,54 +771,7 @@ impl Stopper<'_> {
         if let Some(run) = passed {
             ending.run = Some(run.clone());
         }
-        let await_departure = ending.cancelled && !ending.run.as_ref().is_some_and(|run| run.keep);
-        Ok(Prepare::Run { await_departure })
-    }
-
-    /// Share one `STOP_BACKSTOP_GRACE` wait and one hosting read per `CLOSE_POLL` tick across
-    /// every wave member whose cancelled non-kept run has not yet left its pane. A hosting
-    /// read failure fails every member still waiting on it.
-    fn await_wave(&mut self, wave: &mut [WaveMember]) {
-        if !wave
-            .iter()
-            .any(|member| member.ending.outcome.is_none() && member.await_departure)
-        {
-            return;
-        }
-        let deadline = Instant::now() + STOP_BACKSTOP_GRACE;
-        let mut waited = false;
-        loop {
-            if !self.fresh
-                && let Err(reason) = self.refresh()
-            {
-                for member in wave.iter_mut() {
-                    if member.ending.outcome.is_none() && member.await_departure {
-                        member.ending.decide(Err(reason.clone()));
-                    }
-                }
-                break;
-            }
-            let mut any_waiting = false;
-            for member in wave.iter_mut() {
-                if member.ending.outcome.is_some() || !member.await_departure {
-                    continue;
-                }
-                let hosted = self.hosting(&mut member.ending) != Hosting::Nowhere;
-                waited |= hosted;
-                if !hosted {
-                    member.await_departure = false;
-                }
-                any_waiting |= hosted;
-            }
-            if !any_waiting || Instant::now() >= deadline {
-                break;
-            }
-            std::thread::sleep(CLOSE_POLL);
-            self.fresh = false;
-        }
-        if waited {
-            self.fresh = false;
-        }
+        Ok(Prepare::Run)
     }
 
     /// Record a stopped subagent run's end, once its ending is judged stopped.
@@ -978,6 +880,17 @@ impl Stopper<'_> {
                 }
                 if !self.fresh {
                     self.refresh()?;
+                } else if ending.holds_run {
+                    let projection = self
+                        .room
+                        .store
+                        .runtime_projection(crate::RuntimeScope::Audit)
+                        .map_err(|err| format!("{err:#}"))?;
+                    if session_row(&projection.agents, &ending.session)
+                        .is_some_and(|row| self.leaves_run(ending, row))
+                    {
+                        ending.left_run = true;
+                    }
                 }
                 if self.hosting(ending)
                     != (Hosting::Pane {

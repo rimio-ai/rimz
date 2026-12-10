@@ -1617,9 +1617,9 @@ fn seed_run(env: &Env, agent_id: &str, keep: bool) -> rimz::ids::RunId {
 }
 
 /// Two unrelated agents whose cancelled, non-kept runs never leave their panes both cancel
-/// before the first departure poll and spend one shared backstop grace, not two.
+/// and close the tab without a pre-close departure wait.
 #[test]
-fn close_tab_waves_cancel_unrelated_runs_before_one_shared_grace() {
+fn close_tab_cancels_unrelated_runs_without_waiting_for_departure() {
     let env = Env::new();
     env.record(&env.project_root);
     seed(&env, "first", |_| {});
@@ -1633,103 +1633,65 @@ fn close_tab_waves_cancel_unrelated_runs_before_one_shared_grace() {
         "RIMZ_TEST_ZELLIJ_RUNS_AT_LIST_PANES",
         env.workspace_id.as_str(),
     )
-    .env("RIMZ_TEST_ZELLIJ_TRACE_TIME", "1");
-    let output = cmd.output().unwrap();
-    assert_exit(&output, 0);
-    assert_one_tab_close(&env);
-    let log = trace_lines(&env.home_root.join("mux.log"));
-    let canceled_before_close: Vec<&str> = log
-        .iter()
-        .take_while(|line| !line.starts_with("tab-closed-at\t"))
-        .filter_map(|line| line.strip_prefix("runs-at-pane-list\t"))
-        .filter(|line| line.contains("Canceled"))
-        .collect();
-    let first_canceled_poll = canceled_before_close
-        .first()
-        .copied()
-        .unwrap_or_else(|| panic!("no poll observed a cancelled run: {log:?}"));
-    assert!(
-        first_canceled_poll.starts_with("first=Canceled,second=Canceled\t"),
-        "both runs must be cancelled before the first departure poll: {first_canceled_poll} ({log:?})"
-    );
-    let list_times: Vec<u128> = log
-        .iter()
-        .filter_map(|line| line.strip_prefix("panes-listed-at\t"))
-        .map(|raw| raw.parse::<u128>().unwrap())
-        .collect();
-    let close_tab_at: u128 = log
-        .iter()
-        .find_map(|line| line.strip_prefix("tab-closed-at\t"))
-        .map(|raw| raw.parse::<u128>().unwrap())
-        .unwrap_or_else(|| panic!("missing tab-closed-at timestamp: {log:?}"));
-    assert!(
-        list_times.len() >= 3,
-        "expected focus read, hosting read, and departure polls: {log:?}"
-    );
-    let grace = rimz::launcher::stop::STOP_BACKSTOP_GRACE;
-    let elapsed = Duration::from_nanos((close_tab_at - list_times[1]) as u64);
-    assert!(
-        elapsed >= grace,
-        "expected at least one backstop grace ({grace:?}), got {elapsed:?}"
-    );
-    // One shared grace allows at most `STOP_BACKSTOP_GRACE / CLOSE_POLL + 1` departure polls
-    // (100 ms poll step); the post-departure gating read in `Stopper::close` and Zellij
-    // `close_tab_of_pane`'s tab-id lookup add two more listings before `close-tab`. Load can
-    // only lower this count.
-    let max_grace_polls = (grace.as_millis() / 100) as usize + 1;
-    let departure_polls = canceled_before_close.len().saturating_sub(2);
-    assert!(
-        departure_polls <= max_grace_polls,
-        "expected at most one shared grace of departure polls (<= {max_grace_polls}), got {departure_polls} (total before close-tab: {})",
-        canceled_before_close.len()
-    );
-}
-
-/// With a parent and its launched child, the parent's run stays Running while the child's
-/// departure polls run and is cancelled only after the child's stop has returned.
-#[test]
-fn close_tab_waves_cancel_parent_run_only_after_launched_child_stops() {
-    let env = Env::new();
-    env.record(&env.project_root);
-    seed(&env, "parent", |_| {});
-    seed(&env, "child", |observation| {
-        observation.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "terminal_8"));
-        observation.launch.parent_agent_id = Some("parent".into());
-        observation.launch.launch_depth = Some(1);
-    });
-    seed_run(&env, "parent", false);
-    seed_run(&env, "child", false);
-    let mut cmd = tab_command(&env, Some("terminal_7"));
-    let initial_rows: Vec<Value> =
-        serde_json::from_slice(&std::fs::read(env.home_root.join("panes.json")).unwrap()).unwrap();
-    let mut without_child = initial_rows.clone();
-    without_child.retain(|row| row["id"].as_u64() != Some(8));
-    let mut without_both = without_child.clone();
-    without_both.retain(|row| row["id"].as_u64() != Some(7));
-    let script = env.home_root.join("panes-script");
-    std::fs::create_dir_all(&script).unwrap();
-    // Call 1 = focus check, Call 2 = initial hosting read, Call 3 = wave 1 first departure poll
-    // (child pane 8 still listed), Call 4 = wave 1 second poll (child pane 8 departed), Call 5 =
-    // wave 2 first departure poll (parent pane 7 listed, pane 8 gone), Call 6 = wave 2 second
-    // poll (parent pane 7 departed).
-    std::fs::write(
-        script.join("4.json"),
-        serde_json::to_vec(&without_child).unwrap(),
-    )
-    .unwrap();
-    std::fs::write(
-        script.join("6.json"),
-        serde_json::to_vec(&without_both).unwrap(),
-    )
-    .unwrap();
-    cmd.env("RIMZ_TEST_ZELLIJ_LIST_PANES_SCRIPT", &script).env(
-        "RIMZ_TEST_ZELLIJ_RUNS_AT_LIST_PANES",
+    .env(
+        "RIMZ_TEST_ZELLIJ_RUNS_AT_CLOSE_TAB",
         env.workspace_id.as_str(),
     );
     let output = cmd.output().unwrap();
     assert_exit(&output, 0);
     assert_one_tab_close(&env);
     let log = trace_lines(&env.home_root.join("mux.log"));
+    let runs_at_close: Vec<&str> = log
+        .iter()
+        .filter_map(|line| line.strip_prefix("run-before-tab-close\t"))
+        .collect();
+    assert_eq!(
+        runs_at_close,
+        ["Canceled", "Canceled"],
+        "both runs must be cancelled before the tab close: {log:?}"
+    );
+    let listings_before_close = log
+        .iter()
+        .take_while(|line| !line.contains("close-tab"))
+        .filter(|line| line.contains("list-panes"))
+        .count();
+    // Focus check, initial hosting read, post-cancel refreshes for first and second, and
+    // close-tab's lookup: zero departure-wait polls.
+    assert_eq!(
+        listings_before_close, 5,
+        "expected no departure-wait polls before close-tab: {log:?}"
+    );
+}
+
+/// With a parent and its launched child in another tab, the child's run is cancelled and its
+/// pane is closed before the parent's run is cancelled.
+#[test]
+fn close_tab_cancels_and_closes_launched_child_before_cancelling_parent() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    seed(&env, "parent", |_| {});
+    seed(&env, "child", |observation| {
+        observation.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "terminal_9"));
+        observation.launch.parent_agent_id = Some("parent".into());
+        observation.launch.launch_depth = Some(1);
+    });
+    seed_run(&env, "parent", false);
+    seed_run(&env, "child", false);
+    let mut cmd = tab_command(&env, Some("terminal_7"));
+    cmd.env(
+        "RIMZ_TEST_ZELLIJ_RUNS_AT_LIST_PANES",
+        env.workspace_id.as_str(),
+    );
+    let output = cmd.output().unwrap();
+    assert_exit(&output, 0);
+    let log = trace_lines(&env.home_root.join("mux.log"));
+    assert_eq!(tab_closes(&env).len(), 1, "{log:?}");
+    assert!(tab_closes(&env)[0].ends_with("--tab-id\t1"), "{log:?}");
+    let closed: Vec<_> = closes(&env)
+        .iter()
+        .map(|line| line.rsplit('\t').next().unwrap().to_owned())
+        .collect();
+    assert_eq!(closed, ["terminal_9"], "{log:?}");
     let polls: Vec<&str> = log
         .iter()
         .filter_map(|line| line.strip_prefix("runs-at-pane-list\t"))
@@ -1737,8 +1699,8 @@ fn close_tab_waves_cancel_parent_run_only_after_launched_child_stops() {
     assert!(
         polls
             .iter()
-            .any(|line| line.starts_with("child=Canceled,parent=Running\t") && line.contains(",8,")),
-        "expected departure poll with child cancelled, parent still running, and pane 8 listed: {polls:?}"
+            .any(|line| line.starts_with("child=Canceled,parent=Running\t")),
+        "expected child cancelled before parent: {polls:?}"
     );
     assert!(
         polls
@@ -1758,17 +1720,16 @@ fn close_tab_waves_cancel_parent_run_only_after_launched_child_stops() {
     for poll in parent_canceled_polls {
         let panes = poll.split("\tpanes=").nth(1).unwrap_or("");
         assert!(
-            !panes.split(',').any(|id| id == "8"),
-            "parent was cancelled while child pane 8 was still listed: {poll} ({polls:?})"
+            !panes.split(',').any(|id| id == "9"),
+            "parent was cancelled while child pane 9 was still listed: {poll} ({polls:?})"
         );
     }
 }
 
-/// A kept non-subagent run sharing a wave with a departing non-kept peer is still held in
-/// `Stopper::close` when it reads hosted on the first wait tick, unhosted on the read its
-/// close takes, and hosted again on the next read: the tab closes and the command exits 0.
+/// A kept non-subagent run that reads momentarily unhosted before its close is held in
+/// `Stopper::await_kept_hold` until a read hosts it again: the tab closes and the command exits 0.
 #[test]
-fn close_tab_waves_hold_kept_run_that_unbinds_at_close() {
+fn close_tab_holds_kept_run_that_unbinds_before_close() {
     let env = Env::new();
     env.record(&env.project_root);
     let mut cmd = tab_command(&env, Some("terminal_7"));
@@ -1780,41 +1741,29 @@ fn close_tab_waves_hold_kept_run_that_unbinds_at_close() {
         json!({"id": 9, "is_plugin": false, "tab_id": 2, "tab_position": 1, "pane_command": "claude"}),
     ];
     std::fs::write(&panes_path, serde_json::to_vec(&rows).unwrap()).unwrap();
-    seed(&env, "peer", |_| {});
-    seed(&env, "kept", |observation| {
+    launched(&env, "kept", 0, "terminal_7");
+    launch_event(&env, "launch_swap", 1, AgentLaunchState::Starting, None);
+    seed(&env, "peer", |observation| {
         observation.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "terminal_8"));
     });
-    seed_run(&env, "peer", false);
     seed_run(&env, "kept", true);
+    seed_run(&env, "peer", false);
 
-    let mut peer_departed = rows.clone();
-    peer_departed.retain(|row| row["id"].as_u64() != Some(7));
-    let mut kept_unhosted = peer_departed.clone();
-    kept_unhosted.retain(|row| row["id"].as_u64() != Some(8));
+    let mut kept_unhosted = rows.clone();
+    kept_unhosted.retain(|row| row["id"].as_u64() != Some(7));
 
     let script = env.home_root.join("panes-script");
     std::fs::create_dir_all(&script).unwrap();
     // Call 1 = focus check (7, 8 listed).
     // Call 2 = initial hosting read (7, 8 listed).
-    // Call 3 = await_wave tick 1 (7, 8 both listed after cancels).
-    // Call 4 = await_wave tick 2 (peer 7 departed, kept 8 still listed).
-    // Call 5 = Stopper::close(kept) gating read (kept 8 momentarily unhosted).
-    // Call 6 = await_kept_hold refresh (kept 8 rebound).
+    // Call 3 = swap refresh during `kept`'s prepare (kept 7 momentarily unhosted).
+    // Call 4 = await_kept_hold refresh (kept 7 rebound).
     std::fs::write(
-        script.join("4.json"),
-        serde_json::to_vec(&peer_departed).unwrap(),
-    )
-    .unwrap();
-    std::fs::write(
-        script.join("5.json"),
+        script.join("3.json"),
         serde_json::to_vec(&kept_unhosted).unwrap(),
     )
     .unwrap();
-    std::fs::write(
-        script.join("6.json"),
-        serde_json::to_vec(&peer_departed).unwrap(),
-    )
-    .unwrap();
+    std::fs::write(script.join("4.json"), serde_json::to_vec(&rows).unwrap()).unwrap();
 
     cmd.env("RIMZ_TEST_ZELLIJ_LIST_PANES_SCRIPT", &script).env(
         "RIMZ_TEST_ZELLIJ_RUNS_AT_LIST_PANES",
@@ -1830,12 +1779,11 @@ fn close_tab_waves_hold_kept_run_that_unbinds_at_close() {
         .filter_map(|line| line.strip_prefix("runs-at-pane-list\t"))
         .collect();
     assert!(
-        polls.len() >= 6
-            && polls[2].starts_with("kept=Canceled,peer=Canceled\t")
-            && polls[2].contains("panes=1,7,8,9")
-            && polls[4].contains("panes=1,9")
-            && polls[5].contains("panes=1,8,9"),
-        "expected kept listed on wait tick 1, missing on close read, and back on hold read: {polls:?}"
+        polls.len() >= 4
+            && polls[2].contains("panes=1,8,9")
+            && polls[3].starts_with("kept=Canceled,peer=Running\t")
+            && polls[3].contains("panes=1,7,8,9"),
+        "expected kept missing on swap read and back on hold read after cancel: {polls:?}"
     );
     let entries = read_closed(&env);
     let ids: Vec<_> = entries
@@ -1844,7 +1792,7 @@ fn close_tab_waves_hold_kept_run_that_unbinds_at_close() {
         .iter()
         .map(|entry| entry["agent_id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["peer", "kept"], "{entries}");
+    assert_eq!(ids, ["kept", "peer"], "{entries}");
 }
 
 /// Seed an unended child row of `grand` belonging to `launch-parent` at `epoch` in `pane`,
@@ -1956,34 +1904,12 @@ fn stop_two_unended_rows_of_one_launch_cancels_child_first_and_stops_holder_once
         seed_run(&env, "kid", false);
         seed_run(&env, holder_id, false);
 
-        let mut without_kid = initial_rows.clone();
-        without_kid.retain(|row| row["id"].as_u64() != Some(10));
-        let mut without_kid_and_holder = without_kid.clone();
-        without_kid_and_holder.retain(|row| row["id"].as_u64() != Some(9));
-
-        let script = env.home_root.join("panes-script");
-        std::fs::create_dir_all(&script).unwrap();
-        // Call 1 = initial hosting read; Call 2 = wave 1 tick 1 (kid pane 10 still listed);
-        // Call 3 = wave 1 tick 2 (kid pane 10 departed); Call 4 = wave 2 swap/target refresh;
-        // Call 5 = wave 2 departure poll (holder pane 9 departed).
-        std::fs::write(
-            script.join("3.json"),
-            serde_json::to_vec(&without_kid).unwrap(),
-        )
-        .unwrap();
-        std::fs::write(
-            script.join("5.json"),
-            serde_json::to_vec(&without_kid_and_holder).unwrap(),
-        )
-        .unwrap();
-
         let output = env
             .rimz()
             .current_dir(&env.project_root)
             .env("RIMZ_ZELLIJ_BIN", zellij_trace_shim())
             .env("RIMZ_TEST_ZELLIJ_LOG", env.home_root.join("mux.log"))
             .env("RIMZ_TEST_ZELLIJ_LIST_PANES_FILE", &panes_path)
-            .env("RIMZ_TEST_ZELLIJ_LIST_PANES_SCRIPT", &script)
             .env(
                 "RIMZ_TEST_ZELLIJ_RUNS_AT_LIST_PANES",
                 env.workspace_id.as_str(),
@@ -2004,12 +1930,17 @@ fn stop_two_unended_rows_of_one_launch_cancels_child_first_and_stops_holder_once
             output.status.success(),
             "old_first={old_first}: stop failed: stdout={stdout:?} stderr={stderr:?} polls={polls:?}"
         );
-        let expected_wave1 = format!("kid=Canceled,{holder_id}=Running\t");
+        let expected_child_first = format!("kid=Canceled,{holder_id}=Running\t");
         assert!(
             polls
                 .iter()
-                .any(|line| line.starts_with(&expected_wave1) && line.contains(",10")),
-            "old_first={old_first}: child must cancel while holder is still running and pane 10 is listed: {polls:?}"
+                .any(|line| line.starts_with(&expected_child_first)),
+            "old_first={old_first}: child must cancel while holder is still running: {polls:?}"
+        );
+        let wrong_order = format!("kid=Running,{holder_id}=Canceled\t");
+        assert!(
+            polls.iter().all(|line| !line.starts_with(&wrong_order)),
+            "old_first={old_first}: holder cancelled before child: {polls:?}"
         );
         let holder_canceled = format!("{holder_id}=Canceled");
         for poll in polls.iter().filter(|line| line.contains(&holder_canceled)) {
@@ -2034,53 +1965,6 @@ fn stop_two_unended_rows_of_one_launch_cancels_child_first_and_stops_holder_once
             "old_first={old_first}: holder must get exactly one receipt: {receipts:?}"
         );
     }
-}
-
-/// A hosting read that fails during the shared wait fails each ending still waiting on it,
-/// and under `TabClose::Whole` the tab stays open.
-#[test]
-fn close_tab_shared_wait_hosting_read_failure_fails_every_waiting_ending_and_keeps_tab() {
-    let env = Env::new();
-    env.record(&env.project_root);
-    seed(&env, "first", |_| {});
-    seed(&env, "second", |observation| {
-        observation.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "terminal_8"));
-    });
-    seed_run(&env, "first", false);
-    seed_run(&env, "second", false);
-    let mut cmd = tab_command(&env, Some("terminal_7"));
-    // Call 1 = focus check, Call 2 = initial hosting read, Call 3 = first shared-wait refresh.
-    cmd.env("RIMZ_TEST_ZELLIJ_LIST_PANES_FAIL_AFTER", "2");
-    let output = cmd.output().unwrap();
-    assert_exit(&output, 1);
-    let log = trace_lines(&env.home_root.join("mux.log"));
-    assert!(tab_closes(&env).is_empty(), "tab must stay open: {log:?}");
-    let closed: Vec<_> = closes(&env)
-        .iter()
-        .map(|line| line.rsplit('\t').next().unwrap().to_owned())
-        .collect();
-    assert_eq!(
-        closed,
-        ["terminal_10"],
-        "only the loose pane may close; failed agents' panes stay: {log:?}"
-    );
-    let listings = log
-        .iter()
-        .filter(|line| line.contains("list-panes"))
-        .count();
-    assert_eq!(
-        listings, 3,
-        "one shared-wait refresh must fail both waiting endings without retrying: {log:?}"
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("first") && stderr.contains("second"),
-        "both waiting endings must carry the failure: {stderr}"
-    );
-    assert!(
-        stderr.contains("simulated zellij list-panes failure"),
-        "failure reason missing: {stderr}"
-    );
 }
 
 /// A tiled non-sidebar pane that enters the tab after the stop's first work keeps the tab
@@ -2133,10 +2017,10 @@ fn close_tab_new_pane_entering_tab_after_first_work_keeps_tab_and_spares_new_pan
     );
 }
 
-/// A wave member whose prepare fails before the shared wait fails alone and takes no part in
-/// the wait, while its wave peer still completes its wait and closes its own pane.
+/// An agent whose prepare fails fails alone, while its peer still completes and closes its own
+/// pane and the tab stays open.
 #[test]
-fn close_tab_prepare_failure_fails_alone_while_wave_peer_completes() {
+fn close_tab_prepare_failure_fails_alone_while_peer_completes() {
     let env = Env::new();
     env.record(&env.project_root);
     launched(&env, "first", 0, "terminal_7");
@@ -2150,23 +2034,15 @@ fn close_tab_prepare_failure_fails_alone_while_wave_peer_completes() {
     let panes_path = env.home_root.join("panes.json");
     let initial_rows: Vec<Value> =
         serde_json::from_slice(&std::fs::read(&panes_path).unwrap()).unwrap();
-    let mut without_second = initial_rows.clone();
-    without_second.retain(|row| row["id"].as_u64() != Some(8));
     let script = env.home_root.join("panes-script");
     std::fs::create_dir_all(&script).unwrap();
     // Call 1 = focus check, Call 2 = initial hosting read, Call 3 = swap refresh during
     // `first`'s prepare (valid JSON array with wrong field type fails attempt 0 without
-    // transient retry, so only `first` fails), Call 4 = first shared-wait poll for `second`
-    // (pane 8 still listed), Call 5 = second poll (pane 8 departed cleanly).
+    // transient retry, so only `first` fails), Call 4 = refresh during `second`'s close.
     std::fs::write(script.join("3.json"), r#"[{"id":"bad"}]"#).unwrap();
     std::fs::write(
         script.join("4.json"),
         serde_json::to_vec(&initial_rows).unwrap(),
-    )
-    .unwrap();
-    std::fs::write(
-        script.join("5.json"),
-        serde_json::to_vec(&without_second).unwrap(),
     )
     .unwrap();
     cmd.env("RIMZ_TEST_ZELLIJ_LIST_PANES_SCRIPT", &script);
@@ -2174,21 +2050,22 @@ fn close_tab_prepare_failure_fails_alone_while_wave_peer_completes() {
     assert_exit(&output, 1);
     let log = trace_lines(&env.home_root.join("mux.log"));
     assert!(tab_closes(&env).is_empty(), "tab must stay open: {log:?}");
-    let closed: Vec<_> = closes(&env)
+    let mut closed: Vec<_> = closes(&env)
         .iter()
         .map(|line| line.rsplit('\t').next().unwrap().to_owned())
         .collect();
+    closed.sort();
     assert_eq!(
         closed,
-        ["terminal_10"],
-        "only the loose pane may close; second departed cleanly and first stays: {log:?}"
+        ["terminal_10", "terminal_8"],
+        "second and the loose pane close individually; first stays: {log:?}"
     );
     assert_eq!(
         rimz::harness::run::load(env.store().paths(), &first_run)
             .unwrap()
             .status,
         rimz::store::run::RunStatus::Running,
-        "first failed in prepare before cancelling its run or joining the shared wait"
+        "first failed in prepare before cancelling its run"
     );
     let entries = read_closed(&env);
     assert_eq!(entries.as_array().unwrap().len(), 1, "{entries}");
