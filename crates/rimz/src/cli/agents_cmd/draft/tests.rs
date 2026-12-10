@@ -653,6 +653,18 @@ fn parse_accepts_optional_prefix_and_prompt_equivalences() {
         let draft = parse_ready(spec);
         assert_eq!(draft.argv(), vec!["agents", "launch", spec]);
     }
+
+    // Clap reads the first positional word anywhere in the tail as the spec, even after flags.
+    for query in [
+        "--model opus fix",
+        "rimz agents launch --model opus fix",
+        "--model neon fix",
+    ] {
+        let draft = parse_ready(query);
+        let slots = draft.slots();
+        assert_eq!(slots.spec, "fix", "{query}");
+        assert_eq!(slots.prompt, None, "{query}");
+    }
 }
 
 #[test]
@@ -1917,7 +1929,8 @@ fn set_flag_replaces_appends_removes_and_preserves_other_bytes() {
             None,
             "brain --bg",
         ),
-        // Prompt value slot and the filter-word rule (`--model neon fix` vs `brain fix`).
+        // Prompt value slot and the first-positional spec rule (`--model neon fix` vs `brain
+        // fix`).
         (
             "positional prompt after filter word replaced in place",
             "brain fix --bg",
@@ -1947,18 +1960,32 @@ fn set_flag_replaces_appends_removes_and_preserves_other_bytes() {
             "brain",
         ),
         (
-            "flag-first query treats trailing bare word as positional prompt on set",
+            "flag-first query keeps first positional as spec on set",
             "--model neon fix",
             Slot::Prompt,
             Some("new task"),
-            "--model neon --prompt 'new task'",
+            "--model neon fix --prompt 'new task'",
         ),
         (
-            "flag-first query treats trailing bare word as positional prompt on remove",
+            "flag-first query keeps first positional as spec on remove",
             "--model neon fix",
             Slot::Prompt,
             None,
-            "--model neon",
+            "--model neon fix",
+        ),
+        (
+            "flag-first unprefixed query keeps first positional as spec",
+            "--model opus fix",
+            Slot::Prompt,
+            Some("new"),
+            "--model opus fix --prompt new",
+        ),
+        (
+            "flag-first query replaces second positional as prompt",
+            "--model neon brain fix",
+            Slot::Prompt,
+            Some("new task"),
+            "--model neon brain --prompt 'new task'",
         ),
         (
             "prompt flag with hyphen value consumed as prompt value",
@@ -2004,11 +2031,18 @@ fn set_flag_replaces_appends_removes_and_preserves_other_bytes() {
             "rimz agents brain --prompt new",
         ),
         (
-            "full prefix flag-first positional prompt",
+            "full prefix flag-first keeps first positional as spec",
             "rimz agents launch --model opus fix",
             Slot::Prompt,
             Some("new"),
-            "rimz agents launch --model opus --prompt new",
+            "rimz agents launch --model opus fix --prompt new",
+        ),
+        (
+            "full prefix flag-first replaces second positional as prompt",
+            "rimz agents launch --model opus brain fix",
+            Slot::Prompt,
+            Some("new"),
+            "rimz agents launch --model opus brain --prompt new",
         ),
         (
             "full prefix remove model leaves prefix intact",
@@ -2672,7 +2706,8 @@ proptest! {
         (slot, value) in arb_slot_and_value(),
     ) {
         // Assemble ground-truth tokens so every chunk has an unambiguous role in the query:
-        // - no positional chunk in slot 0 when spec is absent (it would be the filter word),
+        // - no positional chunk when spec is absent (clap reads the first positional anywhere as
+        //   the spec, not a prompt),
         // - no positional chunk immediately after bare `-w` (clap would read it as `-w`'s name).
         let mut units: Vec<(Option<Slot>, &'static str)> = Vec::new();
         if let Some(p) = prefix {
@@ -2685,7 +2720,7 @@ proptest! {
         for idx in body_indices {
             let chunk = &PROP_CHUNKS[idx];
             let is_positional = !chunk.raw.starts_with('-');
-            if is_positional && (spec.is_none() && units.len() == usize::from(prefix.is_some())) {
+            if is_positional && spec.is_none() {
                 continue;
             }
             if is_positional && prev_bare_worktree {

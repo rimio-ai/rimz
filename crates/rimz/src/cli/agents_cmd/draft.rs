@@ -1389,24 +1389,12 @@ fn scan_launch_tokens(
 
     let mut items = Vec::new();
     let mut passthrough_idx = None;
+    let mut seen_spec = false;
     let mut i = prefix_len;
 
     while i < words.len() {
         let token = &words[i];
         let word = token.word.as_str();
-
-        if i == prefix_len && !word.starts_with('-') && !token.standalone_backslash {
-            items.push(ScannedItem {
-                first_idx: i,
-                last_idx: i,
-                slot: None,
-                dangling_value_flag: false,
-                bare_worktree: false,
-                unterminated: is_unterminated(i),
-            });
-            i += 1;
-            continue;
-        }
 
         if word == "--" {
             passthrough_idx = Some(i);
@@ -1475,7 +1463,14 @@ fn scan_launch_tokens(
             continue;
         }
 
-        let slot = (!token.standalone_backslash).then_some(Slot::Prompt);
+        let slot = if token.standalone_backslash {
+            None
+        } else if !seen_spec {
+            seen_spec = true;
+            None
+        } else {
+            Some(Slot::Prompt)
+        };
         items.push(ScannedItem {
             first_idx: i,
             last_idx: i,
