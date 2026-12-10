@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -7,7 +8,7 @@ use std::time::SystemTime;
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 
-use crate::files;
+use crate::{files, runner};
 
 use super::sources::{self, Source};
 
@@ -22,16 +23,37 @@ const RUST_PANIC_EXIT_CODE: i32 = 101;
 /// The cache key includes the lockfile because rust-analyzer indexes resolved
 /// dependency versions as part of the workspace model.
 pub(super) fn ensure(root: &Path, sources: &[Source]) -> Result<PathBuf> {
-    let cache_dir = files::target_dir(root).join(CACHE_DIRECTORY);
+    let target_dir = files::target_dir(root);
+    ensure_with(root, &target_dir, sources, "rust-analyzer")
+}
+
+fn ensure_with(
+    root: &Path,
+    target_dir: &Path,
+    sources: &[Source],
+    program: &str,
+) -> Result<PathBuf> {
+    let cache_dir = target_dir.join(CACHE_DIRECTORY);
     let lockfile = root.join("Cargo.lock");
     let lockfile_bytes = fs::read(&lockfile)
         .with_context(|| format!("reading {} for atlas index key", lockfile.display()))?;
     let key = cache_key(sources, &lockfile_bytes);
-    ensure_keyed(&cache_dir, root, &key, None, "working tree")
+    ensure_keyed(&cache_dir, root, &key, None, "working tree", program)
 }
 
 pub(super) fn ensure_revision(root: &Path, revision: &str, sources: &[Source]) -> Result<PathBuf> {
-    let cache_dir = files::target_dir(root).join(CACHE_DIRECTORY);
+    let target_dir = files::target_dir(root);
+    ensure_revision_with(root, &target_dir, revision, sources, "rust-analyzer")
+}
+
+fn ensure_revision_with(
+    root: &Path,
+    target_dir: &Path,
+    revision: &str,
+    sources: &[Source],
+    program: &str,
+) -> Result<PathBuf> {
+    let cache_dir = target_dir.join(CACHE_DIRECTORY);
     let lockfile = sources::revision_blob(root, revision, Path::new("Cargo.lock"))?;
     let key = cache_key(sources, &lockfile);
     let destination = cache_path(&cache_dir, &key);
@@ -53,8 +75,9 @@ pub(super) fn ensure_revision(root: &Path, revision: &str, sources: &[Source]) -
             &cache_dir,
             &checkout,
             &key,
-            Some(files::target_dir(root)),
+            Some(target_dir.to_path_buf()),
             revision,
+            program,
         )
     });
     let cleanup = fs::remove_dir_all(&checkout)
@@ -150,13 +173,14 @@ fn ensure_keyed(
     key: &str,
     cargo_target_dir: Option<PathBuf>,
     label: &str,
+    program: &str,
 ) -> Result<PathBuf> {
     let destination = cache_path(cache_dir, key);
     if destination.is_file() {
         return reuse_cached(cache_dir, destination, key);
     }
 
-    check_rust_analyzer(index_root)?;
+    check_rust_analyzer(program, index_root)?;
     fs::create_dir_all(cache_dir)
         .with_context(|| format!("creating atlas index cache {}", cache_dir.display()))?;
 
@@ -170,25 +194,43 @@ fn ensure_keyed(
         "atlas: generating rust-analyzer SCIP index for {label} (key {key}; this can take over a minute, then caches under {})",
         cache_dir.display()
     );
-    let output = run_scip(index_root, &staged, None, cargo_target_dir.as_deref());
+    let output = run_scip(
+        program,
+        index_root,
+        &staged,
+        None,
+        cargo_target_dir.as_deref(),
+    );
     let mut output = match output {
         Ok(output) => output,
         Err(error) => {
             let _ = files::remove_stale_file(&staged);
+            if error.is::<runner::BudgetOverrun>() {
+                return Err(error);
+            }
             return Err(error).context("running rust-analyzer scip");
         }
     };
     let initial_panic = if rust_analyzer_panicked(&output) {
-        let excerpt = stderr_excerpt(&output.stderr, 12);
-        let guidance = scip_panic_guidance(&output.stderr);
+        let excerpt = stderr_excerpt(output.stderr.as_bytes(), 12);
+        let guidance = scip_panic_guidance(output.stderr.as_bytes());
         files::remove_stale_file(&staged)?;
         eprintln!(
             "atlas: rust-analyzer panicked; retrying the exact SCIP export with one cache-priming worker"
         );
-        output = match run_scip(index_root, &staged, Some(1), cargo_target_dir.as_deref()) {
+        output = match run_scip(
+            program,
+            index_root,
+            &staged,
+            Some(1),
+            cargo_target_dir.as_deref(),
+        ) {
             Ok(output) => output,
             Err(error) => {
                 let _ = files::remove_stale_file(&staged);
+                if error.is::<runner::BudgetOverrun>() {
+                    return Err(error);
+                }
                 return Err(error).context(format!(
                     "retrying rust-analyzer scip after an internal panic:\n{excerpt}\n\n{guidance}"
                 ));
@@ -200,7 +242,7 @@ fn ensure_keyed(
     };
     if !output.status.success() {
         let _ = files::remove_stale_file(&staged);
-        let stderr = stderr_excerpt(&output.stderr, 12);
+        let stderr = stderr_excerpt(output.stderr.as_bytes(), 12);
         if let Some((initial_panic, guidance)) = initial_panic {
             bail!(
                 "rust-analyzer scip panicked, then its single-worker retry failed with {}:\n{stderr}\n\ninitial panic:\n{initial_panic}\n\n{guidance}",
@@ -236,27 +278,30 @@ fn ensure_keyed(
 }
 
 fn run_scip(
+    program: &str,
     root: &Path,
     destination: &Path,
     num_threads: Option<usize>,
     cargo_target_dir: Option<&Path>,
-) -> std::io::Result<process::Output> {
-    let mut command = Command::new("rust-analyzer");
-    command
-        .arg("scip")
-        .arg(root)
-        .arg("--output")
-        .arg(destination);
+) -> Result<runner::Captured> {
+    let mut args = vec![
+        OsString::from("scip"),
+        root.as_os_str().to_os_string(),
+        OsString::from("--output"),
+        destination.as_os_str().to_os_string(),
+    ];
     if let Some(num_threads) = num_threads {
-        command.arg("--num-threads").arg(num_threads.to_string());
+        args.push(OsString::from("--num-threads"));
+        args.push(OsString::from(num_threads.to_string()));
     }
+    let mut envs = Vec::new();
     if let Some(cargo_target_dir) = cargo_target_dir {
-        command.env("CARGO_TARGET_DIR", cargo_target_dir);
+        envs.push(("CARGO_TARGET_DIR", cargo_target_dir.to_path_buf()));
     }
-    command.current_dir(root).stdout(Stdio::null()).output()
+    runner::run_streamed(root, program, &args, &envs, &[], &mut |_| {})
 }
 
-fn rust_analyzer_panicked(output: &process::Output) -> bool {
+fn rust_analyzer_panicked(output: &runner::Captured) -> bool {
     is_rust_panic_exit_code(output.status.code())
 }
 
@@ -297,8 +342,8 @@ fn hash_field(hasher: &mut Sha256, bytes: &[u8]) {
     hasher.update(bytes);
 }
 
-fn check_rust_analyzer(root: &Path) -> Result<()> {
-    let output = match Command::new("rust-analyzer")
+fn check_rust_analyzer(program: &str, root: &Path) -> Result<()> {
+    let output = match Command::new(program)
         .arg("--version")
         .current_dir(root)
         .output()
@@ -381,10 +426,233 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use super::{
-        cache_key, is_rust_panic_exit_code, remove_old_indexes, scip_panic_guidance,
-        stderr_excerpt, touch,
+        CACHE_DIRECTORY, cache_key, ensure_keyed, ensure_revision_with, is_rust_panic_exit_code,
+        remove_old_indexes, scip_panic_guidance, stderr_excerpt, touch,
     };
     use crate::atlas::sources::Source;
+    use std::path::Path;
+    use std::process::Command;
+    use std::time::Instant;
+
+    #[cfg(unix)]
+    fn write_fake_rust_analyzer(dir: &Path, body: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = dir.join("fake-rust-analyzer");
+        let script = format!("#!/bin/sh\nset -eu\n{body}\n");
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_str().unwrap().to_owned()
+    }
+
+    fn init_git_repo(root: &Path) {
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(root)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init", "--quiet"]);
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
+        fs::write(root.join("src/lib.rs"), "pub fn entry() {}\n").unwrap();
+        git(&["add", "-A"]);
+        git(&[
+            "-c",
+            "user.name=Atlas Test",
+            "-c",
+            "user.email=atlas@example.invalid",
+            "commit",
+            "--quiet",
+            "-m",
+            "base",
+        ]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scip_overrun_cleans_staged_and_checkout_and_returns_budget_overrun() {
+        let repo = tempfile::tempdir().unwrap();
+        init_git_repo(repo.path());
+        let target_dir = tempfile::tempdir().unwrap();
+        let bin_dir = tempfile::tempdir().unwrap();
+        let program = write_fake_rust_analyzer(
+            bin_dir.path(),
+            r#"
+if [ "${1:-}" = "--version" ]; then
+    printf 'rust-analyzer 1.97.1 (test)\n'
+    exit 0
+fi
+out=""
+prev=""
+for arg in "$@"; do
+    if [ "$prev" = "--output" ]; then
+        out="$arg"
+        break
+    fi
+    prev="$arg"
+done
+printf 'partial' > "$out"
+printf 'indexing...\n' >&2
+exec sleep 3
+"#,
+        );
+        let sources = [Source::new("src/lib.rs", "pub fn entry() {}\n")];
+        crate::deadline::arm_with("atlas", Some(Duration::from_millis(200)));
+        let started = Instant::now();
+
+        let err = ensure_revision_with(repo.path(), target_dir.path(), "HEAD", &sources, &program)
+            .unwrap_err();
+
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "export outlived armed budget by {:?}",
+            started.elapsed()
+        );
+        let overrun = err
+            .downcast_ref::<crate::runner::BudgetOverrun>()
+            .unwrap_or_else(|| panic!("expected BudgetOverrun directly, got: {err:#}"));
+        assert!(
+            overrun
+                .summary
+                .contains("xtask `atlas` exceeded its 200ms budget"),
+            "{}",
+            overrun.summary
+        );
+        assert!(err.to_string().contains("RIMZ_XTASK_TIMEOUT="), "{err}");
+        let cache_dir = target_dir.path().join(CACHE_DIRECTORY);
+        let remaining: Vec<_> = fs::read_dir(&cache_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            remaining.is_empty(),
+            "expected staged file and checkout removed on overrun, found: {remaining:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scip_retries_with_one_worker_on_exit_101_and_forwards_cargo_target_dir() {
+        let work = tempfile::tempdir().unwrap();
+        let cache_dir = work.path().join("cache");
+        let custom_target = work.path().join("custom-target");
+        let log_file = work.path().join("invocations.log");
+        let program = write_fake_rust_analyzer(
+            work.path(),
+            &format!(
+                r#"
+if [ "${{1:-}}" = "--version" ]; then
+    printf 'rust-analyzer 1.97.1 (test)\n'
+    exit 0
+fi
+printf '%s | target=%s\n' "$*" "${{CARGO_TARGET_DIR:-}}" >> "{log}"
+out=""
+prev=""
+single="no"
+for arg in "$@"; do
+    if [ "$prev" = "--output" ]; then
+        out="$arg"
+    fi
+    if [ "$prev" = "--num-threads" ] && [ "$arg" = "1" ]; then
+        single="yes"
+    fi
+    prev="$arg"
+done
+if [ "$single" = "no" ]; then
+    printf 'partial' > "$out"
+    printf 'thread '\''main'\'' panicked at infer.rs:1:1:\nide::inlay_hints::hints\n' >&2
+    exit 101
+fi
+printf 'complete-index' > "$out"
+"#,
+                log = log_file.display()
+            ),
+        );
+
+        let dest = ensure_keyed(
+            &cache_dir,
+            work.path(),
+            "retrykey",
+            Some(custom_target.clone()),
+            "working tree",
+            &program,
+        )
+        .unwrap();
+
+        assert_eq!(dest, cache_dir.join("index-retrykey.scip"));
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "complete-index");
+        let log = fs::read_to_string(&log_file).unwrap();
+        let lines: Vec<_> = log.lines().collect();
+        assert_eq!(lines.len(), 2, "{log}");
+        assert!(!lines[0].contains("--num-threads"), "{log}");
+        assert!(lines[1].contains("--num-threads 1"), "{log}");
+        let expected_target = format!("target={}", custom_target.display());
+        assert!(lines[0].contains(&expected_target), "{log}");
+        assert!(lines[1].contains(&expected_target), "{log}");
+        let entries: Vec<_> = fs::read_dir(&cache_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, ["index-retrykey.scip"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scip_retry_failure_cleans_staged_file_and_keeps_panic_guidance() {
+        let work = tempfile::tempdir().unwrap();
+        let cache_dir = work.path().join("cache");
+        let program = write_fake_rust_analyzer(
+            work.path(),
+            r#"
+if [ "${1:-}" = "--version" ]; then
+    printf 'rust-analyzer 1.97.1 (test)\n'
+    exit 0
+fi
+out=""
+prev=""
+for arg in "$@"; do
+    if [ "$prev" = "--output" ]; then
+        out="$arg"
+    fi
+    prev="$arg"
+done
+printf 'partial' > "$out"
+printf 'thread '\''main'\'' panicked at infer.rs:1:1:\nide::inlay_hints::hints\n' >&2
+exit 101
+"#,
+        );
+
+        let err = ensure_keyed(
+            &cache_dir,
+            work.path(),
+            "failkey",
+            None,
+            "working tree",
+            &program,
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert!(err.contains("single-worker retry failed"), "{err}");
+        assert!(err.contains("initial panic:"), "{err}");
+        assert!(err.contains("ide::inlay_hints::hints"), "{err}");
+        assert!(err.contains("closure parameter an explicit type"), "{err}");
+        let entries: Vec<_> = fs::read_dir(&cache_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            entries.is_empty(),
+            "staged file survived failure: {entries:?}"
+        );
+    }
 
     #[test]
     fn only_a_rust_panic_exit_requests_the_exact_retry() {

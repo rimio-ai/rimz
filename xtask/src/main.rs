@@ -481,8 +481,8 @@ fn print_xtask_help() {
     println!("  cargo xtask <task> --help");
     println!();
     println!("Every task runs under a wall-clock budget (15m; 45m for full");
-    println!("compile-and-suite passes). Set RIMZ_XTASK_TIMEOUT=45m or =off to");
-    println!("change it for one run.");
+    println!("compile-and-suite passes and atlas). Set RIMZ_XTASK_TIMEOUT=45m or");
+    println!("=off to change it for one run.");
     println!();
     println!("Test tasks (gate, test, stress, coverage, ci, loop-tests, support-report) run in a");
     println!("session of their own with no controlling terminal; SIGINT, SIGTERM,");
