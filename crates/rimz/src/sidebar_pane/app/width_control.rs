@@ -639,17 +639,9 @@ impl WidthController {
         if let Some(target) = burst.target
             && let Some(view_cols) = self.current_view_cols.and_then(NonZeroU16::new)
         {
-            match crate::mux::width_target::pin(&self.runtime, self.width, target, view_cols.get())
-            {
-                Ok(permille) => {
-                    let target = self.render_target(
-                        crate::mux::SidebarTarget {
-                            share: permille,
-                            max_cols: self.width.max_cols,
-                            pinned: true,
-                        },
-                        view_cols,
-                    );
+            match crate::mux::width_target::pin(&self.runtime, self.width, target, view_cols) {
+                Ok(target) => {
+                    let target = self.render_target(target, view_cols);
                     self.convergence.retarget(Some(target));
                     burst.target = Some(target);
                     spawn_width_default_record(self.mux, &self.session_name, target.get());
@@ -1092,26 +1084,15 @@ impl WidthController {
             return None;
         }
         let measured = NonZeroU16::new(measured_cols)?;
-        let permille = match crate::mux::width_target::pin(
-            &self.runtime,
-            self.width,
-            measured,
-            view_cols.get(),
-        ) {
-            Ok(permille) => permille,
-            Err(err) => {
-                warn!(error = %err, "sidebar mouse width target pin failed");
-                return None;
-            }
-        };
-        let target = self.render_target(
-            crate::mux::SidebarTarget {
-                share: permille,
-                max_cols: self.width.max_cols,
-                pinned: true,
-            },
-            view_cols,
-        );
+        let target =
+            match crate::mux::width_target::pin(&self.runtime, self.width, measured, view_cols) {
+                Ok(target) => target,
+                Err(err) => {
+                    warn!(error = %err, "sidebar mouse width target pin failed");
+                    return None;
+                }
+            };
+        let target = self.render_target(target, view_cols);
         diag.emit_unlimited(crate::diag::record::DiagEvent::SidebarWidthIntent {
             trigger: SidebarWidthIntentTrigger::MouseAdopt,
             own_cols: measured_cols,

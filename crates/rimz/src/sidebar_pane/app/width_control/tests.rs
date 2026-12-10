@@ -728,9 +728,10 @@ fn width_target_pin_broadcasts_without_a_producer_fetch() {
         &runtime,
         crate::mux::SidebarWidth::default(),
         target(82),
-        200,
+        NonZeroU16::new(200).unwrap(),
     )
-    .expect("pin width target");
+    .expect("pin width target")
+    .share;
     assert_eq!(crate::mux::width_target::pinned(&runtime), Some(permille));
     let mut payload = [0_u8; 1024];
     let received = socket.recv(&mut payload).expect("receive target broadcast");
@@ -770,9 +771,14 @@ fn zellij_uses_live_step_and_clamps_floor_crossing() {
     assert_eq!(crate::mux::width_target::pinned(&runtime), None);
     controller.backstop_at(Some(90), None, None, &diag, burst_deadline(&controller));
     let prior = NonZeroU16::new(30).expect("prior target");
-    let prior_share =
-        crate::mux::width_target::pin(&runtime, crate::mux::SidebarWidth::default(), prior, 200)
-            .expect("pin prior target");
+    let prior_share = crate::mux::width_target::pin(
+        &runtime,
+        crate::mux::SidebarWidth::default(),
+        prior,
+        NonZeroU16::new(200).unwrap(),
+    )
+    .expect("pin prior target")
+    .share;
     controller.reload_target(&crate::config::ThemeConfig::default(), None, &diag);
     controller.adjust(30, WidthAdjust::Narrower);
     assert_eq!(controller.convergence.target(), Some(target(30)));
@@ -836,7 +842,7 @@ fn width_key_burst_narrower_steps_from_the_target_resolved_on_the_live_view() {
         &runtime,
         crate::mux::SidebarWidth::default(),
         target(24),
-        49,
+        NonZeroU16::new(49).unwrap(),
     )
     .expect("pin prior target");
 
@@ -1341,7 +1347,7 @@ fn zellij_width_keys_reject_steps_past_the_bounded_grid() {
             &runtime,
             crate::mux::SidebarWidth::from_config(&theme),
             target(cols),
-            view,
+            NonZeroU16::new(view).unwrap(),
         )
         .unwrap();
         controller.reload_target(&theme, Some(cols), &DiagSink::disabled());
@@ -1367,7 +1373,8 @@ fn zellij_width_key_back_to_the_end_step_reverses_a_pending_press() {
     theme.display.max_cols = target(271);
     write_zellij_topology_for_view(&runtime, 271);
     let width = crate::mux::SidebarWidth::from_config(&theme);
-    crate::mux::width_target::pin(&runtime, width, target(108), 271).unwrap();
+    crate::mux::width_target::pin(&runtime, width, target(108), NonZeroU16::new(271).unwrap())
+        .unwrap();
     controller.reload_target(&theme, Some(108), &DiagSink::disabled());
 
     controller.adjust(108, WidthAdjust::Narrower);
@@ -1389,7 +1396,7 @@ fn broadcast_reload_uses_the_seeded_native_band() {
         &runtime,
         crate::mux::SidebarWidth::default(),
         target(83),
-        200,
+        NonZeroU16::new(200).unwrap(),
     )
     .expect("pin external target");
     controller.reload_target(&crate::config::ThemeConfig::default(), Some(83), &diag);
@@ -1972,8 +1979,14 @@ fn peer_width_reload_clears_pending_drag_classification_mid_convergence() {
         .expect("drag records resize time");
 
     // Before the deadline, a peer pins a 60-col room target and broadcasts it.
-    let peer_share =
-        crate::mux::width_target::pin(&runtime, controller.width, target(60), 200).unwrap();
+    let peer_share = crate::mux::width_target::pin(
+        &runtime,
+        controller.width,
+        target(60),
+        NonZeroU16::new(200).unwrap(),
+    )
+    .unwrap()
+    .share;
     let mut payload = [0_u8; 1024];
     let received = socket.recv(&mut payload).expect("peer pin broadcast");
     let envelope: SidebarEventEnvelope = serde_json::from_slice(&payload[..received]).unwrap();
@@ -2390,9 +2403,10 @@ fn settled_view_resize_scales_a_pinned_target() {
         &runtime,
         crate::mux::SidebarWidth::default(),
         target(80),
-        200,
+        NonZeroU16::new(200).unwrap(),
     )
-    .expect("pin width target");
+    .expect("pin width target")
+    .share;
     let diag = crate::diag::DiagSink::disabled();
     controller.reload_target(&crate::config::ThemeConfig::default(), None, &diag);
     write_zellij_topology_for_view(&runtime, 240);
@@ -2854,7 +2868,7 @@ fn stale_step_memory_is_consumed_once_after_retargeted_settlement() {
         &runtime,
         crate::mux::SidebarWidth::default(),
         target(83),
-        200,
+        NonZeroU16::new(200).unwrap(),
     )
     .expect("pin new target");
     controller.reload_target(&crate::config::ThemeConfig::default(), Some(83), &diag);
@@ -3003,7 +3017,13 @@ fn width_reset_drops_a_pending_burst_writes_an_unpinned_target_and_broadcasts() 
     controller
         .convergence
         .seed_native_step(native_step(10, true));
-    crate::mux::width_target::pin(&runtime, controller.width, target(82), 200).unwrap();
+    crate::mux::width_target::pin(
+        &runtime,
+        controller.width,
+        target(82),
+        NonZeroU16::new(200).unwrap(),
+    )
+    .unwrap();
     controller.adjust(50, WidthAdjust::Wider);
     controller.classification_deadline = Some(Instant::now() + FEEDBACK_TIMEOUT);
     controller.classification_resize_at_ms = Some(crate::utils::time::unix_now_ms());

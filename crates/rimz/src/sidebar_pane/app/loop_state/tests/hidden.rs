@@ -2101,7 +2101,7 @@ fn hidden_equal_width_tab_converges_on_the_room_width_event() {
         &rig.runtime,
         crate::mux::SidebarWidth::default(),
         std::num::NonZeroU16::new(60).unwrap(),
-        200,
+        std::num::NonZeroU16::new(200).unwrap(),
     )
     .unwrap();
     let envelope = width_event(&rig, SidebarEvent::WidthTargetChanged, observed_at_ms);

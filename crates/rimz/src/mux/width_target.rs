@@ -118,15 +118,8 @@ pub(crate) fn pin(
     runtime: &RuntimePaths,
     width: SidebarWidth,
     cols: NonZeroU16,
-    view_cols: u16,
-) -> atomic::Result<WidthPermille> {
-    let view_cols = NonZeroU16::new(view_cols).ok_or_else(|| atomic::AtomicErr::Io {
-        path: runtime.sidebar_width_path(),
-        source: std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "sidebar width target needs nonzero view geometry",
-        ),
-    })?;
+    view_cols: NonZeroU16,
+) -> atomic::Result<crate::mux::SidebarTarget> {
     let permille = WidthPermille::from_cols(cols, view_cols)
         .min(WidthPermille::from_percent(width.max_percent.clamp(10, 90)));
     write_and_broadcast(
@@ -136,7 +129,11 @@ pub(crate) fn pin(
             pinned: true,
         },
     )?;
-    Ok(permille)
+    Ok(crate::mux::SidebarTarget {
+        share: permille,
+        max_cols: width.max_cols,
+        pinned: true,
+    })
 }
 
 /// Reset the room target to the unpinned width `width` resolves for a view
@@ -232,7 +229,14 @@ mod tests {
                     WidthPermille::from_percent(cap)
                 );
             }
-            let share = pin(&runtime, width, NonZeroU16::new(235).unwrap(), 239).unwrap();
+            let share = pin(
+                &runtime,
+                width,
+                NonZeroU16::new(235).unwrap(),
+                NonZeroU16::new(239).unwrap(),
+            )
+            .unwrap()
+            .share;
             assert_eq!(share, WidthPermille::from_percent(cap));
             assert_eq!(pinned(&runtime), Some(share));
         }
@@ -295,7 +299,14 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let runtime = runtime(dir.path());
         let cols = NonZeroU16::new(81).expect("nonzero");
-        let share = pin(&runtime, SidebarWidth::default(), cols, 200).expect("pin width target");
+        let share = pin(
+            &runtime,
+            SidebarWidth::default(),
+            cols,
+            NonZeroU16::new(200).unwrap(),
+        )
+        .expect("pin width target")
+        .share;
         assert_eq!(share, WidthPermille::try_from(405).expect("valid share"));
         assert_eq!(pinned(&runtime), Some(share));
         assert_eq!(
@@ -323,7 +334,7 @@ mod tests {
             &runtime,
             SidebarWidth::default(),
             NonZeroU16::new(190).expect("nonzero"),
-            200,
+            NonZeroU16::new(200).unwrap(),
         )
         .expect("pin width target");
         assert_eq!(
@@ -392,7 +403,7 @@ mod tests {
             &runtime,
             SidebarWidth::default(),
             NonZeroU16::new(81).expect("nonzero"),
-            200,
+            NonZeroU16::new(200).unwrap(),
         )
         .expect("pin target");
         clear(&runtime).expect("clear target");
@@ -405,7 +416,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let runtime = runtime(dir.path());
         let width = SidebarWidth::default();
-        pin(&runtime, width, NonZeroU16::new(81).expect("nonzero"), 200).expect("pin target");
+        pin(
+            &runtime,
+            width,
+            NonZeroU16::new(81).expect("nonzero"),
+            NonZeroU16::new(200).unwrap(),
+        )
+        .expect("pin target");
         let view_cols = NonZeroU16::new(200);
         let target = reset(&runtime, width, view_cols).expect("reset target");
         assert_eq!(target, resolve_loaded(None, width, view_cols));
