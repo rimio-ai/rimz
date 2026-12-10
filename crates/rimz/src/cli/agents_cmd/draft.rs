@@ -678,8 +678,13 @@ fn classify_clap_error_raw(
             let is_retired_hidden = launch_cmd
                 .get_arguments()
                 .any(|arg| arg.is_hide_set() && arg.to_string() == *invalid_arg);
-            if is_retired_hidden || !invalid_arg.starts_with('-') {
+            if is_retired_hidden {
                 return DraftParse::Error(flatten_clap_error(&err));
+            }
+            if !invalid_arg.starts_with('-') {
+                return DraftParse::Error(
+                    "quote a prompt of several words, or press ⇧⇥".to_owned(),
+                );
             }
             let suggestion = match err.get(ContextKind::SuggestedArg) {
                 Some(ContextValue::String(suggested)) => Some(suggested.as_str()),

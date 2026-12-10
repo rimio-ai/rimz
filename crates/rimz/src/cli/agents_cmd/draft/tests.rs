@@ -502,6 +502,23 @@ fn parse_errors_are_one_line_and_name_the_flag() {
         ("brainstormer --help", "--help is not a launch flag"),
         ("brainstormer -h", "-h is not a launch flag"),
         ("brainstormer \\", "trailing backslash"),
+        // Extra bare positional after the spec and prompt maps to the quoting hint.
+        (
+            "brain fix the footer",
+            "quote a prompt of several words, or press ⇧⇥",
+        ),
+        (
+            "brain --model opus fix the footer",
+            "quote a prompt of several words, or press ⇧⇥",
+        ),
+        (
+            "brain 'fix auth' extra",
+            "quote a prompt of several words, or press ⇧⇥",
+        ),
+        (
+            "brain fix the --mod",
+            "quote a prompt of several words, or press ⇧⇥",
+        ),
     ];
 
     let actual: Vec<(&str, String)> = exact_cases
