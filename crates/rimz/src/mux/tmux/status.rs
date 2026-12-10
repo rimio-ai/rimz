@@ -1,8 +1,8 @@
 //! Status modes, the cached compact tab strip, and its refresh hooks.
 
-use super::{ScriptOutput, TmuxBackend, join_commands, parse_version, quote_word};
+use super::{ScriptOutput, TmuxBackend, join_commands, output_error, parse_version, quote_word};
 use crate::config::MuxStatusBar;
-use crate::mux::{MuxErr, Result};
+use crate::mux::Result;
 
 const TAB_RADIUS: usize = 10;
 const TAB_SPAN: usize = 2 * TAB_RADIUS;
@@ -185,14 +185,11 @@ impl TmuxBackend {
         let lines: Vec<_> = commands.into_iter().map(|command| vec![command]).collect();
         let output = self.run_script(&lines)?;
         if !output.stderr.is_empty() || output.lines.iter().any(|line| !line.completed) {
-            return Err(MuxErr::Output {
-                program: "tmux".into(),
-                reason: if output.stderr.is_empty() {
-                    "status script did not finish every line".into()
-                } else {
-                    output.stderr
-                },
-            });
+            return Err(output_error(if output.stderr.is_empty() {
+                "status script did not finish every line"
+            } else {
+                &output.stderr
+            }));
         }
         Ok(output)
     }
