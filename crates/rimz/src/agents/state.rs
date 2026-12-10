@@ -4113,7 +4113,7 @@ pub(crate) fn question_sentence(text: &str) -> &str {
 /// cut, so a kilobyte prompt costs its label plus any whitespace and control
 /// run before that character, not its whole length.
 fn single_line_prefix(value: &str, max_chars: usize) -> Option<String> {
-    let mut out = String::new();
+    let mut out = String::with_capacity(value.len().min(max_chars));
     let mut chars = 0;
     let mut pending_space = false;
     for ch in value.chars() {
