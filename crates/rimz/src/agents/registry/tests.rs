@@ -583,8 +583,95 @@ fn command_agent_kind_uses_precise_comm_without_claiming_launchers() {
         ("python3", None),
         ("bun", None),
         ("zsh", None),
+        ("2.1.341", None),
     ] {
         assert_eq!(command_agent_kind_with_comm("", Some(comm)), expected);
+    }
+}
+
+#[test]
+fn claude_2_1_341_versioned_binary_classifies_only_with_trailing_claude_versions_path() {
+    let cases = [
+        (
+            "/home/u/.local/share/claude/versions/2.1.341 --resume 98a5f2b1-0000-4000-8000-000000000001",
+            (Some("claude"), true, Some("claude"), Some("claude")),
+        ),
+        (
+            "sudo /home/u/.local/share/claude/versions/2.1.341 --resume sess-1",
+            (Some("claude"), true, Some("claude"), Some("claude")),
+        ),
+        (
+            "env CLAUDE_CONFIG_DIR=/tmp/c /opt/claude/versions/2.1.341",
+            (Some("claude"), true, Some("claude"), Some("claude")),
+        ),
+        (
+            "claude/versions/2.1.341 --resume sess-1",
+            (Some("claude"), true, Some("claude"), Some("claude")),
+        ),
+        ("2.1.341 --resume sess-1", (None, false, None, None)),
+        (
+            "/opt/other/versions/2.1.341 --resume sess-1",
+            (None, false, None, None),
+        ),
+        (
+            "/x/notclaude/versions/2.1.341 --resume sess-1",
+            (None, false, None, None),
+        ),
+        ("/x/claude/versions/helper.sh", (None, false, None, None)),
+        (
+            "/x/claude-aarch64/versions/2.1.341",
+            (None, false, None, None),
+        ),
+        (
+            "/opt/muse/muse-bin-1.4.9",
+            (Some("muse"), false, Some("muse"), Some("muse")),
+        ),
+        (
+            "/usr/bin/kiro-cli-chat",
+            (Some("kiro"), false, Some("kiro"), Some("kiro")),
+        ),
+        (
+            "node /opt/other/versions/2.1.341",
+            (None, false, None, None),
+        ),
+    ];
+
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|&(command, _)| {
+            (
+                command,
+                (
+                    command_agent_kind(command),
+                    command_may_be_agent_kind(command, "claude"),
+                    command_agent_kind_candidate(command),
+                    command_agent_kind_with_comm(command, Some("2.1.341")),
+                ),
+            )
+        })
+        .collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|&(command, expected)| (command, expected))
+        .collect();
+    assert_eq!(actual, expected);
+    assert!(adapter_for_comm("2.1.341").is_none());
+    let versioned_path = "/home/u/.local/share/claude/versions/2.1.341";
+    let versioned_cmd = "/home/u/.local/share/claude/versions/2.1.341 --resume sess-1";
+    for other in all_definitions().filter(|definition| definition.spec().kind != "claude") {
+        let kind = other.spec().kind;
+        assert!(
+            !other.spec().runs_as(versioned_path),
+            "{kind} claimed {versioned_path} via runs_as"
+        );
+        assert!(
+            !other.spec().runs_from_path(versioned_path),
+            "{kind} claimed {versioned_path} via runs_from_path"
+        );
+        assert!(
+            !command_may_be_agent_kind(versioned_cmd, kind),
+            "{kind} claimed {versioned_cmd}"
+        );
     }
 }
 

@@ -841,6 +841,247 @@ fn descriptor_run_names_include_launchers_and_target_triples() {
     assert!(!codex.runs_as("zsh"));
 }
 
+fn spec_with_process_names(process_names: &'static [&'static str]) -> super::AgentSpec {
+    let base = crate::agents::registry::spec_by_kind("claude").unwrap();
+    super::AgentSpec {
+        kind: base.kind,
+        aliases: base.aliases,
+        display_name: base.display_name,
+        brand: super::Brand {
+            emblem: base.brand.emblem,
+            color: base.brand.color,
+            color_rgb: base.brand.color_rgb,
+        },
+        plan_label: super::PlanLabel::TitleCaseOnly,
+        plan_capacities: None,
+        sub_providers: base.sub_providers,
+        expected_windows: base.expected_windows,
+        tools: super::ToolClassification {
+            input_key: base.tools.input_key,
+            mutating: base.tools.mutating,
+            editing: base.tools.editing,
+            blocking: base.tools.blocking,
+        },
+        capabilities: base.capabilities,
+        coverage: base.coverage,
+        user_coverage: base.user_coverage,
+        lifecycle_hooks: base.lifecycle_hooks,
+        default_context_window: base.default_context_window,
+        default_model: base.default_model,
+        process_names,
+        bin_names: base.bin_names,
+        bin_identity: base.bin_identity,
+        extra_bin_dirs: base.extra_bin_dirs,
+        thread_key: base.thread_key,
+        launch: base.launch,
+        actions: base.actions,
+        host_skills: crate::agents::skills::HostSkills::Unsupported,
+        tool_rules: crate::agents::skills::ToolRules::Unsupported,
+    }
+}
+
+#[test]
+fn versioned_path_process_names_match_only_trailing_path_components() {
+    let claude = crate::agents::registry::spec_by_kind("claude").unwrap();
+    let minimax = crate::agents::registry::spec_by_kind("minimax").unwrap();
+    let muse = crate::agents::registry::spec_by_kind("muse").unwrap();
+    let kiro = crate::agents::registry::spec_by_kind("kiro").unwrap();
+    let leading_slash = spec_with_process_names(&["/foo"]);
+    let leading_slash_version = spec_with_process_names(&["/<version>"]);
+    let trailing_slash = spec_with_process_names(&["foo/"]);
+
+    let cases = [
+        (
+            "claude versioned home path",
+            claude.runs_from_path("/home/u/.local/share/claude/versions/2.1.341"),
+            true,
+        ),
+        (
+            "claude versioned custom prefix",
+            claude.runs_from_path("/opt/custom/claude/versions/2.1.341"),
+            true,
+        ),
+        (
+            "claude versioned relative path",
+            claude.runs_from_path("claude/versions/2.1.341"),
+            true,
+        ),
+        (
+            "claude versioned curdir relative path",
+            claude.runs_from_path("./claude/versions/2.1.341"),
+            true,
+        ),
+        (
+            "claude prerelease version",
+            claude.runs_from_path("/home/u/.local/share/claude/versions/2.1.341-rc1"),
+            true,
+        ),
+        (
+            "wrong parent directory",
+            claude.runs_from_path("/opt/other/versions/2.1.341"),
+            false,
+        ),
+        (
+            "prefix-colliding parent directory",
+            claude.runs_from_path("/x/notclaude/versions/2.1.341"),
+            false,
+        ),
+        (
+            "non-version helper in versions dir",
+            claude.runs_from_path("/x/claude/versions/helper.sh"),
+            false,
+        ),
+        (
+            "target-triple parent directory",
+            claude.runs_from_path("/x/claude-aarch64/versions/2.1.341"),
+            false,
+        ),
+        (
+            "extra nested directory under versions",
+            claude.runs_from_path("/x/claude/versions/sub/2.1.341"),
+            false,
+        ),
+        (
+            "missing claude parent component",
+            claude.runs_from_path("versions/2.1.341"),
+            false,
+        ),
+        (
+            "missing versions component",
+            claude.runs_from_path("claude/2.1.341"),
+            false,
+        ),
+        (
+            "claude bare name via runs_from_path",
+            claude.runs_from_path("claude"),
+            false,
+        ),
+        (
+            "bare version via runs_from_path",
+            claude.runs_from_path("2.1.341"),
+            false,
+        ),
+        (
+            "claude plain binary path via runs_from_path",
+            claude.runs_from_path("/usr/local/bin/claude"),
+            false,
+        ),
+        ("claude bare name", claude.runs_as("claude"), true),
+        ("bare version comm", claude.runs_as("2.1.341"), false),
+        (
+            "minimax comm with slash",
+            minimax.runs_as("worker/node"),
+            false,
+        ),
+        (
+            "claude comm with slash",
+            claude.runs_as("foo/claude"),
+            false,
+        ),
+        (
+            "claude plain binary path via runs_as",
+            claude.runs_as("/usr/local/bin/claude"),
+            false,
+        ),
+        (
+            "claude versioned path via runs_as",
+            claude.runs_as("claude/versions/2.1.341"),
+            false,
+        ),
+        (
+            "muse versioned binary basename",
+            muse.runs_as("muse-bin-1.4.9"),
+            true,
+        ),
+        (
+            "muse versioned binary full path via runs_as",
+            muse.runs_as("/opt/muse/muse-bin-1.4.9"),
+            false,
+        ),
+        ("muse bare version", muse.runs_as("1.4.9"), false),
+        (
+            "kiro runtime binary basename",
+            kiro.runs_as("kiro-cli-chat"),
+            true,
+        ),
+        (
+            "kiro runtime binary full path via runs_as",
+            kiro.runs_as("/usr/bin/kiro-cli-chat"),
+            false,
+        ),
+        (
+            "malformed /foo against foo via runs_as",
+            leading_slash.runs_as("foo"),
+            false,
+        ),
+        (
+            "malformed /foo against foo via runs_from_path",
+            leading_slash.runs_from_path("foo"),
+            false,
+        ),
+        (
+            "malformed /foo against /elsewhere/foo via runs_as",
+            leading_slash.runs_as("/elsewhere/foo"),
+            false,
+        ),
+        (
+            "malformed /foo against /elsewhere/foo via runs_from_path",
+            leading_slash.runs_from_path("/elsewhere/foo"),
+            false,
+        ),
+        (
+            "malformed /<version> against 2.1.341 via runs_as",
+            leading_slash_version.runs_as("2.1.341"),
+            false,
+        ),
+        (
+            "malformed /<version> against 2.1.341 via runs_from_path",
+            leading_slash_version.runs_from_path("2.1.341"),
+            false,
+        ),
+        (
+            "malformed /<version> against /x/2.1.341 via runs_as",
+            leading_slash_version.runs_as("/x/2.1.341"),
+            false,
+        ),
+        (
+            "malformed /<version> against /x/2.1.341 via runs_from_path",
+            leading_slash_version.runs_from_path("/x/2.1.341"),
+            false,
+        ),
+        (
+            "malformed foo/ against /x/foo/bar via runs_as",
+            trailing_slash.runs_as("/x/foo/bar"),
+            false,
+        ),
+        (
+            "malformed foo/ against /x/foo/bar via runs_from_path",
+            trailing_slash.runs_from_path("/x/foo/bar"),
+            false,
+        ),
+        (
+            "malformed foo/ against /x/foo/-x86_64 via runs_as",
+            trailing_slash.runs_as("/x/foo/-x86_64"),
+            false,
+        ),
+        (
+            "malformed foo/ against /x/foo/-x86_64 via runs_from_path",
+            trailing_slash.runs_from_path("/x/foo/-x86_64"),
+            false,
+        ),
+    ];
+
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|&(label, matched, _)| (label, matched))
+        .collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|&(label, _, expected)| (label, expected))
+        .collect();
+    assert_eq!(actual, expected);
+}
+
 #[test]
 fn attach_context_cost_merges_price_without_clobbering_non_dollar_metrics() {
     use std::sync::Arc;

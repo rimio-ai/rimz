@@ -559,7 +559,8 @@ fn adapter_matches_program(
     let from_launcher = program.program != program.root_program
         && crate::proc::command::is_launcher(program.root_program);
     definition.launches_as(label)
-        || (!from_launcher && definition.runs_as(label))
+        || (!from_launcher
+            && (definition.runs_as(label) || definition.runs_from_path(program.program)))
         || (from_launcher
             && crate::proc::command::agent_script_path_names_kind(program.program, definition.kind))
 }
