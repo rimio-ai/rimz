@@ -267,7 +267,7 @@ Four checks in [`xtask/src/invariants.rs`](../../xtask/src/invariants.rs) guard 
 
 | invariant | enforces |
 | --- | --- |
-| `ensure_no_hardcoded_ui_colors` | Sidebar and palette render code name a `Component` or a semantic accessor, never a ratatui `Color` variant. Only `Color::Reset` may be written by hand, and `Indexed` and `Rgb` values come from the theme pipeline. Exempt are any file named `theme.rs` or `ansi.rs` (the render-side carrier and the ANSI quantizer) and anything under a `theme/` directory. |
+| `ensure_no_hardcoded_ui_colors` | Sidebar and palette render code name a `Component` or a semantic accessor, never a ratatui `Color` variant. Only `Color::Reset` may be written by hand, and `Indexed` and `Rgb` values come from the theme pipeline. Exempt are any file named `theme.rs` (the render-side carrier) and anything under a `theme/` directory. |
 | `ensure_cli_color_provenance` | CLI colors resolve through `cli/render/palette.rs` accessors, and no other CLI file constructs an `anstyle` color. |
 | `ensure_no_hardcoded_glyphs` | Sidebar render code outside `render/animation.rs` writes none of the catalog's shipped glyph literals (a fixed list in the check) outside comments. It reads them through `Theme::glyph`. |
 | `ensure_brand_resolution_single_home` | Only `agents/definition.rs`, `agents/adapters/plugin/mod.rs`, and `theme/provider.rs` contain the field access `.brand.color` outside tests. Everything else, including scenario presets, resolves the brand through the theme core. |
