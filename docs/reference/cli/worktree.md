@@ -11,10 +11,10 @@ rimz worktree path <NAME>
 rimz worktree merge <NAME> [--yes]
 rimz worktree remove <NAME> [--force]
 rimz worktree sweep [--dry-run] [--json]
-rimz worktree status [PATH] [--json]
+rimz worktree status [PATH] [--json] [--fresh]
 ```
 
-Every verb except `status` must run inside a Git repository, and elsewhere refuses with `rimz worktree requires a git repository; cd into a repo checkout`. `status` resolves its own `PATH` (default `.`), works from outside a repository when given a checkout path, and refuses a path that is not a Git checkout with `PATH is not a git checkout`. `new`, `remove`, and `sweep` without `--dry-run` also need the repository's room, and without one refuse with ``no room at ROOT: run `rimz start` there, or pass --root <room>``. `list`, `cd`, `path`, `merge`, and `status` work without a room; without one, `status` still reports live checkout and forge identity with PR and CI unread and creates no store. When run from a room whose pinned project root contains the checkout's Git top level, `status` reads that pinned room's PR cache instead of static repository resolution; `--root <PATH>` overrides both. The [global flags](../cli.md#global-flags) apply to every verb.
+Every verb except `status` must run inside a Git repository, and elsewhere refuses with `rimz worktree requires a git repository; cd into a repo checkout`. `status` resolves its own `PATH` (default `.`), works from outside a repository when given a checkout path, and refuses a path that is not a Git checkout with `PATH is not a git checkout`. `new`, `remove`, and `sweep` without `--dry-run` also need the repository's room, and without one refuse with ``no room at ROOT: run `rimz start` there, or pass --root <room>``; `status --fresh` also needs a room and without one refuses with ``no room at ROOT: `--fresh` needs a room; run from the checkout's room (or pass --root <path>), or drop `--fresh` ``. `list`, `cd`, `path`, `merge`, and plain `status` work without a room; without one, plain `status` still reports live checkout and forge identity with PR and CI unread and creates no store. When run from a room whose pinned project root contains the checkout's Git top level, `status` uses that pinned room instead of static repository resolution; `--root <PATH>` overrides both. The [global flags](../cli.md#global-flags) apply to every verb.
 
 `list` has alias `ls`; `remove` has alias `rm`. Bare `rimz worktree` runs `list`.
 
@@ -303,9 +303,12 @@ A tree that fails to remove prints `  failed: PATH — ERROR`, and a failed mess
 ```sh
 rimz worktree status
 rimz worktree status ../query-engine-worktrees/feat-a --json
+rimz worktree status ../query-engine-worktrees/feat-a --fresh --json
 ```
 
-`status` reports a Git checkout's local state, forge identity, pull request, CI verdict, and cache freshness from live local Git reads joined with the room's cached `pr-state.json`. It never runs `gh` or `tea` and writes nothing to disk. Unlike its siblings that take a RimZ worktree `NAME`, `status` takes a checkout directory `PATH` (default `.`) and inspects any Git checkout: the main checkout, a RimZ-owned worktree, or a checkout created with `git worktree add`.
+`status` reports a Git checkout's local state, forge identity, pull request, CI verdict, and cache freshness from live local Git reads joined with the room's cached `pr-state.json`. Without `--fresh`, it never runs `gh` or `tea` and writes nothing to disk. Unlike its siblings that take a RimZ worktree `NAME`, `status` takes a checkout directory `PATH` (default `.`) and inspects any Git checkout: the main checkout, a RimZ-owned worktree, or a checkout created with `git worktree add`.
+
+`--fresh` runs the room's whole-repo PR producer pass before printing the reading, demanding this checkout alongside the room's standing demand and every cached checkout path in `pr-state.json` and forcing this checkout's repository key due even inside its TTL or failure backoff. It waits up to 10 seconds behind an in-flight `pr-state.lock` holder and reuses a peer pass started at or after command start whose cached reading matches this checkout's repository, branch, incarnation, and `HEAD`; otherwise it takes the lock and runs its own pass. Either way, status projects the cache produced or reused by that pass directly rather than re-reading `pr-state.json` from disk. If the lock cannot open or does not free within the wait, the command exits 1 naming the lock and retry, without probing or writing. Without a room record, `--fresh` refuses with exit 1 and creates no store. When the checkout has no supported forge (no `origin` or an unsupported host) or a detached `HEAD` outside a rebase, `--fresh` skips the lock and forge CLI, writes nothing, prints the plain reading, and exits 0. When a probe runs or is reused, the command prints the reading and exits 0 even if the forge probe failed; the failure is reported in `freshness.last_failure`.
 
 Human output prints one themed line separated by ` · `: the checkout path, branch (or `detached`), `dirty` when local changes exist, then either the read PR (`PR #N STATE` or `no PR`), CI (`CI STATE`, with `(stale)` when the CI commit differs from local `HEAD`, or `no CI`), and an optional `last probe failed (REASON)` note, or `unread (DETAIL)` naming why no reading covers the checkout.
 
