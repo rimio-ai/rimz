@@ -167,6 +167,19 @@ pub(super) enum CheckWitness {
     /// One checkpoint in the scenario asserts nonzero `default_context_window` paired with nonzero
     /// `context_fill_pct` before the agent reports a window.
     DefaultWindowFill,
+    /// A checkpoint in the scenario asserts a non-empty `account_id`.
+    AccountId,
+    /// A checkpoint in the scenario asserts `account_plan` with non-empty `tier` and `label`.
+    AccountPlan,
+    /// A checkpoint in the scenario asserts an unscoped 5-hour (`duration_mins == 300`) window
+    /// with both usage percentage (`0..=100`) and reset offset in `account_windows`.
+    AccountFiveHourWindow,
+    /// A checkpoint in the scenario asserts an unscoped weekly (`duration_mins == 10_080`) window
+    /// with both usage percentage (`0..=100`) and reset offset in `account_windows`.
+    AccountWeeklyWindow,
+    /// A checkpoint in the scenario asserts `account_capacity` with non-empty `key` and `unit`
+    /// and positive `units`.
+    AccountCapacity,
 }
 
 impl CheckWitness {
@@ -266,6 +279,33 @@ impl CheckWitness {
                     .is_some_and(|window| window > 0)
                     && checkpoint.context_fill_pct.is_some_and(|pct| pct > 0)
             }
+            Self::AccountId => checkpoint
+                .account_id
+                .as_deref()
+                .is_some_and(|id| !id.trim().is_empty()),
+            Self::AccountPlan => checkpoint
+                .account_plan
+                .as_ref()
+                .is_some_and(|plan| !plan.tier.trim().is_empty() && !plan.label.trim().is_empty()),
+            Self::AccountFiveHourWindow => checkpoint.account_windows.as_ref().is_some_and(|ws| {
+                ws.iter().any(|w| {
+                    w.duration_mins == Some(300)
+                        && w.scope.is_none()
+                        && w.used_percentage.is_some_and(|pct| pct <= 100)
+                        && w.resets_at_offset_ms.is_some()
+                })
+            }),
+            Self::AccountWeeklyWindow => checkpoint.account_windows.as_ref().is_some_and(|ws| {
+                ws.iter().any(|w| {
+                    w.duration_mins == Some(10_080)
+                        && w.scope.is_none()
+                        && w.used_percentage.is_some_and(|pct| pct <= 100)
+                        && w.resets_at_offset_ms.is_some()
+                })
+            }),
+            Self::AccountCapacity => checkpoint.account_capacity.as_ref().is_some_and(|cap| {
+                !cap.key.trim().is_empty() && cap.units > 0 && !cap.unit.trim().is_empty()
+            }),
         }
     }
 }
@@ -320,6 +360,13 @@ impl Serialize for CheckWitness {
             Self::SessionLinesChanged => map.serialize_entry("session_lines_changed", &true)?,
             Self::RunningSessionCost => map.serialize_entry("running_session_cost", &true)?,
             Self::DefaultWindowFill => map.serialize_entry("default_window_fill", &true)?,
+            Self::AccountId => map.serialize_entry("account_id", &true)?,
+            Self::AccountPlan => map.serialize_entry("account_plan", &true)?,
+            Self::AccountFiveHourWindow => {
+                map.serialize_entry("account_five_hour_window", &true)?
+            }
+            Self::AccountWeeklyWindow => map.serialize_entry("account_weekly_window", &true)?,
+            Self::AccountCapacity => map.serialize_entry("account_capacity", &true)?,
         }
         map.end()
     }
@@ -1227,14 +1274,14 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Account,
         "rimz accounts (ProviderReport::account_id) displays the active provider login identifier.",
     )
-    .with_scenario("account_status"),
+    .with_check("account_status", &[CheckWitness::AccountId]),
     ObservationElement::new(
         "account.subscription_plan",
         "F47",
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::plan) and rimz accounts (ProviderReport::{plan, plan_label}) show the subscription plan tier and name.",
     )
-    .with_scenario("account_status"),
+    .with_check("account_status", &[CheckWitness::AccountPlan]),
     ObservationElement::new(
         "account.billing_mode",
         "F49",
@@ -1255,14 +1302,14 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts (ProviderReport::windows) expose the 5-hour RateLimitWindow usage and reset time.",
     )
-    .with_scenario("account_status"),
+    .with_check("account_status", &[CheckWitness::AccountFiveHourWindow]),
     ObservationElement::new(
         "account.weekly_window",
         "F53",
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts (ProviderReport::windows) expose the weekly RateLimitWindow usage and reset time.",
     )
-    .with_scenario("account_status"),
+    .with_check("account_status", &[CheckWitness::AccountWeeklyWindow]),
     ObservationElement::new(
         "account.other_duration_windows",
         "F55",
@@ -1297,7 +1344,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Account,
         "rimz accounts (ProviderReport::capacity via resolve_plan_capacity) shows the plan's weekly allowance units and unit.",
     )
-    .with_scenario("account_status")
+    .with_check("account_status", &[CheckWitness::AccountCapacity])
     .unsupported_if(ObservationUnsupportedReason::NoPlanCapacities),
     ObservationElement::new(
         "account.lapsed_subscription",

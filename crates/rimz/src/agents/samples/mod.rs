@@ -25,12 +25,18 @@
 //!   agent, with at least one of each and non-decreasing `offset_ms`.
 //!
 //! Channels: `hook` (`event`, `payload`), `statusline` (`payload`), `transcript` (`path`, `rows`),
-//! and `session_file` (`path`, `rows`). File steps append JSONL `rows` relative to the staged
-//! temporary provider home, creating the file when absent. Hook or statusline provider-file fields
-//! (`transcript_path`, `transcriptPath`, `agent_transcript_path`) referencing a staged file start
-//! with [`PROVIDER_HOME_TOKEN`] (`{{provider_home}}`), expanded via [`resolve_provider_home`], and
-//! must match a `transcript` or `session_file` step in the same sample; literal absolute paths
-//! without that prefix are rejected.
+//! `session_file` (`path`, `rows`), `file` (`path`, `content`), and `probe_response` (`response`).
+//! `transcript` and `session_file` steps append JSONL `rows` relative to the staged temporary
+//! provider home, creating the file when absent; `file` writes one whole file at a relative path
+//! under that home, replacing any earlier content and stamping its modified time to the step's
+//! timestamp. `probe_response` stages a captured external probe answer (`transport`: `subprocess`
+//! with bare `program`, `args`, `exit_code`, `stdout`, `stderr`, or `http` with `url`, `status`,
+//! `body`) keyed by `(program, args)` or `url`, with later responses superseding earlier ones.
+//! Hook or statusline provider-file fields (`transcript_path`, `transcriptPath`,
+//! `agent_transcript_path`) referencing a staged file start with [`PROVIDER_HOME_TOKEN`]
+//! (`{{provider_home}}`), expanded via [`resolve_provider_home`], and must match a `transcript`,
+//! `session_file`, or `file` step in the same sample; literal absolute paths without that prefix
+//! are rejected.
 //!
 //! Checkpoints express expected displayed card outcomes at optional `offset_ms` (defaulting to
 //! the preceding step's `offset_ms`, or `0`) via at least one optional assertion field:
@@ -86,6 +92,15 @@
 //!   rounded).
 //! - `default_context_window` (`u64`): descriptor fallback `AgentCard::usage.context_window`,
 //!   projected only when neither the sidecar nor lifecycle state reported a window.
+//! - `account_id` (`String`, non-empty): active provider login identifier projected from the folded
+//!   `ProviderRecord::account.account_id`.
+//! - `account_plan` (`{ tier, name?, label }`, non-empty `tier` and `label`): subscription plan
+//!   projected from `SidebarProviderPanel::plan` together with the adapter's formatted plan label.
+//! - `account_windows` (`[{ duration_mins?, scope?, used_percentage?, resets_at_offset_ms? }]`):
+//!   non-lifted rate-limit windows projected from `SidebarProviderPanel::windows`, with reset
+//!   instants expressed as `resets_at - clock_epoch` in milliseconds.
+//! - `account_capacity` (`{ key, units, unit }`, non-empty `key` and `unit`): plan weekly allowance
+//!   resolved through `resolve_plan_capacity` for the projected plan.
 //!
 //! # Replay Pricing
 //!
@@ -129,7 +144,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -202,6 +217,63 @@ pub(crate) enum ChannelInput {
     Statusline { payload: Value },
     Transcript { path: String, rows: Vec<Value> },
     SessionFile { path: String, rows: Vec<Value> },
+    File { path: String, content: String },
+    ProbeResponse { response: CapturedProbe },
+}
+
+/// Captured external probe response delivered through [`ChannelInput::ProbeResponse`].
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "transport", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum CapturedProbe {
+    Subprocess {
+        program: String,
+        #[serde(default)]
+        args: Vec<String>,
+        exit_code: i32,
+        #[serde(default)]
+        stdout: String,
+        #[serde(default)]
+        stderr: String,
+    },
+    Http {
+        url: String,
+        status: u16,
+        #[serde(default)]
+        body: String,
+    },
+}
+
+/// Expected projected subscription plan and formatted label asserted by a checkpoint.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointAccountPlan {
+    pub tier: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub label: String,
+}
+
+/// Expected projected rate-limit window asserted by a checkpoint.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointAccountWindow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_mins: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_percentage: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at_offset_ms: Option<i64>,
+}
+
+/// Expected resolved plan weekly allowance asserted by a checkpoint.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointAccountCapacity {
+    pub key: String,
+    pub units: u32,
+    pub unit: String,
 }
 
 /// Expected consecutive identical-tool repeat state asserted by a checkpoint.
@@ -373,6 +445,14 @@ pub(crate) struct Checkpoint {
     pub cost_usd_micros: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_context_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_plan: Option<CheckpointAccountPlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_windows: Option<Vec<CheckpointAccountWindow>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_capacity: Option<CheckpointAccountCapacity>,
 }
 
 impl Checkpoint {
@@ -383,6 +463,14 @@ impl Checkpoint {
                 offset_ms: self.offset_ms,
                 ..Self::default()
             }
+    }
+
+    /// Whether this checkpoint asserts any account-panel or account-report field.
+    pub(crate) fn has_account_assertion(&self) -> bool {
+        self.account_id.is_some()
+            || self.account_plan.is_some()
+            || self.account_windows.is_some()
+            || self.account_capacity.is_some()
     }
 }
 
@@ -507,11 +595,34 @@ pub(crate) fn resolve_provider_home(value: &Value, provider_home: &Path) -> Valu
     }
 }
 
+/// Validate that a staged file path stays relative inside the temporary provider home.
+pub(crate) fn validate_relative_provider_path(relative_path: &str) -> Result<&Path, String> {
+    let rel = Path::new(relative_path);
+    let mut has_normal = false;
+    if relative_path.trim().is_empty()
+        || rel.is_absolute()
+        || rel.components().any(|component| match component {
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => true,
+            Component::Normal(_) => {
+                has_normal = true;
+                false
+            }
+            Component::CurDir => false,
+        })
+        || !has_normal
+    {
+        return Err(format!(
+            "staged file path `{relative_path}` must stay relative to provider home"
+        ));
+    }
+    Ok(rel)
+}
+
 /// Payload fields that adapter decoders read as provider-owned file paths.
 const PROVIDER_FILE_PATH_FIELDS: [&str; 3] =
     ["transcript_path", "transcriptPath", "agent_transcript_path"];
 
-fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
+pub(super) fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
     for (field, value) in [
         ("adapter", sample.adapter.as_str()),
         ("version", sample.version.as_str()),
@@ -581,9 +692,49 @@ fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
                         }
                     }
                     ChannelInput::Transcript { path, .. }
-                    | ChannelInput::SessionFile { path, .. } => {
+                    | ChannelInput::SessionFile { path, .. }
+                    | ChannelInput::File { path, .. } => {
+                        validate_relative_provider_path(path).map_err(|reason| {
+                            SampleErr::Invalid(format!("step {index}: {reason}"))
+                        })?;
                         materialized.insert(path.as_str());
                     }
+                    ChannelInput::ProbeResponse { response } => match response {
+                        CapturedProbe::Subprocess {
+                            program, exit_code, ..
+                        } => {
+                            if program.trim().is_empty() {
+                                return Err(SampleErr::Invalid(format!(
+                                    "step {index}: probe_response `program` must not be empty"
+                                )));
+                            }
+                            if program.contains('/') || program.contains('\\') {
+                                return Err(SampleErr::Invalid(format!(
+                                    "step {index}: probe_response `program` must be a bare executable name, got `{program}`"
+                                )));
+                            }
+                            if !(0..=255).contains(exit_code) {
+                                return Err(SampleErr::Invalid(format!(
+                                    "step {index}: probe_response `exit_code` must be in 0..=255, got {exit_code}"
+                                )));
+                            }
+                        }
+                        CapturedProbe::Http { url, status, .. } => {
+                            let valid_url = url::Url::parse(url).is_ok_and(|parsed| {
+                                matches!(parsed.scheme(), "http" | "https") && parsed.has_host()
+                            });
+                            if !valid_url {
+                                return Err(SampleErr::Invalid(format!(
+                                    "step {index}: probe_response `url` must be a valid http(s) URL, got `{url}`"
+                                )));
+                            }
+                            if !(100..=599).contains(status) {
+                                return Err(SampleErr::Invalid(format!(
+                                    "step {index}: probe_response `status` must be in 100..=599, got {status}"
+                                )));
+                            }
+                        }
+                    },
                 }
             }
             Step::Checkpoint(checkpoint) => {
@@ -681,11 +832,64 @@ fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
                     ("turn_error_label", checkpoint.turn_error_label.as_deref()),
                     ("model", checkpoint.model.as_deref()),
                     ("effort", checkpoint.effort.as_deref()),
+                    ("account_id", checkpoint.account_id.as_deref()),
                 ] {
                     if value.is_some_and(|text| text.trim().is_empty()) {
                         return Err(SampleErr::Invalid(format!(
                             "step {index}: checkpoint `{field}` must not be empty"
                         )));
+                    }
+                }
+                if let Some(plan) = &checkpoint.account_plan {
+                    for (field, value) in [
+                        ("account_plan.tier", Some(plan.tier.as_str())),
+                        ("account_plan.label", Some(plan.label.as_str())),
+                        ("account_plan.name", plan.name.as_deref()),
+                    ] {
+                        if value.is_some_and(|text| text.trim().is_empty()) {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `{field}` must not be empty"
+                            )));
+                        }
+                    }
+                }
+                if let Some(windows) = &checkpoint.account_windows {
+                    let mut selectors = BTreeSet::new();
+                    for (window_index, window) in windows.iter().enumerate() {
+                        if let Some(pct) = window.used_percentage
+                            && pct > 100
+                        {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `account_windows[{window_index}].used_percentage` must be <= 100, got {pct}"
+                            )));
+                        }
+                        if window
+                            .scope
+                            .as_deref()
+                            .is_some_and(|scope| scope.trim().is_empty())
+                        {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `account_windows[{window_index}].scope` must not be empty"
+                            )));
+                        }
+                        if !selectors.insert((window.duration_mins, window.scope.as_deref())) {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: duplicate `account_windows` selector ({:?}, {:?})",
+                                window.duration_mins, window.scope
+                            )));
+                        }
+                    }
+                }
+                if let Some(capacity) = &checkpoint.account_capacity {
+                    for (field, value) in [
+                        ("account_capacity.key", capacity.key.as_str()),
+                        ("account_capacity.unit", capacity.unit.as_str()),
+                    ] {
+                        if value.trim().is_empty() {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `{field}` must not be empty"
+                            )));
+                        }
                     }
                 }
                 if let Some(repeat) = &checkpoint.tool_repeat {

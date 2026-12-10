@@ -1199,7 +1199,11 @@
       "predicate": "rimz accounts (ProviderReport::account_id) displays the active provider login identifier.",
       "check": {
         "scenario": "account_status",
-        "witnesses": []
+        "witnesses": [
+          {
+            "account_id": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1212,7 +1216,11 @@
       "predicate": "Projected provider panel (SidebarProviderPanel::plan) and rimz accounts (ProviderReport::{plan, plan_label}) show the subscription plan tier and name.",
       "check": {
         "scenario": "account_status",
-        "witnesses": []
+        "witnesses": [
+          {
+            "account_plan": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1251,7 +1259,11 @@
       "predicate": "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts (ProviderReport::windows) expose the 5-hour RateLimitWindow usage and reset time.",
       "check": {
         "scenario": "account_status",
-        "witnesses": []
+        "witnesses": [
+          {
+            "account_five_hour_window": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1264,7 +1276,11 @@
       "predicate": "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts (ProviderReport::windows) expose the weekly RateLimitWindow usage and reset time.",
       "check": {
         "scenario": "account_status",
-        "witnesses": []
+        "witnesses": [
+          {
+            "account_weekly_window": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1329,7 +1345,11 @@
       "predicate": "rimz accounts (ProviderReport::capacity via resolve_plan_capacity) shows the plan's weekly allowance units and unit.",
       "check": {
         "scenario": "account_status",
-        "witnesses": []
+        "witnesses": [
+          {
+            "account_capacity": true
+          }
+        ]
       },
       "not_replay_provable": null
     },

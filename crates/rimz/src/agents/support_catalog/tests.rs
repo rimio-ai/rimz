@@ -551,6 +551,31 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
         }),
         cost_usd_micros: Some(42_500),
         default_context_window: Some(200_000),
+        account_id: Some("acct-sample-1".to_owned()),
+        account_plan: Some(samples::CheckpointAccountPlan {
+            tier: "plus".to_owned(),
+            name: None,
+            label: "ChatGPT Plus".to_owned(),
+        }),
+        account_windows: Some(vec![
+            samples::CheckpointAccountWindow {
+                duration_mins: Some(300),
+                scope: None,
+                used_percentage: Some(22),
+                resets_at_offset_ms: Some(10_800_000),
+            },
+            samples::CheckpointAccountWindow {
+                duration_mins: Some(10_080),
+                scope: None,
+                used_percentage: Some(41),
+                resets_at_offset_ms: Some(432_000_000),
+            },
+        ]),
+        account_capacity: Some(samples::CheckpointAccountCapacity {
+            key: "plus".to_owned(),
+            units: 100,
+            unit: "chatgpt_plus_week_percent".to_owned(),
+        }),
     };
     let matching_witnesses = [
         CheckWitness::Status(AgentStatus::Running),
@@ -588,6 +613,11 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
         CheckWitness::SessionLinesChanged,
         CheckWitness::RunningSessionCost,
         CheckWitness::DefaultWindowFill,
+        CheckWitness::AccountId,
+        CheckWitness::AccountPlan,
+        CheckWitness::AccountFiveHourWindow,
+        CheckWitness::AccountWeeklyWindow,
+        CheckWitness::AccountCapacity,
     ];
     for witness in matching_witnesses {
         assert!(
@@ -617,7 +647,7 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
         );
     }
 
-    let constrained_negatives: [(CheckWitness, Checkpoint, Option<u32>); 29] = [
+    let constrained_negatives: [(CheckWitness, Checkpoint, Option<u32>); 48] = [
         (
             CheckWitness::AgentRowCount(1),
             Checkpoint {
@@ -905,6 +935,228 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
             },
             Some(0),
         ),
+        (
+            CheckWitness::AccountId,
+            Checkpoint {
+                account_id: Some(String::new()),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::AccountId,
+            Checkpoint {
+                account_id: Some("   ".to_owned()),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::AccountPlan,
+            Checkpoint {
+                account_plan: Some(samples::CheckpointAccountPlan {
+                    tier: "  ".to_owned(),
+                    name: None,
+                    label: "ChatGPT Plus".to_owned(),
+                }),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::AccountPlan,
+            Checkpoint {
+                account_plan: Some(samples::CheckpointAccountPlan {
+                    tier: "plus".to_owned(),
+                    name: None,
+                    label: String::new(),
+                }),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::AccountFiveHourWindow,
+            Checkpoint {
+                account_windows: Some(Vec::new()),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::AccountFiveHourWindow,
+            Checkpoint {
+                account_windows: Some(vec![samples::CheckpointAccountWindow {
+                    duration_mins: Some(10_080),
+                    scope: None,
+                    used_percentage: Some(41),
+                    resets_at_offset_ms: Some(432_000_000),
+                }]),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::AccountFiveHourWindow,
+            Checkpoint {
+                account_windows: Some(vec![samples::CheckpointAccountWindow {
+                    duration_mins: Some(300),
+                    scope: Some("model:opus".to_owned()),
+                    used_percentage: Some(22),
+                    resets_at_offset_ms: Some(10_800_000),
+                }]),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::AccountFiveHourWindow,
+            Checkpoint {
+                account_windows: Some(vec![samples::CheckpointAccountWindow {
+                    duration_mins: Some(300),
+                    scope: None,
+                    used_percentage: None,
+                    resets_at_offset_ms: Some(10_800_000),
+                }]),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::AccountFiveHourWindow,
+            Checkpoint {
+                account_windows: Some(vec![samples::CheckpointAccountWindow {
+                    duration_mins: Some(300),
+                    scope: None,
+                    used_percentage: Some(22),
+                    resets_at_offset_ms: None,
+                }]),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::AccountFiveHourWindow,
+            Checkpoint {
+                account_windows: Some(vec![samples::CheckpointAccountWindow {
+                    duration_mins: Some(300),
+                    scope: None,
+                    used_percentage: Some(101),
+                    resets_at_offset_ms: Some(10_800_000),
+                }]),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::AccountWeeklyWindow,
+            Checkpoint {
+                account_windows: Some(Vec::new()),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::AccountWeeklyWindow,
+            Checkpoint {
+                account_windows: Some(vec![samples::CheckpointAccountWindow {
+                    duration_mins: Some(300),
+                    scope: None,
+                    used_percentage: Some(22),
+                    resets_at_offset_ms: Some(10_800_000),
+                }]),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::AccountWeeklyWindow,
+            Checkpoint {
+                account_windows: Some(vec![samples::CheckpointAccountWindow {
+                    duration_mins: Some(10_080),
+                    scope: Some("model:sonnet".to_owned()),
+                    used_percentage: Some(41),
+                    resets_at_offset_ms: Some(432_000_000),
+                }]),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::AccountWeeklyWindow,
+            Checkpoint {
+                account_windows: Some(vec![samples::CheckpointAccountWindow {
+                    duration_mins: Some(10_080),
+                    scope: None,
+                    used_percentage: None,
+                    resets_at_offset_ms: Some(432_000_000),
+                }]),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::AccountWeeklyWindow,
+            Checkpoint {
+                account_windows: Some(vec![samples::CheckpointAccountWindow {
+                    duration_mins: Some(10_080),
+                    scope: None,
+                    used_percentage: Some(41),
+                    resets_at_offset_ms: None,
+                }]),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::AccountWeeklyWindow,
+            Checkpoint {
+                account_windows: Some(vec![samples::CheckpointAccountWindow {
+                    duration_mins: Some(10_080),
+                    scope: None,
+                    used_percentage: Some(101),
+                    resets_at_offset_ms: Some(432_000_000),
+                }]),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::AccountCapacity,
+            Checkpoint {
+                account_capacity: Some(samples::CheckpointAccountCapacity {
+                    key: String::new(),
+                    units: 100,
+                    unit: "chatgpt_plus_week_percent".to_owned(),
+                }),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::AccountCapacity,
+            Checkpoint {
+                account_capacity: Some(samples::CheckpointAccountCapacity {
+                    key: "plus".to_owned(),
+                    units: 0,
+                    unit: "chatgpt_plus_week_percent".to_owned(),
+                }),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::AccountCapacity,
+            Checkpoint {
+                account_capacity: Some(samples::CheckpointAccountCapacity {
+                    key: "plus".to_owned(),
+                    units: 100,
+                    unit: "  ".to_owned(),
+                }),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
     ];
     for (witness, checkpoint, prior_input_offset_ms) in constrained_negatives {
         assert!(
@@ -994,6 +1246,20 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
         (
             CheckWitness::DefaultWindowFill,
             json!({ "default_window_fill": true }),
+        ),
+        (CheckWitness::AccountId, json!({ "account_id": true })),
+        (CheckWitness::AccountPlan, json!({ "account_plan": true })),
+        (
+            CheckWitness::AccountFiveHourWindow,
+            json!({ "account_five_hour_window": true }),
+        ),
+        (
+            CheckWitness::AccountWeeklyWindow,
+            json!({ "account_weekly_window": true }),
+        ),
+        (
+            CheckWitness::AccountCapacity,
+            json!({ "account_capacity": true }),
         ),
     ] {
         assert_eq!(serde_json::to_value(witness).unwrap(), expected_json);

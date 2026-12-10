@@ -11,8 +11,9 @@
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
 
 use jiff::Timestamp;
 use serde::Serialize;
@@ -26,10 +27,11 @@ use crate::agents::lifecycle::{AskKind, LifecycleSignal, TurnPhase};
 use crate::agents::pricing;
 use crate::agents::registry::definition_by_kind;
 use crate::agents::samples::{
-    ChannelInput, Checkpoint, CheckpointCompactionScale, CheckpointPostCompactionEstimate,
+    ChannelInput, Checkpoint, CheckpointAccountCapacity, CheckpointAccountPlan,
+    CheckpointAccountWindow, CheckpointCompactionScale, CheckpointPostCompactionEstimate,
     CheckpointReportedContextWindow, CheckpointSessionElapsed, CheckpointSessionLinesChanged,
     CheckpointSessionUsage, CheckpointToolRepeat, Provenance, Sample, Step, replay_prices_path,
-    resolve_provider_home,
+    resolve_provider_home, validate_relative_provider_path,
 };
 use crate::agents::state::{AgentState, AgentStatus};
 use crate::agents::{
@@ -85,6 +87,10 @@ pub(super) struct CheckpointProjected {
     pub(super) session_lines_changed: Option<CheckpointSessionLinesChanged>,
     pub(super) cost_usd_micros: Option<u64>,
     pub(super) default_context_window: Option<u64>,
+    pub(super) account_id: Option<String>,
+    pub(super) account_plan: Option<CheckpointAccountPlan>,
+    pub(super) account_windows: Option<Vec<CheckpointAccountWindow>>,
+    pub(super) account_capacity: Option<CheckpointAccountCapacity>,
 }
 
 /// A sample checkpoint whose asserted fields did not match the projected card.
@@ -169,6 +175,7 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
     let mut cursor = RollupCursor::new();
     let mut context_records: BTreeMap<(AgentKind, AgentSessionId), AgentContextRecord> =
         BTreeMap::new();
+    let mut probe_captures = super::account_tests::ReplayProbeCapture::default();
     let mut last_step_time: Option<Timestamp> = None;
     let mut checkpoint_index = 0usize;
     let mut unmet = Vec::new();
@@ -182,6 +189,12 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                     ChannelInput::Transcript { path, rows }
                     | ChannelInput::SessionFile { path, rows } => {
                         append_jsonl_rows(provider_home.path(), path, rows)?;
+                    }
+                    ChannelInput::File { path, content } => {
+                        write_staged_file(provider_home.path(), path, content, step_time)?;
+                    }
+                    ChannelInput::ProbeResponse { response } => {
+                        probe_captures.record(response);
                     }
                     ChannelInput::Hook { event, payload } => {
                         let resolved = resolve_provider_home(payload, provider_home.path());
@@ -366,6 +379,7 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                     }
                     ChannelInput::Statusline { payload } => {
                         let resolved = resolve_provider_home(payload, provider_home.path());
+                        let _clock = crate::utils::time::pin_clock(step_time);
                         if let Some(mut obs) = agent.observe_context(agent.spec().kind, &resolved) {
                             agent.attach_context_cost(
                                 &resolved,
@@ -446,8 +460,26 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                     .with_agent_activity(&activities)
                     .with_live_panes(panes, None);
 
-                let projected =
-                    project_checkpoint(&snapshot, &synthetic_pane_id(), sample.clock_epoch);
+                let projected_account = if checkpoint.has_account_assertion() {
+                    Some(super::account_tests::fold_account_for_replay(
+                        agent,
+                        &snapshot,
+                        &runtime_paths,
+                        &login_env,
+                        &probe_captures,
+                        sample.clock_epoch,
+                        checkpoint_time,
+                    )?)
+                } else {
+                    None
+                };
+
+                let projected = project_checkpoint(
+                    &snapshot,
+                    &synthetic_pane_id(),
+                    sample.clock_epoch,
+                    projected_account,
+                );
                 if !checkpoint_met(checkpoint, &projected) {
                     unmet.push(UnmetCheckpoint {
                         checkpoint: checkpoint_index,
@@ -471,6 +503,7 @@ fn project_checkpoint(
     snapshot: &SidebarSnapshot,
     pane_id: &PaneId,
     clock_epoch: Timestamp,
+    account: Option<super::account_tests::ProjectedAccount>,
 ) -> CheckpointProjected {
     let agent_row_count = snapshot.rows().filter(|row| row.is_agent()).count();
     let row = snapshot.rows().find(|row| {
@@ -597,6 +630,14 @@ fn project_checkpoint(
         default_context_window: (!agent_reported_window)
             .then(|| card.and_then(|card| card.usage.context_window))
             .flatten(),
+        account_id: account.as_ref().and_then(|acct| acct.account_id.clone()),
+        account_plan: account.as_ref().and_then(|acct| acct.account_plan.clone()),
+        account_windows: account
+            .as_ref()
+            .and_then(|acct| acct.account_windows.clone()),
+        account_capacity: account
+            .as_ref()
+            .and_then(|acct| acct.account_capacity.clone()),
     }
 }
 
@@ -755,19 +796,7 @@ fn append_jsonl_rows(
     relative_path: &str,
     rows: &[serde_json::Value],
 ) -> Result<(), String> {
-    let rel = Path::new(relative_path);
-    if rel.is_absolute()
-        || rel.components().any(|component| {
-            matches!(
-                component,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            )
-        })
-    {
-        return Err(format!(
-            "staged file path `{relative_path}` must stay relative to provider home"
-        ));
-    }
+    let rel = validate_relative_provider_path(relative_path)?;
     let full = provider_home.join(rel);
     if let Some(parent) = full.parent() {
         fs::create_dir_all(parent)
@@ -784,6 +813,32 @@ fn append_jsonl_rows(
         writeln!(file, "{encoded}")
             .map_err(|err| format!("writing staged JSONL row for `{relative_path}`: {err}"))?;
     }
+    Ok(())
+}
+
+fn write_staged_file(
+    provider_home: &Path,
+    relative_path: &str,
+    content: &str,
+    step_time: Timestamp,
+) -> Result<(), String> {
+    let rel = validate_relative_provider_path(relative_path)?;
+    let full = provider_home.join(rel);
+    if let Some(parent) = full.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("creating staged dir `{}`: {err}", parent.display()))?;
+    }
+    let mut file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&full)
+        .map_err(|err| format!("opening staged file `{}`: {err}", full.display()))?;
+    file.write_all(content.as_bytes())
+        .map_err(|err| format!("writing staged file `{}`: {err}", full.display()))?;
+    let modified = UNIX_EPOCH + Duration::from_millis(step_time.as_millisecond().max(0) as u64);
+    file.set_modified(modified)
+        .map_err(|err| format!("stamping mtime on staged file `{}`: {err}", full.display()))?;
     Ok(())
 }
 
@@ -1070,4 +1125,20 @@ fn checkpoint_met(checkpoint: &Checkpoint, projected: &CheckpointProjected) -> b
         && checkpoint
             .default_context_window
             .is_none_or(|expected| projected.default_context_window == Some(expected))
+        && checkpoint
+            .account_id
+            .as_ref()
+            .is_none_or(|expected| projected.account_id.as_ref() == Some(expected))
+        && checkpoint
+            .account_plan
+            .as_ref()
+            .is_none_or(|expected| projected.account_plan.as_ref() == Some(expected))
+        && checkpoint
+            .account_windows
+            .as_ref()
+            .is_none_or(|expected| projected.account_windows.as_ref() == Some(expected))
+        && checkpoint
+            .account_capacity
+            .as_ref()
+            .is_none_or(|expected| projected.account_capacity.as_ref() == Some(expected))
 }
