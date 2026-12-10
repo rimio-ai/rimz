@@ -829,10 +829,6 @@ impl PaletteState {
         }
     }
 
-    pub(super) fn opener(&self) -> Option<&PaneId> {
-        self.opener.as_ref()
-    }
-
     pub(super) fn is_launching(&self) -> bool {
         matches!(self.launch_exec, LaunchExecState::Launching(_))
     }
@@ -1095,14 +1091,6 @@ impl PaletteState {
         self.current_places().into_iter().next()
     }
 
-    fn opener_card_label(&self) -> Option<&str> {
-        let opener = self.opener.as_ref()?;
-        self.cards
-            .iter()
-            .find(|card| card.pane.as_ref() == Some(opener))
-            .map(|card| card.label.as_str())
-    }
-
     fn resolve_committed_new_draft(&self, entries: &[Entry]) -> Option<NewDraftView> {
         if self.mode() != Mode::New {
             return None;
@@ -1116,8 +1104,6 @@ impl PaletteState {
             setup,
             selected: &selected,
             opener_place: &opener_place,
-            opener_known: self.opener.is_some(),
-            opener_label: self.opener_card_label(),
             rest,
             preview_cache: &self.preview_results,
             parser: self.draft_parser.as_ref(),
@@ -1149,8 +1135,6 @@ impl PaletteState {
             selected_row: &selected,
             summary: &base.summary,
             opener_place: &opener_place,
-            opener_known: self.opener.is_some(),
-            opener_label: self.opener_card_label(),
             cards: &self.cards,
         };
         let picker = build_picker_view(&ctx, active);
@@ -1167,8 +1151,6 @@ impl PaletteState {
             setup,
             selected: &selected,
             opener_place: &opener_place,
-            opener_known: self.opener.is_some(),
-            opener_label: self.opener_card_label(),
             rest: preview_rest,
             preview_cache: &self.preview_results,
             parser: self.draft_parser.as_ref(),
@@ -1403,8 +1385,6 @@ impl PaletteState {
                 selected_row: &selected,
                 summary: &base.summary,
                 opener_place: &opener_place,
-                opener_known: self.opener.is_some(),
-                opener_label: self.opener_card_label(),
                 cards: &self.cards,
             };
             let view = build_picker_view(&ctx, &active);
@@ -1458,8 +1438,6 @@ impl PaletteState {
             selected_row: &selected,
             summary: &base.summary,
             opener_place: &opener_place,
-            opener_known: self.opener.is_some(),
-            opener_label: self.opener_card_label(),
             cards: &self.cards,
         };
         let view = build_picker_view(&ctx, &active);
