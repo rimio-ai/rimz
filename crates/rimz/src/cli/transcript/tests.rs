@@ -2070,8 +2070,8 @@ fn root_sender_keeps_its_cross_lane_suffix_in_a_scoped_transcript() {
     let mut focal = log_entry("claude", "local", TranscriptKind::Assistant, None, "local");
     focal.name = Some("planner".to_owned());
     focal.channel = Some(rimz::ids::LaneName::dashed("feature"));
-    // Trunk's old spelling, the project directory's name, is another lane's.
-    for sender in ["@planner#main", "@planner#project"] {
+    // Trunk's old spellings (`main`, the project directory's name) are other lanes.
+    for sender in ["@planner#root", "@planner#main", "@planner#project"] {
         let mut sent = log_entry(
             "codex",
             "receiver",
@@ -3264,11 +3264,14 @@ fn live_boundary_uses_channel_cohort_or_focus_key() {
 #[test]
 fn channel_filter_matches_exact_lanes() {
     let lane = rimz::ids::LaneName::dashed;
+    assert!(channel_matches(Some(&lane("root")), Some("root")));
+    assert!(channel_matches(Some(&lane("root")), Some("")));
+    assert!(!channel_matches(Some(&lane("main")), Some("root")));
+    assert!(!channel_matches(Some(&lane("main")), Some("")));
     assert!(channel_matches(Some(&lane("main")), Some("main")));
-    assert!(channel_matches(Some(&lane("main")), Some("")));
-    assert!(!channel_matches(Some(&lane("project")), Some("main")));
-    assert!(!channel_matches(None, Some("main")));
-    assert!(!channel_matches(Some(&lane("main")), Some("project")));
+    assert!(!channel_matches(Some(&lane("project")), Some("root")));
+    assert!(!channel_matches(None, Some("root")));
+    assert!(!channel_matches(Some(&lane("root")), Some("project")));
     assert!(channel_matches(Some(&lane("project")), Some("project")));
     assert!(channel_matches(
         Some(&rimz::ids::LaneName::dashed("web-token")),

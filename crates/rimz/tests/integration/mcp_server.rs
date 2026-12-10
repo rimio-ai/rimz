@@ -4211,7 +4211,7 @@ fn ask_arms_with_the_brief_and_a_clean_end_opens_it_with_the_final_reply() {
     );
     assert_eq!(json!(expected_id), second["id"]);
     assert_eq!(asks[0].value.state, RaisedAskState::Armed);
-    assert_eq!(asks[0].value.raised_by.as_deref(), Some("@planner#main"));
+    assert_eq!(asks[0].value.raised_by.as_deref(), Some("@planner#root"));
     feed(
         "Stop",
         json!({"last_assistant_message": "The review found two gaps. Ship now or after it?"}),
@@ -4396,7 +4396,7 @@ fn stop_withdraws_the_callers_own_ask_and_join_refuses_it() {
         .collect();
     assert_eq!(withdrawn_events.len(), 1, "{withdrawn_events:?}");
     let params: Value = serde_json::from_str(withdrawn_events[0].params.get()).unwrap();
-    assert_eq!(params["actor"], json!("@planner#main"));
+    assert_eq!(params["actor"], json!("@planner#root"));
 
     // Open ask: `stop` withdraws it cleanly.
     let (open_ask, is_error) = server.answer(5, "ask", json!({"brief": "Proceed?"}));
@@ -4731,7 +4731,7 @@ fn self_molt_binds_a_successor_and_keeps_the_server_answering() {
     let prompt = "Read the note at /x. go on";
     let (molted, is_error) = server.answer(1, "self_molt", json!({"prompt": prompt}));
     assert!(!is_error, "{molted}");
-    assert_eq!(molted["agent"], "@planner#main", "{molted}");
+    assert_eq!(molted["agent"], "@planner#root", "{molted}");
     assert_eq!(molted["successor_kind"], "claude", "{molted}");
     assert_eq!(molted["closes_after_secs"], 0, "{molted}");
     assert_eq!(server.request(2, "ping", json!({}))["result"], json!({}));
@@ -4798,7 +4798,7 @@ fn self_molt_routes_harness_model_effort_and_refuses_retired_agent_key() {
     );
     assert!(!is_error, "{molted}");
     // D8: self_molt response keys stay `agent` and `successor_kind`.
-    assert_eq!(molted["agent"], "@planner#main", "{molted}");
+    assert_eq!(molted["agent"], "@planner#root", "{molted}");
     assert_eq!(molted["successor_kind"], "codex", "{molted}");
 
     let store = env.store();
@@ -6817,7 +6817,7 @@ fn stop_refuses_a_subscription_another_armed_for_the_caller() {
     seed_signal_wait(&env, "own-ping", "own-ping", false);
     seed_signal_wait(&env, "team-ping", "team-ping", false);
     rewrite_loop_instances(&env, |tasks: &mut rimz::config::Tasks| {
-        tasks.0.get_mut("team-ping").unwrap().team = Some("forge#main".parse().unwrap());
+        tasks.0.get_mut("team-ping").unwrap().team = Some("forge#root".parse().unwrap());
         // A row on a signal is a team binding's, so the caller's own wait waits on a condition.
         let own = tasks.0.get_mut("own-ping").unwrap();
         own.team = None;

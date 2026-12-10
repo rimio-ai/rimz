@@ -513,22 +513,26 @@ mod tests {
     }
 
     #[test]
-    fn main_selects_only_the_trunk_cohort() {
+    fn root_selects_only_the_trunk_cohort_and_main_does_not() {
         let external = vec![agent("ext", "forge", "external")];
         let error =
-            select(team("forge", Some("main")), None, &external).expect_err("no trunk cohort");
+            select(team("forge", Some("root")), None, &external).expect_err("no trunk cohort");
         assert!(
             error
                 .to_string()
-                .contains("no live cohort matching `forge#main`"),
+                .contains("no live cohort matching `forge#root`"),
             "{error}"
         );
 
         let mut trunk = agent("trunk", "forge", "forge");
         rimz::testkit::set_trunk(&mut trunk);
         let agents = vec![trunk, agent("ext", "forge", "external")];
-        let selected = select(team("forge", Some("main")), None, &agents).expect("trunk cohort");
+        let selected = select(team("forge", Some("root")), None, &agents).expect("trunk cohort");
         assert_eq!(selected.members[0].agent_id.as_str(), "trunk");
+        assert!(
+            select(team("forge", Some("main")), None, &agents).is_err(),
+            "main is an ordinary lane, not trunk"
+        );
     }
 
     #[test]

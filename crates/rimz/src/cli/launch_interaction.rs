@@ -41,7 +41,7 @@ impl Interaction for CliInteraction {
                 &result.compacted,
             )?,
             Notice::PickerReceipt { kind, lane } => {
-                write_picker_receipt(&mut render::out(), kind, Some(lane.routing_name().as_str()))?
+                write_picker_receipt(&mut render::out(), kind, lane.routing_name().as_str())?
             }
             Notice::ResumeAnnouncement(plan) => {
                 write_resume_announcement(&mut render::out(), plan)?
@@ -93,11 +93,7 @@ impl LayoutReceipt for LaunchedLayout {
         let paths = store.paths();
         let lane_label = self.lane.routing_name();
         if self.pick_session {
-            return write_picker_receipt(
-                w,
-                self.identities[0].kind.as_str(),
-                Some(lane_label.as_str()),
-            );
+            return write_picker_receipt(w, self.identities[0].kind.as_str(), lane_label.as_str());
         }
         // The agents are already launched, so an unreadable snapshot only
         // costs the receipt its list handles.
@@ -138,7 +134,7 @@ impl LayoutReceipt for LaunchedLayout {
     }
 }
 
-fn write_picker_receipt(w: &mut impl Write, kind: &str, lane: Option<&str>) -> Result<()> {
+fn write_picker_receipt(w: &mut impl Write, kind: &str, lane: &str) -> Result<()> {
     let boundary = if rimz::agents::spec_by_kind(kind)
         .is_some_and(|spec| spec.capabilities.registers_lazily)
     {
@@ -148,8 +144,7 @@ fn write_picker_receipt(w: &mut impl Write, kind: &str, lane: Option<&str>) -> R
     };
     writeln!(
         w,
-        "opened {kind} session picker in #{}; the card binds {boundary}",
-        lane.unwrap_or("main")
+        "opened {kind} session picker in #{lane}; the card binds {boundary}"
     )?;
     Ok(())
 }

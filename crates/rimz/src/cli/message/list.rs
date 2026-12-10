@@ -418,9 +418,7 @@ fn other_lanes_line(
         .iter()
         .filter(|message| message.status == MessageStatus::Queued)
         .count();
-    let lane = lane_scope
-        .named()
-        .map_or_else(|| "#main".to_owned(), |channel| format!("#{channel}"));
+    let lane = lane_header(lane_scope.named().map_or(LaneName::TRUNK, LaneName::as_str));
     let hint = if undelivered > 0 {
         format!(", {undelivered} not yet delivered — rimz message list --all --status queued")
     } else {
@@ -602,7 +600,7 @@ pub(super) fn empty_message_digest(
     };
     let mut line = match lane_scope {
         LaneScope::All => format!("no {kind}"),
-        LaneScope::Root => format!("no {kind} in #main"),
+        LaneScope::Root => format!("no {kind} in {}", lane_header(LaneName::TRUNK)),
         LaneScope::Named(channel) => {
             format!("no {kind} in {}", lane_header(channel.as_str()))
         }

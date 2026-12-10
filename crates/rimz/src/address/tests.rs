@@ -45,7 +45,7 @@ fn paste_addresses_round_trip_from_every_reader() {
         context(Some("b")),
         context(Some("pair")),
         AddressContext {
-            channel: Some("main".parse().unwrap()),
+            channel: Some("root".parse().unwrap()),
             origin: ChannelOrigin::Root,
         },
     ] {
@@ -76,11 +76,11 @@ fn paste_addresses_round_trip_from_every_reader() {
         "@reviewer#b"
     );
     assert_eq!(
-        paste_address(&snapshot.agents[6], &snapshot, &context(Some("main"))),
+        paste_address(&snapshot.agents[6], &snapshot, &context(Some("root"))),
         "@session-loose"
     );
     assert_eq!(
-        paste_address(&snapshot.agents[7], &snapshot, &context(Some("main"))),
+        paste_address(&snapshot.agents[7], &snapshot, &context(Some("root"))),
         "zellij:terminal_9"
     );
     let mut stale = snapshot.agents[0].clone();
@@ -306,7 +306,7 @@ fn resolve_prefers_name_ordinal_kind_then_session_prefix() {
         "session-beta"
     );
     assert_eq!(
-        resolve_one(&snapshot, "@lucid-atlas#main", None, &context(None))
+        resolve_one(&snapshot, "@lucid-atlas#root", None, &context(None))
             .unwrap()
             .agent_id
             .as_str(),
@@ -368,14 +368,14 @@ fn require_mention_demands_the_sigil() {
 #[test]
 fn broadcast_and_group_prefix_selectors() {
     assert!(is_broadcast("@all"));
-    assert!(is_broadcast("@all#main"));
+    assert!(is_broadcast("@all#root"));
     assert!(is_broadcast("all"));
     assert!(!is_broadcast("@claude"));
     assert!(!is_broadcast("@planner"));
     assert!(!is_broadcast("tmux:%1"));
 
     assert_eq!(group_prefixed("@all", "hi"), "@all, hi");
-    assert_eq!(group_prefixed("@all#main", "hi"), "@all, hi");
+    assert_eq!(group_prefixed("@all#root", "hi"), "@all, hi");
     assert_eq!(group_prefixed("@claude", "go"), "@claude, go");
     assert_eq!(group_prefixed("@claude#design", "go"), "@claude, go");
 }
@@ -501,10 +501,10 @@ fn ambiguity_uses_the_search_pool_not_only_the_matches() {
     let error = resolve_one(&snapshot, "@coder", None, &context(None)).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "target `@coder` matches 2 agents: @first#main, @codex#main"
+        "target `@coder` matches 2 agents: @first#root, @codex#root"
     );
     assert_eq!(
-        resolve_one(&snapshot, "@first#main", None, &context(None))
+        resolve_one(&snapshot, "@first#root", None, &context(None))
             .unwrap()
             .agent_id
             .as_str(),
@@ -570,7 +570,7 @@ fn pane_owner_shadows_co_resident_session_from_every_address() {
     pane.role = Some("coder".to_owned());
     snapshot.agent_panes = vec![pane].into();
 
-    let matches = resolve_many(&snapshot, "@coder", None, &context(Some("main"))).unwrap();
+    let matches = resolve_many(&snapshot, "@coder", None, &context(Some("root"))).unwrap();
     assert_eq!(
         matches
             .iter()
@@ -583,7 +583,7 @@ fn pane_owner_shadows_co_resident_session_from_every_address() {
         Err(TargetErr::NoMatch { .. })
     ));
     assert_eq!(
-        resolve_many(&snapshot, "@all", None, &context(Some("main")))
+        resolve_many(&snapshot, "@all", None, &context(Some("root")))
             .unwrap()
             .len(),
         1
@@ -602,10 +602,10 @@ fn pane_owner_shadows_co_resident_session_from_every_address() {
         name: Some("coder-agent".to_owned()),
         profile: None,
         role: Some("coder".to_owned()),
-        channel: Some(crate::ids::LaneName::dashed("main")),
+        channel: Some(crate::ids::LaneName::dashed("root")),
     };
     assert_eq!(
-        message_header(&sender, &peers, Some(&crate::ids::LaneName::dashed("main"))).as_deref(),
+        message_header(&sender, &peers, Some(&crate::ids::LaneName::dashed("root"))).as_deref(),
         Some("Type: AGENT_MESSAGE\nFrom: @coder (codex)\nContent:\n")
     );
 }
@@ -628,7 +628,7 @@ fn pane_shadowing_preserves_distinct_and_closed_agents() {
     .into();
 
     assert_eq!(
-        resolve_many(&snapshot, "@coder", None, &context(Some("main")))
+        resolve_many(&snapshot, "@coder", None, &context(Some("root")))
             .unwrap()
             .len(),
         3
@@ -657,7 +657,14 @@ fn current_channel_scoping_rules() {
         "session-feat"
     );
     assert_eq!(
-        resolve_one(&snapshot, "@session-feat", None, &context(Some("main")))
+        resolve_one(&snapshot, "@claude", None, &context(Some("root")))
+            .unwrap()
+            .agent_id
+            .as_str(),
+        "session-main"
+    );
+    assert_eq!(
+        resolve_one(&snapshot, "@session-feat", None, &context(Some("root")))
             .unwrap()
             .agent_id
             .as_str(),
@@ -827,13 +834,13 @@ fn zero_in_channel_but_matches_elsewhere() {
         "expected a channel-scoped miss: {message}"
     );
     assert!(
-        message.contains("`main`"),
+        message.contains("`root`"),
         "names the real channel: {message}"
     );
 }
 
 #[test]
-fn main_addresses_the_unstamped_project_root() {
+fn root_addresses_the_unstamped_project_root_and_main_does_not() {
     let mut snapshot = empty_snapshot();
     let mut root = agent("codex", "root-session", Some("checkout"), "terminal_1");
     root.name = Some("root-reader".into());
@@ -844,82 +851,85 @@ fn main_addresses_the_unstamped_project_root() {
     snapshot.agents = vec![root, stamped, other].into();
     let scope = context(Some("scratch"));
     assert_eq!(
-        resolve_one(&snapshot, "@root-reader#main", None, &scope)
+        resolve_one(&snapshot, "@root-reader#root", None, &scope)
             .map(|agent| agent.agent_id.as_str()),
         Ok("root-session")
     );
+    assert!(matches!(
+        resolve_one(&snapshot, "@root-reader#main", None, &scope),
+        Err(TargetErr::NoMatchInChannel { ref channel, .. }) if channel == "main"
+    ));
     assert_eq!(
-        resolve_many(&snapshot, "@all", Some("main"), &scope)
+        resolve_many(&snapshot, "@all", Some("root"), &scope)
             .unwrap()
             .iter()
             .map(|agent| agent.agent_id.as_str())
             .collect::<Vec<_>>(),
         ["root-session"]
     );
+    assert!(resolve_many(&snapshot, "@all", Some("main"), &scope).is_err());
     at_trunk(&mut std::sync::Arc::make_mut(&mut snapshot.agents)[1]);
     assert_eq!(
-        resolve_many(&snapshot, "@all#main", None, &scope)
+        resolve_many(&snapshot, "@all#root", None, &scope)
             .unwrap()
             .len(),
         2,
-        "main reaches every row in trunk's lane"
+        "root reaches every row in trunk's lane"
     );
     let mut root_pane = lazy_pane("codex", "/repo/checkout", "terminal_4");
     root_pane.root_lane = true;
     root_pane.lane = Some(Lane::own(LaneHome::Trunk, "/repo/checkout"));
+    let pane_snapshot = SidebarSnapshot {
+        agent_panes: vec![root_pane].into(),
+        ..empty_snapshot()
+    };
     assert_eq!(
-        resolve_targets(
-            &SidebarSnapshot {
-                agent_panes: vec![root_pane].into(),
-                ..empty_snapshot()
-            },
-            "@codex#main",
-            None,
-            &scope
-        )
-        .unwrap()
-        .len(),
+        resolve_targets(&pane_snapshot, "@codex#root", None, &scope)
+            .unwrap()
+            .len(),
         1
     );
+    assert!(resolve_targets(&pane_snapshot, "@codex#main", None, &scope).is_err());
 }
 
 #[test]
-fn root_lane_handle_round_trips_and_only_main_names_trunk() {
+fn root_lane_handle_round_trips_and_only_root_names_trunk() {
     let mut root = agent("codex", "root-roundtrip", Some("checkout"), "terminal_1");
     at_trunk(&mut root);
     let peers = [&root];
     let rendered = agent_handle(&root, &peers, true);
-    assert_eq!(rendered, "@codex#main");
+    assert_eq!(rendered, "@codex#root");
     let scope = context(None);
     assert!(std::ptr::eq(
         resolve_agent(&rendered, None, &scope, &peers).unwrap(),
         &root
     ));
-    for target in ["@codex#checkout", "@codex#/repo/checkout"] {
+    for target in ["@codex#main", "@codex#checkout", "@codex#/repo/checkout"] {
         assert!(
             resolve_agent(target, None, &scope, &peers).is_err(),
             "{target}"
         );
     }
-    assert!(agent_in_lane(&root, &LaneSelector::parse(Some("main"))));
+    assert!(agent_in_lane(&root, &LaneSelector::parse(Some("root"))));
+    assert!(!agent_in_lane(&root, &LaneSelector::parse(Some("main"))));
     assert!(!agent_in_lane(
         &root,
         &LaneSelector::parse(Some("checkout"))
     ));
     assert_eq!(
         root.lane_name().as_ref().map(LaneName::as_str),
-        Some("main")
+        Some("root")
     );
 }
 
 #[test]
-fn an_explicit_trunk_miss_uses_the_main_header_and_an_old_spelling_its_own() {
+fn an_explicit_trunk_miss_uses_the_root_header_and_an_old_spelling_its_own() {
     let mut snapshot = empty_snapshot();
     snapshot.project_root = Some(std::path::PathBuf::from("/repo/project"));
     let mut fox = agent("claude", "fox-session", Some("feature"), "terminal_1");
     fox.name = Some("fox".to_owned());
     snapshot.agents = vec![fox].into();
-    for alias in ["main", "project"] {
+    for alias in ["root", "main", "project"] {
         for (raw, flag) in [
             (format!("@fox#{alias}"), None),
             ("@fox".to_owned(), Some(alias)),
@@ -930,6 +940,26 @@ fn an_explicit_trunk_miss_uses_the_main_header_and_an_old_spelling_its_own() {
             };
             assert_eq!(channel, alias, "{raw} {flag:?}");
         }
+    }
+    let everywhere: Vec<&AgentState> = snapshot.agents.iter().collect();
+    for origin in [
+        ChannelOrigin::Root,
+        ChannelOrigin::Directory,
+        ChannelOrigin::Stamped,
+    ] {
+        let error = no_match_error(
+            &everywhere,
+            &[],
+            "@fox",
+            &AgentSelector::NameOrSession("fox".to_owned()),
+            Some(&LaneSelector::trunk()),
+            origin,
+            false,
+        );
+        let TargetErr::NoMatchInChannel { channel, .. } = error else {
+            panic!("expected scoped miss for {origin:?}: {error}");
+        };
+        assert_eq!(channel, "root", "{origin:?}");
     }
 }
 
@@ -960,9 +990,9 @@ fn channel_miss_names_origin_root_and_resolving_correction() {
             "{message}"
         );
         assert!(message.contains(note), "{message}");
-        assert!(message.contains("`main`"), "{message}");
+        assert!(message.contains("`root`"), "{message}");
         assert!(message.contains("`design`"), "{message}");
-        assert!(message.contains("'@root-reader#main'"), "{message}");
+        assert!(message.contains("'@root-reader#root'"), "{message}");
         let correction = shlex::split(message.rsplit_once(": ").unwrap().1).unwrap();
         assert_eq!(
             resolve_one(&snapshot, &correction[0], None, &scope)
@@ -1006,22 +1036,22 @@ fn channel_miss_drops_ambient_origin_for_explicit_scopes() {
         assert!(message.contains("#scratch"), "{message}");
         if flag.is_some() {
             assert!(
-                message.contains("--channel main") && message.contains("--worktree main"),
+                message.contains("--channel root") && message.contains("--worktree root"),
                 "{message}"
             );
             assert!(
-                !message.contains("'@root-reader#main'"),
+                !message.contains("'@root-reader#root'"),
                 "the flag must be corrected, not contradicted: {message}"
             );
             assert_eq!(
-                resolve_one(&snapshot, "@root-reader", Some("main"), &scope)
+                resolve_one(&snapshot, "@root-reader", Some("root"), &scope)
                     .unwrap()
                     .agent_id
                     .as_str(),
                 "root-session"
             );
         } else {
-            assert!(message.contains("'@root-reader#main'"), "{message}");
+            assert!(message.contains("'@root-reader#root'"), "{message}");
         }
     }
 }
@@ -1030,7 +1060,7 @@ fn channel_miss_drops_ambient_origin_for_explicit_scopes() {
 fn rejects_conflicting_channels() {
     let snapshot = empty_snapshot();
     assert!(matches!(
-        resolve_one(&snapshot, "@claude#main", Some("docs"), &context(None)),
+        resolve_one(&snapshot, "@claude#root", Some("docs"), &context(None)),
         Err(TargetErr::ChannelMismatch { .. })
     ));
 }
@@ -1104,14 +1134,14 @@ fn handle_is_shortest_unambiguous_and_round_trips() {
     let peers: Vec<&AgentState> = snapshot.agents.iter().collect();
 
     // The only claude in `docs` reads as the bare kind; two claudes sharing
-    // `main` each show their pet name.
+    // `root` each show their pet name.
     assert_eq!(agent_handle(peers[0], &peers, true), "@claude#docs");
-    assert_eq!(agent_handle(peers[1], &peers, true), "@calm-fox#main");
-    assert_eq!(agent_handle(peers[2], &peers, true), "@bright-lark#main");
+    assert_eq!(agent_handle(peers[1], &peers, true), "@calm-fox#root");
+    assert_eq!(agent_handle(peers[2], &peers, true), "@bright-lark#root");
     // The grouped form drops the channel — it is the section header.
     assert_eq!(agent_handle(peers[1], &peers, false), "@calm-fox");
     assert_eq!(
-        resolve_one(&snapshot, "@claude-2#main", None, &context(None))
+        resolve_one(&snapshot, "@claude-2#root", None, &context(None))
             .unwrap()
             .agent_id,
         peers[2].agent_id
@@ -1185,9 +1215,9 @@ fn handle_with_name_pairs_a_name_only_where_it_differs() {
             "@round-binder#auth",
         ),
         (
-            "@sol#main",
+            "@sol#root",
             Some("proud-garden"),
-            "@sol#main (@proud-garden)",
+            "@sol#root (@proud-garden)",
         ),
         // A role with an explicit name: the handle is the role.
         ("@coder", Some("writer"), "@coder (@writer)"),
@@ -1269,8 +1299,7 @@ fn message_header_parser_round_trips_attributed_senders() {
         Some((HeaderKind::Agent, "@codex".to_owned(), body.to_owned()))
     );
 
-    let cross_channel =
-        message_header(&sender, &[], Some(&crate::ids::LaneName::dashed("main"))).unwrap() + body;
+    let cross_channel = message_header(&sender, &[], Some(&LaneName::trunk())).unwrap() + body;
     assert_eq!(
         parse_message_header(&cross_channel),
         Some((
@@ -1361,7 +1390,7 @@ fn marked_record_headers_round_trip_through_the_parser() {
             "Did it land?".to_owned(),
             crate::store::message::DeliveryGate::Done,
         )
-        .with_channel(Some(lane("main")))
+        .with_channel(Some(LaneName::trunk()))
         .with_sender(MessageSender::Agent {
             agent_id: None,
             kind: AgentKind::new_unchecked("claude"),
@@ -1373,7 +1402,7 @@ fn marked_record_headers_round_trip_through_the_parser() {
         let unmarked = record_header(&record, &[]).unwrap();
         assert_eq!(
             unmarked,
-            message_header(&record.sender, &[], Some(&lane("main"))).unwrap()
+            message_header(&record.sender, &[], Some(&LaneName::trunk())).unwrap()
         );
         assert_eq!(
             unmarked,
@@ -1451,20 +1480,20 @@ fn legacy_subagent_sender_still_decodes() {
 #[test]
 fn channelless_handle_disambiguates_against_same_kind_elsewhere() {
     let mut snapshot = empty_snapshot();
-    // A claude running outside any worktree, beside a claude in `main`. The
+    // A claude running outside any worktree, beside a claude in `root`. The
     // loose one has no `#channel` suffix to scope a bare `@claude`, so its
     // handle must fall to the globally-unique petname — and round-trip.
     let mut loose = agent("claude", "session-loose", None, "terminal_1");
     loose.name = Some("lucid-atlas".to_owned());
     loose.kind_ordinal = Some(1);
-    let mut in_main = agent("claude", "session-main", Some("main"), "terminal_2");
-    in_main.kind_ordinal = Some(2);
-    snapshot.agents = vec![loose, in_main].into();
+    let mut in_root = agent("claude", "session-root", Some("main"), "terminal_2");
+    in_root.kind_ordinal = Some(2);
+    snapshot.agents = vec![loose, in_root].into();
     let peers: Vec<&AgentState> = snapshot.agents.iter().collect();
 
     assert_eq!(agent_handle(peers[0], &peers, true), "@lucid-atlas");
-    // The in-main claude is the only one of its kind there — bare kind + channel.
-    assert_eq!(agent_handle(peers[1], &peers, true), "@claude#main");
+    // The trunk claude is the only one of its kind there — bare kind + channel.
+    assert_eq!(agent_handle(peers[1], &peers, true), "@claude#root");
     for &one in &peers {
         let handle = agent_handle(one, &peers, true);
         assert_eq!(
@@ -1630,11 +1659,11 @@ fn kind_name_profile_handle_uses_round_tripping_disambiguator() {
     let peers: Vec<&AgentState> = snapshot.agents.iter().collect();
 
     assert!(matches!(
-        resolve_one(&snapshot, "@claude#main", None, &context(None)),
+        resolve_one(&snapshot, "@claude#root", None, &context(None)),
         Err(TargetErr::Ambiguous { .. })
     ));
     let handle = agent_handle(peers[1], &peers, true);
-    assert_eq!(handle, "@claude-2#main");
+    assert_eq!(handle, "@claude-2#root");
     assert_eq!(
         resolve_one(&snapshot, &handle, None, &context(None))
             .unwrap()
@@ -1751,7 +1780,7 @@ fn message_header_uses_live_handle_and_channel_only_when_crossing_channels() {
         "Type: AGENT_MESSAGE\nFrom: @lucid-atlas (claude)\nContent:\n"
     );
     assert_eq!(
-        message_header(&sender, &peers, Some(&crate::ids::LaneName::dashed("main"))).unwrap(),
+        message_header(&sender, &peers, Some(&LaneName::trunk())).unwrap(),
         "Type: AGENT_MESSAGE\nFrom: @lucid-atlas#docs (claude)\nContent:\n"
     );
 }
@@ -1799,7 +1828,7 @@ fn recipient_channel_prefers_bound_then_pane_then_scope() {
         recipient_channel(&lazy, None, Some(&crate::ids::LaneName::dashed("other")))
             .as_ref()
             .map(crate::ids::LaneName::as_str),
-        Some("main")
+        Some("root")
     );
 
     let bound_target = bound_pane(
@@ -1871,11 +1900,11 @@ fn message_header_live_handle_disambiguates_same_kind_peers() {
         name: Some("bright-lark".to_owned()),
         profile: None,
         role: None,
-        channel: Some(crate::ids::LaneName::dashed("main")),
+        channel: Some(crate::ids::LaneName::dashed("root")),
     };
 
     assert_eq!(
-        message_header(&sender, &peers, Some(&crate::ids::LaneName::dashed("main"))).unwrap(),
+        message_header(&sender, &peers, Some(&crate::ids::LaneName::dashed("root"))).unwrap(),
         "Type: AGENT_MESSAGE\nFrom: @bright-lark (claude)\nContent:\n"
     );
 }
@@ -1893,7 +1922,7 @@ fn message_header_falls_back_to_stored_identity_when_sender_is_absent() {
     };
 
     assert_eq!(
-        message_header(&sender, &peers, Some(&crate::ids::LaneName::dashed("main"))).unwrap(),
+        message_header(&sender, &peers, Some(&crate::ids::LaneName::dashed("root"))).unwrap(),
         "Type: AGENT_MESSAGE\nFrom: @lucid-atlas#docs (reviewer)\nContent:\n"
     );
     assert_eq!(
@@ -1903,10 +1932,10 @@ fn message_header_falls_back_to_stored_identity_when_sender_is_absent() {
     let MessageSender::Agent { channel, .. } = &mut sender else {
         unreachable!();
     };
-    *channel = Some(crate::ids::LaneName::dashed("main"));
+    *channel = Some(crate::ids::LaneName::dashed("root"));
     assert_eq!(
         message_header(&sender, &peers, Some(&crate::ids::LaneName::dashed("docs"))).unwrap(),
-        "Type: AGENT_MESSAGE\nFrom: @lucid-atlas#main (reviewer)\nContent:\n"
+        "Type: AGENT_MESSAGE\nFrom: @lucid-atlas#root (reviewer)\nContent:\n"
     );
     // The project directory's name is trunk's old spelling, read as any lane.
     let MessageSender::Agent { channel, .. } = &mut sender else {
@@ -1944,7 +1973,7 @@ fn message_header_omits_redundant_team_profile() {
     };
 
     for peers in [vec![], vec![&live]] {
-        for (channel, handle) in [("docs", "@planner"), ("main", "@planner#docs")] {
+        for (channel, handle) in [("docs", "@planner"), (LaneName::TRUNK, "@planner#docs")] {
             let header = message_header(
                 &sender,
                 &peers,
@@ -2061,21 +2090,21 @@ fn create_mention_extracts_type_handles_but_not_panes_or_broadcast() {
     assert_eq!(create.selector, "planner");
     assert_eq!(create.channel.as_deref(), Some("auth"));
     // The current channel fills in when none is named.
-    let create = create_mention("@codex", None, Some("main"))
+    let create = create_mention("@codex", None, Some("root"))
         .unwrap()
         .expect("creatable mention");
     assert_eq!(create.selector, "codex");
-    assert_eq!(create.channel.as_deref(), Some("main"));
+    assert_eq!(create.channel.as_deref(), Some("root"));
     // An instance handle still returns its selector — the CLI refuses it by
     // recognising it is neither a kind nor an profile.
-    let create = create_mention("@claude-2", None, Some("main"))
+    let create = create_mention("@claude-2", None, Some("root"))
         .unwrap()
         .expect("mention");
     assert_eq!(create.selector, "claude-2");
     // A pane address and the broadcast handle cannot create.
     assert!(create_mention("tmux:%1", None, None).unwrap().is_none());
     assert!(
-        create_mention("@all", None, Some("main"))
+        create_mention("@all", None, Some("root"))
             .unwrap()
             .is_none()
     );
@@ -3117,14 +3146,36 @@ fn the_yield_never_crosses_lanes() {
 }
 
 #[test]
-fn the_lane_selector_reads_only_main_as_trunk_and_the_dashed_slash_form() {
+fn the_lane_selector_reads_only_root_as_trunk_and_the_dashed_slash_form() {
     use crate::ids::{Lane, LaneHome};
-    for alias in [None, Some(""), Some("main")] {
-        assert!(LaneSelector::parse(alias).is_trunk(), "{alias:?}");
-    }
-    for name in ["design", "feat/x", "auth", "checkout", "/repo/checkout"] {
-        assert!(!LaneSelector::parse(Some(name)).is_trunk(), "{name}");
-    }
+    let trunk_results: Vec<_> = [
+        None,
+        Some(""),
+        Some("root"),
+        Some("main"),
+        Some("design"),
+        Some("feat/x"),
+        Some("auth"),
+        Some("checkout"),
+        Some("/repo/checkout"),
+    ]
+    .into_iter()
+    .map(|raw| (raw, LaneSelector::parse(raw).is_trunk()))
+    .collect();
+    assert_eq!(
+        trunk_results,
+        vec![
+            (None, true),
+            (Some(""), true),
+            (Some("root"), true),
+            (Some("main"), false),
+            (Some("design"), false),
+            (Some("feat/x"), false),
+            (Some("auth"), false),
+            (Some("checkout"), false),
+            (Some("/repo/checkout"), false),
+        ]
+    );
     let row = |lane: Lane| {
         let mut row = agent("codex", "session", Some("checkout"), "terminal_1");
         row.worktree_path = Some(lane.path().to_owned());
@@ -3133,6 +3184,7 @@ fn the_lane_selector_reads_only_main_as_trunk_and_the_dashed_slash_form() {
     };
     let trunk = Lane::own(LaneHome::Trunk, "/repo/checkout");
     let own = row(trunk.clone());
+    let main_named = row(trunk.clone().named("main".parse().unwrap()));
     let design = row(trunk.clone().named("design".parse().unwrap()));
     let docs = row(trunk.clone().named("docs".parse().unwrap()));
     let checkout = row(trunk.named("checkout".parse().unwrap()));
@@ -3141,10 +3193,13 @@ fn the_lane_selector_reads_only_main_as_trunk_and_the_dashed_slash_form() {
         "/repo/.rimz/worktrees/feat-x",
     ));
     let lane = |raw: &str| LaneSelector::parse(Some(raw));
-    assert!(agent_in_lane(&own, &lane("main")));
-    assert!(!agent_in_lane(&design, &lane("main")));
-    assert!(!agent_in_lane(&checkout, &lane("main")));
-    for raw in ["checkout", "/repo/checkout"] {
+    assert!(agent_in_lane(&own, &lane("root")));
+    assert!(!agent_in_lane(&own, &lane("main")));
+    assert!(agent_in_lane(&main_named, &lane("main")));
+    assert!(!agent_in_lane(&main_named, &lane("root")));
+    assert!(!agent_in_lane(&design, &lane("root")));
+    assert!(!agent_in_lane(&checkout, &lane("root")));
+    for raw in ["main", "checkout", "/repo/checkout"] {
         assert!(!agent_in_lane(&own, &lane(raw)), "{raw}");
     }
     assert!(agent_in_lane(&checkout, &lane("checkout")));
@@ -3159,7 +3214,7 @@ fn the_lane_selector_reads_only_main_as_trunk_and_the_dashed_slash_form() {
 
 #[test]
 fn reconcile_reads_both_channels_through_the_lane_selector() {
-    for (inline, flag) in [("main", "main"), ("feat/x", "feat-x")] {
+    for (inline, flag) in [("root", "root"), ("main", "main"), ("feat/x", "feat-x")] {
         let raw = format!("@x#{inline}");
         assert_eq!(
             reconcile_channel(&raw, Some(inline), Some(flag), None),
@@ -3167,10 +3222,10 @@ fn reconcile_reads_both_channels_through_the_lane_selector() {
             "{inline} {flag}"
         );
     }
-    for flag in ["docs", "checkout", "/repo/checkout"] {
+    for flag in ["main", "docs", "checkout", "/repo/checkout"] {
         assert!(
             matches!(
-                reconcile_channel("@x#main", Some("main"), Some(flag), None),
+                reconcile_channel("@x#root", Some("root"), Some(flag), None),
                 Err(TargetErr::ChannelMismatch { .. })
             ),
             "{flag}"
@@ -3193,14 +3248,21 @@ fn a_record_selector_holds_every_form_a_row_selector_holds() {
             "{raw}"
         );
     }
+    let root = LaneName::dashed("root");
     let main = LaneName::dashed("main");
-    let trunk = LaneSelector::parse(Some("main"));
-    assert!(trunk.holds_record(Some(&main)));
+    let trunk = LaneSelector::parse(Some("root"));
+    assert!(trunk.is_trunk());
+    assert!(trunk.holds_record(Some(&root)));
+    assert!(!trunk.holds_record(Some(&main)));
     assert!(!trunk.holds_record(Some(&LaneName::dashed("checkout"))));
     assert!(
         !trunk.holds_record(None),
         "a record with no lane is in no lane"
     );
+    let main_selector = LaneSelector::parse(Some("main"));
+    assert!(!main_selector.is_trunk());
+    assert!(main_selector.holds_record(Some(&main)));
+    assert!(!main_selector.holds_record(Some(&root)));
 }
 
 #[test]

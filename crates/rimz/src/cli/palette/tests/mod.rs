@@ -539,7 +539,7 @@ fn a_root_lane_agent_is_named_by_lane_beside_its_namesake() {
         vec![root, row(2, Some("coder"))],
     );
     let source = candidates(&snapshot);
-    assert_eq!(source[0].target, "@coder#main");
+    assert_eq!(source[0].target, "@coder#root");
     assert_eq!(source[1].target, "@coder#feature");
     for card in &source {
         assert_selects(&snapshot, card);
@@ -1052,8 +1052,8 @@ fn name_step_refuses_invalid_and_listed_names_and_leaves_empty_to_generate() {
     for (name, reason) in [
         ("bad name", "invalid worktree name `bad name`"),
         (
-            "main",
-            "`main` is the project checkout's lane; pick another worktree name",
+            "root",
+            "`root` is the project checkout's lane; pick another worktree name",
         ),
         (
             "docs",

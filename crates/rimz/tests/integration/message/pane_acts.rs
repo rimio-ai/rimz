@@ -435,7 +435,7 @@ fn answer(env: &Env, ids: &[u64], hold: Option<(&str, &dyn Fn())>) -> std::proce
 
 /// The handle `answer` names `@planner` by: its card's, which the swap reservation's
 /// `planner` makes ambiguous.
-const ANSWERED: &str = "@claude#main";
+const ANSWERED: &str = "@claude#root";
 
 /// `rimz answer` types into the pane the lookup answers once its write lock is held, and
 /// exits 2 with no key sent when the agent moved during the lock or no listed pane hosts it.

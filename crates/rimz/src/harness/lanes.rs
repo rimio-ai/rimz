@@ -6,7 +6,7 @@
 //! lane without spawning Git, so the constructor, registration, and every
 //! reader agree on it. The lane rules
 //! live beside them: a typed name is flat, a name a checkout owns (trunk's
-//! `main`, a managed worktree's directory) means that checkout's own lane, an
+//! `root`, a managed worktree's directory) means that checkout's own lane, an
 //! in-place team at trunk is the named lane [`team_lane`] gives it, admitted like a
 //! typed name but never refused as unflat, and one named lane is held at one
 //! checkout while live agents hold it.
@@ -153,7 +153,7 @@ pub fn admit_worktree_name(agents: &[AgentState], name: &str, dir: &Path) -> Res
 }
 
 /// Admit the worktree a launch's `-w` names before anything creates it: a valid name, never
-/// `main`, and no live agent holding that lane elsewhere. An existing tree is entered without
+/// `root`, and no live agent holding that lane elsewhere. An existing tree is entered without
 /// either admission, and a bare `-w`, which generates its name, needs none. Every path that
 /// creates a named tree for a launch or a loop fire runs it.
 pub fn admit_launch_worktree_name(
@@ -227,7 +227,7 @@ fn admit_named(request: &LaneRequest<'_>, own: &Lane, name: &LaneName) -> Result
     Ok(())
 }
 
-/// The names a checkout's own lane owns: trunk's `main`, a managed worktree's
+/// The names a checkout's own lane owns: trunk's `root`, a managed worktree's
 /// directory.
 fn owned_names(own: &Lane) -> Vec<String> {
     match own.home() {
@@ -243,7 +243,7 @@ fn managed_worktree_names(project_root: &Path) -> Vec<String> {
         .into_iter()
         .filter_map(|worktree| {
             let name = worktree.path.file_name()?.to_str()?.to_owned();
-            (name != "main").then_some(name)
+            (name != LaneName::TRUNK).then_some(name)
         })
         .collect()
 }

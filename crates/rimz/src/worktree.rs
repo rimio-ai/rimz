@@ -72,7 +72,10 @@ pub enum WorktreeErr {
     InvalidName(String),
     #[error("worktree `{name}` already exists at {path}")]
     Exists { name: String, path: PathBuf },
-    #[error("`main` is the project checkout's lane; pick another worktree name")]
+    #[error(
+        "`{}` is the project checkout's lane; pick another worktree name",
+        crate::ids::LaneName::TRUNK
+    )]
     TrunkName,
     #[error("worktree `{name}` does not exist at {path}")]
     Missing { name: String, path: PathBuf },
@@ -1912,10 +1915,11 @@ pub fn worktree_path(repo_root: &Path, config: &WorktreeConfig, name: &str) -> R
     Ok(worktree_parent(repo_root, config)?.join(requested.name))
 }
 
-/// Refuses `main` as a new tree's name: it is the project checkout's lane. An existing
-/// tree of that name is still reachable, so only a creation calls this.
+/// Refuses `root` ([`crate::ids::LaneName::TRUNK`]) as a new tree's name: it is the project
+/// checkout's lane. An existing tree of that name is still reachable, so only a creation calls
+/// this.
 pub fn admit_fresh_name(name: &str) -> Result<()> {
-    if name == "main" {
+    if name == crate::ids::LaneName::TRUNK {
         return Err(WorktreeErr::TrunkName);
     }
     Ok(())

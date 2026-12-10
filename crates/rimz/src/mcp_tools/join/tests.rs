@@ -307,7 +307,7 @@ fn deadline_hint_predicates_cover_every_kind_and_edge_case() {
     let mut team_run = run.clone();
     team_run.team = Some(TeamRun {
         launch_id: AgentSessionId::from("launch-lead"),
-        instance: "forge#main".parse().unwrap(),
+        instance: "forge#root".parse().unwrap(),
     });
     assert!(team_reports_to_caller(Some(&team_run), &[&leader], &caller));
     assert!(!team_reports_to_caller(None, &[&leader], &caller));

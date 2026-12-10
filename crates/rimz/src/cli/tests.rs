@@ -277,11 +277,11 @@ fn an_explicit_trunk_alias_scopes_the_context_to_trunk() {
             .address_context()
             .lane()
     };
-    let lane = scoped("main").unwrap();
+    let lane = scoped("root").unwrap();
     assert!(rimz::address::agent_in_lane(&trunk, &lane));
     assert!(!rimz::address::agent_in_lane(&design, &lane));
-    // Trunk's lane is `main` alone: its directory and its path name no lane of trunk's.
-    for alias in ["repo", "/repo"] {
+    // Trunk's lane is `root` alone: `main`, its directory, and its path name no lane of trunk's.
+    for alias in ["main", "repo", "/repo"] {
         let lane = scoped(alias);
         assert!(
             lane.as_ref().is_none_or(|lane| {

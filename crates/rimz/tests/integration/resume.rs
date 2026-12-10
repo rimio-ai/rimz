@@ -2820,7 +2820,7 @@ mod agent_ref {
         );
         let receipt = String::from_utf8_lossy(&output.stdout);
         assert!(
-            receipt.contains("claude") && receipt.contains("picker") && receipt.contains("main"),
+            receipt.contains("claude") && receipt.contains("picker") && receipt.contains("#root"),
             "{receipt}"
         );
         assert!(!receipt.contains(SESSION), "{receipt}");

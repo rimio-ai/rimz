@@ -508,17 +508,17 @@ fn stop_receipt_resume_command_reopens_the_unregistered_cohort() {
 }
 
 #[test]
-fn team_show_main_resume_command_reopens_registered_cohort() {
+fn team_show_root_resume_command_reopens_registered_cohort() {
     assert_root_show_resume(true);
 }
 
 #[test]
-fn team_show_main_resume_command_reopens_unregistered_cohort() {
+fn team_show_root_resume_command_reopens_unregistered_cohort() {
     assert_root_show_resume(false);
 }
 
 fn assert_root_show_resume(registered: bool) {
-    for root_alias in ["main", "directory", "path"] {
+    for root_alias in ["root", "main", "directory", "path"] {
         let fixture = Fixture::new();
         let root = &fixture.env.project_root;
         let directory = root.file_name().unwrap().to_str().unwrap();
@@ -556,12 +556,12 @@ fn assert_root_show_resume(registered: bool) {
             .unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{output:?}");
-        if root_alias != "main" {
-            // Neither trunk's directory name nor its path names trunk.
-            assert!(!stderr.contains("#main"), "{root_alias}: {stderr}");
+        if root_alias != "root" {
+            // Neither `main`, trunk's directory name, nor its path names trunk.
+            assert!(!stderr.contains("#root"), "{root_alias}: {stderr}");
             continue;
         }
-        assert!(stderr.contains("no live cohort in #main"), "{stderr}");
+        assert!(stderr.contains("no live cohort in #root"), "{stderr}");
         let command = stderr
             .lines()
             .find_map(|line| line.split_once("; resume: ").map(|(_, command)| command))
@@ -907,14 +907,14 @@ fn addressed_board_commands_match_lanes_like_the_drive_verbs() {
         "coder",
         "coder",
         None,
-        "main",
+        "root",
         &fixture.env.project_root,
     );
     std::fs::write(fixture.board(), BOARD).unwrap();
     let receipt = success(
         fixture
             .command()
-            .args(["teams", "flip", "forge#main", "Review", "Review this."])
+            .args(["teams", "flip", "forge#root", "Review", "Review this."])
             .output()
             .unwrap(),
     );
@@ -923,7 +923,7 @@ fn addressed_board_commands_match_lanes_like_the_drive_verbs() {
     let receipt = success(
         fixture
             .command()
-            .args(["teams", "flip", "forge#main", "Done", "Finished."])
+            .args(["teams", "flip", "forge#root", "Done", "Finished."])
             .output()
             .unwrap(),
     );

@@ -579,7 +579,7 @@ fn catalog_reports_no_pull_request_for_a_trunk_lane() {
     use rimz::store::snapshot::{RowCard, SidebarRow, SidebarWorktreeGroup};
 
     let root = "/repo";
-    let mut agent = AgentState::stub("codex", "main", AgentStatus::Running);
+    let mut agent = AgentState::stub("codex", "root", AgentStatus::Running);
     agent.team = Some("forge".into());
     agent.role = Some("planner".into());
     agent.worktree_path = Some(root.to_owned());
@@ -587,7 +587,8 @@ fn catalog_reports_no_pull_request_for_a_trunk_lane() {
     agent.worktree_branch = Some("main".into());
     agent.last_activity = jiff::Timestamp::UNIX_EPOCH;
     let mut group: SidebarWorktreeGroup = serde_json::from_value(serde_json::json!({
-        "key": "main", "label": "main", "kind": "worktree", "status_counts": [], "rows": [],
+        "key": root, "label": "root", "branch": "main", "root_lane": true,
+        "kind": "worktree", "status_counts": [], "rows": [],
         "ci": "passing"
     }))
     .unwrap();
@@ -601,12 +602,12 @@ fn catalog_reports_no_pull_request_for_a_trunk_lane() {
     std::sync::Arc::make_mut(&mut group.rows).push(SidebarRow {
         checkout: None,
         id: agent.agent_id.to_string(),
-        name: "main".into(),
+        name: "root".into(),
         pane: None,
         worktree_path: Some(root.to_owned()),
         worktree_branch: agent.worktree_branch.clone(),
-        channel: Some("main".into()),
-        lane: None,
+        channel: None,
+        lane: agent.lane.clone(),
         unread: false,
         inactive: false,
         archived: false,
@@ -655,7 +656,7 @@ fn catalog_reports_no_pull_request_for_a_trunk_lane() {
         .unwrap()
         .split_whitespace()
         .collect::<Vec<_>>();
-    assert_eq!(cells, ["forge", "#main", "-", "idle", "2m", "-"], "{row}");
+    assert_eq!(cells, ["forge", "#root", "-", "idle", "2m", "-"], "{row}");
 }
 
 #[test]

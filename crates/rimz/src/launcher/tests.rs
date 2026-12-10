@@ -744,7 +744,7 @@ fn team_resume_keeps_account_refusals() {
 }
 
 #[test]
-fn team_resume_lists_a_board_held_trunk_cohort_as_main() {
+fn team_resume_lists_a_board_held_trunk_cohort_as_root() {
     let root = tempfile::tempdir().unwrap();
     let board = root.path().join(".rimz/team/blackboard.md");
     std::fs::create_dir_all(board.parent().unwrap()).unwrap();
@@ -766,7 +766,7 @@ fn team_resume_lists_a_board_held_trunk_cohort_as_main() {
         |_| crate::store::runtime::AgentLiveness::Unknown,
     )
     .to_string();
-    assert!(error.contains("cohorts are in #main"), "{error}");
+    assert!(error.contains("cohorts are in #root"), "{error}");
 }
 
 #[test]
@@ -1139,7 +1139,7 @@ fn supervised_request(prompt: &str, subagent: bool) -> SupervisedRunRequest {
 }
 
 #[test]
-fn launch_worktree_admission_refuses_main_before_any_work() {
+fn launch_worktree_admission_refuses_root_before_any_work() {
     let project_root = PathBuf::from("/rooms/absent");
     let workspace = crate::ResolvedWorkspace {
         workspace_id: crate::WorkspaceId::from_project_root(&project_root),
@@ -1154,13 +1154,15 @@ fn launch_worktree_admission_refuses_main_before_any_work() {
     let config = crate::config::WorktreeConfig::default();
 
     let err =
-        crate::harness::lanes::admit_launch_worktree_name(&workspace, &config, &[], Some("main"))
-            .expect_err("main is trunk's lane");
+        crate::harness::lanes::admit_launch_worktree_name(&workspace, &config, &[], Some("root"))
+            .expect_err("root is trunk's lane");
 
     assert_eq!(
         err.to_string(),
-        "`main` is the project checkout's lane; pick another worktree name"
+        "`root` is the project checkout's lane; pick another worktree name"
     );
+    crate::harness::lanes::admit_launch_worktree_name(&workspace, &config, &[], Some("main"))
+        .expect("main is an ordinary worktree name");
     crate::harness::lanes::admit_launch_worktree_name(&workspace, &config, &[], Some("docs"))
         .expect("another name");
 }

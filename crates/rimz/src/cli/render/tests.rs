@@ -461,7 +461,7 @@ fn channel_miss_prints_a_shell_runnable_corrected_command() {
             .unwrap();
         let corrected = shlex::split(command).unwrap();
         if flag.is_none() {
-            assert_eq!(corrected, ["rimz", "asks", "show", "@reader#main"]);
+            assert_eq!(corrected, ["rimz", "asks", "show", "@reader#root"]);
         } else {
             assert!(
                 !corrected.iter().any(|arg| arg.contains("scratch")),
@@ -469,7 +469,7 @@ fn channel_miss_prints_a_shell_runnable_corrected_command() {
             );
             assert_eq!(corrected.last().unwrap(), args.last().unwrap());
             assert_eq!(
-                rimz::address::resolve_agent("@reader", Some("main"), &scope, &[&agent])
+                rimz::address::resolve_agent("@reader", Some("root"), &scope, &[&agent])
                     .unwrap()
                     .agent_id,
                 agent.agent_id

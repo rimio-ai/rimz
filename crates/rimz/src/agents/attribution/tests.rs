@@ -1971,7 +1971,12 @@ fn sent_messages_alone_are_a_contribution() {
 
 #[test]
 fn a_message_sent_under_trunks_routing_name_credits_the_trunk_member() {
-    for (suffix, credited) in [(Some("main"), 1), (None, 1), (Some("repo"), 0)] {
+    for (suffix, credited) in [
+        (Some("root"), 1),
+        (None, 1),
+        (Some("main"), 0),
+        (Some("repo"), 0),
+    ] {
         let trunk = agent(Path::new("/repo"), "trunk", "claude", 10);
         let mut sent = TranscriptEntry::new(
             at(50),

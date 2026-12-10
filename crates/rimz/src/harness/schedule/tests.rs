@@ -733,7 +733,7 @@ fn a_row_with_a_key_outside_the_row_refuses_with_the_re_add_message() {
 fn on_belongs_to_a_watch_and_refuses_on_a_command_or_signal_delivery_row() {
     for row in [
         "args=['true']\ntimeout='1m'\ncron='0 * * * *'\non='success'",
-        "wait={kind='codex', session='s', handle='@x'}\nteam='forge#main'\nsignal='deploy.done'\non='success'",
+        "wait={kind='codex', session='s', handle='@x'}\nteam='forge#root'\nsignal='deploy.done'\non='success'",
     ] {
         let entry: TaskEntry = toml::from_str(row).unwrap();
         assert_eq!(
@@ -901,7 +901,7 @@ fn a_rows_worktree_is_handed_to_its_launch_before_the_tail() {
     );
     for fields in [
         "each-worktree=true\nargs=['true']\ntimeout='1m'\ncron='0 * * * *'",
-        "wait={kind='codex', session='s', handle='@x'}\nteam='forge#main'\nsignal='deploy.done'",
+        "wait={kind='codex', session='s', handle='@x'}\nteam='forge#root'\nsignal='deploy.done'",
     ] {
         let entry: TaskEntry =
             toml::from_str(&format!("worktree='deps'\nroot='/r'\n{fields}")).unwrap();
@@ -941,7 +941,7 @@ fn overlap_is_refused_on_every_unsupported_shape_and_invalid_limit() {
             "one-shot",
         ),
         (
-            "wait={kind='claude',session='s',handle='@a'}\nteam='forge#main'\nsignal='deploy.done'",
+            "wait={kind='claude',session='s',handle='@a'}\nteam='forge#root'\nsignal='deploy.done'",
             "no run to overlap",
         ),
         (

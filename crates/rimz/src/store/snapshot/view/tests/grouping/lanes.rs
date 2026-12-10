@@ -63,9 +63,13 @@ fn group(key: impl Into<String>, ids: &[&str]) -> (String, Vec<String>) {
 }
 
 #[test]
-fn a_typed_main_at_trunk_shares_trunks_one_group() {
+fn a_typed_root_at_trunk_shares_trunks_one_group_and_main_is_separate() {
     let room = room();
-    let main = decided(&LaneRequest {
+    let root_lane = decided(&LaneRequest {
+        typed: Some("root"),
+        ..request(&room, &room.root)
+    });
+    let main_lane = decided(&LaneRequest {
         typed: Some("main"),
         ..request(&room, &room.root)
     });
@@ -75,11 +79,15 @@ fn a_typed_main_at_trunk_shares_trunks_one_group() {
         groups(
             &room,
             vec![
-                seat("stamped", main, &room.root),
-                seat("desk", plain, &room.root)
+                seat("stamped", root_lane, &room.root),
+                seat("desk", plain, &room.root),
+                seat("named", main_lane, &room.root),
             ]
         ),
-        BTreeSet::from([group(key(&room.root), &["desk", "stamped"])])
+        BTreeSet::from([
+            group(key(&room.root), &["desk", "stamped"]),
+            group("channel:main", &["named"]),
+        ])
     );
 }
 
@@ -251,12 +259,12 @@ fn an_in_place_team_names_its_lane_at_trunk_and_takes_a_worktrees_own() {
 }
 
 #[test]
-fn a_stamped_main_row_from_before_lanes_takes_no_lane_group_before_or_after_registration() {
+fn a_stamped_root_row_from_before_lanes_takes_no_lane_group_before_or_after_registration() {
     let room = room();
     let plain = decided(&request(&room, &room.root));
     let (mut old, old_pane) = seat("old", plain.clone(), &room.root);
     old.lane = None;
-    old.channel = Some("main".to_owned());
+    old.channel = Some("root".to_owned());
     old.root_lane = false;
 
     assert_eq!(
@@ -267,12 +275,12 @@ fn a_stamped_main_row_from_before_lanes_takes_no_lane_group_before_or_after_regi
                 seat("desk", plain.clone(), &room.root)
             ]
         ),
-        // The lane-less row's `main` stamp names no lane: it groups by its
+        // The lane-less row's `root` stamp names no lane: it groups by its
         // path, as a process pane there does.
         BTreeSet::from([group(key(&room.root), &["desk", "old"])])
     );
 
-    old.lane = Some(crate::worktree::own_lane(&room.root, &room.root).adopt(Some("main")));
+    old.lane = Some(crate::worktree::own_lane(&room.root, &room.root).adopt(Some("root")));
     old.project_lane();
     assert_eq!(
         groups(
@@ -284,7 +292,7 @@ fn a_stamped_main_row_from_before_lanes_takes_no_lane_group_before_or_after_regi
 }
 
 #[test]
-fn two_branches_in_trunks_own_lane_form_one_group_headed_main() {
+fn two_branches_in_trunks_own_lane_form_one_group_headed_root() {
     let room = room();
     let plain = decided(&request(&room, &room.root));
     let (feature, feature_pane) = seat("feature", plain.clone(), &room.root);
@@ -300,7 +308,7 @@ fn two_branches_in_trunks_own_lane_form_one_group_headed_main() {
             .iter()
             .map(|group| (group.key.clone(), group.label.as_str(), group.rows.len()))
             .collect::<Vec<_>>(),
-        vec![(key(&room.root), "main", 2)]
+        vec![(key(&room.root), "root", 2)]
     );
 }
 

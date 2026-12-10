@@ -1248,7 +1248,7 @@ fn doctor_audit_widens_loop_and_language_server_tables() {
     std::fs::write(
         env.rimz_home().join("loop.toml"),
         format!(
-            "[tasks.context-only]\nwait = {{ kind = 'claude', session = 's', handle = '@context' }}\nroot = '{}'\nsignal = 'ci.done'\nteam = 'forge#main'\n",
+            "[tasks.context-only]\nwait = {{ kind = 'claude', session = 's', handle = '@context' }}\nroot = '{}'\nsignal = 'ci.done'\nteam = 'forge#root'\n",
             env.project_root.display()
         ),
     )
@@ -1395,7 +1395,7 @@ fn doctor_names_loop_worktree_holds_in_json_and_normal_text() {
 fn doctor_flags_clock_tasks_without_a_scheduler() {
     let env = Env::new();
     std::fs::write(env.rimz_home().join("loop.toml"), format!(
-        "[tasks.morning]\nargs = ['true']\ntimeout = '1m'\nroot = '{}'\ncron = '* * * * *'\n[tasks.signal]\nwait = {{ kind = 'claude', session = 's', handle = '@c' }}\nroot = '{}'\nsignal = 'ci.failed'\nteam = 'forge#main'\n", env.project_root.display(), env.project_root.display()
+        "[tasks.morning]\nargs = ['true']\ntimeout = '1m'\nroot = '{}'\ncron = '* * * * *'\n[tasks.signal]\nwait = {{ kind = 'claude', session = 's', handle = '@c' }}\nroot = '{}'\nsignal = 'ci.failed'\nteam = 'forge#root'\n", env.project_root.display(), env.project_root.display()
     )).unwrap();
     let report = doctor_json(&env.rimz().args(["doctor", "--json"]).output().unwrap());
     assert_eq!(report["loop_tasks"]["timer"]["state"], "not_installed");
@@ -3436,7 +3436,7 @@ fn doctor_json_surfaces_stuck_and_failed_messages() {
     assert_eq!(stuck_rows.len(), 1, "{stuck_rows:?}");
     assert_eq!(stuck_rows[0]["message_id"], stuck_id);
     assert_eq!(stuck_rows[0]["status"], "queued");
-    assert_eq!(stuck_rows[0]["target"], "@codex#main");
+    assert_eq!(stuck_rows[0]["target"], "@codex#root");
     assert!(
         stuck_rows[0]["problem"]
             .as_str()

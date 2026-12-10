@@ -402,7 +402,7 @@ fn message_target_keeps_single_sigil() {
     );
     let message = MessageListRow::from_record(message);
     let agents = rimz::address::addressable_agents(&snapshot);
-    assert_eq!(message_target(&message, &agents), "@coder#main");
+    assert_eq!(message_target(&message, &agents), "@coder#root");
 }
 
 #[test]
@@ -507,17 +507,21 @@ fn scoped_handle_drops_matching_lane_suffix() {
         "@coder#ops"
     );
     assert_eq!(scoped_handle("you".to_owned(), Some("project")), "you");
-    // Trunk's lane is `main` alone: the project directory's name is another lane.
+    // Trunk's lane is `root` alone: `main` and the project directory's name are other lanes.
     assert_eq!(
-        scoped_handle("@coder#main".to_owned(), Some("project")),
-        "@coder#main"
+        scoped_handle("@coder#root".to_owned(), Some("project")),
+        "@coder#root"
     );
     assert_eq!(
-        scoped_handle("@coder#main".to_owned(), Some("main")),
+        scoped_handle("@coder#root".to_owned(), Some("root")),
         "@coder"
     );
     assert_eq!(
-        scoped_handle("@coder#project".to_owned(), Some("main")),
+        scoped_handle("@coder#root".to_owned(), Some("main")),
+        "@coder#root"
+    );
+    assert_eq!(
+        scoped_handle("@coder#project".to_owned(), Some("root")),
         "@coder#project"
     );
     assert_eq!(
@@ -561,10 +565,10 @@ fn message_digest_groups_all_lanes_once_by_latest_activity() {
 }
 
 #[test]
-fn lane_scopes_hold_no_lane_less_record_and_root_holds_main_alone() {
+fn lane_scopes_hold_no_lane_less_record_and_root_holds_trunk_alone() {
     let lane = |name: &str| Some(rimz::ids::LaneName::dashed(name));
     assert!(LaneScope::Root.contains_channel(lane(rimz::ids::LaneName::TRUNK).as_ref()));
-    for channel in [None, lane("project"), lane("docs")] {
+    for channel in [None, lane("main"), lane("project"), lane("docs")] {
         assert!(
             !LaneScope::Root.contains_channel(channel.as_ref()),
             "{channel:?}"
@@ -578,14 +582,14 @@ fn lane_scopes_hold_no_lane_less_record_and_root_holds_main_alone() {
 fn all_digest_drops_lane_less_records_and_keeps_trunks_old_spelling_apart() {
     let output = render_digest(
         vec![
-            message_row("root", Some("main"), "root text"),
+            message_row("root", Some("root"), "root text"),
             message_row("legacy", None, "legacy text"),
             message_row("basename", Some("project"), "basename text"),
         ],
         LaneScope::All,
         None,
     );
-    assert_eq!(output.matches("#main").count(), 1, "{output}");
+    assert_eq!(output.matches("#root").count(), 1, "{output}");
     assert_eq!(output.matches("#project").count(), 1, "{output}");
     assert!(!output.contains("legacy text"), "{output}");
     assert!(output.find("root text").unwrap() < output.find("#project").unwrap());
@@ -597,13 +601,13 @@ fn message_digest_scopes_handles_by_row_lane() {
         vec![
             message_row_with_sender(
                 "sess-same",
-                Some("main"),
+                Some("root"),
                 "own lane",
-                agent_sender("planner", Some("main")),
+                agent_sender("planner", Some("root")),
             ),
             message_row_with_sender(
                 "sess-cross",
-                Some("main"),
+                Some("root"),
                 "cross lane",
                 agent_sender("reviewer", Some("docs")),
             ),
@@ -613,7 +617,7 @@ fn message_digest_scopes_handles_by_row_lane() {
     );
 
     assert!(output.contains("@planner"));
-    assert!(!output.contains("@planner#main"));
+    assert!(!output.contains("@planner#root"));
     assert!(output.contains("@reviewer#docs"));
 }
 
@@ -671,9 +675,12 @@ fn message_digest_empty_state_describes_scope_and_status() {
     assert!(all.contains("no messages"));
     assert!(!all.contains("shows every channel"));
 
-    let main = render_digest(Vec::new(), LaneScope::Root, None);
-    assert!(main.contains("no messages in #main"));
-    assert!(main.contains("rimz message list --all shows every channel"));
+    let root = render_digest(Vec::new(), LaneScope::Root, None);
+    assert!(root.contains("no messages in #root"), "{root}");
+    assert!(
+        root.contains("rimz message list --all shows every channel"),
+        "{root}"
+    );
 
     let named = render_digest(
         Vec::new(),
@@ -725,18 +732,18 @@ fn other_lanes_line_counts_only_queued_as_undelivered() {
     assert_eq!(
         other_lanes_line(&[claimed.clone(), queued], &LaneScope::Root, false).as_deref(),
         Some(
-            "no messages in #main. 2 in 1 other lane, 1 not yet delivered — rimz message list --all --status queued"
+            "no messages in #root. 2 in 1 other lane, 1 not yet delivered — rimz message list --all --status queued"
         )
     );
     assert_eq!(
         other_lanes_line(&[claimed], &LaneScope::Root, false).as_deref(),
-        Some("no messages in #main. 1 in 1 other lane — rimz message list --all")
+        Some("no messages in #root. 1 in 1 other lane — rimz message list --all")
     );
     assert_eq!(
         other_lanes_line(
             &[
                 message_row("legacy", None, "legacy root"),
-                message_row("current", Some("main"), "current root"),
+                message_row("current", Some("root"), "current root"),
                 message_row("basename", Some("project"), "basename root"),
             ],
             &LaneScope::Named(rimz::ids::LaneName::dashed("ops")),

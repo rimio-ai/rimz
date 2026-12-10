@@ -458,7 +458,7 @@ fn a_sessionless_wired_pane_is_addressed_in_its_checkouts_own_lane() {
         &rimz::worktree::worktree_path(&env.project_root, &Default::default(), "auth").unwrap(),
     );
 
-    for (dir, lane) in [(&worktree, "auth"), (&env.project_root, "main")] {
+    for (dir, lane) in [(&worktree, "auth"), (&env.project_root, "root")] {
         let mut pane = agent_pane(&env, "claude");
         pane.cwd = Some(dir.display().to_string());
         let own = rimz::worktree::own_lane(&env.project_root, dir);

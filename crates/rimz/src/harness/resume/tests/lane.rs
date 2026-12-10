@@ -25,7 +25,7 @@ fn empty_dir_lane_resume_keeps_missing_process_cwd() {
     closed.checkout = Some("/repo".into());
     set_trunk(&mut closed);
     let action = LaneCase::new(
-        LaneResumeSelector::Scope("#main".into()),
+        LaneResumeSelector::Scope("#root".into()),
         std::slice::from_ref(&closed),
     )
     .current_root("/repo")
@@ -58,7 +58,7 @@ fn mixed_lane_resume_uses_checkout_for_tab_and_each_panes_recorded_cwd() {
     let mut ordinary = agent("claude", "coder", "/repo", 10);
     set_trunk(&mut ordinary);
     let agents = [empty, ordinary];
-    let action = LaneCase::new(LaneResumeSelector::Scope("#main".into()), &agents)
+    let action = LaneCase::new(LaneResumeSelector::Scope("#root".into()), &agents)
         .current_root("/repo")
         .run()
         .unwrap();
@@ -318,7 +318,7 @@ fn fresh_lane_relaunch_specs_are_distinct_and_preserve_place() {
         let selector = LaneResumeSelector::Scope(channel.map_or_else(
             || {
                 if path == "/repo" {
-                    "#main".to_owned()
+                    "#root".to_owned()
                 } else {
                     "#lane".to_owned()
                 }
@@ -733,7 +733,7 @@ fn a_split_pane_pins_the_lanes_pin_name_and_prints_its_routing_name() {
             "#feat",
             Some("feat"),
         ),
-        (LaneHome::Trunk, "/repo", "#main", None),
+        (LaneHome::Trunk, "/repo", "#root", None),
     ] {
         let agents = [
             agent_on_pane("claude", "live", path, 1, "live-pane"),

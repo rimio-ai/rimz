@@ -492,7 +492,7 @@ fn read_published_snapshot_folds_caches_without_forking() {
         Some("main"),
         "the ≡/✓ markers name the branch, so origin/ strips for display",
     );
-    assert_eq!(group.label, "main", "trunk's own lane keeps its label");
+    assert_eq!(group.label, "root", "trunk's own lane keeps its label");
     assert_eq!(group.branch.as_deref(), Some("feat"));
     assert_eq!(group.clean, Some(false), "the status verdict projects too");
     assert_eq!(group.landed, Some(false), "the landed verdict projects too");

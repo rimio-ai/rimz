@@ -744,7 +744,7 @@ fn message_header_parser_rejects_near_misses() {
         "Type: SIGNAL_EXTRA\nFrom: @coder\nContent:\nship it",
         "Type: FUTURE_NOTICE\nFrom: @coder\nContent:\nship it",
         "Type: FUTURE_NOTICE\nFrom: @rimz (system)\nContent:\nship it",
-        "Type: FUTURE_NOTICE\nFrom: @rimz#main\nContent:\nship it",
+        "Type: FUTURE_NOTICE\nFrom: @rimz#root\nContent:\nship it",
         "Type: signal_extra\nFrom: @rimz\nContent:\nship it",
         "Type: Wait\nFrom: @rimz\nContent:\nship it",
         "Type: _NOTICE\nFrom: @rimz\nContent:\nship it",
@@ -1200,7 +1200,7 @@ fn message_record_round_trips_current_schema_and_reads_legacy_defaults() {
         name: Some("lucid-atlas".to_owned()),
         profile: Some("planner".to_owned()),
         role: Some("coder".to_owned()),
-        channel: Some(crate::ids::LaneName::dashed("main")),
+        channel: Some(crate::ids::LaneName::dashed("root")),
     })
     .with_in_reply_to(vec![message_id(7), message_id(8)])
     .with_automated(true)

@@ -3307,8 +3307,8 @@ fn molt_at_chain_cap_keeps_handle_generation_note_and_launcher_beside_the_caller
             assert_planner_kept_what_it_was_owed(&env);
             assert_eq!(
                 String::from_utf8_lossy(&output.stdout),
-                "molted @planner#main into a fresh session beside this one; this session \
-                 closes when this turn ends\nnext: rimz agents show @planner#main\n"
+                "molted @planner#root into a fresh session beside this one; this session \
+                 closes when this turn ends\nnext: rimz agents show @planner#root\n"
             );
             // The replaced session's turn end hands its close to the helper, which closes
             // its pane and withdraws the booking.
@@ -4502,7 +4502,7 @@ fn live_rimz(env: &Env) -> std::process::Command {
 
 #[cfg(unix)]
 #[test]
-fn user_shell_subagents_list_names_root_children_main_in_text_and_json() {
+fn user_shell_subagents_list_names_root_children_root_in_text_and_json() {
     let env = Env::new();
     env.record(&env.project_root);
     let workspace = env.resolve_workspace(&env.project_root);
@@ -4556,7 +4556,7 @@ fn user_shell_subagents_list_names_root_children_main_in_text_and_json() {
         .unwrap();
     assert_eq!(
         child.split_whitespace().take(4).collect::<Vec<_>>(),
-        ["@swift-otter", "-", "@planner", "main"],
+        ["@swift-otter", "-", "@planner", "root"],
         "{text}"
     );
     let minted = text
@@ -4574,7 +4574,7 @@ fn user_shell_subagents_list_names_root_children_main_in_text_and_json() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     let rows: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(rows[0]["channel"], "main");
+    assert_eq!(rows[0]["channel"], "root");
     assert!(rows[0].get("lane_label").is_none());
 }
 

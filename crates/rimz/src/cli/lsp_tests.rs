@@ -16,7 +16,7 @@ fn checkout_labels_use_room_identity_and_linked_metadata_only() {
         format!("gitdir: {}\n", admin.display()),
     )
     .unwrap();
-    assert_eq!(checkout_label(&project, &project), "#main");
+    assert_eq!(checkout_label(&project, &project), "#root");
     assert_eq!(checkout_label(&linked, &project), "#check-kinds");
     let marker = rimz::worktree::WorktreeMarker {
         loop_fire: None,

@@ -361,7 +361,7 @@ fn plugin_without_turn_start_refuses_live_send_and_is_skipped_in_fanout() {
     assert!(fanout.status.success(), "broadcast failed: {fanout:?}");
     assert_eq!(
         stderr.trim(),
-        format!("warning: not sent to @quiet#main: {expected}")
+        format!("warning: not sent to @quiet#root: {expected}")
     );
     let (live, history) = env.store().list_messages_and_history().unwrap();
     let receivers = live
@@ -507,8 +507,8 @@ fn fanout_skips_parked_plugin_without_turn_end_including_duplicate_login() {
     assert_eq!(
         warning_lines,
         [
-            format!("warning: not sent to @start-a#main: {expected_reason}"),
-            format!("warning: not sent to @start-b#main: {expected_reason}"),
+            format!("warning: not sent to @start-a#root: {expected_reason}"),
+            format!("warning: not sent to @start-b#root: {expected_reason}"),
         ],
         "unexpected warnings: stdout={stdout} stderr={stderr}"
     );
@@ -517,7 +517,7 @@ fn fanout_skips_parked_plugin_without_turn_end_including_duplicate_login() {
         "refusal must not suggest hooks install: {stderr}"
     );
     assert!(
-        stdout.contains("queued for @coder#main") && stdout.contains("queued for @trio#main"),
+        stdout.contains("queued for @coder#root") && stdout.contains("queued for @trio#root"),
         "expected queued receipts for both ready targets: stdout={stdout} stderr={stderr}"
     );
     let (live, history) = env.store().list_messages_and_history().unwrap();
@@ -628,12 +628,12 @@ fn fanout_skips_parked_target_with_unknown_login_on_selector_fanout() {
     );
     assert_eq!(
         stderr.trim(),
-        format!("warning: not sent to @bad#main: {expected_reason}"),
+        format!("warning: not sent to @bad#root: {expected_reason}"),
         "unexpected stderr: stdout={stdout} stderr={stderr}"
     );
     assert!(
-        stdout.contains("queued for @ok#main"),
-        "expected queued receipt for @ok#main: stdout={stdout} stderr={stderr}"
+        stdout.contains("queued for @ok#root"),
+        "expected queued receipt for @ok#root: stdout={stdout} stderr={stderr}"
     );
     let (live, history) = env.store().list_messages_and_history().unwrap();
     let summary = live
@@ -713,8 +713,8 @@ fn fanout_skips_sessionless_pane_when_parked_or_write_fails() {
         "unexpected stderr: stdout={stdout} stderr={stderr}"
     );
     assert!(
-        stdout.contains("queued for @coder#main"),
-        "expected queued receipt for @coder#main: stdout={stdout} stderr={stderr}"
+        stdout.contains("queued for @coder#root"),
+        "expected queued receipt for @coder#root: stdout={stdout} stderr={stderr}"
     );
     let (live, history) = env.store().list_messages_and_history().unwrap();
     let receivers = live
@@ -788,8 +788,8 @@ fn fanout_skips_sessionless_pane_when_parked_or_write_fails() {
         "expected sessionless write warning: stdout={stdout} stderr={stderr}"
     );
     assert!(
-        stdout.contains("queued for @coder#main"),
-        "expected queued receipt for @coder#main: stdout={stdout} stderr={stderr}"
+        stdout.contains("queued for @coder#root"),
+        "expected queued receipt for @coder#root: stdout={stdout} stderr={stderr}"
     );
     let (live, history) = write_env.store().list_messages_and_history().unwrap();
     let all_records = live.into_iter().chain(history).collect::<Vec<_>>();
@@ -914,13 +914,13 @@ fn selection_reports_parked_preflight_miss_and_exits_one() {
     assert!(
         stdout
             .lines()
-            .any(|line| line == format!("error @start#main: {expected_reason}")),
+            .any(|line| line == format!("error @start#root: {expected_reason}")),
         "expected per-target error line on stdout: stdout={stdout} stderr={stderr}"
     );
     assert!(
         stdout
             .lines()
-            .any(|line| line.starts_with("queued for @coder#main")),
+            .any(|line| line.starts_with("queued for @coder#root")),
         "expected queued receipt on stdout: stdout={stdout} stderr={stderr}"
     );
     let (live, history) = env.store().list_messages_and_history().unwrap();
@@ -963,7 +963,7 @@ fn selection_reports_parked_preflight_miss_and_exits_one() {
     );
     assert_eq!(
         single_stdout.trim(),
-        format!("error @start#main: {expected_reason}"),
+        format!("error @start#root: {expected_reason}"),
         "expected per-target error line on stdout: stdout={single_stdout} stderr={single_stderr}"
     );
     let (live, history) = env.store().list_messages_and_history().unwrap();
@@ -2459,7 +2459,7 @@ fn message_list_empty_lane_counts_other_visible_rows() {
     let output = run_success(env.rimz().args(["message", "list"]), "empty lane");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
-        "no messages in #main. 2 in 2 other lanes, 2 not yet delivered — rimz message list --all --status queued"
+        "no messages in #root. 2 in 2 other lanes, 2 not yet delivered — rimz message list --all --status queued"
     );
     let output = run_success(
         env.rimz().args(["message", "list", "--system"]),
@@ -2467,7 +2467,7 @@ fn message_list_empty_lane_counts_other_visible_rows() {
     );
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
-        "no messages in #main. 3 in 2 other lanes, 3 not yet delivered — rimz message list --all --status queued"
+        "no messages in #root. 3 in 2 other lanes, 3 not yet delivered — rimz message list --all --status queued"
     );
     let output = run_success(
         env.rimz().args(["message", "list", "--status", "queued"]),
@@ -2475,7 +2475,7 @@ fn message_list_empty_lane_counts_other_visible_rows() {
     );
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
-        "no queued messages in #main — rimz message list --all shows every channel"
+        "no queued messages in #root — rimz message list --all shows every channel"
     );
     let output = run_success(
         env.rimz()
@@ -2498,7 +2498,7 @@ fn message_list_empty_lane_counts_delivered_rows_without_queue_hint() {
     let output = run_success(env.rimz().args(["message", "list"]), "empty lane");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
-        "no messages in #main. 1 in 1 other lane — rimz message list --all"
+        "no messages in #root. 1 in 1 other lane — rimz message list --all"
     );
 }
 
@@ -2559,7 +2559,7 @@ fn message_list_inline_channel_matches_flag_and_all_keeps_other_rows() {
     env.record(&env.project_root);
     register_running_agent(&env, "sess-docs", "docs", &[]);
     let docs = seed_channel_message(&env, 1, 100, Some("docs"), "docs text");
-    let main = seed_channel_message(&env, 2, 200, Some("main"), "main text");
+    let root = seed_channel_message(&env, 2, 200, Some("root"), "root text");
     let inline = list_message_ids(&env, &["message", "list", "@claude#docs", "--json"], None);
     assert_eq!(inline, vec![docs.clone()]);
     assert_eq!(
@@ -2576,7 +2576,7 @@ fn message_list_inline_channel_matches_flag_and_all_keeps_other_rows() {
             &["message", "list", "--all", "@claude#docs", "--json"],
             None
         ),
-        vec![main, docs]
+        vec![root, docs]
     );
     let mismatch = env
         .rimz()
@@ -2592,7 +2592,7 @@ fn message_list_scopes_orders_and_limits_records() {
     let env = Env::new();
     env.record(&env.project_root);
     register_running_agent(&env, "sess-docs", "docs", &[]);
-    let main = seed_channel_message(&env, 1, 100, Some("main"), "main task");
+    let root = seed_channel_message(&env, 1, 100, Some("root"), "root task");
     let archived_docs = seed_channel_message(&env, 2, 200, Some("docs"), "old docs task");
     env.store()
         .archive_channel_messages(
@@ -2607,7 +2607,7 @@ fn message_list_scopes_orders_and_limits_records() {
 
     assert_eq!(
         list_message_ids(&env, &["message", "list", "--json"], None),
-        vec![main.clone()]
+        vec![root.clone()]
     );
     assert_eq!(
         list_message_ids(&env, &["message", "list", "--json"], Some("docs")),
@@ -2643,7 +2643,7 @@ fn message_list_scopes_orders_and_limits_records() {
             &["message", "list", "--all", "--limit", "0", "--json"],
             None
         ),
-        vec![ops, docs_forge, docs, archived_docs, main]
+        vec![ops, docs_forge, docs, archived_docs, root]
     );
 
     let digest = run_success(env.rimz().args(["message"]), "bare message list");
@@ -2656,7 +2656,7 @@ fn message_list_root_address_correction_lists_the_agents_rows() {
 }
 
 #[test]
-fn message_list_main_alone_scopes_to_trunks_records() {
+fn message_list_root_alone_scopes_to_trunks_records() {
     let env = Env::new();
     env.record(&env.project_root);
     env.install_agent_hooks("claude");
@@ -2671,11 +2671,24 @@ fn message_list_main_alone_scopes_to_trunks_records() {
             observation.agent_pid = Some(env.agent_owner_pid());
         },
     );
-    let current = queue_add(&env, "@reader#main", "root message");
-    let named = seed_channel_message(&env, 1, 100, Some("main"), "named main message");
+    let current = queue_add(&env, "@reader#root", "root message");
+    let named = seed_channel_message(&env, 1, 100, Some("root"), "named root message");
+    let named_main = seed_channel_message(&env, 2, 200, Some("main"), "named main message");
+    assert_eq!(
+        list_message_ids(&env, &["message", "list", "--json"], Some("root")),
+        [current.clone(), named.clone()]
+    );
+    assert_eq!(
+        list_message_ids(
+            &env,
+            &["message", "list", "--channel", "root", "--json"],
+            None
+        ),
+        [current.clone(), named.clone()]
+    );
     assert_eq!(
         list_message_ids(&env, &["message", "list", "--json"], Some("main")),
-        [current.clone(), named.clone()]
+        std::slice::from_ref(&named_main)
     );
     assert_eq!(
         list_message_ids(
@@ -2683,7 +2696,7 @@ fn message_list_main_alone_scopes_to_trunks_records() {
             &["message", "list", "--channel", "main", "--json"],
             None
         ),
-        [current.clone(), named.clone()]
+        [named_main]
     );
     // Neither trunk's old spelling nor its path names trunk.
     for channel in ["project", env.project_root.to_str().unwrap()] {
@@ -2701,7 +2714,7 @@ fn message_list_main_alone_scopes_to_trunks_records() {
         .unwrap();
     assert_eq!(
         root.channel.as_ref().map(rimz::ids::LaneName::as_str),
-        Some("main")
+        Some("root")
     );
     let miss = env
         .rimz()
@@ -2711,13 +2724,13 @@ fn message_list_main_alone_scopes_to_trunks_records() {
     assert_eq!(miss.status.code(), Some(1));
     assert_eq!(
         String::from_utf8_lossy(&miss.stderr).trim(),
-        "error: no channel #missing\n  known channels: main"
+        "error: no channel #missing\n  known channels: main, root"
     );
 }
 
 #[test]
-fn message_clear_main_cancels_trunks_records_and_no_old_alias_does() {
-    for scope in ["main", "project", "path", "caller"] {
+fn message_clear_root_cancels_trunks_records_and_no_old_alias_does() {
+    for scope in ["root", "main", "project", "path", "caller"] {
         let env = Env::new();
         env.record(&env.project_root);
         env.install_agent_hooks("claude");
@@ -2732,10 +2745,11 @@ fn message_clear_main_cancels_trunks_records_and_no_old_alias_does() {
                 observation.agent_pid = Some(env.agent_owner_pid());
             },
         );
-        queue_add(&env, "@reader#main", "root message");
+        queue_add(&env, "@reader#root", "root message");
         seed_channel_message(&env, 1, 100, None, "legacy root message");
-        seed_channel_message(&env, 2, 200, Some("main"), "named main message");
-        seed_channel_message(&env, 3, 300, Some("feature"), "other message");
+        seed_channel_message(&env, 2, 200, Some("root"), "named root message");
+        seed_channel_message(&env, 3, 300, Some("main"), "named main message");
+        seed_channel_message(&env, 4, 400, Some("feature"), "other message");
         let mut command = env.rimz();
         command.args(["message", "clear"]);
         match scope {
@@ -2755,10 +2769,10 @@ fn message_clear_main_cancels_trunks_records_and_no_old_alias_does() {
             // Neither trunk's old spelling nor its path names trunk now.
             command.output().unwrap();
             let rows = env.store().list_messages().unwrap();
-            assert_eq!(rows.len(), 4, "{scope}: {rows:?}");
+            assert_eq!(rows.len(), 5, "{scope}: {rows:?}");
             continue;
         }
-        let output = run_success(&mut command, "clear root lane");
+        let output = run_success(&mut command, "clear lane");
         // A record with no lane is in no lane, trunk's included.
         let mut rows = env
             .store()
@@ -2768,8 +2782,33 @@ fn message_clear_main_cancels_trunks_records_and_no_old_alias_does() {
             .map(|row| row.text)
             .collect::<Vec<_>>();
         rows.sort();
-        assert_eq!(rows, ["legacy root message", "other message"], "{scope}");
-        assert!(String::from_utf8_lossy(&output.stdout).contains("in #main"));
+        if scope == "main" {
+            assert_eq!(
+                rows,
+                [
+                    "legacy root message",
+                    "named root message",
+                    "other message",
+                    "root message",
+                ],
+                "{scope}"
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("in #main"));
+            let history = env.store().list_message_history().unwrap();
+            assert_eq!(history.len(), 1);
+            assert!(
+                history
+                    .iter()
+                    .all(|row| row.status == MessageStatus::Canceled)
+            );
+            continue;
+        }
+        assert_eq!(
+            rows,
+            ["legacy root message", "named main message", "other message"],
+            "{scope}"
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("in #root"));
         let history = env.store().list_message_history().unwrap();
         assert_eq!(history.len(), 2);
         assert!(
@@ -2801,7 +2840,7 @@ fn message_list_root_correction_case(flag: bool) {
         },
     );
     let legacy = seed_channel_message(&env, 1, 100, None, "legacy root message");
-    let current = queue_add(&env, "@reader#main", "current root message");
+    let current = queue_add(&env, "@reader#root", "current root message");
     let mut command = env.rimz();
     command
         .env(rimz::workspace::ENV_CHANNEL, "scratch")
@@ -2836,11 +2875,11 @@ fn message_list_root_correction_case(flag: bool) {
     let digest = run_success(
         env.rimz()
             .env(rimz::workspace::ENV_CHANNEL, "scratch")
-            .args(["message", "list", "@reader#main", "--status", "archived"]),
+            .args(["message", "list", "@reader#root", "--status", "archived"]),
         "empty root inbox",
     );
     let text = String::from_utf8_lossy(&digest.stdout);
-    assert!(text.contains("no archived messages in #main"), "{text}");
+    assert!(text.contains("no archived messages in #root"), "{text}");
 }
 
 #[test]
@@ -3394,7 +3433,7 @@ fn receiver_end_archives_open_messages() {
         .expect("child archived event");
     assert_eq!(
         archived.params_value()["reason"],
-        "receiver ended; rimz message @otter#main resumes it"
+        "receiver ended; rimz message @otter#root resumes it"
     );
 }
 
@@ -3902,7 +3941,7 @@ fn assert_sweep_registration_wait(ends_again: bool) {
         );
         assert_eq!(
             live.last_error.as_deref(),
-            Some("receiver ended; rimz message @otter#main resumes it")
+            Some("receiver ended; rimz message @otter#root resumes it")
         );
         assert!(store.list_pending_messages().unwrap().is_empty());
         return;
@@ -3924,7 +3963,7 @@ fn assert_sweep_registration_wait(ends_again: bool) {
     );
     let shown = String::from_utf8_lossy(&shown.stdout);
     assert!(
-        shown.contains("waiting for @otter#main's resumed provider to start a session"),
+        shown.contains("waiting for @otter#root's resumed provider to start a session"),
         "{shown}"
     );
     assert!(shown.contains(&deadline.to_string()), "{shown}");
@@ -4584,7 +4623,7 @@ fn resume_prompt_sender(agent_caller: bool) -> MessageSender {
         "sweep after registration, without Stop",
     );
     let delivered = if agent_caller {
-        "Type: AGENT_MESSAGE\nFrom: @planner#main (claude)\nContent:\nsay hi".to_owned()
+        "Type: AGENT_MESSAGE\nFrom: @planner#root (claude)\nContent:\nsay hi".to_owned()
     } else {
         user_message("say hi")
     };
@@ -5823,7 +5862,7 @@ fn idle_stop_holds_while_a_message_is_owed_then_stops_without_canceling_the_run(
                 true,
                 format!(
                     "{} has no pending idle stop\n",
-                    named(&env, "provider-session", "@claude#main")
+                    named(&env, "provider-session", "@claude#root")
                 )
             )
         );
@@ -5833,7 +5872,7 @@ fn idle_stop_holds_while_a_message_is_owed_then_stops_without_canceling_the_run(
                 true,
                 format!(
                     "stop booked: {} closes after 3m idle, once nothing holds it. A prompt from the user withdraws it.\n",
-                    named(&env, "provider-session", "@claude#main")
+                    named(&env, "provider-session", "@claude#root")
                 )
             )
         );
@@ -5855,7 +5894,7 @@ fn idle_stop_holds_while_a_message_is_owed_then_stops_without_canceling_the_run(
                 true,
                 format!(
                     "stop booked: {} closes after 0s idle (replaces the pending 3m request), once nothing holds it. A prompt from the user withdraws it.\n",
-                    named(&env, "provider-session", "@claude#main")
+                    named(&env, "provider-session", "@claude#root")
                 )
             )
         );
@@ -6006,7 +6045,7 @@ fn idle_stop_holds_while_a_message_is_owed_then_stops_without_canceling_the_run(
                         format!(
                             "stop booked: {} closes after 0s idle (replaces the pending 0s \
                              request), once nothing holds it. A prompt from the user withdraws it.",
-                            named(&env, "provider-session", "@claude#main")
+                            named(&env, "provider-session", "@claude#root")
                         )
                         .as_str()
                     ),
@@ -6079,7 +6118,7 @@ fn idle_stop_holds_while_a_message_is_owed_then_stops_without_canceling_the_run(
                     true,
                     format!(
                         "withdrew the pending idle stop for {}\n",
-                        named(&env, "provider-session", "@claude#main")
+                        named(&env, "provider-session", "@claude#root")
                     )
                 )
             );
@@ -7055,7 +7094,7 @@ fn stop_terms_a_process_that_outlives_its_closed_pane() {
     let text = String::from_utf8_lossy(&stop.stderr);
     assert!(
         text.contains(&format!(
-            "@claude#main (@ignores) was not stopped: @claude#main: its process {pid} is \
+            "@claude#root (@ignores) was not stopped: @claude#root: its process {pid} is \
              still running \
              after RimZ sent it SIGTERM"
         )),
@@ -7360,7 +7399,7 @@ fn stop_of_an_unknown_process_succeeds_only_once_its_end_is_recorded() {
     let text = String::from_utf8_lossy(&stop.stderr);
     assert!(
         text.contains(
-            "@claude#main (@silent) was not stopped: @claude#main: RimZ could not \
+            "@claude#root (@silent) was not stopped: @claude#root: RimZ could not \
              confirm its process is gone; the stop succeeds once the agent's end is recorded"
         ),
         "{text}"
@@ -7503,7 +7542,7 @@ exec "$RIMZ_TEST_TRACE" "$@"
         let text = String::from_utf8_lossy(&stop.stderr);
         assert!(
             text.contains(
-                "@claude#main (@unread) was not stopped: @claude#main: the multiplexer \
+                "@claude#root (@unread) was not stopped: @claude#root: the multiplexer \
                  could not be read: "
             ),
             "{text}"
@@ -7740,10 +7779,10 @@ fn stop_reports_a_pane_left_open_and_a_child_that_failed() {
 
     let (ok, text) = stop(&["@parent"], true);
     assert!(!ok, "{text}");
-    assert!(text.contains("@parent#main was not stopped: "), "{text}");
+    assert!(text.contains("@parent#root was not stopped: "), "{text}");
     assert!(
         text.contains(
-            "@parent#main: a pane still hosts it: zellij:terminal_3; closing it failed: "
+            "@parent#root: a pane still hosts it: zellij:terminal_3; closing it failed: "
         ),
         "{text}"
     );
@@ -7764,7 +7803,7 @@ fn stop_reports_a_pane_left_open_and_a_child_that_failed() {
 
     let (ok, text) = stop(&["@parent"], false);
     assert!(!ok, "{text}");
-    assert!(text.contains("@parent#main stopped, but: "), "{text}");
+    assert!(text.contains("@parent#root stopped, but: "), "{text}");
     assert!(
         text.contains("@child") && text.contains("RimZ could not confirm its process is gone"),
         "{text}"
@@ -7863,7 +7902,7 @@ fn stop_counts_a_failed_close_of_an_agent_that_ends_with_its_owner_as_stopped() 
     let text = String::from_utf8_lossy(&output.stderr);
     assert!(
         text.contains(
-            "@claude#main (@lingering) was not stopped: @claude#main: a pane still hosts it: \
+            "@claude#root (@lingering) was not stopped: @claude#root: a pane still hosts it: \
              zellij:terminal_4"
         ),
         "{text}"
@@ -8003,7 +8042,7 @@ fn a_subagent_that_survives_its_stop_stays_unended_for_its_parents_stop() {
         .unwrap();
     assert!(!stop.status.success(), "{stop:?}");
     let text = String::from_utf8_lossy(&stop.stderr);
-    assert!(text.contains("@parent#main stopped, but: @child"), "{text}");
+    assert!(text.contains("@parent#root stopped, but: @child"), "{text}");
     assert!(
         text.contains(&format!(
             "RimZ found no pane for it in this room and did not signal its process {child_pid}"
@@ -8066,12 +8105,12 @@ esac
         let text = String::from_utf8_lossy(&stop.stderr);
         let expected = if gone {
             format!(
-                "@claude#main (@orphaned) was not stopped: @claude#main: RimZ found \
+                "@claude#root (@orphaned) was not stopped: @claude#root: RimZ found \
                  no pane for it in this room and did not signal its process {pid}, which is still \
                  running"
             )
         } else {
-            "@claude#main (@orphaned) was not stopped: @claude#main: the multiplexer \
+            "@claude#root (@orphaned) was not stopped: @claude#root: the multiplexer \
              could not be read: "
                 .to_owned()
         };
@@ -10882,7 +10921,7 @@ fn assert_parent_follow_up_case(
         std::thread::sleep(Duration::from_millis(10));
     }
     let submitted = if foreign_repo.is_some() {
-        "Type: AGENT_MESSAGE\nFrom: @claude#main\nContent:\nfollow up"
+        "Type: AGENT_MESSAGE\nFrom: @claude#root\nContent:\nfollow up"
     } else {
         "Type: AGENT_MESSAGE\nFrom: @claude\nContent:\nfollow up"
     };
@@ -12069,7 +12108,7 @@ fn bare_resumed_agent_message_is_attributed_by_process_ancestry() {
     assert_eq!(message.text, "ping");
 
     let rendered = run_success(
-        env.rimz().args(["transcript", "#main"]),
+        env.rimz().args(["transcript", "#root"]),
         "receiver transcript",
     );
     let rendered = String::from_utf8_lossy(&rendered.stdout);
@@ -15895,7 +15934,7 @@ fn queue_deliver_folds_provisional_message_to_registered_card_name() {
 }
 
 #[test]
-fn queued_delivery_labels_an_ended_root_sender_main() {
+fn queued_delivery_labels_an_ended_root_sender_root() {
     let env = Env::new();
     env.record(&env.project_root);
     env.install_agent_hooks("claude");
@@ -15987,7 +16026,7 @@ fn queued_delivery_labels_an_ended_root_sender_main() {
     assert_eq!(sent.status, MessageStatus::Sent, "{sent:?}");
     assert_text_then_enter(
         &trace,
-        "Type: AGENT_MESSAGE\nFrom: @lucid-atlas#main (codex)\nContent:\nhandoff",
+        "Type: AGENT_MESSAGE\nFrom: @lucid-atlas#root (codex)\nContent:\nhandoff",
     );
 }
 
@@ -19780,7 +19819,7 @@ fn boundary_fanout_preserves_target_order_on_hook_failure() {
         );
         assert_eq!(
             stderr.trim(),
-            format!("warning: not sent to @parked#main: {expected_reason}"),
+            format!("warning: not sent to @parked#root: {expected_reason}"),
             "live_first={live_first} unexpected stderr: stdout={stdout} stderr={stderr}"
         );
         assert!(

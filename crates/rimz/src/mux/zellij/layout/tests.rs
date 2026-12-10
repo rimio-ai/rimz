@@ -751,7 +751,7 @@ fn session_layout_seeds_resumed_agents_and_focuses_working_when_empty() {
             ],
             "/proj/feature",
         ),
-        resume_tab("#main", &[&["pi", "resume", "sess-3"]], "/proj/main"),
+        resume_tab("#root", &[&["pi", "resume", "sess-3"]], "/proj/main"),
     ];
     let layout = render_session_layout(&opts, &[], &resume, None, BirthTabOrder::DaemonFirst)
         .expect("render resume layout");
@@ -770,7 +770,7 @@ fn session_layout_seeds_resumed_agents_and_focuses_working_when_empty() {
         "the freshest resumed channel leads:\n{layout}",
     );
     assert!(
-        !layout.contains(r##"tab name="#main" focus=true"##),
+        !layout.contains(r##"tab name="#root" focus=true"##),
         "only the first resumed tab is focused:\n{layout}",
     );
     assert!(
@@ -963,14 +963,14 @@ fn session_layout_focused_first_places_leading_dashboard_at_position_one_and_dae
     );
 
     // With resumed channels: focused resume[0] takes tab_id 0, dashboard sits at
-    // position 1 so one move-tab left yields [dashboard, #feature, #main, work, rimzd].
+    // position 1 so one move-tab left yields [dashboard, #feature, #root, work, rimzd].
     let resume = vec![
         resume_tab(
             "#feature",
             &[&["claude", "--resume", "s1"]],
             "/proj/feature",
         ),
-        resume_tab("#main", &[&["codex", "resume", "s2"]], "/proj/main"),
+        resume_tab("#root", &[&["codex", "resume", "s2"]], "/proj/main"),
     ];
     let resume_first =
         render_session_layout(&sidebar, &views, &resume, None, BirthTabOrder::FocusedFirst)
@@ -981,19 +981,19 @@ fn session_layout_focused_first_places_leading_dashboard_at_position_one_and_dae
     let dashboard_at = resume_first
         .find(r#"tab name="dashboard""#)
         .expect("dashboard tab");
-    let main_at = resume_first
-        .find(r##"tab name="#main""##)
-        .expect("#main tab");
+    let root_at = resume_first
+        .find(r##"tab name="#root""##)
+        .expect("#root tab");
     let work_at = resume_first.find("    tab {").expect("working tab");
     let daemons_at = resume_first
         .find(r#"tab name="rimzd""#)
         .expect("daemons tab");
     assert!(
         feature_at < dashboard_at
-            && dashboard_at < main_at
-            && main_at < work_at
+            && dashboard_at < root_at
+            && root_at < work_at
             && work_at < daemons_at,
-        "expected [#feature, dashboard, #main, work, rimzd]:\n{resume_first}",
+        "expected [#feature, dashboard, #root, work, rimzd]:\n{resume_first}",
     );
 
     // Without background views, FocusedFirst is identical to DaemonFirst.
