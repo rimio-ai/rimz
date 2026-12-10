@@ -96,7 +96,7 @@ pub const MIN_TMUX_VERSION: (u32, u32, u32) = (3, 5, 0);
 ///
 /// Reports the default socket the local backend uses; a `-S` override
 /// (test-only today) is not reflected.
-pub fn default_server_socket_path() -> PathBuf {
+fn default_server_socket_path() -> PathBuf {
     let tmpdir = crate::utils::env::var_os("TMUX_TMPDIR")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
@@ -119,12 +119,8 @@ pub fn server_log_file() -> Option<PathBuf> {
         })
 }
 
-pub(crate) fn default_server_socket_path_from(tmpdir: &Path, uid: u32) -> PathBuf {
+fn default_server_socket_path_from(tmpdir: &Path, uid: u32) -> PathBuf {
     tmpdir.join(format!("tmux-{uid}")).join("default")
-}
-
-pub(crate) fn managed_server_socket_dir_under(runtime_root: &Path) -> PathBuf {
-    crate::disk::paths::runtime_rimz_root_under(runtime_root).join("tmux")
 }
 
 /// The one RimZ-owned tmux server endpoint for this runtime domain.
@@ -150,7 +146,9 @@ pub fn managed_server_socket_path() -> PathBuf {
 /// the environment stamped into managed sessions derive from this one root, so
 /// a server's sessions can never disagree with the socket addressing them.
 pub fn managed_server_socket_path_under(runtime_root: &Path) -> PathBuf {
-    managed_server_socket_dir_under(runtime_root).join("server")
+    crate::disk::paths::runtime_rimz_root_under(runtime_root)
+        .join("tmux")
+        .join("server")
 }
 
 /// A RimZ session left on the user's default tmux server by a release that
@@ -458,7 +456,7 @@ impl TmuxBackend {
     /// Birth is the one entry point that needs the socket directory, so it owns
     /// the precondition and reports the real reason here instead of letting
     /// tmux fail obscurely later.
-    pub(super) fn ensure_endpoint_ready(&self) -> Result<()> {
+    fn ensure_endpoint_ready(&self) -> Result<()> {
         let Some(parent) = self.socket.parent() else {
             return Ok(());
         };
@@ -491,7 +489,7 @@ impl TmuxBackend {
     /// Reading the birth pane back tests placement directly and portably:
     /// inspecting the daemon's live cwd is unavailable on some hosts and only a
     /// proxy for what actually matters.
-    pub(super) fn verify_birth_cwd(&self, session: &str, requested: &Path) -> Result<()> {
+    fn verify_birth_cwd(&self, session: &str, requested: &Path) -> Result<()> {
         self.verify_birth_cwd_within(session, requested, BIRTH_CWD_POLL_TIMEOUT)
     }
 
@@ -594,7 +592,7 @@ impl TmuxBackend {
         Ok(output)
     }
 
-    pub(super) fn batch_spec(&self, commands: &[Vec<String>]) -> CommandSpec {
+    fn batch_spec(&self, commands: &[Vec<String>]) -> CommandSpec {
         let mut spec = self.cmd();
         for (index, command) in commands.iter().enumerate() {
             if index > 0 {
@@ -606,7 +604,7 @@ impl TmuxBackend {
     }
 
     /// The session's first window index (`base-index`, default 0).
-    pub(super) fn base_index(&self) -> String {
+    fn base_index(&self) -> String {
         self.cmd()
             .args(["show-options", "-gv", "base-index"])
             .run()
