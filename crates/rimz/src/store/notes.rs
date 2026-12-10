@@ -8,7 +8,7 @@ use std::{
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::disk::{atomic, paths::Class};
+use crate::disk::atomic;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Manifest {
@@ -104,7 +104,7 @@ pub(crate) fn allocate(
         },
     )
     .map_err(io::Error::other)?;
-    atomic::sync_dir(&paths.notes_run(Class::TeamNotes, &date)).map_err(io::Error::other)?;
+    atomic::sync_dir(&paths.team_notes_dir.join(&date)).map_err(io::Error::other)?;
     Ok(relative)
 }
 
@@ -139,7 +139,7 @@ fn claim_run(
     base: &str,
     mut claim: impl FnMut(&Path) -> io::Result<()>,
 ) -> io::Result<(PathBuf, PathBuf)> {
-    atomic::create_dir_all_mode(&paths.notes_run(Class::TeamNotes, date), 0o700)
+    atomic::create_dir_all_mode(&paths.team_notes_dir.join(date), 0o700)
         .map_err(io::Error::other)?;
     let mut suffix = 1;
     let mut recreated_date = false;
@@ -149,12 +149,12 @@ fn claim_run(
         } else {
             format!("{base}-{suffix}")
         });
-        let run = paths.notes_run(Class::TeamNotes, &relative);
+        let run = paths.team_notes_dir.join(&relative);
         match claim(&run) {
             Ok(()) => return Ok((relative, run)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => suffix += 1,
             Err(error) if error.kind() == io::ErrorKind::NotFound && !recreated_date => {
-                atomic::create_dir_all_mode(&paths.notes_run(Class::TeamNotes, date), 0o700)
+                atomic::create_dir_all_mode(&paths.team_notes_dir.join(date), 0o700)
                     .map_err(io::Error::other)?;
                 recreated_date = true;
             }

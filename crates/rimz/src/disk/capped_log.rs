@@ -26,7 +26,7 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Open `live` for append, trimming it first when it is at the cap. A failed
 /// trim warns and still opens.
-pub fn open(paths: &StatePaths, live: &Path) -> io::Result<File> {
+pub(crate) fn open(paths: &StatePaths, live: &Path) -> io::Result<File> {
     CappedLog::new(paths, live).open()
 }
 
