@@ -330,7 +330,7 @@ The permission mode is the setting you change per task rather than per profile: 
 | --- | --- | --- |
 | `-ask` | keep native permission prompts where supported | `--permission-mode default` |
 | `-auto` | auto-accept the provider's routine actions | `--permission-mode auto` |
-| `-auto-approve` | run Auto with delayed once-allow on eligible providers (Claude Code: native permission prompts raised in granted Auto mode after 5 minutes unless you had the pane in front of you; Manual fallback stays manual), run with the kind's Yolo transport while recording `auto-approve` on Yolo-group providers, or remap to Auto elsewhere (local-only) | `--permission-mode auto` |
+| `-auto-approve` | run Auto with delayed once-allow on eligible providers (Claude Code: native permission prompts raised in granted Auto mode after 5 minutes from the latest of open, sidebar-host observation, or on Linux last pane focus, unless pane input landed after open or off Linux a client visited while open; Manual fallback stays manual), run with the kind's Yolo transport while recording `auto-approve` on Yolo-group providers, or remap to Auto elsewhere (local-only) | `--permission-mode auto` |
 | `-plan` | start in plan mode where supported | `--permission-mode plan` |
 | `-yolo` | skip the provider's prompts entirely | `--dangerously-skip-permissions` |
 
