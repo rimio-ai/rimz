@@ -368,6 +368,7 @@ pub(crate) fn all_signals() -> Vec<LifecycleSignal> {
     ];
     for kind in [
         AskKind::Permission,
+        AskKind::DiffReview,
         AskKind::PlanApproval,
         AskKind::Question,
     ] {

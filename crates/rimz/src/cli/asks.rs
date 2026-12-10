@@ -622,4 +622,24 @@ mod tests {
         );
         assert_eq!(empty_ask_digest(false, None), "no agent is asking anything");
     }
+
+    #[test]
+    fn diff_review_renders_pane_only_and_serializes_as_diff_review_json() {
+        let mut diff_view = view("@grok", "grok", None);
+        diff_view.agent.kind = rimz::ids::AgentKind::new_unchecked("grok");
+        diff_view.detail.open.kind = AskKind::DiffReview;
+        diff_view.detail.open.detail = Some("Diff review requested".to_owned());
+        diff_view.detail.route = rimz::agents::AskRoute::Pane;
+        assert_eq!(kind_label(&diff_view.detail), "diff review");
+        assert_eq!(
+            diff_view.commands().pane_refusal("@grok").as_deref(),
+            Some("@grok's diff review can only be answered in its pane: rimz agents focus @grok")
+        );
+        assert_eq!(
+            diff_view.commands().show_footer(),
+            "answer in the pane:  rimz agents focus @grok"
+        );
+        let json = serde_json::to_value(AskJsonView::from(&diff_view)).unwrap();
+        assert_eq!(json["kind"], serde_json::json!("diff_review"));
+    }
 }

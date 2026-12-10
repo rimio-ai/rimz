@@ -179,7 +179,7 @@ Every card wears one state, and seven cover the life of a session:
 |-------|-------|---------|-----------|
 | `○` | idle | alive, nothing in flight | no |
 | `⢿` | running | working a turn, waiting on in-flight work, or running a background shell or script | no |
-| `?` | waiting | needs your answer: a permission, a plan approval, a question, a raised question over a resting card, a turn that sent no request to the model, or a current subagent waiting on you | **yes** |
+| `?` | waiting | needs your answer: a permission, a diff review, a plan approval, a question, a raised question over a resting card, a turn that sent no request to the model, or a current subagent waiting on you | **yes** |
 | `!` | failed | a manually raised alert, or the turn errored, died on a provider API error, ended on a refused tool call, or tripped one of RimZ's safety nets | **yes** |
 | `⏸` | paused | stopped mid-turn on a provider rate limit or overload, or on Claude's auto-mode safety check returning no verdict; the description quotes the reason | when it recovers |
 | `✓` | done | the turn finished cleanly and holds a result | a look, when convenient |

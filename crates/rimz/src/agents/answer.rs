@@ -227,7 +227,7 @@ impl<'a> QuestionAnswers<'a> {
 }
 
 /// Typed answer request crossing the adapter boundary, one variant per
-/// [`AskKind`].
+/// shell-answerable [`AskKind`] (excluding pane-only [`AskKind::DiffReview`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnswerRequest<'a> {
     Permission(PermissionDecision),
@@ -271,6 +271,7 @@ impl AnswerActions {
     pub(super) fn supports(&self, kind: AskKind) -> bool {
         match kind {
             AskKind::Permission => self.permission.is_some(),
+            AskKind::DiffReview => false,
             AskKind::PlanApproval => self.plan_approval.is_some(),
             AskKind::Question => self.question.is_some(),
         }
@@ -292,7 +293,7 @@ impl AnswerActions {
                 .plan_approval
                 .map(|offer| vec![offer.ask_option()])
                 .unwrap_or_default(),
-            AskKind::Question => Vec::new(),
+            AskKind::DiffReview | AskKind::Question => Vec::new(),
         }
     }
 
@@ -300,7 +301,7 @@ impl AnswerActions {
         match kind {
             AskKind::Permission => self.permission.map(|offer| offer.pane_actions),
             AskKind::PlanApproval => self.plan_approval.map(|offer| offer.pane_actions),
-            AskKind::Question => None,
+            AskKind::DiffReview | AskKind::Question => None,
         }
     }
 

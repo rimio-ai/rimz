@@ -117,7 +117,7 @@ case "$(printf '%s' "$ask" | jq -r '.detail // ""')" in
 esac
 ```
 
-`rimz asks show <id> --json` prints the prompt as structure: its `kind` (`permission`, `plan_approval`, or `question`), the tool call in `detail`, and the options an answer may pick, each carrying a `caution` when choosing it changes more than this one prompt ([ask JSON](../reference/cli/asks.md#ask-json)).
+`rimz asks show <id> --json` prints the prompt as structure: its `kind` (`permission`, `diff_review`, `plan_approval`, or `question`), the tool call in `detail`, and the options an answer may pick, each carrying a `caution` when choosing it changes more than this one prompt ([ask JSON](../reference/cli/asks.md#ask-json)).
 
 `rimz answer <id> <choice>` validates the choice against that list, types it into the agent's own UI, and waits for the agent to move, so the prompt and the answer land in the transcript exactly as if you had typed them. Claude permission prompts accept `allow`; plan approvals accept `approve`, which also turns on auto-accept edits, so a script should not reach for it blind. Which prompts each agent accepts is [a table in the asks reference](../reference/cli/asks.md#what-each-agent-accepts).
 

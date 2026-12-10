@@ -75,6 +75,7 @@ lifecycle_signal_kinds! {
 #[serde(rename_all = "snake_case")]
 pub enum AskKind {
     Permission,
+    DiffReview,
     PlanApproval,
     Question,
 }
@@ -83,8 +84,49 @@ impl AskKind {
     pub const fn short_label(self) -> &'static str {
         match self {
             Self::Permission => "permission",
+            Self::DiffReview => "diff review",
             Self::PlanApproval => "plan approval",
             Self::Question => "question",
+        }
+    }
+}
+
+pub(super) mod durable_ask_kind {
+    use super::AskKind;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct Wire {
+        kind: AskKind,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        diff_review: bool,
+    }
+
+    pub(in crate::agents) fn serialize<S: Serializer>(
+        value: &AskKind,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let wire = match *value {
+            AskKind::DiffReview => Wire {
+                kind: AskKind::Permission,
+                diff_review: true,
+            },
+            kind => Wire {
+                kind,
+                diff_review: false,
+            },
+        };
+        wire.serialize(serializer)
+    }
+
+    pub(in crate::agents) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<AskKind, D::Error> {
+        let wire = Wire::deserialize(deserializer)?;
+        if wire.diff_review && matches!(wire.kind, AskKind::Permission | AskKind::DiffReview) {
+            Ok(AskKind::DiffReview)
+        } else {
+            Ok(wire.kind)
         }
     }
 }
@@ -173,6 +215,7 @@ pub enum LifecycleSignal {
     /// `granted_mode` carries the normalized permission mode the provider
     /// reported for this prompt when the hook names one.
     AwaitingInput {
+        #[serde(flatten, with = "durable_ask_kind")]
         kind: AskKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ask_id: Option<AskId>,

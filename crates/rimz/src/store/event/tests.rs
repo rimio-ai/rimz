@@ -846,3 +846,84 @@ fn launch_and_attach_events_encode_auto_approve_for_four_mode_downgrade() {
         Some(crate::agents::PermissionMode::AutoApprove)
     );
 }
+
+#[test]
+fn lifecycle_awaiting_input_encodes_diff_review_for_three_kind_downgrade() {
+    #[derive(serde::Deserialize, Debug, PartialEq, Eq)]
+    #[serde(rename_all = "snake_case")]
+    enum LegacyAskKind {
+        Permission,
+        PlanApproval,
+        Question,
+    }
+    #[derive(serde::Deserialize)]
+    struct LegacyAwaitingSignal {
+        signal: String,
+        kind: LegacyAskKind,
+    }
+
+    let event = EventEnvelope::agent_lifecycle(
+        workspace(),
+        "session",
+        "grok",
+        "Notification",
+        &AgentLifecycleObservation::new(
+            Some(AgentSessionId::from("sess-diff")),
+            LifecycleSignal::AwaitingInput {
+                kind: crate::agents::AskKind::DiffReview,
+                ask_id: Some(crate::ids::AskId::new()),
+                detail: Some("Diff review requested".to_owned()),
+                extra_questions: 0,
+                native_key: Some("prompt-1".to_owned()),
+                granted_mode: None,
+            },
+        ),
+    );
+    let json = serde_json::to_value(&event).unwrap();
+    assert_eq!(json["params"]["signal"]["kind"], "permission");
+    assert_eq!(json["params"]["signal"]["diff_review"], true);
+
+    let legacy: LegacyAwaitingSignal =
+        serde_json::from_value(json["params"]["signal"].clone()).unwrap();
+    assert_eq!(legacy.signal, "awaiting_input");
+    assert_eq!(legacy.kind, LegacyAskKind::Permission);
+
+    let decoded: EventEnvelope = serde_json::from_value(json).unwrap();
+    let EventKind::AgentLifecycle(payload) = decoded.kind() else {
+        panic!("expected AgentLifecycle");
+    };
+    assert!(matches!(
+        payload.observation.signal,
+        LifecycleSignal::AwaitingInput {
+            kind: crate::agents::AskKind::DiffReview,
+            ..
+        }
+    ));
+
+    for (kind, wire) in [
+        (crate::agents::AskKind::Permission, "permission"),
+        (crate::agents::AskKind::PlanApproval, "plan_approval"),
+        (crate::agents::AskKind::Question, "question"),
+    ] {
+        let other = EventEnvelope::agent_lifecycle(
+            workspace(),
+            "session",
+            "grok",
+            "Notification",
+            &AgentLifecycleObservation::new(
+                Some(AgentSessionId::from("sess-other")),
+                LifecycleSignal::AwaitingInput {
+                    kind,
+                    ask_id: None,
+                    detail: None,
+                    extra_questions: 0,
+                    native_key: None,
+                    granted_mode: None,
+                },
+            ),
+        );
+        let other_json = serde_json::to_value(&other).unwrap();
+        assert_eq!(other_json["params"]["signal"]["kind"], wire);
+        assert!(other_json["params"]["signal"].get("diff_review").is_none());
+    }
+}

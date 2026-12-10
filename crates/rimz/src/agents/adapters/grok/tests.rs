@@ -320,7 +320,7 @@ pub(super) fn classification_corpus() -> Vec<ClassificationSample> {
             "notification",
             json!({"notificationType":"permission_prompt","message":"Diff review requested"}),
             AgentHookClass::AwaitingUser,
-            Some(AskKind::Permission),
+            Some(AskKind::DiffReview),
             "Notification",
         ),
         sample(
@@ -519,6 +519,394 @@ fn lifecycle_maps_exact_asks_and_ignores_shutdown() {
         hook_output(&adapter, "future_event", &json!({})).event_name(),
         "FutureEvent"
     );
+}
+
+#[test]
+fn permission_prompt_decodes_verbatim_granted_mode_and_keeps_prompt_id_key() {
+    use crate::agents::PermissionMode;
+
+    let adapter = GrokAdapter;
+
+    // Verbatim Grok 2.0.15 auto-mode Notification payload (dual camelCase + snake_case).
+    let auto_payload = json!({
+        "hookEventName": "notification",
+        "sessionId": "467a33ff-2616-4c7e-a2e0-d69df1408811",
+        "cwd": "/tmp/gkp/work",
+        "workspaceRoot": "/tmp/gkp/work",
+        "timestamp": "2026-12-10T07:13:51.139617984+00:00",
+        "transcriptPath": "/tmp/gkp/home/.grok/agent-host/projects/tmp-gkp-work/agent-transcripts/467a33ff-2616-4c7e-a2e0-d69df1408811/467a33ff-2616-4c7e-a2e0-d69df1408811.jsonl",
+        "promptId": "f5ece7fc-e4a8-4911-974c-fcac9c71e156",
+        "permissionMode": "auto",
+        "notificationType": "permission_prompt",
+        "message": "Tool permission requested",
+        "level": "info",
+        "hook_event_name": "Notification",
+        "session_id": "467a33ff-2616-4c7e-a2e0-d69df1408811",
+        "transcript_path": "/tmp/gkp/home/.grok/agent-host/projects/tmp-gkp-work/agent-transcripts/467a33ff-2616-4c7e-a2e0-d69df1408811/467a33ff-2616-4c7e-a2e0-d69df1408811.jsonl",
+        "permission_mode": "auto",
+        "notification_type": "permission_prompt"
+    });
+    assert_eq!(
+        hook_signal(&adapter, "Notification", &auto_payload),
+        LifecycleSignal::AwaitingInput {
+            kind: AskKind::Permission,
+            ask_id: None,
+            detail: Some("Tool permission requested".to_owned()),
+            extra_questions: 0,
+            native_key: Some("f5ece7fc-e4a8-4911-974c-fcac9c71e156".to_owned()),
+            granted_mode: Some(PermissionMode::Auto),
+        }
+    );
+
+    // Verbatim Grok 2.0.15 ask-mode Notification payload (dual camelCase + snake_case).
+    let ask_payload = json!({
+        "hookEventName": "notification",
+        "sessionId": "8ebc6eee-e6fc-49f2-b086-7bf0772d63a0",
+        "cwd": "/tmp/gkp/work",
+        "workspaceRoot": "/tmp/gkp/work",
+        "timestamp": "2026-12-10T07:17:37.890365534+00:00",
+        "transcriptPath": "/tmp/gkp/home/.grok/agent-host/projects/tmp-gkp-work/agent-transcripts/8ebc6eee-e6fc-49f2-b086-7bf0772d63a0/8ebc6eee-e6fc-49f2-b086-7bf0772d63a0.jsonl",
+        "promptId": "1036696c-2e7b-4e21-a9a0-ca0df46047bd",
+        "permissionMode": "default",
+        "notificationType": "permission_prompt",
+        "message": "Tool permission requested",
+        "level": "info",
+        "hook_event_name": "Notification",
+        "session_id": "8ebc6eee-e6fc-49f2-b086-7bf0772d63a0",
+        "transcript_path": "/tmp/gkp/home/.grok/agent-host/projects/tmp-gkp-work/agent-transcripts/8ebc6eee-e6fc-49f2-b086-7bf0772d63a0/8ebc6eee-e6fc-49f2-b086-7bf0772d63a0.jsonl",
+        "permission_mode": "default",
+        "notification_type": "permission_prompt"
+    });
+    assert_eq!(
+        hook_signal(&adapter, "Notification", &ask_payload),
+        LifecycleSignal::AwaitingInput {
+            kind: AskKind::Permission,
+            ask_id: None,
+            detail: Some("Tool permission requested".to_owned()),
+            extra_questions: 0,
+            native_key: Some("1036696c-2e7b-4e21-a9a0-ca0df46047bd".to_owned()),
+            granted_mode: Some(PermissionMode::Ask),
+        }
+    );
+
+    for (raw, expected) in [
+        (json!("auto"), Some(PermissionMode::Auto)),
+        (json!("  auto  "), Some(PermissionMode::Auto)),
+        (json!("default"), Some(PermissionMode::Ask)),
+        (json!("plan"), Some(PermissionMode::Plan)),
+        (json!("bypassPermissions"), Some(PermissionMode::Yolo)),
+        (json!("acceptEdits"), None),
+        (json!("dontAsk"), None),
+        (json!(""), None),
+        (json!("unknown"), None),
+        (json!(null), None),
+        (json!(42), None),
+    ] {
+        let payload = json!({
+            "sessionId": "s1",
+            "promptId": "p1",
+            "permissionMode": raw,
+            "permission_mode": raw,
+            "notificationType": "permission_prompt",
+            "message": "Tool permission requested"
+        });
+        assert_eq!(
+            hook_signal(&adapter, "Notification", &payload),
+            LifecycleSignal::AwaitingInput {
+                kind: AskKind::Permission,
+                ask_id: None,
+                detail: Some("Tool permission requested".to_owned()),
+                extra_questions: 0,
+                native_key: Some("p1".to_owned()),
+                granted_mode: expected,
+            },
+            "permissionMode={raw}"
+        );
+    }
+
+    // Missing permissionMode yields granted_mode: None while keeping the promptId key.
+    assert_eq!(
+        hook_signal(
+            &adapter,
+            "Notification",
+            &json!({
+                "sessionId": "s1",
+                "promptId": "p1",
+                "notificationType": "permission_prompt",
+                "message": "Tool permission requested"
+            })
+        ),
+        LifecycleSignal::AwaitingInput {
+            kind: AskKind::Permission,
+            ask_id: None,
+            detail: Some("Tool permission requested".to_owned()),
+            extra_questions: 0,
+            native_key: Some("p1".to_owned()),
+            granted_mode: None,
+        }
+    );
+
+    // Missing promptId leaves native_key absent while still decoding granted_mode.
+    assert_eq!(
+        hook_signal(
+            &adapter,
+            "Notification",
+            &json!({
+                "sessionId": "s1",
+                "permissionMode": "auto",
+                "notificationType": "permission_prompt",
+                "message": "Tool permission requested"
+            })
+        ),
+        LifecycleSignal::AwaitingInput {
+            kind: AskKind::Permission,
+            ask_id: None,
+            detail: Some("Tool permission requested".to_owned()),
+            extra_questions: 0,
+            native_key: None,
+            granted_mode: Some(PermissionMode::Auto),
+        }
+    );
+
+    // Non-permission asks keep their `promptId` key and leave `granted_mode` absent.
+    for (notif_type, message, expected_kind) in [
+        (
+            "permission_prompt",
+            "Diff review requested",
+            AskKind::DiffReview,
+        ),
+        (
+            "permission_prompt",
+            "Plan approval requested",
+            AskKind::PlanApproval,
+        ),
+        (
+            "elicitation_dialog",
+            "User question requested",
+            AskKind::Question,
+        ),
+    ] {
+        let payload = json!({
+            "sessionId": "s1",
+            "promptId": "p-other",
+            "permissionMode": "auto",
+            "permission_mode": "auto",
+            "notificationType": notif_type,
+            "message": message
+        });
+        let output = hook_output(&adapter, "Notification", &payload);
+        assert_eq!(output.class(), AgentHookClass::AwaitingUser, "{message}");
+        assert_eq!(output.ask_kind(), Some(expected_kind), "{message}");
+        assert_eq!(
+            hook_signal(&adapter, "Notification", &payload),
+            LifecycleSignal::AwaitingInput {
+                kind: expected_kind,
+                ask_id: None,
+                detail: Some(message.to_owned()),
+                extra_questions: 0,
+                native_key: Some("p-other".to_owned()),
+                granted_mode: None,
+            },
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn keyed_permission_ask_ignores_sibling_tools_and_closes_at_turn_boundary() {
+    use crate::agents::AgentStatus;
+    use crate::agents::lifecycle::{LifecycleState, PriorTurnIds, TurnPhase, step};
+
+    let adapter = GrokAdapter;
+    let prompt_id = "f5ece7fc-e4a8-4911-974c-fcac9c71e156";
+    let blocked_call =
+        "call-f61d1ad6-7879-4403-8162-d4fec383f099-0\nfc_1035e20e-e03b-974d-8179-7e0e631c45bf_0";
+    let sibling_call =
+        "call-204fb139-5c25-4e44-9a2d-ca73b0efc4f2-1\nfc_e9f7675b-13d0-4b9d-95bf-9d4589ea3556_0";
+
+    // Auto-mode sequence: UserPromptSubmit -> classifier PostToolUseFailure ->
+    // Notification(permission_prompt) -> sibling PostToolUse (ignored) -> Stop(end_turn).
+    let start = hook_signal(
+        &adapter,
+        "UserPromptSubmit",
+        &json!({
+            "sessionId": "s1",
+            "promptId": prompt_id,
+            "permissionMode": "auto",
+            "permission_mode": "auto",
+            "prompt": "echo probe >> ~/.zshrc"
+        }),
+    );
+    let t1 = step(None, None, PriorTurnIds::default(), &start);
+    assert_eq!(t1.next.status, AgentStatus::Running);
+
+    let blocked = hook_signal(
+        &adapter,
+        "PostToolUseFailure",
+        &json!({
+            "sessionId": "s1",
+            "permissionMode": "auto",
+            "permission_mode": "auto",
+            "toolName": "run_terminal_command",
+            "toolUseId": blocked_call,
+            "error": "Auto-review blocked this autonomous tool call."
+        }),
+    );
+    let ids = PriorTurnIds {
+        started: Some(prompt_id),
+        superseded: None,
+        closed: None,
+    };
+    let t2 = step(Some(&t1.next), None, ids, &blocked);
+    assert_eq!(t2.next.status, AgentStatus::Running);
+    assert!(!t2.waiting_cleared);
+
+    let prompt = hook_signal(
+        &adapter,
+        "Notification",
+        &json!({
+            "sessionId": "s1",
+            "promptId": prompt_id,
+            "permissionMode": "auto",
+            "permission_mode": "auto",
+            "notificationType": "permission_prompt",
+            "message": "Tool permission requested"
+        }),
+    );
+    let open_key = match &prompt {
+        LifecycleSignal::AwaitingInput { native_key, .. } => native_key.as_deref(),
+        other => panic!("expected AwaitingInput, got {other:?}"),
+    };
+    assert_eq!(open_key, Some(prompt_id));
+    let t3 = step(Some(&t2.next), None, ids, &prompt);
+    assert_eq!(t3.next.status, AgentStatus::Waiting);
+
+    // Tool completions carry `toolUseId` (or no key), which does not match the
+    // ask's `promptId` key, so sibling PostToolUse / PostToolUseFailure and a
+    // clean background-parked Stop leave the keyed permission ask open.
+    let sibling_post = hook_signal(
+        &adapter,
+        "PostToolUse",
+        &json!({
+            "sessionId": "s1",
+            "permissionMode": "auto",
+            "permission_mode": "auto",
+            "toolName": "run_terminal_command",
+            "toolUseId": sibling_call
+        }),
+    );
+    for (label, sig) in [
+        ("PostToolUse with toolUseId", sibling_post.clone()),
+        (
+            "PostToolUseFailure with toolUseId",
+            hook_signal(
+                &adapter,
+                "PostToolUseFailure",
+                &json!({
+                    "sessionId": "s1",
+                    "toolName": "run_terminal_command",
+                    "toolUseId": sibling_call,
+                    "error": "command failed"
+                }),
+            ),
+        ),
+        (
+            "PostToolUse without toolUseId",
+            hook_signal(
+                &adapter,
+                "PostToolUse",
+                &json!({
+                    "sessionId": "s1",
+                    "toolName": "read_file"
+                }),
+            ),
+        ),
+        (
+            "Stop parked on background work",
+            hook_signal(
+                &adapter,
+                "Stop",
+                &json!({
+                    "sessionId": "s1",
+                    "promptId": prompt_id,
+                    "reason": "end_turn",
+                    "backgroundTasks": [{"id": "bg-1", "type": "shell", "status": "running"}]
+                }),
+            ),
+        ),
+    ] {
+        let tr = step(Some(&t3.next), open_key, ids, &sig);
+        assert_eq!(tr.next.status, AgentStatus::Waiting, "{label}");
+        assert!(!tr.waiting_cleared, "{label} must leave keyed ask open");
+    }
+
+    // Turn boundaries close the keyed permission ask.
+    let waiting = LifecycleState {
+        status: AgentStatus::Waiting,
+        phase: TurnPhase::Idle,
+        compacting: false,
+    };
+    for (event, payload, expected_status) in [
+        (
+            "Stop",
+            json!({
+                "sessionId": "s1",
+                "promptId": prompt_id,
+                "reason": "end_turn"
+            }),
+            AgentStatus::Success,
+        ),
+        (
+            "StopCancelled",
+            json!({
+                "sessionId": "s1",
+                "promptId": prompt_id,
+                "reason": "permission_rejected",
+                "cancelledBy": "user"
+            }),
+            AgentStatus::Idle,
+        ),
+        (
+            "StopFailure",
+            json!({
+                "sessionId": "s1",
+                "promptId": prompt_id,
+                "error": "server_error"
+            }),
+            AgentStatus::Failed,
+        ),
+    ] {
+        let sig = hook_signal(&adapter, event, &payload);
+        let tr = step(Some(&waiting), open_key, ids, &sig);
+        assert_eq!(tr.next.status, expected_status, "{event}");
+        assert!(tr.waiting_cleared, "{event} must clear waiting");
+    }
+
+    // Non-permission asks (DiffReview, PlanApproval, Question) also stay keyed on `promptId`.
+    for (notif_type, message) in [
+        ("permission_prompt", "Diff review requested"),
+        ("permission_prompt", "Plan approval requested"),
+        ("elicitation_dialog", "User question requested"),
+    ] {
+        let ask = hook_signal(
+            &adapter,
+            "Notification",
+            &json!({
+                "sessionId": "s1",
+                "promptId": prompt_id,
+                "notificationType": notif_type,
+                "message": message
+            }),
+        );
+        let keyed = match &ask {
+            LifecycleSignal::AwaitingInput { native_key, .. } => native_key.as_deref(),
+            other => panic!("expected AwaitingInput, got {other:?}"),
+        };
+        assert_eq!(keyed, Some(prompt_id), "{message}");
+        let tr = step(Some(&waiting), keyed, ids, &sibling_post);
+        assert_eq!(tr.next.status, AgentStatus::Waiting, "{message}");
+        assert!(!tr.waiting_cleared, "{message}");
+    }
 }
 
 #[test]

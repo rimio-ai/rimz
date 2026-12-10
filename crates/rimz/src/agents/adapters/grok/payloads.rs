@@ -20,6 +20,8 @@ pub(super) struct HookPayload {
     pub timestamp: Option<String>,
     pub transcript_path: Option<String>,
     pub prompt_id: Option<String>,
+    #[serde(deserialize_with = "deserialize_optional_string")]
+    pub permission_mode: Option<String>,
     pub source: Option<String>,
     pub model_id: Option<String>,
     pub agent_type: Option<String>,
@@ -48,6 +50,17 @@ pub(super) struct HookPayload {
 }
 
 impl HookPayload {
+    pub(super) fn granted_mode(&self) -> Option<crate::agents::PermissionMode> {
+        use crate::agents::PermissionMode;
+        match self.permission_mode.as_deref()?.trim() {
+            "auto" => Some(PermissionMode::Auto),
+            "default" => Some(PermissionMode::Ask),
+            "plan" => Some(PermissionMode::Plan),
+            "bypassPermissions" => Some(PermissionMode::Yolo),
+            _ => None,
+        }
+    }
+
     pub(super) fn has_pending_background_work(&self) -> bool {
         self.background_tasks
             .as_deref()
@@ -64,6 +77,14 @@ fn str_field(value: &Value, key: &str) -> Option<String> {
         .get(key)
         .and_then(Value::as_str)
         .map(ToOwned::to_owned)
+}
+
+fn deserialize_optional_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(value.as_str().map(ToOwned::to_owned))
 }
 
 fn deserialize_background_tasks<'de, D>(

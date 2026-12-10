@@ -15,7 +15,7 @@ The adapter lives in [`crates/rimz/src/agents/adapters/grok/`](../../../crates/r
 | [`install/statusline.rs`](../../../crates/rimz/src/agents/adapters/grok/install/statusline.rs) | marker-free, comment-preserving `toml_edit` `[ui.status_line]` ownership (`OwnedTomlStatusLine`, `StateChange`) and shared nested-table record helpers |
 | [`install/mcp.rs`](../../../crates/rimz/src/agents/adapters/grok/install/mcp.rs) | marker-free, comment-preserving `toml_edit` `[mcp_servers.rimz]` ownership (`OwnedTomlMcpServer`) and displaced-table record lifecycle |
 | [`paths.rs`](../../../crates/rimz/src/agents/adapters/grok/paths.rs) | the Grok home, `agent-host` roots (`sessions`, `projects`), session ID validation, auth, hooks, `config.toml`, statusline-record, and MCP-record paths, binary lookup (`locate_binary`), and unified root transcript validation and lazy resolution |
-| [`payloads.rs`](../../../crates/rimz/src/agents/adapters/grok/payloads.rs) | the tolerant camelCase hook payload (`HookPayload`), including field-by-field `backgroundTasks` and `sessionCrons` deserialization |
+| [`payloads.rs`](../../../crates/rimz/src/agents/adapters/grok/payloads.rs) | the tolerant camelCase hook payload (`HookPayload`), including `permissionMode` normalization (`granted_mode`) and field-by-field `backgroundTasks` and `sessionCrons` deserialization |
 | [`statusline.rs`](../../../crates/rimz/src/agents/adapters/grok/statusline.rs) | tolerant borrowed-map `[ui.status_line]` stdin JSON parsing (`StatuslinePayload`) feeding `observe_context` |
 | [`session.rs`](../../../crates/rimz/src/agents/adapters/grok/session.rs) | `meta.json`, `grok-session-model`, `grok-session-effort`, `grok-fork`, and `grok-task-depths` readers, fail-fast read-only `session.sqlite` context-window reads, the composite stat gate (`combined_stat`), and `FullScan` local-session discovery (`discover`) |
 | [`transcript.rs`](../../../crates/rimz/src/agents/adapters/grok/transcript.rs) | unified `agent-transcripts` JSONL parsing (`parse_messages`, `parse_assistant_suffix`, `last_assistant_message`) and `<timestamp>` / `<user_query>` extraction |
@@ -98,16 +98,18 @@ In a live 2.0.7 background-shell run, Grok emits `Stop` with the running `shell`
 
 An ask opens only on an exact pair of `notificationType` and label, where the label is `message`, else `title` (`crates/rimz/src/agents/adapters/grok/mod.rs::notification_ask`):
 
-| `notificationType` | Label | Ask |
-| --- | --- | --- |
-| `permission_prompt` | `Tool permission requested` | Permission |
-| `permission_prompt` | `Diff review requested` | Permission |
-| `permission_prompt` | `Plan approval requested` | PlanApproval |
-| `elicitation_dialog` | `User question requested` | Question |
+| `notificationType` | Label | Ask | `granted_mode` |
+| --- | --- | --- | --- |
+| `permission_prompt` | `Tool permission requested` | `Permission` | normalized from `permissionMode` (`auto` -> `Auto`, `default` -> `Ask`, `plan` -> `Plan`, `bypassPermissions` -> `Yolo`; unknown, wrong-typed, or missing -> `None`) |
+| `permission_prompt` | `Diff review requested` | `DiffReview` | none |
+| `permission_prompt` | `Plan approval requested` | `PlanApproval` | none |
+| `elicitation_dialog` | `User question requested` | `Question` | none |
 
-A near match opens nothing. An `agent_error` or `task_complete` notification opens no ask and records no turn error: Grok can recover from `agent_error` within the same turn (reaching `StopFailure` if unrecovered), and `task_complete` precedes a background wake turn and final `Stop`. Human answers stay in Grok's native pane, and a `Notification` reply is always empty.
+A near match opens nothing. An `agent_error` or `task_complete` notification opens no ask and records no turn error: Grok can recover from `agent_error` within the same turn (reaching `StopFailure` if unrecovered), and `task_complete` precedes a background wake turn and final `Stop`. Human answers stay in Grok's native pane, and a `Notification` reply is always empty. `DiffReview` is distinct from `Permission`, stays pane-only with no shell answer offer, and is never selected by delayed `auto-approve`.
 
-An ask carries `promptId` as its native key, while tools carry `toolUseId`. Those keys do not match, so a keyed ask holds until a turn boundary; a tool without a key also leaves it open ([waiting and asks](./model.md#waiting-and-asks)).
+Every ask carries `promptId` as its native key, while `PostToolUse` and `PostToolUseFailure` carry `toolUseId`. Those keys do not match, so a keyed ask holds until a turn boundary (`Stop`, `StopCancelled`, or `StopFailure`); a tool carrying `toolUseId` or no key, or a clean `Stop` parked on background work, leaves it open ([waiting and asks](./model.md#waiting-and-asks)).
+
+`crates/rimz/src/agents/adapters/grok/payloads.rs::HookPayload` decodes camelCase `permissionMode` via `deserialize_optional_string` with no serde alias, ignoring the snake_case `permission_mode` duplicate in Grok's dual-key envelopes and tolerating non-string values without dropping sibling fields. `granted_mode` is populated only on `AskKind::Permission` asks; Grok keeps `auto_approve: AutoApproveSupport::Unsupported` (`auto_approve_eligible()` false) and `AnswerActions::UNSUPPORTED`.
 
 A root `idle_prompt` notification with a parseable timestamp writes an `Interrupted` context settle marker and no lifecycle report. The card rests only when that timestamp is newer than its last activity, so a delayed older notification cannot settle a newer prompt. A child notification, or one with a missing or invalid timestamp, attaches nothing. Local context refresh preserves the marker, and later hook activity clears it. The comparison holds because Grok and its feed child read the same host clock. One race remains: when Grok builds the envelope after a new prompt has already reached ingress, the card reads idle until the next hook.
 

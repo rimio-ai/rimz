@@ -109,7 +109,11 @@ fn due_permission_ask_selects_only_eligible_auto_approve_native_permission_past_
     );
 
     // Wrong ask kinds are never eligible.
-    for kind in [AskKind::Question, AskKind::PlanApproval] {
+    for kind in [
+        AskKind::DiffReview,
+        AskKind::Question,
+        AskKind::PlanApproval,
+    ] {
         let mut wrong = good.clone();
         wrong.open_ask.as_mut().expect("ask").kind = kind;
         assert_eq!(due_permission_ask(&wrong, None, due), None, "{kind:?}");
