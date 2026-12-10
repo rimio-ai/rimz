@@ -52,6 +52,14 @@ pub(crate) fn fixture_catalog() -> ModelCatalog {
         let paths = RuntimePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path())
             .expect("runtime paths for fixture catalog");
         let mut config = MachineConfig::default();
+        const FIXTURE_TIERS_TOML: &str = "\
+routing = \"fallback\"
+intern = [\"luna\", \"haiku\"]
+junior = [\"sol\", \"sonnet\"]
+senior = [\"opus\", \"astra\"]
+principal = [\"fable\"]
+";
+        config.tiers = toml::from_str(FIXTURE_TIERS_TOML).expect("static fixture tiers");
         for item in profiles39() {
             let mut toml_text = format!("agent = {:?}\n", item.kind);
             if !item.model.is_empty() {
@@ -388,16 +396,148 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_new_model_unknown,
     },
     PaletteFixture {
+        name: "new.picker-model",
+        sizes: &[FixtureSize::L, FixtureSize::S, FixtureSize::M],
+        isolated_home: false,
+        build: build_new_picker_model,
+    },
+    PaletteFixture {
+        name: "new.picker-model-nav",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_new_picker_model_nav,
+    },
+    PaletteFixture {
+        name: "new.picker-model-filtered",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_new_picker_model_filtered,
+    },
+    PaletteFixture {
+        name: "new.picker-model-alias",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_new_picker_model_alias,
+    },
+    PaletteFixture {
+        name: "new.picker-model-unknown",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_new_picker_model_unknown,
+    },
+    PaletteFixture {
+        name: "new.picker-model-no-model-profile",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_new_picker_model_no_model_profile,
+    },
+    PaletteFixture {
+        name: "new.picker-model-variant",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_new_picker_model_variant,
+    },
+    PaletteFixture {
+        name: "new.picker-effort",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_new_picker_effort,
+    },
+    PaletteFixture {
+        name: "new.picker-effort-unchecked",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_new_picker_effort_unchecked,
+    },
+    PaletteFixture {
+        name: "new.picker-effort-typed",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_new_picker_effort_typed,
+    },
+    PaletteFixture {
         name: "new.effort-none",
         sizes: &[FixtureSize::L],
         isolated_home: false,
         build: build_new_effort_none,
     },
     PaletteFixture {
+        name: "new.effort-dropped",
+        sizes: &[FixtureSize::S],
+        isolated_home: true,
+        build: build_new_effort_dropped,
+    },
+    PaletteFixture {
         name: "new.effort-unchecked-miss",
         sizes: &[FixtureSize::S],
         isolated_home: false,
         build: build_new_effort_unchecked_miss,
+    },
+    PaletteFixture {
+        name: "new.where",
+        sizes: &[FixtureSize::L, FixtureSize::S, FixtureSize::M],
+        isolated_home: false,
+        build: build_new_where,
+    },
+    PaletteFixture {
+        name: "new.where-nav",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_new_where_nav,
+    },
+    PaletteFixture {
+        name: "new.where-new-worktree",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_new_where_new_worktree,
+    },
+    PaletteFixture {
+        name: "new.where-named",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_new_where_named,
+    },
+    PaletteFixture {
+        name: "new.where-name-invalid",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_new_where_name_invalid,
+    },
+    PaletteFixture {
+        name: "new.picker-open",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_new_picker_open,
+    },
+    PaletteFixture {
+        name: "new.picker-open-no-opener",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_new_picker_open_no_opener,
+    },
+    PaletteFixture {
+        name: "new.picker-mode",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_new_picker_mode,
+    },
+    PaletteFixture {
+        name: "new.agent-name",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_new_agent_name,
+    },
+    PaletteFixture {
+        name: "new.agent-name-invalid",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_new_agent_name_invalid,
+    },
+    PaletteFixture {
+        name: "new.prompt",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_new_prompt,
     },
     PaletteFixture {
         name: "new.also",
@@ -1330,6 +1470,80 @@ fn places8(new_worktree: bool, history: FoldedHistory) -> LaunchSetup {
     }
 }
 
+fn room_places104() -> Vec<Candidate> {
+    let mut cards = room16();
+    cards.push(agent_card(
+        17,
+        "@calm-otter",
+        "codex",
+        "running",
+        "engine dedup follow-up",
+        "engine-dedup",
+        None,
+        false,
+    ));
+    cards.push(agent_card(
+        18,
+        "@quick-fern",
+        "claude",
+        "idle",
+        "misc palette polish",
+        "palette-misc",
+        None,
+        false,
+    ));
+    cards
+}
+
+fn places104(new_worktree: bool, history: FoldedHistory) -> LaunchSetup {
+    let tree = |name: &str| Tree {
+        name: name.to_owned(),
+        path: PathBuf::from(format!("/workspace/worktrees/{name}")),
+        branch: name.to_owned(),
+    };
+    let mut trees = vec![
+        tree("engine-dedup"),
+        tree("account-facts"),
+        tree("compact-strand"),
+        tree("emit-flake"),
+        tree("stage-file"),
+        tree("palette-misc"),
+    ];
+    let named_others = [
+        "add-comments",
+        "age-clock-hour",
+        "agent-transcript",
+        "agy-join",
+        "agy-limit-report",
+        "agy-rest",
+        "board-seats",
+        "cache-clocks",
+        "ci-test-archive",
+        "ci-testkit-split",
+        "claude-account-home",
+        "claude-compact-read",
+        "claude-plan",
+        "palette-frame",
+        "palette-models",
+    ];
+    for name in named_others {
+        trees.push(tree(name));
+    }
+    // Fill to 96 other worktrees so main + `+ new worktree` + 6 active + 96 other = 104 rows.
+    for idx in 1..=81 {
+        trees.push(tree(&format!("wt-{idx:02}")));
+    }
+    LaunchSetup {
+        profiles: profiles39(),
+        root: PathBuf::from("/workspace/main"),
+        trees: Some(trees),
+        new_worktree,
+        catalog: fixture_catalog(),
+        history,
+        now: fixture_now(),
+    }
+}
+
 fn record_many(key: &CombinationKey, palette: usize, shell: usize, at: Timestamp) {
     for _ in 0..shell {
         launch_history::record(key, LaunchOrigin::Shell, at).expect("record shell launch");
@@ -1612,6 +1826,20 @@ fn ready_new_with(new_worktree: bool, history: FoldedHistory) -> PaletteState {
     state
 }
 
+fn ready_new_with_opener(opener: Option<PaneId>) -> PaletteState {
+    let mut state = PaletteState::new(Mode::New, opener, SESSION)
+        .with_launch(places8(false, FoldedHistory::default()));
+    state.refresh(room16(), true);
+    state
+}
+
+fn ready_new_places104() -> PaletteState {
+    let mut state = PaletteState::new(Mode::New, Some(pane(1)), SESSION)
+        .with_launch(places104(false, FoldedHistory::default()));
+    state.refresh(room_places104(), true);
+    state
+}
+
 fn build_new_recents() -> PaletteState {
     ready_new_with(false, seed_history6())
 }
@@ -1707,15 +1935,201 @@ fn build_new_model_unknown() -> PaletteState {
     state
 }
 
+fn build_new_picker_model() -> PaletteState {
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brain --model neon");
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    state
+}
+
+fn build_new_picker_model_nav() -> PaletteState {
+    let mut state = build_new_picker_model();
+    press_key(&mut state, KeyCode::Esc, KeyModifiers::NONE);
+    state
+}
+
+fn build_new_picker_model_filtered() -> PaletteState {
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brain");
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    type_chars(&mut state, "op");
+    state
+}
+
+fn build_new_picker_model_alias() -> PaletteState {
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brain");
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    type_chars(&mut state, "gemini-4-n");
+    state
+}
+
+fn build_new_picker_model_unknown() -> PaletteState {
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brain");
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    type_chars(&mut state, "neom");
+    state
+}
+
+fn build_new_picker_model_no_model_profile() -> PaletteState {
+    // Row 0 in no-history profiles39 is `antigravity`, which configures no concrete model.
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    state
+}
+
+fn build_new_picker_model_variant() -> PaletteState {
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "conductor");
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    type_chars(&mut state, "opus");
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    state
+}
+
+fn build_new_picker_effort() -> PaletteState {
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brain --model neon");
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    state
+}
+
+fn build_new_picker_effort_unchecked() -> PaletteState {
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brain");
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    state
+}
+
+fn build_new_picker_effort_typed() -> PaletteState {
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brain");
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    type_chars(&mut state, "ultra");
+    state
+}
+
 fn build_new_effort_none() -> PaletteState {
     let mut state = ready_new_with(false, FoldedHistory::default());
     type_chars(&mut state, "brain --model gemini-pro-orchestrator");
     state
 }
 
+fn build_new_effort_dropped() -> PaletteState {
+    let mut state = build_new_recents();
+    type_chars(&mut state, "brain --model neon --effort xhigh");
+    // Move past the 2 matching recents onto the `brainstormer` profile row.
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    // `carbon` sits directly after `neon` in the SENIOR group.
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    press_key(&mut state, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(state.query, "+brain --model carbon");
+    state
+}
+
 fn build_new_effort_unchecked_miss() -> PaletteState {
     let mut state = ready_new_with(false, FoldedHistory::default());
     type_chars(&mut state, "brain --model carbon --effort xhigh");
+    state
+}
+
+fn build_new_where() -> PaletteState {
+    let mut state = ready_new_places104();
+    type_chars(&mut state, "brain --model neon");
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    state
+}
+
+fn build_new_where_nav() -> PaletteState {
+    let mut state = build_new_where();
+    press_key(&mut state, KeyCode::Esc, KeyModifiers::NONE);
+    state
+}
+
+fn build_new_where_new_worktree() -> PaletteState {
+    let mut state = build_new_where();
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    state
+}
+
+fn build_new_where_named() -> PaletteState {
+    let mut state = build_new_where();
+    type_chars(&mut state, "palette-m");
+    state
+}
+
+fn build_new_where_name_invalid() -> PaletteState {
+    let mut state = build_new_where();
+    type_chars(&mut state, "palette m");
+    state
+}
+
+fn build_new_picker_open() -> PaletteState {
+    // Card 2 in `room16` is `@level-kernel`.
+    let mut state = ready_new_with_opener(Some(pane(2)));
+    type_chars(&mut state, "brain");
+    for _ in 0..4 {
+        press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    }
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    state
+}
+
+fn build_new_picker_open_no_opener() -> PaletteState {
+    let mut state = ready_new_with_opener(None);
+    type_chars(&mut state, "brain");
+    for _ in 0..4 {
+        press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    }
+    state
+}
+
+fn build_new_picker_mode() -> PaletteState {
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brain");
+    for _ in 0..5 {
+        press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    }
+    for _ in 0..3 {
+        press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    }
+    state
+}
+
+fn build_new_agent_name() -> PaletteState {
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brain");
+    press_key(&mut state, KeyCode::BackTab, KeyModifiers::SHIFT);
+    press_key(&mut state, KeyCode::BackTab, KeyModifiers::SHIFT);
+    type_chars(&mut state, "brainstorm-neon");
+    state
+}
+
+fn build_new_agent_name_invalid() -> PaletteState {
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brain");
+    press_key(&mut state, KeyCode::BackTab, KeyModifiers::SHIFT);
+    press_key(&mut state, KeyCode::BackTab, KeyModifiers::SHIFT);
+    type_chars(&mut state, "brainstorm neon");
+    state
+}
+
+fn build_new_prompt() -> PaletteState {
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brain -w engine-dedup");
+    press_key(&mut state, KeyCode::BackTab, KeyModifiers::SHIFT);
+    type_chars(
+        &mut state,
+        "make the palette footer show the exact launch command, then check it against the CLI",
+    );
     state
 }
 

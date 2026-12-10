@@ -1,4 +1,4 @@
-//! Insta text snapshots across all 58 palette fixtures plus targeted style assertions in colour
+//! Insta text snapshots across all 80 palette fixtures plus targeted style assertions in colour
 //! and no-colour renders.
 
 use std::collections::HashSet;
@@ -48,11 +48,11 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 58);
+    assert_eq!(FIXTURES.len(), 80);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 58);
+    assert_eq!(unique.len(), 80);
     let total_renders: usize = FIXTURES.iter().map(|f| f.sizes.len()).sum();
-    assert_eq!(total_renders, 82);
+    assert_eq!(total_renders, 114);
 }
 
 #[test]
@@ -397,6 +397,109 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_eq!(repeat_none[(rep_notice_x, 14)].fg, warn);
             let rep_footer_x = find_substring_x(&repeat_none, 15, "$ rimz");
             assert_eq!(repeat_none[(rep_footer_x, 15)].fg, accent);
+        }
+    }
+
+    // 10. Picker and field styles: `✓` accent (selected + unselected), `→ provider` in brand tone,
+    // `profile` tag muted, `yolo` warn, `not in the catalog` warn, active form `›` accent, and
+    // invalid name/where `✗` alarm with muted blocked footer.
+    let claude_brand =
+        tui_color(resolve_provider_brand("claude", &config.providers).tone(&palette));
+    for no_color in [false, true] {
+        let model_buf =
+            render_fixture_buffer(fixture("new.picker-model"), FixtureSize::L, no_color);
+        let variant_buf = render_fixture_buffer(
+            fixture("new.picker-model-variant"),
+            FixtureSize::L,
+            no_color,
+        );
+        let unknown_buf = render_fixture_buffer(
+            fixture("new.picker-model-unknown"),
+            FixtureSize::L,
+            no_color,
+        );
+        let mode_buf = render_fixture_buffer(fixture("new.picker-mode"), FixtureSize::L, no_color);
+        let name_inv =
+            render_fixture_buffer(fixture("new.agent-name-invalid"), FixtureSize::L, no_color);
+        let where_inv =
+            render_fixture_buffer(fixture("new.where-name-invalid"), FixtureSize::L, no_color);
+        if no_color {
+            assert_all_reset(&model_buf);
+            assert_all_reset(&variant_buf);
+            assert_all_reset(&unknown_buf);
+            assert_all_reset(&mode_buf);
+            assert_all_reset(&name_inv);
+            assert_all_reset(&where_inv);
+        } else {
+            // Selected `✓` on `neon`, `→ antigravity` in brand tone, `profile` tag muted, and
+            // active form row `› model` in accent.
+            let neon_y = (0..model_buf.area.height)
+                .find(|&row| row_text(&model_buf, row).starts_with("▶✓ neon"))
+                .expect("model picker must show selected checked neon");
+            let check_x = find_substring_x(&model_buf, neon_y, "✓");
+            assert_eq!(model_buf[(check_x, neon_y)].fg, accent);
+            assert_eq!(model_buf[(check_x, neon_y)].bg, selection_bg);
+            let arrow_x = find_substring_x(&model_buf, neon_y, "→ antigravity");
+            assert_eq!(model_buf[(arrow_x, neon_y)].fg, agy_brand);
+
+            let opus_y = (0..model_buf.area.height)
+                .find(|&row| {
+                    let line = row_text(&model_buf, row);
+                    line.contains("opus") && line.contains("profile")
+                })
+                .expect("model picker must show profile tag on opus");
+            let profile_x = find_substring_x(&model_buf, opus_y, "profile");
+            assert_eq!(model_buf[(profile_x, opus_y)].fg, muted);
+
+            let form_model_y = (3..model_buf.area.height)
+                .find(|&row| row_text(&model_buf, row).contains("› model"))
+                .expect("model picker details must mark active form row with ›");
+            let marker_x = find_substring_x(&model_buf, form_model_y, "› model");
+            assert_eq!(model_buf[(marker_x, form_model_y)].fg, accent);
+
+            // Variant `opus[1m]` switches provider on conductor (`→ claude` in claude brand tone).
+            let var_y = (0..variant_buf.area.height)
+                .find(|&row| row_text(&variant_buf, row).contains("opus[1m]"))
+                .expect("variant picker must show opus[1m]");
+            let var_arrow_x = find_substring_x(&variant_buf, var_y, "→ claude");
+            assert_eq!(variant_buf[(var_arrow_x, var_y)].fg, claude_brand);
+
+            // Unknown model row shows `not in the catalog` in `warn`.
+            let unk_y = (0..unknown_buf.area.height)
+                .find(|&row| row_text(&unknown_buf, row).contains("not in the catalog"))
+                .expect("unknown model picker must show not in the catalog");
+            let unk_x = find_substring_x(&unknown_buf, unk_y, "not in the catalog");
+            assert_eq!(unknown_buf[(unk_x, unk_y)].fg, warn);
+
+            // Mode picker: unselected `✓` on `profile default` in `accent`, `yolo` in `warn`.
+            let def_y = (0..mode_buf.area.height)
+                .find(|&row| row_text(&mode_buf, row).contains("✓ profile default"))
+                .expect("mode picker must show checked profile default");
+            let def_check_x = find_substring_x(&mode_buf, def_y, "✓");
+            assert_eq!(mode_buf[(def_check_x, def_y)].fg, accent);
+            assert_eq!(mode_buf[(def_check_x, def_y)].bg, Color::Reset);
+
+            let yolo_y = (0..mode_buf.area.height)
+                .find(|&row| row_text(&mode_buf, row).starts_with("▶  yolo"))
+                .expect("mode picker must select yolo");
+            let yolo_x = find_substring_x(&mode_buf, yolo_y, "yolo");
+            assert_eq!(mode_buf[(yolo_x, yolo_y)].fg, warn);
+            let form_yolo_y = (3..mode_buf.area.height)
+                .find(|&row| row_text(&mode_buf, row).contains("› mode    yolo"))
+                .expect("mode picker details must show yolo on active mode row");
+            let form_yolo_x = find_substring_x(&mode_buf, form_yolo_y, "› mode    yolo") + 10;
+            assert_eq!(mode_buf[(form_yolo_x, form_yolo_y)].fg, warn);
+
+            // Invalid agent name & worktree name: `✗` alarm notice, muted blocked footer command.
+            let name_notice_x = find_substring_x(&name_inv, 28, "✗");
+            assert_eq!(name_inv[(name_notice_x, 28)].fg, alarm);
+            let name_footer_x = find_substring_x(&name_inv, 29, "$ rimz");
+            assert_eq!(name_inv[(name_footer_x, 29)].fg, muted);
+
+            let where_notice_x = find_substring_x(&where_inv, 28, "✗");
+            assert_eq!(where_inv[(where_notice_x, 28)].fg, alarm);
+            let where_footer_x = find_substring_x(&where_inv, 29, "$ rimz");
+            assert_eq!(where_inv[(where_footer_x, 29)].fg, muted);
         }
     }
 }

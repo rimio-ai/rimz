@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                                                             rimz-7552
+ + brain › open: █                                                                                4
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ OPEN                                                     │ brainstormer · claude
+ ✓ new tab                                       default  │ Talks a fuzzy problem, hunch, or
+▶  new tab, stay here                               --bg  │ direction through with the user,
+   pane beside @level-kernel                  --new-pane  │ arguing its own view, until they can
+   pane beside @level-kernel, stay here  --new-pane --bg  │ say what they want and what to do next.
+                                                          │ For a question not yet a defined…
+                                                          │ ───────────────────────────────────────
+                                                          │   model   opus
+                                                          │   effort  high
+                                                          │   where   main  current checkout
+                                                          │ › open    new tab, stay here  ← new tab
+                                                          │   mode    profile default
+                                                          │   fast    profile default
+                                                          │   name    generated
+                                                          │   prompt  none
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz agents launch brainstormer --bg                        ⏎ pick  ⇥ next  ⇧⇥ back  esc for j/k

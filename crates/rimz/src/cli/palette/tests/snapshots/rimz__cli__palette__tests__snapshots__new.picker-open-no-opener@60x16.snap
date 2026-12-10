@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                     rimz-7552
+ + brain › open: █                                        2
+ OPEN
+▶✓ new tab                                         default
+   new tab, stay here                                 --bg
+   no pane offered: the palette does not know its opener
+
+
+
+
+
+
+
+
+ ⇥ opus · high · main · [new tab]
+ $ rimz agents launch brainstormer  ⏎ pick  ⇥ next  ⇧⇥ back

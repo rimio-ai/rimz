@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                     rimz-7552
+ + brain --model neon › where: █                        104
+ WHERE
+▶✓ main               current checkout · root
+   + new worktree     from trunk · type to name it
+ AGENTS HERE                                             6
+   engine-dedup       2 agents
+   account-facts      1 agent
+   compact-strand     1 agent
+   emit-flake         1 agent
+   palette-misc       1 agent
+   stage-file         1 agent
+ OTHER WORKTREES                                        96
+   add-comments                                            ↓
+ ⇥ neon → antigravity · high · [where main] · new tab
+ $ rimz agents launch brainstormer --model neon      ⏎ pick

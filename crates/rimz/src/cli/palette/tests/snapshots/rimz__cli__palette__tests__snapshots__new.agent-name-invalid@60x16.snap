@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                     rimz-7552
+ + brain › name: brainstorm neon█
+ NAME
+   empty: RimZ picks a name
+
+
+
+
+
+
+
+
+
+
+ ✗ invalid agent name `brainstorm neon`; use ASCII letters,…
+ $ rimz agents launch b…r -n 'brainstorm neon'  fix the name

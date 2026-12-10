@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                                                             rimz-7552
+ + brain --model neon › where: █                                                                104
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ WHERE                                                    │ brainstormer · claude
+ ✓ main               current checkout · root             │ Talks a fuzzy problem, hunch, or
+▶  + new worktree     from trunk · type to name it        │ direction through with the user,
+ AGENTS HERE                                           6  │ arguing its own view, until they can
+   engine-dedup       2 agents                            │ say what they want and what to do next.
+   account-facts      1 agent                             │ For a question not yet a defined…
+   compact-strand     1 agent                             │ ───────────────────────────────────────
+   emit-flake         1 agent                             │   model   neon  → antigravity    ← opus
+   palette-misc       1 agent                             │   effort  high
+   stage-file         1 agent                             │ › where   new worktree, name generated
+ OTHER WORKTREES                                      96  │   open    new tab
+   add-comments                                           │   mode    profile default
+   age-clock-hour                                         │   fast    not on antigravity
+   agent-transcript                                       │   name    generated
+   agy-join                                               │   prompt  none
+   agy-limit-report                                       │
+   agy-rest                                               │
+   board-seats                                            │
+   cache-clocks                                           │
+   ci-test-archive                                        │
+   ci-testkit-split                                       │
+   claude-account-home                                    │
+   claude-compact-read                                    │
+   claude-plan                                            │
+   palette-frame                                         ↓│
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz agents launch brainstormer --model neon -w --from-trunk             ⏎ pick  ⇥ next  ⇧⇥ back

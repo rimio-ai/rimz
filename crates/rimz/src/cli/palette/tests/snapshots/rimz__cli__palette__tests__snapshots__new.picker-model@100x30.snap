@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                                                             rimz-7552
+ + brain --model neon › model: █                                                                 18
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ MODEL for brainstormer                                   │ brainstormer · claude
+ PRINCIPAL                                                │ Talks a fuzzy problem, hunch, or
+   fable                                          claude  │ direction through with the user,
+ SENIOR                                                   │ arguing its own view, until they can
+   opus                          profile          claude  │ say what they want and what to do next.
+   opus[1m]                                       claude  │ For a question not yet a defined…
+   astra                                         → codex  │ ───────────────────────────────────────
+▶✓ neon                                    → antigravity  │ › model   neon  → antigravity    ← opus
+   carbon                                  → antigravity  │   effort  high
+   argon                                   → antigravity  │   where   main  current checkout
+ JUNIOR                                                   │   open    new tab
+   sol                                           → codex  │   mode    profile default
+   sonnet                                         claude  │   fast    not on antigravity
+   terra                                         → codex  │   name    generated
+   hydrogen                                → antigravity  │   prompt  none
+ INTERN                                                   │ ───────────────────────────────────────
+   luna                                          → codex  │ neon · gemini-4-neon · antigravity
+   haiku                                          claude  │ display tier senior · not in routing
+   flash                                   → antigravity  │ effort low–xhigh, checked · default
+ OTHER                                                    │ high
+   gemini-pro-orchestrator-neon            → antigravity  │ fast: not on antigravity
+   gemini-pro-orchestrator                 → antigravity  │
+   gemini-pro-orchestrator-argon           → antigravity  │
+   deepseek-v4.1-flash                          opencode  │
+                                                          │
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz agents launch brainstormer --model neon                ⏎ pick  ⇥ next  ⇧⇥ back  esc for j/k

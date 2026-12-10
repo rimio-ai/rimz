@@ -1,0 +1,12 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands
+ + brain -… › where: █      104
+ WHERE
+▶✓ main               current…
+   + new worktree     from tr…
+ AGENTS HERE                 6 ↓
+ ⇥ neon → antigravity · high · …
+ $ rimz agents l…er --model neon
