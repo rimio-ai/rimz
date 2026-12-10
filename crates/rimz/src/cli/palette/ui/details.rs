@@ -403,7 +403,7 @@ fn render_command_details(
         Effect::Show => {
             "leaves the palette and prints its output in this terminal; a key closes it"
         }
-        Effect::Launch => "launches the agent in this terminal",
+        Effect::Launch => return,
     };
     cur.kv_wrapped(buf, false, "then", then_text, theme.body(), theme);
 }
@@ -423,9 +423,7 @@ fn render_new_details(
     let Some(selected) = state.selected_new_row(entries) else {
         return;
     };
-    let profile = match &selected {
-        SelectedNewRow::Recent { profile, .. } | SelectedNewRow::Profile(profile) => *profile,
-    };
+    let profile = selected.profile();
     let kind_sec = (!profile.kind.is_empty()).then(|| {
         let style = profile
             .brand_key()
@@ -788,7 +786,7 @@ fn strip_text(
             let suffix = match action.effect {
                 Effect::Act => "closes the palette when it succeeds",
                 Effect::Show => "prints its output in this terminal",
-                Effect::Launch => "launches the agent",
+                Effect::Launch => return None,
             };
             if entry.group == Some(CommandGroup::Target)
                 && let Some(target) = state.target()

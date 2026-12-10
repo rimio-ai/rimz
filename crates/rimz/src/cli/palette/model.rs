@@ -21,7 +21,7 @@ use crate::cli::agents_cmd::draft::quote_word;
 use super::Mode;
 use super::launch::{
     LaunchDataState, LaunchSetup, PlaceOption, Profile, RecentDisplay, RecentRow,
-    canonicalize_pin_key, places, recent_display, recent_entry_id, split_new_query,
+    canonicalize_pin_key, opener_place, recent_display, recent_entry_id, split_new_query,
 };
 #[cfg(test)]
 use super::new_draft::PreviewRequest;
@@ -73,14 +73,19 @@ pub(super) struct Action {
     pub(super) effect: Effect,
 }
 
+/// Formats an argv slice as `rimz <quoted words…>`.
+pub(super) fn command_line(args: &[String]) -> String {
+    let mut line = String::from("rimz");
+    for word in args {
+        line.push(' ');
+        line.push_str(&quote_word(word));
+    }
+    line
+}
+
 impl Action {
     pub(super) fn command_line(&self) -> String {
-        let mut line = "rimz".to_owned();
-        for word in &self.args {
-            line.push(' ');
-            line.push_str(&quote_word(word));
-        }
-        line
+        command_line(&self.args)
     }
 
     /// Splits the footer command into `("$ <prefix> --prompt ", value)` (or `…--prompt=`) when its
@@ -90,24 +95,18 @@ impl Action {
         if let [prefix @ .., flag, value] = self.args.as_slice()
             && flag == "--prompt"
         {
-            let mut head = String::from("$ rimz");
-            for word in prefix {
-                head.push(' ');
-                head.push_str(&quote_word(word));
-            }
-            head.push_str(" --prompt ");
-            return Some((head, value.clone()));
+            return Some((
+                format!("$ {} --prompt ", command_line(prefix)),
+                value.clone(),
+            ));
         }
         if let [prefix @ .., combined] = self.args.as_slice()
             && let Some(value) = combined.strip_prefix("--prompt=")
         {
-            let mut head = String::from("$ rimz");
-            for word in prefix {
-                head.push(' ');
-                head.push_str(&quote_word(word));
-            }
-            head.push_str(" --prompt=");
-            return Some((head, value.to_owned()));
+            return Some((
+                format!("$ {} --prompt=", command_line(prefix)),
+                value.to_owned(),
+            ));
         }
         None
     }
@@ -151,6 +150,21 @@ pub(super) enum SelectedNewRow<'a> {
         display: RecentDisplay,
     },
     Profile(&'a Profile),
+}
+
+impl<'a> SelectedNewRow<'a> {
+    pub(super) fn profile(&self) -> &'a Profile {
+        match self {
+            Self::Recent { profile, .. } | Self::Profile(profile) => profile,
+        }
+    }
+
+    pub(super) fn row_key(&self) -> Option<&'a rimz::config::CombinationKey> {
+        match self {
+            Self::Recent { row, .. } => Some(&row.key),
+            Self::Profile(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -214,14 +228,6 @@ impl LaunchChildOutcome {
                 exit_code: other,
                 stderr,
             },
-        }
-    }
-
-    pub(super) fn from_status(status: std::process::ExitStatus, stderr: String) -> Self {
-        if status.success() {
-            Self::Success
-        } else {
-            Self::from_exit(status.code(), stderr)
         }
     }
 }
@@ -1127,16 +1133,10 @@ impl PaletteState {
             .find(|card| card.group_key == group_key && card.pane.is_some())
     }
 
-    pub(super) fn current_places(&self) -> Vec<PlaceOption> {
-        let Some(setup) = self.launch.ready() else {
-            return Vec::new();
-        };
-        let current = self.current_checkout();
-        places(setup, current.as_deref())
-    }
-
     pub(super) fn opener_place_option(&self) -> Option<PlaceOption> {
-        self.current_places().into_iter().next()
+        let setup = self.launch.ready()?;
+        let current = self.current_checkout();
+        Some(opener_place(setup, current.as_deref()))
     }
 
     fn resolve_committed_new_draft(&self, entries: &[Entry]) -> Option<NewDraftView> {
@@ -1204,13 +1204,7 @@ impl PaletteState {
             parser: self.draft_parser.as_ref(),
             active_field: Some(active.kind),
         });
-        if (!active.kind.is_text() && picker.selectable_count() == 0)
-            || (active.kind == FormField::Name
-                && picker
-                    .notice
-                    .as_ref()
-                    .is_some_and(|n| n.tone == NoticeTone::Alarm))
-        {
+        if !active.kind.is_text() && picker.selectable_count() == 0 {
             preview.footer.enabled = false;
         }
         (Some(preview), Some(picker))
@@ -1605,35 +1599,24 @@ impl PaletteState {
                     KeyOutcome::Continue
                 }
                 (KeyCode::Enter, _) => {
+                    let entries = self.entries();
+                    let blocked = self
+                        .resolve_new_draft(&entries)
+                        .is_none_or(|draft| draft.block.is_some());
+                    if blocked {
+                        return KeyOutcome::Continue;
+                    }
                     let return_mode = self
                         .field
                         .as_ref()
                         .map_or(InputMode::Typing, |f| f.return_input_mode);
-                    if active_kind == FormField::Name {
-                        let invalid = self.field.as_ref().is_some_and(|f| {
-                            !f.text.is_empty()
-                                && rimz::harness::plan::validate_agent_name(&f.text).is_err()
-                        });
-                        if invalid {
-                            return KeyOutcome::Continue;
-                        }
-                        self.commit_active_text_field();
-                        self.field = None;
-                        self.input_mode = return_mode;
-                        KeyOutcome::Continue
-                    } else {
-                        let entries = self.entries();
-                        let ready = self
-                            .resolve_new_draft(&entries)
-                            .and_then(|draft| draft.action)
-                            .is_some();
-                        if !ready {
-                            return KeyOutcome::Continue;
-                        }
-                        self.commit_active_text_field();
-                        self.field = None;
-                        self.input_mode = return_mode;
+                    self.commit_active_text_field();
+                    self.field = None;
+                    self.input_mode = return_mode;
+                    if active_kind == FormField::Prompt {
                         KeyOutcome::Activate
+                    } else {
+                        KeyOutcome::Continue
                     }
                 }
                 (KeyCode::Backspace, _) => {

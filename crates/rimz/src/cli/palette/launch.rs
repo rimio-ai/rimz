@@ -5,12 +5,14 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
-use rimz::agents::definition::PermissionMode;
-use rimz::agents::{EffortAuthority, ModelCatalog};
+use rimz::agents::definition::{FastSwitch, PermissionMode};
+use rimz::agents::{EffortAuthority, ModelCatalog, ModelEntry, find_definition, find_runtime};
 use rimz::config::tiers::ModelTier;
 use rimz::config::{CombinationFields, CombinationKey, PaletteConfig};
 use rimz::launch_history::{CombinationStats, LaunchHistoryView};
 use rimz::utils::path::normalize_path_lexical;
+
+use crate::cli::agents_cmd::draft::quote_word;
 
 /// One launchable profile, as `rimz agents profiles` lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,21 +54,31 @@ impl Profile {
         }
         let displayed = fold_model_name(catalog, &self.model);
         let mut out = Vec::new();
-        let mut push = |spelling: &'a str| {
-            if !spelling.is_empty() && spelling != displayed && !out.contains(&spelling) {
-                out.push(spelling);
-            }
-        };
-        push(&self.model);
-        if let Some(entry) = catalog.entry_for(&self.model) {
-            if let Some(id) = entry.id.as_deref() {
-                push(id);
-            }
-            for alias in &entry.aliases {
-                push(alias.as_str());
-            }
-        }
+        push_catalog_aliases(&mut out, displayed, &self.model, catalog);
         out
+    }
+}
+
+fn push_unique<'a>(out: &mut Vec<&'a str>, exclude: &str, spelling: &'a str) {
+    if !spelling.is_empty() && spelling != exclude && !out.contains(&spelling) {
+        out.push(spelling);
+    }
+}
+
+fn push_catalog_aliases<'a>(
+    out: &mut Vec<&'a str>,
+    exclude: &str,
+    spelling: &'a str,
+    catalog: &'a ModelCatalog,
+) {
+    push_unique(out, exclude, spelling);
+    if let Some(entry) = catalog.entry_for(spelling) {
+        if let Some(id) = entry.id.as_deref() {
+            push_unique(out, exclude, id);
+        }
+        for alias in &entry.aliases {
+            push_unique(out, exclude, alias.as_str());
+        }
     }
 }
 
@@ -407,21 +419,164 @@ impl RecentDisplay {
     }
 }
 
+pub(super) fn same_path(left: &Path, right: &Path) -> bool {
+    normalize_path_lexical(left) == normalize_path_lexical(right)
+}
+
+pub(super) fn root_checkout_name(root: &Path) -> String {
+    root.file_name().map_or_else(
+        || root.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+pub(super) fn fast_flag(fast: bool) -> &'static str {
+    if fast { "--fast" } else { "--no-fast" }
+}
+
+pub(super) fn open_tab_label(bg: bool) -> &'static str {
+    if bg { "new tab, stay here" } else { "new tab" }
+}
+
+pub(super) struct ModeDisplay {
+    pub(super) flag: &'static str,
+    pub(super) label: &'static str,
+    pub(super) warn: bool,
+}
+
+/// Flag, display label, and warning tone for the permission modes reachable in the palette.
+pub(super) fn mode_display(mode: PermissionMode) -> Option<ModeDisplay> {
+    match mode {
+        PermissionMode::Ask => Some(ModeDisplay {
+            flag: "--ask",
+            label: "ask",
+            warn: false,
+        }),
+        PermissionMode::AutoApprove => Some(ModeDisplay {
+            flag: "--auto-approve",
+            label: "auto-approve",
+            warn: false,
+        }),
+        PermissionMode::Yolo => Some(ModeDisplay {
+            flag: "--yolo",
+            label: "yolo",
+            warn: true,
+        }),
+        PermissionMode::Auto | PermissionMode::Plan => None,
+    }
+}
+
+pub(super) fn provider_brand_key(provider: &str) -> Option<String> {
+    (!provider.is_empty() && provider != "command").then(|| provider.to_owned())
+}
+
+pub(super) fn switched_provider(profile: &Profile, model: &str) -> Option<&'static str> {
+    let runtime = profile.brand_key().and_then(find_runtime)?;
+    ModelCatalog::switches_provider(runtime, model)
+}
+
+fn provider_supports_fast(provider: &str) -> bool {
+    find_definition(provider).is_some_and(|def| {
+        matches!(
+            def.spec().launch.presets.fast,
+            FastSwitch::Args { .. } | FastSwitch::ExtensionEnv
+        )
+    })
+}
+
+pub(super) struct ProviderResolution {
+    pub(super) provider: String,
+    pub(super) brand_key: Option<String>,
+    pub(super) switches: bool,
+    pub(super) described: Option<ModelEntry>,
+    pub(super) supports_fast: bool,
+}
+
+/// Resolves the effective provider, whether the choice switches off the profile's provider, the
+/// described catalog entry, and whether fast mode is supported for a launch combination.
+pub(super) fn resolve_provider_and_fast(
+    profile: &Profile,
+    catalog: &ModelCatalog,
+    model: Option<&str>,
+    tier: Option<ModelTier>,
+    harness: Option<&str>,
+) -> ProviderResolution {
+    let profile_kind = profile.brand_key().unwrap_or(&profile.kind);
+    let effective_model =
+        model.or_else(|| (tier.is_none() && !profile.model.is_empty()).then_some(&profile.model));
+    let described = effective_model.map(|spelling| catalog.describe(spelling));
+
+    let (provider, switches) = if let Some(harness) = harness {
+        let kind = find_runtime(harness).map_or(harness, |rt| rt.kind());
+        (
+            kind.to_owned(),
+            !profile_kind.is_empty() && kind != profile_kind,
+        )
+    } else if tier.is_some() {
+        (profile_kind.to_owned(), false)
+    } else if let Some(explicit) = model {
+        if let Some(switched) = switched_provider(profile, explicit) {
+            (switched.to_owned(), true)
+        } else if !profile_kind.is_empty() {
+            (profile_kind.to_owned(), false)
+        } else {
+            (
+                described
+                    .as_ref()
+                    .and_then(|d| d.provider.clone())
+                    .unwrap_or_default(),
+                false,
+            )
+        }
+    } else {
+        (profile_kind.to_owned(), false)
+    };
+
+    let brand_key = provider_brand_key(&provider);
+    let supports_fast = if let Some(entry) = described.as_ref()
+        && entry.provider.is_some()
+        && harness.is_none()
+    {
+        entry.fast
+    } else if !provider.is_empty() {
+        provider_supports_fast(&provider)
+    } else {
+        false
+    };
+
+    ProviderResolution {
+        provider,
+        brand_key,
+        switches,
+        described,
+        supports_fast,
+    }
+}
+
+pub(super) fn model_label_and_differs(
+    profile: &Profile,
+    catalog: &ModelCatalog,
+    model: Option<&str>,
+    tier: Option<ModelTier>,
+) -> (String, bool) {
+    let profile_model = profile.display_model(catalog);
+    if let Some(explicit) = model {
+        let folded = fold_model_name(catalog, explicit);
+        (folded.to_owned(), folded != profile_model.as_ref())
+    } else if let Some(tier) = tier {
+        let label = format!("tier {tier}");
+        (label.clone(), label != profile_model.as_ref())
+    } else {
+        (profile_model.into_owned(), false)
+    }
+}
+
 pub(super) fn recent_display(
     key: &CombinationKey,
     profile: &Profile,
     catalog: &ModelCatalog,
 ) -> RecentDisplay {
-    let profile_model = profile.display_model(catalog);
-    let (model, model_differs) = if let Some(explicit) = key.model() {
-        let folded = fold_model_name(catalog, explicit);
-        (folded.to_owned(), folded != profile_model.as_ref())
-    } else if let Some(tier) = key.tier() {
-        let label = format!("tier {tier}");
-        (label.clone(), label != profile_model.as_ref())
-    } else {
-        (profile_model.into_owned(), false)
-    };
+    let (model, model_differs) = model_label_and_differs(profile, catalog, key.model(), key.tier());
 
     let effort = if let Some(explicit) = key.effort() {
         explicit.to_owned()
@@ -446,17 +601,10 @@ pub(super) fn recent_display(
             warn: false,
         });
     }
-    if let Some(mode) = key.mode() {
-        let (text, warn) = match mode {
-            PermissionMode::Auto => ("auto", false),
-            PermissionMode::AutoApprove => ("auto-approve", false),
-            PermissionMode::Ask => ("ask", false),
-            PermissionMode::Yolo => ("yolo", true),
-            PermissionMode::Plan => ("plan", false),
-        };
+    if let Some(meta) = key.mode().and_then(mode_display) {
         extras.push(RecentExtra {
-            text: text.to_owned(),
-            warn,
+            text: meta.label.to_owned(),
+            warn: meta.warn,
         });
     }
     if let Some(harness) = key.harness() {
@@ -466,38 +614,15 @@ pub(super) fn recent_display(
         });
     }
 
-    let profile_kind = profile.brand_key().unwrap_or(&profile.kind);
-    let provider = if let Some(harness) = key.harness() {
-        rimz::agents::find_runtime(harness)
-            .map_or(harness, |rt| rt.kind())
-            .to_owned()
-    } else if key.tier().is_some() {
-        profile_kind.to_owned()
-    } else if let Some(explicit_model) = key.model() {
-        if let Some(runtime) = profile.brand_key().and_then(rimz::agents::find_runtime)
-            && let Some(switched) = ModelCatalog::switches_provider(runtime, explicit_model)
-        {
-            switched.to_owned()
-        } else if !profile_kind.is_empty() {
-            profile_kind.to_owned()
-        } else {
-            catalog
-                .describe(explicit_model)
-                .provider
-                .unwrap_or_default()
-        }
-    } else {
-        profile_kind.to_owned()
-    };
-
-    let brand_key = (!provider.is_empty() && provider != "command").then(|| provider.clone());
+    let resolved =
+        resolve_provider_and_fast(profile, catalog, key.model(), key.tier(), key.harness());
 
     RecentDisplay {
         model,
         effort,
         extras,
-        provider,
-        brand_key,
+        provider: resolved.provider,
+        brand_key: resolved.brand_key,
     }
 }
 
@@ -510,14 +635,9 @@ pub(super) fn recent_model_aliases<'a>(
     catalog: &'a ModelCatalog,
 ) -> Vec<&'a str> {
     let mut out = Vec::new();
-    let mut push = |spelling: &'a str| {
-        if !spelling.is_empty() && spelling != display_model && !out.contains(&spelling) {
-            out.push(spelling);
-        }
-    };
     for member in &row.member_keys {
         if let Some(model) = member.model() {
-            push(model);
+            push_unique(&mut out, display_model, model);
         }
     }
     let lookup = row
@@ -525,15 +645,7 @@ pub(super) fn recent_model_aliases<'a>(
         .model()
         .or((row.key.tier().is_none() && !profile.model.is_empty()).then_some(&profile.model));
     if let Some(spelling) = lookup {
-        push(spelling);
-        if let Some(entry) = catalog.entry_for(spelling) {
-            if let Some(id) = entry.id.as_deref() {
-                push(id);
-            }
-            for alias in &entry.aliases {
-                push(alias.as_str());
-            }
-        }
+        push_catalog_aliases(&mut out, display_model, spelling, catalog);
     }
     out
 }
@@ -614,12 +726,11 @@ impl LaunchDataState {
     }
 }
 
-/// One candidate checkout in `places`.
+/// The checkout the opener pane sits in, used as the default launch place.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PlaceOption {
     pub(super) place: Place,
     pub(super) label: String,
-    pub(super) detail: String,
     pub(super) branch: String,
 }
 
@@ -628,93 +739,32 @@ pub(super) enum Place {
     Root,
     Tree(String),
     Cwd(PathBuf),
-    New,
 }
 
-/// Checkouts in priority order: current checkout first, then root, then managed trees, then new.
-pub(super) fn places(setup: &LaunchSetup, current: Option<&Path>) -> Vec<PlaceOption> {
+/// Resolves the opener pane's checkout against the room root and managed trees.
+pub(super) fn opener_place(setup: &LaunchSetup, current: Option<&Path>) -> PlaceOption {
     let trees = setup.trees.as_deref().unwrap_or_default();
     // A tree's marker keeps its configured `dir` unresolved (`<root>/../<root>-worktrees/NAME`),
     // while a card names the same checkout normalized.
-    let same =
-        |left: &Path, right: &Path| normalize_path_lexical(left) == normalize_path_lexical(right);
-    let current_place = match current.filter(|path| !same(path, &setup.root)) {
-        None => Place::Root,
-        Some(path) => trees
-            .iter()
-            .find(|tree| same(&tree.path, path))
-            .map_or_else(
-                || Place::Cwd(path.to_owned()),
-                |tree| Place::Tree(tree.name.clone()),
-            ),
-    };
-    let mut ordered = vec![current_place.clone()];
-    if current_place != Place::Root {
-        ordered.push(Place::Root);
+    match current.filter(|path| !same_path(path, &setup.root)) {
+        None => PlaceOption {
+            place: Place::Root,
+            label: root_checkout_name(&setup.root),
+            branch: String::new(),
+        },
+        Some(path) => match trees.iter().find(|tree| same_path(&tree.path, path)) {
+            Some(tree) => PlaceOption {
+                place: Place::Tree(tree.name.clone()),
+                label: tree.name.clone(),
+                branch: tree.branch.clone(),
+            },
+            None => PlaceOption {
+                place: Place::Cwd(path.to_owned()),
+                label: path.display().to_string(),
+                branch: String::new(),
+            },
+        },
     }
-    ordered.extend(
-        trees
-            .iter()
-            .map(|tree| Place::Tree(tree.name.clone()))
-            .filter(|place| *place != current_place),
-    );
-    if setup.trees.is_some() {
-        ordered.push(Place::New);
-    }
-    ordered
-        .into_iter()
-        .enumerate()
-        .map(|(index, place)| {
-            let is_current = index == 0 && place != Place::New;
-            let (label, detail, branch) = match &place {
-                Place::Root => (
-                    setup.root.file_name().map_or_else(
-                        || setup.root.display().to_string(),
-                        |name| name.to_string_lossy().into_owned(),
-                    ),
-                    if is_current {
-                        "current checkout".to_owned()
-                    } else {
-                        "root checkout".to_owned()
-                    },
-                    String::new(),
-                ),
-                Place::Tree(name) => (
-                    name.clone(),
-                    if is_current {
-                        "current checkout".to_owned()
-                    } else {
-                        "worktree".to_owned()
-                    },
-                    trees
-                        .iter()
-                        .find(|tree| tree.name == *name)
-                        .map(|tree| tree.branch.clone())
-                        .unwrap_or_default(),
-                ),
-                Place::Cwd(path) => (
-                    path.display().to_string(),
-                    if is_current {
-                        "current checkout".to_owned()
-                    } else {
-                        "checkout".to_owned()
-                    },
-                    String::new(),
-                ),
-                Place::New => (
-                    "+ new worktree".to_owned(),
-                    "from trunk · name next".to_owned(),
-                    String::new(),
-                ),
-            };
-            PlaceOption {
-                place,
-                label,
-                detail,
-                branch,
-            }
-        })
-        .collect()
 }
 
 fn push_flag_value(args: &mut Vec<String>, flag: &str, value: &str) {
@@ -724,6 +774,34 @@ fn push_flag_value(args: &mut Vec<String>, flag: &str, value: &str) {
         args.push(flag.to_owned());
         args.push(value.to_owned());
     }
+}
+
+/// CLI flag tokens for launching in `place` (empty for the room's project root).
+pub(super) fn place_args(place: &Place) -> Vec<String> {
+    let mut args = Vec::new();
+    match place {
+        Place::Root => {}
+        Place::Tree(name) => {
+            if name.starts_with('-') {
+                args.push(format!("--worktree={name}"));
+            } else {
+                args.extend(["-w".to_owned(), name.clone()]);
+            }
+        }
+        Place::Cwd(path) => push_flag_value(&mut args, "--cwd", &path.display().to_string()),
+    }
+    args
+}
+
+/// Shell-quoted flag string for `place`, passed into `draft::set_flag(.., Slot::Place, ..)`.
+pub(super) fn place_flag_text(place: &Place) -> Option<String> {
+    let args = place_args(place);
+    (!args.is_empty()).then(|| {
+        args.iter()
+            .map(|arg| quote_word(arg))
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
 }
 
 /// Canonical `agents launch …` argv for a combination row and checkout, in `LaunchDraft::argv`
@@ -747,33 +825,12 @@ pub(super) fn launch_args_for_combination(key: &CombinationKey, place: &Place) -
     if let Some(effort) = key.effort() {
         push_flag_value(&mut args, "--effort", effort);
     }
-    match key.fast() {
-        Some(true) => args.push("--fast".to_owned()),
-        Some(false) => args.push("--no-fast".to_owned()),
-        None => {}
+    if let Some(fast) = key.fast() {
+        args.push(fast_flag(fast).to_owned());
     }
-    if let Some(mode) = key.mode() {
-        match mode {
-            PermissionMode::Ask => args.push("--ask".to_owned()),
-            PermissionMode::AutoApprove => args.push("--auto-approve".to_owned()),
-            PermissionMode::Yolo => args.push("--yolo".to_owned()),
-            _ => {}
-        }
+    if let Some(meta) = key.mode().and_then(mode_display) {
+        args.push(meta.flag.to_owned());
     }
-    match place {
-        Place::Root => {}
-        Place::Tree(name) => {
-            if name.starts_with('-') {
-                args.push(format!("--worktree={name}"));
-            } else {
-                args.extend(["-w".to_owned(), name.clone()]);
-            }
-        }
-        Place::Cwd(path) => push_flag_value(&mut args, "--cwd", &path.display().to_string()),
-        Place::New => {
-            args.push("-w".to_owned());
-            args.push("--from-trunk".to_owned());
-        }
-    }
+    args.extend(place_args(place));
     args
 }

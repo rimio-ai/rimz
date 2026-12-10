@@ -963,93 +963,122 @@ fn launch_commands_parse_for_combinations_and_places() {
     );
     assert!(parsed_tier.get_flag("no_fast"));
     assert!(parsed_tier.get_flag("ask"));
+}
 
-    let plain = CombinationKey::for_profile("coder").unwrap();
-    let new_args = launch_args_for_combination(&plain, &Place::New);
-    let parsed_new = parse_launch_args(&new_args);
-    assert!(parsed_new.get_flag("from_trunk"));
-    assert_eq!(
-        parsed_new.get_one::<String>("worktree").map(String::as_str),
-        Some("")
-    );
+fn where_picker_labels(state: &mut PaletteState) -> Vec<String> {
+    for _ in 0..3 {
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    }
+    let entries = state.entries();
+    let (_, picker) = state.resolve_new_draft_and_picker(&entries);
+    picker
+        .expect("where picker open")
+        .rows
+        .into_iter()
+        .filter_map(|row| match row {
+            super::picker::PickerDisplayRow::Where { label, .. } => Some(label),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
-fn places_list_current_then_root_then_trees_then_new() {
+fn where_picker_lists_opener_then_new_then_root_then_trees() {
     let new = "+ new worktree";
-    for (checkout, new_worktree, expected) in [
+    for (checkout, new_worktree, expected_opener, expected_picker) in [
         (
             Some("/project-worktrees/feature"),
             false,
-            vec!["feature", "project", "docs", new],
+            Place::Tree("feature".to_owned()),
+            vec!["feature", new, "project", "docs"],
         ),
         (
             Some("/project"),
             false,
-            vec!["project", "feature", "docs", new],
+            Place::Root,
+            vec!["project", new, "feature", "docs"],
         ),
-        (None, false, vec!["project", "feature", "docs", new]),
-        (None, true, vec!["project", "feature", "docs", new]),
+        (
+            None,
+            false,
+            Place::Root,
+            vec!["project", new, "feature", "docs"],
+        ),
+        (
+            None,
+            true,
+            Place::Root,
+            vec!["project", new, "feature", "docs"],
+        ),
         (
             Some("/elsewhere"),
             false,
-            vec!["/elsewhere", "project", "feature", "docs", new],
+            Place::Cwd(PathBuf::from("/elsewhere")),
+            vec!["/elsewhere", new, "project", "feature", "docs"],
         ),
     ] {
         let mut state = launch_state(setup(), checkout);
         if new_worktree {
             state.seed_new_worktree();
         }
-        let options = state.current_places();
-        let got: Vec<&str> = options.iter().map(|opt| opt.label.as_str()).collect();
-        assert_eq!(got, expected, "{checkout:?}");
+        assert_eq!(
+            state.opener_place_option().unwrap().place,
+            expected_opener,
+            "{checkout:?}"
+        );
         if new_worktree {
             assert_eq!(state.query, "+ -w --from-trunk");
             assert_eq!(state.cursor, 1);
             assert_eq!(state.footer(), "$ rimz agents launch coder -w --from-trunk");
         }
+        assert_eq!(
+            where_picker_labels(&mut state),
+            expected_picker,
+            "{checkout:?}"
+        );
     }
     let mut no_repo = setup();
     no_repo.trees = None;
-    let state = launch_state(no_repo, None);
+    let mut state = launch_state(no_repo, None);
     assert_eq!(state.footer(), "$ rimz agents launch coder");
-    let got: Vec<String> = state
-        .current_places()
-        .into_iter()
-        .map(|opt| opt.label)
-        .collect();
-    assert_eq!(got, ["project"]);
+    assert_eq!(where_picker_labels(&mut state), ["project"]);
 }
 
 /// A tree's marker keeps the configured `dir` unresolved (`<root>/../<root>-worktrees/NAME`)
 /// while a card names its checkout normalized, as a live room records them.
 #[test]
-fn places_match_marker_and_card_spellings_of_one_checkout() {
+fn opener_place_matches_marker_and_card_spellings_of_one_checkout() {
     let new = "+ new worktree";
     let mut marker_spelling = setup();
     for tree in marker_spelling.trees.as_mut().unwrap() {
         tree.path = PathBuf::from(format!("/project/../project-worktrees/{}", tree.name));
     }
-    for (checkout, expected, footer) in [
+    for (checkout, expected_opener, expected_picker, footer) in [
         (
             "/project-worktrees/feature",
-            vec!["feature", "project", "docs", new],
+            Place::Tree("feature".to_owned()),
+            vec!["feature", new, "project", "docs"],
             "$ rimz agents launch coder -w feature",
         ),
         (
             "/project-worktrees/../project",
-            vec!["project", "feature", "docs", new],
+            Place::Root,
+            vec!["project", new, "feature", "docs"],
             "$ rimz agents launch coder",
         ),
     ] {
-        let state = launch_state(marker_spelling.clone(), Some(checkout));
+        let mut state = launch_state(marker_spelling.clone(), Some(checkout));
         assert_eq!(state.footer(), footer, "{checkout}");
-        let got: Vec<String> = state
-            .current_places()
-            .into_iter()
-            .map(|opt| opt.label)
-            .collect();
-        assert_eq!(got, expected, "{checkout}");
+        assert_eq!(
+            state.opener_place_option().unwrap().place,
+            expected_opener,
+            "{checkout}"
+        );
+        assert_eq!(
+            where_picker_labels(&mut state),
+            expected_picker,
+            "{checkout}"
+        );
     }
 }
 
@@ -1184,10 +1213,11 @@ fn printed_profiles_and_trees_resolve_to_the_entries_shown() {
             .collect::<Vec<_>>(),
         [("coder", "codex", Some("codex"))]
     );
-    let place_options = places(&setup, None);
-    assert_eq!(place_options[1].label, "docs");
+    assert_eq!(opener_place(&setup, None).place, Place::Root);
+    let tree_name = setup.trees.as_ref().unwrap()[0].name.clone();
+    assert_eq!(tree_name, "docs");
     let key = rimz::config::CombinationKey::for_profile("coder").unwrap();
-    let args = launch_args_for_combination(&key, &place_options[1].place);
+    let args = launch_args_for_combination(&key, &Place::Tree(tree_name));
     let layout = rimz::harness::spec::parse_layout_spec(
         &args[2],
         &machine.agents.profiles,
