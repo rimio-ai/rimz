@@ -67,7 +67,8 @@ pub(crate) fn lsp(state: &rimz::lsp::registry::State) -> StateRole {
                 | StopReason::StoppedByHand
                 | StopReason::Released
                 | StopReason::NeverLeased
-                | StopReason::CheckoutRemoved,
+                | StopReason::CheckoutRemoved
+                | StopReason::Untrusted,
             ) => StateRole::Neutral,
         },
         State::Stopped { .. } => StateRole::Neutral,
@@ -224,6 +225,7 @@ mod tests {
             (StopReason::Released, StateRole::Neutral),
             (StopReason::NeverLeased, StateRole::Neutral),
             (StopReason::CheckoutRemoved, StateRole::Neutral),
+            (StopReason::Untrusted, StateRole::Neutral),
         ] {
             assert_eq!(
                 lsp(&State::Dormant {

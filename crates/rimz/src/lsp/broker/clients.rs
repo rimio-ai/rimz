@@ -214,7 +214,7 @@ impl Clients {
                 self.view.clear();
                 let message = format!("language server {} stopped: {reason}", self.server);
                 self.cancel_requests(&message, 2, &mut out);
-                let status = if reason.is_terminal() {
+                let status = if reason.is_terminal() || reason == StopReason::Untrusted {
                     message
                 } else {
                     format!("{message}; the next request restarts it")

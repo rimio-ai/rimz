@@ -1422,3 +1422,438 @@ fn workflow_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclusio
             .assert_success_within_timeout("untrusted workflow-only project allows agent launch");
     }
 }
+
+#[test]
+fn trust_revoke_stops_project_brokers_ends_editors_and_keeps_machine_servers() {
+    use rimz::config::MachineConfig;
+    use serde_json::{Value, json};
+    use std::io::BufReader;
+    use std::time::{Duration, Instant};
+
+    let env = Env::new();
+    std::fs::write(env.project_root.join("Cargo.toml"), "").unwrap();
+    let stub = crate::common::cargo_bin("lsp-server-stub", env!("CARGO_BIN_EXE_lsp-server-stub"));
+    let root = env.project_root.canonicalize().unwrap();
+
+    // Machine config: `rust` (to be overridden by project) and `mach` (hash-equal machine server).
+    let machine_rust: rimz::config::LspServerConfig = serde_json::from_value(json!({
+        "command": [stub],
+        "extensions": ["rs"],
+        "root-markers": ["Cargo.toml"],
+        "init-options": {"origin": "machine"},
+        "memory-estimate": "1M"
+    }))
+    .unwrap();
+    let machine_only: rimz::config::LspServerConfig = serde_json::from_value(json!({
+        "command": [stub],
+        "extensions": ["txt"],
+        "root-markers": ["Cargo.toml"],
+        "init-options": {"origin": "machine"},
+        "memory-estimate": "1M"
+    }))
+    .unwrap();
+    let stale_machine_v1: rimz::config::LspServerConfig = serde_json::from_value(json!({
+        "command": [stub],
+        "extensions": ["md"],
+        "root-markers": ["Cargo.toml"],
+        "init-options": {"tag": "v1"},
+        "memory-estimate": "1M"
+    }))
+    .unwrap();
+    let mut machine = MachineConfig::default();
+    machine.lsp.reserve_percent = 0;
+    machine.lsp.reserve_min = "0".into();
+    machine
+        .lsp
+        .servers
+        .insert("rust".into(), machine_rust.clone());
+    machine
+        .lsp
+        .servers
+        .insert("mach".into(), machine_only.clone());
+    machine
+        .lsp
+        .servers
+        .insert("stale_mach".into(), stale_machine_v1.clone());
+    std::fs::create_dir_all(env.rimz_home()).unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        toml::to_string(&std::collections::BTreeMap::from([("lsp", &machine.lsp)])).unwrap(),
+    )
+    .unwrap();
+
+    // Project config: `proj`, `legacy`, and overridden `rust`.
+    env.write_config(
+        &env.project_root,
+        &format!(
+            "[lsp.servers.proj]\ncommand = [{stub:?}]\nextensions = ['py']\nroot-markers = ['Cargo.toml']\nmemory-estimate = '1M'\n[lsp.servers.proj.init-options]\norigin = 'project'\n\n[lsp.servers.legacy]\ncommand = [{stub:?}]\nextensions = ['rb']\nroot-markers = ['Cargo.toml']\nmemory-estimate = '1M'\n[lsp.servers.legacy.init-options]\norigin = 'project'\n\n[lsp.servers.rust]\ncommand = [{stub:?}]\nextensions = ['rs']\nroot-markers = ['Cargo.toml']\nmemory-estimate = '1M'\n[lsp.servers.rust.init-options]\norigin = 'project'\n"
+        ),
+    );
+    env.rimz().args(["trust", "grant"]).assert().success();
+    let effective =
+        rimz::config::effective::load_with_roots(&machine, &env.project_root, &env.rimz_home())
+            .unwrap();
+
+    let sibling_wt = env.home_root.join("sibling-wt");
+    std::fs::create_dir_all(&sibling_wt).unwrap();
+    let sibling_wt = sibling_wt.canonicalize().unwrap();
+    let spawn = |checkout_root: &std::path::Path,
+                 name: &str,
+                 cfg: &rimz::config::LspServerConfig| {
+        let req = rimz::lsp::admission::ServeRequest {
+            root: checkout_root.to_path_buf(),
+            project: env.project_root.clone(),
+            server: name.into(),
+            settings_hash: rimz::lsp::history::settings_hash(cfg),
+            config: cfg.clone(),
+            policy: machine.lsp.clone(),
+            eager: false,
+        };
+        let (broker, dir) = crate::lsp::spawn_test_broker(&env, &req);
+        let holder = env.agent_owner_pid();
+        assert_eq!(
+            crate::lsp::editor_rpc(
+                &dir,
+                json!({"op":"lease", "pid":holder, "start_token":rimz::proc::process_start_token(holder).unwrap()})
+            )["ok"],
+            true
+        );
+        (
+            crate::lsp::BrokerGuard {
+                broker,
+                directory: dir.clone(),
+            },
+            dir,
+        )
+    };
+    let (mut proj_broker, proj_dir) = spawn(&root, "proj", &effective.lsp_servers["proj"]);
+    let (mut wt_broker, _wt_dir) = spawn(&sibling_wt, "proj", &effective.lsp_servers["proj"]);
+    let (mut rust_broker, _rust_dir) = spawn(&root, "rust", &effective.lsp_servers["rust"]);
+    let (mut mach_broker, mach_dir) = spawn(&root, "mach", &effective.lsp_servers["mach"]);
+    let (mut stale_mach_broker, stale_mach_dir) =
+        spawn(&root, "stale_mach", &effective.lsp_servers["stale_mach"]);
+    let (mut legacy_broker, legacy_dir) = spawn(&root, "legacy", &effective.lsp_servers["legacy"]);
+    // Simulate a legacy `project: None` registry row at the checkout root.
+    let mut legacy_entry: Value =
+        serde_json::from_slice(&std::fs::read(legacy_dir.join("entry.json")).unwrap()).unwrap();
+    legacy_entry["project"] = Value::Null;
+    std::fs::write(legacy_dir.join("entry.json"), legacy_entry.to_string()).unwrap();
+
+    // Attach an editor to `proj`.
+    let mut editor = env
+        .rimz()
+        .args(["lsp", "attach", "--server", "proj", "--stdio"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut editor_in = editor.stdin.take().unwrap();
+    let mut editor_out = BufReader::new(editor.stdout.take().unwrap());
+    rimz::lsp::protocol::write_frame(
+        &mut editor_in,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"rootUri": url::Url::from_directory_path(&root).unwrap().to_string()}
+        }),
+    )
+    .unwrap();
+    let _ = rimz::lsp::protocol::read_frame(&mut editor_out).unwrap();
+
+    let proj_before = crate::lsp::editor_rpc(&proj_dir, json!({"op": "status"}));
+    let mach_before = crate::lsp::editor_rpc(&mach_dir, json!({"op": "status"}));
+    let stale_mach_before = crate::lsp::editor_rpc(&stale_mach_dir, json!({"op": "status"}));
+
+    // Edit machine config for `stale_mach` before revoke so it is stale, not untrusted.
+    let stale_machine_v2: rimz::config::LspServerConfig = serde_json::from_value(json!({
+        "command": [stub],
+        "extensions": ["md"],
+        "root-markers": ["Cargo.toml"],
+        "init-options": {"tag": "v2"},
+        "memory-estimate": "1M"
+    }))
+    .unwrap();
+    machine
+        .lsp
+        .servers
+        .insert("stale_mach".into(), stale_machine_v2);
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        toml::to_string(&std::collections::BTreeMap::from([("lsp", &machine.lsp)])).unwrap(),
+    )
+    .unwrap();
+
+    // Explicit `rimz trust revoke` stops `proj` (both checkouts), `rust`, `legacy` and leaves
+    // both `mach` and stale `stale_mach` running.
+    let revoke = env.rimz().args(["trust", "revoke"]).output().unwrap();
+    let revoke_stdout = String::from_utf8_lossy(&revoke.stdout);
+    let revoke_stderr = String::from_utf8_lossy(&revoke.stderr);
+    assert!(
+        revoke.status.success(),
+        "revoke failed: stdout={revoke_stdout}\nstderr={revoke_stderr}"
+    );
+    for stopped in ["proj", "rust", "legacy"] {
+        assert!(
+            revoke_stdout.contains(stopped),
+            "revoke must name stopped broker {stopped}: {revoke_stdout}"
+        );
+    }
+    assert!(
+        !revoke_stdout.contains("stale_mach"),
+        "revoke must not report a stale machine-only broker under stopped lsp: {revoke_stdout}"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    for (name, broker) in [
+        ("proj", &mut proj_broker.broker),
+        ("proj@sibling-wt", &mut wt_broker.broker),
+        ("rust", &mut rust_broker.broker),
+        ("legacy", &mut legacy_broker.broker),
+    ] {
+        while broker.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "{name} broker did not exit");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    drop(editor_in);
+    let editor_output = editor.wait_with_output().unwrap();
+    assert_eq!(editor_output.status.code(), Some(3), "{editor_output:?}");
+    let editor_stderr = String::from_utf8_lossy(&editor_output.stderr);
+    assert!(
+        editor_stderr.contains("stopped: untrusted"),
+        "attached editor must end with untrusted: {editor_stderr}"
+    );
+
+    // `mach` and stale `stale_mach` stay running untouched.
+    assert!(
+        mach_broker.broker.try_wait().unwrap().is_none(),
+        "hash-equal machine server must keep running"
+    );
+    assert_eq!(
+        crate::lsp::editor_rpc(&mach_dir, json!({"op": "status"}))["broker_pid"],
+        mach_before["broker_pid"]
+    );
+    assert!(
+        stale_mach_broker.broker.try_wait().unwrap().is_none(),
+        "stale machine-only server must keep running across trust revoke"
+    );
+    assert_eq!(
+        crate::lsp::editor_rpc(&stale_mach_dir, json!({"op": "status"}))["broker_pid"],
+        stale_mach_before["broker_pid"]
+    );
+
+    // Rows and leases stay on disk with dormant reason `untrusted`.
+    let proj_kept: Value =
+        serde_json::from_slice(&std::fs::read(proj_dir.join("entry.json")).unwrap()).unwrap();
+    assert_eq!(
+        proj_kept["state"]["dormant"]["reason"], "untrusted",
+        "{proj_kept}"
+    );
+    assert!(
+        proj_kept["leases"]
+            .as_array()
+            .unwrap()
+            .contains(&proj_before["leases"][0]),
+        "{proj_kept}"
+    );
+    assert!(
+        crate::lsp::lsp_records(&env, "broker_exited")
+            .iter()
+            .any(|record| record["server"] == "proj" && record["details"]["reason"] == "untrusted"),
+        "broker_exited must record untrusted reason"
+    );
+    assert!(
+        !crate::lsp::lsp_records(&env, "reconciled").is_empty(),
+        "reconcile must record diagnostic entries"
+    );
+
+    // Re-granting trust revives `proj` with its kept leases.
+    env.rimz().args(["trust", "grant"]).assert().success();
+    let status = env
+        .rimz()
+        .args(["lsp", "status", "--server", "proj", "--json"])
+        .output()
+        .unwrap();
+    assert!(status.status.success(), "{status:?}");
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_ne!(status["broker_pid"], proj_before["broker_pid"]);
+    assert!(
+        status["leases"]
+            .as_array()
+            .unwrap()
+            .contains(&proj_before["leases"][0]),
+        "{status}"
+    );
+}
+
+#[test]
+fn trust_revoke_warns_without_failing_when_broker_reconcile_fails() {
+    use serde_json::json;
+
+    let env = Env::new();
+    std::fs::write(env.project_root.join("Cargo.toml"), "").unwrap();
+    let stub = crate::common::cargo_bin("lsp-server-stub", env!("CARGO_BIN_EXE_lsp-server-stub"));
+    let root = env.project_root.canonicalize().unwrap();
+    env.write_config(
+        &env.project_root,
+        &format!(
+            "[lsp.servers.proj]\ncommand = [{stub:?}]\nextensions = ['py']\nroot-markers = ['Cargo.toml']\nmemory-estimate = '1M'\n"
+        ),
+    );
+    env.rimz().args(["trust", "grant"]).assert().success();
+
+    // Plant a live-PID registry row with no listening socket so reconcile cannot reach it.
+    let dir = env
+        .runtime_root
+        .join("rimz/lsp")
+        .join(rimz::lsp::registry::key(&root, "proj").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let entry = json!({
+        "root": root,
+        "project": env.project_root,
+        "server": "proj",
+        "nonce": "dead-sock",
+        "broker_pid": std::process::id(),
+        "broker_start_token": rimz::proc::process_start_token(std::process::id()).unwrap(),
+        "server_pid": null,
+        "server_start_token": null,
+        "state": {"dormant": {"since_ms": 0, "reason": null}},
+        "started_at_ms": 0,
+        "ready_at_ms": null,
+        "estimate_bytes": 0,
+        "settings_hash": "proj-hash",
+        "request_count": 0,
+        "last_request_at_ms": null,
+        "peak_rss_kb": 0,
+        "leases": []
+    });
+    std::fs::write(dir.join("entry.json"), entry.to_string()).unwrap();
+
+    let revoke = env.rimz().args(["trust", "revoke"]).output().unwrap();
+    let stdout = String::from_utf8_lossy(&revoke.stdout);
+    let stderr = String::from_utf8_lossy(&revoke.stderr);
+    assert!(
+        revoke.status.success(),
+        "revoke must succeed even when broker reconcile warns: stdout={stdout}\nstderr={stderr}"
+    );
+    assert!(stdout.contains("trust: untrusted"), "{stdout}");
+    assert!(
+        stderr.contains("trust: lsp:") && stderr.contains("proj"),
+        "revoke must print a warning naming the unreachable broker on stderr: {stderr}"
+    );
+}
+
+#[test]
+fn trust_revoke_json_omits_stale_machine_broker_from_stopped_lsp_servers() {
+    use rimz::config::MachineConfig;
+    use serde_json::{Value, json};
+    use std::time::{Duration, Instant};
+
+    let env = Env::new();
+    std::fs::write(env.project_root.join("Cargo.toml"), "").unwrap();
+    let stub = crate::common::cargo_bin("lsp-server-stub", env!("CARGO_BIN_EXE_lsp-server-stub"));
+    let root = env.project_root.canonicalize().unwrap();
+
+    let mach_v1: rimz::config::LspServerConfig = serde_json::from_value(json!({
+        "command": [stub],
+        "extensions": ["txt"],
+        "root-markers": ["Cargo.toml"],
+        "init-options": {"tag": "v1"},
+        "memory-estimate": "1M"
+    }))
+    .unwrap();
+    let mut machine = MachineConfig::default();
+    machine.lsp.reserve_percent = 0;
+    machine.lsp.reserve_min = "0".into();
+    machine.lsp.servers.insert("mach".into(), mach_v1.clone());
+    std::fs::create_dir_all(env.rimz_home()).unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        toml::to_string(&std::collections::BTreeMap::from([("lsp", &machine.lsp)])).unwrap(),
+    )
+    .unwrap();
+
+    env.write_config(
+        &env.project_root,
+        &format!(
+            "[lsp.servers.proj]\ncommand = [{stub:?}]\nextensions = ['py']\nroot-markers = ['Cargo.toml']\nmemory-estimate = '1M'\n"
+        ),
+    );
+    env.rimz().args(["trust", "grant"]).assert().success();
+    let effective =
+        rimz::config::effective::load_with_roots(&machine, &env.project_root, &env.rimz_home())
+            .unwrap();
+
+    let spawn = |name: &str, cfg: &rimz::config::LspServerConfig| {
+        let req = rimz::lsp::admission::ServeRequest {
+            root: root.clone(),
+            project: env.project_root.clone(),
+            server: name.into(),
+            settings_hash: rimz::lsp::history::settings_hash(cfg),
+            config: cfg.clone(),
+            policy: machine.lsp.clone(),
+            eager: false,
+        };
+        let (broker, dir) = crate::lsp::spawn_test_broker(&env, &req);
+        (
+            crate::lsp::BrokerGuard {
+                broker,
+                directory: dir.clone(),
+            },
+            dir,
+        )
+    };
+    let (mut proj_broker, _proj_dir) = spawn("proj", &effective.lsp_servers["proj"]);
+    let (mut mach_broker, mach_dir) = spawn("mach", &mach_v1);
+    let mach_before = crate::lsp::editor_rpc(&mach_dir, json!({"op": "status"}));
+
+    // Edit machine config so `mach` is stale before revoking trust.
+    let mach_v2: rimz::config::LspServerConfig = serde_json::from_value(json!({
+        "command": [stub],
+        "extensions": ["txt"],
+        "root-markers": ["Cargo.toml"],
+        "init-options": {"tag": "v2"},
+        "memory-estimate": "1M"
+    }))
+    .unwrap();
+    machine.lsp.servers.insert("mach".into(), mach_v2);
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        toml::to_string(&std::collections::BTreeMap::from([("lsp", &machine.lsp)])).unwrap(),
+    )
+    .unwrap();
+
+    let output = env
+        .rimz()
+        .args(["trust", "revoke", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let body: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let stopped = body["stopped_lsp_servers"]
+        .as_array()
+        .expect("stopped_lsp_servers must be present when proj stops");
+    assert_eq!(
+        stopped.len(),
+        1,
+        "only untrusted project broker must be reported: {body}"
+    );
+    assert_eq!(stopped[0]["server"], "proj", "{body}");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while proj_broker.broker.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "proj broker did not exit");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        mach_broker.broker.try_wait().unwrap().is_none(),
+        "stale machine broker must keep running"
+    );
+    assert_eq!(
+        crate::lsp::editor_rpc(&mach_dir, json!({"op": "status"}))["broker_pid"],
+        mach_before["broker_pid"]
+    );
+}

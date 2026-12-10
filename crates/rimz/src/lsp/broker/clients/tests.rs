@@ -363,6 +363,15 @@ fn idle_stop_without_pending_requests_has_no_warning_popup() {
     );
     let out = recipient(&c.event(Event::LifetimeEnded(StopReason::Crashed)), A);
     assert!(!out.iter().any(|v| v["method"] == "window/showMessage"));
+    let out = recipient(&c.event(Event::LifetimeEnded(StopReason::Untrusted)), A);
+    let status = out
+        .iter()
+        .find(|v| v["method"] == "experimental/serverStatus")
+        .expect("untrusted stop emits serverStatus");
+    assert_eq!(
+        status["params"]["message"],
+        "language server rust stopped: untrusted"
+    );
 }
 
 #[test]

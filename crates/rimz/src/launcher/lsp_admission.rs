@@ -1,6 +1,7 @@
 //! Pre-pane language-server admission and required-server waits.
 
 use crate::lsp::admission::{self, AdmissionRequest, WaitQueue};
+use crate::lsp::reconcile::{self, Scope};
 use anyhow::Result;
 use std::path::Path;
 use std::time::Duration;
@@ -11,33 +12,51 @@ pub fn admit(
     interaction: &mut dyn super::Interaction,
 ) -> Result<()> {
     let workspace = crate::workspace::WorkspaceResolver::resolve(checkout, None)?;
-    if machine.lsp.servers.is_empty() {
-        let declares_servers =
-            match std::fs::read_to_string(workspace.launch_repo_root().join(".rimz/config.toml")) {
-                Ok(text) => toml::from_str::<toml::Value>(&text).map_or(true, |value| {
-                    value
-                        .get("lsp")
-                        .and_then(|lsp| lsp.get("servers"))
-                        .is_some_and(|servers| {
-                            servers.as_table().is_none_or(|servers| !servers.is_empty())
-                        })
-                }),
-                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
-            };
-        if !declares_servers {
-            return Ok(());
-        }
-    }
-    let effective = crate::config::effective::load(machine, workspace.launch_repo_root())?;
-    if effective.lsp_servers.is_empty() && effective.untrusted_lsp_servers.is_empty() {
+    let no_project_servers = machine.lsp.servers.is_empty()
+        && match std::fs::read_to_string(workspace.launch_repo_root().join(".rimz/config.toml")) {
+            Ok(text) => !toml::from_str::<toml::Value>(&text).map_or(true, |value| {
+                value
+                    .get("lsp")
+                    .and_then(|lsp| lsp.get("servers"))
+                    .is_some_and(|servers| {
+                        servers.as_table().is_none_or(|servers| !servers.is_empty())
+                    })
+            }),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        };
+    let effective = if no_project_servers {
+        None
+    } else {
+        Some(crate::config::effective::load(
+            machine,
+            workspace.launch_repo_root(),
+        )?)
+    };
+    let (servers, untrusted_servers) = match &effective {
+        Some(effective) => (
+            &effective.lsp_servers,
+            effective.untrusted_lsp_servers.as_slice(),
+        ),
+        None => (&machine.lsp.servers, &[][..]),
+    };
+    reconcile::run_logging(
+        Scope::Checkout {
+            checkout,
+            project: workspace.launch_repo_root(),
+        },
+        servers,
+        untrusted_servers,
+        "before launch admission",
+    );
+    if servers.is_empty() && untrusted_servers.is_empty() {
         return Ok(());
     }
     let runtime = crate::RuntimePaths::for_project_root(&workspace.project_root)?;
     let request = AdmissionRequest {
         root: checkout,
         project: workspace.launch_repo_root(),
-        servers: &effective.lsp_servers,
-        untrusted_servers: &effective.untrusted_lsp_servers,
+        servers,
+        untrusted_servers,
         policy: &machine.lsp,
         runtime: &runtime,
     };
