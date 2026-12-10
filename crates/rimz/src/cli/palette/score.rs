@@ -1,6 +1,6 @@
 //! Class-aware fuzzy matching, winning-field selection, and excerpt slicing.
 
-use rimz::agents::ModelCatalog;
+use rimz::agents::{ModelCatalog, ModelEntry};
 use unicode_width::UnicodeWidthChar;
 
 use super::launch::{Profile, RecentDisplay, RecentRow, recent_model_aliases};
@@ -76,6 +76,25 @@ pub(super) enum WorktreeField {
     Label,
     Meta,
     Branch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ModelField {
+    Name,
+    Id,
+    Alias(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WhereField {
+    Name,
+    Branch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OptionField {
+    Label,
+    Detail,
 }
 
 /// Matches `query` against an identity field (word hit, then contiguous, then scattered).
@@ -437,6 +456,61 @@ pub(super) fn score_worktree(
             (WorktreeField::Label, FieldKind::Identity, label),
             (WorktreeField::Meta, FieldKind::Identity, meta),
             (WorktreeField::Branch, FieldKind::Identity, branch),
+        ],
+    )
+}
+
+pub(super) fn score_model(query: &str, entry: &ModelEntry) -> Option<FieldMatch<ModelField>> {
+    let id = entry.id.as_deref().unwrap_or("");
+    let (best_alias_idx, best_alias_text) = if query.is_empty() {
+        (0, "")
+    } else {
+        entry
+            .aliases
+            .iter()
+            .enumerate()
+            .filter(|(_, alias)| alias.as_str() != id && alias.as_str() != entry.name)
+            .filter_map(|(idx, alias)| {
+                let matched = match_field(query, alias, FieldKind::Identity)?;
+                Some(((matched.class, matched.score), (idx, alias.as_str())))
+            })
+            .max_by_key(|(rank, _)| *rank)
+            .map_or((0, ""), |(_, hit)| hit)
+    };
+    score_fields(
+        query,
+        &[
+            (ModelField::Name, FieldKind::Identity, entry.name.as_str()),
+            (ModelField::Id, FieldKind::Identity, id),
+            (
+                ModelField::Alias(best_alias_idx),
+                FieldKind::Identity,
+                best_alias_text,
+            ),
+        ],
+    )
+}
+
+pub(super) fn score_where(query: &str, name: &str, branch: &str) -> Option<FieldMatch<WhereField>> {
+    score_fields(
+        query,
+        &[
+            (WhereField::Name, FieldKind::Identity, name),
+            (WhereField::Branch, FieldKind::Identity, branch),
+        ],
+    )
+}
+
+pub(super) fn score_option(
+    query: &str,
+    label: &str,
+    detail: &str,
+) -> Option<FieldMatch<OptionField>> {
+    score_fields(
+        query,
+        &[
+            (OptionField::Label, FieldKind::Identity, label),
+            (OptionField::Detail, FieldKind::Identity, detail),
         ],
     )
 }

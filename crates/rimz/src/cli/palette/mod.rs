@@ -3,6 +3,7 @@
 mod launch;
 mod model;
 mod new_draft;
+mod picker;
 mod score;
 mod ui;
 
