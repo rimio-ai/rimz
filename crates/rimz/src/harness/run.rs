@@ -457,7 +457,7 @@ pub(crate) fn listing(paths: &StatePaths) -> Result<crate::store::run::RunListin
 
 /// The records whose status is not terminal, without decoding the terminal
 /// ones a listing has already seen.
-fn open_listing(paths: &StatePaths) -> Result<Vec<RunRecord>> {
+pub(crate) fn open_listing(paths: &StatePaths) -> Result<Vec<RunRecord>> {
     crate::store::run::open_listing(&paths.runs_dir, &paths.terminal_runs_cache)
 }
 

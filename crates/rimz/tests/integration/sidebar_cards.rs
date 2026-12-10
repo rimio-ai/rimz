@@ -3281,3 +3281,246 @@ fn close_tab_manual_caps_targets_at_focus_listing_and_skips_published_frame() {
         "manual --tab must mark from its focus listing even when the published frame lags"
     );
 }
+
+/// Stopping a card cancels an older open non-peer run even when a newer terminal run or a newer
+/// peer run matches the same agent, leaving the terminal or peer run untouched.
+#[test]
+fn close_of_a_card_cancels_older_open_run_under_newer_terminal_or_peer_run() {
+    use rimz::store::run::{PeerRun, RunRecord, RunStatus};
+
+    // 1. Newer terminal run over an older open non-peer run.
+    let env = Env::new();
+    env.record(&env.project_root);
+    seed(&env, "sess", |_| {});
+    let mut older_open = RunRecord::new(
+        env.workspace_id.clone(),
+        AgentKind::new_unchecked("claude"),
+        rimz::agents::PermissionMode::Auto,
+        "older".into(),
+        env.project_root.clone(),
+    );
+    older_open.agent_id = Some("sess".into());
+    older_open.status = RunStatus::Running;
+    older_open.started_at = jiff::Timestamp::from_second(1_000).unwrap();
+    rimz::harness::run::create(env.store().paths(), &older_open).unwrap();
+
+    let mut newer_done = RunRecord::new(
+        env.workspace_id.clone(),
+        AgentKind::new_unchecked("claude"),
+        rimz::agents::PermissionMode::Auto,
+        "newer".into(),
+        env.project_root.clone(),
+    );
+    newer_done.agent_id = Some("sess".into());
+    newer_done.status = RunStatus::Completed;
+    newer_done.started_at = jiff::Timestamp::from_second(2_000).unwrap();
+    rimz::harness::run::create(env.store().paths(), &newer_done).unwrap();
+
+    let output = close_card(&env, command(&env, &["close"]));
+    assert_exit(&output, 0);
+    assert_eq!(
+        rimz::harness::run::load(env.store().paths(), &older_open.run_id)
+            .unwrap()
+            .status,
+        RunStatus::Canceled,
+        "older open run under newer terminal run must be cancelled"
+    );
+    assert_eq!(
+        rimz::harness::run::load(env.store().paths(), &newer_done.run_id)
+            .unwrap()
+            .status,
+        RunStatus::Completed,
+        "newer terminal run must remain untouched"
+    );
+
+    // 2. Newer peer run over an older open non-peer run.
+    let env = Env::new();
+    env.record(&env.project_root);
+    launched(&env, "sess", 0, "terminal_7");
+    let mut older_open = RunRecord::new(
+        env.workspace_id.clone(),
+        AgentKind::new_unchecked("claude"),
+        rimz::agents::PermissionMode::Auto,
+        "older".into(),
+        env.project_root.clone(),
+    );
+    older_open.agent_id = Some("sess".into());
+    older_open.launch_id = Some("launch_agent".into());
+    older_open.status = RunStatus::Running;
+    older_open.started_at = jiff::Timestamp::from_second(1_000).unwrap();
+    rimz::harness::run::create(env.store().paths(), &older_open).unwrap();
+
+    let mut newer_peer = RunRecord::new(
+        env.workspace_id.clone(),
+        AgentKind::new_unchecked("claude"),
+        rimz::agents::PermissionMode::Auto,
+        "peer".into(),
+        env.project_root.clone(),
+    );
+    newer_peer.agent_id = Some("sess".into());
+    newer_peer.peer = Some(PeerRun {
+        launch_id: "launch_agent".into(),
+        opened_by: Vec::new(),
+    });
+    newer_peer.status = RunStatus::Running;
+    newer_peer.started_at = jiff::Timestamp::from_second(2_000).unwrap();
+    rimz::harness::run::create(env.store().paths(), &newer_peer).unwrap();
+
+    let output = close_card(&env, command(&env, &["close"]));
+    assert_exit(&output, 0);
+    assert_eq!(
+        rimz::harness::run::load(env.store().paths(), &older_open.run_id)
+            .unwrap()
+            .status,
+        RunStatus::Canceled,
+        "older open run under newer peer run must be cancelled"
+    );
+    assert_eq!(
+        rimz::harness::run::load(env.store().paths(), &newer_peer.run_id).unwrap(),
+        newer_peer,
+        "newer peer run must remain untouched"
+    );
+}
+
+/// Stopping a launched subagent whose run was already terminal still records
+/// `rimz.subagent-stopped` after the close.
+#[test]
+fn close_of_a_subagent_whose_run_was_already_terminal_still_stamps_end() {
+    use rimz::store::run::{RunRecord, RunStatus};
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    seed(&env, "child", |observation| {
+        observation.launch.parent_agent_id = Some("parent".into());
+        observation.launch.parent_agent_kind = Some(AgentKind::new_unchecked("claude"));
+        observation.launch.launch_depth = Some(1);
+    });
+    let mut run = RunRecord::new(
+        env.workspace_id.clone(),
+        AgentKind::new_unchecked("claude"),
+        rimz::agents::PermissionMode::Auto,
+        "task".into(),
+        env.project_root.clone(),
+    );
+    run.agent_id = Some("child".into());
+    run.status = RunStatus::Completed;
+    run.subagent = true;
+    run.keep = true;
+    rimz::harness::run::create(env.store().paths(), &run).unwrap();
+
+    let output = close_card(&env, command(&env, &["close"]));
+    assert_exit(&output, 0);
+    let audit = env
+        .store()
+        .runtime_projection(rimz::RuntimeScope::Audit)
+        .unwrap();
+    let child = audit
+        .agents
+        .iter()
+        .find(|agent| agent.agent_id == "child")
+        .unwrap();
+    assert!(
+        child.ended_at.is_some(),
+        "stopped subagent must have ended_at recorded: {child:?}"
+    );
+    let events = env.read_events();
+    let ends: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event.kind() {
+            rimz::store::event::EventKind::AgentLifecycle(payload)
+                if payload.observation.agent_id.as_deref() == Some("child")
+                    && payload.observation.signal == LifecycleSignal::Ended =>
+            {
+                Some(payload.event_name.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ends,
+        [Some("rimz.subagent-stopped".to_owned())],
+        "{events:?}"
+    );
+}
+
+/// Stopping a launched subagent whose picked open run is not a subagent run still stamps
+/// `rimz.subagent-stopped` from its newest subagent run.
+#[test]
+fn close_of_a_subagent_with_open_non_subagent_run_still_stamps_end() {
+    use rimz::store::run::{RunRecord, RunStatus};
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    seed(&env, "child", |observation| {
+        observation.launch.parent_agent_id = Some("parent".into());
+        observation.launch.parent_agent_kind = Some(AgentKind::new_unchecked("claude"));
+        observation.launch.launch_depth = Some(1);
+    });
+    let mut older_open = RunRecord::new(
+        env.workspace_id.clone(),
+        AgentKind::new_unchecked("claude"),
+        rimz::agents::PermissionMode::Auto,
+        "non-subagent task".into(),
+        env.project_root.clone(),
+    );
+    older_open.agent_id = Some("child".into());
+    older_open.status = RunStatus::Running;
+    older_open.subagent = false;
+    older_open.started_at = jiff::Timestamp::from_second(1_000).unwrap();
+    rimz::harness::run::create(env.store().paths(), &older_open).unwrap();
+
+    let mut newer_subagent = RunRecord::new(
+        env.workspace_id.clone(),
+        AgentKind::new_unchecked("claude"),
+        rimz::agents::PermissionMode::Auto,
+        "subagent task".into(),
+        env.project_root.clone(),
+    );
+    newer_subagent.agent_id = Some("child".into());
+    newer_subagent.status = RunStatus::Completed;
+    newer_subagent.subagent = true;
+    newer_subagent.keep = true;
+    newer_subagent.started_at = jiff::Timestamp::from_second(2_000).unwrap();
+    rimz::harness::run::create(env.store().paths(), &newer_subagent).unwrap();
+
+    let output = close_card(&env, command(&env, &["close"]));
+    assert_exit(&output, 0);
+    assert_eq!(
+        rimz::harness::run::load(env.store().paths(), &older_open.run_id)
+            .unwrap()
+            .status,
+        RunStatus::Canceled,
+        "older open non-subagent run is still cancelled"
+    );
+    let audit = env
+        .store()
+        .runtime_projection(rimz::RuntimeScope::Audit)
+        .unwrap();
+    let child = audit
+        .agents
+        .iter()
+        .find(|agent| agent.agent_id == "child")
+        .unwrap();
+    assert!(
+        child.ended_at.is_some(),
+        "stopped subagent must have ended_at recorded: {child:?}"
+    );
+    let events = env.read_events();
+    let ends: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event.kind() {
+            rimz::store::event::EventKind::AgentLifecycle(payload)
+                if payload.observation.agent_id.as_deref() == Some("child")
+                    && payload.observation.signal == LifecycleSignal::Ended =>
+            {
+                Some(payload.event_name.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ends,
+        [Some("rimz.subagent-stopped".to_owned())],
+        "{events:?}"
+    );
+}
