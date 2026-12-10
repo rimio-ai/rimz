@@ -497,3 +497,98 @@ opus = "intern"
         }
     }
 }
+
+#[test]
+fn variant_entries_infer_family_from_base_and_stay_distinct_from_base() {
+    let table: TierConfig = toml::from_str(
+        "principal = ['fable']\nsenior = ['astra', 'opus[1m]', 'opus']\njunior = []\nintern = []",
+    )
+    .unwrap();
+
+    // `opus` and `opus[1m]` stay distinct names while both resolve under `claude`.
+    assert_eq!(
+        table.tier_for_model("claude", "opus[1m]"),
+        Some(ModelTier::Senior)
+    );
+    assert_eq!(
+        table.tier_for_model("claude", "opus"),
+        Some(ModelTier::Senior)
+    );
+    assert_eq!(table.tier_for_model("claude", "opus[2m]"), None);
+    assert_eq!(table.tier_for_model("codex", "opus[1m]"), None);
+
+    // Separate rows keep distinct tier lookups.
+    let split: TierConfig = toml::from_str(
+        "principal = ['opus[1m]']\nsenior = ['astra', 'opus']\njunior = []\nintern = []",
+    )
+    .unwrap();
+    assert_eq!(
+        split.tier_for_model("claude", "opus[1m]"),
+        Some(ModelTier::Principal)
+    );
+    assert_eq!(
+        split.tier_for_model("claude", "opus"),
+        Some(ModelTier::Senior)
+    );
+
+    // `entries` reports the inferred kind while preserving the exact written spelling.
+    let entries: Vec<_> = split.entries(ModelTier::Senior).collect();
+    assert_eq!(
+        entries,
+        [
+            (ModelTier::Senior, Some("codex"), "astra"),
+            (ModelTier::Senior, Some("claude"), "opus"),
+            (ModelTier::Principal, Some("claude"), "opus[1m]"),
+        ]
+    );
+
+    // Unpinned `walk` routes `opus[1m]` to `claude`, family preference prefers it for `claude`,
+    // and exact model preference keeps `opus` and `opus[1m]` distinct.
+    let unpinned = split
+        .walk(
+            ModelTier::Principal,
+            &TierPreference::default(),
+            None,
+            |_| None,
+            |_, _| None::<()>,
+        )
+        .unwrap();
+    assert_eq!(
+        (unpinned.kind.as_str(), unpinned.model.as_str()),
+        ("claude", "opus[1m]")
+    );
+
+    let by_family = table
+        .walk(
+            ModelTier::Senior,
+            &TierPreference {
+                family: Some("claude".into()),
+                model: None,
+            },
+            None,
+            |_| None,
+            |_, _| None::<()>,
+        )
+        .unwrap();
+    assert_eq!(
+        (by_family.kind.as_str(), by_family.model.as_str()),
+        ("claude", "opus[1m]")
+    );
+
+    let prefer_base = table
+        .walk(
+            ModelTier::Senior,
+            &TierPreference {
+                family: Some("claude".into()),
+                model: Some("opus".into()),
+            },
+            None,
+            |_| None,
+            |_, _| None::<()>,
+        )
+        .unwrap();
+    assert_eq!(
+        (prefer_base.kind.as_str(), prefer_base.model.as_str()),
+        ("claude", "opus")
+    );
+}

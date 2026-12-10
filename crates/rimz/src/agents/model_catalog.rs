@@ -14,6 +14,7 @@ use crate::ids::{AgentKind, LoginKey};
 use super::capabilities::CachedModelCatalog;
 use super::definition::{FastSwitch, StaticPresetMatcher};
 use super::registry::{Runtime, all_definitions, spec_by_kind};
+use super::tools::split_variant;
 
 const USUAL_EFFORT_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
@@ -184,9 +185,7 @@ impl ModelCatalog {
                 base_entry.fast,
             )
         } else {
-            let provider = super::definition_model_kind(base)
-                .or_else(|| super::definition_model_kind(spelling))
-                .map(str::to_owned);
+            let provider = super::definition_model_kind(spelling).map(str::to_owned);
             let effort = effort_for_model(
                 provider.as_deref(),
                 base,
@@ -339,12 +338,6 @@ fn find_model_index<T: NamedModel>(
     best.map(|(_, idx)| idx)
 }
 
-fn split_variant(spelling: &str) -> Option<(&str, &str)> {
-    let trimmed = spelling.strip_suffix(']')?;
-    let (base, qualifier) = trimmed.rsplit_once('[')?;
-    (!base.is_empty() && !qualifier.is_empty()).then_some((base, qualifier))
-}
-
 fn spelling_is_provider_id(kind: &str, spelling: &str) -> bool {
     spec_by_kind(kind).is_some_and(|spec| {
         spec.launch
@@ -406,9 +399,6 @@ fn infer_provider_with_variant(work: &[WorkEntry], spelling: &str) -> Option<Str
         return Some(kind.to_owned());
     }
     let (base, _) = split_variant(spelling)?;
-    if let Some(kind) = super::definition_model_kind(base) {
-        return Some(kind.to_owned());
-    }
     find_model_index(work, base, |_| true).and_then(|idx| work[idx].provider.clone())
 }
 
