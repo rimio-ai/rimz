@@ -31,13 +31,13 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use serde::de::DeserializeOwned;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct FileStamp {
-    pub(crate) len: u64,
+    len: u64,
     pub(crate) modified_secs: u64,
     pub(crate) modified_nanos: u32,
     device: u64,
@@ -100,14 +100,8 @@ pub(crate) struct ParseCache<T> {
 
 struct Entry<T> {
     path: PathBuf,
-    stamp: EntryStamp,
+    stamp: FileStamp,
     value: Arc<T>,
-}
-
-#[derive(PartialEq, Eq)]
-enum EntryStamp {
-    Metadata { mtime: SystemTime, len: u64 },
-    File(FileStamp),
 }
 
 impl<T> ParseCache<T> {
@@ -117,31 +111,12 @@ impl<T> ParseCache<T> {
         }
     }
 
-    /// The cached parse when `(path, mtime, len)` matches this thread's
-    /// last [`Self::store`].
-    pub(crate) fn get(&self, path: &Path, mtime: SystemTime, len: u64) -> Option<Arc<T>> {
-        self.slot.borrow().as_ref().and_then(|entry| {
-            (entry.path == path && entry.stamp == EntryStamp::Metadata { mtime, len })
-                .then(|| Arc::clone(&entry.value))
-        })
-    }
-
-    /// Remember `value` as the parse of `(path, mtime, len)`, displacing
-    /// whatever the slot held.
-    pub(crate) fn store(&self, path: &Path, mtime: SystemTime, len: u64, value: Arc<T>) {
-        *self.slot.borrow_mut() = Some(Entry {
-            path: path.to_path_buf(),
-            stamp: EntryStamp::Metadata { mtime, len },
-            value,
-        });
-    }
-
     /// The cached parse when the full atomic-file identity matches. Unlike the
     /// ordinary `(mtime, len)` key, the Unix device/inode pair distinguishes
     /// equal-length replacements inside one timestamp tick.
     pub(crate) fn get_stamped(&self, stamped: &StampedPath) -> Option<Arc<T>> {
         self.slot.borrow().as_ref().and_then(|entry| {
-            (entry.path == stamped.path && entry.stamp == EntryStamp::File(stamped.stamp))
+            (entry.path == stamped.path && entry.stamp == stamped.stamp)
                 .then(|| Arc::clone(&entry.value))
         })
     }
@@ -150,7 +125,7 @@ impl<T> ParseCache<T> {
     pub(crate) fn store_stamped(&self, stamped: &StampedPath, value: Arc<T>) {
         *self.slot.borrow_mut() = Some(Entry {
             path: stamped.path.clone(),
-            stamp: EntryStamp::File(stamped.stamp),
+            stamp: stamped.stamp,
             value,
         });
     }

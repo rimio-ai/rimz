@@ -772,6 +772,8 @@ fn version_twelve_tombstone_cache_refolds_ended_row_from_live_log() {
 
 #[test]
 fn rollup_parse_cache_hits_on_same_identity_and_misses_when_republish_changes_identity() {
+    use std::os::unix::fs::MetadataExt;
+
     let dir = tempfile::tempdir().unwrap();
     let paths = checkpoint_paths(WorkspaceId::from_project_root(dir.path()), dir.path()).unwrap();
     paths.ensure_dirs().unwrap();
@@ -792,9 +794,6 @@ fn rollup_parse_cache_hits_on_same_identity_and_misses_when_republish_changes_id
     let first = read_rollup_cache(&path).unwrap();
     assert_eq!(first.raw_agents[0].agent_id, "aaaa");
 
-    // Identical (path, mtime, len): rewrite the bytes in place at equal
-    // length and restore the mtime — the thread's parse cache must serve the
-    // prior parse, proving the deserialize was skipped.
     let meta = std::fs::metadata(&path).unwrap();
     let mtime = meta.modified().unwrap();
     let swapped = std::fs::read_to_string(&path)
@@ -819,6 +818,23 @@ fn rollup_parse_cache_hits_on_same_identity_and_misses_when_republish_changes_id
     assert_eq!(
         miss.raw_agents[0].agent_id, "cccc-longer",
         "a changed identity makes the read re-parse"
+    );
+
+    let before = std::fs::metadata(&path).unwrap();
+    let before_mtime = before.modified().unwrap();
+    write_rollup_cache(&paths, &cache_with("dddd-longer")).unwrap();
+    std::fs::File::open(&path)
+        .unwrap()
+        .set_modified(before_mtime)
+        .unwrap();
+    let after = std::fs::metadata(&path).unwrap();
+    assert_eq!(after.len(), before.len());
+    assert_eq!(after.modified().unwrap(), before_mtime);
+    assert_ne!((after.dev(), after.ino()), (before.dev(), before.ino()));
+    let equal_len_miss = read_rollup_cache(&path).unwrap();
+    assert_eq!(
+        equal_len_miss.raw_agents[0].agent_id, "dddd-longer",
+        "an equal-length republish at the same mtime changes the inode and makes the read re-parse"
     );
 }
 
