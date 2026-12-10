@@ -77,7 +77,7 @@ Runtime shape and the single-binary rationale live in [ARCHITECTURE.md](./ARCHIT
 - `agents/`: provider catalog, capability contracts, adapters, state rollup, spend/pricing, logins.
 - `room/`: managed-room context, birth/reset/teardown lifecycle, health gating.
 - `sandbox/`: Linux bubblewrap mount views, temp units, skill views, capability preflight.
-- `harness/`: layout IR, profiles, teams, launch plans, supervised runs, workflows, hook drainer, loops, resume/hibernation, notes.
+- `harness/`: layout IR, profiles, teams, launch plans, supervised runs, workflows, loops, resume/hibernation, notes.
 - `message/`: park-vs-live dispatch, live-pane send, turn reader, wakeups, synthetic cards.
 - `store/`: durable store (snapshots, event log, hook ingress, message queue, run/workflow records, GC).
 - `mux/`: Zellij/tmux seam (live snapshots, subprocess engine, reconciliation, recovery, focus, pane locks).
@@ -90,7 +90,8 @@ Runtime shape and the single-binary rationale live in [ARCHITECTURE.md](./ARCHIT
 
 **Top-level modules** in `crates/rimz/src/`:
 
-- `launcher/`: launch orchestration, checkouts, session swaps/molt, agent stops, joins, recipient-miss recovery, workflow host and waits.
+- `launcher/`: launch orchestration, checkouts, session swaps/molt, agent stops, joins, recipient-miss recovery, workflow host and waits, loop task firing and strike-out notices (`task_fire`).
+- `hook_drain`: elected per-workspace hook drainer, apply child pool, sandbox path mapping, owner and pane binding, and lifecycle frame processing.
 - `launch_history`: machine-wide launch history, frecency ranking, and pins.
 - `disk`: atomic publish, paths, JSONL append, locks/leases, usage measurement.
 - `address` (address grammar, pane binding, `agents list` selector), `workspace` (resolution, room identity pin), `web`, `worktree`, `forge` (PR state).

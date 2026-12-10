@@ -16,7 +16,7 @@ This page owns the push path: who decides a notification, who delivers it on eac
 | [`osc.rs`](../../../crates/rimz/src/osc.rs) | OSC 777 and BEL bytes, the tmux DCS wrap, and the terminal-local variant for processes outside a sidebar pane |
 | [`config/notifications.rs`](../../../crates/rimz/src/config/notifications.rs) | `NotificationsPrefs`, `NotificationKind`, handler conditions, template rendering and validation |
 | [`diag/notify.rs`](../../../crates/rimz/src/diag/notify.rs) | The `audit/notify.log.jsonl` record schema |
-| [`cli/remote/supervisor.rs`](../../../crates/rimz/src/cli/remote/supervisor.rs), [`cli/loop_cmd/run.rs`](../../../crates/rimz/src/cli/loop_cmd/run.rs), [`launcher/task_fire.rs`](../../../crates/rimz/src/launcher/task_fire.rs), [`cli/sidebar.rs`](../../../crates/rimz/src/cli/sidebar.rs) | The CLI emitters: remote link alerts, `loop_disabled`, and `notify-test`; `room_notice.rs` sends the two room notices that name no agent |
+| [`cli/remote/supervisor.rs`](../../../crates/rimz/src/cli/remote/supervisor.rs), [`launcher/task_fire.rs`](../../../crates/rimz/src/launcher/task_fire.rs), [`cli/loop_cmd/run.rs`](../../../crates/rimz/src/cli/loop_cmd/run.rs), [`cli/sidebar.rs`](../../../crates/rimz/src/cli/sidebar.rs) | The non-host emitters: remote link alerts (`cli/remote/supervisor.rs`), `loop_disabled` (`launcher/task_fire.rs::notify_loop_disabled`, called directly by `cli/loop_cmd/run.rs::handle_run_transition` and passed into harness settlement by `launcher/task_fire.rs` and `launcher/workflow_start.rs::try_deliver`), and `notify-test` (`cli/sidebar.rs`) |
 
 ## Channels
 
@@ -38,10 +38,10 @@ Five code paths construct a notification, and each sets its `NotificationKind`. 
 | `waiting`, `failed`, `paused`, `success`, `coalesced` | The host, over newly opened unread episodes ([the host](#the-host)) | Handlers, then `SidebarEvent::Notify` to every renderer for OSC and bell |
 | `reminder` | The host, over the room's unread scope ([unread reminders](#unread-reminders)) | Handlers once, then `SidebarEvent::Notify` to every renderer |
 | `link_lost`, `link_restored` | The local `rimz remote connect` supervisor ([remote link alerts](#remote-link-alerts)) | OSC and BEL on the supervisor's stderr, and handlers |
-| `loop_disabled` | `rimz loop` when a task auto-disables after consecutive failed fires (`crates/rimz/src/cli/loop_cmd/run.rs::notify_loop_disabled`) | Handlers, then a broadcast `Notify` event with no panes |
+| `loop_disabled` | `crates/rimz/src/launcher/task_fire.rs::notify_loop_disabled` when a task auto-disables after consecutive failed fires (called from `crates/rimz/src/cli/loop_cmd/run.rs::handle_run_transition`, `crates/rimz/src/launcher/task_fire.rs`'s `prepare`, `collect_task_runs`, and `settle_open_fires`, and `crates/rimz/src/launcher/workflow_start.rs::try_deliver`) | Handlers, then a broadcast `Notify` event with no panes |
 | any but the two link kinds | `rimz sidebar notify-test <target>`, a hidden verb in `cli/sidebar.rs` | Handlers unless `--no-command`, then a broadcast `Notify` event for the target rows' panes |
 
-Only the agent episode path applies triggers, debounce, and coalescing. Agent notifications and reminders both honour focus suppression, and the host writes a `notification_emitted` trace record for each one it delivers. The CLI emitters write no such record.
+Only the agent episode path applies triggers, debounce, and coalescing. Agent notifications and reminders both honour focus suppression, and the host writes a `notification_emitted` trace record for each one it delivers. The non-host emitters write no such record.
 
 `notify-test` takes `--kind` (default `waiting`), `--title`, `--body`, `--worktree`, `--force-bell`, and `--no-command`. It refuses when `enabled = false`, so a test never reports success for a channel that is switched off.
 
@@ -92,7 +92,7 @@ Reconcile opens an overlay row only when its stamp is newer than the row's episo
 2. It appends `notification_emitted` to the trace log.
 3. It sends `SidebarEvent::Notify` to each of the host's current subscribers, through a nonblocking `try_send` on that pane's in-process wake channel. The event carries the title, body, the agents' pane ids, `recheck_unread`, and the kind.
 
-A full wake channel drops the notice for that pane. Publication precedes this fan-out, so the fold behind a notice is already in the host's views when a renderer handles it. The CLI emitters have no host, so they send their `Notify` through `wakeup::broadcast` to the room socket instead. Notification policy writes no terminal bytes: every attachment decides its own OSC and bell.
+A full wake channel drops the notice for that pane. Publication precedes this fan-out, so the fold behind a notice is already in the host's views when a renderer handles it. `loop_disabled` and `notify-test` have no host, so they send their `Notify` through `wakeup::broadcast` to the room socket instead. Notification policy writes no terminal bytes: every attachment decides its own OSC and bell.
 
 ## The renderer
 
@@ -187,7 +187,7 @@ Handler commands and the `title` and `body` templates substitute `{{name}}` from
 | Loader | On an invalid `[notifications]` table |
 | --- | --- |
 | Strict load (`MachineConfig::load`): subagent launches, `rimz teams list`, `rimz accounts add`, and the other commands that propagate its error | Fails with the error, whatever `enabled` says. Room entry calls it too, but warns and continues |
-| Lenient load (`MachineConfig::load_lenient`): the sidebar, `rimz loop`, `notify-test`, the remote supervisor | Logs a warning and uses the built-in defaults, which have no handlers and `enabled = true` |
+| Lenient load (`MachineConfig::load_lenient`): the sidebar, `launcher::task_fire` (`loop_disabled`), `notify-test`, the remote supervisor | Logs a warning and uses the built-in defaults, which have no handlers and `enabled = true` |
 | The per-file health check (`config::broken_machine_files`): room entry and `rimz doctor` | Reports the error, even beside a parse-broken theme file, and room entry opens with a warning. It validates the table only when `enabled = true` |
 
 A disabled table with an invalid template is therefore missing from the health check and `rimz doctor`, yet it fails the commands that load strictly, and the lenient load replaces it with defaults that are enabled.
@@ -246,7 +246,7 @@ The trace log records what reached delivery, because a tab `[!]` with no matchin
 | `unread_marked` | The host on reconcile opens, silent ones included. The renderer and `rimz agents mark TARGET unread` on manual opens | `row_id`, `label`, agent kind and id, `worktree`, `pane_id`, the reached `status`, `episode_ms` |
 | `unread_cleared` | The renderer (`focus`, `tab_view`, `mark_read`), `rimz agents mark TARGET read` (`mark_read`), the host (`row_gone`) | `row_id`, `label`, agent kind and id, `worktree`, `pane_id`, `cause`, `cleared_at_ms` |
 
-The log has gaps by design. Push policy writes no record for an open it skips (silent, untriggered, focused, debounced, or pending). The host prunes receipt-reached episodes without a record, because the renderer or CLI that wrote the receipt already logged the clear. `rimz loop` and `notify-test` write no `notification_emitted`, though their renderer-side `bell_ring` records land. Remote link alerts write nothing here.
+The log has gaps by design. Push policy writes no record for an open it skips (silent, untriggered, focused, debounced, or pending). The host prunes receipt-reached episodes without a record, because the renderer or CLI that wrote the receipt already logged the clear. `loop_disabled` and `notify-test` write no `notification_emitted`, though their renderer-side `bell_ring` records land. Remote link alerts write nothing here.
 
 `bell_ring` with `fired: true` records the decision, before any bytes. With `sound = "off"` no BEL follows, and a failed terminal write leaves the record in place.
 

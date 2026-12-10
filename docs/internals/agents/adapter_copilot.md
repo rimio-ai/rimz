@@ -73,7 +73,7 @@ Copilot has no post-compaction hook. `preCompact` opens the bracket, and the sha
 
 Copilot runs the installed prompt, tool, and `agentStop` hooks for each child, under the child's own `sessionId`. That ID is the top-level `agentId` of the parent's `subagent.started` record. When the record has no `agentId`, the parent task call's `toolCallId` is the fallback key (`subagent.rs::correlated`). The child's `agentStop.transcriptPath` names the parent's file, which the [transcript path rule](#context-and-transcript) rejects, so a child publishes no transcript path of its own.
 
-The first join happens in `cli/hooks/lifecycle/observe.rs::correlate_subagent_observation`, on a child's `TurnStarted` or `TurnEnded`:
+The first join happens in `hook_drain/lifecycle/observe.rs::correlate_subagent_observation`, on a child's `TurnStarted` or `TurnEnded`:
 
 1. Candidates. The candidates are the other Copilot rows in the same pane, at most 64 (`MAX_SUBAGENT_PARENT_CANDIDATES`). Above that bound the join is skipped.
 2. Fold. `CopilotAdapter::correlate_subagent` folds each candidate's transcript tail (`subagent.rs::fold`), reading only the `tool.execution_start` (tool `task`), `subagent.started`, and `subagent.completed` records.

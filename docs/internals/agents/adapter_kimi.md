@@ -82,7 +82,7 @@ A positive check is confirmed by rereads after 10, 20, 40, 80, and 100 ms, and a
 
 ## Subagents
 
-Children come from the main wire's durable records, not from hooks. After each recorded root observation that carries a session id, the shared derive pass (`derive_subagent_lifecycle` in `crates/rimz/src/cli/hooks/lifecycle/mod.rs`) calls `KimiAdapter::derive_subagent_observations`, which reads `subagent.spawned`, `subagent.completed`, `subagent.failed`, and `subagent.cancelled` (`subagents::derive_at`).
+Children come from the main wire's durable records, not from hooks. After each recorded root observation that carries a session id, the shared derive pass (`derive_subagent_lifecycle` in `crates/rimz/src/hook_drain/lifecycle/mod.rs`) calls `KimiAdapter::derive_subagent_observations`, which reads `subagent.spawned`, `subagent.completed`, `subagent.failed`, and `subagent.cancelled` (`subagents::derive_at`).
 
 - Identity. A child's id is `<session-id>:<subagentId>`, with the root `session_id` as its parent. A `subagentId` that is not one normal path component is skipped, since it names the child's directory.
 - Launch facts. A start carries the spawn's `subagentName`, sanitized `description`, `model`, and `thinkingEffort`. A missing model or effort falls back to the attribution in the child's own `agents/<subagentId>/wire.jsonl`, which is also the child's transcript path.

@@ -369,7 +369,7 @@ A command fire passes its gates in this order before its run starts: a watch's v
 
 ### Strikes
 
-After `--max-strikes` consecutive strikes (default `3`), the task disables itself, the process that recorded the last strike prints ``loop `<name>`: disabled after N consecutive failed fires; enable with `rimz loop enable <name>` ``, `loop list` shows `disabled after N strikes` under NEEDS YOU, and `loop_disabled` notification handlers fire. `rimz loop enable` clears the count.
+After `--max-strikes` consecutive strikes (default `3`), the task disables itself, `loop list` shows `disabled after N strikes` under NEEDS YOU, and `loop_disabled` notification handlers fire (with a sidebar toast). When a CLI fire records that last strike directly, it also prints ``loop `<name>`: disabled after N consecutive failed fires; enable with `rimz loop enable <name>` ``; workflow run reports and settled dead fires disable and notify without printing that line. `rimz loop enable` clears the count.
 
 | Run result | Effect on strikes |
 | --- | --- |

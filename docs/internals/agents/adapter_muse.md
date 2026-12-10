@@ -86,14 +86,14 @@ Muse strips the environment of every hook. A user hook gets only `HOME LANG LOGN
 
 `crates/rimz/src/agents/adapters/muse/install.rs::passthrough_names` builds the list from the shared hook-env constants `HOOK_ENV_NAMES` and `HOOK_ENV_EXTRA_NAMES` in `crates/rimz/src/agents/hook_types.rs`, plus `MUSE_SESSION_ID` and `MUSE_THREAD_ID`. It removes three names:
 
-- `RIMZ_AGENT_PID` and `RIMZ_HOOK_OWNER_KIND`, which the feed writes into the hook frame itself (`crates/rimz/src/harness/hook_drain.rs::capture_ingress_env`)
+- `RIMZ_AGENT_PID` and `RIMZ_HOOK_OWNER_KIND`, which the feed writes into the hook frame itself (`crates/rimz/src/hook_drain.rs::capture_ingress_env`)
 - `SHELL`, which Muse already passes to every hook
 
-The list therefore carries workspace, pane, run, launch, isolation, home, and runtime identity through ordinary hook ingress, with no Muse-specific recovery path. `HookCapability::hook_env_keys` returns the same list, so `crates/rimz/src/harness/hook_drain.rs::capture_env` copies the two Muse ids into the frame as well.
+The list therefore carries workspace, pane, run, launch, isolation, home, and runtime identity through ordinary hook ingress, with no Muse-specific recovery path. `HookCapability::hook_env_keys` returns the same list, so `crates/rimz/src/hook_drain.rs::capture_env` copies the two Muse ids into the frame as well.
 
 A name added to either shared constant changes the list. Detection then fails for every existing Muse install, which reads as an available upgrade and is offered again. A name Muse already passes to every hook belongs in the removals of `passthrough_names` instead, which re-offers nothing.
 
-Without a pid stamp, `crates/rimz/src/cli/hooks/owner.rs::hook_agent_pid` walks the hook's ancestors for a process that `AgentSpec::runs_as` claims for Muse. The `muse` launcher execs a versioned binary, `muse-bin-<version>`, and the kernel truncates its `comm` to 15 bytes (`muse-bin-1.4.9-`). The declared process name `muse-bin-<version>` matches that prefix followed by a digit, truncated or not, and never matches the launcher. `bin_names` keeps `muse` for recognizing a pane by its command.
+Without a pid stamp, `crates/rimz/src/hook_drain/owner.rs::hook_agent_pid` walks the hook's ancestors for a process that `AgentSpec::runs_as` claims for Muse. The `muse` launcher execs a versioned binary, `muse-bin-<version>`, and the kernel truncates its `comm` to 15 bytes (`muse-bin-1.4.9-`). The declared process name `muse-bin-<version>` matches that prefix followed by a digit, truncated or not, and never matches the launcher. `bin_names` keeps `muse` for recognizing a pane by its command.
 
 Two tests guard the passthrough. `crates/rimz/src/harness/launch/tests.rs::muse_managed_hook_passthrough_covers_host_and_sandbox_launch_environment` checks that every identity key a host or scoped launch sets is in `hook_env_keys`, and `crates/rimz/src/agents/adapters/muse/tests.rs::default_config_home_install_survives_runtime_domain_xdg_pinning` checks that an install under the `HOME` default is still detected once a tmux server pins `XDG_CONFIG_HOME`.
 
