@@ -1092,3 +1092,194 @@ fn room_reader_shows_durably_latched_true_condition_as_fired_with_empty_cache() 
         "false reading must display as Waiting even while durable latch is still set: {waiting:?}"
     );
 }
+
+#[track_caller]
+fn seed_trailing_checkpoint_room(
+    dir: &Path,
+    name: &str,
+    trailing: &[(&str, crate::agents::LifecycleSignal)],
+) -> (Room, crate::store::Store) {
+    use crate::agents::{AgentLifecycleObservation, PermissionMode};
+    use crate::ids::{AgentKind, AgentSessionId};
+    use crate::store::Store;
+    use crate::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
+    use crate::store::run::RunRecord;
+
+    let room = seeded_room(
+        dir,
+        name,
+        |root| TaskEntry {
+            root: root.to_path_buf(),
+            args: vec!["true".to_owned()],
+            timeout: Some("1m".to_owned()),
+            cron: Some("0 * * * *".to_owned()),
+            ..TaskEntry::default()
+        },
+        serde_json::json!({}),
+    );
+    let store = Store::open(room.1.clone(), room.2.clone()).unwrap();
+    let workspace = crate::workspace::WorkspaceResolver::resolve(&room.0, None).unwrap();
+    let kind = AgentKind::new_unchecked("claude");
+    let session = AgentSessionId::from(format!("asking-{name}"));
+    let launch_id = format!("launch-{name}");
+
+    store
+        .append_event(&EventEnvelope::agent_launched(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            &kind,
+            AgentLaunchPayload {
+                system_prompt_digest: None,
+                agent_id: session.clone(),
+                launch_id: Some(launch_id.clone().into()),
+                agent_name: "asker".to_owned(),
+                agent_name_explicit: true,
+                launch: Default::default(),
+                state: AgentLaunchState::Bound,
+                run_id: None,
+                pane_id: None,
+                runtime_owner: None,
+                worktree_path: Some(room.0.display().to_string()),
+                worktree_branch: None,
+                prompt: None,
+                description: None,
+            },
+        ))
+        .unwrap();
+    assert!(
+        store.paths().latest_snapshot().unwrap().is_file(),
+        "initial append must publish latest.json"
+    );
+    assert!(
+        crate::store::snapshot::read_fresh_latest(store.paths()).is_some(),
+        "initial latest.json must be fresh"
+    );
+
+    for (event, signal) in trailing {
+        let mut observation = AgentLifecycleObservation::new(Some(session.clone()), signal.clone());
+        observation.worktree_path = Some(room.0.display().to_string());
+        crate::store::event_log::append(
+            &store.paths().events_log,
+            &EventEnvelope::agent_lifecycle(
+                workspace.workspace_id.clone(),
+                workspace.session_name.clone(),
+                "claude",
+                *event,
+                &observation,
+            ),
+        )
+        .unwrap();
+    }
+    assert!(
+        crate::store::snapshot::read_fresh_latest(store.paths()).is_none(),
+        "trailing events must make read_fresh_latest decline latest.json"
+    );
+
+    let mut run = RunRecord::new(
+        workspace.workspace_id,
+        kind,
+        PermissionMode::Auto,
+        "go".to_owned(),
+        room.0.clone(),
+    );
+    run.launch_id = Some(launch_id.into());
+    run.agent_id = Some(session);
+    crate::harness::run::create(store.paths(), &run).unwrap();
+
+    let workflow = run_record(name, &room.0, "live", Timestamp::now()).with_step(
+        1,
+        "needs a look",
+        Work::Launch {
+            launches: vec![run.run_id.to_string()],
+            handle: None,
+        },
+    );
+    seed_run(&room, workflow);
+    (room, store)
+}
+
+#[test]
+fn read_room_folds_asking_agent_when_checkpoint_trails_log() {
+    use crate::agents::state::{RaisedAsk, RaisedAskState};
+    use crate::agents::{AskKind, LifecycleSignal};
+    use crate::ids::{AgentKind, AgentSessionId, AskId};
+    use crate::store::raised;
+
+    let native_dir = tempfile::tempdir().unwrap();
+    let native_name = "trailing-native-ask";
+    let (native_room, _) = seed_trailing_checkpoint_room(
+        native_dir.path(),
+        native_name,
+        &[
+            ("SessionStart", LifecycleSignal::Registered),
+            (
+                "PermissionRequest",
+                LifecycleSignal::AwaitingInput {
+                    extra_questions: 0,
+                    kind: AskKind::Permission,
+                    ask_id: None,
+                    detail: None,
+                    native_key: None,
+                    granted_mode: None,
+                },
+            ),
+        ],
+    );
+    let before_native = tree(native_dir.path());
+    let native_reading = read_seeded(&native_room, native_name, true);
+    assert_eq!(
+        tree(native_dir.path()),
+        before_native,
+        "folding on a checkpoint miss must write nothing"
+    );
+    let (cause, reason) = native_reading
+        .attention
+        .expect("native asking step behind a trailing checkpoint must park");
+    assert_eq!(cause, Attention::Parked);
+    assert!(
+        reason.contains("step 1 asking: needs a look"),
+        "native reason: {reason}"
+    );
+
+    let raised_dir = tempfile::tempdir().unwrap();
+    let raised_name = "trailing-raised-ask";
+    let (raised_room, raised_store) = seed_trailing_checkpoint_room(
+        raised_dir.path(),
+        raised_name,
+        &[("SessionStart", LifecycleSignal::Registered)],
+    );
+    let now = Timestamp::now();
+    raised::raise(
+        raised_store.paths(),
+        raised::Entry {
+            kind: AgentKind::new_unchecked("claude"),
+            agent_id: AgentSessionId::from(format!("asking-{raised_name}")),
+            value: RaisedAsk {
+                ask_id: AskId::new(),
+                state: RaisedAskState::Open,
+                raised_at: now,
+                basis_at: now,
+                opened_at: Some(now),
+                raised_by: None,
+                text: Some("need a ruling".to_owned()),
+                brief: Some("need a ruling".to_owned()),
+            },
+        },
+    )
+    .unwrap();
+    let before_raised = tree(raised_dir.path());
+    let raised_reading = read_seeded(&raised_room, raised_name, true);
+    assert_eq!(
+        tree(raised_dir.path()),
+        before_raised,
+        "attaching a raised ask after folding must write nothing"
+    );
+    let (cause, reason) = raised_reading
+        .attention
+        .expect("open raised ask behind a trailing checkpoint must park");
+    assert_eq!(cause, Attention::Parked);
+    assert!(
+        reason.contains("step 1 asking: needs a look"),
+        "raised reason: {reason}"
+    );
+}

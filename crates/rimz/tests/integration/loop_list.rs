@@ -3356,3 +3356,154 @@ fn an_agent_booking_records_its_chain_and_shows_its_booker() {
         "a booking in another room is not stamped"
     );
 }
+
+#[test]
+fn asking_step_reads_through_trailing_checkpoint_in_list_show_and_logs() {
+    use rimz::store::workflow_run::Work;
+
+    let env = Env::new();
+    let root = env.project_root.clone();
+    env.record(&root);
+    config(&env, BTreeMap::from([("ask-task".into(), task(&root))]));
+
+    let asking = seeded_runs::asking_agent(&env, &root);
+    let store = env.store_for(&root);
+    let latest = store.paths().latest_snapshot().unwrap();
+    if latest.exists() {
+        std::fs::remove_file(&latest).unwrap();
+    }
+    assert!(
+        rimz::store::snapshot::read_fresh_latest(store.paths()).is_none(),
+        "removing latest.json must force a checkpoint miss"
+    );
+
+    let fire = rimz::ids::FireId::new(&seed_task(&env, &task_key(&env, &root, "ask-task")));
+    let earlier = Timestamp::now() - SignedDuration::from_mins(5);
+    let later = Timestamp::now() - SignedDuration::from_mins(1);
+    let mut workflow =
+        seeded_runs::record("review", &root, seeded_runs::task_starter("ask-task", fire));
+    workflow.created_at = earlier;
+    seeded_runs::open_agent_step(
+        &mut workflow,
+        earlier,
+        Work::Launch {
+            launches: Vec::new(),
+            handle: None,
+        },
+    );
+    let mut step2 = workflow.open[&1].clone();
+    step2.number = 2;
+    step2.opened = later;
+    step2.work = asking;
+    workflow.open.insert(step2.number, step2);
+    seeded_runs::seed(store.paths(), &workflow);
+
+    let listed: serde_json::Value =
+        serde_json::from_str(&loop_ok(&env, &["loop", "list", "--json"])).unwrap();
+    let list_task = &listed["rooms"][0]["tasks"][0];
+    let list_run = &list_task["workflow_runs"][0];
+
+    let shown: serde_json::Value =
+        serde_json::from_str(&loop_ok(&env, &["loop", "show", "ask-task", "--json"])).unwrap();
+    let show_run = &shown["workflow_runs"][0];
+
+    let logs = loop_ok(&env, &["loop", "logs", "ask-task"]);
+    let logs_at_asking_step = logs.contains(&format!("{} · running at step 2", workflow.id));
+
+    assert_eq!(
+        (
+            list_task["attention"].as_str(),
+            list_run["reason"].as_str(),
+            list_run["step"].as_str(),
+            show_run["reason"].as_str(),
+            show_run["step"].as_str(),
+            logs_at_asking_step,
+        ),
+        (
+            Some("parked"),
+            Some("asking"),
+            Some("step 2"),
+            Some("asking"),
+            Some("step 2"),
+            true,
+        ),
+        "list={list_task}\nshow={shown}\nlogs={logs}"
+    );
+}
+
+#[test]
+fn show_and_logs_skip_snapshot_assembly_when_only_ended_runs_are_listed() {
+    let env = Env::new();
+    let root = env.project_root.clone();
+    env.record(&root);
+    config(&env, BTreeMap::from([("ended-task".into(), task(&root))]));
+
+    let asking = seeded_runs::asking_agent(&env, &root);
+    let store = env.store_for(&root);
+    let latest = store.paths().latest_snapshot().unwrap();
+    if latest.exists() {
+        std::fs::remove_file(&latest).unwrap();
+    }
+    assert!(
+        rimz::store::snapshot::read_fresh_latest(store.paths()).is_none(),
+        "removing latest.json must force a checkpoint miss"
+    );
+
+    let fire = rimz::ids::FireId::new(&seed_task(&env, &task_key(&env, &root, "ended-task")));
+    let ended = seeded_runs::ended(
+        seeded_runs::record(
+            "review",
+            &root,
+            seeded_runs::task_starter("ended-task", fire),
+        ),
+        Ending::Done {
+            result: serde_json::Value::Null,
+        },
+    );
+    seeded_runs::seed(store.paths(), &ended);
+    let mut logged = record("ended-task", &root, LoopRunResult::Completed, 1);
+    logged.run_id = Some(ended.id.to_string());
+    write_loop_run_records(&env, &[logged]);
+    seed_task_run(&env, "other-task", &root, Some(asking));
+
+    let log = env.home_root.join("work.jsonl");
+    let run = |args: &[&str]| {
+        let output = env
+            .rimz()
+            .args(args)
+            .env("RIMZ_TEST_WORK_LOG", &log)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    let shown: serde_json::Value =
+        serde_json::from_str(&run(&["loop", "show", "ended-task", "--json"])).unwrap();
+    let logs = run(&["loop", "logs", "ended-task"]);
+    assert_eq!(shown["workflow_runs"][0]["id"], json!(ended.id), "{shown}");
+    assert_eq!(shown["workflow_runs"][0]["state"], "done", "{shown}");
+    assert!(
+        logs.contains(&format!("{} · done", ended.id)),
+        "logs={logs}"
+    );
+
+    let rows: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let counts: Vec<_> = rows
+        .iter()
+        .map(|row| (row["command"].as_str(), row["snapshot_assemblies"].as_u64()))
+        .collect();
+    assert_eq!(
+        counts,
+        [(Some("loop show"), Some(0)), (Some("loop logs"), Some(0))],
+        "{rows:?}"
+    );
+}
