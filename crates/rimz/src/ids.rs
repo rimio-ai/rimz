@@ -136,14 +136,28 @@ impl fmt::Display for ViewId {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("invalid {kind} `{value}`; expected {expected}")]
+pub struct InvalidId {
+    kind: &'static str,
+    value: String,
+    expected: &'static str,
+}
+
+impl InvalidId {
+    fn new(kind: &'static str, value: &str, expected: &'static str) -> Self {
+        Self {
+            kind,
+            value: value.to_owned(),
+            expected,
+        }
+    }
+}
+
 /// `ws_<24 hex chars>` — SHA-256-of-canonical-project-root.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct WorkspaceId(String);
-
-#[derive(Debug, thiserror::Error)]
-#[error("invalid workspace id `{0}`; expected `ws_` followed by 24 hex characters")]
-pub struct InvalidWorkspaceId(pub String);
 
 impl WorkspaceId {
     /// Hash an absolute, canonical project root into its workspace identity.
@@ -165,12 +179,14 @@ impl WorkspaceId {
     }
 
     /// Parse a canonical workspace identifier.
-    pub fn parse(value: &str) -> Result<Self, InvalidWorkspaceId> {
+    pub fn parse(value: &str) -> Result<Self, InvalidId> {
+        let invalid =
+            || InvalidId::new("workspace id", value, "`ws_` followed by 24 hex characters");
         let Some(hex) = value.strip_prefix("ws_") else {
-            return Err(InvalidWorkspaceId(value.to_owned()));
+            return Err(invalid());
         };
         if hex.len() != 24 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Err(InvalidWorkspaceId(value.to_owned()));
+            return Err(invalid());
         }
         Ok(Self(value.to_owned()))
     }
@@ -192,7 +208,7 @@ impl fmt::Display for WorkspaceId {
 }
 
 impl FromStr for WorkspaceId {
-    type Err = InvalidWorkspaceId;
+    type Err = InvalidId;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Self::parse(s)
@@ -648,8 +664,13 @@ macro_rules! uuid_v7_id {
                 Self(format!("{}_{}", $prefix, Uuid::now_v7().simple()))
             }
 
-            pub fn parse(value: &str) -> Result<Self, InvalidUuidId> {
-                validate_uuid_id(value, $prefix, stringify!($name))?;
+            pub fn parse(value: &str) -> Result<Self, InvalidId> {
+                validate_uuid_id(
+                    value,
+                    $prefix,
+                    stringify!($name),
+                    concat!("`", $prefix, "_` followed by 32 hex characters"),
+                )?;
                 Ok(Self(value.to_owned()))
             }
 
@@ -683,7 +704,7 @@ macro_rules! uuid_v7_id {
         }
 
         impl FromStr for $name {
-            type Err = InvalidUuidId;
+            type Err = InvalidId;
 
             fn from_str(s: &str) -> Result<Self, Self::Err> {
                 Self::parse(s)
@@ -711,39 +732,25 @@ macro_rules! uuid_v7_id {
     };
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("invalid {kind} `{value}`; expected `{prefix}_` followed by 32 hex characters")]
-pub struct InvalidUuidId {
-    kind: &'static str,
-    prefix: &'static str,
-    value: String,
+fn is_uuid_hex(rest: &str) -> bool {
+    rest.len() == 32
+        && rest
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, 'a'..='f'))
 }
 
 fn validate_uuid_id(
     value: &str,
-    prefix: &'static str,
+    prefix: &str,
     kind: &'static str,
-) -> Result<(), InvalidUuidId> {
-    let Some(rest) = value
+    expected: &'static str,
+) -> Result<(), InvalidId> {
+    let valid = value
         .strip_prefix(prefix)
-        .and_then(|value| value.strip_prefix('_'))
-    else {
-        return Err(InvalidUuidId {
-            kind,
-            prefix,
-            value: value.to_owned(),
-        });
-    };
-    if rest.len() != 32
-        || !rest
-            .chars()
-            .all(|c| c.is_ascii_digit() || matches!(c, 'a'..='f'))
-    {
-        return Err(InvalidUuidId {
-            kind,
-            prefix,
-            value: value.to_owned(),
-        });
+        .and_then(|rest| rest.strip_prefix('_'))
+        .is_some_and(is_uuid_hex);
+    if !valid {
+        return Err(InvalidId::new(kind, value, expected));
     }
     Ok(())
 }
@@ -798,19 +805,16 @@ impl FireId {
         ))
     }
 
-    pub fn parse(value: &str) -> Result<Self, InvalidUuidId> {
-        let invalid = || InvalidUuidId {
-            kind: "FireId",
-            prefix: Self::PREFIX,
-            value: value.to_owned(),
-        };
+    pub fn parse(value: &str) -> Result<Self, InvalidId> {
+        let invalid = || InvalidId::new("FireId", value, "`fire_` followed by 32 hex characters");
         let rest = value
             .strip_prefix(Self::PREFIX)
             .and_then(|rest| rest.strip_prefix('_'))
             .ok_or_else(invalid)?;
         let (task, fire) = rest.split_once('_').ok_or_else(invalid)?;
-        validate_uuid_id(&format!("task_{task}"), "task", "TaskId").map_err(|_| invalid())?;
-        validate_uuid_id(&format!("fire_{fire}"), Self::PREFIX, "FireId").map_err(|_| invalid())?;
+        if !is_uuid_hex(task) || !is_uuid_hex(fire) {
+            return Err(invalid());
+        }
         Ok(Self(value.to_owned()))
     }
 
@@ -841,7 +845,7 @@ impl fmt::Display for FireId {
 }
 
 impl FromStr for FireId {
-    type Err = InvalidUuidId;
+    type Err = InvalidId;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Self::parse(s)
@@ -883,10 +887,6 @@ uuid_v7_id!(
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MessageId(String);
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("invalid MessageId `{0}`; expected `msg_` followed by 16 lowercase base32hex characters")]
-pub struct InvalidMessageId(String);
-
 const MESSAGE_ID_PREFIX: &str = "msg_";
 const MESSAGE_ID_LEN: usize = 16;
 const BASE32HEX: &[u8; 32] = b"0123456789abcdefghijklmnopqrstuv";
@@ -916,16 +916,23 @@ impl MessageId {
         Self(encode_short_id(MESSAGE_ID_PREFIX, value + 1))
     }
 
-    pub fn parse(value: &str) -> Result<Self, InvalidMessageId> {
+    pub fn parse(value: &str) -> Result<Self, InvalidId> {
+        let invalid = || {
+            InvalidId::new(
+                "MessageId",
+                value,
+                "`msg_` followed by 16 lowercase base32hex characters",
+            )
+        };
         let Some(token) = value.strip_prefix(MESSAGE_ID_PREFIX) else {
-            return Err(InvalidMessageId(value.to_owned()));
+            return Err(invalid());
         };
         if token.len() != MESSAGE_ID_LEN
             || !token
                 .bytes()
                 .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'v'))
         {
-            return Err(InvalidMessageId(value.to_owned()));
+            return Err(invalid());
         }
         Ok(Self(value.to_owned()))
     }
@@ -945,8 +952,13 @@ impl MessageId {
 pub struct MessageToken(String);
 
 impl MessageToken {
-    pub fn parse(value: &str) -> Result<Self, InvalidIdToken> {
-        parse_short_token(MESSAGE_ID_PREFIX, value).map(Self)
+    pub fn parse(value: &str) -> Result<Self, InvalidId> {
+        parse_short_token(
+            MESSAGE_ID_PREFIX,
+            value,
+            "`msg_` followed by 16 lowercase base32hex characters, or their last 8",
+        )
+        .map(Self)
     }
 
     /// The newest of `ids` this token names: a stored token names itself, a shown one every id
@@ -968,7 +980,7 @@ impl fmt::Display for MessageToken {
 }
 
 impl FromStr for MessageToken {
-    type Err = InvalidIdToken;
+    type Err = InvalidId;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Self::parse(s)
@@ -983,34 +995,30 @@ impl FromStr for MessageToken {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AskId(String);
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("invalid AskId `{0}`; expected `ask_` followed by 16 lowercase base32hex characters")]
-pub struct InvalidAskId(String);
-
 const ASK_ID_PREFIX: &str = "ask_";
-
-/// A typed-back ask or message token that is neither a stored id nor its shown form.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "invalid id `{0}`; expected `{1}` followed by 16 lowercase base32hex characters, or their last 8"
-)]
-pub struct InvalidIdToken(String, &'static str);
 
 impl AskId {
     pub fn new() -> Self {
         Self(new_short_id(ASK_ID_PREFIX))
     }
 
-    pub fn parse(value: &str) -> Result<Self, InvalidAskId> {
+    pub fn parse(value: &str) -> Result<Self, InvalidId> {
+        let invalid = || {
+            InvalidId::new(
+                "AskId",
+                value,
+                "`ask_` followed by 16 lowercase base32hex characters",
+            )
+        };
         let Some(token) = value.strip_prefix(ASK_ID_PREFIX) else {
-            return Err(InvalidAskId(value.to_owned()));
+            return Err(invalid());
         };
         if token.len() != MESSAGE_ID_LEN
             || !token
                 .bytes()
                 .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'v'))
         {
-            return Err(InvalidAskId(value.to_owned()));
+            return Err(invalid());
         }
         Ok(Self(value.to_owned()))
     }
@@ -1030,8 +1038,13 @@ impl AskId {
 pub struct AskToken(String);
 
 impl AskToken {
-    pub fn parse(value: &str) -> Result<Self, InvalidIdToken> {
-        parse_short_token(ASK_ID_PREFIX, value).map(Self)
+    pub fn parse(value: &str) -> Result<Self, InvalidId> {
+        parse_short_token(
+            ASK_ID_PREFIX,
+            value,
+            "`ask_` followed by 16 lowercase base32hex characters, or their last 8",
+        )
+        .map(Self)
     }
 
     /// The newest of `ids` this token names, as [`MessageToken::newest`] reads one.
@@ -1061,7 +1074,7 @@ impl fmt::Display for AskId {
 }
 
 impl FromStr for AskId {
-    type Err = InvalidAskId;
+    type Err = InvalidId;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Self::parse(s)
@@ -1093,7 +1106,11 @@ fn shown_short_id(prefix: &str, stored: &str) -> String {
     format!("{prefix}{}", &stored[stored.len() - SHOWN_LEN..])
 }
 
-fn parse_short_token(prefix: &'static str, value: &str) -> Result<String, InvalidIdToken> {
+fn parse_short_token(
+    prefix: &str,
+    value: &str,
+    expected: &'static str,
+) -> Result<String, InvalidId> {
     value
         .strip_prefix(prefix)
         .filter(|token| matches!(token.len(), MESSAGE_ID_LEN | SHOWN_LEN))
@@ -1103,7 +1120,7 @@ fn parse_short_token(prefix: &'static str, value: &str) -> Result<String, Invali
                 .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'v'))
         })
         .map(|_| value.to_owned())
-        .ok_or_else(|| InvalidIdToken(value.to_owned(), prefix))
+        .ok_or_else(|| InvalidId::new("id", value, expected))
 }
 
 /// Both carry the same prefix, so a stored token names only itself and a shown one every stored
@@ -1160,7 +1177,7 @@ impl fmt::Display for MessageId {
 }
 
 impl FromStr for MessageId {
-    type Err = InvalidMessageId;
+    type Err = InvalidId;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Self::parse(s)
@@ -1267,12 +1284,6 @@ impl std::borrow::Borrow<str> for AgentKind {
 #[serde(try_from = "String", into = "String")]
 pub struct LoginName(String);
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "invalid account name `{0}`; expected 1-32 characters of `a-z`, `0-9`, `_` or `-`, starting with a letter or digit"
-)]
-pub struct InvalidLoginName(pub String);
-
 impl LoginName {
     /// The provider's native home: selected when nothing else is, never declared.
     pub const DEFAULT: &'static str = "default";
@@ -1297,7 +1308,7 @@ impl Default for LoginName {
 }
 
 impl FromStr for LoginName {
-    type Err = InvalidLoginName;
+    type Err = InvalidId;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let valid = (1..=32).contains(&s.len())
@@ -1308,14 +1319,18 @@ impl FromStr for LoginName {
                 byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
             });
         if !valid {
-            return Err(InvalidLoginName(s.to_owned()));
+            return Err(InvalidId::new(
+                "account name",
+                s,
+                "1-32 characters of `a-z`, `0-9`, `_` or `-`, starting with a letter or digit",
+            ));
         }
         Ok(Self(s.to_owned()))
     }
 }
 
 impl TryFrom<String> for LoginName {
-    type Error = InvalidLoginName;
+    type Error = InvalidId;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
         value.parse()
@@ -1353,14 +1368,6 @@ pub struct LoginKey {
     pub name: LoginName,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum InvalidLoginKey {
-    #[error("invalid account key `{0}`; expected `<kind>@<name>`")]
-    Shape(String),
-    #[error(transparent)]
-    Name(#[from] InvalidLoginName),
-}
-
 impl LoginKey {
     pub(crate) fn new(kind: AgentKind, name: LoginName) -> Self {
         Self { kind, name }
@@ -1372,14 +1379,13 @@ impl LoginKey {
 }
 
 impl FromStr for LoginKey {
-    type Err = InvalidLoginKey;
+    type Err = InvalidId;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let (kind, name) = s
-            .split_once('@')
-            .ok_or_else(|| InvalidLoginKey::Shape(s.to_owned()))?;
+        let invalid = || InvalidId::new("account key", s, "`<kind>@<name>`");
+        let (kind, name) = s.split_once('@').ok_or_else(invalid)?;
         if kind.is_empty() {
-            return Err(InvalidLoginKey::Shape(s.to_owned()));
+            return Err(invalid());
         }
         Ok(Self {
             kind: AgentKind::new_unchecked(kind),
@@ -1389,7 +1395,7 @@ impl FromStr for LoginKey {
 }
 
 impl TryFrom<String> for LoginKey {
-    type Error = InvalidLoginKey;
+    type Error = InvalidId;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
         value.parse()
@@ -1502,25 +1508,20 @@ impl std::borrow::Borrow<str> for AgentSessionId {
 #[serde(transparent)]
 pub struct PaneId(String);
 
-#[derive(Debug, thiserror::Error)]
-#[error("invalid pane id `{0}`; expected `<mux>:<raw_pane_id>`")]
-pub struct InvalidPaneId(pub String);
-
 impl PaneId {
     pub fn from_parts(mux: MuxName, raw: impl AsRef<str>) -> Self {
         Self(format!("{}:{}", mux.as_str(), raw.as_ref()))
     }
 
     /// Parse a normalized pane identifier of the form `<mux>:<raw_pane_id>`.
-    pub fn parse(value: &str) -> Result<Self, InvalidPaneId> {
-        let (head, tail) = value
-            .split_once(':')
-            .ok_or_else(|| InvalidPaneId(value.to_owned()))?;
+    pub fn parse(value: &str) -> Result<Self, InvalidId> {
+        let invalid = || InvalidId::new("pane id", value, "`<mux>:<raw_pane_id>`");
+        let (head, tail) = value.split_once(':').ok_or_else(invalid)?;
         if head != MuxName::Zellij.as_str() && head != MuxName::Tmux.as_str() {
-            return Err(InvalidPaneId(value.to_owned()));
+            return Err(invalid());
         }
         if tail.is_empty() {
-            return Err(InvalidPaneId(value.to_owned()));
+            return Err(invalid());
         }
         Ok(Self(value.to_owned()))
     }
@@ -1578,7 +1579,7 @@ impl fmt::Display for PaneId {
 }
 
 impl FromStr for PaneId {
-    type Err = InvalidPaneId;
+    type Err = InvalidId;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Self::parse(s)
