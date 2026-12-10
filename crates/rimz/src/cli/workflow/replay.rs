@@ -1,17 +1,12 @@
 //! `rimz workflow try`: a workflow script replayed over answers written by hand, which starts
 //! nothing.
 
-use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
 use rimz::harness::block::{self, Failure};
-use rimz::harness::workflow_script::{
-    self, Calling, Caps, End, Log, Mark, Outcome, Pass, Progress,
-};
+use rimz::harness::workflow_script::{self, Caps, End, Log, Mark, Outcome, Pass, Progress};
 use serde_json::{Value, json};
 
 use super::render;
@@ -46,11 +41,9 @@ pub(super) fn run(
         || script.parent().map(Path::to_path_buf),
         |dir| Some(dir.to_path_buf()),
     );
-    let origins = RefCell::new(BTreeMap::<u64, Option<PathBuf>>::new());
     let name = script
         .file_name()
         .map_or_else(|| "workflow.js".into(), |name| name.to_string_lossy());
-    let project_root = project_root.to_path_buf();
     let replay = workflow_script::replay(&Pass {
         name: &name,
         text: &text,
@@ -58,19 +51,10 @@ pub(super) fn run(
         log: &log,
         caps: Caps::PASS,
         dir,
-        reader: Some(Rc::new(move |calling: &Calling<'_>| {
-            let calling_dir = match calling.parent {
-                None => base.clone(),
-                Some(parent) => origins.borrow().get(&parent).cloned().flatten(),
-            };
-            let (called, origin) = rimz::launcher::workflow_start::read_called(
-                calling,
-                calling_dir.as_deref(),
-                &project_root,
-            )?;
-            origins.borrow_mut().insert(calling.number, origin);
-            Ok(called)
-        })),
+        reader: Some(rimz::launcher::workflow_start::replay_reader(
+            base,
+            project_root.to_path_buf(),
+        )),
         covered: answers.len().checked_sub(1),
         steps: None,
         open: None,

@@ -961,11 +961,6 @@ impl Room for WorkflowRoom {
             .map_err(|error| format!("{error:#}"))
     }
 
-    fn check_repo_path(&self, path: &Path) -> std::result::Result<bool, String> {
-        let project_root = self.project_root().map_err(|error| format!("{error:#}"))?;
-        super::workflow_start::check_repo_path(path, &project_root)
-    }
-
     fn env(&self, record: &Record) -> Vec<(String, String)> {
         use crate::harness::loop_task::{
             LOOP_BOOKED_BY_ENV, LOOP_FIRE_ENV, LOOP_ON_ENV, LOOP_TASK_ENV, LOOP_TRIGGER_ENV,
