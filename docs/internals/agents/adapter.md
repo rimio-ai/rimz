@@ -46,6 +46,8 @@ A new adapter that needs one of those behaviours has to be added at that site. A
 | `resumed_session_id_from_cmdline(cmdline)` | the session a `<agent> --resume <id>` process reopened. Abstains when two adapters match |
 | `room_env(runtime)` | the merged adapter environment a new room exports to the multiplexer as one opaque map |
 
+`crates/rimz/src/ids.rs::AgentKind` is an open label rather than a closed enum so store replay and snapshot decode accept a kind the registry does not know and a removed adapter's events still fold and render, while CLI boundaries refuse an unknown kind through `find_definition`.
+
 `command_agent_kind` decides whether a pane is running an agent at all. It matches the resolved program basename against each spec's `bin_names` and, when the program was not reached through a launcher, its `process_names`, accepting a target-triple release suffix: `codex-aarch64-apple-darwin` names `codex`, and so does its 15-character kernel `comm` truncation. A basename that a spec's `bin_identity` marks ambiguous never matches on its name alone. When the program is a launcher such as `node`, matching falls back to the launcher's script path. Without a program match it tries the process `comm`, and a `comm` two adapters claim abstains. A matched command then passes the adapter's `is_interactive_process`, which is how `codex app-server` and `codex remote-control start` stay out of the room while `codex` enters it. How a pane whose multiplexer reports only `node` gets classified is in [instances.md](./instances.md#recognizing-a-hosted-cli).
 
 ## Two halves: the spec and the traits
