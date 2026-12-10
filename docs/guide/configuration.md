@@ -1197,7 +1197,7 @@ Four rules apply when you edit the file by hand:
 
 - `cron` resolves in the top-level [`timezone`](#sidebar-rendering), falling back to the system zone when it is unset.
 - A machine task carries a `root` that must be absolute after expanding `~` or `~/` against `HOME`. `rimz loop add` writes an absolute path. A missing, empty, or relative root skips the task at load with a warning until you set an absolute root or remove the task with `rimz loop remove <NAME>`; a relative root is never resolved against the reading process's directory.
-- A project task runs at the project root implicitly, and requires `cron`. It refuses `root`, `dir`, `deadline`, `when`, `for`, and `each-worktree`, and the keys only RimZ writes (`wait`, `wait-meta`, `watch`, `loop-task`, `booked-by`).
+- A project task runs at the project root implicitly (or in `worktree`, or across RimZ-owned worktrees with `each-worktree = true`) and must repeat (`cron`, or `repeat = true` beside `when`), because a repository cannot delete its own one-shot row. It accepts `when` with `repeat = true`, `for`, and `each-worktree`, and refuses `root`, `dir`, `deadline`, and the keys only RimZ writes (`wait`, `wait-meta`, `watch`, `expires`, `loop-task`, `booked-by`).
 - `rimz loop add --project` writes the task into `.rimz/config.toml`. `rimz loop remove` and `rimz loop rename` reach a project task too. How trust and `rimz loop enable` gate a project task, and which task wins a name clash, are in [project tasks](../reference/cli/loop.md#project-tasks).
 
 Tasks that fire once, and the shells and watches agents arm with `rimz shell` and `rimz watch`, never land in `loop.toml`. They belong to the room, and [where tasks are stored](../reference/cli/loop.md#where-tasks-are-stored) names their file.
