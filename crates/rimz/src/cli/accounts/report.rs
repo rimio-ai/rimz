@@ -938,14 +938,6 @@ impl AccountRow {
             .cloned()
             .map(|window| AccountWindowView::new(window, now))
             .collect();
-        self.window_readings = if matches!(reading.entitlement, Entitlement::Ok)
-            && reading.metered != Some(false)
-            && reading.status != ProviderStatus::LoggedOut
-        {
-            ProviderCapacity::from_windows(reading.windows.clone()).window_readings(now)
-        } else {
-            ProjectedWindows::default()
-        };
         self.extra_credits.clone_from(&reading.extra_credits);
         self.reset_credits.clone_from(&reading.reset_credits);
         self.balance.clone_from(&reading.balance);
