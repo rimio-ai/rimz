@@ -15,8 +15,10 @@ pub(crate) struct DiskSpace {
 }
 
 /// Available (unprivileged) space and capacity on the filesystem holding `path`.
-// The statvfs field widths differ by platform; conversion is a no-op on Linux.
-#[allow(clippy::useless_conversion)]
+#[allow(
+    clippy::useless_conversion,
+    reason = "statvfs field widths differ by platform"
+)]
 pub(crate) fn disk_space(path: &Path) -> std::io::Result<DiskSpace> {
     #[cfg(any(test, feature = "testkit"))]
     if let Ok(raw) = std::env::var("RIMZ_TEST_DISK_SPACE") {
