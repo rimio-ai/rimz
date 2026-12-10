@@ -229,7 +229,7 @@ fn update(
     Ok(())
 }
 
-pub(crate) fn record_birth(
+pub(super) fn record_birth(
     runtime: &RuntimePaths,
     config: &MultiplexerConfig,
 ) -> Result<(), SettingsWriteErr> {
@@ -239,7 +239,7 @@ pub(crate) fn record_birth(
     })
 }
 
-pub(crate) fn record_live(
+pub(super) fn record_live(
     runtime: &RuntimePaths,
     options: &[super::zellij::ZellijSessionOption],
 ) -> Result<(), SettingsWriteErr> {
