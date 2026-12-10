@@ -13,15 +13,17 @@ fn stack_attachment_is_shared_and_carries_on_failure() {
         let raw = r#"[{"index":"522","state":"open","head":"lower","base":"develop"},{"index":"530","state":"open","head":"own","base":"lower"},{"index":"500","state":"open","head":"develop","base":"main"}]"#;
         let closed = terminal.pr_link(WorktreePrState::Closed, 500, None, None, None);
         let (open, states) = match cli {
-            ForgeCli::Tea => (
-                forge::parse_tea_open_prs(raw).unwrap(),
-                assign_states(
+            ForgeCli::Tea => {
+                let open = forge::parse_tea_open_prs(raw).unwrap();
+                let states = assign_states(
                     &group.targets,
                     &forge::parse_tea_pr_list_links(raw).unwrap(),
+                    &open,
                     &BTreeMap::from([(terminal.path.clone(), closed)]),
                 )
-                .states,
-            ),
+                .states;
+                (open, states)
+            }
             ForgeCli::Gh => {
                 let response = forge::parse_github_bulk_response(true, r#"{"data":{"repository":{"facts0":{"nodes":[]},"facts1":{"nodes":[]},"open":{"nodes":[{"number":522,"headRefName":"lower","baseRefName":"develop","isCrossRepository":false},{"number":530,"headRefName":"own","baseRefName":"lower","isCrossRepository":false},{"number":500,"headRefName":"develop","baseRefName":"main","isCrossRepository":false}]},"pr0":{"nodes":[{"number":530,"state":"OPEN"}]},"pr1":{"nodes":[{"number":500,"state":"CLOSED"}]}}}}"#, 2, 0).unwrap();
                 let open = response.open.clone().unwrap_or_default();
@@ -43,9 +45,11 @@ fn stack_attachment_is_shared_and_carries_on_failure() {
             targets: group.targets.clone(),
             states,
             branch_ci: BTreeMap::new(),
+            branch_ci_sha: BTreeMap::new(),
             branch_heads: BTreeMap::new(),
             unread_ci: BTreeSet::new(),
             failed: BTreeSet::new(),
+            failure_reason: None,
         };
         let mut diff = DiffStatsCache::default();
         diff.entries.insert(
@@ -70,7 +74,7 @@ fn stack_attachment_is_shared_and_carries_on_failure() {
             own.remote.pr_web_url(522)
         );
         assert!(result.states[&terminal.path].stack.is_empty());
-        let mut failed = failed_repo_group_probe(&own.repo_key, &group);
+        let mut failed = failed_repo_group_probe(&own.repo_key, &group, ProbeFailureReason::Error);
         attach_stacks(&mut failed, &diff);
         let prior = PrStateCache {
             states: result.states.clone(),
@@ -155,6 +159,7 @@ fn repo_due_tracks_fresh_stale_nudge_uncached_and_failure_backoff() {
         refreshed_at_ms: 1_000,
         ok: true,
         consecutive_failures: 0,
+        ..RepoProbe::default()
     };
 
     assert!(!repo_due(Some(&probe), ttl, 1_000 + ttl_ms, false, false));
@@ -167,6 +172,7 @@ fn repo_due_tracks_fresh_stale_nudge_uncached_and_failure_backoff() {
         refreshed_at_ms: 1_000,
         ok: false,
         consecutive_failures: 1,
+        ..RepoProbe::default()
     };
     assert!(!repo_due(Some(&failed), ttl, 1_000 + ttl_ms, false, false));
     assert!(repo_due(Some(&failed), ttl, 1_001 + ttl_ms, false, false));
@@ -285,7 +291,7 @@ fn tea_assign_states_handles_open_terminal_transition_closed_and_absent() {
         },
     );
 
-    let assigned = assign_states(&targets, &open_map, &prior);
+    let assigned = assign_states(&targets, &open_map, &[], &prior);
 
     assert_eq!(
         assigned.states.get("/repo/open"),
@@ -417,7 +423,7 @@ fn tea_assign_states_re_resolves_mismatched_and_legacy_branch_links() {
         ),
     ]);
 
-    let assigned = assign_states(&targets, &BTreeMap::new(), &prior);
+    let assigned = assign_states(&targets, &BTreeMap::new(), &[], &prior);
 
     assert_eq!(
         assigned
@@ -485,7 +491,7 @@ fn prior_links_do_not_cross_managed_worktree_incarnations() {
     ]);
     let targets = [current, legacy];
 
-    let assigned = assign_states(&targets, &BTreeMap::new(), &prior);
+    let assigned = assign_states(&targets, &BTreeMap::new(), &[], &prior);
 
     assert!(assigned.states.is_empty());
     assert_eq!(
@@ -545,7 +551,7 @@ fn trunk_targets_never_attach_pr_links() {
         },
     )]);
 
-    let assigned = assign_states(std::slice::from_ref(&trunk), &open, &prior);
+    let assigned = assign_states(std::slice::from_ref(&trunk), &open, &[], &prior);
 
     assert!(assigned.states.is_empty());
     assert!(assigned.transitions.is_empty());
@@ -806,7 +812,8 @@ fn github_projection_refreshes_pr_and_branch_verdicts_from_one_response() {
         ],
     };
 
-    let (states, branch_ci) = project_github_group(&group, &[(plan, response)], &BTreeMap::new());
+    let (states, branch_ci, _) =
+        project_github_group(&group, &[(plan, response)], &BTreeMap::new());
 
     assert_eq!(states["/repo/open"].ci, Some(WorktreeCi::Pending));
     assert_eq!(
@@ -903,7 +910,8 @@ fn github_projection_rejects_terminal_prs_from_an_old_incarnation() {
         commits: vec![Some(WorktreeCi::Failing); 4],
     };
 
-    let (states, branch_ci) = project_github_group(&group, &[(plan, response)], &BTreeMap::new());
+    let (states, branch_ci, _) =
+        project_github_group(&group, &[(plan, response)], &BTreeMap::new());
 
     assert!(!states.contains_key("/repo/rejected"));
     assert_eq!(branch_ci.get("/repo/rejected"), Some(&WorktreeCi::Failing));
@@ -961,7 +969,8 @@ fn github_group_failure_carries_complete_prior_truth() {
     ]);
     let prior_branch_ci = BTreeMap::from([("/repo/no-pr".to_owned(), WorktreeCi::Passing)]);
 
-    let probe = failed_repo_group_probe("gh:github.com:org/repo", &group);
+    let probe =
+        failed_repo_group_probe("gh:github.com:org/repo", &group, ProbeFailureReason::Error);
     assert!(!probe.ok());
     let prior = PrStateCache {
         states: prior,
@@ -1435,6 +1444,7 @@ fn mid_rebase_checkout_discovers_rebasing_branch_and_keeps_pr_continuity() {
     let assigned = assign_states(
         &mid_merge.targets,
         &open_map,
+        &[],
         &BTreeMap::from([(path.clone(), prior_link.clone())]),
     );
     assert_eq!(
@@ -1625,7 +1635,8 @@ fn an_unborn_branch_is_a_target_that_drops_the_old_branchs_link() {
     // Even a failed reading republishes only a link the target owns.
     let group = repo_group(discovered.targets);
     let mut cache = prior.clone();
-    let probe = failed_repo_group_probe("gh:github.com:org/repo", &group);
+    let probe =
+        failed_repo_group_probe("gh:github.com:org/repo", &group, ProbeFailureReason::Error);
     apply_repo_probe(&mut cache, &prior, probe, 2_000);
     assert!(cache.states.is_empty());
 }
@@ -1858,7 +1869,7 @@ fn tea_detail_args_carry_cached_pr_numbers() {
         42,
         |_, _, args| {
             assert_eq!(args, ["api", "repos/org/repo/pulls/42"]);
-            None
+            Err(ProbeFailureReason::Error)
         },
     );
 }
@@ -2118,6 +2129,7 @@ fn queued_pr_keeps_repo_on_hot_ttl_and_a_dequeued_one_does_not() {
             refreshed_at_ms: 1_000,
             ok: true,
             consecutive_failures: 0,
+            ..RepoProbe::default()
         },
     );
     cache.path_repos.insert(needed[0].clone(), repo_key.clone());
@@ -2191,6 +2203,7 @@ fn pending_ci_keeps_repo_on_hot_ttl() {
             refreshed_at_ms: 1_000,
             ok: true,
             consecutive_failures: 0,
+            ..RepoProbe::default()
         },
     );
     cache.path_repos.insert(path.clone(), repo_key.clone());
@@ -2266,6 +2279,7 @@ fn cached_due_uses_head_nudge_without_git_metadata() {
             refreshed_at_ms: 1_000,
             ok: true,
             consecutive_failures: 0,
+            ..RepoProbe::default()
         },
     );
     cache
@@ -2534,7 +2548,7 @@ fn listed_worktrees_without_a_group_join_pr_demand_but_not_git_demand() {
     apply_repo_probe(
         &mut cache,
         &prior,
-        failed_repo_group_probe("gh:github.com:org/repo", &group),
+        failed_repo_group_probe("gh:github.com:org/repo", &group, ProbeFailureReason::Error),
         3_000,
     );
     assert_eq!(
@@ -2557,6 +2571,7 @@ fn unsupported_cached_path_does_not_reassemble_on_head_nudge() {
             refreshed_at_ms: 1_000,
             ok: true,
             consecutive_failures: 0,
+            ..RepoProbe::default()
         },
     );
     let needed = vec!["/repo/a".to_owned()];
@@ -2609,6 +2624,7 @@ fn repo_bookkeeping_prunes_stale_repo_stamps() {
             refreshed_at_ms: 1_000,
             ok: true,
             consecutive_failures: 0,
+            ..RepoProbe::default()
         },
     );
     prior.repos.insert(
@@ -2617,6 +2633,7 @@ fn repo_bookkeeping_prunes_stale_repo_stamps() {
             refreshed_at_ms: 1_000,
             ok: true,
             consecutive_failures: 0,
+            ..RepoProbe::default()
         },
     );
     let groups = group_targets(vec![target("/repo/a", "a")]);
@@ -2703,7 +2720,8 @@ fn branch_results_are_separate_and_failed_rows_carry_forward() {
     };
     let response = forge::parse_github_bulk_response(false, &raw.to_string(), 2, 1).unwrap();
     let batches = [(plan, response)];
-    let (states, branch_ci) = project_github_group(&group, &batches, &BTreeMap::new());
+    let (states, branch_ci, branch_ci_sha) =
+        project_github_group(&group, &batches, &BTreeMap::new());
     let mut cache = PrStateCache::default();
     apply_repo_probe(
         &mut cache,
@@ -2714,9 +2732,11 @@ fn branch_results_are_separate_and_failed_rows_carry_forward() {
             targets: group.targets.clone(),
             states,
             branch_ci,
+            branch_ci_sha,
             branch_heads: github_branch_heads(&group, &batches),
             unread_ci: BTreeSet::new(),
             failed: BTreeSet::new(),
+            failure_reason: None,
         },
         1000,
     );
@@ -2757,9 +2777,11 @@ fn branch_results_are_separate_and_failed_rows_carry_forward() {
             targets: vec![branch.clone()],
             states: BTreeMap::new(),
             branch_ci: BTreeMap::new(),
+            branch_ci_sha: BTreeMap::new(),
             branch_heads: BTreeMap::new(),
             unread_ci: BTreeSet::new(),
             failed: BTreeSet::from([branch.path.clone()]),
+            failure_reason: Some(ProbeFailureReason::Error),
         },
         2000,
     );
@@ -2850,7 +2872,7 @@ fn failed_first_branch_probe_obeys_retry_backoff_on_both_due_paths() {
     apply_repo_probe(
         &mut cache,
         &PrStateCache::default(),
-        failed_repo_group_probe(&repo, &group),
+        failed_repo_group_probe(&repo, &group, ProbeFailureReason::Error),
         1000,
     );
     let groups = BTreeMap::from([(repo.clone(), group)]);
@@ -2929,10 +2951,10 @@ fn tea_open_ci_keeps_the_combined_status_commit_without_a_local_fallback() {
             probe_tea_repo_group_with(repo, group, &BTreeMap::new(), |_, program, args| {
                 assert_eq!(program, "tea");
                 if args.starts_with(&["pr", "list", "--state", "open"]) {
-                    return Some(r#"[{"index":"42","state":"open","head":"feature"}]"#.into());
+                    return Ok(r#"[{"index":"42","state":"open","head":"feature"}]"#.into());
                 }
                 assert_eq!(args, ["api", "repos/org/repo/commits/feature/status"]);
-                Some(serde_json::json!({"state": "failure", "sha": sha}).to_string())
+                Ok(serde_json::json!({"state": "failure", "sha": sha}).to_string())
             });
         assert!(result.ok());
         let link = &result.states["/repo/local"];
@@ -2948,10 +2970,10 @@ fn tea_open_pr_without_reported_statuses_shows_no_ci() {
     let result = probe_tea_repo_group_with(repo, group, &BTreeMap::new(), |_, program, args| {
         assert_eq!(program, "tea");
         if args.starts_with(&["pr", "list", "--state", "open"]) {
-            return Some(r#"[{"index":"42","state":"open","head":"feature"}]"#.into());
+            return Ok(r#"[{"index":"42","state":"open","head":"feature"}]"#.into());
         }
         assert_eq!(args, ["api", "repos/org/repo/commits/feature/status"]);
-        Some(r#"{"state":"pending","sha":"head","total_count":0,"statuses":null}"#.into())
+        Ok(r#"{"state":"pending","sha":"head","total_count":0,"statuses":null}"#.into())
     });
     assert!(result.ok());
     let link = &result.states["/repo/local"];
@@ -2976,18 +2998,20 @@ fn tea_merged_ci_keeps_the_commit_of_the_status_that_answered() {
             |_, program, args| {
                 assert_eq!(program, "tea");
                 if args == ["api", "repos/org/repo/pulls/42"] {
-                    return Some(
+                    return Ok(
                         r#"{"state":"closed","merged":true,"merge_commit_sha":"merge","head":{"sha":"head"}}"#.into(),
                     );
                 }
                 status_reads.push(args[1].to_owned());
                 if args == ["api", "repos/org/repo/commits/merge/status"] {
-                    return merge_status.map(|state| {
-                        serde_json::json!({"state": state, "sha": "merge"}).to_string()
-                    });
+                    return merge_status
+                        .map(|state| {
+                            serde_json::json!({"state": state, "sha": "merge"}).to_string()
+                        })
+                        .ok_or(ProbeFailureReason::Error);
                 }
                 assert_eq!(args, ["api", "repos/org/repo/commits/head/status"]);
-                Some(r#"{"state":"failure","sha":"head"}"#.into())
+                Ok(r#"{"state":"failure","sha":"head"}"#.into())
             },
         )
         .unwrap();
@@ -3007,7 +3031,7 @@ fn tea_branch_targets_resolve_all_states_from_first_sight() {
     let mut branch = tea_target("\0feature", "feature");
     branch.branch_only = true;
     branch.head_sha = None;
-    let assigned = assign_states(&[branch.clone()], &BTreeMap::new(), &BTreeMap::new());
+    let assigned = assign_states(&[branch.clone()], &BTreeMap::new(), &[], &BTreeMap::new());
     assert_eq!(
         assigned.transitions.len(),
         1,
@@ -3055,16 +3079,16 @@ fn tea_branch_group_lists_all_states_once_and_reads_terminal_details() {
         assert_eq!(program, "tea");
         calls.push(args.join(" "));
         if args.starts_with(&["pr", "list", "--state", "open"]) {
-            return Some("[]".to_owned());
+            return Ok("[]".to_owned());
         }
         if args.starts_with(&["pr", "list", "--state", "all"]) {
-            return Some(r#"[{"index":"42","state":"closed","head":"a"}]"#.to_owned());
+            return Ok(r#"[{"index":"42","state":"closed","head":"a"}]"#.to_owned());
         }
         if args == ["api", "repos/org/repo/pulls/42"] {
-            return Some(r#"{"state":"closed","merged":true,"merge_commit_sha":"merge","head":{"sha":"head"}}"#.to_owned());
+            return Ok(r#"{"state":"closed","merged":true,"merge_commit_sha":"merge","head":{"sha":"head"}}"#.to_owned());
         }
         assert!(args[1].ends_with("/status"), "{args:?}");
-        Some(r#"{"state":"success"}"#.to_owned())
+        Ok(r#"{"state":"success"}"#.to_owned())
     });
     assert_eq!(
         calls
@@ -3109,10 +3133,10 @@ fn tea_branch_status_errors_leave_unknown_ci_without_failing_checkouts() {
                             serde_json::json!({"index": "2", "state": "open", "head": "feature"}),
                         );
                     }
-                    return Some(serde_json::to_string(&rows).unwrap());
+                    return Ok(serde_json::to_string(&rows).unwrap());
                 }
                 if args.starts_with(&["pr", "list", "--state", "all"]) {
-                    return Some(if state == "absent" {
+                    return Ok(if state == "absent" {
                         "[]".to_owned()
                     } else {
                         serde_json::json!([{"index": "2", "state": state, "head": "feature"}])
@@ -3120,18 +3144,17 @@ fn tea_branch_status_errors_leave_unknown_ci_without_failing_checkouts() {
                     });
                 }
                 if args == ["api", "repos/org/repo/pulls/2"] {
-                    return Some(
-                        serde_json::json!({
-                            "state": "closed", "merged": state == "merged",
-                            "merge_commit_sha": "merge", "head": {"sha": "head"}
-                        })
-                        .to_string(),
-                    );
+                    return Ok(serde_json::json!({
+                        "state": "closed", "merged": state == "merged",
+                        "merge_commit_sha": "merge", "head": {"sha": "head"}
+                    })
+                    .to_string());
                 }
                 assert!(args[1].ends_with("/status"), "{args:?}");
                 status_calls.push(args[1].to_owned());
                 (args[1] == "repos/org/repo/commits/local/status")
                     .then(|| r#"{"state":"success"}"#.to_owned())
+                    .ok_or(ProbeFailureReason::Error)
             });
         assert_eq!(result.states[&checkout.path].ci, Some(WorktreeCi::Passing));
         let expected_statuses = if state == "merged" { 4 } else { 2 };
@@ -3248,18 +3271,18 @@ fn a_booking_branch_demand_reads_through_to_merged_and_none() {
             };
             *calls.entry(endpoint).or_default() += 1;
             if args.starts_with(&["pr", "list", "--state", "open"]) {
-                return Some("[]".to_owned());
+                return Ok("[]".to_owned());
             }
             if args.starts_with(&["pr", "list", "--state", "all"]) {
-                return Some(listed.to_owned());
+                return Ok(listed.to_owned());
             }
             if args == ["api", "repos/org/repo/pulls/42"] {
-                return Some(
+                return Ok(
                     r#"{"state":"closed","merged":true,"merge_commit_sha":"m","head":{"sha":"h"}}"#
                         .to_owned(),
                 );
             }
-            Some(r#"{"state":"success"}"#.to_owned())
+            Ok(r#"{"state":"success"}"#.to_owned())
         });
         let mut cache = PrStateCache::default();
         apply_repo_probe(&mut cache, &PrStateCache::default(), result, 1000);
@@ -3283,7 +3306,7 @@ fn a_booking_branch_demand_reads_through_to_merged_and_none() {
     apply_repo_probe(
         &mut failed,
         &PrStateCache::default(),
-        failed_repo_group_probe(&repo, group),
+        failed_repo_group_probe(&repo, group, ProbeFailureReason::Error),
         1000,
     );
     assert_eq!(
@@ -3378,7 +3401,8 @@ fn pr_less_checkout_and_branch_take_folded_dispatched_ci_from_null_rollup() {
         )
         .unwrap();
         let batches = [(plan, response)];
-        let (states, branch_ci) = project_github_group(&group, &batches, &BTreeMap::new());
+        let (states, branch_ci, branch_ci_sha) =
+            project_github_group(&group, &batches, &BTreeMap::new());
         let mut cache = PrStateCache::default();
         apply_repo_probe(
             &mut cache,
@@ -3389,9 +3413,11 @@ fn pr_less_checkout_and_branch_take_folded_dispatched_ci_from_null_rollup() {
                 targets: group.targets.clone(),
                 states,
                 branch_ci,
+                branch_ci_sha,
                 branch_heads: github_branch_heads(&group, &batches),
                 unread_ci: BTreeSet::new(),
                 failed: BTreeSet::new(),
+                failure_reason: None,
             },
             1000,
         );
@@ -3408,5 +3434,297 @@ fn pr_less_checkout_and_branch_take_folded_dispatched_ci_from_null_rollup() {
             cache.branches[&branch.repo_key]["feat/other"].ci,
             Some(expected_branch)
         );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn branch_ci_sha_is_written_carried_on_failure_and_evicted_with_verdict() {
+    use serde_json::json;
+
+    // GitHub: writes matched commit OID, keeps it on failure while head_seen moves.
+    let mut gh_target = target("/repo/main", "main");
+    gh_target.trunk = true;
+    gh_target.head_sha = Some("sha-v1".to_owned());
+    let gh_group = repo_group(vec![gh_target.clone()]);
+    let gh_raw = json!({"data": {"repository": {
+        "sha0": {"oid": "sha-v1", "statusCheckRollup": {"state": "SUCCESS"}}
+    }}})
+    .to_string();
+    let gh_probe =
+        probe_github_repo_group_with(&gh_target.repo_key, &gh_group, &BTreeMap::new(), |_, _| {
+            Ok(bounded_output(0, &gh_raw, "", false))
+        });
+    let mut cache = PrStateCache::default();
+    apply_repo_probe(&mut cache, &PrStateCache::default(), gh_probe, 1_000);
+    assert_eq!(
+        cache.branch_ci.get("/repo/main"),
+        Some(&WorktreeCi::Passing)
+    );
+    assert_eq!(
+        cache.branch_ci_sha.get("/repo/main").map(String::as_str),
+        Some("sha-v1")
+    );
+    assert_eq!(
+        cache.head_seen.get("/repo/main").map(String::as_str),
+        Some("sha-v1")
+    );
+
+    // Next pass fails after local HEAD moves to sha-v2: verdict and sha-v1 stay while head_seen
+    // moves.
+    let mut moved_target = gh_target.clone();
+    moved_target.head_sha = Some("sha-v2".to_owned());
+    let moved_group = repo_group(vec![moved_target]);
+    let prior = cache.clone();
+    apply_repo_probe(
+        &mut cache,
+        &prior,
+        failed_repo_group_probe(&gh_target.repo_key, &moved_group, ProbeFailureReason::Error),
+        2_000,
+    );
+    assert_eq!(
+        cache.branch_ci.get("/repo/main"),
+        Some(&WorktreeCi::Passing)
+    );
+    assert_eq!(
+        cache.branch_ci_sha.get("/repo/main").map(String::as_str),
+        Some("sha-v1"),
+        "failed probe keeps prior branch_ci_sha while head_seen advances"
+    );
+    assert_eq!(
+        cache.head_seen.get("/repo/main").map(String::as_str),
+        Some("sha-v2")
+    );
+
+    // Unsupported reconciliation removes branch_ci_sha along with branch_ci.
+    let unsupported = reconcile_target_bookkeeping(
+        cache.clone(),
+        &["/repo/main".to_owned()],
+        &DiffStatsCache::default(),
+        &BTreeSet::new(),
+        &DiscoveryRetry::default(),
+        3_000,
+    );
+    assert!(!unsupported.branch_ci.contains_key("/repo/main"));
+    assert!(!unsupported.branch_ci_sha.contains_key("/repo/main"));
+
+    // Eviction when path leaves demand drops branch_ci_sha along with branch_ci.
+    let evicted = reconcile_target_bookkeeping(
+        cache,
+        &[],
+        &DiffStatsCache::default(),
+        &BTreeSet::new(),
+        &DiscoveryRetry::default(),
+        3_000,
+    );
+    assert!(evicted.branch_ci.is_empty());
+    assert!(evicted.branch_ci_sha.is_empty());
+
+    // Tea: writes Gitea's combined-status sha for a PR-less checkout.
+    let mut gitea = tea_target("/repo/gitea", "main");
+    gitea.trunk = true;
+    gitea.head_sha = Some("gitea-sha".to_owned());
+    let gitea_group = group_targets(vec![gitea.clone()])
+        .remove(&gitea.repo_key)
+        .unwrap();
+    let tea_probe = probe_tea_repo_group_with(
+        &gitea.repo_key,
+        &gitea_group,
+        &BTreeMap::new(),
+        |_, _, args| {
+            if args.starts_with(&["pr", "list"]) {
+                return Ok("[]".to_owned());
+            }
+            Ok(json!({"state": "failure", "sha": "gitea-sha"}).to_string())
+        },
+    );
+    let mut tea_cache = PrStateCache::default();
+    apply_repo_probe(&mut tea_cache, &PrStateCache::default(), tea_probe, 1_000);
+    assert_eq!(
+        tea_cache.branch_ci.get("/repo/gitea"),
+        Some(&WorktreeCi::Failing)
+    );
+    assert_eq!(
+        tea_cache
+            .branch_ci_sha
+            .get("/repo/gitea")
+            .map(String::as_str),
+        Some("gitea-sha")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn repo_probe_preserves_last_ok_and_classifies_gh_and_tea_failures() {
+    use serde_json::json;
+
+    let gh_target = target("/repo/feat", "feat");
+    let gh_group = repo_group(vec![gh_target.clone()]);
+    let ok_gh = json!({"data": {"repository": {
+        "open": {"nodes": []},
+        "pr0": {"nodes": []},
+        "facts0": {"nodes": []},
+        "sha0": {"oid": "sha", "statusCheckRollup": null}
+    }}})
+    .to_string();
+
+    // Partial GraphQL error with nonzero gh exit still succeeds and records last_ok_at_ms.
+    let partial_gh = json!({
+        "data": {"repository": {
+            "open": {"nodes": []},
+            "pr0": {"nodes": []},
+            "facts0": {"nodes": []},
+            "sha0": {"oid": "sha", "statusCheckRollup": null}
+        }},
+        "errors": [{"path": ["repository", "sha0", "checkSuites"], "message": "forbidden"}]
+    })
+    .to_string();
+    let probe =
+        probe_github_repo_group_with(&gh_target.repo_key, &gh_group, &BTreeMap::new(), |_, _| {
+            Ok(bounded_output(1, &partial_gh, "gh: partial error", false))
+        });
+    assert!(probe.ok(), "partial GraphQL error must still succeed");
+    assert_eq!(probe.failure_reason, None);
+
+    // GitHub failure classifications.
+    let mut gh_reasons = Vec::new();
+    for outcome in [
+        Err(std::io::Error::new(std::io::ErrorKind::NotFound, "missing")),
+        Ok(bounded_output(4, "", "not logged in", false)),
+        Ok(bounded_output(
+            1,
+            r#"{"message":"Bad credentials","status":"401"}"#,
+            "gh: Bad credentials (HTTP 401)\n",
+            false,
+        )),
+        Ok(bounded_output(
+            1,
+            "",
+            "gh: server error (HTTP 502)\n",
+            false,
+        )),
+        Ok(bounded_output(0, "", "", true)),
+    ] {
+        let mut outcome = Some(outcome);
+        let probe = probe_github_repo_group_with(
+            &gh_target.repo_key,
+            &gh_group,
+            &BTreeMap::new(),
+            |_, _| outcome.take().unwrap(),
+        );
+        assert!(!probe.ok());
+        gh_reasons.push(probe.failure_reason);
+    }
+    assert_eq!(
+        gh_reasons,
+        vec![
+            Some(ProbeFailureReason::CliMissing),
+            Some(ProbeFailureReason::Auth),
+            Some(ProbeFailureReason::Auth),
+            Some(ProbeFailureReason::Error),
+            Some(ProbeFailureReason::Error),
+        ]
+    );
+
+    // Tea failure classifications.
+    let tea_reasons = [
+        Err(std::io::Error::new(std::io::ErrorKind::NotFound, "missing")),
+        Ok(bounded_output(1, "", "Error: no available login\n", false)),
+        Ok(bounded_output(1, "", "Error: 401 Unauthorized\n", false)),
+        Ok(bounded_output(0, "", "", true)),
+    ]
+    .into_iter()
+    .map(|outcome| classify_tea_output(outcome).unwrap_err())
+    .collect::<Vec<_>>();
+    assert_eq!(
+        tea_reasons,
+        vec![
+            ProbeFailureReason::CliMissing,
+            ProbeFailureReason::Auth,
+            ProbeFailureReason::Error,
+            ProbeFailureReason::Error,
+        ]
+    );
+
+    // Target-level Tea failure after open-list succeeds records Error.
+    let tea = tea_target("/repo/tea-feat", "tea-feat");
+    let tea_group = group_targets(vec![tea.clone()])
+        .remove(&tea.repo_key)
+        .unwrap();
+    let prior_open = BTreeMap::from([(
+        tea.path.clone(),
+        tea.pr_link(WorktreePrState::Open, 7, None, None, None),
+    )]);
+    let tea_target_fail =
+        probe_tea_repo_group_with(&tea.repo_key, &tea_group, &prior_open, |_, _, args| {
+            if args.starts_with(&["pr", "list", "--state", "open"]) {
+                return Ok("[]".to_owned());
+            }
+            Err(ProbeFailureReason::Error)
+        });
+    assert!(!tea_target_fail.ok());
+    assert_eq!(
+        tea_target_fail.failure_reason,
+        Some(ProbeFailureReason::Error)
+    );
+
+    // Last success survives a subsequent failure, including when carried from an old ok=true
+    // record.
+    let mut cache = PrStateCache {
+        repos: BTreeMap::from([(
+            gh_target.repo_key.clone(),
+            RepoProbe {
+                refreshed_at_ms: 1_000,
+                ok: true,
+                consecutive_failures: 0,
+                last_ok_at_ms: None,
+                failure_reason: None,
+            },
+        )]),
+        ..PrStateCache::default()
+    };
+    let prior = cache.clone();
+    apply_repo_probe(
+        &mut cache,
+        &prior,
+        failed_repo_group_probe(&gh_target.repo_key, &gh_group, ProbeFailureReason::Auth),
+        2_000,
+    );
+    let failed = &cache.repos[&gh_target.repo_key];
+    assert!(!failed.ok);
+    assert_eq!(failed.refreshed_at_ms, 2_000);
+    assert_eq!(failed.consecutive_failures, 1);
+    assert_eq!(failed.last_ok_at_ms(), Some(1_000));
+    assert_eq!(failed.failure_reason, Some(ProbeFailureReason::Auth));
+
+    // A later success updates last_ok_at_ms and clears failure_reason.
+    let prior = cache.clone();
+    let recovered =
+        probe_github_repo_group_with(&gh_target.repo_key, &gh_group, &BTreeMap::new(), |_, _| {
+            Ok(bounded_output(0, &ok_gh, "", false))
+        });
+    apply_repo_probe(&mut cache, &prior, recovered, 3_000);
+    let ok_probe = &cache.repos[&gh_target.repo_key];
+    assert!(ok_probe.ok);
+    assert_eq!(ok_probe.refreshed_at_ms, 3_000);
+    assert_eq!(ok_probe.consecutive_failures, 0);
+    assert_eq!(ok_probe.last_ok_at_ms(), Some(3_000));
+    assert_eq!(ok_probe.failure_reason, None);
+}
+
+#[cfg(unix)]
+fn bounded_output(
+    code: i32,
+    stdout: &str,
+    stderr: &str,
+    timed_out: bool,
+) -> crate::proc::BoundedOutput {
+    use std::os::unix::process::ExitStatusExt as _;
+    crate::proc::BoundedOutput {
+        status: std::process::ExitStatus::from_raw(code << 8),
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: stderr.as_bytes().to_vec(),
+        stdin: None,
+        timed_out,
     }
 }

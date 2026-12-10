@@ -608,7 +608,7 @@ fn github_merged_ci_keeps_the_commit_of_the_rollup_that_answered() {
             "facts0": null
         }}});
         let response = forge::parse_github_bulk_response(false, &raw.to_string(), 1, 0).unwrap();
-        let (states, _) = project_github_group(&group, &[(plan, response)], &BTreeMap::new());
+        let (states, _, _) = project_github_group(&group, &[(plan, response)], &BTreeMap::new());
         assert_eq!(states[PATH].ci, Some(ci));
         assert_eq!(states[PATH].ci_sha.as_deref(), Some(sha));
         assert_eq!(states[PATH].merge_sha.as_deref(), Some("merged"));
@@ -1524,7 +1524,9 @@ fn signal_and_condition_demand_read_a_branch_alike_through_the_poll() {
                 _ => ("other", String::new()),
             };
             *calls.entry(endpoint.to_owned()).or_default() += 1;
-            (endpoint != "other").then_some(answer)
+            (endpoint != "other")
+                .then_some(answer)
+                .ok_or(ProbeFailureReason::Error)
         });
         reads.push(calls);
     }
@@ -1566,7 +1568,7 @@ fn tea_pass(
     let (repo, group) = groups.first_key_value().unwrap();
     let result = probe_tea_repo_group_with(repo, group, &prior.states, |_, program, args| {
         assert_eq!(program, "tea");
-        command(args)
+        command(args).ok_or(ProbeFailureReason::Error)
     });
     let failed = result.failed.clone();
     let mut next = prior.clone();
@@ -1584,6 +1586,7 @@ fn tea_cache(targets: &[&Target]) -> PrStateCache {
             refreshed_at_ms: 2_000,
             ok: true,
             consecutive_failures: 0,
+            ..RepoProbe::default()
         },
     );
     for target in targets {
@@ -1650,6 +1653,7 @@ fn base_cache() -> PrStateCache {
                 refreshed_at_ms: 2_000,
                 ok: true,
                 consecutive_failures: 0,
+                ..RepoProbe::default()
             },
         )]),
         head_seen: BTreeMap::from([(PATH.to_owned(), "head-2".to_owned())]),
@@ -1663,4 +1667,49 @@ fn base_cache() -> PrStateCache {
         )]),
         ..PrStateCache::default()
     }
+}
+
+#[test]
+fn tea_open_pr_populates_base_and_fires_no_extra_transitions() {
+    let target = super::tea_target(PATH, "feature");
+    let open_json = r#"[{"index":"42","state":"open","head":"feature","base":"main"}]"#;
+    let status_json = r#"{"state":"success","sha":"head-2"}"#;
+
+    // Prior cache has an already-open Gitea PR without OpenPrFacts (older shape).
+    let mut prior = tea_cache(&[&target]);
+    prior.states.insert(
+        PATH.to_owned(),
+        target.pr_link(
+            WorktreePrState::Open,
+            42,
+            Some(WorktreeCi::Passing),
+            Some("head-2".into()),
+            None,
+        ),
+    );
+    let (next, signals) = tea_pass(&prior, vec![target.clone()], |args| {
+        if args.starts_with(&["pr", "list", "--state", "open"]) {
+            return Some(open_json.to_owned());
+        }
+        Some(status_json.to_owned())
+    });
+
+    let link = &next.states[PATH];
+    let open = link
+        .open
+        .as_ref()
+        .expect("open Gitea PR carries OpenPrFacts");
+    assert_eq!(open.base.as_deref(), Some("main"));
+    assert!(open.head.is_empty(), "Gitea head stays empty");
+    assert_eq!(open.behind_by, None);
+    assert_eq!(open.mergeability, None);
+    assert!(!open.auto_merge);
+    assert_eq!(open.review, None);
+    assert_eq!(open.queue, None);
+    assert_eq!(link.current_mergeability(), None);
+    assert_eq!(link.queue(), None);
+    assert!(
+        signals.is_empty(),
+        "populating Gitea OpenPrFacts.base must fire no transition: {signals:?}"
+    );
 }

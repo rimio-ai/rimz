@@ -15,8 +15,8 @@ use std::time::Duration;
 use crate::RuntimePaths;
 use crate::disk::single_flight::{Coalesced, ProducerGuard};
 use crate::forge::pr_state::{
-    BranchRow, PrLink, PrQueueFact, PrStateCache, RepoProbe, TargetStamp, UNSUPPORTED_REPO_KEY,
-    read_pr_state_cache,
+    BranchRow, OpenPrFacts, PrLink, PrQueueFact, PrStateCache, ProbeFailureReason, RepoProbe,
+    TargetStamp, UNSUPPORTED_REPO_KEY, read_pr_state_cache,
 };
 use crate::forge::{self, ForgeCli};
 use crate::sidebar::refresh::git_stats::{
@@ -816,6 +816,7 @@ fn needs_target_reconcile(
         .any(|path| {
             cache.states.contains_key(path)
                 || cache.branch_ci.contains_key(path)
+                || cache.branch_ci_sha.contains_key(path)
                 || cache.path_repos.get(path).map(String::as_str) != Some(UNSUPPORTED_REPO_KEY)
                 || cache
                     .head_seen
@@ -867,6 +868,9 @@ fn reconcile_target_bookkeeping(
     };
     cache.states.retain(|path, _| kept(path));
     cache.branch_ci.retain(|path, _| kept(path));
+    cache
+        .branch_ci_sha
+        .retain(|path, _| kept(path) && cache.branch_ci.contains_key(path));
     cache.head_seen.retain(|path, _| kept(path));
     cache.path_repos.retain(|path, _| kept(path));
     cache.target_seen.retain(|path, _| kept(path));
@@ -885,6 +889,8 @@ fn reconcile_target_bookkeeping(
                 refreshed_at_ms: now_ms,
                 ok: false,
                 consecutive_failures: failures,
+                last_ok_at_ms: None,
+                failure_reason: None,
             },
         );
     }
@@ -896,6 +902,7 @@ fn reconcile_target_bookkeeping(
         saw_unsupported = true;
         cache.states.remove(path);
         cache.branch_ci.remove(path);
+        cache.branch_ci_sha.remove(path);
         cache
             .path_repos
             .insert(path.clone(), UNSUPPORTED_REPO_KEY.to_owned());
@@ -913,6 +920,8 @@ fn reconcile_target_bookkeeping(
                 refreshed_at_ms: now_ms,
                 ok: true,
                 consecutive_failures: 0,
+                last_ok_at_ms: Some(now_ms),
+                failure_reason: None,
             },
         );
     }
@@ -927,6 +936,7 @@ struct AssignedStates {
 fn assign_states(
     targets: &[Target],
     open_map: &BTreeMap<String, forge::PrCandidate>,
+    open_prs: &[forge::OpenPr],
     prior: &BTreeMap<String, PrLink>,
 ) -> AssignedStates {
     let mut states = BTreeMap::new();
@@ -936,10 +946,24 @@ fn assign_states(
             continue;
         }
         if let Some(candidate) = open_map.get(&target.branch) {
-            states.insert(
-                target.path.clone(),
-                target.pr_link(WorktreePrState::Open, candidate.number, None, None, None),
-            );
+            let mut link =
+                target.pr_link(WorktreePrState::Open, candidate.number, None, None, None);
+            if let Some(base) = open_prs
+                .iter()
+                .find(|pr| pr.number == candidate.number)
+                .map(|pr| pr.base.clone())
+            {
+                link.open = Some(OpenPrFacts {
+                    head: String::new(),
+                    base: Some(base),
+                    behind_by: None,
+                    mergeability: None,
+                    auto_merge: false,
+                    review: None,
+                    queue: None,
+                });
+            }
+            states.insert(target.path.clone(), link);
             continue;
         }
         if target.branch_only {
@@ -1050,6 +1074,8 @@ struct RepoGroupProbe {
     targets: Vec<Target>,
     states: BTreeMap<String, PrLink>,
     branch_ci: BTreeMap<String, WorktreeCi>,
+    /// Commit SHA each checkout `branch_ci` verdict was read at.
+    branch_ci_sha: BTreeMap<String, String>,
     /// The commit each branch-only target's `branch_ci` was read at, where the forge said.
     branch_heads: BTreeMap<String, String>,
     /// Branch-only targets whose CI read failed this pass while the rest of their reading
@@ -1058,6 +1084,8 @@ struct RepoGroupProbe {
     /// Targets whose reading failed this pass. They republish their prior
     /// entries, and the repository probe succeeded only when this is empty.
     failed: BTreeSet<String>,
+    /// Coarse cause of failure when `failed` is non-empty.
+    failure_reason: Option<ProbeFailureReason>,
 }
 
 impl RepoGroupProbe {
@@ -1084,6 +1112,11 @@ fn apply_repo_probe(
     result
         .branch_ci
         .extend(carry_prior_branch_ci(&failed_targets, &prior.branch_ci));
+    result.branch_ci_sha.extend(carry_prior_branch_ci_sha(
+        &failed_targets,
+        &prior.branch_ci,
+        &prior.branch_ci_sha,
+    ));
     let ok = result.ok();
     for target in &result.targets {
         let failed = result.failed.contains(&target.path);
@@ -1115,11 +1148,15 @@ fn apply_repo_probe(
         }
         cache.states.remove(&target.path);
         cache.branch_ci.remove(&target.path);
+        cache.branch_ci_sha.remove(&target.path);
         if let Some(link) = result.states.remove(&target.path) {
             cache.states.insert(target.path.clone(), link);
         }
         if let Some(ci) = result.branch_ci.remove(&target.path) {
             cache.branch_ci.insert(target.path.clone(), ci);
+            if let Some(sha) = result.branch_ci_sha.remove(&target.path) {
+                cache.branch_ci_sha.insert(target.path.clone(), sha);
+            }
         }
         cache.head_seen.insert(
             target.path.clone(),
@@ -1139,12 +1176,21 @@ fn apply_repo_probe(
         }
     }
     let repo_key = result.repo_key;
+    let prior_probe = prior.repos.get(&repo_key);
+    let last_ok_at_ms = if ok {
+        Some(now_ms)
+    } else {
+        prior_probe.and_then(RepoProbe::last_ok_at_ms)
+    };
+    let failure_reason = (!ok).then(|| result.failure_reason.unwrap_or(ProbeFailureReason::Error));
     cache.repos.insert(
         repo_key.clone(),
         RepoProbe {
             refreshed_at_ms: now_ms,
             ok,
-            consecutive_failures: next_consecutive_failures(prior.repos.get(&repo_key), ok),
+            consecutive_failures: next_consecutive_failures(prior_probe, ok),
+            last_ok_at_ms,
+            failure_reason,
         },
     );
 }
@@ -1266,23 +1312,38 @@ fn probe_github_repo_group(
     group: &RepoGroup,
     prior: &BTreeMap<String, PrLink>,
 ) -> RepoGroupProbe {
+    probe_github_repo_group_with(repo_key, group, prior, |worktree, args| {
+        let mut command = Command::new("gh");
+        command.current_dir(worktree).args(args);
+        crate::proc::run_bounded_output(&mut command, PR_STATE_COMMAND_TIMEOUT)
+    })
+}
+
+fn probe_github_repo_group_with(
+    repo_key: &str,
+    group: &RepoGroup,
+    prior: &BTreeMap<String, PrLink>,
+    mut command: impl FnMut(&Path, &[&str]) -> std::io::Result<crate::proc::BoundedOutput>,
+) -> RepoGroupProbe {
     if group.repo_slug.is_none() {
-        return failed_repo_group_probe(repo_key, group);
+        return failed_repo_group_probe(repo_key, group, ProbeFailureReason::Error);
     }
     let plans = plan_github_queries(group);
     let mut batches = Vec::with_capacity(plans.len());
     for plan in plans {
         let query_arg = format!("query={}", plan.query);
-        let mut command = Command::new("gh");
-        command
-            .current_dir(&group.worktree)
-            .args(["api", "graphql", "-f", &query_arg]);
         // gh exits nonzero for partial GraphQL errors; the parser decides their scope.
-        let Some(output) = crate::proc::run_bounded_output(&mut command, PR_STATE_COMMAND_TIMEOUT)
-            .ok()
-            .filter(|output| !output.timed_out)
-        else {
-            return failed_repo_group_probe(repo_key, group);
+        let output = match command(&group.worktree, &["api", "graphql", "-f", &query_arg]) {
+            Ok(output) if !output.timed_out => output,
+            Ok(_) => return failed_repo_group_probe(repo_key, group, ProbeFailureReason::Error),
+            Err(err) => {
+                let reason = if err.kind() == std::io::ErrorKind::NotFound {
+                    ProbeFailureReason::CliMissing
+                } else {
+                    ProbeFailureReason::Error
+                };
+                return failed_repo_group_probe(repo_key, group, reason);
+            }
         };
         let response = match forge::parse_github_bulk_response(
             plan.include_open,
@@ -1293,17 +1354,17 @@ fn probe_github_repo_group(
             Ok(response) => response,
             Err(err) => {
                 tracing::debug!(error = %err, "github bulk PR/CI parse failed");
-                return failed_repo_group_probe(repo_key, group);
+                return failed_repo_group_probe(repo_key, group, classify_gh_failure(&output));
             }
         };
         if plan.pr_targets.iter().enumerate().any(|(alias, index)| {
             group.targets[*index].branch_only && !response.refs.contains_key(&alias)
         }) {
-            return failed_repo_group_probe(repo_key, group);
+            return failed_repo_group_probe(repo_key, group, ProbeFailureReason::Error);
         }
         batches.push((plan, response));
     }
-    let (states, branch_ci) = project_github_group(group, &batches, prior);
+    let (states, branch_ci, branch_ci_sha) = project_github_group(group, &batches, prior);
     let branch_heads = github_branch_heads(group, &batches);
     RepoGroupProbe {
         open: batches.into_iter().find_map(|(_, response)| response.open),
@@ -1311,9 +1372,11 @@ fn probe_github_repo_group(
         targets: group.targets.clone(),
         states,
         branch_ci,
+        branch_ci_sha,
         branch_heads,
         unread_ci: BTreeSet::new(),
         failed: BTreeSet::new(),
+        failure_reason: None,
     }
 }
 
@@ -1340,7 +1403,11 @@ fn project_github_group(
     group: &RepoGroup,
     batches: &[(GhQueryPlan, forge::GhBulkResponse)],
     prior: &BTreeMap<String, PrLink>,
-) -> (BTreeMap<String, PrLink>, BTreeMap<String, WorktreeCi>) {
+) -> (
+    BTreeMap<String, PrLink>,
+    BTreeMap<String, WorktreeCi>,
+    BTreeMap<String, String>,
+) {
     let mut prs = BTreeMap::new();
     let mut commits = BTreeMap::new();
     let mut refs = BTreeMap::new();
@@ -1362,6 +1429,7 @@ fn project_github_group(
 
     let mut states = BTreeMap::new();
     let mut branch_ci = BTreeMap::new();
+    let mut branch_ci_sha = BTreeMap::new();
     for (target_index, target) in group.targets.iter().enumerate() {
         if target.branch_only
             && let Some(ci) = refs.get(&target_index)
@@ -1412,25 +1480,40 @@ fn project_github_group(
             states.insert(target.path.clone(), link);
             continue;
         }
-        if let Some(ci) = target
-            .head_sha
-            .as_ref()
-            .and_then(|oid| commits.get(oid))
-            .copied()
+        if let Some(oid) = target.head_sha.as_deref()
+            && let Some(&ci) = commits.get(oid)
         {
             branch_ci.insert(target.path.clone(), ci);
+            if !target.branch_only {
+                branch_ci_sha.insert(target.path.clone(), oid.to_owned());
+            }
         }
     }
-    (states, branch_ci)
+    (states, branch_ci, branch_ci_sha)
 }
 
-fn failed_repo_group_probe(repo_key: &str, group: &RepoGroup) -> RepoGroupProbe {
+fn classify_gh_failure(output: &crate::proc::BoundedOutput) -> ProbeFailureReason {
+    if output.status.code() == Some(4)
+        || String::from_utf8_lossy(&output.stderr).contains("(HTTP 401)")
+    {
+        ProbeFailureReason::Auth
+    } else {
+        ProbeFailureReason::Error
+    }
+}
+
+fn failed_repo_group_probe(
+    repo_key: &str,
+    group: &RepoGroup,
+    reason: ProbeFailureReason,
+) -> RepoGroupProbe {
     RepoGroupProbe {
         open: None,
         repo_key: repo_key.to_owned(),
         targets: group.targets.clone(),
         states: BTreeMap::new(),
         branch_ci: BTreeMap::new(),
+        branch_ci_sha: BTreeMap::new(),
         branch_heads: BTreeMap::new(),
         unread_ci: BTreeSet::new(),
         failed: group
@@ -1438,6 +1521,7 @@ fn failed_repo_group_probe(repo_key: &str, group: &RepoGroup) -> RepoGroupProbe 
             .iter()
             .map(|target| target.path.clone())
             .collect(),
+        failure_reason: Some(reason),
     }
 }
 
@@ -1446,28 +1530,29 @@ fn probe_tea_repo_group(
     group: &RepoGroup,
     prior: &BTreeMap<String, PrLink>,
 ) -> RepoGroupProbe {
-    probe_tea_repo_group_with(repo_key, group, prior, command_stdout)
+    probe_tea_repo_group_with(repo_key, group, prior, run_tea_command)
 }
 
 fn probe_tea_repo_group_with(
     repo_key: &str,
     group: &RepoGroup,
     prior: &BTreeMap<String, PrLink>,
-    mut command: impl FnMut(&Path, &str, &[&str]) -> Option<String>,
+    mut command: impl FnMut(&Path, &str, &[&str]) -> Result<String, ProbeFailureReason>,
 ) -> RepoGroupProbe {
     let (open_map, open) = match query_open_tea_prs(group, &mut command) {
-        Some(result) => result,
-        None => return failed_repo_group_probe(repo_key, group),
+        Ok(result) => result,
+        Err(reason) => return failed_repo_group_probe(repo_key, group, reason),
     };
-    let assigned = assign_states(&group.targets, &open_map, prior);
+    let assigned = assign_states(&group.targets, &open_map, &open, prior);
     let all_states = if assigned
         .transitions
         .iter()
         .any(|(target, _)| target.branch_only)
     {
         let args = forge::tea_pr_list_args("all", group.repo_slug.as_deref());
-        let Some(output) = command(&group.worktree, "tea", &args) else {
-            return failed_repo_group_probe(repo_key, group);
+        let output = match command(&group.worktree, "tea", &args) {
+            Ok(output) => output,
+            Err(reason) => return failed_repo_group_probe(repo_key, group, reason),
         };
         Some(output)
     } else {
@@ -1491,6 +1576,7 @@ fn probe_tea_repo_group_with(
         }
     }
     let mut branch_ci = BTreeMap::new();
+    let mut branch_ci_sha = BTreeMap::new();
     let mut branch_heads = BTreeMap::new();
     let mut unread_ci = BTreeSet::new();
     if let Some(repo_slug) = group.repo_slug.as_deref() {
@@ -1530,6 +1616,11 @@ fn probe_tea_repo_group_with(
                 Ok((ci, sha)) => {
                     if let Some(ci) = ci {
                         branch_ci.insert(target.path.clone(), ci);
+                        if !target.branch_only
+                            && let Some(sha) = sha.as_ref()
+                        {
+                            branch_ci_sha.insert(target.path.clone(), sha.clone());
+                        }
                     }
                     if let Some(sha) = sha.filter(|_| target.branch_only) {
                         branch_heads.insert(target.path.clone(), sha);
@@ -1542,14 +1633,17 @@ fn probe_tea_repo_group_with(
             }
         }
     }
+    let failure_reason = (!failed.is_empty()).then_some(ProbeFailureReason::Error);
     RepoGroupProbe {
         repo_key: repo_key.to_owned(),
         targets: group.targets.clone(),
         states,
         branch_ci,
+        branch_ci_sha,
         branch_heads,
         unread_ci,
         failed,
+        failure_reason,
         open: Some(open),
     }
 }
@@ -1618,16 +1712,34 @@ fn carry_prior_branch_ci(
         .collect()
 }
 
+fn carry_prior_branch_ci_sha(
+    targets: &[Target],
+    prior_ci: &BTreeMap<String, WorktreeCi>,
+    prior_sha: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    targets
+        .iter()
+        .filter(|target| !target.branch_only && prior_ci.contains_key(&target.path))
+        .filter_map(|target| {
+            prior_sha
+                .get(&target.path)
+                .cloned()
+                .map(|sha| (target.path.clone(), sha))
+        })
+        .collect()
+}
+
 fn query_open_tea_prs(
     group: &RepoGroup,
-    command: &mut impl FnMut(&Path, &str, &[&str]) -> Option<String>,
-) -> Option<(BTreeMap<String, forge::PrCandidate>, Vec<forge::OpenPr>)> {
+    command: &mut impl FnMut(&Path, &str, &[&str]) -> Result<String, ProbeFailureReason>,
+) -> Result<(BTreeMap<String, forge::PrCandidate>, Vec<forge::OpenPr>), ProbeFailureReason> {
     let args = forge::tea_pr_list_args("open", group.repo_slug.as_deref());
     let output = command(&group.worktree, "tea", &args)?;
     let links = forge::parse_tea_pr_list_links(&output)
         .inspect_err(|err| tracing::debug!(error = %err, "forge PR open-set parse failed"))
-        .ok()?;
-    Some((links, forge::parse_tea_open_prs(&output).ok()?))
+        .map_err(|_| ProbeFailureReason::Error)?;
+    let open = forge::parse_tea_open_prs(&output).map_err(|_| ProbeFailureReason::Error)?;
+    Ok((links, open))
 }
 
 struct ProbeState {
@@ -1639,7 +1751,7 @@ fn probe_tea(
     target: &Target,
     prior_number: Option<u64>,
     shared_list: Option<&str>,
-    command: &mut impl FnMut(&Path, &str, &[&str]) -> Option<String>,
+    command: &mut impl FnMut(&Path, &str, &[&str]) -> Result<String, ProbeFailureReason>,
 ) -> ProbeState {
     let repo = target.repo_slug.as_deref();
     if let Some(number) = prior_number
@@ -1649,14 +1761,18 @@ fn probe_tea(
         return state;
     }
     let list_args = forge::tea_pr_list_args("all", repo);
-    let output = shared_list
-        .map(str::to_owned)
-        .or_else(|| command(&target.worktree, "tea", &list_args));
-    let Some(output) = output else {
-        return ProbeState {
-            state: None,
-            ok: false,
-        };
+    let output = match shared_list {
+        Some(output) => Ok(output.to_owned()),
+        None => command(&target.worktree, "tea", &list_args),
+    };
+    let output = match output {
+        Ok(output) => output,
+        Err(_) => {
+            return ProbeState {
+                state: None,
+                ok: false,
+            };
+        }
     };
     probe_tea_list_with(target, &output, |target, repo, number| {
         probe_tea_detail_with(target, repo, number, &mut *command)
@@ -1719,14 +1835,15 @@ fn probe_tea_detail_with(
     target: &Target,
     repo: &str,
     number: u64,
-    mut command: impl FnMut(&Path, &str, &[&str]) -> Option<String>,
+    mut command: impl FnMut(&Path, &str, &[&str]) -> Result<String, ProbeFailureReason>,
 ) -> Option<ProbeState> {
     let worktree = &target.worktree;
     let output = command(
         worktree,
         "tea",
         &["api", &format!("repos/{repo}/pulls/{number}")],
-    )?;
+    )
+    .ok()?;
     let detail = forge::parse_tea_pr_detail_json(&output).ok()?;
     let state = detail.state?;
     if state != WorktreePrState::Open && !target.accepts_terminal_pr(number, detail.created_at) {
@@ -1776,25 +1893,50 @@ fn probe_tea_ci_with(
     worktree: &Path,
     repo_slug: &str,
     branch: &str,
-    command: &mut impl FnMut(&Path, &str, &[&str]) -> Option<String>,
+    command: &mut impl FnMut(&Path, &str, &[&str]) -> Result<String, ProbeFailureReason>,
 ) -> Result<(Option<WorktreeCi>, Option<String>), String> {
     let endpoint = forge::tea_commit_status_endpoint(repo_slug, branch);
     let output = command(worktree, "tea", &["api", &endpoint])
-        .ok_or_else(|| "tea combined commit-status probe failed".to_owned())?;
+        .map_err(|_| "tea combined commit-status probe failed".to_owned())?;
     forge::parse_tea_combined_status(&output).map_err(|err| {
         tracing::debug!(error = %err, "gitea combined commit-status parse failed");
         err
     })
 }
 
-fn command_stdout(worktree: &Path, program: &str, args: &[&str]) -> Option<String> {
+fn run_tea_command(
+    worktree: &Path,
+    program: &str,
+    args: &[&str],
+) -> Result<String, ProbeFailureReason> {
     let mut command = Command::new(program);
     command.current_dir(worktree).args(args);
-    let output = crate::proc::run_bounded_output(&mut command, PR_STATE_COMMAND_TIMEOUT).ok()?;
-    if output.timed_out || !output.status.success() {
-        return None;
+    classify_tea_output(crate::proc::run_bounded_output(
+        &mut command,
+        PR_STATE_COMMAND_TIMEOUT,
+    ))
+}
+
+fn classify_tea_output(
+    result: std::io::Result<crate::proc::BoundedOutput>,
+) -> Result<String, ProbeFailureReason> {
+    let output = match result {
+        Ok(output) => output,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ProbeFailureReason::CliMissing);
+        }
+        Err(_) => return Err(ProbeFailureReason::Error),
+    };
+    if output.timed_out {
+        return Err(ProbeFailureReason::Error);
     }
-    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+    if !output.status.success() {
+        if String::from_utf8_lossy(&output.stderr).contains("Error: no available login") {
+            return Err(ProbeFailureReason::Auth);
+        }
+        return Err(ProbeFailureReason::Error);
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 fn write_pr_state_cache(path: &Path, cache: &PrStateCache) -> bool {
