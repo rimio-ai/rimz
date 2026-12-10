@@ -921,6 +921,8 @@ pub(super) struct Trust {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) granted_at: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) definitions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) definition_errors: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) workflow_definition_errors: Vec<WorkflowDefinitionError>,

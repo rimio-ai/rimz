@@ -559,6 +559,283 @@ fn files(home: &Path, namespace: &str) -> Result<Vec<PathBuf>, DefinitionErr> {
     Ok(paths)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RepoDefinitionEntry {
+    File {
+        kind: crate::packs::ItemType,
+        path: PathBuf,
+        resolved: PathBuf,
+        relative: String,
+        symlink_target: Option<PathBuf>,
+    },
+    Refused(RefusedRepoDefinition),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RefusedRepoDefinition {
+    pub kind: Option<crate::packs::ItemType>,
+    pub is_file: bool,
+    pub path: PathBuf,
+    pub relative: String,
+    pub reason: String,
+    pub symlink_target: PathBuf,
+}
+
+pub(crate) fn repo_definition_files(
+    project_root: &Path,
+    config_root: &Path,
+) -> std::result::Result<Vec<RepoDefinitionEntry>, (PathBuf, std::io::Error)> {
+    if crate::disk::paths::holds_rimz_home(project_root, config_root)
+        || crate::disk::paths::holds_rimz_home(project_root, &crate::disk::paths::agents_home())
+    {
+        return Ok(Vec::new());
+    }
+    let dot_rimz = project_root.join(".rimz");
+    let dot_meta = match std::fs::symlink_metadata(&dot_rimz) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err((dot_rimz, error)),
+    };
+    let canon_rimz = if dot_meta.file_type().is_symlink() {
+        let link_target = std::fs::read_link(&dot_rimz).map_err(|err| (dot_rimz.clone(), err))?;
+        let canon_project = project_root
+            .canonicalize()
+            .map_err(|err| (project_root.to_path_buf(), err))?;
+        match dot_rimz.canonicalize() {
+            Ok(target) if target.starts_with(&canon_project) => match std::fs::metadata(&target) {
+                Ok(meta) if meta.is_dir() => target,
+                Ok(_) => {
+                    return Ok(vec![RepoDefinitionEntry::Refused(RefusedRepoDefinition {
+                        kind: None,
+                        is_file: false,
+                        path: dot_rimz,
+                        relative: ".rimz".to_owned(),
+                        reason: "links to a non-directory; keep repository definitions in a \
+                                 directory inside .rimz/"
+                            .to_owned(),
+                        symlink_target: link_target,
+                    })]);
+                }
+                Err(error) => {
+                    return Ok(vec![RepoDefinitionEntry::Refused(RefusedRepoDefinition {
+                        kind: None,
+                        is_file: false,
+                        path: dot_rimz,
+                        relative: ".rimz".to_owned(),
+                        reason: format!("symlink does not resolve inside the repository: {error}"),
+                        symlink_target: link_target,
+                    })]);
+                }
+            },
+            Ok(_) => {
+                return Ok(vec![RepoDefinitionEntry::Refused(RefusedRepoDefinition {
+                    kind: None,
+                    is_file: false,
+                    path: dot_rimz,
+                    relative: ".rimz".to_owned(),
+                    reason: "links outside the repository; keep .rimz/ inside the repository"
+                        .to_owned(),
+                    symlink_target: link_target,
+                })]);
+            }
+            Err(error) => {
+                return Ok(vec![RepoDefinitionEntry::Refused(RefusedRepoDefinition {
+                    kind: None,
+                    is_file: false,
+                    path: dot_rimz,
+                    relative: ".rimz".to_owned(),
+                    reason: format!("symlink does not resolve inside the repository: {error}"),
+                    symlink_target: link_target,
+                })]);
+            }
+        }
+    } else if dot_meta.file_type().is_dir() {
+        dot_rimz
+            .canonicalize()
+            .map_err(|err| (dot_rimz.clone(), err))?
+    } else {
+        return Ok(Vec::new());
+    };
+
+    let mut listed = Vec::new();
+    for kind in [
+        crate::packs::ItemType::Agents,
+        crate::packs::ItemType::Subagents,
+        crate::packs::ItemType::Teams,
+        crate::packs::ItemType::Traits,
+    ] {
+        let namespace = kind.as_str();
+        let dir = dot_rimz.join(namespace);
+        let dir_meta = match std::fs::symlink_metadata(&dir) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err((dir, error)),
+        };
+        let target_dir = if dir_meta.file_type().is_symlink() {
+            let link_target = std::fs::read_link(&dir).map_err(|err| (dir.clone(), err))?;
+            match dir.canonicalize() {
+                Ok(target) if target.starts_with(&canon_rimz) => match std::fs::metadata(&target) {
+                    Ok(meta) if meta.is_dir() => target,
+                    Ok(_) => {
+                        listed.push(RepoDefinitionEntry::Refused(RefusedRepoDefinition {
+                            kind: Some(kind),
+                            is_file: false,
+                            path: dir,
+                            relative: namespace.to_owned(),
+                            reason: "links to a non-directory; keep repository definitions in \
+                                         a directory inside .rimz/"
+                                .to_owned(),
+                            symlink_target: link_target,
+                        }));
+                        continue;
+                    }
+                    Err(error) => {
+                        listed.push(RepoDefinitionEntry::Refused(RefusedRepoDefinition {
+                            kind: Some(kind),
+                            is_file: false,
+                            path: dir,
+                            relative: namespace.to_owned(),
+                            reason: format!("symlink does not resolve inside .rimz/: {error}"),
+                            symlink_target: link_target,
+                        }));
+                        continue;
+                    }
+                },
+                Ok(_) => {
+                    listed.push(RepoDefinitionEntry::Refused(RefusedRepoDefinition {
+                        kind: Some(kind),
+                        is_file: false,
+                        path: dir,
+                        relative: namespace.to_owned(),
+                        reason: "links outside .rimz/; keep repository definitions inside .rimz/"
+                            .to_owned(),
+                        symlink_target: link_target,
+                    }));
+                    continue;
+                }
+                Err(error) => {
+                    listed.push(RepoDefinitionEntry::Refused(RefusedRepoDefinition {
+                        kind: Some(kind),
+                        is_file: false,
+                        path: dir,
+                        relative: namespace.to_owned(),
+                        reason: format!("symlink does not resolve inside .rimz/: {error}"),
+                        symlink_target: link_target,
+                    }));
+                    continue;
+                }
+            }
+        } else if dir_meta.file_type().is_dir() {
+            dir.canonicalize().map_err(|err| (dir.clone(), err))?
+        } else {
+            continue;
+        };
+
+        let entries = std::fs::read_dir(&target_dir).map_err(|err| (dir.clone(), err))?;
+        for entry in entries {
+            let entry = entry.map_err(|err| (dir.clone(), err))?;
+            let file_name = entry.file_name();
+            let path = dir.join(&file_name);
+            if !path.extension().is_some_and(|extension| extension == "md")
+                || (namespace != "traits" && reserved(&dot_rimz, &path))
+            {
+                continue;
+            }
+            let file_type = entry.file_type().map_err(|err| (path.clone(), err))?;
+            let relative = format!("{namespace}/{}", encode_repo_component(&file_name));
+            if file_type.is_file() {
+                listed.push(RepoDefinitionEntry::File {
+                    kind,
+                    path,
+                    resolved: target_dir.join(&file_name),
+                    relative,
+                    symlink_target: None,
+                });
+            } else if file_type.is_symlink() {
+                let link_target = std::fs::read_link(&path).map_err(|err| (path.clone(), err))?;
+                match path.canonicalize() {
+                    Ok(target) if target.starts_with(&canon_rimz) => {
+                        match std::fs::metadata(&target) {
+                            Ok(meta) if meta.is_file() => {
+                                listed.push(RepoDefinitionEntry::File {
+                                    kind,
+                                    path,
+                                    resolved: target,
+                                    relative,
+                                    symlink_target: Some(link_target),
+                                });
+                            }
+                            Ok(_) => {
+                                listed.push(RepoDefinitionEntry::Refused(RefusedRepoDefinition {
+                                    kind: Some(kind),
+                                    is_file: true,
+                                    path,
+                                    relative,
+                                    reason: "links to a non-regular file; repository definitions \
+                                             must be regular files inside .rimz/"
+                                        .to_owned(),
+                                    symlink_target: link_target,
+                                }));
+                            }
+                            Err(error) => {
+                                listed.push(RepoDefinitionEntry::Refused(RefusedRepoDefinition {
+                                    kind: Some(kind),
+                                    is_file: true,
+                                    path,
+                                    relative,
+                                    reason: format!(
+                                        "symlink does not resolve inside .rimz/: {error}"
+                                    ),
+                                    symlink_target: link_target,
+                                }));
+                            }
+                        }
+                    }
+                    Ok(_) => {
+                        listed.push(RepoDefinitionEntry::Refused(RefusedRepoDefinition {
+                            kind: Some(kind),
+                            is_file: true,
+                            path,
+                            relative,
+                            reason: "links outside .rimz/; keep repository definitions inside \
+                                     .rimz/"
+                                .to_owned(),
+                            symlink_target: link_target,
+                        }));
+                    }
+                    Err(error) => {
+                        listed.push(RepoDefinitionEntry::Refused(RefusedRepoDefinition {
+                            kind: Some(kind),
+                            is_file: true,
+                            path,
+                            relative,
+                            reason: format!("symlink does not resolve inside .rimz/: {error}"),
+                            symlink_target: link_target,
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    fn sort_key(entry: &RepoDefinitionEntry) -> (&str, &Path) {
+        match entry {
+            RepoDefinitionEntry::File { relative, path, .. } => (relative.as_str(), path.as_path()),
+            RepoDefinitionEntry::Refused(refused) => {
+                (refused.relative.as_str(), refused.path.as_path())
+            }
+        }
+    }
+    listed.sort_by(|left, right| sort_key(left).cmp(&sort_key(right)));
+    Ok(listed)
+}
+
+fn encode_repo_component(name: &std::ffi::OsStr) -> String {
+    match name.to_str() {
+        Some(valid) => valid.to_owned(),
+        None => format!("/raw:{}", hex::encode(name.as_encoded_bytes())),
+    }
+}
+
 pub(super) fn source_paths(agents_home: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     for name in ["agents", "subagents", "teams", "traits"] {

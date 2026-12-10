@@ -363,6 +363,7 @@ fn trust_birth_prompt_offer_renders_only_present_summary_lines() {
             teams: Vec::new(),
             env_agents: vec!["claude".to_owned()],
             accounts: vec!["claude=work".to_owned()],
+            definitions: Vec::new(),
             workflows: Vec::new(),
             hooks: 2,
         },
@@ -428,6 +429,69 @@ fn trust_birth_prompt_offer_renders_workflow_only_and_combined_surfaces() {
             "This project ships .rimz/config.toml and .rimz/workflows/ that stay inert\n",
             "until you trust it on this machine:\n",
             "  loop tasks: sync\n",
+            "  workflows: ship\n",
+        )
+    );
+}
+
+#[test]
+fn trust_birth_prompt_offer_renders_definitions_only_and_combined_surfaces() {
+    let definitions_only = BirthPromptOffer {
+        current_hash: "sha256:test".to_owned(),
+        has_config: false,
+        summary: SurfaceSummary {
+            definitions: vec![
+                "agents/coder.md".to_owned(),
+                "teams/tri\u{1b}[31mage.md".to_owned(),
+            ],
+            ..SurfaceSummary::default()
+        },
+    };
+    let mut out = Vec::new();
+    write_project_trust_offer_to(&mut out, &definitions_only).expect("render definitions-only");
+    let rendered = String::from_utf8(out).expect("utf8");
+    assert_eq!(
+        rendered,
+        concat!(
+            "This project ships definitions in .rimz/ that stay inert\n",
+            "until you trust it on this machine:\n",
+            r"  definitions: agents/coder.md, teams/tri\u{1b}[31mage.md",
+            "\n",
+        )
+    );
+    let copy = super::project_trust_copy(&definitions_only);
+    assert!(copy.question.contains("definitions"), "{}", copy.question);
+    assert!(
+        copy.granted_notice.contains("definitions"),
+        "{}",
+        copy.granted_notice
+    );
+    assert!(
+        copy.decline_line.contains("definitions"),
+        "{}",
+        copy.decline_line
+    );
+
+    let combined = BirthPromptOffer {
+        current_hash: "sha256:test".to_owned(),
+        has_config: true,
+        summary: SurfaceSummary {
+            task_names: vec!["sync".to_owned()],
+            definitions: vec!["agents/coder.md".to_owned()],
+            workflows: vec!["ship".to_owned()],
+            ..SurfaceSummary::default()
+        },
+    };
+    let mut out = Vec::new();
+    write_project_trust_offer_to(&mut out, &combined).expect("render combined");
+    let rendered = String::from_utf8(out).expect("utf8");
+    assert_eq!(
+        rendered,
+        concat!(
+            "This project ships .rimz/config.toml, definitions, and workflows in .rimz/ that stay inert\n",
+            "until you trust it on this machine:\n",
+            "  loop tasks: sync\n",
+            "  definitions: agents/coder.md\n",
             "  workflows: ship\n",
         )
     );

@@ -1073,20 +1073,48 @@ struct ProjectTrustCopy {
 }
 
 fn project_trust_copy(offer: &rimz::trust::BirthPromptOffer) -> ProjectTrustCopy {
-    match (offer.has_config, !offer.summary.workflows.is_empty()) {
-        (false, _) => ProjectTrustCopy {
+    match (
+        offer.has_config,
+        !offer.summary.definitions.is_empty(),
+        !offer.summary.workflows.is_empty(),
+    ) {
+        (false, true, false) => ProjectTrustCopy {
+            header: "This project ships definitions in .rimz/ that stay inert",
+            question: "Trust this project's definitions on this machine?",
+            granted_notice: "rimz: trusted — repository definitions are now active.",
+            decline_line: "RimZ won't ask again until its .rimz/ definitions change.",
+        },
+        (false, true, true) => ProjectTrustCopy {
+            header: "This project ships definitions and workflows in .rimz/ that stay inert",
+            question: "Trust this project's definitions and workflows on this machine?",
+            granted_notice: "rimz: trusted — repository definitions and workflows are now active.",
+            decline_line: "RimZ won't ask again until its .rimz/ definitions or workflows change.",
+        },
+        (false, false, _) => ProjectTrustCopy {
             header: "This project ships workflows in .rimz/workflows/ that stay inert",
             question: "Trust this project's workflows on this machine?",
             granted_notice: "rimz: trusted — repository workflows are now active.",
             decline_line: "RimZ won't ask again until .rimz/workflows/ changes.",
         },
-        (true, true) => ProjectTrustCopy {
+        (true, true, true) => ProjectTrustCopy {
+            header: "This project ships .rimz/config.toml, definitions, and workflows in .rimz/ that stay inert",
+            question: "Trust this project's config, definitions, and workflows on this machine?",
+            granted_notice: "rimz: trusted — scheduled loops, project config, repository definitions, and workflows are now active.",
+            decline_line: "RimZ won't ask again until .rimz/config.toml, its .rimz/ definitions, or .rimz/workflows/ change.",
+        },
+        (true, true, false) => ProjectTrustCopy {
+            header: "This project ships .rimz/config.toml and definitions in .rimz/ that stay inert",
+            question: "Trust this project's config and definitions on this machine?",
+            granted_notice: "rimz: trusted — scheduled loops, project config, and repository definitions are now active.",
+            decline_line: "RimZ won't ask again until .rimz/config.toml or its .rimz/ definitions change.",
+        },
+        (true, false, true) => ProjectTrustCopy {
             header: "This project ships .rimz/config.toml and .rimz/workflows/ that stay inert",
             question: "Trust this project's config and workflows on this machine?",
             granted_notice: "rimz: trusted — scheduled loops, project config, and repository workflows are now active.",
             decline_line: "RimZ won't ask again until .rimz/config.toml or .rimz/workflows/ changes.",
         },
-        (true, false) => ProjectTrustCopy {
+        (true, false, false) => ProjectTrustCopy {
             header: "This project ships .rimz/config.toml with config that stays inert",
             question: "Trust this project's config on this machine?",
             granted_notice: "rimz: trusted — scheduled loops and project config are now active.",
@@ -1172,6 +1200,7 @@ fn write_project_trust_offer_to(
     write_project_trust_list(&mut *out, "env for", &summary.env_agents)?;
     write_project_trust_list(&mut *out, "accounts", &summary.accounts)?;
     write_project_trust_list(&mut *out, "language servers", &summary.lsp_servers)?;
+    write_project_trust_list(&mut *out, "definitions", &summary.definitions)?;
     write_project_trust_list(&mut *out, "workflows", &summary.workflows)?;
     if summary.hooks > 0 {
         writeln!(out, "  hooks: {}", summary.hooks)?;

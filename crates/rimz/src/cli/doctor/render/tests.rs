@@ -4420,6 +4420,7 @@ fn trust_section_renders_failed_project_definition_rows_as_warnings() {
     let trust = Probe::Ready(Trust {
         state: TrustState::Trusted,
         granted_at: Some("2026-01-01T00:00:00Z".to_owned()),
+        definitions: Vec::new(),
         definition_errors: vec![
             "/repo/.rimz/config.toml: [profiles.broken]: missing `description`".to_owned(),
         ],
@@ -4434,6 +4435,28 @@ fn trust_section_renders_failed_project_definition_rows_as_warnings() {
 }
 
 #[test]
+fn trust_section_renders_repo_definition_files() {
+    let trust = Probe::Ready(Trust {
+        state: TrustState::Untrusted,
+        granted_at: None,
+        definitions: vec![
+            "agents/coder.md".to_owned(),
+            "teams/tri\u{1b}[31mage.md".to_owned(),
+        ],
+        definition_errors: Vec::new(),
+        workflow_definition_errors: Vec::new(),
+        unread_keys: Vec::new(),
+    });
+    let mut tally = Tally::default();
+    let text = strip(|w| render_trust(w, &trust, &mut tally));
+    assert!(
+        text.contains("definitions:")
+            && text.contains(r"agents/coder.md, teams/tri\u{1b}[31mage.md"),
+        "{text}"
+    );
+}
+
+#[test]
 fn trust_section_renders_workflow_definition_errors_against_their_own_files() {
     use super::super::model::WorkflowDefinitionError;
 
@@ -4441,6 +4464,7 @@ fn trust_section_renders_workflow_definition_errors_against_their_own_files() {
     let single = Probe::Ready(Trust {
         state: TrustState::Trusted,
         granted_at: Some("2026-01-01T00:00:00Z".to_owned()),
+        definitions: Vec::new(),
         definition_errors: Vec::new(),
         workflow_definition_errors: vec![WorkflowDefinitionError {
             path: ".rimz/workflows/ship/agents/broken.md".to_owned(),
@@ -4478,6 +4502,7 @@ fn trust_section_renders_workflow_definition_errors_against_their_own_files() {
     let multi = Probe::Ready(Trust {
         state: TrustState::Trusted,
         granted_at: Some("2026-01-01T00:00:00Z".to_owned()),
+        definitions: Vec::new(),
         definition_errors: vec![
             "/repo/.rimz/config.toml: [profiles.bad]: missing `description`".to_owned(),
         ],
@@ -4537,6 +4562,7 @@ fn trust_section_renders_each_unread_project_key_with_its_own_fix() {
     let trust = Probe::Ready(Trust {
         state: TrustState::Untrusted,
         granted_at: None,
+        definitions: Vec::new(),
         definition_errors: Vec::new(),
         workflow_definition_errors: Vec::new(),
         unread_keys: rimz::config::project_key_notices(dir.path()),

@@ -1,12 +1,14 @@
 //! Project trust — the executable-surface hash and the grant record.
 //!
-//! Command-running config at `<project_root>/.rimz/config.toml` and claiming
+//! Command-running config at `<project_root>/.rimz/config.toml`, repository
+//! Markdown definitions under
+//! `<project_root>/.rimz/{agents,subagents,teams,traits}/*.md`, and claiming
 //! repository workflows under `<project_root>/.rimz/workflows/<name>/` are
 //! inert until the workspace is trusted. A trust grant pins a SHA-256 of every
-//! command-running field and hashed workflow file; every later [`status`] call
-//! re-hashes the live surface and demotes the state to `stale` when the hash
-//! drifts. That re-hash is the "auto-revoke" half of the contract — no
-//! separate sweep is required.
+//! command-running field, hashed definition file, and hashed workflow file;
+//! every later [`status`] call re-hashes the live surface and demotes the state
+//! to `stale` when the hash drifts. That re-hash is the "auto-revoke" half of
+//! the contract — no separate sweep is required.
 //!
 //! Adding a new command-running field that isn't projected by
 //! `ExecutableSurface` is a CI invariant violation per
@@ -99,13 +101,16 @@ impl TrustErr {
 pub type Result<T> = std::result::Result<T, TrustErr>;
 
 /// Trust state for a project workspace. Derived from the executable-surface
-/// hash (`.rimz/config.toml` and claiming `.rimz/workflows/<name>/` folders)
-/// and the on-disk grant record; never written as state directly.
+/// hash (`.rimz/config.toml`, repository Markdown definitions under
+/// `.rimz/{agents,subagents,teams,traits}/*.md`, and claiming
+/// `.rimz/workflows/<name>/` folders) and the on-disk grant record; never
+/// written as state directly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrustState {
-    /// Neither `.rimz/config.toml` nor any claiming `.rimz/workflows/<name>/`
-    /// folder exists — the project has no executable surface.
+    /// None of `.rimz/config.toml`, repository Markdown definition files, or
+    /// claiming `.rimz/workflows/<name>/` folders exists — the project has no
+    /// executable surface.
     NoConfig,
     /// Executable surface present, no grant record on this machine.
     Untrusted,
@@ -147,6 +152,7 @@ pub struct TrustReport {
     pub granted_hash: Option<String>,
     pub granted_at: Option<Timestamp>,
     pub surface_diff: Option<Vec<SurfaceDiffEntry>>,
+    pub definitions: Vec<String>,
     pub workflows: Vec<String>,
 }
 
@@ -168,6 +174,7 @@ pub struct SurfaceSummary {
     pub teams: Vec<String>,
     pub env_agents: Vec<String>,
     pub accounts: Vec<String>,
+    pub definitions: Vec<String>,
     pub workflows: Vec<String>,
     pub hooks: usize,
 }
@@ -204,8 +211,13 @@ pub(crate) fn repo_workflows_with_roots(
 }
 
 impl SurfaceSummary {
-    fn from_surface(config: Option<&ProjectConfig>, workflows: &BTreeMap<String, PathBuf>) -> Self {
+    fn from_surface(
+        config: Option<&ProjectConfig>,
+        definitions: &[String],
+        workflows: &BTreeMap<String, PathBuf>,
+    ) -> Self {
         let mut summary = config.map_or_else(Self::default, Self::from_config);
+        summary.definitions = definitions.to_vec();
         summary.workflows = workflows.keys().cloned().collect();
         summary
     }
@@ -243,6 +255,7 @@ impl SurfaceSummary {
                     crate::ids::LoginKey::new(kind.clone(), name.clone()).to_string()
                 })
                 .collect(),
+            definitions: Vec::new(),
             workflows: Vec::new(),
             hooks: config.hooks.len(),
         }
@@ -280,8 +293,8 @@ pub fn grant(project_root: &Path) -> Result<TrustReport> {
 }
 
 /// Delete the trust record. The state reverts to `Untrusted`, or `NoConfig`
-/// when neither `.rimz/config.toml` nor any claiming `.rimz/workflows/<name>/`
-/// folder exists.
+/// when none of `.rimz/config.toml`, repository Markdown definition files, or
+/// claiming `.rimz/workflows/<name>/` folders exists.
 pub fn revoke(project_root: &Path) -> Result<TrustReport> {
     revoke_with_roots(project_root, &rimz_home())
 }
@@ -436,6 +449,9 @@ pub fn status_with_roots(project_root: &Path, config_root: &Path) -> Result<Trus
         granted_hash: record.as_ref().map(|r| r.surface_hash.clone()),
         granted_at: record.as_ref().map(|r| r.granted_at),
         surface_diff,
+        definitions: loaded
+            .as_ref()
+            .map_or_else(Vec::new, |surface| surface.definitions.clone()),
         workflows: loaded.map_or_else(Vec::new, |surface| surface.folders.into_keys().collect()),
     })
 }
@@ -456,6 +472,7 @@ pub(crate) fn grant_with_roots(project_root: &Path, config_root: &Path) -> Resul
             granted_hash: None,
             granted_at: None,
             surface_diff: None,
+            definitions: Vec::new(),
             workflows: Vec::new(),
         });
     };
@@ -489,6 +506,7 @@ pub(crate) fn grant_with_roots(project_root: &Path, config_root: &Path) -> Resul
         granted_hash: Some(current_surface.hash),
         granted_at: Some(granted_at),
         surface_diff,
+        definitions: loaded.definitions,
         workflows: loaded.folders.into_keys().collect(),
     })
 }
@@ -528,7 +546,11 @@ fn birth_prompt_with_roots(
     Ok(Some(BirthPromptOffer {
         current_hash: loaded.snapshot.hash,
         has_config: loaded.config.is_some(),
-        summary: SurfaceSummary::from_surface(loaded.config.as_ref(), &loaded.folders),
+        summary: SurfaceSummary::from_surface(
+            loaded.config.as_ref(),
+            &loaded.definitions,
+            &loaded.folders,
+        ),
     }))
 }
 
@@ -791,13 +813,14 @@ fn remove_birth_prompt_dismissal(path: &Path) {
 ///
 /// The hash input is canonical JSON over `ExecutableSurface`, so struct
 /// field order is fixed, `BTreeMap` keys sort, and `Option::None` serializes
-/// as `null`. Empty `lsp_servers`, `subagent_profiles`, `accounts`, and
-/// `workflows` collections are omitted for compatibility with grants made
-/// before they existed. The wire format is `sha256:<hex>`. Changing this
-/// projection is a product-invariant change that must land alongside a doc
-/// update in [`docs/internals/harness/trust.md`](../../docs/internals/harness/trust.md).
+/// as `null`. Empty `lsp_servers`, `subagent_profiles`, `accounts`,
+/// `definitions`, and `workflows` collections are omitted for compatibility
+/// with grants made before they existed. The wire format is `sha256:<hex>`.
+/// Changing this projection is a product-invariant change that must land
+/// alongside a doc update in
+/// [`docs/internals/harness/trust.md`](../../docs/internals/harness/trust.md).
 pub fn executable_surface_hash(config: &ProjectConfig) -> String {
-    surface_snapshot(config, &BTreeMap::new()).hash
+    surface_snapshot(config, &BTreeMap::new(), &BTreeMap::new()).hash
 }
 
 struct SurfaceSnapshot {
@@ -808,6 +831,7 @@ struct SurfaceSnapshot {
 
 struct LoadedSurface {
     config: Option<ProjectConfig>,
+    definitions: Vec<String>,
     folders: BTreeMap<String, PathBuf>,
     snapshot: SurfaceSnapshot,
 }
@@ -831,20 +855,61 @@ fn same_path(a: &Path, b: &Path) -> bool {
 
 fn load_project_surface(project_root: &Path, config_root: &Path) -> Result<Option<LoadedSurface>> {
     let config = read_project_config_at(project_root, config_root)?;
+    let definition_entries =
+        crate::config::definitions::repo_definition_files(project_root, config_root)
+            .map_err(|(path, source)| TrustErr::Io { path, source })?;
     let folders = discover_repo_workflows(project_root, config_root)?;
-    if config.is_none() && folders.is_empty() {
+    if config.is_none() && definition_entries.is_empty() && folders.is_empty() {
         return Ok(None);
     }
+    let definitions = hash_definition_files(&definition_entries)?;
     let workflows = hash_workflow_folders(&folders)?;
     let snapshot = match config.as_ref() {
-        Some(config) => surface_snapshot(config, &workflows),
-        None => surface_snapshot(&ProjectConfig::default(), &workflows),
+        Some(config) => surface_snapshot(config, &definitions, &workflows),
+        None => surface_snapshot(&ProjectConfig::default(), &definitions, &workflows),
     };
     Ok(Some(LoadedSurface {
         config,
+        definitions: definitions.into_keys().collect(),
         folders,
         snapshot,
     }))
+}
+
+fn hash_definition_files(
+    entries: &[crate::config::definitions::RepoDefinitionEntry],
+) -> Result<BTreeMap<String, String>> {
+    use crate::config::definitions::RepoDefinitionEntry;
+
+    let mut hashed = BTreeMap::new();
+    for entry in entries {
+        match entry {
+            RepoDefinitionEntry::File {
+                resolved,
+                relative,
+                symlink_target,
+                ..
+            } => {
+                let meta = std::fs::metadata(resolved).map_err(|source| TrustErr::Io {
+                    path: resolved.clone(),
+                    source,
+                })?;
+                let digest = hash_file(resolved, &meta)?;
+                let value = match symlink_target {
+                    Some(link_target) => format_symlink("symlink-file", Some(&digest), link_target),
+                    None => digest,
+                };
+                hashed.insert(relative.clone(), value);
+            }
+            RepoDefinitionEntry::Refused(refused) => {
+                hashed.insert(
+                    refused.relative.clone(),
+                    format_symlink("symlink", None, &refused.symlink_target),
+                );
+            }
+        }
+    }
+    Ok(hashed)
 }
 
 /// The one listing of claiming repository workflow folders at `project_root`.
@@ -1089,9 +1154,10 @@ fn hash_file(path: &Path, metadata: &std::fs::Metadata) -> Result<String> {
 
 fn surface_snapshot(
     config: &ProjectConfig,
+    definitions: &BTreeMap<String, String>,
     workflows: &BTreeMap<String, BTreeMap<String, String>>,
 ) -> SurfaceSnapshot {
-    let surface = ExecutableSurface::from_parts(config, workflows);
+    let surface = ExecutableSurface::from_parts(config, definitions, workflows);
     let json = serde_json::to_string(&surface).expect("ExecutableSurface serializes");
     let digest = Sha256::digest(json.as_bytes());
     let value = serde_json::from_str(&json).expect("ExecutableSurface parses as JSON value");
@@ -1264,12 +1330,13 @@ pub struct HookConfig {
     pub command: String,
 }
 
-/// Canonical projection of [`ProjectConfig`] and claiming repository
-/// workflows into just the fields and file digests the trust hash covers.
-/// Serialized as JSON so the byte order is stable across runs (struct field
-/// order is fixed, `BTreeMap` keys sort, `Option::None` serializes as
-/// `null`). Empty `lsp_servers`, `subagent_profiles`, `accounts`, and
-/// `workflows` collections are omitted to preserve existing grants.
+/// Canonical projection of [`ProjectConfig`], repository Markdown definition
+/// files, and claiming repository workflows into just the fields and file
+/// digests the trust hash covers. Serialized as JSON so the byte order is
+/// stable across runs (struct field order is fixed, `BTreeMap` keys sort,
+/// `Option::None` serializes as `null`). Empty `lsp_servers`,
+/// `subagent_profiles`, `accounts`, `definitions`, and `workflows` collections
+/// are omitted to preserve existing grants.
 #[derive(Serialize)]
 struct ExecutableSurface<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1284,6 +1351,8 @@ struct ExecutableSurface<'a> {
     env: &'a BTreeMap<String, String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     accounts: &'a RoomLogins,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    definitions: &'a BTreeMap<String, String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     workflows: &'a BTreeMap<String, BTreeMap<String, String>>,
 }
@@ -1466,6 +1535,7 @@ impl<'a> ExecutableProfile<'a> {
 impl<'a> ExecutableSurface<'a> {
     fn from_parts(
         config: &'a ProjectConfig,
+        definitions: &'a BTreeMap<String, String>,
         workflows: &'a BTreeMap<String, BTreeMap<String, String>>,
     ) -> Self {
         Self {
@@ -1584,6 +1654,7 @@ impl<'a> ExecutableSurface<'a> {
                 .collect(),
             env: &config.env,
             accounts: &config.accounts,
+            definitions,
             workflows,
         }
     }
