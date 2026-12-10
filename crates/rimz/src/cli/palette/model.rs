@@ -1232,7 +1232,7 @@ impl PaletteState {
                 let display = entry
                     .recent_display
                     .clone()
-                    .unwrap_or_else(|| recent_display(&row.key, profile, &setup.catalog));
+                    .unwrap_or_else(|| setup.recent_display(&row.key, profile));
                 Some(SelectedNewRow::Recent {
                     row,
                     profile,
@@ -1245,7 +1245,7 @@ impl PaletteState {
                 let display = entry
                     .recent_display
                     .clone()
-                    .unwrap_or_else(|| recent_display(&row.key, profile, &setup.catalog));
+                    .unwrap_or_else(|| setup.recent_display(&row.key, profile));
                 Some(SelectedNewRow::Recent {
                     row,
                     profile,
@@ -1796,19 +1796,27 @@ impl PaletteState {
             return;
         };
         let prev_result_row = self.has_launch_result().then(|| Some(entry.id.clone()));
-        let Some(pin_key) = self
-            .resolve_new_draft(&entries)
-            .and_then(|draft| draft.pin_key)
-        else {
+        let Some(draft) = self.resolve_new_draft(&entries) else {
             return;
         };
+        let Some(pin_key) = draft.pin_key else {
+            return;
+        };
+        let settled_effort = (pin_key.effort().is_none() && draft.preview_needed.is_none())
+            .then(|| draft.summary.effective_effort.unwrap_or_default());
         let Some(setup) = self.launch.ready() else {
             return;
         };
         let Some(profile) = setup.profile(pin_key.profile()) else {
             return;
         };
-        let combo = recent_display(&pin_key, profile, &setup.catalog).combo_text(&profile.name);
+        let resolved_effort = setup
+            .resolved_efforts
+            .get(&pin_key)
+            .map(String::as_str)
+            .or(settled_effort.as_deref());
+        let combo = recent_display(&pin_key, profile, &setup.catalog, resolved_effort)
+            .combo_text(&profile.name);
         let existing_pin_idx = setup.history.pins.iter().position(|pin| {
             pin.key == pin_key || canonicalize_pin_key(&pin.key, profile, &setup.catalog) == pin_key
         });
@@ -1874,6 +1882,16 @@ impl PaletteState {
             return;
         }
         if let Some(setup) = self.launch.ready_mut() {
+            let promoted_effort = promote_recent
+                .and_then(|rec_idx| setup.history.recents.get(rec_idx))
+                .and_then(|row| setup.resolved_efforts.get(&row.key))
+                .cloned();
+            if let Some(effort) = promoted_effort.or(settled_effort) {
+                setup
+                    .resolved_efforts
+                    .entry(pin_key.clone())
+                    .or_insert(effort);
+            }
             let row = if let Some(rec_idx) = promote_recent {
                 let mut existing = setup.history.recents.remove(rec_idx);
                 if !existing.member_keys.contains(&pin_key) {
@@ -1930,7 +1948,9 @@ impl PaletteState {
         let Some(profile) = setup.profile(row.key.profile()) else {
             return;
         };
-        let combo = recent_display(&row.key, profile, &setup.catalog).combo_text(&profile.name);
+        let combo = setup
+            .recent_display(&row.key, profile)
+            .combo_text(&profile.name);
         let mut keys = Vec::with_capacity(row.member_keys.len() + 1);
         for member in &row.member_keys {
             if !keys.contains(member) {
@@ -2375,7 +2395,7 @@ impl PaletteState {
                 let Some(profile) = setup.profile(row.key.profile()) else {
                     continue;
                 };
-                let display = recent_display(&row.key, profile, &setup.catalog);
+                let display = setup.recent_display(&row.key, profile);
                 entries.push(recent_entry(row_ref, row, profile, display, None));
             }
             for (idx, profile) in setup.profiles.iter().enumerate() {
@@ -2395,7 +2415,7 @@ impl PaletteState {
             )
             .filter_map(|(row_ref, row)| {
                 let profile = setup.profile(row.key.profile())?;
-                let display = recent_display(&row.key, profile, &setup.catalog);
+                let display = setup.recent_display(&row.key, profile);
                 let matched = score_recent(filter, row, profile, &display, &setup.catalog)?;
                 let exact = profile.name.eq_ignore_ascii_case(filter);
                 let rank = matched.rank();

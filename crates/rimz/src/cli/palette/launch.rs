@@ -1,11 +1,12 @@
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use rimz::agents::definition::{FastSwitch, PermissionMode};
 use rimz::agents::{EffortAuthority, ModelCatalog, ModelEntry, find_definition, find_runtime};
 use rimz::config::tiers::ModelTier;
-use rimz::config::{CombinationFields, CombinationKey, PaletteConfig};
+use rimz::config::{CombinationFields, CombinationKey, MachineConfig, PaletteConfig};
 use rimz::launch_history::{CombinationStats, LaunchHistoryView};
 use rimz::utils::path::normalize_path_lexical;
 
@@ -547,11 +548,14 @@ pub(super) fn recent_display(
     key: &CombinationKey,
     profile: &Profile,
     catalog: &ModelCatalog,
+    resolved_effort: Option<&str>,
 ) -> RecentDisplay {
     let (model, model_differs) = model_label_and_differs(profile, catalog, key.model(), key.tier());
 
     let effort = if let Some(explicit) = key.effort() {
         explicit.to_owned()
+    } else if let Some(resolved) = resolved_effort {
+        resolved.to_owned()
     } else if let Some(explicit_model) = key.model().filter(|_| model_differs) {
         let described = catalog.describe(explicit_model);
         if described.effort.status == EffortAuthority::None {
@@ -635,6 +639,66 @@ pub(super) fn recent_entry_id(key: &CombinationKey) -> String {
     )
 }
 
+pub(super) fn resolve_recent_efforts(
+    history: &FoldedHistory,
+    machine: &MachineConfig,
+    project_root: &Path,
+) -> HashMap<CombinationKey, String> {
+    let keys: Vec<&CombinationKey> = history
+        .pins
+        .iter()
+        .chain(&history.recents)
+        .map(|row| &row.key)
+        .filter(|key| {
+            key.effort().is_none()
+                && (key.model().is_some() || key.tier().is_some() || key.harness().is_some())
+        })
+        .collect();
+    if keys.is_empty() {
+        return HashMap::new();
+    }
+    let Ok(effective) = rimz::config::effective::load(machine, project_root) else {
+        return HashMap::new();
+    };
+    let mut out = HashMap::new();
+    for key in keys {
+        let harness = key.harness().and_then(find_runtime);
+        if key.harness().is_some() && harness.is_none() {
+            continue;
+        }
+        let overrides = rimz::launcher::LaunchOverrides {
+            tier: key.tier(),
+            harness,
+            preset: rimz::agents::LaunchPreset {
+                model: key.model().map(str::to_owned),
+                ..rimz::agents::LaunchPreset::default()
+            },
+            ..rimz::launcher::LaunchOverrides::default()
+        };
+        if let Ok(finalized) = rimz::launcher::resolve::resolve_finalized_layout(
+            None,
+            machine,
+            &effective,
+            rimz::config::effective::ProfileScope::Agents,
+            Some(key.profile()),
+            None,
+            &overrides,
+            None,
+            None,
+            None,
+            false,
+            None,
+            rimz::harness::plan::EmbeddedAdmission::None,
+        ) {
+            let mut cells = finalized.resolved.layout.agent_cells();
+            if let (Some(cell), None) = (cells.next(), cells.next()) {
+                out.insert(key.clone(), cell.launch.effort.clone().unwrap_or_default());
+            }
+        }
+    }
+    out
+}
+
 /// What the `+` mode reads once when launch inputs are ready.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct LaunchSetup {
@@ -644,12 +708,22 @@ pub(super) struct LaunchSetup {
     pub(super) trees: Option<Vec<Tree>>,
     pub(super) catalog: ModelCatalog,
     pub(super) history: FoldedHistory,
+    pub(super) resolved_efforts: HashMap<CombinationKey, String>,
     pub(super) now: Timestamp,
 }
 
 impl LaunchSetup {
     pub(super) fn profile(&self, name: &str) -> Option<&Profile> {
         self.profiles.iter().find(|profile| profile.name == name)
+    }
+
+    pub(super) fn recent_display(&self, key: &CombinationKey, profile: &Profile) -> RecentDisplay {
+        recent_display(
+            key,
+            profile,
+            &self.catalog,
+            self.resolved_efforts.get(key).map(String::as_str),
+        )
     }
 
     pub(super) fn tree_for(&self, name: &str) -> Option<&Tree> {

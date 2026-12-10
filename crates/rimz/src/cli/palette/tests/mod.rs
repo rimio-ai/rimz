@@ -176,6 +176,7 @@ fn setup() -> LaunchSetup {
         ),
         catalog: fixtures::fixture_catalog(),
         history: FoldedHistory::default(),
+        resolved_efforts: std::collections::HashMap::new(),
         now: fixtures::fixture_now(),
     }
 }
@@ -2316,7 +2317,7 @@ fn scattered_matches_are_excluded_in_prose_and_allowed_in_identity_fields() {
         pinned: false,
         stats: None,
     };
-    let display = recent_display(&row.key, &prof, &catalog);
+    let display = recent_display(&row.key, &prof, &catalog, None);
     assert_eq!(
         score_recent("nn", &row, &prof, &display, &catalog)
             .expect("scattered recent model")
@@ -4866,6 +4867,7 @@ fn picker_test_state(opener: Option<PaneId>, history: FoldedHistory) -> PaletteS
         ]),
         catalog: fixtures::fixture_catalog(),
         history,
+        resolved_efforts: std::collections::HashMap::new(),
         now: fixtures::fixture_now(),
     };
     setup.profiles.sort_by(|a, b| a.name.cmp(&b.name));
@@ -5932,7 +5934,7 @@ fn score_recent_does_not_match_on_effort() {
         pinned: false,
         stats: None,
     };
-    let display = recent_display(&row.key, &prof, &catalog);
+    let display = recent_display(&row.key, &prof, &catalog, None);
     assert_eq!(display.effort, "xhigh");
     assert!(
         score_recent("xhigh", &row, &prof, &display, &catalog).is_none(),
@@ -6480,6 +6482,7 @@ fn exact_profile_filter_ranks_above_fuzzy_recent_and_renders_in_order() {
         trees: Some(Vec::new()),
         catalog: fixtures::fixture_catalog(),
         history,
+        resolved_efforts: std::collections::HashMap::new(),
         now,
     };
 
@@ -6827,6 +6830,7 @@ fn foreign_model_on_keeping_runtime_uses_profile_fast_support() {
         trees: Some(Vec::new()),
         catalog: fixtures::fixture_catalog(),
         history: FoldedHistory::default(),
+        resolved_efforts: std::collections::HashMap::new(),
         now,
     };
 
@@ -8023,4 +8027,131 @@ fn explicit_root_cwd_renders_as_root_checkout_in_form_and_summary() {
     assert_eq!(root_where.mark, None);
     assert_eq!(root_draft.launch_summary.place, "main");
     assert_eq!(root_draft.launch_summary.short_place, "main");
+}
+
+#[test]
+fn recent_display_effort_matches_launcher_for_switched_model() {
+    const CASE_ENV: &str = "RIMZ_PALETTE_RECENT_EFFORT_CASE";
+    let test_name =
+        std::any::type_name_of_val(&recent_display_effort_matches_launcher_for_switched_model)
+            .split_once("::")
+            .expect("crate prefix")
+            .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    use crate::cli::agents_cmd::draft::PreviewContext;
+    use rimz::config::{CombinationFields, CombinationKey, MachineConfig};
+    use rimz::launch_history::LaunchOrigin;
+
+    let project_dir = tempfile::tempdir().expect("temp project");
+    let project_root = project_dir.path();
+    let mut machine = MachineConfig::default();
+    machine.agents.profiles.0.insert(
+        "hydrogen".to_owned(),
+        toml::from_str(
+            "agent = 'antigravity'\nmodel = 'gemini-4-hydrogen'\neffort = 'xhigh'\ndescription = 'Hydrogen profile.'",
+        )
+        .unwrap(),
+    );
+    machine.agents.profiles.0.insert(
+        "maxed".to_owned(),
+        toml::from_str(
+            "agent = 'antigravity'\nmodel = 'gemini-4-hydrogen'\neffort = 'max'\ndescription = 'Maxed profile.'",
+        )
+        .unwrap(),
+    );
+
+    let now = fixtures::fixture_now();
+    let cases = [
+        ("hydrogen", "neon", "hydrogen --model neon", "xhigh"),
+        (
+            "hydrogen",
+            "gemini-pro-orchestrator-neon",
+            "hydrogen --model gemini-pro-orchestrator-neon",
+            "",
+        ),
+        ("maxed", "carbon", "maxed --model carbon", "high"),
+    ];
+    for (idx, (profile, model, _, _)) in cases.iter().enumerate() {
+        let key = CombinationKey::new(CombinationFields {
+            profile: (*profile).to_owned(),
+            model: Some((*model).to_owned()),
+            ..CombinationFields::default()
+        })
+        .unwrap();
+        let ts = now
+            .checked_sub(jiff::SignedDuration::from_secs((idx as i64) * 60))
+            .unwrap();
+        rimz::launch_history::record(&key, LaunchOrigin::Palette, ts).expect("record");
+    }
+
+    let runtime = rimz::RuntimePaths::under(
+        rimz::ids::WorkspaceId::from_project_root(project_root),
+        project_root,
+    )
+    .unwrap();
+    let workspace_record = project_root.join("workspace.json");
+    let setup = launch_setup(
+        &machine,
+        &rimz::config::AgentSpecSources::default(),
+        project_root,
+        &runtime,
+        &workspace_record,
+        now,
+    );
+    let effective = rimz::config::effective::load(&machine, project_root).expect("effective");
+    let preview_ctx = PreviewContext {
+        snapshot: None,
+        machine: &machine,
+        effective: &effective,
+        room: None,
+        lane: None,
+        cwd: project_root,
+    };
+
+    let mut state = PaletteState::new(Mode::New, None, "room").with_launch(setup);
+    let entries = state.entries();
+
+    for (profile, model, query, expected_effort) in cases {
+        let DraftParse::Ready(draft) = LaunchDraft::parse(query) else {
+            panic!("draft should parse: {query}");
+        };
+        let preview = draft.preview(&preview_ctx).expect("preview");
+        assert_eq!(
+            preview.effort.as_deref().unwrap_or(""),
+            expected_effort,
+            "launcher preview effort for {query}"
+        );
+
+        let entry = entries
+            .iter()
+            .find(|entry| {
+                entry.label.starts_with(&format!("{profile} · "))
+                    && entry
+                        .recent_display
+                        .as_ref()
+                        .is_some_and(|display| display.model == model)
+            })
+            .unwrap_or_else(|| panic!("missing recent entry for {profile} · {model}"));
+        let display = entry.recent_display.as_ref().expect("recent_display");
+        assert_eq!(
+            display.effort, expected_effort,
+            "recent row effort for {profile} · {model} must match launcher preview"
+        );
+    }
+
+    let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        rendered.contains("hydrogen") && rendered.contains("neon · xhigh"),
+        "rendered RECENT row must show profile's effort xhigh, not catalog default high:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("neon · high"),
+        "rendered RECENT row must not show neon's catalog default high:\n{rendered}"
+    );
 }
