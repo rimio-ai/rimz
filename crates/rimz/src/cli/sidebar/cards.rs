@@ -493,7 +493,6 @@ fn close(
             }
         }
     }
-    let snapshot = ctx.cached_snapshot()?;
     let own = rimz::mux::own_pane_id(read.mux());
     let mut tab = match tab {
         TabClose::Whole { panes, .. } if read.tab_anchor(&panes, own.as_ref()).is_none() => {
@@ -531,6 +530,7 @@ fn close(
     }
     let owned = agents.into_iter().cloned().collect::<Vec<_>>();
     let agents = owned.iter().collect::<Vec<_>>();
+    let snapshot = read.snapshot().clone();
     let terms = agents_cmd::StopTerms {
         read: (!closed_pane).then_some(read),
         tab,
