@@ -2259,6 +2259,24 @@ fn comment_check_rejects_every_near_miss_and_formats_actionable_failure() {
             4,
         ),
         (
+            "note_beside_cfg_test_trait_method_unwrap",
+            "crates/rimz/src/a.rs",
+            "trait T {\n    #[cfg(test)]\n    fn helper(x: Option<u8>) {\n        // narration\n        let _ = x.unwrap();\n    }\n}\n",
+            4,
+        ),
+        (
+            "note_beside_cfg_test_const_unwrap",
+            "crates/rimz/src/a.rs",
+            "#[cfg(test)]\nconst X: u8 = {\n    // narration\n    Some(1).unwrap()\n};\n",
+            3,
+        ),
+        (
+            "note_beside_cfg_test_static_unwrap",
+            "crates/rimz/src/a.rs",
+            "#[cfg(test)]\nstatic X: std::sync::LazyLock<u8> = std::sync::LazyLock::new(|| {\n    // narration\n    Some(1).unwrap()\n});\n",
+            3,
+        ),
+        (
             "note_above_no_panic",
             "crates/rimz/src/a.rs",
             "fn f(x: Option<u8>) {\n    // narration\n    let _ = x.unwrap_or(0);\n}\n",
