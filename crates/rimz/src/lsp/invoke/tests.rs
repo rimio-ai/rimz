@@ -30,6 +30,7 @@ fn query_server_names_include_config_and_checkout_rows_only() {
         ],
         servers: std::collections::BTreeMap::from([("configured".into(), config)]),
         usage: None,
+        surface: query::Surface::Cli,
     };
     let error = context.validate_server(Some("nope")).unwrap_err();
     assert_eq!(
@@ -110,6 +111,390 @@ fn query_failures_reuse_server_conditions_only() {
                 .is_ok()
         );
     }
+}
+
+#[test]
+fn server_error_and_exit_codes_three_and_four_are_one_class() {
+    use crate::lsp::LspErr;
+    let errors: Vec<QueryErr> = vec![
+        QueryErr::Unavailable {
+            root: "/repo".into(),
+            reason: query::UnavailableReason::NotRunning,
+        },
+        QueryErr::Indexing {
+            server: "rust".into(),
+            seconds: 10,
+        },
+        QueryErr::Unanswered {
+            server: "rust".into(),
+            seconds: 60,
+        },
+        QueryErr::MemoryShort {
+            root: "/repo".into(),
+            server: "rust".into(),
+            shortfall: None,
+        },
+        QueryErr::MemoryPressure {
+            root: "/repo".into(),
+            server: "rust".into(),
+        },
+        QueryErr::UncoveredExtension {
+            extension: "md".into(),
+            coverage: BTreeMap::new(),
+        },
+        QueryErr::NoNavigatingServer {
+            root: "/repo".into(),
+        },
+        QueryErr::MultipleServers {
+            root: "/repo".into(),
+            servers: std::collections::BTreeSet::from(["a".into(), "b".into()]),
+            hint: Some(query::Surface::Cli),
+        },
+        QueryErr::Failed(LspErr::Protocol("bad".into())),
+        QueryErr::Failed(LspErr::CommandSandbox),
+        QueryErr::Failed(LspErr::MissingFile {
+            path: "a.rs".into(),
+            readings: "checkout root: a.rs".into(),
+        }),
+        QueryErr::Failed(LspErr::MissingColumn {
+            path: "a.rs".into(),
+            line: 1,
+            item: None,
+        }),
+        QueryErr::Failed(LspErr::NameNotOnLine {
+            path: "a.rs".into(),
+            line: 1,
+            name: "x".into(),
+            text: "fn y()".into(),
+        }),
+        QueryErr::Failed(LspErr::NameRepeatsOnLine {
+            path: "a.rs".into(),
+            line: 1,
+            name: "x".into(),
+            columns: vec![1, 5],
+        }),
+    ];
+    let mismatches: Vec<_> = errors
+        .into_iter()
+        .filter_map(|error| {
+            let code = error.exit_code();
+            let server_err = error.server_error().is_some();
+            (matches!(code, 3 | 4) != server_err).then_some((code, server_err, error.to_string()))
+        })
+        .collect();
+    assert_eq!(mismatches, Vec::<(i32, bool, String)>::new());
+}
+
+#[test]
+fn batch_classification_fails_only_when_every_target_hits_a_server_condition() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::write(root.join("a.rs"), "fn a() {}\n").unwrap();
+    std::fs::write(root.join("b.rs"), "fn b() {}\n").unwrap();
+    std::fs::write(root.join("readme.md"), "plain\n").unwrap();
+    std::fs::write(root.join("n1.md"), "`a.rs::a`\n").unwrap();
+    std::fs::write(root.join("n2.md"), "`b.rs::b`\n").unwrap();
+    std::fs::write(root.join("verdict1.md"), "`missing1.rs:1`\n").unwrap();
+    std::fs::write(root.join("verdict2.md"), "`missing2.rs:1`\n").unwrap();
+    let rust_cfg: crate::config::LspServerConfig = serde_json::from_value(serde_json::json!({
+        "command": ["stub"], "extensions": ["rs"], "root-markers": []
+    }))
+    .unwrap();
+    let context = QueryContext {
+        root: root.to_owned(),
+        folder: PathBuf::new(),
+        dir: root.to_owned(),
+        entries: vec![],
+        servers: BTreeMap::from([("rust".into(), rust_cfg)]),
+        usage: None,
+        surface: query::Surface::Mcp,
+    };
+
+    // Query: all targets fail with exit 3 (NotRunning) -> batch failure carrying per-target text.
+    let mut query_all_text = String::new();
+    let query_all = query(
+        &context,
+        Verb::Def,
+        &["a.rs:1:1".into(), "b.rs:1:1".into()],
+        None,
+        false,
+        query::Scope::Checkout.into(),
+        |chunk| {
+            query_all_text.push_str(chunk);
+            Ok(())
+        },
+    )
+    .unwrap();
+    // Query: mixed exit 3 + exit 1 (UncoveredExtension) -> NOT an all-server failure.
+    let mut query_mixed_text = String::new();
+    let query_mixed = query(
+        &context,
+        Verb::Def,
+        &["a.rs:1:1".into(), "readme.md:1:1".into()],
+        None,
+        false,
+        query::Scope::Checkout.into(),
+        |chunk| {
+            query_mixed_text.push_str(chunk);
+            Ok(())
+        },
+    )
+    .unwrap();
+
+    // Check: all files fail with exit 3 -> batch failure carrying per-target text.
+    let mut check_all_text = String::new();
+    let check_all = check(
+        &context,
+        &[PathBuf::from("n1.md"), PathBuf::from("n2.md")],
+        false,
+        false,
+        |chunk| {
+            check_all_text.push_str(chunk);
+            Ok(())
+        },
+    )
+    .unwrap();
+    // Check: mixed (verdict exit 7 + server error exit 3) -> success text.
+    let mut check_mixed_text = String::new();
+    let check_mixed = check(
+        &context,
+        &[PathBuf::from("verdict1.md"), PathBuf::from("n1.md")],
+        false,
+        false,
+        |chunk| {
+            check_mixed_text.push_str(chunk);
+            Ok(())
+        },
+    )
+    .unwrap();
+    // Check: all-verdict batch (both exit 7) -> success text.
+    let mut check_verdicts_text = String::new();
+    let check_verdicts = check(
+        &context,
+        &[PathBuf::from("verdict1.md"), PathBuf::from("verdict2.md")],
+        false,
+        false,
+        |chunk| {
+            check_verdicts_text.push_str(chunk);
+            Ok(())
+        },
+    )
+    .unwrap();
+
+    // Show: all blocks end 3 -> failure carrying per-target text.
+    let show_all = show(&context, &["a.rs::a".into(), "b.rs::b".into()], false, None).unwrap();
+    // Show: mixed (usable bare line exit 0 + exit 3) -> success text.
+    let show_mixed_ok = show(&context, &["a.rs::a".into(), "b.rs:1".into()], false, None).unwrap();
+    // Show: mixed (verdict exit 5 + exit 3) -> success text.
+    let show_mixed_verdict = show(
+        &context,
+        &["missing.rs:1".into(), "a.rs::a".into()],
+        false,
+        None,
+    )
+    .unwrap();
+    // Show: all-verdict batch (both exit 5) -> success text.
+    let show_verdicts = show(
+        &context,
+        &["missing1.rs:1".into(), "missing2.rs:1".into()],
+        false,
+        None,
+    )
+    .unwrap();
+    // Show: lone target verdict (exit 5) -> still Failure (D2).
+    let show_lone_verdict = show(&context, &["missing1.rs:1".into()], false, None).unwrap();
+
+    assert_eq!(
+        (
+            query_all.error.is_none(),
+            query_all.code,
+            query_all.failure_text(&query_all_text),
+            query_mixed.failure_text(&query_mixed_text).is_some(),
+        ),
+        (true, 3, Some(query_all_text.trim_end().to_owned()), false)
+    );
+    assert_eq!(
+        (
+            check_all.error.is_none(),
+            check_all.code,
+            check_all.failure_text(&check_all_text),
+            check_mixed.failure_text(&check_mixed_text).is_some(),
+            check_verdicts.failure_text(&check_verdicts_text).is_some(),
+        ),
+        (
+            true,
+            3,
+            Some(check_all_text.trim_end().to_owned()),
+            false,
+            false,
+        )
+    );
+    assert_eq!(
+        (
+            show_all.code,
+            show_all.error,
+            show_mixed_ok.error.is_some(),
+            show_mixed_verdict.error.is_some(),
+            show_verdicts.error.is_some(),
+            show_lone_verdict.error.is_some(),
+        ),
+        (
+            3,
+            Some(show_all.text.trim_end().to_owned()),
+            false,
+            false,
+            false,
+            true,
+        )
+    );
+}
+
+#[test]
+fn show_lone_anchor_with_multiple_failing_blocks_stays_text() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+
+    struct RemoveDir(PathBuf);
+    impl Drop for RemoveDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::write(root.join("a.rs"), "fn dup() {}\n").unwrap();
+    std::fs::write(root.join("one.md"), "first\n").unwrap();
+    std::fs::write(root.join("two.md"), "second\n").unwrap();
+
+    let directory = registry::directory(&root, "rust").unwrap();
+    std::fs::create_dir_all(&directory).unwrap();
+    let _cleanup = RemoveDir(directory.clone());
+    let listener = UnixListener::bind(directory.join("sock")).unwrap();
+
+    let a_uri = url::Url::from_file_path(root.join("a.rs"))
+        .unwrap()
+        .to_string();
+    let one_uri = url::Url::from_file_path(root.join("one.md"))
+        .unwrap()
+        .to_string();
+    let two_uri = url::Url::from_file_path(root.join("two.md"))
+        .unwrap()
+        .to_string();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server_stop = stop.clone();
+    let server = std::thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        while !server_stop.load(std::sync::atomic::Ordering::Relaxed) {
+            let (mut stream, _) = match listener.accept() {
+                Ok(pair) => pair,
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    continue;
+                }
+                Err(_) => break,
+            };
+            stream.set_nonblocking(false).unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let reply = match (req["op"].as_str(), req["method"].as_str()) {
+                (Some("hello"), _) => serde_json::json!({"ok": true, "nonce": "test"}),
+                (Some("query"), Some("workspace/symbol")) => serde_json::json!({
+                    "nonce": "test",
+                    "result": [{
+                        "name": "Dup",
+                        "kind": 12,
+                        "location": {
+                            "uri": a_uri,
+                            "range": {
+                                "start": {"line": 0, "character": 0},
+                                "end": {"line": 0, "character": 3}
+                            }
+                        }
+                    }]
+                }),
+                (Some("query"), Some("textDocument/definition")) => serde_json::json!({
+                    "nonce": "test",
+                    "result": [
+                        {
+                            "uri": one_uri,
+                            "range": {
+                                "start": {"line": 0, "character": 0},
+                                "end": {"line": 0, "character": 1}
+                            }
+                        },
+                        {
+                            "uri": two_uri,
+                            "range": {
+                                "start": {"line": 0, "character": 0},
+                                "end": {"line": 0, "character": 1}
+                            }
+                        }
+                    ]
+                }),
+                other => panic!("unexpected broker request: {other:?}"),
+            };
+            writeln!(stream, "{reply}").unwrap();
+        }
+    });
+
+    let rust_cfg: crate::config::LspServerConfig = serde_json::from_value(serde_json::json!({
+        "command": ["stub"], "extensions": ["rs"], "root-markers": []
+    }))
+    .unwrap();
+    let pid = std::process::id();
+    let mut live = entry(&root.display().to_string(), "rust", State::Ready);
+    live.nonce = "test".into();
+    live.broker_pid = pid;
+    live.broker_start_token = crate::proc::process_start_token(pid).unwrap();
+    let context = QueryContext {
+        root: root.clone(),
+        folder: PathBuf::new(),
+        dir: root,
+        entries: vec![live],
+        servers: BTreeMap::from([("rust".into(), rust_cfg)]),
+        usage: None,
+        surface: query::Surface::Mcp,
+    };
+
+    let shown = show(&context, &["Dup".into()], false, None).unwrap();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    server.join().unwrap();
+
+    assert_eq!(
+        shown.code, 3,
+        "both blocks are unchecked (exit 3): {}",
+        shown.text
+    );
+    assert!(
+        shown.text.contains("one.md:1:1  unchecked")
+            && shown.text.contains("two.md:1:1  unchecked"),
+        "expected two failing blocks from the lone anchor: {}",
+        shown.text
+    );
+    assert_eq!(
+        shown.error, None,
+        "a lone anchor producing several failing blocks must stay text (not MCP Failure)"
+    );
 }
 
 fn entry(root: &str, server: &str, state: State) -> registry::Entry {

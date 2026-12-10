@@ -60,7 +60,7 @@ fn editor_broker_config(
     spawn_test_broker(env, &request)
 }
 
-fn editor_rpc(directory: &Path, value: Value) -> Value {
+pub(super) fn editor_rpc(directory: &Path, value: Value) -> Value {
     let mut stream = UnixStream::connect(directory.join("sock")).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
@@ -200,22 +200,33 @@ fn lsp_queries_checks_and_show_explain_multiple_servers() {
             eager: false,
         },
     );
-    let expected = format!(
+    let root = env.project_root.canonicalize().unwrap();
+    let expected_with_hint = format!(
         "multiple language servers for {}: other, rust; choose --server NAME",
-        env.project_root.canonicalize().unwrap().display()
+        root.display()
     );
-    for (verb, target) in [("def", "show.rs::Parent"), ("check", "notes.md")] {
-        env.rimz()
-            .args(["lsp", verb, target])
-            .assert()
-            .code(1)
-            .stderr(predicates::str::contains(&expected));
-    }
+    let expected_check = format!(
+        "multiple language servers for {}: other, rust",
+        root.display()
+    );
+    env.rimz()
+        .args(["lsp", "def", "show.rs::Parent"])
+        .assert()
+        .code(1)
+        .stderr(predicates::str::contains(&expected_with_hint));
+    env.rimz()
+        .args(["lsp", "check", "notes.md"])
+        .assert()
+        .code(1)
+        .stderr(
+            predicates::str::contains(&expected_check)
+                .and(predicates::str::contains("--server").not()),
+        );
     env.rimz()
         .args(["lsp", "show", "show.rs::Parent"])
         .assert()
         .code(1)
-        .stdout(predicates::str::contains(&expected));
+        .stdout(predicates::str::contains(&expected_with_hint));
     for (broker, directory) in [(&mut rust, rust_dir), (&mut other, other_dir)] {
         assert_eq!(
             editor_rpc(&directory, json!({"op":"stop","reason":"checkout removed"}))["ok"],

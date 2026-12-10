@@ -923,6 +923,8 @@ pub struct LspArgs {
     /// Rewrite drifted paths and line hints in place (`check`).
     #[serde(default)]
     pub fix: bool,
+    /// Named language server to query (every verb except `check`).
+    pub server: Option<String>,
     /// Checkout directory; defaults to yours.
     pub cwd: Option<PathBuf>,
 }
@@ -946,6 +948,7 @@ impl ToolArgs for LspArgs {
             ("no_tests", self.no_tests, references),
             ("full", self.full, verb == LspVerb::Show),
             ("fix", self.fix, verb == LspVerb::Check),
+            ("server", self.server.is_some(), verb != LspVerb::Check),
         ]
         .into_iter()
         .find(|(_, given, taken)| *given && !*taken)

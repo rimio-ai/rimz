@@ -44,6 +44,8 @@ fn outline_usage_counts_each_asked_file_once_and_skips_selection_failures() {
             outlines: BTreeMap::new(),
             failures: BTreeMap::new(),
             usage: Some((&usage, kind)),
+            surface: query::Surface::Cli,
+            server_hint: None,
         };
         context
             .outline_with(
@@ -133,6 +135,8 @@ fn outline_requests_stop_after_server_failure() {
             outlines: BTreeMap::new(),
             failures: BTreeMap::new(),
             usage: Some((&usage, "check")),
+            surface: query::Surface::Cli,
+            server_hint: None,
         };
         let mut requests = 0;
         let mut errors = Vec::new();
@@ -192,6 +196,238 @@ fn outline_requests_stop_after_server_failure() {
 }
 
 #[test]
+fn outline_gate_ignores_non_navigating_servers_for_implicit_checks_and_honors_named_ones() {
+    let py_entry = |server: &str, kind: Option<crate::config::LspServerKind>| -> registry::Entry {
+        serde_json::from_value(json!({
+            "kind": kind,
+            "root": "/checkout",
+            "server": server,
+            "nonce": "test",
+            "broker_pid": 0,
+            "broker_start_token": "unused",
+            "state": "ready",
+            "started_at_ms": 0,
+            "estimate_bytes": 0,
+            "settings_hash": "",
+            "request_count": 0,
+            "peak_rss_kb": 0,
+            "leases": []
+        }))
+        .unwrap()
+    };
+    let ruff_cfg: crate::config::LspServerConfig = serde_json::from_value(json!({
+        "command": ["ruff", "server"], "extensions": ["py"], "root-markers": []
+    }))
+    .unwrap();
+    let ty_cfg: crate::config::LspServerConfig = serde_json::from_value(json!({
+        "command": ["ty", "server"], "extensions": ["py"], "root-markers": []
+    }))
+    .unwrap();
+
+    // Ruff alone: implicit check returns Ok(None) (unchecked) without calling select.
+    let ruff_only_servers = BTreeMap::from([("ruff".into(), ruff_cfg.clone())]);
+    let ruff_only_entries = [py_entry("ruff", Some(crate::config::LspServerKind::Ruff))];
+    let mut context = Context {
+        checkout: Path::new("/checkout"),
+        entries: &ruff_only_entries,
+        servers: &ruff_only_servers,
+        server: None,
+        files: vec![],
+        outlines: BTreeMap::new(),
+        failures: BTreeMap::new(),
+        usage: None,
+        surface: query::Surface::Cli,
+        server_hint: None,
+    };
+    let ruff_alone_implicit = context
+        .outline_with(
+            Path::new("app.py"),
+            || panic!("ruff alone must be unchecked before selecting"),
+            |_, _| panic!("ruff alone must not request an outline"),
+        )
+        .unwrap()
+        .is_none();
+
+    // Named ruff (e.g. `show --server ruff`): honored even though Ruff does not navigate.
+    let mut named_context = Context {
+        checkout: Path::new("/checkout"),
+        entries: &ruff_only_entries,
+        servers: &ruff_only_servers,
+        server: Some("ruff"),
+        files: vec![],
+        outlines: BTreeMap::new(),
+        failures: BTreeMap::new(),
+        usage: None,
+        surface: query::Surface::Cli,
+        server_hint: None,
+    };
+    let named_ruff_reached = named_context
+        .outline_with(
+            Path::new("app.py"),
+            || Ok(ruff_only_entries[0].clone()),
+            |selected, _| {
+                assert_eq!(selected.server, "ruff");
+                Ok(query::Output::Answer {
+                    result: json!([]),
+                    document_uri: None,
+                })
+            },
+        )
+        .unwrap()
+        .is_some();
+
+    // Ruff (including legacy row with kind: None) beside ty: ty is the sole navigating candidate,
+    // so ty's server failure is memoized and replayed across files without re-selecting.
+    let both_servers = BTreeMap::from([("ruff".into(), ruff_cfg), ("ty".into(), ty_cfg)]);
+    let mut replay_counts = Vec::new();
+    for ruff_kind in [Some(crate::config::LspServerKind::Ruff), None] {
+        let entries = [
+            py_entry("ruff", ruff_kind),
+            py_entry("ty", Some(crate::config::LspServerKind::Ty)),
+        ];
+        let mut context = Context {
+            checkout: Path::new("/checkout"),
+            entries: &entries,
+            servers: &both_servers,
+            server: None,
+            files: vec![],
+            outlines: BTreeMap::new(),
+            failures: BTreeMap::new(),
+            usage: None,
+            surface: query::Surface::Cli,
+            server_hint: None,
+        };
+        let mut selects = 0;
+        for file in ["first.py", "second.py"] {
+            let err = context
+                .outline_with(
+                    Path::new(file),
+                    || {
+                        selects += 1;
+                        Ok(entries[1].clone())
+                    },
+                    |_, _| {
+                        Err(query::QueryErr::Indexing {
+                            server: "ty".into(),
+                            seconds: 30,
+                        })
+                    },
+                )
+                .err()
+                .unwrap();
+            assert_eq!(err.exit_code(), 4);
+        }
+        replay_counts.push(selects);
+    }
+
+    assert_eq!(
+        (ruff_alone_implicit, named_ruff_reached, replay_counts),
+        (true, true, vec![1, 1])
+    );
+}
+
+#[test]
+fn outline_gate_skips_uncovered_extensions_even_when_a_server_is_named() {
+    let rust_entry: registry::Entry = serde_json::from_value(json!({
+        "kind": "rust-analyzer",
+        "root": "/checkout",
+        "server": "rust",
+        "nonce": "test",
+        "broker_pid": 0,
+        "broker_start_token": "unused",
+        "state": "ready",
+        "started_at_ms": 0,
+        "estimate_bytes": 0,
+        "settings_hash": "",
+        "request_count": 0,
+        "peak_rss_kb": 0,
+        "leases": []
+    }))
+    .unwrap();
+    let rust_cfg: crate::config::LspServerConfig = serde_json::from_value(json!({
+        "command": ["rust-analyzer"], "extensions": ["rs"], "root-markers": []
+    }))
+    .unwrap();
+    let servers = BTreeMap::from([("rust".into(), rust_cfg)]);
+    let entries = [rust_entry];
+    let mut context = Context {
+        checkout: Path::new("/checkout"),
+        entries: &entries,
+        servers: &servers,
+        server: Some("rust"),
+        files: vec![],
+        outlines: BTreeMap::new(),
+        failures: BTreeMap::new(),
+        usage: None,
+        surface: query::Surface::Cli,
+        server_hint: Some(query::Surface::Cli),
+    };
+    let result = context
+        .outline_with(
+            Path::new("README.md"),
+            || panic!("named server must not be selected for an uncovered extension"),
+            |_, _| panic!("named server must not request an outline for an uncovered extension"),
+        )
+        .unwrap();
+    assert!(result.is_none());
+}
+
+#[test]
+fn outline_gate_for_named_server_checks_only_that_servers_extensions() {
+    let rust_entry: registry::Entry = serde_json::from_value(json!({
+        "kind": "rust-analyzer",
+        "root": "/checkout",
+        "server": "rust",
+        "nonce": "test",
+        "broker_pid": 0,
+        "broker_start_token": "unused",
+        "state": "ready",
+        "started_at_ms": 0,
+        "estimate_bytes": 0,
+        "settings_hash": "",
+        "request_count": 0,
+        "peak_rss_kb": 0,
+        "leases": []
+    }))
+    .unwrap();
+    let rust_cfg: crate::config::LspServerConfig = serde_json::from_value(json!({
+        "command": ["rust-analyzer"], "extensions": ["rs"], "root-markers": []
+    }))
+    .unwrap();
+    for sibling_cmd in [["ty", "server"], ["ruff", "server"]] {
+        let sibling_cfg: crate::config::LspServerConfig = serde_json::from_value(json!({
+            "command": sibling_cmd, "extensions": ["py"], "root-markers": []
+        }))
+        .unwrap();
+        let servers = BTreeMap::from([
+            ("rust".into(), rust_cfg.clone()),
+            ("py".into(), sibling_cfg),
+        ]);
+        let entries = [rust_entry.clone()];
+        let mut context = Context {
+            checkout: Path::new("/checkout"),
+            entries: &entries,
+            servers: &servers,
+            server: Some("rust"),
+            files: vec![],
+            outlines: BTreeMap::new(),
+            failures: BTreeMap::new(),
+            usage: None,
+            surface: query::Surface::Cli,
+            server_hint: Some(query::Surface::Cli),
+        };
+        let result = context
+            .outline_with(
+                Path::new("app.py"),
+                || panic!("named rust server must not be selected when only sibling covers .py"),
+                |_, _| panic!("named rust server must not request outline for sibling .py"),
+            )
+            .unwrap();
+        assert!(result.is_none(), "sibling_cmd={sibling_cmd:?}");
+    }
+}
+
+#[test]
 fn fix_leaves_the_notes_alone_when_judging_fails() {
     let root = tempfile::tempdir().unwrap();
     let notes = root.path().join("notes.md");
@@ -211,6 +447,8 @@ fn fix_leaves_the_notes_alone_when_judging_fails() {
         files: vec!["a.rs".into(), "gone.txt".into()],
         failures: BTreeMap::new(),
         usage: None,
+        surface: query::Surface::Cli,
+        server_hint: None,
         outlines: BTreeMap::from([(
             "a.rs".into(),
             FileOutline {
@@ -256,6 +494,8 @@ fn fix_reports_inside_hints_without_rewriting_them() {
         files: vec!["a.rs".into()],
         failures: BTreeMap::new(),
         usage: None,
+        surface: query::Surface::Cli,
+        server_hint: None,
         outlines: BTreeMap::from([(
             "a.rs".into(),
             FileOutline {
@@ -339,6 +579,8 @@ fn rewrite_in(
         files: files.iter().map(|(path, ..)| path.into()).collect(),
         failures: BTreeMap::new(),
         usage: None,
+        surface: query::Surface::Cli,
+        server_hint: None,
         outlines: files
             .into_iter()
             .filter_map(|(path, nodes, dirty)| {
@@ -1061,6 +1303,7 @@ fn external_only_report_needs_no_server_or_checkout_path() {
         &BTreeMap::new(),
         false,
         None,
+        query::Surface::Cli,
     )
     .unwrap()
     .remove(0)
@@ -1118,6 +1361,7 @@ fn exact_ignored_paths_resolve_without_joining_suffix_matches() {
         &BTreeMap::new(),
         false,
         None,
+        query::Surface::Cli,
     )
     .unwrap()
     .remove(0)

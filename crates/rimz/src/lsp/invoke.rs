@@ -20,6 +20,7 @@ pub struct QueryContext {
     /// The call's directory below `root`, which relative targets resolve against.
     folder: PathBuf,
     dir: PathBuf,
+    surface: query::Surface,
 }
 
 /// The checkout `cwd` lies in, the registry, and the configuration a revive reads for it.
@@ -81,11 +82,26 @@ pub struct UnknownServer {
     configured: String,
 }
 
-/// What a verb answered beyond its text: the exit code its outcomes rank to, and the error
-/// of a call on one target that failed, which ends the answer in its place.
+/// What a verb answered beyond its text: the exit code its outcomes rank to, the error of a call
+/// on one target that failed (which ends the answer in its place), and whether every target in a
+/// multi-target batch failed on a server condition (exits 3 or 4).
 pub struct Answered {
     pub code: i32,
     pub error: Option<QueryErr>,
+    batch_server_failure: bool,
+}
+
+impl Answered {
+    /// The error text an MCP caller reports as `Failure`, or `None` when the call stays text:
+    /// a lone-target error, or the per-target text of a batch where every target hit a server
+    /// condition (`QueryErr::server_error`, exits 3 and 4).
+    pub fn failure_text(&self, text: &str) -> Option<String> {
+        if let Some(error) = &self.error {
+            return Some(error.to_string());
+        }
+        self.batch_server_failure
+            .then(|| text.trim_end().to_owned())
+    }
 }
 
 impl QueryContext {
@@ -96,6 +112,7 @@ impl QueryContext {
         dir: &Path,
         root_override: Option<PathBuf>,
         pinned_room: Option<PathBuf>,
+        surface: query::Surface,
     ) -> Result<Self> {
         let cwd = std::fs::canonicalize(root_override.clone().unwrap_or_else(|| dir.to_owned()))?;
         let Checkout {
@@ -118,6 +135,7 @@ impl QueryContext {
             usage: room_usage(&room),
             folder,
             dir: dir.to_owned(),
+            surface,
         })
     }
 
@@ -236,6 +254,7 @@ pub fn query(
     let root = &context.root;
     let folder = &context.folder;
     let multiple = targets.len() > 1;
+    let mut all_server_failed = multiple;
     let mut failures = QueryFailures::default();
     let mut code = 0;
     let mut values = Vec::new();
@@ -251,6 +270,7 @@ pub fn query(
                         &context.servers,
                         server,
                         Some(&path),
+                        Some(context.surface),
                     )
                     .ok()
                     .and_then(|entry| {
@@ -278,6 +298,7 @@ pub fn query(
                 &context.servers,
                 server,
                 target.path(),
+                Some(context.surface),
             )?;
             let output = failures.execute(&entry.server, || query::execute(&entry, verb, &target));
             if let Some(usage) = &context.usage {
@@ -291,8 +312,10 @@ pub fn query(
                     return Ok(Answered {
                         code,
                         error: Some(error),
+                        batch_server_failure: false,
                     });
                 }
+                all_server_failed &= error.server_error().is_some();
                 code = exit_rank(code, error.exit_code());
                 if json {
                     values.push(serde_json::json!({
@@ -304,6 +327,7 @@ pub fn query(
                 format!("error: {error}\n")
             }
             Ok((entry, output)) => {
+                all_server_failed = false;
                 code = exit_rank(code, output.exit_code());
                 let output = match output {
                     query::Output::Answer {
@@ -331,6 +355,7 @@ pub fn query(
                         result,
                         document_uri,
                     } => query::render(
+                        context.surface,
                         verb,
                         root,
                         document_uri.as_deref(),
@@ -360,7 +385,11 @@ pub fn query(
     if multiple && json {
         emit(&format!("{}\n", serde_json::to_string_pretty(&values)?))?;
     }
-    Ok(Answered { code, error: None })
+    Ok(Answered {
+        code,
+        error: None,
+        batch_server_failure: all_server_failed,
+    })
 }
 
 /// Check the anchors in each of `files` (relative to the call's directory), rewriting drifted
@@ -381,21 +410,25 @@ pub fn check(
         &context.servers,
         fix,
         context.usage.as_ref(),
+        context.surface,
     ) {
         Ok(reports) => reports,
         Err(error) => {
             return Ok(Answered {
                 code: 0,
                 error: Some(error),
+                batch_server_failure: false,
             });
         }
     };
     let multiple = files.len() > 1;
+    let mut all_server_failed = multiple;
     let mut code = 0;
     let mut values = Vec::new();
     for (file, result) in files.iter().zip(reports) {
         match result {
             Ok(report) => {
+                all_server_failed = false;
                 code = exit_rank(code, report.exit_code());
                 if multiple && json {
                     let mut value = serde_json::to_value(&report)?;
@@ -410,8 +443,10 @@ pub fn check(
                     return Ok(Answered {
                         code,
                         error: Some(error),
+                        batch_server_failure: false,
                     });
                 }
+                all_server_failed &= error.server_error().is_some();
                 code = exit_rank(code, error.exit_code());
                 if json {
                     values.push(serde_json::json!({
@@ -428,12 +463,17 @@ pub fn check(
     if multiple && json {
         emit(&format!("{}\n", serde_json::to_string_pretty(&values)?))?;
     }
-    Ok(Answered { code, error: None })
+    Ok(Answered {
+        code,
+        error: None,
+        batch_server_failure: all_server_failed,
+    })
 }
 
-/// What `show` read: its blocks as one text, the exit code they rank to, and, when one anchor
-/// gave one block that shows no code (a nonzero exit), that block as the error, as `query`
-/// and `check` answer one target that fails.
+/// What `show` read: its blocks as one text, the exit code they rank to, and the MCP failure text:
+/// when one anchor gave one block that shows no code (a nonzero exit), that block, or when a
+/// multi-anchor batch's every block failed on a server condition (exits 3 or 4), the whole
+/// per-target text.
 pub struct Shown {
     pub text: String,
     pub code: i32,
@@ -456,6 +496,7 @@ pub fn show(
         &context.servers,
         server,
         context.usage.as_ref(),
+        context.surface,
     )?;
     let mut text = String::new();
     let mut code = 0;
@@ -468,6 +509,9 @@ pub fn show(
     }
     let error = match (anchors, blocks.as_slice()) {
         ([_], [(block, 1..)]) => Some(block.trim_end().to_owned()),
+        ([_, _, ..], [_, ..]) if blocks.iter().all(|(_, exit)| matches!(*exit, 3 | 4)) => {
+            Some(text.trim_end().to_owned())
+        }
         _ => None,
     };
     Ok(Shown { text, code, error })

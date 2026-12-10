@@ -20,6 +20,7 @@ fn failed_liveness_checks_command_sandbox() {
             &BTreeMap::new(),
             Some("rust"),
             None,
+            Some(Surface::Cli),
             || denied,
         )
         .unwrap_err();
@@ -43,9 +44,15 @@ fn failed_liveness_checks_command_sandbox() {
         );
         assert_eq!(error.exit_code(), 3);
     }
-    let error = select_with_probe(root, Vec::new(), &BTreeMap::new(), None, None, || {
-        panic!("an absent entry must not probe")
-    })
+    let error = select_with_probe(
+        root,
+        Vec::new(),
+        &BTreeMap::new(),
+        None,
+        None,
+        Some(Surface::Cli),
+        || panic!("an absent entry must not probe"),
+    )
     .unwrap_err();
     assert!(matches!(
         error,
@@ -61,9 +68,15 @@ fn failed_liveness_checks_command_sandbox() {
         },
         ..entry(root)
     };
-    let error = select_with_probe(root, vec![stopped], &BTreeMap::new(), None, None, || {
-        panic!("a stopped entry must not probe")
-    })
+    let error = select_with_probe(
+        root,
+        vec![stopped],
+        &BTreeMap::new(),
+        None,
+        None,
+        Some(Surface::Cli),
+        || panic!("a stopped entry must not probe"),
+    )
     .unwrap_err();
     assert!(matches!(
         error,

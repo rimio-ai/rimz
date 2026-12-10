@@ -59,6 +59,13 @@ pub enum LspServerKind {
     Generic,
 }
 
+impl LspServerKind {
+    /// Whether this server kind answers semantic navigation and outline queries.
+    pub(crate) const fn supports_navigation(self) -> bool {
+        !matches!(self, Self::Ruff)
+    }
+}
+
 impl LspServerConfig {
     pub fn matches_root(&self, root: &std::path::Path) -> bool {
         self.root_markers
@@ -172,5 +179,29 @@ mod tests {
     #[test]
     fn unknown_server_kind_is_refused() {
         assert!(serde_json::from_value::<LspServerConfig>(json!({"kind":"typo","command":["ruff"],"extensions":["py"],"root-markers":["pyproject.toml"]})).is_err());
+    }
+
+    #[test]
+    fn ruff_is_the_only_non_navigating_server_kind() {
+        let actual = [
+            LspServerKind::RustAnalyzer,
+            LspServerKind::Pyright,
+            LspServerKind::Basedpyright,
+            LspServerKind::Ruff,
+            LspServerKind::Ty,
+            LspServerKind::Generic,
+        ]
+        .map(|kind| (kind, kind.supports_navigation()));
+        assert_eq!(
+            actual,
+            [
+                (LspServerKind::RustAnalyzer, true),
+                (LspServerKind::Pyright, true),
+                (LspServerKind::Basedpyright, true),
+                (LspServerKind::Ruff, false),
+                (LspServerKind::Ty, true),
+                (LspServerKind::Generic, true),
+            ]
+        );
     }
 }

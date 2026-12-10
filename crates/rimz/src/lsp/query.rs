@@ -1,6 +1,7 @@
 //! Position and symbol resolution plus compact, provider-neutral query output.
 
 mod client;
+pub(super) use client::entry_navigates;
 pub use client::{Output, classification_outline, execute, select};
 
 use super::protocol::{
@@ -316,25 +317,28 @@ pub enum QueryErr {
     )]
     Unanswered { server: String, seconds: u64 },
     #[error(
-        "no language server handles .{extension} files ({coverage}); use grep for this target",
-        coverage = coverage.iter().map(|(name, extensions)| {
-            let extensions = extensions.iter().map(|ext| format!(".{ext}"))
-                .collect::<Vec<_>>().join(", ");
-            format!("{name} covers {extensions}")
-        }).collect::<Vec<_>>().join("; ")
+        "no language server handles .{extension} files{coverage}; use grep for this target",
+        coverage = format_coverage(coverage)
     )]
     UncoveredExtension {
         extension: String,
         coverage: BTreeMap<String, Vec<String>>,
     },
     #[error(
-        "multiple language servers for {root}: {names}; choose --server NAME",
+        "no language server handles navigation for {root}; use grep for this target",
+        root = root.display()
+    )]
+    NoNavigatingServer { root: PathBuf },
+    #[error(
+        "multiple language servers for {root}: {names}{hint}",
         root = root.display(),
-        names = servers.iter().map(String::as_str).collect::<Vec<_>>().join(", ")
+        names = servers.iter().map(String::as_str).collect::<Vec<_>>().join(", "),
+        hint = Surface::multiple_servers_hint(*hint)
     )]
     MultipleServers {
         root: PathBuf,
         servers: BTreeSet<String>,
+        hint: Option<Surface>,
     },
     #[error(transparent)]
     Failed(#[from] LspErr),
@@ -350,7 +354,10 @@ impl QueryErr {
             | Self::MemoryPressure { .. } => 4,
             Self::Failed(LspErr::NameNotOnLine { .. }) => 5,
             Self::Failed(LspErr::NameRepeatsOnLine { .. }) => 6,
-            Self::UncoveredExtension { .. } | Self::MultipleServers { .. } | Self::Failed(_) => 1,
+            Self::UncoveredExtension { .. }
+            | Self::NoNavigatingServer { .. }
+            | Self::MultipleServers { .. }
+            | Self::Failed(_) => 1,
         }
     }
 
@@ -381,7 +388,10 @@ impl QueryErr {
                 root: root.clone(),
                 server: server.clone(),
             },
-            Self::UncoveredExtension { .. } | Self::MultipleServers { .. } | Self::Failed(_) => {
+            Self::UncoveredExtension { .. }
+            | Self::NoNavigatingServer { .. }
+            | Self::MultipleServers { .. }
+            | Self::Failed(_) => {
                 return None;
             }
         })
@@ -443,6 +453,25 @@ pub fn missing_column(root: &Path, path: &Path, line: u32, outline: Option<Value
         item,
     }
     .into()
+}
+
+fn format_coverage(coverage: &BTreeMap<String, Vec<String>>) -> String {
+    if coverage.is_empty() {
+        return String::new();
+    }
+    let list = coverage
+        .iter()
+        .map(|(name, extensions)| {
+            let extensions = extensions
+                .iter()
+                .map(|ext| format!(".{ext}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{name} covers {extensions}")
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!(" ({list})")
 }
 
 #[derive(Clone, Debug, thiserror::Error)]
@@ -1121,6 +1150,7 @@ impl Candidate {
 }
 
 fn render_find(
+    surface: Surface,
     root: &Path,
     symbols: &[SymbolInformation],
     options: ListOptions,
@@ -1171,6 +1201,7 @@ fn render_find(
         lines.push(Candidate::new(root, &symbol)?.line());
     }
     Ok(finish_list(
+        surface,
         lines,
         hidden,
         total,
@@ -1482,17 +1513,20 @@ fn finish(lines: Vec<String>) -> String {
     }
 }
 
-fn finish_scoped(lines: Vec<String>, hidden: usize) -> String {
+fn finish_scoped(surface: Surface, lines: Vec<String>, hidden: usize) -> String {
     let mut output = finish(lines);
     if hidden > 0 {
-        output.push_str(&format!(
-            "{hidden} outside the checkout hidden; add --external to show them\n"
-        ));
+        output.push_str(&surface.external_hidden_footer(hidden));
     }
     output
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "list counts and caller surface assemble one shared footer block"
+)]
 fn finish_list(
+    surface: Surface,
     mut lines: Vec<String>,
     hidden: usize,
     total: usize,
@@ -1512,13 +1546,11 @@ fn finish_list(
             ""
         };
         lines.insert(0, format!("{total} {noun}{count} (showing {shown}{order})"));
-        lines.push(format!("{} more; add --limit N or --all", total - shown));
+        lines.push(surface.more_footer(total - shown));
     }
-    let mut output = finish_scoped(lines, hidden);
+    let mut output = finish_scoped(surface, lines, hidden);
     if let Some(tests) = hidden_tests.filter(|tests| *tests > 0) {
-        output.push_str(&format!(
-            "{tests} test {noun} hidden; drop --no-tests to show them\n"
-        ));
+        output.push_str(&surface.tests_hidden_footer(tests, noun));
     }
     output
 }
@@ -1542,6 +1574,56 @@ impl HoverContents {
                 .map(Self::text)
                 .collect::<Vec<_>>()
                 .join("\n\n"),
+        }
+    }
+}
+
+/// Caller surface for hints emitted by query, `show`, and `check`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Surface {
+    #[default]
+    Cli,
+    Mcp,
+}
+
+impl Surface {
+    fn external_hidden_footer(self, hidden: usize) -> String {
+        match self {
+            Self::Cli => {
+                format!("{hidden} outside the checkout hidden; add --external to show them\n")
+            }
+            Self::Mcp => {
+                format!("{hidden} outside the checkout hidden; pass external: true to show them\n")
+            }
+        }
+    }
+
+    fn more_footer(self, more: usize) -> String {
+        match self {
+            Self::Cli => format!("{more} more; add --limit N or --all"),
+            Self::Mcp => format!("{more} more; pass all: true"),
+        }
+    }
+
+    fn tests_hidden_footer(self, tests: usize, noun: &str) -> String {
+        match self {
+            Self::Cli => format!("{tests} test {noun} hidden; drop --no-tests to show them\n"),
+            Self::Mcp => format!("{tests} test {noun} hidden; omit no_tests to show them\n"),
+        }
+    }
+
+    pub(super) fn outline_hint(self, lines: u32) -> String {
+        match self {
+            Self::Cli => format!("  (outline: {lines} lines; --full prints the body)\n"),
+            Self::Mcp => format!("  (outline: {lines} lines; full: true prints the body)\n"),
+        }
+    }
+
+    fn multiple_servers_hint(hint: Option<Self>) -> &'static str {
+        match hint {
+            Some(Self::Cli) => "; choose --server NAME",
+            Some(Self::Mcp) => "; pass server: NAME",
+            None => "",
         }
     }
 }
@@ -1584,7 +1666,12 @@ impl ListOptions {
 }
 
 /// `document_uri` is supplied for document-symbol trees, which omit their own URI.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "caller surface rides alongside the existing render inputs"
+)]
 pub fn render(
+    surface: Surface,
     verb: Verb,
     root: &Path,
     document_uri: Option<&str>,
@@ -1595,6 +1682,7 @@ pub fn render(
 ) -> Result<String> {
     let mut files = BTreeMap::new();
     render_with_source(
+        surface,
         verb,
         root,
         document_uri,
@@ -1766,9 +1854,10 @@ fn partition_tests<T>(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "source and document symbols are independently injected for rendering tests"
+    reason = "source, document symbols, and caller surface are independently supplied"
 )]
 fn render_with_source(
+    surface: Surface,
     verb: Verb,
     root: &Path,
     document_uri: Option<&str>,
@@ -1846,6 +1935,7 @@ fn render_with_source(
                 "implementations"
             };
             Ok(finish_list(
+                surface,
                 lines,
                 hidden,
                 total,
@@ -1871,6 +1961,7 @@ fn render_with_source(
             Ok(format!("{text}\n"))
         }
         Verb::Find => render_find(
+            surface,
             root,
             &serde_json::from_value::<Vec<SymbolInformation>>(result)?,
             options,
@@ -1879,6 +1970,7 @@ fn render_with_source(
         ),
         Verb::Symbols => match serde_json::from_value(result)? {
             Symbols::Flat(flat) => render_find(
+                surface,
                 root,
                 &flat,
                 ListOptions {
@@ -1971,6 +2063,7 @@ fn render_with_source(
                 "callees"
             };
             Ok(finish_list(
+                surface,
                 lines,
                 hidden,
                 total,

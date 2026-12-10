@@ -16,10 +16,19 @@ pub(in crate::lsp) fn show(
     servers: &BTreeMap<String, crate::config::LspServerConfig>,
     server: Option<&str>,
     usage: Option<&super::super::usage::Log>,
+    surface: query::Surface,
 ) -> super::super::Result<Vec<(String, i32)>> {
     let parsed = parse_arguments(arguments)?;
     let usage = usage.map(|log| (log, "show"));
-    let mut context = match Context::new(root, entries, servers, server, usage) {
+    let mut context = match Context::new(
+        root,
+        entries,
+        servers,
+        server,
+        usage,
+        surface,
+        Some(surface),
+    ) {
         Ok(context) => context,
         Err(error) => {
             return Ok(arguments
@@ -150,6 +159,7 @@ fn read(
             return failure(argument, status, &verdict.detail, code);
         }
     };
+    let surface = context.surface;
     let outline = if needs_outline {
         match context.outline(&path) {
             Ok(Some(file)) => Some(file),
@@ -179,7 +189,9 @@ fn read(
             }
         }
     };
-    render_item(&anchor, position, &path, nodes, source, dirty, full)
+    render_item(
+        &anchor, position, &path, nodes, source, dirty, full, surface,
+    )
 }
 
 fn resolve_argument(
@@ -255,6 +267,10 @@ fn contains(range: Range, position: Position) -> bool {
     range.start <= position && position < range.end
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "item rendering receives resolved source, outline, flags, and caller surface"
+)]
 fn render_item(
     anchor: &Anchor,
     position: Option<Position>,
@@ -263,6 +279,7 @@ fn render_item(
     source: &str,
     dirty: bool,
     full: bool,
+    surface: query::Surface,
 ) -> (String, i32) {
     let argument = &anchor.text;
     let selected = if let Some(position) = position {
@@ -291,8 +308,16 @@ fn render_item(
         let mut text = String::new();
         let mut exit = 0;
         for node in selected {
-            let (block, code) =
-                render_selected(anchor, Some(node), path, nodes, source, dirty, full);
+            let (block, code) = render_selected(
+                anchor,
+                Some(node),
+                path,
+                nodes,
+                source,
+                dirty,
+                full,
+                surface,
+            );
             if !text.is_empty() {
                 text.push('\n');
             }
@@ -321,9 +346,13 @@ fn render_item(
     if (position.is_some() || anchor.symbol.is_some()) && selected.is_none() {
         return failure(argument, "missing-symbol", "no matching outline symbol", 5);
     }
-    render_selected(anchor, selected, path, nodes, source, dirty, full)
+    render_selected(anchor, selected, path, nodes, source, dirty, full, surface)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "selected-item rendering receives outline, source, flags, and caller surface"
+)]
 fn render_selected(
     anchor: &Anchor,
     selected: Option<&Candidate>,
@@ -332,6 +361,7 @@ fn render_selected(
     source: &str,
     dirty: bool,
     full: bool,
+    surface: query::Surface,
 ) -> (String, i32) {
     let argument = &anchor.text;
     let [start, end] = selected
@@ -360,10 +390,7 @@ fn render_selected(
         .filter(|node| index.is_some() && node.parent == index)
         .collect();
     if !full && end - start + 1 > 200 && !children.is_empty() {
-        text.push_str(&format!(
-            "  (outline: {} lines; --full prints the body)\n",
-            end - start + 1
-        ));
+        text.push_str(&surface.outline_hint(end - start + 1));
         for child in children {
             let line = child.selection.start.line as usize;
             let Some(source) = lines.get(line) else {
