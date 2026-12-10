@@ -121,7 +121,7 @@ impl WidthPermille {
 
     /// Render this share as the smallest column count at or above its exact
     /// value, preserving the minimum adjustable width.
-    pub fn cols(self, view_cols: NonZeroU16) -> NonZeroU16 {
+    fn cols(self, view_cols: NonZeroU16) -> NonZeroU16 {
         let cols = (u64::from(self.0) * u64::from(view_cols.get()))
             .div_ceil(1000)
             .max(u64::from(MIN_ADJUSTABLE_WIDTH));
