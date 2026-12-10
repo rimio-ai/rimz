@@ -7651,3 +7651,153 @@ fn unpinning_statsless_pin_clears_launch_result_when_selection_changes() {
         "unpinning stats-less pin must clear Failed when selected row changes"
     );
 }
+
+#[test]
+fn idle_poll_ticks_skip_redraw_while_state_changes_and_events_redraw() {
+    use ratatui::crossterm::event::{Event, KeyEvent, KeyEventKind};
+
+    let parse_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let parse_calls_ref = Arc::clone(&parse_calls);
+    let parser: new_draft::DraftParser = Arc::new(move |input| {
+        parse_calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        LaunchDraft::parse(input)
+    });
+
+    let mut state = picker_test_state(None, FoldedHistory::default()).with_draft_parser(parser);
+    press_text(&mut state, "brain --model neon");
+    let theme = PaletteTheme::resolve(&ThemeConfig::default(), true, true);
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    let mut driver = LoopDriver::new(false, Instant::now());
+
+    parse_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+    let (drew_initial, _) = driver
+        .draw_if_dirty(&mut terminal, &mut state, &theme)
+        .unwrap();
+    assert!(drew_initial);
+    let initial_parses = parse_calls.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(initial_parses > 0);
+
+    driver.apply_event(None, &mut state);
+    let (drew_idle, _) = driver
+        .draw_if_dirty(&mut terminal, &mut state, &theme)
+        .unwrap();
+    assert!(
+        !drew_idle,
+        "idle poll timeout with no state change must skip redraw"
+    );
+    assert_eq!(
+        parse_calls.load(std::sync::atomic::Ordering::SeqCst),
+        initial_parses,
+        "idle poll timeout must not reparse the launch draft"
+    );
+
+    let same_cards = vec![Candidate {
+        id: "c2".to_owned(),
+        pane: Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2")),
+        target: "@level-kernel#root".to_owned(),
+        agent: true,
+        compact: true,
+        label: "@level-kernel".to_owned(),
+        name: String::new(),
+        kind: "claude".to_owned(),
+        status: "running".to_owned(),
+        description: String::new(),
+        worktree: "root".to_owned(),
+        branch: "main".to_owned(),
+        pr: None,
+        group_key: "root".to_owned(),
+        checkout: Some(PathBuf::from("/workspace/main")),
+    }];
+    assert!(state.refresh(same_cards.clone(), true));
+    assert!(
+        !state.refresh(same_cards, true),
+        "unchanged room refresh must report no change"
+    );
+    driver.mark_dirty(false);
+    let (drew_unchanged_refresh, _) = driver
+        .draw_if_dirty(&mut terminal, &mut state, &theme)
+        .unwrap();
+    assert!(!drew_unchanged_refresh);
+
+    let release_event = Event::Key(KeyEvent::new_with_kind(
+        KeyCode::Char('a'),
+        KeyModifiers::NONE,
+        KeyEventKind::Release,
+    ));
+    assert!(
+        driver
+            .apply_event(Some(release_event), &mut state)
+            .is_none()
+    );
+    let (drew_release, _) = driver
+        .draw_if_dirty(&mut terminal, &mut state, &theme)
+        .unwrap();
+    assert!(!drew_release);
+
+    assert!(
+        driver
+            .apply_event(Some(Event::Resize(80, 24)), &mut state)
+            .is_none()
+    );
+    let (drew_resize, _) = driver
+        .draw_if_dirty(&mut terminal, &mut state, &theme)
+        .unwrap();
+    assert!(drew_resize, "resize event must trigger redraw");
+
+    let key_event = Event::Key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+    assert_eq!(
+        driver.apply_event(Some(key_event), &mut state),
+        Some(KeyOutcome::Continue)
+    );
+    let (drew_key, _) = driver
+        .draw_if_dirty(&mut terminal, &mut state, &theme)
+        .unwrap();
+    assert!(drew_key, "key press must trigger redraw");
+
+    let summary = state.current_launch_summary().expect("summary");
+    state.begin_launch(summary);
+    driver.mark_dirty(true);
+    assert!(
+        driver
+            .draw_if_dirty(&mut terminal, &mut state, &theme)
+            .unwrap()
+            .0
+    );
+    assert!(
+        !state.tick_launch(Duration::from_millis(50), 0),
+        "same spinner frame before 2s elapsed must not report dirty"
+    );
+    assert!(
+        state.tick_launch(Duration::from_millis(120), 1),
+        "advancing spinner frame must report dirty"
+    );
+    assert!(
+        !state.tick_launch(Duration::from_millis(150), 1),
+        "repeated same spinner frame must not report dirty"
+    );
+    assert!(
+        state.tick_launch(Duration::from_secs(2), 1),
+        "crossing 2s elapsed threshold must report dirty"
+    );
+    assert!(
+        !state.tick_launch(Duration::from_millis(2500), 1),
+        "sub-second tick after 2s with same spinner frame must not report dirty"
+    );
+    assert!(
+        state.tick_launch(Duration::from_secs(3), 1),
+        "incrementing displayed seconds after 2s must report dirty"
+    );
+
+    state.finish_launch(LaunchChildOutcome::from_exit(
+        Some(1),
+        "error: boom\n".to_owned(),
+    ));
+    driver.mark_dirty(true);
+    assert!(
+        driver
+            .draw_if_dirty(&mut terminal, &mut state, &theme)
+            .unwrap()
+            .0,
+        "launch outcome must trigger redraw"
+    );
+}

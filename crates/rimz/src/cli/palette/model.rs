@@ -40,7 +40,7 @@ use super::score::{
     score_recent, score_worktree,
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Candidate {
     pub(super) id: String,
     pub(super) pane: Option<PaneId>,
@@ -894,11 +894,19 @@ impl PaletteState {
         self.closed = false;
     }
 
-    pub(super) fn tick_launch(&mut self, elapsed: Duration, frame: usize) {
+    pub(super) fn tick_launch(&mut self, elapsed: Duration, frame: usize) -> bool {
         if let LaunchExecState::Launching(status) = &mut self.launch_exec {
+            let spinner_len = crate::cli::spinner::SPINNER_FRAMES.len();
+            let prev_frame = status.frame % spinner_len;
+            let next_frame = frame % spinner_len;
+            let prev_elapsed =
+                (status.elapsed >= Duration::from_secs(2)).then(|| status.elapsed.as_secs());
+            let next_elapsed = (elapsed >= Duration::from_secs(2)).then(|| elapsed.as_secs());
             status.elapsed = elapsed;
             status.frame = frame;
+            return prev_frame != next_frame || prev_elapsed != next_elapsed;
         }
+        false
     }
 
     pub(super) fn finish_launch(&mut self, outcome: LaunchChildOutcome) {
@@ -1093,8 +1101,8 @@ impl PaletteState {
         &self.launch
     }
 
-    pub(super) fn set_read_error(&mut self, error: String) {
-        self.apply_room_update(Vec::new(), RoomState::ReadError(error));
+    pub(super) fn set_read_error(&mut self, error: String) -> bool {
+        self.apply_room_update(Vec::new(), RoomState::ReadError(error))
     }
 
     pub(super) fn session(&self) -> &str {
@@ -2483,16 +2491,19 @@ impl PaletteState {
         self.pending_repeat_args = Some(args);
     }
 
-    pub(super) fn refresh(&mut self, cards: Vec<Candidate>, published: bool) {
+    pub(super) fn refresh(&mut self, cards: Vec<Candidate>, published: bool) -> bool {
         let room_state = if published {
             RoomState::Published
         } else {
             RoomState::Unpublished
         };
-        self.apply_room_update(cards, room_state);
+        self.apply_room_update(cards, room_state)
     }
 
-    fn apply_room_update(&mut self, cards: Vec<Candidate>, room_state: RoomState) {
+    fn apply_room_update(&mut self, cards: Vec<Candidate>, room_state: RoomState) -> bool {
+        if self.cards == cards && self.room_state == room_state {
+            return false;
+        }
         let holds_a_choice = self.selected > 0 || !self.cards.is_empty();
         let selected = self
             .entries()
@@ -2518,6 +2529,7 @@ impl PaletteState {
         if self.is_direct_esc_close() {
             self.input_mode = InputMode::Typing;
         }
+        true
     }
 
     pub(super) fn entries(&self) -> Vec<Entry> {
