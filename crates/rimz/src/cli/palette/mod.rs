@@ -42,10 +42,7 @@ use crate::cli::agents_cmd::draft::{DraftParse, DraftPlace, LaunchDraft, Slot, s
 
 use super::usage::UsageError;
 use super::{Ctx, GlobalFlags};
-use launch::{
-    FoldedHistory, LaunchDataState, LaunchSetup, Place, place_flag_text, root_checkout_name,
-    same_path,
-};
+use launch::{FoldedHistory, LaunchDataState, LaunchSetup, Place, place_flag_text, same_path};
 use model::{
     Action, ChildOutcome, Effect, KeyOutcome, LaunchChildOutcome, PaletteState, candidates,
     command_line,
@@ -860,8 +857,7 @@ fn prepare_repeat(
     let args = draft.argv();
     let cmd_line = draft.command_line();
     let body = cmd_line.strip_prefix("rimz agents launch ")?;
-    let root_name = root_checkout_name(project_root);
-    let summary = LaunchingSummary::from_draft(&draft, &root_name);
+    let summary = LaunchingSummary::from_draft(&draft, project_root);
     Some(RepeatLaunch {
         query: format!("+{body}"),
         args,

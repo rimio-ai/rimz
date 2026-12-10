@@ -7917,3 +7917,110 @@ fn idle_poll_ticks_skip_redraw_while_state_changes_and_events_redraw() {
         "launch outcome must trigger redraw"
     );
 }
+
+#[test]
+fn explicit_root_cwd_renders_as_root_checkout_in_form_and_summary() {
+    let tree_opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%3"));
+    let mut picked = picker_test_state(tree_opener.clone(), FoldedHistory::default());
+    press_text(&mut picked, "brainstormer");
+    for _ in 0..3 {
+        picked.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    }
+    assert!(
+        input_row(&mut picked, 100, 30).contains("› where:"),
+        "expected where picker: {}",
+        input_row(&mut picked, 100, 30)
+    );
+    press_text(&mut picked, "main");
+    picked.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert!(
+        picked.query.contains("--cwd /workspace/main"),
+        "picking root checkout from a worktree must write --cwd /workspace/main: {}",
+        picked.query
+    );
+
+    let entries = picked.entries();
+    let draft = picked.resolve_new_draft(&entries).expect("draft");
+    let where_row = draft
+        .form
+        .rows
+        .iter()
+        .find(|row| row.field == Some(FormField::Where))
+        .expect("where row");
+    let where_text: String = where_row.segments.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(
+        where_text, "main  root checkout",
+        "explicit root --cwd must read as root checkout in form"
+    );
+    assert_eq!(where_row.mark.as_deref(), Some("← engine-dedup"));
+    assert_eq!(draft.launch_summary.place, "main");
+    assert_eq!(draft.launch_summary.short_place, "main");
+    assert_eq!(
+        draft.launch_summary.footer_text(false),
+        "launching brainstormer in main…"
+    );
+    let strip = fixtures::buffer_text(&fixtures::render_state_buffer(&mut picked, 60, 16, true));
+    let strip_line = strip
+        .lines()
+        .find(|line| line.contains('⇥'))
+        .expect("narrow strip line");
+    assert!(
+        strip_line.contains("main") && !strip_line.contains("/workspace/main"),
+        "narrow strip must show root checkout name, not absolute path: {strip_line:?}"
+    );
+
+    let recorded: Vec<String> = ["agents", "launch", "brainstormer"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let replay = prepare_repeat(
+        &recorded,
+        Path::new("/workspace/main"),
+        Some(Path::new("/workspace/worktrees/engine-dedup")),
+    )
+    .expect("valid repeat");
+    assert_eq!(replay.summary.place, "main");
+    assert_eq!(replay.summary.short_place, "main");
+    assert_eq!(
+        replay.summary.footer_text(false),
+        "launching brainstormer in main…"
+    );
+
+    let mut repeated = picker_test_state(tree_opener, FoldedHistory::default());
+    repeated.set_repeat_query(replay.query, replay.args);
+    let rep_entries = repeated.entries();
+    let rep_draft = repeated.resolve_new_draft(&rep_entries).expect("rep draft");
+    let rep_where = rep_draft
+        .form
+        .rows
+        .iter()
+        .find(|row| row.field == Some(FormField::Where))
+        .expect("where row");
+    let rep_where_text: String = rep_where.segments.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(rep_where_text, "main  root checkout");
+    assert_eq!(rep_where.mark.as_deref(), Some("← engine-dedup"));
+    assert_eq!(rep_draft.launch_summary.place, "main");
+
+    let root_opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
+    let mut typed_root = picker_test_state(root_opener, FoldedHistory::default());
+    press_text(&mut typed_root, "brainstormer --cwd /workspace/main");
+    let root_entries = typed_root.entries();
+    let root_draft = typed_root
+        .resolve_new_draft(&root_entries)
+        .expect("root draft");
+    let root_where = root_draft
+        .form
+        .rows
+        .iter()
+        .find(|row| row.field == Some(FormField::Where))
+        .expect("where row");
+    let root_where_text: String = root_where
+        .segments
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(root_where_text, "main  current checkout");
+    assert_eq!(root_where.mark, None);
+    assert_eq!(root_draft.launch_summary.place, "main");
+    assert_eq!(root_draft.launch_summary.short_place, "main");
+}
