@@ -1186,7 +1186,11 @@ mod tests {
             since,
             granted_mode: None,
         });
-        for mode in [Some(PermissionMode::Auto), None] {
+        for mode in [
+            Some(PermissionMode::Auto),
+            Some(PermissionMode::AutoApprove),
+            None,
+        ] {
             agent.mode = mode;
             let live = interactive_live_status(&agent);
             assert_eq!(live.agent_status, AgentStatus::Waiting);

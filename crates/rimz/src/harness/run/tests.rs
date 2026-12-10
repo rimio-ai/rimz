@@ -3333,7 +3333,11 @@ fn live_status_keeps_raw_waiting_with_permission_review_evidence() {
         since,
         granted_mode: None,
     });
-    for mode in [Some(PermissionMode::Auto), None] {
+    for mode in [
+        Some(PermissionMode::Auto),
+        Some(PermissionMode::AutoApprove),
+        None,
+    ] {
         agent.mode = mode;
         let snapshot = SidebarSnapshot::build_with_agents(
             workspace_id.clone(),
@@ -3352,27 +3356,30 @@ fn live_status_keeps_raw_waiting_with_permission_review_evidence() {
             assert!(json.get("permission_review_until").is_none());
         }
     }
-    agent.mode = Some(PermissionMode::Auto);
-    agent.context = Some(crate::agents::AgentContext {
-        permission_settle: Some(crate::agents::context::PermissionSettle {
-            ask_since: since,
-            at: since + Duration::from_secs(2),
-        }),
-        ..Default::default()
-    });
-    let snapshot = SidebarSnapshot::build_with_agents(
-        workspace_id,
-        vec![agent],
-        since + Duration::from_secs(61),
-    );
-    let live = live_status(&record, &snapshot).unwrap();
-    assert_eq!(live.agent_status, AgentStatus::Waiting);
-    assert!(
-        serde_json::to_value(live)
-            .unwrap()
-            .get("permission_review_until")
-            .is_none()
-    );
+    for mode in [PermissionMode::Auto, PermissionMode::AutoApprove] {
+        let mut settled = agent.clone();
+        settled.mode = Some(mode);
+        settled.context = Some(crate::agents::AgentContext {
+            permission_settle: Some(crate::agents::context::PermissionSettle {
+                ask_since: since,
+                at: since + Duration::from_secs(2),
+            }),
+            ..Default::default()
+        });
+        let snapshot = SidebarSnapshot::build_with_agents(
+            workspace_id.clone(),
+            vec![settled],
+            since + Duration::from_secs(61),
+        );
+        let live = live_status(&record, &snapshot).unwrap();
+        assert_eq!(live.agent_status, AgentStatus::Waiting);
+        assert!(
+            serde_json::to_value(live)
+                .unwrap()
+                .get("permission_review_until")
+                .is_none()
+        );
+    }
 }
 
 #[test]
