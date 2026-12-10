@@ -2744,7 +2744,8 @@ proptest! {
 
         let actual = set_flag(&query, slot, value);
 
-        // 1. Every unit outside `slot` appears byte for byte and in order in `actual`.
+        // 1. Every unit outside `slot` appears byte for byte and in order in `actual` (a bare
+        // `-w` may be spelled `--worktree=` when a cut makes it adjacent to a value-shaped word).
         let non_slot_units: Vec<&str> = units
             .iter()
             .filter_map(|(unit_slot, raw)| (*unit_slot != Some(slot)).then_some(*raw))
@@ -2752,7 +2753,16 @@ proptest! {
         let mut gaps: Vec<&str> = Vec::with_capacity(non_slot_units.len() + 1);
         let mut gap_cursor = 0;
         for &unit in &non_slot_units {
-            let Some((start, end)) = find_bounded(&actual, gap_cursor, unit) else {
+            let found = match (
+                find_bounded(&actual, gap_cursor, unit),
+                (unit == "-w")
+                    .then(|| find_bounded(&actual, gap_cursor, "--worktree="))
+                    .flatten(),
+            ) {
+                (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+                (a, b) => a.or(b),
+            };
+            let Some((start, end)) = found else {
                 prop_assert!(
                     false,
                     "non-slot unit {:?} missing or unseparated after offset {} in actual={:?} (query={:?} slot={:?} value={:?})",
