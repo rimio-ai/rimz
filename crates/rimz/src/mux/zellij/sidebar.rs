@@ -23,7 +23,7 @@ use crate::mux::width::{
 };
 use crate::mux::{
     CommandSpec, DaemonView, MuxBackend, MuxErr, PaneReadConsistency, PresencePluginOptions,
-    Result, SessionLiveness, SidebarPaneOptions, WidthSyncOptions, sidebar_serve_args,
+    Result, SessionLiveness, SidebarPaneOptions, WidthSyncOptions, sidebar_serve_argv,
 };
 use crate::pane::SIDEBAR_CHROME_TITLE;
 use crate::utils::time::unix_now_ms;
@@ -1115,9 +1115,7 @@ impl ZellijBackend {
             opts.cwd.to_string_lossy().into_owned(),
             "--".to_owned(),
         ]);
-        let mut command = vec![opts.rimz_bin.to_string_lossy().into_owned()];
-        command.extend(sidebar_serve_args(MuxName::Zellij, opts));
-        args.extend(command);
+        args.extend(sidebar_serve_argv(MuxName::Zellij, opts));
         let output = spec.args(args).run()?;
         Ok(parse_new_pane_id(&String::from_utf8_lossy(&output.stdout)))
     }

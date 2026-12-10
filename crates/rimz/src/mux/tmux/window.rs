@@ -6,13 +6,15 @@ use std::path::Path;
 use crate::ids::{MuxName, PaneId};
 use crate::mux::PaneRect;
 use crate::mux::popup::PopupArea;
-use crate::mux::{CommandSpec, HostPane, MuxErr, Result, SidebarPaneOptions, ensure_pane_backend};
+use crate::mux::{
+    CommandSpec, HostPane, MuxErr, Result, SidebarPaneOptions, ensure_pane_backend,
+    sidebar_serve_argv,
+};
 
 use super::TmuxBackend;
 use super::options::{
     RIMZ_ORIGIN_OPTION, RIMZ_TAB_BASE_OPTION, RIMZ_TAB_FOUNDERS_OPTION, RIMZ_TITLE_LEAD_OPTION,
-    RIMZ_TITLE_OPTION, RIMZ_TITLE_REST_OPTION, sidebar_serve_command,
-    spawn_command_is_sidebar_serve, window_option_argv,
+    RIMZ_TITLE_OPTION, RIMZ_TITLE_REST_OPTION, spawn_command_is_sidebar_serve, window_option_argv,
 };
 use super::parse::parse_new_window_ids;
 use super::status::swap_window_commands;
@@ -820,7 +822,7 @@ impl TmuxBackend {
         let output = self
             .cmd()
             .args(args)
-            .args(sidebar_serve_command(opts))
+            .args(sidebar_serve_argv(MuxName::Tmux, opts))
             .run()?;
         let raw = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         if !raw.starts_with('%') {

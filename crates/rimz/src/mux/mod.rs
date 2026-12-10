@@ -690,6 +690,12 @@ fn sidebar_serve_args(mux: MuxName, opts: &SidebarPaneOptions) -> Vec<String> {
     args
 }
 
+fn sidebar_serve_argv(mux: MuxName, opts: &SidebarPaneOptions) -> Vec<String> {
+    let mut argv = vec![opts.rimz_bin.to_string_lossy().into_owned()];
+    argv.extend(sidebar_serve_args(mux, opts));
+    argv
+}
+
 /// One resumed agent or restored team tab the reborn session re-seeds: a fresh
 /// tab running its pane layout, keeping resumed conversations idle (no
 /// auto-prompt, no new token spend until the user types). Pure data — the
