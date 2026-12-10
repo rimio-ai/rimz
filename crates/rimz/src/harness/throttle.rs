@@ -968,9 +968,9 @@ fn parse_check_stdout(
         if answered.is_some() {
             return Err("repeated `account` line on stdout".to_owned());
         }
-        let account: LoginName = raw
-            .parse()
-            .map_err(|error: crate::ids::InvalidLoginName| format!("stdout: {error}"))?;
+        let account = raw
+            .parse::<LoginName>()
+            .map_err(|error| format!("stdout: {error}"))?;
         crate::agents::session_login(&group.kind, Some(&account), accounts)
             .map_err(|error| error.to_string())?;
         answered = Some(account);
