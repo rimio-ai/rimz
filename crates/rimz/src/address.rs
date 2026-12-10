@@ -326,7 +326,7 @@ trait Candidate<'a>: Copy {
     fn replaced(self) -> bool {
         false
     }
-    /// The `[agents.profiles]` profile this agent launched as, when it has one. A
+    /// The `agents/` profile this agent launched as, when it has one. A
     /// profile is a *type* handle — `@planner` may name several agents — so the
     /// name/profile matcher returns every profile match and lets arity decide.
     fn profile(self) -> Option<&'a str>;

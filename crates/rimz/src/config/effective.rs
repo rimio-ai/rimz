@@ -1,5 +1,5 @@
-//! Effective launch configuration that depends on both machine config and the
-//! trusted project config.
+//! Effective launch configuration that depends on both machine config and trusted
+//! project config, repository Markdown definitions, and repository workflows.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -1369,7 +1369,7 @@ impl ProfileScope {
     }
 
     /// Select the scope and table, keeping agents-only team-role profiles on their table without
-    /// letting a failed project subagent row fall through to a same-named agents profile.
+    /// letting a failed subagent definition fall through to a same-named agents profile.
     pub fn resolve_launch<'a>(
         self,
         profile: Option<&str>,

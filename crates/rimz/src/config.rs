@@ -8,7 +8,8 @@
 //! dispatch-default and Sentry reads skip definitions, theme.toml, and loop.toml.
 //!
 //! This is the personal, never-committed tier. The project-committed tier is
-//! `<root>/.rimz/config.toml`, parsed for the executable-surface hash in
+//! `<root>/.rimz/config.toml`, `<root>/.rimz/{agents,subagents,teams,traits}/`,
+//! and `<root>/.rimz/workflows/`, hashed for the executable surface in
 //! [`crate::trust`]. Settings here are machine-wide preferences that tune how
 //! RimZ drives *your* box or link *your* accounts, so they live outside the
 //! repo and outside the trust hash — a clone never inherits them.
