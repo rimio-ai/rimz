@@ -1077,6 +1077,54 @@ impl Default for MessageId {
 
 validated_string_id!(MessageId);
 
+macro_rules! string_label_impls {
+    ($name:ident) => {
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+
+        impl PartialEq<str> for $name {
+            fn eq(&self, other: &str) -> bool {
+                self.0 == other
+            }
+        }
+
+        impl PartialEq<&str> for $name {
+            fn eq(&self, other: &&str) -> bool {
+                self.0 == *other
+            }
+        }
+
+        impl PartialEq<String> for $name {
+            fn eq(&self, other: &String) -> bool {
+                self.0 == *other
+            }
+        }
+
+        impl PartialEq<$name> for String {
+            fn eq(&self, other: &$name) -> bool {
+                *self == other.0
+            }
+        }
+
+        impl std::ops::Deref for $name {
+            type Target = str;
+
+            fn deref(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl std::borrow::Borrow<str> for $name {
+            fn borrow(&self) -> &str {
+                &self.0
+            }
+        }
+    };
+}
+
 /// Agent adapter kind label (`claude`, `codex`, `pi`).
 ///
 /// An open set, deliberately: the registry
@@ -1101,51 +1149,7 @@ impl AgentKind {
     }
 }
 
-impl fmt::Display for AgentKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl PartialEq<str> for AgentKind {
-    fn eq(&self, other: &str) -> bool {
-        self.0 == other
-    }
-}
-
-impl PartialEq<&str> for AgentKind {
-    fn eq(&self, other: &&str) -> bool {
-        self.0 == *other
-    }
-}
-
-impl PartialEq<String> for AgentKind {
-    fn eq(&self, other: &String) -> bool {
-        self.0 == *other
-    }
-}
-
-impl PartialEq<AgentKind> for String {
-    fn eq(&self, other: &AgentKind) -> bool {
-        *self == other.0
-    }
-}
-
-impl std::ops::Deref for AgentKind {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        &self.0
-    }
-}
-
-// Sound: `Ord`/`Eq`/`Hash` all delegate to the inner string, so a borrowed
-// `&str` keys sets and maps consistently.
-impl std::borrow::Borrow<str> for AgentKind {
-    fn borrow(&self) -> &str {
-        &self.0
-    }
-}
+string_label_impls!(AgentKind);
 
 /// Name of a provider login — the user-facing "account" of a provider kind.
 ///
@@ -1328,51 +1332,7 @@ impl From<&str> for AgentSessionId {
     }
 }
 
-impl fmt::Display for AgentSessionId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl PartialEq<str> for AgentSessionId {
-    fn eq(&self, other: &str) -> bool {
-        self.0 == other
-    }
-}
-
-impl PartialEq<&str> for AgentSessionId {
-    fn eq(&self, other: &&str) -> bool {
-        self.0 == *other
-    }
-}
-
-impl PartialEq<String> for AgentSessionId {
-    fn eq(&self, other: &String) -> bool {
-        self.0 == *other
-    }
-}
-
-impl PartialEq<AgentSessionId> for String {
-    fn eq(&self, other: &AgentSessionId) -> bool {
-        *self == other.0
-    }
-}
-
-impl std::ops::Deref for AgentSessionId {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        &self.0
-    }
-}
-
-// Sound: `Ord`/`Eq`/`Hash` all delegate to the inner string, so a borrowed
-// `&str` keys sets and maps consistently.
-impl std::borrow::Borrow<str> for AgentSessionId {
-    fn borrow(&self) -> &str {
-        &self.0
-    }
-}
+string_label_impls!(AgentSessionId);
 
 /// Normalized pane identifier: `<mux>:<raw_pane_id>` (e.g. `zellij:terminal_3`).
 ///
