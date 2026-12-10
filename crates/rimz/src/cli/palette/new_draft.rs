@@ -46,16 +46,7 @@ pub(super) enum PreviewOutcome {
 /// One request sent to the background effort preview worker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PreviewRequest {
-    pub(super) key: String,
     pub(super) query: String,
-}
-
-/// Result returned by the background effort preview worker for one draft key.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct PreviewResult {
-    pub(super) key: String,
-    pub(super) effort: Option<String>,
-    pub(super) ok: bool,
 }
 
 /// Already-loaded environment passed from the launch loader to the lazy effort preview worker.
@@ -70,20 +61,19 @@ pub(super) struct PreviewEnv {
 struct PreviewShared {
     pending: Option<PreviewRequest>,
     in_flight: bool,
-    completed: Vec<PreviewResult>,
+    completed: Vec<(String, PreviewOutcome)>,
     snapshot: Option<Arc<SidebarSnapshot>>,
     shutdown: bool,
 }
 
 type PreviewRunner =
-    Box<dyn FnMut(&PreviewRequest, Option<&SidebarSnapshot>) -> PreviewResult + Send>;
+    Box<dyn FnMut(&PreviewRequest, Option<&SidebarSnapshot>) -> PreviewOutcome + Send>;
 
 /// Single-threaded worker running at most one `LaunchDraft::preview` call at a time. Rapid
 /// updates overwrite the pending slot so intermediate drafts drop and the latest draft wins.
 pub(super) struct PreviewWorker {
     shared: Arc<(Mutex<PreviewShared>, Condvar)>,
     runner: Option<PreviewRunner>,
-    started: bool,
     last_requested: Option<String>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
@@ -94,7 +84,7 @@ impl PreviewWorker {
     }
 
     pub(super) fn set_env(&mut self, env: Arc<PreviewEnv>) {
-        if self.started || self.runner.is_some() {
+        if self.handle.is_some() || self.runner.is_some() {
             return;
         }
         let mut effective_cache: Option<Option<rimz::config::effective::LaunchAgents>> = None;
@@ -103,18 +93,10 @@ impl PreviewWorker {
                 rimz::config::effective::load(&env.machine, &env.project_root).ok()
             });
             let Some(effective) = effective.as_ref() else {
-                return PreviewResult {
-                    key: req.key.clone(),
-                    effort: None,
-                    ok: false,
-                };
+                return PreviewOutcome::Failed;
             };
             let DraftParse::Ready(draft) = LaunchDraft::parse(&req.query) else {
-                return PreviewResult {
-                    key: req.key.clone(),
-                    effort: None,
-                    ok: false,
-                };
+                return PreviewOutcome::Failed;
             };
             let lane = match draft.slots().place {
                 Some(DraftPlace::Worktree { name, .. }) if !name.is_empty() => {
@@ -131,23 +113,15 @@ impl PreviewWorker {
                 cwd: &env.project_root,
             };
             match draft.preview(&ctx) {
-                Ok(preview) => PreviewResult {
-                    key: req.key.clone(),
-                    effort: preview.effort,
-                    ok: true,
-                },
-                Err(_) => PreviewResult {
-                    key: req.key.clone(),
-                    effort: None,
-                    ok: false,
-                },
+                Ok(preview) => PreviewOutcome::Resolved(preview.effort),
+                Err(_) => PreviewOutcome::Failed,
             }
         }));
     }
 
     #[cfg(test)]
     pub(super) fn with_runner(
-        runner: impl Fn(&PreviewRequest) -> PreviewResult + Send + 'static,
+        runner: impl Fn(&PreviewRequest) -> PreviewOutcome + Send + 'static,
     ) -> Self {
         Self::from_runner(Some(Box::new(move |req, _| runner(req))))
     }
@@ -166,7 +140,6 @@ impl PreviewWorker {
         Self {
             shared,
             runner,
-            started: false,
             last_requested: None,
             handle: None,
         }
@@ -179,7 +152,7 @@ impl PreviewWorker {
     }
 
     fn ensure_started(&mut self) -> bool {
-        if self.started {
+        if self.handle.is_some() {
             return true;
         }
         let Some(mut runner) = self.runner.take() else {
@@ -204,14 +177,13 @@ impl PreviewWorker {
                             guard = cvar.wait(guard).unwrap_or_else(|err| err.into_inner());
                         }
                     };
-                    let result = runner(&req, snapshot.as_deref());
+                    let outcome = runner(&req, snapshot.as_deref());
                     let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
                     guard.in_flight = false;
-                    guard.completed.push(result);
+                    guard.completed.push((req.query, outcome));
                 }
             }) {
             Ok(handle) => {
-                self.started = true;
                 self.handle = Some(handle);
                 true
             }
@@ -223,13 +195,13 @@ impl PreviewWorker {
     }
 
     pub(super) fn request(&mut self, req: PreviewRequest) {
-        if self.last_requested.as_deref() == Some(req.key.as_str()) {
+        if self.last_requested.as_deref() == Some(req.query.as_str()) {
             return;
         }
         if !self.ensure_started() {
             return;
         }
-        self.last_requested = Some(req.key.clone());
+        self.last_requested = Some(req.query.clone());
         let (lock, cvar) = &*self.shared;
         let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
         guard.pending = Some(req);
@@ -246,8 +218,8 @@ impl PreviewWorker {
             std::mem::take(&mut guard.completed)
         };
         let mut changed = false;
-        for result in completed {
-            changed |= state.apply_preview_result(result);
+        for (query, outcome) in completed {
+            changed |= state.apply_preview_result(query, outcome);
         }
         changed
     }
@@ -337,9 +309,18 @@ impl FormSegment {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct FormRow {
-    pub(super) label: &'static str,
+    pub(super) field: Option<FormField>,
     pub(super) segments: Vec<FormSegment>,
     pub(super) mark: Option<String>,
+}
+
+impl FormRow {
+    pub(super) const fn label(&self) -> &'static str {
+        match self.field {
+            Some(field) => field.label(),
+            None => "also",
+        }
+    }
 }
 
 /// Derived 8- or 9-row form (`also` present only when non-empty).
@@ -416,7 +397,7 @@ fn short_cwd_label(path: &Path, fallback: &str) -> String {
 }
 
 /// Explicit flag slots present in the typed query before merging row/opener defaults, used by
-/// pickers for rule 6.1.4 removals (`--tier`, `--effort`, `--fast`, `--cwd`).
+/// pickers to drop incompatible flags (`--tier`, `--effort`, `--fast`, `--cwd`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct QuerySlots {
     pub(super) tier: Option<ModelTier>,
@@ -463,6 +444,7 @@ pub(super) struct NewDraftView {
 
 /// Owned representation of the merged launch fields used to project the form, strip, and
 /// warnings identically for both the empty-rest fast path and a parsed `LaunchDraft`.
+#[derive(Default)]
 struct ResolvedFields {
     model: Option<String>,
     tier: Option<ModelTier>,
@@ -487,37 +469,17 @@ pub(super) enum OwnedPlace {
 
 impl ResolvedFields {
     fn from_row(key: Option<&CombinationKey>) -> Self {
-        match key {
-            Some(key) => Self {
-                model: key.model().map(str::to_owned),
-                tier: key.tier(),
-                harness: key.harness().map(str::to_owned),
-                effort: key.effort().map(str::to_owned),
-                fast: key.fast(),
-                mode: key.mode(),
-                place: None,
-                placement: None,
-                bg: false,
-                name: None,
-                prompt: None,
-                extras: Vec::new(),
-                passthrough: Vec::new(),
-            },
-            None => Self {
-                model: None,
-                tier: None,
-                harness: None,
-                effort: None,
-                fast: None,
-                mode: None,
-                place: None,
-                placement: None,
-                bg: false,
-                name: None,
-                prompt: None,
-                extras: Vec::new(),
-                passthrough: Vec::new(),
-            },
+        let Some(key) = key else {
+            return Self::default();
+        };
+        Self {
+            model: key.model().map(str::to_owned),
+            tier: key.tier(),
+            harness: key.harness().map(str::to_owned),
+            effort: key.effort().map(str::to_owned),
+            fast: key.fast(),
+            mode: key.mode(),
+            ..Self::default()
         }
     }
 
@@ -579,7 +541,7 @@ pub(super) struct ResolveInput<'a> {
 /// Derives the complete New-mode view (form, strip, footer, notices, action, pin key, and
 /// preview request) from the selected row and unparsed `rest`.
 ///
-/// When `rest` is empty, no parser is invoked (round2b §2.6).
+/// When `rest` is empty, no parser is invoked.
 pub(super) fn resolve_new_draft(input: &ResolveInput<'_>) -> NewDraftView {
     let profile = input.selected.profile();
     let row_key = input.selected.row_key();
@@ -769,11 +731,8 @@ fn build_ready_view(
     let pin_key = fields
         .combination_key(&profile.name)
         .map(|key| canonicalize_pin_key(&key, profile, &input.setup.catalog));
-    let preview_needed =
-        (projected.needs_preview && preview_outcome.is_none()).then(|| PreviewRequest {
-            key: cmd_line.clone(),
-            query: cmd_line,
-        });
+    let preview_needed = (projected.needs_preview && preview_outcome.is_none())
+        .then_some(PreviewRequest { query: cmd_line });
 
     NewDraftView {
         form: projected.form,
@@ -996,6 +955,263 @@ struct ProjectedForm {
     summary: DraftSummary,
 }
 
+struct ProjectedEffort {
+    status: EffortAuthority,
+    baseline: Option<String>,
+    segments: Vec<FormSegment>,
+    mark: Option<String>,
+    strip_value: String,
+    needs_preview: bool,
+}
+
+fn project_effort(
+    catalog: &ModelCatalog,
+    profile: &Profile,
+    row_key: Option<&CombinationKey>,
+    fields: &ResolvedFields,
+    described_model: Option<&ModelEntry>,
+    preview_outcome: Option<&PreviewOutcome>,
+) -> ProjectedEffort {
+    let model_is_profiles_own = fields.tier.is_none()
+        && fields.harness.is_none()
+        && (fields.model.is_none()
+            || (!profile.model.is_empty()
+                && fields.model.as_deref().is_some_and(|explicit| {
+                    fold_model_name(catalog, explicit) == fold_model_name(catalog, &profile.model)
+                })));
+
+    let status = described_model.map_or(EffortAuthority::Unchecked, |d| d.effort.status);
+    let baseline = if status == EffortAuthority::None {
+        None
+    } else if let Some(row_eff) = row_key.and_then(|key| key.effort()) {
+        Some(row_eff.to_owned())
+    } else if model_is_profiles_own && !profile.effort.is_empty() {
+        Some(profile.effort.clone())
+    } else {
+        match preview_outcome {
+            Some(PreviewOutcome::Resolved(opt)) => opt.clone(),
+            Some(PreviewOutcome::Failed) | None => None,
+        }
+    };
+
+    let override_mark = |value: &str| {
+        (value != profile.effort).then(|| {
+            if profile.effort.is_empty() {
+                "← default".to_owned()
+            } else {
+                format!("← {}", profile.effort)
+            }
+        })
+    };
+
+    let mut needs_preview = false;
+    let (segments, mark, strip_value) = if status == EffortAuthority::None {
+        (
+            vec![FormSegment::muted("takes no effort")],
+            None,
+            String::new(),
+        )
+    } else if let Some(explicit) = fields.effort.as_deref() {
+        (
+            vec![FormSegment::body(explicit)],
+            override_mark(explicit),
+            explicit.to_owned(),
+        )
+    } else if model_is_profiles_own && !profile.effort.is_empty() {
+        (
+            vec![FormSegment::body(&profile.effort)],
+            None,
+            profile.effort.clone(),
+        )
+    } else {
+        needs_preview = true;
+        match preview_outcome {
+            Some(PreviewOutcome::Resolved(Some(resolved))) => {
+                let mark = (!model_is_profiles_own)
+                    .then(|| override_mark(resolved))
+                    .flatten();
+                (vec![FormSegment::body(resolved)], mark, resolved.clone())
+            }
+            Some(PreviewOutcome::Resolved(None)) => (
+                vec![FormSegment::muted("provider default")],
+                None,
+                String::new(),
+            ),
+            Some(PreviewOutcome::Failed) | None => {
+                let fallback = described_model.and_then(|d| d.effort.default.as_deref());
+                match fallback {
+                    Some(default_effort) => (
+                        vec![FormSegment::muted(default_effort)],
+                        None,
+                        default_effort.to_owned(),
+                    ),
+                    None => (
+                        vec![FormSegment::muted("provider default")],
+                        None,
+                        String::new(),
+                    ),
+                }
+            }
+        }
+    };
+
+    ProjectedEffort {
+        status,
+        baseline,
+        segments,
+        mark,
+        strip_value,
+        needs_preview,
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "formats the single-line narrow-width summary from the projected form rows"
+)]
+fn project_strip(
+    selected: &SelectedNewRow<'_>,
+    profile_model: &str,
+    profile_kind: &str,
+    fields: &ResolvedFields,
+    model_label: &str,
+    effective_provider: &str,
+    switches_provider: bool,
+    effort_status: EffortAuthority,
+    strip_effort_value: &str,
+    where_strip: String,
+    open_text: &str,
+    mode_strip: Option<&str>,
+    supports_fast: bool,
+    also_flag_count: usize,
+    active_field: Option<FormField>,
+) -> String {
+    let (row_model, row_effort, row_mode, row_fast, row_provider) = match selected {
+        SelectedNewRow::Recent { row, display, .. } => (
+            display.model.as_str(),
+            display.effort.as_str(),
+            row.key.mode(),
+            row.key.fast(),
+            display.provider.as_str(),
+        ),
+        SelectedNewRow::Profile(profile) => (
+            profile_model,
+            profile.effort.as_str(),
+            None,
+            None,
+            profile_kind,
+        ),
+    };
+
+    let mut parts = Vec::new();
+    let model_val =
+        if !model_label.is_empty() && switches_provider && !effective_provider.is_empty() {
+            format!("{model_label} → {effective_provider}")
+        } else if !model_label.is_empty() {
+            model_label.to_owned()
+        } else if !effective_provider.is_empty() && (switches_provider || active_field.is_none()) {
+            format!("→ {effective_provider}")
+        } else {
+            String::new()
+        };
+
+    if active_field == Some(FormField::Model) {
+        let shown = if model_val.is_empty() {
+            "provider default"
+        } else {
+            model_val.as_str()
+        };
+        parts.push(format!("[model {shown}]"));
+    } else {
+        let show_model = active_field.is_some()
+            || model_label != row_model
+            || effective_provider != row_provider;
+        if show_model && !model_val.is_empty() {
+            parts.push(model_val);
+        }
+    }
+
+    if effort_status != EffortAuthority::None {
+        if active_field == Some(FormField::Effort) {
+            let shown = if strip_effort_value.is_empty() {
+                "provider default"
+            } else {
+                strip_effort_value
+            };
+            parts.push(format!("[effort {shown}]"));
+        } else if !strip_effort_value.is_empty()
+            && (active_field.is_some() || strip_effort_value != row_effort)
+        {
+            if active_field.is_some() {
+                parts.push(strip_effort_value.to_owned());
+            } else {
+                parts.push(format!("effort {strip_effort_value}"));
+            }
+        }
+    }
+
+    if active_field == Some(FormField::Where) {
+        if where_strip.contains(", ") {
+            parts.push(format!("[{where_strip}]"));
+        } else {
+            parts.push(format!("[where {where_strip}]"));
+        }
+    } else {
+        parts.push(where_strip);
+    }
+
+    if active_field == Some(FormField::Open) {
+        parts.push(format!("[{open_text}]"));
+    } else {
+        parts.push(open_text.to_owned());
+    }
+
+    if active_field == Some(FormField::Mode) {
+        parts.push(format!(
+            "[mode {}]",
+            mode_strip.unwrap_or("profile default")
+        ));
+    } else if let Some(mode_label) = mode_strip
+        && fields.mode != row_mode
+    {
+        parts.push(mode_label.to_owned());
+    }
+
+    if supports_fast {
+        if active_field == Some(FormField::Fast) {
+            let fast_val = match fields.fast {
+                Some(true) => "fast",
+                Some(false) => "no fast",
+                None => "profile default",
+            };
+            parts.push(format!("[fast {fast_val}]"));
+        } else if let Some(fast_on) = fields.fast
+            && fields.fast != row_fast
+        {
+            parts.push(if fast_on { "fast" } else { "no fast" }.to_owned());
+        }
+    }
+
+    if active_field == Some(FormField::Name) {
+        let name_val = fields.name.as_deref().unwrap_or("generated");
+        parts.push(format!("[name {name_val}]"));
+    } else if let Some(name) = fields.name.as_deref() {
+        parts.push(format!("name {name}"));
+    }
+
+    if active_field == Some(FormField::Prompt) {
+        parts.push("[prompt]".to_owned());
+    } else if fields.prompt.is_some() {
+        parts.push("prompt".to_owned());
+    }
+
+    if also_flag_count > 0 {
+        parts.push(format!("+{also_flag_count}"));
+    }
+
+    format!("⇥ {}", parts.join(" · "))
+}
+
 fn project_form_and_strip(
     input: &ResolveInput<'_>,
     profile: &Profile,
@@ -1007,7 +1223,6 @@ fn project_form_and_strip(
     let profile_model = profile.display_model(catalog);
     let profile_kind = profile.brand_key().unwrap_or(&profile.kind);
 
-    // --- 1. Model & provider ---
     let (model_label, model_differs) =
         model_label_and_differs(profile, catalog, fields.model.as_deref(), fields.tier);
     let resolved_provider = resolve_provider_and_fast(
@@ -1046,97 +1261,15 @@ fn project_form_and_strip(
         }
     });
 
-    // --- 2. Effort (round2b §2.3 resolution order) ---
-    let model_is_profiles_own = fields.tier.is_none()
-        && fields.harness.is_none()
-        && (fields.model.is_none()
-            || (!profile.model.is_empty()
-                && fields.model.as_deref().is_some_and(|explicit| {
-                    fold_model_name(catalog, explicit) == fold_model_name(catalog, &profile.model)
-                })));
+    let effort = project_effort(
+        catalog,
+        profile,
+        input.selected.row_key(),
+        fields,
+        described_model.as_ref(),
+        preview_outcome,
+    );
 
-    let effort_status = described_model
-        .as_ref()
-        .map_or(EffortAuthority::Unchecked, |d| d.effort.status);
-
-    let row_key = input.selected.row_key();
-    let baseline_effort = if effort_status == EffortAuthority::None {
-        None
-    } else if let Some(row_eff) = row_key.and_then(|key| key.effort()) {
-        Some(row_eff.to_owned())
-    } else if model_is_profiles_own && !profile.effort.is_empty() {
-        Some(profile.effort.clone())
-    } else {
-        match preview_outcome {
-            Some(PreviewOutcome::Resolved(opt)) => opt.clone(),
-            Some(PreviewOutcome::Failed) | None => None,
-        }
-    };
-
-    let effort_override_mark = |value: &str| {
-        (value != profile.effort).then(|| {
-            if profile.effort.is_empty() {
-                "← default".to_owned()
-            } else {
-                format!("← {}", profile.effort)
-            }
-        })
-    };
-
-    let mut needs_preview = false;
-    let (effort_segs, effort_mark, strip_effort_value) = if effort_status == EffortAuthority::None {
-        (
-            vec![FormSegment::muted("takes no effort")],
-            None,
-            String::new(),
-        )
-    } else if let Some(explicit) = fields.effort.as_deref() {
-        (
-            vec![FormSegment::body(explicit)],
-            effort_override_mark(explicit),
-            explicit.to_owned(),
-        )
-    } else if model_is_profiles_own && !profile.effort.is_empty() {
-        (
-            vec![FormSegment::body(&profile.effort)],
-            None,
-            profile.effort.clone(),
-        )
-    } else {
-        needs_preview = true;
-        match preview_outcome {
-            Some(PreviewOutcome::Resolved(Some(resolved))) => {
-                let mark = (!model_is_profiles_own)
-                    .then(|| effort_override_mark(resolved))
-                    .flatten();
-                (vec![FormSegment::body(resolved)], mark, resolved.clone())
-            }
-            Some(PreviewOutcome::Resolved(None)) => (
-                vec![FormSegment::muted("provider default")],
-                None,
-                String::new(),
-            ),
-            Some(PreviewOutcome::Failed) | None => {
-                let fallback = described_model
-                    .as_ref()
-                    .and_then(|d| d.effort.default.as_deref());
-                match fallback {
-                    Some(default_effort) => (
-                        vec![FormSegment::muted(default_effort)],
-                        None,
-                        default_effort.to_owned(),
-                    ),
-                    None => (
-                        vec![FormSegment::muted("provider default")],
-                        None,
-                        String::new(),
-                    ),
-                }
-            }
-        }
-    };
-
-    // --- 3. Where ---
     let baseline_where = input.opener_place.label.as_str();
     let (where_segs, where_mark, where_strip, launch_place, launch_short_place) = project_where(
         input.setup,
@@ -1145,7 +1278,6 @@ fn project_form_and_strip(
         fields.place.as_ref(),
     );
 
-    // --- 4. Open ---
     let (open_text, open_is_default) = match fields.placement {
         Some(Placement::NewPane) => (
             if fields.bg {
@@ -1161,7 +1293,6 @@ fn project_form_and_strip(
     };
     let open_mark = (!open_is_default).then(|| "← new tab".to_owned());
 
-    // --- 5. Mode ---
     let (mode_segs, mode_mark, mode_strip) = match fields.mode.and_then(mode_display) {
         None => (vec![FormSegment::muted("profile default")], None, None),
         Some(meta) => {
@@ -1174,7 +1305,6 @@ fn project_form_and_strip(
         }
     };
 
-    // --- 6. Fast ---
     let (fast_segs, fast_mark) = if !supports_fast {
         let msg = if !effective_provider.is_empty() && effective_provider != "command" {
             format!("not on {effective_provider}")
@@ -1196,7 +1326,6 @@ fn project_form_and_strip(
         }
     };
 
-    // --- 7. Name ---
     let (name_segs, name_mark) = match fields.name.as_deref() {
         Some(name) => (
             vec![FormSegment::body(name)],
@@ -1205,13 +1334,11 @@ fn project_form_and_strip(
         None => (vec![FormSegment::muted("generated")], None),
     };
 
-    // --- 8. Prompt (never carries a `←` mark) ---
     let prompt_segs = match fields.prompt.as_deref() {
         Some(prompt) => vec![FormSegment::body(prompt)],
         None => vec![FormSegment::muted("none")],
     };
 
-    // --- 9. Also (omitted when empty) ---
     let mut also_tokens: Vec<String> = fields.extras.iter().map(|tok| quote_word(tok)).collect();
     if !fields.passthrough.is_empty() {
         also_tokens.push("--".to_owned());
@@ -1226,206 +1353,71 @@ fn project_form_and_strip(
 
     let mut rows = vec![
         FormRow {
-            label: "model",
+            field: Some(FormField::Model),
             segments: model_segs,
             mark: model_mark,
         },
         FormRow {
-            label: "effort",
-            segments: effort_segs,
-            mark: effort_mark,
+            field: Some(FormField::Effort),
+            segments: effort.segments,
+            mark: effort.mark,
         },
         FormRow {
-            label: "where",
+            field: Some(FormField::Where),
             segments: where_segs,
             mark: where_mark,
         },
         FormRow {
-            label: "open",
+            field: Some(FormField::Open),
             segments: vec![FormSegment::body(open_text)],
             mark: open_mark,
         },
         FormRow {
-            label: "mode",
+            field: Some(FormField::Mode),
             segments: mode_segs,
             mark: mode_mark,
         },
         FormRow {
-            label: "fast",
+            field: Some(FormField::Fast),
             segments: fast_segs,
             mark: fast_mark,
         },
         FormRow {
-            label: "name",
+            field: Some(FormField::Name),
             segments: name_segs,
             mark: name_mark,
         },
         FormRow {
-            label: "prompt",
+            field: Some(FormField::Prompt),
             segments: prompt_segs,
             mark: None,
         },
     ];
     if !also_tokens.is_empty() {
         rows.push(FormRow {
-            label: "also",
+            field: None,
             segments: vec![FormSegment::body(also_tokens.join(" "))],
             mark: None,
         });
     }
 
-    // --- Narrow-width strip (round2 §4.3, §5.9, round2b §2.4, §2.8) ---
-    let (row_model, row_effort, row_mode, row_fast, row_provider) = match input.selected {
-        SelectedNewRow::Recent { row, display, .. } => (
-            display.model.as_str(),
-            display.effort.as_str(),
-            row.key.mode(),
-            row.key.fast(),
-            display.provider.as_str(),
-        ),
-        SelectedNewRow::Profile(profile) => (
-            profile_model.as_ref(),
-            profile.effort.as_str(),
-            None,
-            None,
-            profile_kind,
-        ),
-    };
-
-    let mut strip_parts = Vec::new();
-    let active = input.active_field;
-    if let Some(active_field) = active {
-        let model_val =
-            if !model_label.is_empty() && switches_provider && !effective_provider.is_empty() {
-                format!("{model_label} → {effective_provider}")
-            } else if !model_label.is_empty() {
-                model_label.clone()
-            } else if !effective_provider.is_empty() && switches_provider {
-                format!("→ {effective_provider}")
-            } else {
-                String::new()
-            };
-        if active_field == FormField::Model {
-            let shown = if model_val.is_empty() {
-                "provider default"
-            } else {
-                model_val.as_str()
-            };
-            strip_parts.push(format!("[model {shown}]"));
-        } else if !model_val.is_empty() {
-            strip_parts.push(model_val);
-        }
-
-        if effort_status != EffortAuthority::None {
-            if active_field == FormField::Effort {
-                let shown = if strip_effort_value.is_empty() {
-                    "provider default"
-                } else {
-                    strip_effort_value.as_str()
-                };
-                strip_parts.push(format!("[effort {shown}]"));
-            } else if !strip_effort_value.is_empty() {
-                strip_parts.push(strip_effort_value.clone());
-            }
-        }
-
-        if active_field == FormField::Where {
-            if where_strip.contains(", ") {
-                strip_parts.push(format!("[{where_strip}]"));
-            } else {
-                strip_parts.push(format!("[where {where_strip}]"));
-            }
-        } else {
-            strip_parts.push(where_strip);
-        }
-
-        if active_field == FormField::Open {
-            strip_parts.push(format!("[{open_text}]"));
-        } else {
-            strip_parts.push(open_text.to_owned());
-        }
-
-        if active_field == FormField::Mode {
-            strip_parts.push(format!(
-                "[mode {}]",
-                mode_strip.unwrap_or("profile default")
-            ));
-        } else if let Some(mode_label) = mode_strip
-            && fields.mode != row_mode
-        {
-            strip_parts.push(mode_label.to_owned());
-        }
-
-        if supports_fast {
-            if active_field == FormField::Fast {
-                let fast_val = match fields.fast {
-                    Some(true) => "fast",
-                    Some(false) => "no fast",
-                    None => "profile default",
-                };
-                strip_parts.push(format!("[fast {fast_val}]"));
-            } else if let Some(fast_on) = fields.fast
-                && fields.fast != row_fast
-            {
-                strip_parts.push(if fast_on { "fast" } else { "no fast" }.to_owned());
-            }
-        }
-
-        if active_field == FormField::Name {
-            let name_val = fields.name.as_deref().unwrap_or("generated");
-            strip_parts.push(format!("[name {name_val}]"));
-        } else if let Some(name) = fields.name.as_deref() {
-            strip_parts.push(format!("name {name}"));
-        }
-
-        if active_field == FormField::Prompt {
-            strip_parts.push("[prompt]".to_owned());
-        } else if fields.prompt.is_some() {
-            strip_parts.push("prompt".to_owned());
-        }
-    } else {
-        let model_differs_from_row =
-            model_label != row_model || effective_provider.as_str() != row_provider;
-        if model_differs_from_row {
-            if !model_label.is_empty() && switches_provider && !effective_provider.is_empty() {
-                strip_parts.push(format!("{model_label} → {effective_provider}"));
-            } else if !model_label.is_empty() {
-                strip_parts.push(model_label.clone());
-            } else if !effective_provider.is_empty() {
-                strip_parts.push(format!("→ {effective_provider}"));
-            }
-        }
-        if effort_status != EffortAuthority::None
-            && !strip_effort_value.is_empty()
-            && strip_effort_value != row_effort
-        {
-            strip_parts.push(format!("effort {strip_effort_value}"));
-        }
-        strip_parts.push(where_strip);
-        strip_parts.push(open_text.to_owned());
-        if let Some(mode_label) = mode_strip
-            && fields.mode != row_mode
-        {
-            strip_parts.push(mode_label.to_owned());
-        }
-        if supports_fast
-            && let Some(fast_on) = fields.fast
-            && fields.fast != row_fast
-        {
-            strip_parts.push(if fast_on { "fast" } else { "no fast" }.to_owned());
-        }
-        if let Some(name) = fields.name.as_deref() {
-            strip_parts.push(format!("name {name}"));
-        }
-        if fields.prompt.is_some() {
-            strip_parts.push("prompt".to_owned());
-        }
-    }
-    if also_flag_count > 0 {
-        strip_parts.push(format!("+{also_flag_count}"));
-    }
-
-    let strip = format!("⇥ {}", strip_parts.join(" · "));
+    let strip = project_strip(
+        input.selected,
+        profile_model.as_ref(),
+        profile_kind,
+        fields,
+        &model_label,
+        &effective_provider,
+        switches_provider,
+        effort.status,
+        &effort.strip_value,
+        where_strip,
+        open_text,
+        mode_strip,
+        supports_fast,
+        also_flag_count,
+        input.active_field,
+    );
 
     let launch_summary = LaunchingSummary {
         profile: profile.name.clone(),
@@ -1434,18 +1426,18 @@ fn project_form_and_strip(
         short_place: launch_short_place,
     };
 
-    let effective_effort = (effort_status != EffortAuthority::None
-        && !strip_effort_value.is_empty())
-    .then_some(strip_effort_value);
+    let effective_effort = (effort.status != EffortAuthority::None
+        && !effort.strip_value.is_empty())
+    .then_some(effort.strip_value);
 
     let summary = DraftSummary {
         effective_model_label: model_label,
         described_model,
         effective_provider,
         harness: fields.harness.clone(),
-        effort_status,
+        effort_status: effort.status,
         effective_effort,
-        baseline_effort,
+        baseline_effort: effort.baseline,
         supports_fast,
         fast: fields.fast,
         mode: fields.mode,
@@ -1461,7 +1453,7 @@ fn project_form_and_strip(
     ProjectedForm {
         form: NewFormView { rows },
         strip,
-        needs_preview,
+        needs_preview: effort.needs_preview,
         launch_summary,
         summary,
     }

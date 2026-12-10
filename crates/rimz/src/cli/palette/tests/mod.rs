@@ -18,7 +18,8 @@ use rimz::store::snapshot::{
 
 use super::launch::*;
 use super::model::*;
-use super::new_draft::PreviewResult;
+use super::new_draft::PreviewOutcome;
+use super::picker::FormField;
 use super::score::{
     CardField, MatchClass, ProfileField, RecentField, description_excerpt, fuzzy_match, score_card,
     score_profile, score_recent, score_worktree,
@@ -2038,9 +2039,9 @@ fn launch_loader_keeps_typed_text_blocks_enter_flips_slow_at_150ms_and_selects_f
     let mut state = PaletteState::new(Mode::New, Some(pane(1)), "room");
     let mut loader = LaunchLoader::new();
     let started = Instant::now();
-    loader.start_with(started, &mut state, move || {
+    loader.start_with_env(started, &mut state, move || {
         worker_barrier.wait();
-        LaunchDataState::Ready(Box::new(setup()))
+        (LaunchDataState::Ready(Box::new(setup())), None)
     });
 
     assert_eq!(loader.poll_timeout(EVENT_POLL), LAUNCH_POLL_INTERVAL);
@@ -2073,10 +2074,11 @@ fn launch_loader_keeps_typed_text_blocks_enter_flips_slow_at_150ms_and_selects_f
     // Below 150 ms no loading line flashes; at 150 ms it appears once.
     assert!(!loader.poll(
         started + LAUNCH_LOADING_SLOW_AFTER - Duration::from_millis(1),
-        &mut state
+        &mut state,
+        None,
     ));
     assert_eq!(state.list_message(), None);
-    assert!(loader.poll(started + LAUNCH_LOADING_SLOW_AFTER, &mut state));
+    assert!(loader.poll(started + LAUNCH_LOADING_SLOW_AFTER, &mut state, None));
     assert_eq!(
         state.list_message(),
         Some(ListMessage {
@@ -2086,13 +2088,14 @@ fn launch_loader_keeps_typed_text_blocks_enter_flips_slow_at_150ms_and_selects_f
     );
     assert!(!loader.poll(
         started + LAUNCH_LOADING_SLOW_AFTER + Duration::from_millis(50),
-        &mut state
+        &mut state,
+        None,
     ));
 
     // Release the worker and wait for arrival.
     barrier.wait();
     let deadline = Instant::now() + Duration::from_secs(2);
-    while !loader.poll(Instant::now(), &mut state) {
+    while !loader.poll(Instant::now(), &mut state, None) {
         assert!(Instant::now() < deadline, "launch worker did not deliver");
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -2117,25 +2120,25 @@ fn launch_loader_handles_fast_arrival_no_live_room_and_worker_panic() {
     let mut state = PaletteState::new(Mode::New, Some(pane(1)), "room");
     let mut loader = LaunchLoader::new();
     let started = Instant::now();
-    loader.start_with(started, &mut state, || {
-        LaunchDataState::Ready(Box::new(setup()))
+    loader.start_with_env(started, &mut state, || {
+        (LaunchDataState::Ready(Box::new(setup())), None)
     });
     let deadline = Instant::now() + Duration::from_secs(2);
-    while !loader.poll(started + Duration::from_millis(10), &mut state) {
+    while !loader.poll(started + Duration::from_millis(10), &mut state, None) {
         assert!(Instant::now() < deadline, "fast launch worker did not land");
         std::thread::sleep(Duration::from_millis(2));
     }
     assert_eq!(labels(&state), ["coder", "reviewer"]);
-    assert!(!loader.poll(started + Duration::from_secs(1), &mut state));
+    assert!(!loader.poll(started + Duration::from_secs(1), &mut state, None));
 
     // NoLiveRoom lands in the list area with warn tone.
     let mut no_room = PaletteState::new(Mode::New, None, "room");
     let mut no_room_loader = LaunchLoader::new();
-    no_room_loader.start_with(Instant::now(), &mut no_room, || {
-        LaunchDataState::NoLiveRoom("no live room".to_owned())
+    no_room_loader.start_with_env(Instant::now(), &mut no_room, || {
+        (LaunchDataState::NoLiveRoom("no live room".to_owned()), None)
     });
     let deadline = Instant::now() + Duration::from_secs(2);
-    while !no_room_loader.poll(Instant::now(), &mut no_room) {
+    while !no_room_loader.poll(Instant::now(), &mut no_room, None) {
         assert!(Instant::now() < deadline, "no-room worker did not land");
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -2151,11 +2154,11 @@ fn launch_loader_handles_fast_arrival_no_live_room_and_worker_panic() {
     // A worker panic becomes a ConfigError instead of stalling or crashing the palette.
     let mut panicked = PaletteState::new(Mode::New, None, "room");
     let mut panic_loader = LaunchLoader::new();
-    panic_loader.start_with(Instant::now(), &mut panicked, || {
+    panic_loader.start_with_env(Instant::now(), &mut panicked, || {
         panic!("simulated worker failure")
     });
     let deadline = Instant::now() + Duration::from_secs(2);
-    while !panic_loader.poll(Instant::now(), &mut panicked) {
+    while !panic_loader.poll(Instant::now(), &mut panicked, None) {
         assert!(Instant::now() < deadline, "panicking worker did not settle");
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -2396,7 +2399,7 @@ fn navigating_footer_puts_esc_consequence_first_across_populated_and_empty_state
         footer_row(&mut cards_state, 100, 30)
     );
 
-    // New-mode navigating puts `esc close  ⏎ launch  ⇥ options  / type  j k move` (round2b §2.10).
+    // New-mode navigating puts `esc close  ⏎ launch  ⇥ options  / type  j k move`.
     let mut new_state = launch_state(setup(), None);
     new_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
     assert!(
@@ -3067,7 +3070,7 @@ fn recents_fold_alias_spellings_skip_shared_aliases_and_ctrl_x_forgets_all_membe
         after.recents
     );
 
-    // 2. Shared alias across two catalog entries must not fold (round2b §4).
+    // 2. Shared alias across two catalog entries must not fold.
     let dir = tempfile::tempdir().unwrap();
     let paths = rimz::RuntimePaths::under(
         rimz::ids::WorkspaceId::from_project_root(dir.path()),
@@ -3283,7 +3286,7 @@ fn new_query_filters_only_first_bare_word_ranks_exact_profile_and_selects_first_
         "filtering must include matches beyond the top 5"
     );
 
-    // Exact profile name rule (round2 §6.1.9): `coder` ranks `coder` above `coder-slim` in BOTH
+    // Exact profile name rule: `coder` ranks `coder` above `coder-slim` in BOTH
     // RECENT (even though `coder-slim` has higher frecency) and PROFILES.
     state.set_query("+coder".to_owned());
     let entries = state.entries();
@@ -3998,7 +4001,7 @@ fn effort_preview_runs_off_draw_path_at_most_one_in_flight_and_latest_wins() {
         max_w.fetch_max(now, Ordering::SeqCst);
         let call_num = {
             let mut seen = seen_w.lock().unwrap();
-            seen.push(req.key.clone());
+            seen.push(req.query.clone());
             seen.len()
         };
         if call_num == 1 {
@@ -4009,11 +4012,7 @@ fn effort_preview_runs_off_draw_path_at_most_one_in_flight_and_latest_wins() {
                 .recv_timeout(Duration::from_secs(5));
         }
         in_flight_w.fetch_sub(1, Ordering::SeqCst);
-        super::new_draft::PreviewResult {
-            key: req.key.clone(),
-            effort: Some("medium".to_owned()),
-            ok: true,
-        }
+        PreviewOutcome::Resolved(Some("medium".to_owned()))
     });
 
     worker.request(first_req);
@@ -4022,14 +4021,13 @@ fn effort_preview_runs_off_draw_path_at_most_one_in_flight_and_latest_wins() {
         .expect("worker enters first preview call");
 
     // Submit three newer drafts while call 1 is blocked; drafts 2 and 3 must be dropped.
-    for key in [
+    for query in [
         "rimz agents launch brainstormer --model carbon",
         "rimz agents launch brainstormer --model astra",
         "rimz agents launch brainstormer --model fable",
     ] {
         worker.request(super::new_draft::PreviewRequest {
-            key: key.to_owned(),
-            query: key.to_owned(),
+            query: query.to_owned(),
         });
     }
     release_tx.send(()).unwrap();
@@ -4133,7 +4131,7 @@ fn form_values_drop_mark_first_and_wrap_at_most_three_lines_with_ellipsis() {
 
 #[test]
 fn footer_narrow_cut_keeps_command_verb_and_cuts_end_of_target() {
-    // 32x8 Commands target (P7): keep `$ rimz agents restart`, cut end of `@level-kernel#main`,
+    // 32x8 Commands target: keep `$ rimz agents restart`, cut end of `@level-kernel#main`,
     // and protect `⏎ run` at the 24-column command floor.
     let (cmd, hints, pad) = ui::fit_footer(
         "$ rimz agents restart @level-kernel#main",
@@ -5627,7 +5625,7 @@ fn repeat_launch_selects_matching_row_when_data_lands() {
         .form
         .rows
         .iter()
-        .find(|row| row.label == "model")
+        .find(|row| row.field == Some(FormField::Model))
         .expect("model row");
     let model_text: String = model_row.segments.iter().map(|s| s.text.as_str()).collect();
     assert_eq!(model_text, "opus");
@@ -5763,7 +5761,7 @@ fn dashed_worktree_name_matches_existing_tree_across_form_and_picker() {
         .form
         .rows
         .iter()
-        .find(|row| row.label == "where")
+        .find(|row| row.field == Some(FormField::Where))
         .expect("where row");
     let where_text: String = where_row.segments.iter().map(|s| s.text.as_str()).collect();
     assert!(
@@ -5818,15 +5816,11 @@ fn effort_pick_writes_flag_until_preview_baseline_is_known() {
     // Failed preview: same — baseline is unknown, so picking `high` writes `--effort high`.
     let mut failed = picker_test_state(opener.clone(), FoldedHistory::default());
     press_text(&mut failed, "brain --model neon");
-    let key = failed
+    let query = failed
         .preview_request_needed()
         .expect("switched model requests preview")
-        .key;
-    failed.apply_preview_result(PreviewResult {
-        key,
-        effort: None,
-        ok: false,
-    });
+        .query;
+    failed.apply_preview_result(query, PreviewOutcome::Failed);
     failed.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     failed.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     failed.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
@@ -5836,15 +5830,11 @@ fn effort_pick_writes_flag_until_preview_baseline_is_known() {
     // `--effort`.
     let mut resolved = picker_test_state(opener, FoldedHistory::default());
     press_text(&mut resolved, "brain --model neon");
-    let key = resolved
+    let query = resolved
         .preview_request_needed()
         .expect("switched model requests preview")
-        .key;
-    resolved.apply_preview_result(PreviewResult {
-        key,
-        effort: Some("high".to_owned()),
-        ok: true,
-    });
+        .query;
+    resolved.apply_preview_result(query, PreviewOutcome::Resolved(Some("high".to_owned())));
     resolved.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     resolved.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     let resolved_buf =
@@ -5882,18 +5872,17 @@ fn empty_profile_effort_requests_preview_on_own_model() {
         .expect("empty profile effort must request preview");
     assert_eq!(req.query, "rimz agents launch tier-senior");
 
-    state.apply_preview_result(PreviewResult {
-        key: req.key,
-        effort: Some("medium".to_owned()),
-        ok: true,
-    });
+    state.apply_preview_result(
+        req.query,
+        PreviewOutcome::Resolved(Some("medium".to_owned())),
+    );
     let entries = state.entries();
     let draft = state.resolve_new_draft(&entries).expect("ready draft");
     let effort_row = draft
         .form
         .rows
         .iter()
-        .find(|row| row.label == "effort")
+        .find(|row| row.field == Some(FormField::Effort))
         .expect("effort row");
     let effort_text: String = effort_row
         .segments

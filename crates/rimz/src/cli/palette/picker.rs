@@ -22,8 +22,8 @@ use super::score::{
     ModelField, OptionField, WhereField, fuzzy_match, score_model, score_option, score_where,
 };
 
-/// Single switch for Shift-Tab (`BackTab`) binding and `⇧⇥` hints (round2 [G13]). Flipping this
-/// removes the binding and hints in one edit if a live mux probe fails.
+/// Single switch for Shift-Tab (`BackTab`) binding and `⇧⇥` hints. Flipping this removes the
+/// binding and hints in one edit if a live mux probe fails.
 pub(super) const ENABLE_SHIFT_TAB: bool = true;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,8 +106,6 @@ pub(super) struct ActiveField {
     pub(super) selected: usize,
     /// Vertical scroll offset inside the picker list.
     pub(super) scroll: usize,
-    /// Horizontal scroll offset for `text` in the breadcrumb input line.
-    pub(super) input_scroll: usize,
     /// List `InputMode` to restore when `Enter` or empty-filter `Backspace` closes the field.
     pub(super) return_input_mode: InputMode,
     /// Whether the user moved selection or typed a filter since opening this picker.

@@ -63,9 +63,7 @@ enum LaunchLoader {
         started: Instant,
         rx: mpsc::Receiver<(LaunchDataState, Option<Arc<PreviewEnv>>)>,
     },
-    Done {
-        preview_env: Option<Arc<PreviewEnv>>,
-    },
+    Done,
 }
 
 impl LaunchLoader {
@@ -92,16 +90,6 @@ impl LaunchLoader {
         });
     }
 
-    #[cfg(test)]
-    fn start_with(
-        &mut self,
-        started: Instant,
-        state: &mut PaletteState,
-        work: impl FnOnce() -> LaunchDataState + Send + 'static,
-    ) {
-        self.start_with_env(started, state, move || (work(), None));
-    }
-
     fn start_with_env(
         &mut self,
         started: Instant,
@@ -116,7 +104,7 @@ impl LaunchLoader {
             }) {
             Ok(_) => *self = Self::Pending { started, rx },
             Err(error) => {
-                *self = Self::Done { preview_env: None };
+                *self = Self::Done;
                 state.set_launch_state(LaunchDataState::ConfigError(format!(
                     "loading machine config: {error}"
                 )));
@@ -124,18 +112,26 @@ impl LaunchLoader {
         }
     }
 
-    fn poll(&mut self, now: Instant, state: &mut PaletteState) -> bool {
+    fn poll(
+        &mut self,
+        now: Instant,
+        state: &mut PaletteState,
+        preview: Option<&mut PreviewWorker>,
+    ) -> bool {
         let Self::Pending { started, rx } = self else {
             return false;
         };
         match rx.try_recv() {
             Ok((data, preview_env)) => {
-                *self = Self::Done { preview_env };
+                *self = Self::Done;
+                if let (Some(env), Some(worker)) = (preview_env, preview) {
+                    worker.set_env(env);
+                }
                 state.set_launch_state(data);
                 true
             }
             Err(TryRecvError::Disconnected) => {
-                *self = Self::Done { preview_env: None };
+                *self = Self::Done;
                 state.set_launch_state(LaunchDataState::ConfigError(
                     "loading machine config: launch loader stopped unexpectedly".to_owned(),
                 ));
@@ -151,17 +147,10 @@ impl LaunchLoader {
         }
     }
 
-    fn take_preview_env(&mut self) -> Option<Arc<PreviewEnv>> {
-        match self {
-            Self::Done { preview_env } => preview_env.take(),
-            Self::Idle | Self::Pending { .. } => None,
-        }
-    }
-
     fn poll_timeout(&self, default: Duration) -> Duration {
         match self {
             Self::Pending { .. } => default.min(LAUNCH_POLL_INTERVAL),
-            Self::Idle | Self::Done { .. } => default,
+            Self::Idle | Self::Done => default,
         }
     }
 }
@@ -510,10 +499,7 @@ fn run_terminal(
                 &mut state,
             );
         }
-        launch_loader.poll(Instant::now(), &mut state);
-        if let Some(env) = launch_loader.take_preview_env() {
-            preview_worker.set_env(env);
-        }
+        launch_loader.poll(Instant::now(), &mut state, Some(&mut preview_worker));
         preview_worker.poll(&mut state);
         if !defer_first_refresh && Instant::now() >= next_refresh {
             if let Some(snapshot) = refresh(&mut state, &mut reader, ctx) {
@@ -533,11 +519,7 @@ fn run_terminal(
                 preview_worker.set_snapshot(Some(snapshot));
             }
             next_refresh = Instant::now() + REFRESH_INTERVAL;
-            let loaded = launch_loader.poll(Instant::now(), &mut state);
-            if let Some(env) = launch_loader.take_preview_env() {
-                preview_worker.set_env(env);
-            }
-            if loaded {
+            if launch_loader.poll(Instant::now(), &mut state, Some(&mut preview_worker)) {
                 continue;
             }
         }

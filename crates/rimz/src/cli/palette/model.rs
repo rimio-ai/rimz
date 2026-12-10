@@ -26,7 +26,7 @@ use super::launch::{
 #[cfg(test)]
 use super::new_draft::PreviewRequest;
 use super::new_draft::{
-    DraftBlock, DraftParser, LaunchingSummary, NewDraftView, PreviewOutcome, PreviewResult,
+    DraftBlock, DraftParser, DraftSummary, LaunchingSummary, NewDraftView, PreviewOutcome,
     ResolveInput, resolve_new_draft,
 };
 use super::picker::{
@@ -988,7 +988,7 @@ impl PaletteState {
     }
 
     /// Seeds `-w --from-trunk` with the cursor placed ahead of the flags (`+ █ -w --from-trunk`),
-    /// so typing a profile filter inserts in front of them (round2 §9).
+    /// so typing a profile filter inserts in front of them.
     pub(super) fn seed_new_worktree(&mut self) {
         self.query = "+ -w --from-trunk".to_owned();
         self.cursor = 1;
@@ -1006,13 +1006,8 @@ impl PaletteState {
             .and_then(|draft| draft.preview_needed)
     }
 
-    pub(super) fn apply_preview_result(&mut self, result: PreviewResult) -> bool {
-        let outcome = if result.ok {
-            PreviewOutcome::Resolved(result.effort)
-        } else {
-            PreviewOutcome::Failed
-        };
-        self.preview_results.insert(result.key, outcome.clone()) != Some(outcome)
+    pub(super) fn apply_preview_result(&mut self, query: String, outcome: PreviewOutcome) -> bool {
+        self.preview_results.insert(query, outcome.clone()) != Some(outcome)
     }
 
     pub(super) fn set_launch_state(&mut self, launch: LaunchDataState) {
@@ -1159,6 +1154,25 @@ impl PaletteState {
         }))
     }
 
+    fn with_picker_context<R>(
+        &self,
+        entries: &[Entry],
+        summary: &DraftSummary,
+        f: impl FnOnce(&PickerContext<'_>) -> R,
+    ) -> Option<R> {
+        let setup = self.launch.ready()?;
+        let selected = self.selected_new_row(entries)?;
+        let opener_place = self.opener_place_option()?;
+        let ctx = PickerContext {
+            setup,
+            selected_row: &selected,
+            summary,
+            opener_place: &opener_place,
+            cards: &self.cards,
+        };
+        Some(f(&ctx))
+    }
+
     pub(super) fn resolve_new_draft_and_picker(
         &self,
         entries: &[Entry],
@@ -1169,45 +1183,34 @@ impl PaletteState {
         let Some(active) = self.field.as_ref() else {
             return (Some(base), None);
         };
-        let Some(setup) = self.launch.ready() else {
+        let Some(resolved) = self.with_picker_context(entries, &base.summary, |ctx| {
+            let picker = build_picker_view(ctx, active);
+            let raw = self.query.strip_prefix('+').unwrap_or("");
+            let preview_raw = if active.kind.is_text() {
+                apply_text_field_to_query(raw, active.kind, &active.text)
+            } else if let Some(choice) = picker.selected_choice() {
+                apply_choice_to_query(raw, ctx, choice).0
+            } else {
+                raw.to_owned()
+            };
+            let (_, preview_rest) = split_new_query(&preview_raw);
+            let mut preview = resolve_new_draft(&ResolveInput {
+                setup: ctx.setup,
+                selected: ctx.selected_row,
+                opener_place: ctx.opener_place,
+                rest: preview_rest,
+                preview_cache: &self.preview_results,
+                parser: self.draft_parser.as_ref(),
+                active_field: Some(active.kind),
+            });
+            if !active.kind.is_text() && picker.selectable_count() == 0 {
+                preview.footer.enabled = false;
+            }
+            (preview, picker)
+        }) else {
             return (Some(base), None);
         };
-        let Some(selected) = self.selected_new_row(entries) else {
-            return (Some(base), None);
-        };
-        let Some(opener_place) = self.opener_place_option() else {
-            return (Some(base), None);
-        };
-        let ctx = PickerContext {
-            setup,
-            selected_row: &selected,
-            summary: &base.summary,
-            opener_place: &opener_place,
-            cards: &self.cards,
-        };
-        let picker = build_picker_view(&ctx, active);
-        let raw = self.query.strip_prefix('+').unwrap_or("");
-        let preview_raw = if active.kind.is_text() {
-            apply_text_field_to_query(raw, active.kind, &active.text)
-        } else if let Some(choice) = picker.selected_choice() {
-            apply_choice_to_query(raw, &ctx, choice).0
-        } else {
-            raw.to_owned()
-        };
-        let (_, preview_rest) = split_new_query(&preview_raw);
-        let mut preview = resolve_new_draft(&ResolveInput {
-            setup,
-            selected: &selected,
-            opener_place: &opener_place,
-            rest: preview_rest,
-            preview_cache: &self.preview_results,
-            parser: self.draft_parser.as_ref(),
-            active_field: Some(active.kind),
-        });
-        if !active.kind.is_text() && picker.selectable_count() == 0 {
-            preview.footer.enabled = false;
-        }
-        (Some(preview), Some(picker))
+        (Some(resolved.0), Some(resolved.1))
     }
 
     pub(super) fn resolve_new_draft(&self, entries: &[Entry]) -> Option<NewDraftView> {
@@ -1256,11 +1259,7 @@ impl PaletteState {
         }
     }
 
-    pub(super) fn is_selected_pinned_with_draft(
-        &self,
-        entries: &[Entry],
-        draft: Option<&NewDraftView>,
-    ) -> bool {
+    pub(super) fn is_selected_pinned_with_draft(&self, draft: Option<&NewDraftView>) -> bool {
         let Some(setup) = self.launch.ready() else {
             return false;
         };
@@ -1270,7 +1269,6 @@ impl PaletteState {
         let Some(profile) = setup.profile(pin_key.profile()) else {
             return false;
         };
-        let _ = entries;
         setup.history.pins.iter().any(|pin| {
             pin.key == *pin_key
                 || canonicalize_pin_key(&pin.key, profile, &setup.catalog) == *pin_key
@@ -1280,7 +1278,7 @@ impl PaletteState {
     #[cfg(test)]
     pub(super) fn is_selected_pinned(&self, entries: &[Entry]) -> bool {
         let draft = self.resolve_new_draft(entries);
-        self.is_selected_pinned_with_draft(entries, draft.as_ref())
+        self.is_selected_pinned_with_draft(draft.as_ref())
     }
 
     pub(super) fn is_direct_esc_close(&self) -> bool {
@@ -1426,28 +1424,16 @@ impl PaletteState {
             text: initial_text,
             selected: 0,
             scroll: 0,
-            input_scroll: 0,
             return_input_mode,
             touched: false,
         };
         if !kind.is_text()
-            && let (Some(setup), Some(selected), Some(opener_place)) = (
-                self.launch.ready(),
-                self.selected_new_row(&entries),
-                self.opener_place_option(),
-            )
+            && let Some(Some(checked_idx)) =
+                self.with_picker_context(&entries, &base.summary, |ctx| {
+                    build_picker_view(ctx, &active).checked_index
+                })
         {
-            let ctx = PickerContext {
-                setup,
-                selected_row: &selected,
-                summary: &base.summary,
-                opener_place: &opener_place,
-                cards: &self.cards,
-            };
-            let view = build_picker_view(&ctx, &active);
-            if let Some(checked_idx) = view.checked_index {
-                active.selected = checked_idx;
-            }
+            active.selected = checked_idx;
         }
         self.input_mode = if kind.is_text() {
             InputMode::Typing
@@ -1481,28 +1467,16 @@ impl PaletteState {
         let Some(base) = self.resolve_committed_new_draft(&entries) else {
             return false;
         };
-        let Some(setup) = self.launch.ready() else {
-            return false;
-        };
-        let Some(selected) = self.selected_new_row(&entries) else {
-            return false;
-        };
-        let Some(opener_place) = self.opener_place_option() else {
-            return false;
-        };
-        let ctx = PickerContext {
-            setup,
-            selected_row: &selected,
-            summary: &base.summary,
-            opener_place: &opener_place,
-            cards: &self.cards,
-        };
-        let view = build_picker_view(&ctx, &active);
-        let Some(choice) = view.selected_choice() else {
-            return false;
-        };
         let raw = self.query.strip_prefix('+').unwrap_or("");
-        let (updated_raw, removal_notice) = apply_choice_to_query(raw, &ctx, choice);
+        let Some(Some((updated_raw, removal_notice))) =
+            self.with_picker_context(&entries, &base.summary, |ctx| {
+                let view = build_picker_view(ctx, &active);
+                let choice = view.selected_choice()?;
+                Some(apply_choice_to_query(raw, ctx, choice))
+            })
+        else {
+            return false;
+        };
         self.commit_raw_query(updated_raw, removal_notice);
         true
     }
@@ -1622,7 +1596,6 @@ impl PaletteState {
                 (KeyCode::Backspace, _) => {
                     if let Some(active) = self.field.as_mut() {
                         active.text.pop();
-                        active.input_scroll = 0;
                     }
                     self.notice = None;
                     KeyOutcome::Continue
@@ -1630,7 +1603,6 @@ impl PaletteState {
                 (KeyCode::Char('u'), mods) if mods.contains(KeyModifiers::CONTROL) => {
                     if let Some(active) = self.field.as_mut() {
                         active.text.clear();
-                        active.input_scroll = 0;
                     }
                     self.notice = None;
                     KeyOutcome::Continue
@@ -1640,7 +1612,6 @@ impl PaletteState {
                 {
                     if let Some(active) = self.field.as_mut() {
                         active.text.push(ch);
-                        active.input_scroll = 0;
                     }
                     self.notice = None;
                     KeyOutcome::Continue
@@ -1701,7 +1672,6 @@ impl PaletteState {
                         active.text.pop();
                         active.selected = 0;
                         active.scroll = 0;
-                        active.input_scroll = 0;
                     }
                     self.notice = None;
                 }
@@ -1713,7 +1683,6 @@ impl PaletteState {
                     active.text.clear();
                     active.selected = 0;
                     active.scroll = 0;
-                    active.input_scroll = 0;
                 }
                 self.notice = None;
                 KeyOutcome::Continue
@@ -1758,7 +1727,6 @@ impl PaletteState {
                     active.text.push(ch);
                     active.selected = 0;
                     active.scroll = 0;
-                    active.input_scroll = 0;
                     active.touched = true;
                 }
                 self.notice = None;
@@ -2173,23 +2141,7 @@ impl PaletteState {
     /// Clamps `input_scroll` (character index into `editable_text`) so the cursor at the end stays
     /// visible within `avail_width` display columns (including the leading `…` when scrolled).
     pub(super) fn clamp_input_scroll(&mut self, editable_text: &str, avail_width: usize) {
-        if UnicodeWidthStr::width(editable_text) <= avail_width {
-            self.input_scroll = 0;
-            return;
-        }
-        let suffix_budget = avail_width.saturating_sub(1);
-        let chars: Vec<char> = editable_text.chars().collect();
-        let mut width = 0usize;
-        let mut start = chars.len();
-        for (index, &ch) in chars.iter().enumerate().rev() {
-            let ch_w = UnicodeWidthChar::width(ch).unwrap_or(0);
-            if width + ch_w > suffix_budget {
-                break;
-            }
-            width += ch_w;
-            start = index;
-        }
-        self.input_scroll = start;
+        self.input_scroll = Self::clamp_scroll_for_text(editable_text, avail_width);
     }
 
     pub(super) fn footer_display_with_draft(
@@ -2338,77 +2290,69 @@ impl PaletteState {
         };
         let (filter, _rest) = split_new_query(raw_query);
 
+        let recent_entry = |row_ref: NewRowRef,
+                            row: &RecentRow,
+                            profile: &Profile,
+                            display: RecentDisplay,
+                            highlight: Option<MatchHighlight>| Entry {
+            id: recent_entry_id(&row.key),
+            label: display.combo_text(&profile.name),
+            meta: display.provider.clone(),
+            #[cfg(test)]
+            detail: profile.description.clone(),
+            kind: display.brand_key.clone(),
+            group: None,
+            new_row: Some(row_ref),
+            recent_display: Some(display),
+            highlight,
+            action: None,
+        };
+        let profile_entry =
+            |idx: usize, profile: &Profile, highlight: Option<MatchHighlight>| Entry {
+                id: format!("profile:{}", profile.name),
+                label: profile.name.clone(),
+                meta: profile.display_model(&setup.catalog).into_owned(),
+                #[cfg(test)]
+                detail: profile.description.clone(),
+                kind: (!profile.kind.is_empty()).then(|| profile.kind.clone()),
+                group: None,
+                new_row: Some(NewRowRef::Profile(idx)),
+                recent_display: None,
+                highlight,
+                action: None,
+            };
+
         let mut entries = Vec::new();
-
-        if filter.is_empty() {
-            for (idx, row) in setup.history.pins.iter().enumerate() {
-                let Some(profile) = setup.profile(row.key.profile()) else {
-                    continue;
-                };
-                let display = recent_display(&row.key, profile, &setup.catalog);
-                entries.push(Entry {
-                    id: recent_entry_id(&row.key),
-                    label: display.combo_text(&profile.name),
-                    meta: display.provider.clone(),
-                    #[cfg(test)]
-                    detail: profile.description.clone(),
-                    kind: display.brand_key.clone(),
-                    group: None,
-                    new_row: Some(NewRowRef::Pin(idx)),
-                    recent_display: Some(display),
-                    highlight: None,
-                    action: None,
-                });
-            }
-            for (idx, row) in setup
-                .history
-                .recents
-                .iter()
-                .enumerate()
-                .take(UNFILTERED_RECENT_LIMIT)
-            {
-                let Some(profile) = setup.profile(row.key.profile()) else {
-                    continue;
-                };
-                let display = recent_display(&row.key, profile, &setup.catalog);
-                entries.push(Entry {
-                    id: recent_entry_id(&row.key),
-                    label: display.combo_text(&profile.name),
-                    meta: display.provider.clone(),
-                    #[cfg(test)]
-                    detail: profile.description.clone(),
-                    kind: display.brand_key.clone(),
-                    group: None,
-                    new_row: Some(NewRowRef::Recent(idx)),
-                    recent_display: Some(display),
-                    highlight: None,
-                    action: None,
-                });
-            }
-            for (idx, profile) in setup.profiles.iter().enumerate() {
-                entries.push(Entry {
-                    id: format!("profile:{}", profile.name),
-                    label: profile.name.clone(),
-                    meta: profile.display_model(&setup.catalog).into_owned(),
-                    #[cfg(test)]
-                    detail: profile.description.clone(),
-                    kind: (!profile.kind.is_empty()).then(|| profile.kind.clone()),
-                    group: None,
-                    new_row: Some(NewRowRef::Profile(idx)),
-                    recent_display: None,
-                    highlight: None,
-                    action: None,
-                });
-            }
-            return entries;
-        }
-
-        let mut scored_recents = setup
+        let all_recents = setup
             .history
             .pins
             .iter()
             .enumerate()
-            .map(|(idx, row)| (NewRowRef::Pin(idx), row))
+            .map(|(idx, row)| (NewRowRef::Pin(idx), row));
+
+        if filter.is_empty() {
+            for (row_ref, row) in all_recents.chain(
+                setup
+                    .history
+                    .recents
+                    .iter()
+                    .enumerate()
+                    .take(UNFILTERED_RECENT_LIMIT)
+                    .map(|(idx, row)| (NewRowRef::Recent(idx), row)),
+            ) {
+                let Some(profile) = setup.profile(row.key.profile()) else {
+                    continue;
+                };
+                let display = recent_display(&row.key, profile, &setup.catalog);
+                entries.push(recent_entry(row_ref, row, profile, display, None));
+            }
+            for (idx, profile) in setup.profiles.iter().enumerate() {
+                entries.push(profile_entry(idx, profile, None));
+            }
+            return entries;
+        }
+
+        let mut scored_recents = all_recents
             .chain(
                 setup
                     .history
@@ -2427,20 +2371,10 @@ impl PaletteState {
                     MatchField::Recent(matched.field),
                     matched.matched.indices,
                 );
-                let entry = Entry {
-                    id: recent_entry_id(&row.key),
-                    label: display.combo_text(&profile.name),
-                    meta: display.provider.clone(),
-                    #[cfg(test)]
-                    detail: profile.description.clone(),
-                    kind: display.brand_key.clone(),
-                    group: None,
-                    new_row: Some(row_ref),
-                    recent_display: Some(display),
-                    highlight,
-                    action: None,
-                };
-                Some((rank, entry))
+                Some((
+                    rank,
+                    recent_entry(row_ref, row, profile, display, highlight),
+                ))
             })
             .collect::<Vec<_>>();
         scored_recents.sort_by_key(|(rank, _)| Reverse(*rank));
@@ -2458,20 +2392,7 @@ impl PaletteState {
                     MatchField::Profile(matched.field),
                     matched.matched.indices,
                 );
-                let entry = Entry {
-                    id: format!("profile:{}", profile.name),
-                    label: profile.name.clone(),
-                    meta: profile.display_model(&setup.catalog).into_owned(),
-                    #[cfg(test)]
-                    detail: profile.description.clone(),
-                    kind: (!profile.kind.is_empty()).then(|| profile.kind.clone()),
-                    group: None,
-                    new_row: Some(NewRowRef::Profile(idx)),
-                    recent_display: None,
-                    highlight,
-                    action: None,
-                };
-                Some((rank, entry))
+                Some((rank, profile_entry(idx, profile, highlight)))
             })
             .collect::<Vec<_>>();
         scored_profiles.sort_by_key(|(rank, _)| Reverse(*rank));

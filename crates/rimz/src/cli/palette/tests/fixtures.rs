@@ -510,10 +510,10 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_new_picker_open,
     },
     PaletteFixture {
-        name: "new.picker-open-no-opener",
+        name: "new.picker-open-no-pane",
         sizes: &[FixtureSize::S],
         isolated_home: false,
-        build: build_new_picker_open_no_opener,
+        build: build_new_picker_open_no_pane,
     },
     PaletteFixture {
         name: "new.picker-mode",
@@ -546,10 +546,10 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_new_also,
     },
     PaletteFixture {
-        name: "new.new-pane-no-opener",
+        name: "new.new-pane-refused",
         sizes: &[FixtureSize::S],
         isolated_home: false,
-        build: build_new_new_pane_no_opener,
+        build: build_new_new_pane_refused,
     },
     PaletteFixture {
         name: "new.seed-new-worktree",
@@ -2097,7 +2097,7 @@ fn build_new_picker_open() -> PaletteState {
     state
 }
 
-fn build_new_picker_open_no_opener() -> PaletteState {
+fn build_new_picker_open_no_pane() -> PaletteState {
     let mut state = ready_new_with_opener(None);
     type_chars(&mut state, "brain");
     for _ in 0..4 {
@@ -2153,7 +2153,7 @@ fn build_new_also() -> PaletteState {
     state
 }
 
-fn build_new_new_pane_no_opener() -> PaletteState {
+fn build_new_new_pane_refused() -> PaletteState {
     let mut state =
         PaletteState::new(Mode::New, None, SESSION).with_launch(places8(FoldedHistory::default()));
     state.refresh(room16(), true);
