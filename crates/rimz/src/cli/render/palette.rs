@@ -1,4 +1,7 @@
 //! Theme-resolved styles for human CLI output.
+//!
+//! `accent`, `cool`, and `meta` are categorical hues that mark a kind of value; only `muted`
+//! and `faint` recede. The slot table in `docs/guide/theme.md` says what each slot colors.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
