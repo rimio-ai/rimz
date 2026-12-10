@@ -96,8 +96,12 @@ pub(super) struct References {
 pub(super) fn read_index(index_path: &Path) -> Result<Index> {
     let bytes = fs::read(index_path)
         .with_context(|| format!("reading SCIP index {}", index_path.display()))?;
-    Index::parse_from_bytes(&bytes)
-        .with_context(|| format!("parsing SCIP index {}", index_path.display()))
+    Index::parse_from_bytes(&bytes).with_context(|| {
+        format!(
+            "parsing SCIP index {} (delete the cached index and rerun Atlas to regenerate it)",
+            index_path.display()
+        )
+    })
 }
 
 impl References {
@@ -589,5 +593,19 @@ mod tests {
             ..scip::types::SingleLineRange::default()
         });
         assert_eq!(occurrence_line(&occurrence), Some(7));
+    }
+
+    #[test]
+    fn corrupt_scip_index_error_tells_operator_to_delete_and_rerun() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index-corrupt.scip");
+        fs::write(&path, b"\xff\xffnot-a-valid-protobuf").unwrap();
+
+        let err = read_index(&path).unwrap_err().to_string();
+
+        assert!(err.contains(&path.display().to_string()), "{err}");
+        assert!(err.contains("delete"), "{err}");
+        assert!(err.contains("rerun"), "{err}");
+        assert!(path.is_file(), "corrupt index must not be auto-deleted");
     }
 }

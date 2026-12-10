@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
@@ -10,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{files, runner};
 
-use super::sources::{self, Source};
+use super::sources::{self, Manifest, Source};
 
 const CACHE_DIRECTORY: &str = "atlas";
 const CACHE_PREFIX: &str = "index-";
@@ -20,8 +22,9 @@ const RUST_PANIC_EXIT_CODE: i32 = 101;
 
 /// Returns the SCIP index for the exact working-tree snapshot in `sources`.
 ///
-/// The cache key includes the lockfile because rust-analyzer indexes resolved
-/// dependency versions as part of the workspace model.
+/// The cache key covers every discovered Rust source, workspace `Cargo.toml`
+/// manifests, `Cargo.lock`, and the `rust-analyzer --version` string because
+/// rust-analyzer's workspace model and SCIP output depend on all four.
 pub(super) fn ensure(root: &Path, sources: &[Source]) -> Result<PathBuf> {
     let target_dir = files::target_dir(root);
     ensure_with(root, &target_dir, sources, "rust-analyzer")
@@ -37,7 +40,9 @@ fn ensure_with(
     let lockfile = root.join("Cargo.lock");
     let lockfile_bytes = fs::read(&lockfile)
         .with_context(|| format!("reading {} for atlas index key", lockfile.display()))?;
-    let key = cache_key(sources, &lockfile_bytes);
+    let manifests = sources::working_tree_manifests(root, target_dir)?;
+    let version = rust_analyzer_version(program, root)?;
+    let key = cache_key(sources, &manifests, &lockfile_bytes, &version);
     ensure_keyed(&cache_dir, root, &key, None, "working tree", program)
 }
 
@@ -55,7 +60,9 @@ fn ensure_revision_with(
 ) -> Result<PathBuf> {
     let cache_dir = target_dir.join(CACHE_DIRECTORY);
     let lockfile = sources::revision_blob(root, revision, Path::new("Cargo.lock"))?;
-    let key = cache_key(sources, &lockfile);
+    let manifests = sources::revision_manifests(root, revision)?;
+    let version = rust_analyzer_version(program, root)?;
+    let key = cache_key(sources, &manifests, &lockfile, &version);
     let destination = cache_path(&cache_dir, &key);
     if destination.is_file() {
         return reuse_cached(&cache_dir, destination, &key);
@@ -180,7 +187,6 @@ fn ensure_keyed(
         return reuse_cached(cache_dir, destination, key);
     }
 
-    check_rust_analyzer(program, index_root)?;
     fs::create_dir_all(cache_dir)
         .with_context(|| format!("creating atlas index cache {}", cache_dir.display()))?;
 
@@ -322,16 +328,31 @@ fn scip_panic_guidance(stderr: &[u8]) -> &'static str {
     }
 }
 
-fn cache_key(sources: &[Source], lockfile_bytes: &[u8]) -> String {
-    let mut ordered = sources.iter().collect::<Vec<_>>();
-    ordered.sort_by(|left, right| left.path.cmp(&right.path));
+fn cache_key(
+    sources: &[Source],
+    manifests: &[Manifest],
+    lockfile_bytes: &[u8],
+    rust_analyzer_version: &str,
+) -> String {
+    let mut ordered_sources = sources.iter().collect::<Vec<_>>();
+    ordered_sources.sort_by(|left, right| left.path.cmp(&right.path));
+
+    let mut ordered_manifests = manifests.iter().collect::<Vec<_>>();
+    ordered_manifests.sort_by(|left, right| left.path.cmp(&right.path));
 
     let mut hasher = Sha256::new();
-    for source in ordered {
+    hasher.update((ordered_sources.len() as u64).to_le_bytes());
+    for source in ordered_sources {
         hash_field(&mut hasher, source.path.as_os_str().as_encoded_bytes());
         hash_field(&mut hasher, source.text.as_bytes());
     }
+    hasher.update((ordered_manifests.len() as u64).to_le_bytes());
+    for manifest in ordered_manifests {
+        hash_field(&mut hasher, manifest.path.as_os_str().as_encoded_bytes());
+        hash_field(&mut hasher, &manifest.bytes);
+    }
     hash_field(&mut hasher, lockfile_bytes);
+    hash_field(&mut hasher, rust_analyzer_version.as_bytes());
 
     let digest = hex::encode(hasher.finalize());
     digest[..KEY_LENGTH].to_owned()
@@ -342,7 +363,30 @@ fn hash_field(hasher: &mut Sha256, bytes: &[u8]) {
     hasher.update(bytes);
 }
 
-fn check_rust_analyzer(program: &str, root: &Path) -> Result<()> {
+/// Queries `rust-analyzer --version` once per `(program, root)` in this process
+/// so both base-revision and working-tree keys share one version probe and
+/// installation check.
+fn rust_analyzer_version(program: &str, root: &Path) -> Result<String> {
+    static CACHE: OnceLock<Mutex<BTreeMap<(String, PathBuf), String>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+    let key = (program.to_owned(), root.to_path_buf());
+    if let Some(version) = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&key)
+        .cloned()
+    {
+        return Ok(version);
+    }
+    let version = check_rust_analyzer(program, root)?;
+    cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(key, version.clone());
+    Ok(version)
+}
+
+fn check_rust_analyzer(program: &str, root: &Path) -> Result<String> {
     let output = match Command::new(program)
         .arg("--version")
         .current_dir(root)
@@ -361,7 +405,7 @@ fn check_rust_analyzer(program: &str, root: &Path) -> Result<()> {
             rust_analyzer_install_message()
         );
     }
-    Ok(())
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
 fn rust_analyzer_install_message() -> &'static str {
@@ -421,349 +465,5 @@ fn remove_old_indexes(cache_dir: &Path) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::fs;
-    use std::time::{Duration, SystemTime};
-
-    use super::{
-        CACHE_DIRECTORY, cache_key, ensure_keyed, ensure_revision_with, is_rust_panic_exit_code,
-        remove_old_indexes, scip_panic_guidance, stderr_excerpt, touch,
-    };
-    use crate::atlas::sources::Source;
-    use std::path::Path;
-    use std::process::Command;
-    use std::time::Instant;
-
-    #[cfg(unix)]
-    fn write_fake_rust_analyzer(dir: &Path, body: &str) -> String {
-        use std::os::unix::fs::PermissionsExt;
-
-        let path = dir.join("fake-rust-analyzer");
-        let script = format!("#!/bin/sh\nset -eu\n{body}\n");
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path.to_str().unwrap().to_owned()
-    }
-
-    fn init_git_repo(root: &Path) {
-        let git = |args: &[&str]| {
-            let output = Command::new("git")
-                .args(args)
-                .current_dir(root)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "git {args:?} failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        };
-        git(&["init", "--quiet"]);
-        fs::create_dir_all(root.join("src")).unwrap();
-        fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
-        fs::write(root.join("src/lib.rs"), "pub fn entry() {}\n").unwrap();
-        git(&["add", "-A"]);
-        git(&[
-            "-c",
-            "user.name=Atlas Test",
-            "-c",
-            "user.email=atlas@example.invalid",
-            "commit",
-            "--quiet",
-            "-m",
-            "base",
-        ]);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn scip_overrun_cleans_staged_and_checkout_and_returns_budget_overrun() {
-        let repo = tempfile::tempdir().unwrap();
-        init_git_repo(repo.path());
-        let target_dir = tempfile::tempdir().unwrap();
-        let bin_dir = tempfile::tempdir().unwrap();
-        let program = write_fake_rust_analyzer(
-            bin_dir.path(),
-            r#"
-if [ "${1:-}" = "--version" ]; then
-    printf 'rust-analyzer 1.97.1 (test)\n'
-    exit 0
-fi
-out=""
-prev=""
-for arg in "$@"; do
-    if [ "$prev" = "--output" ]; then
-        out="$arg"
-        break
-    fi
-    prev="$arg"
-done
-printf 'partial' > "$out"
-printf 'indexing...\n' >&2
-exec sleep 3
-"#,
-        );
-        let sources = [Source::new("src/lib.rs", "pub fn entry() {}\n")];
-        crate::deadline::arm_with("atlas", Some(Duration::from_millis(200)));
-        let started = Instant::now();
-
-        let err = ensure_revision_with(repo.path(), target_dir.path(), "HEAD", &sources, &program)
-            .unwrap_err();
-
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "export outlived armed budget by {:?}",
-            started.elapsed()
-        );
-        let overrun = err
-            .downcast_ref::<crate::runner::BudgetOverrun>()
-            .unwrap_or_else(|| panic!("expected BudgetOverrun directly, got: {err:#}"));
-        assert!(
-            overrun
-                .summary
-                .contains("xtask `atlas` exceeded its 200ms budget"),
-            "{}",
-            overrun.summary
-        );
-        assert!(err.to_string().contains("RIMZ_XTASK_TIMEOUT="), "{err}");
-        let cache_dir = target_dir.path().join(CACHE_DIRECTORY);
-        let remaining: Vec<_> = fs::read_dir(&cache_dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        assert!(
-            remaining.is_empty(),
-            "expected staged file and checkout removed on overrun, found: {remaining:?}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn scip_retries_with_one_worker_on_exit_101_and_forwards_cargo_target_dir() {
-        let work = tempfile::tempdir().unwrap();
-        let cache_dir = work.path().join("cache");
-        let custom_target = work.path().join("custom-target");
-        let log_file = work.path().join("invocations.log");
-        let program = write_fake_rust_analyzer(
-            work.path(),
-            &format!(
-                r#"
-if [ "${{1:-}}" = "--version" ]; then
-    printf 'rust-analyzer 1.97.1 (test)\n'
-    exit 0
-fi
-printf '%s | target=%s\n' "$*" "${{CARGO_TARGET_DIR:-}}" >> "{log}"
-out=""
-prev=""
-single="no"
-for arg in "$@"; do
-    if [ "$prev" = "--output" ]; then
-        out="$arg"
-    fi
-    if [ "$prev" = "--num-threads" ] && [ "$arg" = "1" ]; then
-        single="yes"
-    fi
-    prev="$arg"
-done
-if [ "$single" = "no" ]; then
-    printf 'partial' > "$out"
-    printf 'thread '\''main'\'' panicked at infer.rs:1:1:\nide::inlay_hints::hints\n' >&2
-    exit 101
-fi
-printf 'complete-index' > "$out"
-"#,
-                log = log_file.display()
-            ),
-        );
-
-        let dest = ensure_keyed(
-            &cache_dir,
-            work.path(),
-            "retrykey",
-            Some(custom_target.clone()),
-            "working tree",
-            &program,
-        )
-        .unwrap();
-
-        assert_eq!(dest, cache_dir.join("index-retrykey.scip"));
-        assert_eq!(fs::read_to_string(&dest).unwrap(), "complete-index");
-        let log = fs::read_to_string(&log_file).unwrap();
-        let lines: Vec<_> = log.lines().collect();
-        assert_eq!(lines.len(), 2, "{log}");
-        assert!(!lines[0].contains("--num-threads"), "{log}");
-        assert!(lines[1].contains("--num-threads 1"), "{log}");
-        let expected_target = format!("target={}", custom_target.display());
-        assert!(lines[0].contains(&expected_target), "{log}");
-        assert!(lines[1].contains(&expected_target), "{log}");
-        let entries: Vec<_> = fs::read_dir(&cache_dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(entries, ["index-retrykey.scip"]);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn scip_retry_failure_cleans_staged_file_and_keeps_panic_guidance() {
-        let work = tempfile::tempdir().unwrap();
-        let cache_dir = work.path().join("cache");
-        let program = write_fake_rust_analyzer(
-            work.path(),
-            r#"
-if [ "${1:-}" = "--version" ]; then
-    printf 'rust-analyzer 1.97.1 (test)\n'
-    exit 0
-fi
-out=""
-prev=""
-for arg in "$@"; do
-    if [ "$prev" = "--output" ]; then
-        out="$arg"
-    fi
-    prev="$arg"
-done
-printf 'partial' > "$out"
-printf 'thread '\''main'\'' panicked at infer.rs:1:1:\nide::inlay_hints::hints\n' >&2
-exit 101
-"#,
-        );
-
-        let err = ensure_keyed(
-            &cache_dir,
-            work.path(),
-            "failkey",
-            None,
-            "working tree",
-            &program,
-        )
-        .unwrap_err()
-        .to_string();
-
-        assert!(err.contains("single-worker retry failed"), "{err}");
-        assert!(err.contains("initial panic:"), "{err}");
-        assert!(err.contains("ide::inlay_hints::hints"), "{err}");
-        assert!(err.contains("closure parameter an explicit type"), "{err}");
-        let entries: Vec<_> = fs::read_dir(&cache_dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        assert!(
-            entries.is_empty(),
-            "staged file survived failure: {entries:?}"
-        );
-    }
-
-    #[test]
-    fn only_a_rust_panic_exit_requests_the_exact_retry() {
-        assert!(is_rust_panic_exit_code(Some(101)));
-        assert!(!is_rust_panic_exit_code(Some(1)));
-        assert!(!is_rust_panic_exit_code(None));
-    }
-
-    #[test]
-    fn stderr_excerpt_keeps_the_panic_cause_and_backtrace_tail() {
-        let stderr = b"loading\nthread 'main' panicked at crates/hir-ty/src/infer.rs:42:5:\nassertion failed: exact references\nstack backtrace:\n   0: first\n   1: second\n   2: third\n";
-
-        assert_eq!(
-            stderr_excerpt(stderr, 2),
-            "thread 'main' panicked at crates/hir-ty/src/infer.rs:42:5:\nassertion failed: exact references\n...\n   1: second\n   2: third"
-        );
-    }
-
-    #[test]
-    fn stderr_excerpt_does_not_repeat_a_short_panic() {
-        let stderr = b"thread 'main' panicked at infer.rs:1:1:\nbroken\n";
-
-        assert_eq!(
-            stderr_excerpt(stderr, 12),
-            "thread 'main' panicked at infer.rs:1:1:\nbroken"
-        );
-    }
-
-    #[test]
-    fn scip_inlay_hint_panic_names_the_pass_and_closure_workaround() {
-        let stderr = b"10: ide::inlay_hints::hints\n11: ide::static_index::StaticIndex::compute\n";
-        let guidance = scip_panic_guidance(stderr);
-
-        assert!(guidance.contains("ide::inlay_hints::hints"));
-        assert!(guidance.contains("closure parameter an explicit type"));
-        assert!(guidance.contains("upstream rust-analyzer"));
-    }
-
-    #[test]
-    fn revision_cache_key_uses_the_base_lockfile_not_the_working_tree() {
-        let sources = [Source::new("src/lib.rs", "pub fn stable() {}\n")];
-
-        assert_ne!(
-            cache_key(&sources, b"base lockfile"),
-            cache_key(&sources, b"working lockfile")
-        );
-        assert_eq!(
-            cache_key(&sources, b"base lockfile"),
-            cache_key(&sources, b"base lockfile")
-        );
-    }
-
-    #[test]
-    fn eviction_keeps_the_two_newest_indexes() {
-        let directory = tempfile::tempdir().unwrap();
-        let epoch = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
-        for (name, age) in [
-            ("index-old.scip", 0),
-            ("index-middle.scip", 1),
-            ("index-new.scip", 2),
-        ] {
-            let path = directory.path().join(name);
-            fs::write(&path, name).unwrap();
-            fs::File::options()
-                .write(true)
-                .open(path)
-                .unwrap()
-                .set_modified(epoch + Duration::from_secs(age))
-                .unwrap();
-        }
-
-        remove_old_indexes(directory.path()).unwrap();
-
-        assert!(!directory.path().join("index-old.scip").exists());
-        assert!(directory.path().join("index-middle.scip").exists());
-        assert!(directory.path().join("index-new.scip").exists());
-    }
-
-    #[test]
-    fn touching_the_base_before_refreshing_current_retains_both_indexes() {
-        let directory = tempfile::tempdir().unwrap();
-        let epoch = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
-        let base = directory.path().join("index-base.scip");
-        let current = directory.path().join("index-current.scip");
-        let unrelated = directory.path().join("index-unrelated.scip");
-        for (path, age) in [(&base, 0), (&current, 1), (&unrelated, 2)] {
-            fs::write(path, b"index").unwrap();
-            fs::File::options()
-                .write(true)
-                .open(path)
-                .unwrap()
-                .set_modified(epoch + Duration::from_secs(age))
-                .unwrap();
-        }
-
-        touch(&base).unwrap();
-        remove_old_indexes(directory.path()).unwrap();
-        assert!(base.exists());
-        assert!(!current.exists());
-
-        fs::write(&current, b"refreshed").unwrap();
-        fs::File::options()
-            .write(true)
-            .open(&current)
-            .unwrap()
-            .set_modified(SystemTime::now() + Duration::from_secs(1))
-            .unwrap();
-        remove_old_indexes(directory.path()).unwrap();
-
-        assert!(base.exists());
-        assert!(current.exists());
-        assert!(!unrelated.exists());
-    }
-}
+#[path = "index/tests.rs"]
+mod tests;

@@ -1,7 +1,8 @@
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
@@ -11,6 +12,22 @@ use syn::punctuated::Punctuated;
 use syn::token::Comma;
 
 use crate::source_files;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Manifest {
+    pub(super) path: PathBuf,
+    pub(super) bytes: Vec<u8>,
+}
+
+impl Manifest {
+    #[cfg(test)]
+    pub(super) fn new(path: impl Into<PathBuf>, bytes: impl Into<Vec<u8>>) -> Self {
+        Self {
+            path: path.into(),
+            bytes: bytes.into(),
+        }
+    }
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct Source {
@@ -54,23 +71,88 @@ impl Source {
 }
 
 pub(super) fn revision_sources(root: &Path, revision: &str) -> Result<Vec<Source>> {
+    let paths = revision_regular_paths(root, revision)?
+        .into_iter()
+        .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
+        .collect::<Vec<_>>();
+    let blobs = read_revision_blobs(root, revision, &paths)?;
+    let mut sources = Vec::with_capacity(blobs.len());
+    for (path, bytes) in blobs {
+        let text = String::from_utf8(bytes)
+            .with_context(|| format!("{} at `{revision}` is not UTF-8", path.display()))?;
+        sources.push(Source {
+            path,
+            text,
+            kind: SourceKind::Production,
+        });
+    }
+    classify_sources(&mut sources);
+    Ok(sources)
+}
+
+pub(super) fn revision_manifests(root: &Path, revision: &str) -> Result<Vec<Manifest>> {
+    let paths = revision_regular_paths(root, revision)?
+        .into_iter()
+        .filter(|path| path.file_name() == Some(OsStr::new("Cargo.toml")))
+        .collect::<Vec<_>>();
+    let blobs = read_revision_blobs(root, revision, &paths)?;
+    Ok(blobs
+        .into_iter()
+        .map(|(path, bytes)| Manifest { path, bytes })
+        .collect())
+}
+
+fn has_dot_dir(path: &Path) -> bool {
+    path.parent().is_some_and(|parent| {
+        parent.components().any(|component| {
+            matches!(
+                component,
+                Component::Normal(name) if name.as_encoded_bytes().starts_with(b".")
+            )
+        })
+    })
+}
+
+/// The revision's files as the working-tree walk would see them: regular files
+/// only (no symlinks or submodules), outside dot-directories.
+fn revision_regular_paths(root: &Path, revision: &str) -> Result<Vec<PathBuf>> {
     let output = Command::new("git")
-        .args(["ls-tree", "-r", "--name-only", revision, "--"])
+        .args(["ls-tree", "-r", "-z", revision, "--"])
         .current_dir(root)
         .output()
-        .with_context(|| format!("listing Rust sources at `{revision}`"))?;
+        .with_context(|| format!("listing files at `{revision}`"))?;
     if !output.status.success() {
         bail!(
             "git ls-tree `{revision}` failed: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    let paths = String::from_utf8(output.stdout)
-        .context("git ls-tree returned non-UTF-8 paths")?
-        .lines()
-        .map(PathBuf::from)
-        .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
-        .collect::<Vec<_>>();
+    let mut paths = Vec::new();
+    for entry in output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+    {
+        // One non-UTF-8 name must not fail every revision load; atlas skips such a file.
+        let Ok(entry) = std::str::from_utf8(entry) else {
+            continue;
+        };
+        let Some((meta, path)) = entry.split_once('\t') else {
+            bail!("git ls-tree returned a malformed record");
+        };
+        let path = PathBuf::from(path);
+        if meta.starts_with("100") && !has_dot_dir(&path) {
+            paths.push(path);
+        }
+    }
+    Ok(paths)
+}
+
+fn read_revision_blobs(
+    root: &Path,
+    revision: &str,
+    paths: &[PathBuf],
+) -> Result<Vec<(PathBuf, Vec<u8>)>> {
     if paths.is_empty() {
         return Ok(Vec::new());
     }
@@ -89,7 +171,7 @@ pub(super) fn revision_sources(root: &Path, revision: &str) -> Result<Vec<Source
         .collect::<String>();
     let writer = std::thread::spawn(move || stdin.write_all(requests.as_bytes()));
     let mut stdout = BufReader::new(child.stdout.take().context("opening git cat-file stdout")?);
-    let mut sources = Vec::with_capacity(paths.len());
+    let mut blobs = Vec::with_capacity(paths.len());
     for path in paths {
         let mut header = String::new();
         stdout
@@ -112,13 +194,7 @@ pub(super) fn revision_sources(root: &Path, revision: &str) -> Result<Vec<Source
         stdout
             .read_exact(&mut newline)
             .context("reading git cat-file separator")?;
-        let text = String::from_utf8(bytes)
-            .with_context(|| format!("{} at `{revision}` is not UTF-8", path.display()))?;
-        sources.push(Source {
-            path,
-            text,
-            kind: SourceKind::Production,
-        });
+        blobs.push((path.clone(), bytes));
     }
     let status = child.wait().context("waiting for git cat-file")?;
     writer
@@ -128,8 +204,7 @@ pub(super) fn revision_sources(root: &Path, revision: &str) -> Result<Vec<Source
     if !status.success() {
         bail!("git cat-file --batch failed");
     }
-    classify_sources(&mut sources);
-    Ok(sources)
+    Ok(blobs)
 }
 
 pub(super) fn changed_paths(root: &Path, base: &str) -> Result<BTreeSet<PathBuf>> {
@@ -209,6 +284,22 @@ pub(super) fn revision_blob(root: &Path, revision: &str, path: &Path) -> Result<
         );
     }
     Ok(output.stdout)
+}
+
+pub(super) fn working_tree_manifests(root: &Path, target_dir: &Path) -> Result<Vec<Manifest>> {
+    let skipped = skipped_target_dirs(root, target_dir);
+    let mut manifests = Vec::new();
+    walk(root, root, &skipped, &mut |relative, path| {
+        if path.file_name() == Some(OsStr::new("Cargo.toml")) {
+            let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+            manifests.push(Manifest {
+                path: relative,
+                bytes,
+            });
+        }
+        Ok(())
+    })?;
+    Ok(manifests)
 }
 
 pub(super) fn working_tree_rust_sources(root: &Path) -> Result<Vec<Source>> {
@@ -511,6 +602,44 @@ mod tests {
                 PathBuf::from("selected/inside.rs"),
             ])
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn revision_sources_skip_a_non_utf8_file_name() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let root = tempfile::tempdir().unwrap();
+        git(root.path(), &["init"]);
+        git(root.path(), &["config", "user.email", "atlas@example.test"]);
+        git(root.path(), &["config", "user.name", "Atlas Test"]);
+        fs::write(root.path().join("lib.rs"), "pub fn entry() {}\n").unwrap();
+        git(root.path(), &["add", "lib.rs"]);
+        // Staged straight into the index, so no filesystem has to accept the name.
+        let blob = Command::new("git")
+            .args(["rev-parse", ":lib.rs"])
+            .current_dir(root.path())
+            .output()
+            .unwrap();
+        let mut cacheinfo = b"100644,".to_vec();
+        cacheinfo.extend_from_slice(blob.stdout.trim_ascii());
+        cacheinfo.extend_from_slice(b",notes/caf\xe9.txt");
+        let staged = Command::new("git")
+            .args(["update-index", "--add", "--cacheinfo"])
+            .arg(OsStr::from_bytes(&cacheinfo))
+            .current_dir(root.path())
+            .status()
+            .unwrap();
+        assert!(staged.success());
+        git(root.path(), &["commit", "-m", "base"]);
+
+        let paths = revision_sources(root.path(), "HEAD")
+            .unwrap()
+            .into_iter()
+            .map(|source| source.path)
+            .collect::<Vec<_>>();
+
+        assert_eq!(paths, [PathBuf::from("lib.rs")]);
     }
 
     #[test]
