@@ -1015,7 +1015,7 @@ impl crate::agents::capabilities::ContextCapability for AntigravityAdapter {
         let at_rest = parsed.at_rest();
         let mut observation = super::ContextObservation::new(
             agent_id,
-            parsed.into_context(source, Timestamp::now()),
+            parsed.into_context(source, crate::agents::account::probe_now()),
         )?;
         observation.provider_at_rest = at_rest;
         Some(observation)

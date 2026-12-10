@@ -232,6 +232,8 @@ pub(super) fn merge_account_rate_limits(
     // Keep each probe's request stamp. The merge clock supplies missing stamps
     // and the current time for reset detection and window fusion.
     let now = Timestamp::now();
+    #[cfg(test)]
+    let now = crate::utils::time::pinned_clock().unwrap_or(now);
     let mut windows = windows.stamped_at(now);
     let floor = identity_floors(runtime).get(key).copied();
     let read = !windows.windows.is_empty();
@@ -780,6 +782,10 @@ fn observed_strictly_after(live: &RateLimitWindow, prior: &RateLimitWindow) -> b
 /// a default beside the cache for a bare/`1`/`true` toggle. `None` disables the
 /// trace (the default), keeping it off the per-tick path.
 fn rate_limits_trace_path(runtime: &RuntimePaths) -> Option<PathBuf> {
+    #[cfg(test)]
+    if crate::utils::time::pinned_clock().is_some() {
+        return None;
+    }
     let raw = std::env::var_os("RIMZ_RATE_LIMIT_TRACE")?;
     let raw = raw.to_string_lossy();
     let raw = raw.trim();

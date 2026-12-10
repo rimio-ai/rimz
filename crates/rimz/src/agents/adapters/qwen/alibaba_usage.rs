@@ -70,7 +70,7 @@ fn fetch(
         },
     };
     let url = request.url();
-    let observed_at = Timestamp::now();
+    let observed_at = crate::agents::account::probe_now();
     let response = post(
         &url,
         &headers,

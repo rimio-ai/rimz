@@ -138,6 +138,10 @@ pub(super) fn read(provider_home: Option<PathBuf>, login_env: &BTreeMap<String, 
     let login_home = login_env.get("HOME").map(String::as_str);
     let binary = crate::agents::locate_binary(&super::ANTIGRAVITY_DESCRIPTOR);
     let mount = super::session::account_mount(login_env);
+    #[cfg(test)]
+    if crate::proc::replay::is_active() && mount.is_none() {
+        return run(binary, login_home, DEADLINE);
+    }
     let mount_state = match &mount {
         None => MountState::Default,
         Some(super::session::AccountMount::Directory { source, .. }) => {
@@ -288,7 +292,15 @@ pub(super) fn run(binary: Option<PathBuf>, login_home: Option<&str>, deadline: D
 }
 
 fn run_command(mut command: Command, deadline: Duration) -> Read {
-    let observed_at = Timestamp::now();
+    let observed_at = crate::agents::account::probe_now();
+    #[cfg(test)]
+    if let Some(captured) = crate::proc::replay::try_capture(&command) {
+        return match captured {
+            Ok(output) if output.timed_out => Read::Failed(AccountProbeError::TimedOut),
+            Ok(output) => classify(output.status.code(), &output.stdout, observed_at),
+            Err(_) => Read::Failed(AccountProbeError::SpawnFailed),
+        };
+    }
     crate::proc::testkit::count_spawn();
     let Ok(child) = command.spawn() else {
         return Read::Failed(AccountProbeError::SpawnFailed);

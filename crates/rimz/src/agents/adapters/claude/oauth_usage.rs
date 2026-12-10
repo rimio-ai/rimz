@@ -669,7 +669,7 @@ fn oauth_account_key(oauth: &ClaudeAiOauth) -> Option<String> {
 }
 
 fn fetch_usage_with_url(url: &str, access_token: &str) -> Result<AccountUsageSnapshot> {
-    let observed_at = Timestamp::now();
+    let observed_at = crate::agents::account::probe_now();
     let body = http_get(url, access_token)?;
     let mut snapshot = parse_usage_response(&body)?;
     snapshot.rate_limits = snapshot
@@ -689,6 +689,10 @@ fn account_key(secret_kind: &str, secret: &str) -> String {
 }
 
 fn usage_url() -> Result<String> {
+    #[cfg(test)]
+    if crate::agents::credits::http_replay::is_active() {
+        return resolve_usage_url(None);
+    }
     resolve_usage_url(std::env::var(URL_ENV).ok().as_deref())
 }
 

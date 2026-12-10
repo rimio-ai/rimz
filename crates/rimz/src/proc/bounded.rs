@@ -260,6 +260,10 @@ fn run_bounded(
     interrupted: Option<&mut dyn FnMut() -> bool>,
     spawned: impl FnOnce(u32) -> io::Result<()>,
 ) -> io::Result<BoundedOutput> {
+    #[cfg(test)]
+    if let Some(captured) = super::replay::try_capture(command) {
+        return captured;
+    }
     super::testkit::count_spawn();
     command.process_group(0);
     let mut child = command
@@ -463,5 +467,55 @@ mod tests {
             ProcessLiveness::Live,
             "interrupted descendant survived"
         );
+    }
+
+    #[test]
+    fn replay_subprocess_capture_matches_and_fails_unmatched_without_spawning() {
+        use std::collections::BTreeMap;
+
+        use crate::proc::replay::{CapturedSubprocess, enter, is_active};
+        use crate::proc::testkit::spawn_count;
+
+        assert!(!is_active());
+        let responses = BTreeMap::from([(
+            (
+                "claude".to_owned(),
+                vec!["auth".to_owned(), "status".to_owned()],
+            ),
+            CapturedSubprocess {
+                exit_code: 0,
+                stdout: br#"{"loggedIn":true}"#.to_vec(),
+                stderr: b"notice".to_vec(),
+            },
+        )]);
+
+        let before_spawns = spawn_count();
+        {
+            let _guard = enter(responses);
+            assert!(is_active());
+
+            let mut matched = Command::new("/opt/bin/claude");
+            matched.args(["auth", "status"]);
+            let output = run_bounded_output(&mut matched, Duration::from_secs(1))
+                .expect("matched command returns captured response");
+            assert!(output.status.success());
+            assert_eq!(output.status.code(), Some(0));
+            assert!(!output.timed_out);
+            assert_eq!(output.stdout, br#"{"loggedIn":true}"#);
+            assert_eq!(output.stderr, b"notice");
+
+            let mut unmatched = Command::new("sh");
+            unmatched.args(["-c", "echo must-not-run"]);
+            let err = run_bounded_output(&mut unmatched, Duration::from_secs(1))
+                .expect_err("unmatched command must fail offline during replay");
+            assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+
+            assert_eq!(
+                spawn_count(),
+                before_spawns,
+                "replay capture must neither spawn nor count spawns"
+            );
+        }
+        assert!(!is_active());
     }
 }

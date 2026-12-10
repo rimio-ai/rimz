@@ -34,6 +34,10 @@ fn probe_descriptor_version_with_locator(
 /// accepted, so a colliding alias never resolves as this agent. Returns the
 /// absolute path, or `None` when the binary is nowhere RimZ knows to look.
 pub fn locate_binary(definition: &AgentSpec) -> Option<PathBuf> {
+    #[cfg(test)]
+    if crate::proc::replay::is_active() {
+        return definition.bin_names.first().map(PathBuf::from);
+    }
     for name in definition.bin_names {
         if let Some(identity) = definition.ambiguous_bin_identity(name) {
             let matched = first_matching_identity(

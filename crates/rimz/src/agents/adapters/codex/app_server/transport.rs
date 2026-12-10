@@ -134,6 +134,10 @@ pub(in crate::agents::adapters::codex) fn initialize(
 /// broker ([`crate::agents::adapters::codex::broker`]) and the `login status`
 /// probe so all three resolve the same binary.
 pub(crate) fn codex_bin() -> PathBuf {
+    #[cfg(test)]
+    if crate::proc::replay::is_active() {
+        return PathBuf::from("codex");
+    }
     codex_bin_from(std::env::var_os(CODEX_BIN_ENV))
 }
 
