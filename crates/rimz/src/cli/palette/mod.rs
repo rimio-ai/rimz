@@ -161,6 +161,16 @@ impl LaunchLoader {
     }
 }
 
+fn loop_poll_timeout(loader: &LaunchLoader, launching: bool, preview_busy: bool) -> Duration {
+    let mut timeout = loader.poll_timeout(EVENT_POLL);
+    if launching {
+        timeout = timeout.min(crate::cli::spinner::SPINNER_TICK);
+    } else if preview_busy {
+        timeout = timeout.min(LAUNCH_POLL_INTERVAL);
+    }
+    timeout
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 enum Mode {
     #[default]
@@ -514,9 +524,10 @@ fn run_terminal(
             next_refresh = Instant::now() + REFRESH_INTERVAL;
         }
         let mut page_size = 1usize;
+        let mut preview_needed = None;
         terminal.draw(|frame| {
             page_size = ui::body_height(frame.area());
-            render(frame, &mut state, &theme);
+            preview_needed = render(frame, &mut state, &theme);
         })?;
         if defer_first_refresh {
             defer_first_refresh = false;
@@ -533,14 +544,15 @@ fn run_terminal(
             }
         }
         if !state.is_launching()
-            && let Some(req) = state.preview_request_needed()
+            && let Some(req) = preview_needed
         {
             preview_worker.request(req);
         }
-        let mut timeout = launch_loader.poll_timeout(EVENT_POLL);
-        if running_launch.is_some() || preview_worker.is_busy() {
-            timeout = timeout.min(LAUNCH_POLL_INTERVAL);
-        }
+        let timeout = loop_poll_timeout(
+            &launch_loader,
+            running_launch.is_some(),
+            preview_worker.is_busy(),
+        );
         if !event::poll(timeout)? {
             continue;
         }

@@ -20,7 +20,7 @@ use super::Mode;
 use super::model::{
     Effect, Entry, InputMode, LaunchingStatus, NewRowRef, NoticeTone, PaletteState,
 };
-use super::new_draft::NewDraftView;
+use super::new_draft::{NewDraftView, PreviewRequest};
 use super::picker::{ENABLE_SHIFT_TAB, FormField, PickerView};
 use crate::cli::agents_cmd::draft::quote_word;
 use crate::cli::render::tui_color;
@@ -197,19 +197,24 @@ pub(super) fn body_height(area: Rect) -> usize {
         .max(1)
 }
 
-pub(super) fn render(frame: &mut Frame<'_>, state: &mut PaletteState, theme: &PaletteTheme) {
+pub(super) fn render(
+    frame: &mut Frame<'_>,
+    state: &mut PaletteState,
+    theme: &PaletteTheme,
+) -> Option<PreviewRequest> {
     let area = frame.area();
     if area.is_empty() {
-        return;
+        return None;
     }
     let buf = frame.buffer_mut();
     let Some(layout) = FrameLayout::compute(area) else {
         render_too_small(buf, area, theme);
-        return;
+        return None;
     };
 
     let entries = state.entries();
     let (new_draft, picker_view) = state.resolve_new_draft_and_picker(&entries);
+    let list_message = state.list_message_for(entries.is_empty(), picker_view.as_ref());
     render_tabs(buf, area, state, theme);
     render_input(buf, area, state, &entries, picker_view.as_ref(), theme);
 
@@ -225,6 +230,7 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut PaletteState, theme: &Pa
         state,
         &entries,
         picker_view.as_ref(),
+        list_message.as_ref(),
         theme,
     );
 
@@ -240,6 +246,7 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut PaletteState, theme: &Pa
             &entries,
             new_draft.as_ref(),
             picker_view.as_ref(),
+            list_message.as_ref(),
             theme,
         );
     }
@@ -260,6 +267,7 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut PaletteState, theme: &Pa
             &entries,
             new_draft.as_ref(),
             picker_view.as_ref(),
+            list_message.as_ref(),
             theme,
         );
     }
@@ -275,6 +283,7 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut PaletteState, theme: &Pa
         picker_view.as_ref(),
         theme,
     );
+    new_draft.and_then(|draft| draft.preview_needed)
 }
 
 fn render_too_small(buf: &mut Buffer, area: Rect, theme: &PaletteTheme) {
@@ -562,7 +571,7 @@ fn render_footer(
         render_launching_footer(buf, x, y, width, status, theme);
         return;
     }
-    let footer = state.footer_display_with_draft(new_draft);
+    let footer = state.footer_display_with_draft(entries, new_draft);
     let cmd_style = if footer.enabled {
         theme.accent()
     } else {

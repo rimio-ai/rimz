@@ -23,9 +23,11 @@ use super::launch::{
     LaunchDataState, LaunchSetup, PlaceOption, Profile, RecentDisplay, RecentRow,
     canonicalize_pin_key, places, recent_display, recent_entry_id, split_new_query,
 };
+#[cfg(test)]
+use super::new_draft::PreviewRequest;
 use super::new_draft::{
-    DraftBlock, DraftParser, LaunchingSummary, NewDraftView, PreviewOutcome, PreviewRequest,
-    PreviewResult, ResolveInput, resolve_new_draft,
+    DraftBlock, DraftParser, LaunchingSummary, NewDraftView, PreviewOutcome, PreviewResult,
+    ResolveInput, resolve_new_draft,
 };
 use super::picker::{
     ActiveField, ENABLE_SHIFT_TAB, FormField, PickerContext, PickerView, apply_choice_to_query,
@@ -172,6 +174,7 @@ pub(super) struct Entry {
     pub(super) kind: Option<String>,
     pub(super) group: Option<CommandGroup>,
     pub(super) new_row: Option<NewRowRef>,
+    pub(super) recent_display: Option<RecentDisplay>,
     pub(super) highlight: Option<MatchHighlight>,
     pub(super) action: Option<Action>,
 }
@@ -549,6 +552,7 @@ fn command(
         kind: None,
         group: Some(group),
         new_row: None,
+        recent_display: None,
         highlight: None,
         action: Some(action),
     }
@@ -703,6 +707,7 @@ fn card_entry(card: &Candidate, highlight: Option<MatchHighlight>) -> Entry {
         kind: (!card.kind.is_empty()).then(|| card.kind.clone()),
         group: None,
         new_row: None,
+        recent_display: None,
         highlight,
         action: Some(if card.pane.is_some() {
             Action {
@@ -985,6 +990,7 @@ impl PaletteState {
         self.input_mode = InputMode::Typing;
     }
 
+    #[cfg(test)]
     pub(super) fn preview_request_needed(&self) -> Option<PreviewRequest> {
         if self.mode() != Mode::New {
             return None;
@@ -1229,7 +1235,10 @@ impl PaletteState {
             NewRowRef::Pin(idx) => {
                 let row = setup.history.pins.get(idx)?;
                 let profile = setup.profile(row.key.profile())?;
-                let display = recent_display(&row.key, profile, &setup.catalog);
+                let display = entry
+                    .recent_display
+                    .clone()
+                    .unwrap_or_else(|| recent_display(&row.key, profile, &setup.catalog));
                 Some(SelectedNewRow::Recent {
                     row,
                     profile,
@@ -1239,7 +1248,10 @@ impl PaletteState {
             NewRowRef::Recent(idx) => {
                 let row = setup.history.recents.get(idx)?;
                 let profile = setup.profile(row.key.profile())?;
-                let display = recent_display(&row.key, profile, &setup.catalog);
+                let display = entry
+                    .recent_display
+                    .clone()
+                    .unwrap_or_else(|| recent_display(&row.key, profile, &setup.catalog));
                 Some(SelectedNewRow::Recent {
                     row,
                     profile,
@@ -2069,8 +2081,9 @@ impl PaletteState {
         self.active_notice_with_draft_and_picker(draft.as_ref(), picker.as_ref())
     }
 
-    pub(super) fn list_message_with_picker(
+    pub(super) fn list_message_for(
         &self,
+        entries_empty: bool,
         picker: Option<&PickerView>,
     ) -> Option<ListMessage> {
         if let Some(picker) = picker {
@@ -2079,10 +2092,6 @@ impl PaletteState {
                 text: text.to_owned(),
             });
         }
-        self.list_message()
-    }
-
-    pub(super) fn list_message(&self) -> Option<ListMessage> {
         match self.mode() {
             Mode::Cards | Mode::Worktrees => match &self.room_state {
                 RoomState::Unpublished => Some(ListMessage {
@@ -2100,7 +2109,7 @@ impl PaletteState {
                             tone: ListMessageTone::Muted,
                             text: "no cards yet".to_owned(),
                         })
-                    } else if self.entries().is_empty() {
+                    } else if entries_empty {
                         Some(ListMessage {
                             tone: ListMessageTone::Muted,
                             text: if self.mode() == Mode::Cards {
@@ -2115,7 +2124,7 @@ impl PaletteState {
                     }
                 }
             },
-            Mode::Commands => self.entries().is_empty().then(|| ListMessage {
+            Mode::Commands => entries_empty.then(|| ListMessage {
                 tone: ListMessageTone::Muted,
                 text: "no matching command".to_owned(),
             }),
@@ -2133,12 +2142,17 @@ impl PaletteState {
                     tone: ListMessageTone::Alarm,
                     text: message.clone(),
                 }),
-                LaunchDataState::Ready(_) => self.entries().is_empty().then(|| ListMessage {
+                LaunchDataState::Ready(_) => entries_empty.then(|| ListMessage {
                     tone: ListMessageTone::Muted,
                     text: "no matching profile".to_owned(),
                 }),
             },
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn list_message(&self) -> Option<ListMessage> {
+        self.list_message_for(self.entries().is_empty(), None)
     }
 
     pub(super) fn clamped_scroll(
@@ -2195,7 +2209,11 @@ impl PaletteState {
         self.input_scroll = start;
     }
 
-    pub(super) fn footer_display_with_draft(&self, draft: Option<&NewDraftView>) -> FooterCommand {
+    pub(super) fn footer_display_with_draft(
+        &self,
+        entries: &[Entry],
+        draft: Option<&NewDraftView>,
+    ) -> FooterCommand {
         if self.mode() == Mode::New {
             match &self.launch {
                 LaunchDataState::Loading { .. } => {
@@ -2224,27 +2242,30 @@ impl PaletteState {
                 }
             }
         }
-        self.selected_action().map_or_else(
-            || FooterCommand {
-                text: "nothing to run".to_owned(),
-                prompt: None,
-                enabled: false,
-            },
-            |action| FooterCommand {
-                text: format!("$ {}", action.command_line()),
-                prompt: action.split_trailing_prompt(),
-                enabled: true,
-            },
-        )
+        entries
+            .get(self.selected)
+            .and_then(|entry| entry.action.as_ref())
+            .map_or_else(
+                || FooterCommand {
+                    text: "nothing to run".to_owned(),
+                    prompt: None,
+                    enabled: false,
+                },
+                |action| FooterCommand {
+                    text: format!("$ {}", action.command_line()),
+                    prompt: action.split_trailing_prompt(),
+                    enabled: true,
+                },
+            )
     }
 
     #[cfg(test)]
     pub(super) fn footer_display(&self) -> FooterCommand {
-        let entries = (self.mode() == Mode::New).then(|| self.entries());
-        let draft = entries
-            .as_deref()
-            .and_then(|list| self.resolve_new_draft(list));
-        self.footer_display_with_draft(draft.as_ref())
+        let entries = self.entries();
+        let draft = (self.mode() == Mode::New)
+            .then(|| self.resolve_new_draft(&entries))
+            .flatten();
+        self.footer_display_with_draft(&entries, draft.as_ref())
     }
 
     #[cfg(test)]
@@ -2345,12 +2366,13 @@ impl PaletteState {
                 entries.push(Entry {
                     id: recent_entry_id(&row.key),
                     label: display.combo_text(&profile.name),
-                    meta: display.provider,
+                    meta: display.provider.clone(),
                     #[cfg(test)]
                     detail: profile.description.clone(),
-                    kind: display.brand_key,
+                    kind: display.brand_key.clone(),
                     group: None,
                     new_row: Some(NewRowRef::Pin(idx)),
+                    recent_display: Some(display),
                     highlight: None,
                     action: None,
                 });
@@ -2369,12 +2391,13 @@ impl PaletteState {
                 entries.push(Entry {
                     id: recent_entry_id(&row.key),
                     label: display.combo_text(&profile.name),
-                    meta: display.provider,
+                    meta: display.provider.clone(),
                     #[cfg(test)]
                     detail: profile.description.clone(),
-                    kind: display.brand_key,
+                    kind: display.brand_key.clone(),
                     group: None,
                     new_row: Some(NewRowRef::Recent(idx)),
+                    recent_display: Some(display),
                     highlight: None,
                     action: None,
                 });
@@ -2389,6 +2412,7 @@ impl PaletteState {
                     kind: (!profile.kind.is_empty()).then(|| profile.kind.clone()),
                     group: None,
                     new_row: Some(NewRowRef::Profile(idx)),
+                    recent_display: None,
                     highlight: None,
                     action: None,
                 });
@@ -2423,12 +2447,13 @@ impl PaletteState {
                 let entry = Entry {
                     id: recent_entry_id(&row.key),
                     label: display.combo_text(&profile.name),
-                    meta: display.provider,
+                    meta: display.provider.clone(),
                     #[cfg(test)]
                     detail: profile.description.clone(),
-                    kind: display.brand_key,
+                    kind: display.brand_key.clone(),
                     group: None,
                     new_row: Some(row_ref),
+                    recent_display: Some(display),
                     highlight,
                     action: None,
                 };
@@ -2459,6 +2484,7 @@ impl PaletteState {
                     kind: (!profile.kind.is_empty()).then(|| profile.kind.clone()),
                     group: None,
                     new_row: Some(NewRowRef::Profile(idx)),
+                    recent_display: None,
                     highlight,
                     action: None,
                 };

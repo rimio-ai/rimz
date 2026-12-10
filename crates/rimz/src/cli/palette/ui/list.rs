@@ -11,10 +11,10 @@ use super::{
     put_truncated, wrap_lines,
 };
 use crate::cli::palette::Mode;
-use crate::cli::palette::launch::{Profile, RecentDisplay, RecentRow, recent_display};
+use crate::cli::palette::launch::{Profile, RecentDisplay, RecentRow};
 use crate::cli::palette::model::{
-    Candidate, CommandGroup, Entry, ListMessageTone, MatchField, MatchHighlight, NewRowRef,
-    PaletteState,
+    Candidate, CommandGroup, Entry, ListMessage, ListMessageTone, MatchField, MatchHighlight,
+    NewRowRef, PaletteState,
 };
 use crate::cli::palette::picker::{ModelTag, PickerDisplayRow, PickerView};
 use crate::cli::palette::score::{
@@ -45,7 +45,7 @@ enum ListRow<'a> {
         entry_idx: usize,
         row: &'a RecentRow,
         profile: &'a Profile,
-        display: RecentDisplay,
+        display: &'a RecentDisplay,
         now: Timestamp,
         has_any_stats: bool,
         highlight: Option<&'a MatchHighlight>,
@@ -77,6 +77,7 @@ pub(super) fn render_list(
     state: &mut PaletteState,
     entries: &[Entry],
     picker_view: Option<&PickerView>,
+    list_message: Option<&ListMessage>,
     theme: &PaletteTheme,
 ) {
     let viewport_h = usize::from(area.height);
@@ -84,7 +85,7 @@ pub(super) fn render_list(
         return;
     }
 
-    if let Some(message) = state.list_message_with_picker(picker_view) {
+    if let Some(message) = list_message {
         let style = match message.tone {
             ListMessageTone::Muted => theme.muted(),
             ListMessageTone::Warn => theme.warn(),
@@ -237,6 +238,7 @@ fn build_new_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<List
         usize,
         &'a RecentRow,
         &'a Profile,
+        &'a RecentDisplay,
         Option<&'a MatchHighlight>,
     )> = Vec::new();
     let mut profile_items: Vec<(usize, &'a Profile, Option<&'a MatchHighlight>)> = Vec::new();
@@ -245,15 +247,17 @@ fn build_new_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<List
             Some(NewRowRef::Pin(idx)) => {
                 if let Some(row) = setup.history.pins.get(idx)
                     && let Some(profile) = setup.profile(row.key.profile())
+                    && let Some(display) = entry.recent_display.as_ref()
                 {
-                    recent_items.push((entry_idx, row, profile, entry.highlight.as_ref()));
+                    recent_items.push((entry_idx, row, profile, display, entry.highlight.as_ref()));
                 }
             }
             Some(NewRowRef::Recent(idx)) => {
                 if let Some(row) = setup.history.recents.get(idx)
                     && let Some(profile) = setup.profile(row.key.profile())
+                    && let Some(display) = entry.recent_display.as_ref()
                 {
-                    recent_items.push((entry_idx, row, profile, entry.highlight.as_ref()));
+                    recent_items.push((entry_idx, row, profile, display, entry.highlight.as_ref()));
                 }
             }
             Some(NewRowRef::Profile(idx)) => {
@@ -267,15 +271,14 @@ fn build_new_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<List
 
     let has_any_stats = recent_items
         .iter()
-        .any(|(_, row, _, _)| row.stats.is_some());
+        .any(|(_, row, _, _, _)| row.stats.is_some());
     let mut rows = Vec::with_capacity(entries.len() + 2);
     if !recent_items.is_empty() {
         rows.push(ListRow::Header {
             label: "RECENT".to_owned(),
             count: Some(recent_items.len()),
         });
-        for (entry_idx, row, profile, highlight) in recent_items {
-            let display = recent_display(&row.key, profile, &setup.catalog);
+        for (entry_idx, row, profile, display, highlight) in recent_items {
             rows.push(ListRow::Recent {
                 entry_idx,
                 row,

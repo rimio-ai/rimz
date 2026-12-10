@@ -1430,7 +1430,9 @@ fn renders_complete_cards_selection_and_command_at_normal_and_minimum_size() {
             state.refresh(source, true);
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             terminal
-                .draw(|frame| render(frame, &mut state, &theme))
+                .draw(|frame| {
+                    render(frame, &mut state, &theme);
+                })
                 .unwrap();
             let buffer = terminal.backend().buffer();
             let lines = (0..height)
@@ -1482,7 +1484,9 @@ fn command_target_renders_without_inventing_an_action() {
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
     let theme = PaletteTheme::resolve(&ThemeConfig::default(), false, true);
     terminal
-        .draw(|frame| render(frame, &mut state, &theme))
+        .draw(|frame| {
+            render(frame, &mut state, &theme);
+        })
         .unwrap();
     let text = fixtures::buffer_text(terminal.backend().buffer());
     assert!(!text.contains("FOR "), "{text}");
@@ -5913,4 +5917,36 @@ fn score_recent_does_not_match_on_effort() {
     );
     // Profile and model still match.
     assert!(score_recent("neon", &row, &prof, &display, &catalog).is_some());
+}
+
+#[test]
+fn loop_poll_timeout_uses_spinner_tick_while_launching() {
+    let idle = LaunchLoader::new();
+    assert_eq!(loop_poll_timeout(&idle, false, false), EVENT_POLL);
+    assert_eq!(
+        loop_poll_timeout(&idle, true, false),
+        crate::cli::spinner::SPINNER_TICK
+    );
+    assert_eq!(
+        loop_poll_timeout(&idle, true, true),
+        crate::cli::spinner::SPINNER_TICK
+    );
+    assert_eq!(loop_poll_timeout(&idle, false, true), LAUNCH_POLL_INTERVAL);
+}
+
+#[test]
+fn render_returns_needed_preview_request_from_single_frame_resolve() {
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    type_text(&mut state, "brain --model neon");
+    let expected = state.preview_request_needed();
+    assert!(expected.is_some());
+    let theme = PaletteTheme::resolve(&ThemeConfig::default(), true, true);
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    let mut returned = None;
+    terminal
+        .draw(|frame| {
+            returned = render(frame, &mut state, &theme);
+        })
+        .unwrap();
+    assert_eq!(returned, expected);
 }

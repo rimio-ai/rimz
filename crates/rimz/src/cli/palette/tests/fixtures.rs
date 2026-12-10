@@ -888,7 +888,11 @@ pub(crate) fn render_state_buffer(
 ) -> Buffer {
     let theme = PaletteTheme::resolve(&ThemeConfig::default(), true, no_color);
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-    terminal.draw(|frame| render(frame, state, &theme)).unwrap();
+    terminal
+        .draw(|frame| {
+            render(frame, state, &theme);
+        })
+        .unwrap();
     terminal.backend().buffer().clone()
 }
 
