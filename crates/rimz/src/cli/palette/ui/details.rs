@@ -268,8 +268,8 @@ fn render_worktree_details(
     let cards = state.worktree_cards(group_key);
     let meta_sec = (!entry.meta.is_empty()).then(|| (entry.meta.as_str(), theme.muted()));
     cur.title(buf, &entry.label, meta_sec, theme);
-    if let Some(branch) = cards
-        .first()
+    if let Some(branch) = state
+        .worktree_focus_card(group_key)
         .map(|c| c.branch.as_str())
         .filter(|b| !b.is_empty())
     {
@@ -529,8 +529,7 @@ fn strip_text(state: &PaletteState, entries: &[Entry]) -> Option<String> {
         Mode::Worktrees => {
             let entry = entries.get(state.selected)?;
             let group_key = entry.id.strip_prefix("group:").unwrap_or(&entry.id);
-            let cards = state.worktree_cards(group_key);
-            let first = cards.first()?;
+            let first = state.worktree_focus_card(group_key)?;
             let mut parts = Vec::new();
             if !first.branch.is_empty() {
                 parts.push(format!("branch {}", first.branch));
