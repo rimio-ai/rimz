@@ -574,10 +574,11 @@ impl Lane {
     }
 
     /// The name a launch pins and titles the lane with: `RIMZ_CHANNEL`, a tab
-    /// and a zone title, the row's `channel` projection, and a resume identity.
-    /// A named lane and a worktree's own lane give their name; trunk's and a
-    /// foreign checkout's own lanes give none. [`Lane::routing_name`] stays the
-    /// lane's name everywhere a lane is printed or matched.
+    /// and a zone title (including a flat resume tab), and the row's `channel`
+    /// projection. A named lane and a worktree's own lane give their name;
+    /// trunk's and a foreign checkout's own lanes give none.
+    /// [`Lane::routing_name`] stays the lane's name everywhere a lane is
+    /// printed or matched.
     pub fn pin_name(&self) -> Option<LaneName> {
         match (&self.name, self.home) {
             (Some(name), _) => Some(name.clone()),

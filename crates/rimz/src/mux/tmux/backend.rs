@@ -1421,12 +1421,23 @@ impl MuxBackend for TmuxBackend {
             }
         };
         let config = crate::config::MachineConfig::load_lenient();
+        // Count only RimZ-owned windows (`@rimz_tab_base` set) so a pristine
+        // birth's unowned automatic shell window cannot falsely confirm a
+        // same-named planned resume tab.
+        let owned_windows: HashSet<&str> = listing
+            .views
+            .iter()
+            .filter_map(|(window, naming)| naming.owner.is_some().then_some(window.as_str()))
+            .collect();
         let mut windows: Vec<(&str, ResumeTabShape)> = Vec::new();
         for pane in &listing.panes {
             let (Some(window), Some(name)) = (pane.view_id.as_deref(), pane.view_name.as_deref())
             else {
                 continue;
             };
+            if !owned_windows.contains(window) {
+                continue;
+            }
             let work = usize::from(
                 !pane.is_rimz_sidebar()
                     && !pane.is_floating

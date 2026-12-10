@@ -112,7 +112,7 @@ pub(super) enum BirthTabOrder {
 /// Resumed agents only come back as command panes the birth layout spells out.
 /// Under [`BirthTabOrder::DaemonFirst`] (Zellij through 0.45.x), tabs emit as
 /// `[leading..., resume..., work, trailing...]`, with `focus=true` on the
-/// most-recently-active resumed channel or else the working terminal. Under
+/// most-recently-active resumed tab or else the working terminal. Under
 /// [`BirthTabOrder::FocusedFirst`] (Zellij 0.46+), the focused tab emits first
 /// (`tab_id = 0`) ahead of any leading background views so detached birth
 /// leaves `global_last_active_tab_id = 0` on the focused tab before the backend
@@ -184,7 +184,7 @@ pub(super) fn render_session_layout(
         }
     }
 
-    // One tab per resumed channel, focusing the first (most-recently-active).
+    // One tab per planned resume tab, focusing the first (most-recently-active).
     let mut agent_tabs = Vec::with_capacity(resume.len());
     for (index, tab) in resume.iter().enumerate() {
         let tab_name = kdl_string(&tab.label)?;

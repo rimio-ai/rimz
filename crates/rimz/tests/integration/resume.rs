@@ -560,8 +560,10 @@ fn request_write_failure_does_not_stop_other_resume_candidates() {
             .unwrap();
     }
     let initial = plan_from_rollup(&h);
-    let argv = single_column(&initial.tabs[0])
-        .into_iter()
+    let argv = initial
+        .tabs
+        .iter()
+        .flat_map(single_column)
         .find(|argv| decode_exec_request(argv).identity.name.as_deref() == Some("blocked"))
         .unwrap();
     let request_path = Path::new(argv.last().unwrap());
@@ -4859,7 +4861,7 @@ fn resumes_an_agent_stamped_in_the_real_rollup() {
         single_column(&plan.tabs[0]),
         vec![resume_argv(&h, "claude", "sess-claude", "warm-drift")]
     );
-    assert_eq!(plan.tabs[0].label, "#feature");
+    assert_eq!(plan.tabs[0].label, "claude");
 }
 
 #[test]
@@ -5015,11 +5017,13 @@ fn two_same_kind_agents_in_one_worktree_each_resume_their_own_pane() {
     let plan = plan_from_rollup(&h);
     assert_eq!(
         plan.tabs.len(),
-        1,
-        "two concurrent same-kind agents in one worktree share one resume tab"
+        2,
+        "two concurrent same-kind agents in one worktree each get their own resume tab"
     );
-    assert_eq!(plan.tabs[0].label, "#shared");
-    assert_eq!(single_column(&plan.tabs[0]).len(), 2);
+    for tab in &plan.tabs {
+        assert_eq!(tab.label, "claude");
+        assert_eq!(single_column(tab).len(), 1);
+    }
 }
 
 #[test]
@@ -5257,5 +5261,224 @@ fn missing_worktree_candidate_is_stamped_ended_not_reported() {
     assert!(
         plan_from_rollup(&h).tabs.is_empty(),
         "a follow-up rebirth plan sees the durable end stamp"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn closed_lane_restore_opens_freshest_first_and_focuses_only_the_lead_tab() {
+    use crate::common::room::seed_live_zellij_room;
+    use crate::common::{CommandTimeoutExt, Env};
+    use rimz::agents::PermissionMode;
+    use rimz::store::event::{AgentLaunchPayload, AgentLaunchState};
+
+    let env = Env::new();
+    env.install_agent_hooks("claude");
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n",
+    )
+    .unwrap();
+    for profile in ["newest", "middle", "oldest"] {
+        crate::common::write_definition(
+            &env,
+            "agents",
+            profile,
+            &format!("description: {profile}\nharness: claude\nmode: ask\ntools: []"),
+            "Work.",
+        );
+    }
+    let shim = crate::common::write_env_dump_shim(&env, "claude");
+    let shell = crate::common::write_fake_login_shell(&env, "resume-shell", &[]);
+    let workspace = env.resolve_workspace(&env.project_root);
+    let store = env.store();
+    store.record_workspace(&workspace).unwrap();
+
+    // Seed three closed trunk agents with strictly ordered activity timestamps
+    // (oldest, middle, newest) plus one live agent in another lane to act as
+    // an agent caller for the agent-caller focus case.
+    let now = jiff::Timestamp::now();
+    let trunk_lane = rimz::worktree::own_lane(&env.project_root, &env.project_root);
+    for (id, name, profile, secs_ago) in [
+        ("sess-oldest", "old-one", "oldest", 30_i64),
+        ("sess-newest", "new-one", "newest", 5_i64),
+        ("sess-middle", "mid-one", "middle", 15_i64),
+    ] {
+        let transcript = env.project_root.join(format!("{id}.jsonl"));
+        std::fs::write(&transcript, "{}\n").unwrap();
+        let when = now - jiff::SignedDuration::from_secs(secs_ago);
+        let mut launched = EventEnvelope::agent_launched(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            &AgentKind::new_unchecked("claude"),
+            AgentLaunchPayload {
+                system_prompt_digest: None,
+                agent_id: id.into(),
+                launch_id: Some(format!("launch-{id}").into()),
+                agent_name: name.into(),
+                agent_name_explicit: true,
+                launch: LaunchParams {
+                    profile: Some(profile.into()),
+                    lane: Some(trunk_lane.clone()),
+                    mode: Some(PermissionMode::Auto),
+                    isolation: Some(rimz::config::Isolation::Host),
+                    ..Default::default()
+                },
+                state: AgentLaunchState::Bound,
+                run_id: None,
+                pane_id: Some(PaneId::from_parts(
+                    MuxName::Zellij,
+                    format!("terminal_{secs_ago}"),
+                )),
+                runtime_owner: None,
+                worktree_path: Some(env.project_root.display().to_string()),
+                worktree_branch: None,
+                prompt: None,
+                description: None,
+            },
+        );
+        launched.timestamp = when;
+        store.append_event(&launched).unwrap();
+
+        let mut observation =
+            AgentLifecycleObservation::new(Some(id.into()), LifecycleSignal::Ended);
+        observation.transcript_path = Some(transcript.display().to_string());
+        let mut ended = EventEnvelope::agent_lifecycle(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            "claude",
+            "SessionEnd",
+            &observation,
+        );
+        ended.timestamp = when;
+        store.append_event(&ended).unwrap();
+    }
+
+    // One live agent in a separate named lane so the caller-is-agent check resolves.
+    let caller_dir = env.project_root.join("caller-wt");
+    std::fs::create_dir_all(&caller_dir).unwrap();
+    let caller_owner = rimz::pane::RuntimeOwner::new(
+        rimz::pane::RuntimeOwnerKind::Agent,
+        "live-caller",
+        env.agent_owner_pid(),
+        None,
+    );
+    let mut caller_obs =
+        AgentLifecycleObservation::new(Some("live-caller".into()), LifecycleSignal::Registered);
+    caller_obs.agent_name = Some("caller".to_owned());
+    caller_obs.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "terminal_99"));
+    caller_obs.runtime_owner = Some(caller_owner);
+    caller_obs.worktree_path = Some(caller_dir.display().to_string());
+    caller_obs.launch.lane = Some(crate::common::wait::stamped_lane(
+        &env,
+        &caller_dir,
+        "other",
+    ));
+    store
+        .append_event(&EventEnvelope::agent_lifecycle(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            "claude",
+            "SessionStart",
+            &caller_obs,
+        ))
+        .unwrap();
+
+    seed_live_zellij_room(
+        &env.runtime_paths(),
+        &workspace.session_name,
+        serde_json::from_str(crate::common::room::MATERIALIZED_ROOM_PANES).unwrap(),
+    );
+    let presence = env.home_root.join("presence.wasm");
+    std::fs::write(&presence, b"test-presence").unwrap();
+
+    let run_case = |tag: &str, extra_args: &[&str], agent_caller: bool| -> Vec<(String, bool)> {
+        let trace = env.home_root.join(format!("lane-focus-{tag}.log"));
+        let mut command = env.rimz();
+        command
+            .args(["--mux", "zellij", "agents", "resume", "root"])
+            .args(extra_args)
+            .envs(rimz::workspace::pin_env(
+                &workspace.workspace_id,
+                &env.project_root,
+            ))
+            .env("SHELL", &shell)
+            .env("PATH", crate::common::path_with_front(&shim))
+            .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+            .env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.1")
+            .env("RIMZ_TEST_ZELLIJ_LOG", &trace)
+            .env("RIMZ_PRESENCE_PLUGIN", &presence)
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{} [Created 1s ago]\n", workspace.session_name),
+            )
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_PANES",
+                crate::common::room::MATERIALIZED_ROOM_PANES,
+            )
+            .env("ZELLIJ_SESSION_NAME", &workspace.session_name);
+        if agent_caller {
+            command
+                .env(rimz::harness::launch::ENV_AGENT_KIND, "claude")
+                .env(rimz::harness::launch::ENV_AGENT_ID, "live-caller");
+        }
+        let output = command.bounded_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{tag}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        std::fs::read_to_string(&trace)
+            .unwrap()
+            .lines()
+            .filter_map(|line| {
+                let cols: Vec<&str> = line.split('\t').collect();
+                let is_new_tab = cols.windows(2).any(|pair| pair == ["action", "new-tab"]);
+                if !is_new_tab {
+                    return None;
+                }
+                let name = cols
+                    .windows(2)
+                    .find_map(|pair| (pair[0] == "--name").then_some(pair[1]))?
+                    .to_owned();
+                let takes_focus = !cols.contains(&"--no-focus");
+                Some((name, takes_focus))
+            })
+            .collect()
+    };
+
+    assert_eq!(
+        [
+            ("human", run_case("human", &[], false)),
+            ("bg", run_case("bg", &["--bg"], false)),
+            ("agent-caller", run_case("agent", &[], true)),
+        ],
+        [
+            (
+                "human",
+                vec![
+                    ("newest".to_owned(), true),
+                    ("middle".to_owned(), false),
+                    ("oldest".to_owned(), false),
+                ],
+            ),
+            (
+                "bg",
+                vec![
+                    ("newest".to_owned(), false),
+                    ("middle".to_owned(), false),
+                    ("oldest".to_owned(), false),
+                ],
+            ),
+            (
+                "agent-caller",
+                vec![
+                    ("newest".to_owned(), false),
+                    ("middle".to_owned(), false),
+                    ("oldest".to_owned(), false),
+                ],
+            ),
+        ],
+        "all-closed lane restore must open tabs freshest first and focus only the lead tab for human callers"
     );
 }

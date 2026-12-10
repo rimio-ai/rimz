@@ -2181,3 +2181,172 @@ exit 0
     let log = std::fs::read_to_string(temp.path().join("argv")).unwrap();
     assert_eq!(log.lines().collect::<Vec<_>>(), ["kill-window -t %7"]);
 }
+
+#[cfg(unix)]
+#[test]
+fn seed_resume_windows_opens_namesakes_skips_replays_and_survives_a_failed_open() {
+    use crate::mux::{LayoutColumn, LayoutPanes, PaneCmd, ResumeTab, SidebarPaneOptions};
+    use std::collections::BTreeMap;
+
+    let working_glyph = crate::theme::unicode_glyph(crate::config::GlyphRole::StatusWorking);
+    let make_tab = |label: &str, cmd: &str| ResumeTab {
+        label: label.to_owned(),
+        cwd: PathBuf::from("/repo"),
+        env: BTreeMap::new(),
+        layout: LayoutPanes {
+            columns: vec![LayoutColumn {
+                panes: vec![PaneCmd {
+                    argv: vec![cmd.to_owned()],
+                    name: None,
+                }],
+                stacked: false,
+            }],
+            focused_pane: 0,
+        },
+    };
+
+    let run =
+        |existing: &str, fail_first: bool, tabs: Vec<ResumeTab>| -> (Vec<String>, Vec<String>) {
+            let (temp, shim) = crate::mux::zellij::tests::support::zellij_shim(
+                r#"#!/bin/sh
+dir=$(dirname "$0")
+shift 3
+printf '%s\n' "$*" >> "$dir/argv"
+case "$1" in
+  list-windows)
+    cat "$dir/windows"
+    exit 0
+    ;;
+  new-window)
+    count=0
+    [ -f "$dir/count" ] && count=$(cat "$dir/count")
+    count=$((count + 1))
+    printf '%s' "$count" > "$dir/count"
+    printf '%s\n' "$*" >> "$dir/opens"
+    if [ -f "$dir/fail-first" ] && [ "$count" -eq 1 ]; then
+      echo "simulated failure" >&2
+      exit 1
+    fi
+    printf '@%s %%%s\n' "$count" "$count"
+    exit 0
+    ;;
+esac
+exit 0
+"#,
+            );
+            std::fs::write(temp.path().join("windows"), existing).unwrap();
+            if fail_first {
+                std::fs::write(temp.path().join("fail-first"), "").unwrap();
+            }
+            let mut backend = TmuxBackend::with_socket(temp.path().join("server"));
+            backend.program = Some(shim.clone());
+            let workspace_id = crate::WorkspaceId::from_project_root(temp.path());
+            let opts = SidebarPaneOptions {
+                runtime: crate::RuntimePaths::under(workspace_id.clone(), temp.path()).unwrap(),
+                session_name: "rimz-test".to_owned(),
+                workspace_id,
+                project_root: temp.path().to_path_buf(),
+                extra_env: Default::default(),
+                cwd: temp.path().to_path_buf(),
+                target: crate::mux::SidebarTarget {
+                    share: crate::mux::WidthPermille::from_percent(25),
+                    max_cols: std::num::NonZeroU16::new(72).unwrap(),
+                    pinned: false,
+                },
+                max_percent: 50,
+                detected_view_size: None,
+                rimz_bin: shim,
+                pristine_birth: true,
+                config: Default::default(),
+                resume_tabs: tabs,
+                refresh_ms: None,
+            };
+            backend.seed_resume_windows(&opts);
+            let argv = std::fs::read_to_string(temp.path().join("argv")).unwrap_or_default();
+            assert!(
+                argv.lines().any(|line| {
+                    line == "list-windows -t rimz-test -F #{!=:#{@rimz_tab_base},}\t#{window_name}"
+                }),
+                "seed_resume_windows must probe RimZ ownership on list-windows; got {argv:?}",
+            );
+            let opens = std::fs::read_to_string(temp.path().join("opens"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            let selects = argv
+                .lines()
+                .filter(|line| line.starts_with("select-window "))
+                .map(str::to_owned)
+                .collect();
+            (opens, selects)
+        };
+
+    let two_coders = || vec![make_tab("coder", "cmd-1"), make_tab("coder", "cmd-2")];
+    let replay_windows = format!("0\tzsh\n1\tcoder\n1\tcoder {working_glyph}\n");
+    let one_existing = format!("0\tzsh\n1\tcoder {working_glyph}\n");
+
+    let actual = [
+        (
+            "pristine opens both namesakes",
+            run("0\tzsh\n", false, two_coders()),
+        ),
+        (
+            "replay with both open skips both",
+            run(&replay_windows, false, two_coders()),
+        ),
+        (
+            "one existing claims one and opens the second",
+            run(&one_existing, false, two_coders()),
+        ),
+        (
+            "failed first open does not suppress the next namesake",
+            run("0\tzsh\n", true, two_coders()),
+        ),
+        (
+            "sanitized existing window claims one matching planned tab",
+            run(
+                "0\tzsh\n1\tteam-foo\n",
+                false,
+                vec![make_tab("team:foo", "cmd-1"), make_tab("team:foo", "cmd-2")],
+            ),
+        ),
+        (
+            "unowned birth shell window does not claim a same-named planned tab",
+            run("0\tzsh\n", false, vec![make_tab("zsh", "cmd-1")]),
+        ),
+    ]
+    .map(|(case, (opens, selects))| (case, opens.len(), selects));
+
+    assert_eq!(
+        actual,
+        [
+            (
+                "pristine opens both namesakes",
+                2,
+                vec!["select-window -t @1".to_owned()]
+            ),
+            ("replay with both open skips both", 0, vec![]),
+            (
+                "one existing claims one and opens the second",
+                1,
+                vec!["select-window -t @1".to_owned()]
+            ),
+            (
+                "failed first open does not suppress the next namesake",
+                2,
+                vec!["select-window -t @2".to_owned()],
+            ),
+            (
+                "sanitized existing window claims one matching planned tab",
+                1,
+                vec!["select-window -t @1".to_owned()],
+            ),
+            (
+                "unowned birth shell window does not claim a same-named planned tab",
+                1,
+                vec!["select-window -t @1".to_owned()],
+            ),
+        ]
+    );
+}

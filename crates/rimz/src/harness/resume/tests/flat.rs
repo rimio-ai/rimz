@@ -30,14 +30,17 @@ fn lane_resume_keeps_a_child_forks_profile_table_and_carries_its_scope() {
     let LaneResumeAction::RestoreClosed { plan, .. } = action else {
         panic!("expected restore")
     };
-    let RecoveryEntry::Flat(tab) = &plan.recovery.entries[0] else {
-        panic!("expected flat tab")
-    };
-    let actual: Vec<_> = tab.tab.layout.columns[0]
-        .panes
+    assert_eq!(plan.recovery.entries.len(), 2);
+    let actual: Vec<_> = plan
+        .recovery
+        .entries
         .iter()
-        .map(|pane| {
-            let request = decode_exec_request(&pane.argv);
+        .map(|entry| {
+            let RecoveryEntry::Flat(tab) = entry else {
+                panic!("expected flat tab")
+            };
+            assert_eq!(tab.tab.layout.columns[0].panes.len(), 1);
+            let request = decode_exec_request(&tab.tab.layout.columns[0].panes[0].argv);
             assert!(!request.subagent);
             (
                 request.identity.params.model,
@@ -149,7 +152,7 @@ fn flat_resume_names_an_unprofiled_pane_by_kind() {
 }
 
 #[test]
-fn flat_resume_names_each_pane_in_a_shared_tab_by_its_identity() {
+fn flat_resume_names_each_pane_by_its_identity() {
     for (profile_age, bare_age, expected) in [
         (1, 10, ["brainstormer (@brave-fox)", "claude"]),
         (10, 1, ["claude", "brainstormer (@brave-fox)"]),
@@ -166,11 +169,17 @@ fn flat_resume_names_each_pane_in_a_shared_tab_by_its_identity() {
             |_| true,
             |_| true,
         );
-        assert_eq!(plan.tabs.len(), 1);
-        let panes = &plan.tabs[0].layout.columns[0].panes;
-        assert_eq!(panes.len(), 2);
-        assert_eq!(panes[0].name.as_deref(), Some(expected[0]));
-        assert_eq!(panes[1].name.as_deref(), Some(expected[1]));
+        assert_eq!(plan.tabs.len(), 2);
+        let names: Vec<_> = plan
+            .tabs
+            .iter()
+            .map(|tab| {
+                let panes = &tab.layout.columns[0].panes;
+                assert_eq!(panes.len(), 1);
+                panes[0].name.as_deref()
+            })
+            .collect();
+        assert_eq!(names, [Some(expected[0]), Some(expected[1])]);
     }
 }
 
@@ -228,11 +237,7 @@ fn a_discovered_session_at_trunk_resumes_into_trunks_lane() {
         ctx(1, Some(root.path()), &profiles),
         &SingleResumeOptions::default(),
     );
-    assert!(
-        plan.tabs[0].label.contains("#root"),
-        "{}",
-        plan.tabs[0].label
-    );
+    assert_eq!(plan.tabs[0].label, "claude");
     let request = decode_exec_request(&first_argv(&plan.tabs[0]));
     assert_eq!(
         request.identity.params.lane,
@@ -273,7 +278,7 @@ fn resumes_root_agents_most_recent_first() {
     assert!(plan.skipped.is_empty());
     assert_eq!(plan.tabs.len(), 2);
     // Most-recently-active leads (the focus target).
-    assert_eq!(plan.tabs[0].label, "#qe-feature");
+    assert_eq!(plan.tabs[0].label, "claude");
     // Wrapper argv: the pane funnels through `rimz agents exec`, which
     // injects launch env before spawning the adapter's resume argv.
     assert_eq!(
@@ -281,7 +286,7 @@ fn resumes_root_agents_most_recent_first() {
         vec![exec_resume("claude", "a1")]
     );
     assert_eq!(plan.tabs[0].cwd, PathBuf::from("/code/qe-feature"));
-    assert_eq!(plan.tabs[1].label, "#query-engine");
+    assert_eq!(plan.tabs[1].label, "codex");
     assert_eq!(
         single_column(&plan.tabs[1]),
         vec![exec_resume("codex", "c1")]
@@ -309,7 +314,7 @@ fn resume_dedupes_by_pane_then_session_identity() {
     };
     let qe = "/code/query-engine";
 
-    for (label, agents, expected) in [
+    for (label, agents, expected, expected_labels) in [
         (
             "a relaunch on one pane keeps the newest stamp",
             vec![
@@ -317,6 +322,7 @@ fn resume_dedupes_by_pane_then_session_identity() {
                 agent_on_pane("claude", "new", qe, 2, "terminal_4"),
             ],
             vec![exec_resume("claude", "new")],
+            vec!["claude"],
         ),
         (
             "a branch checkout between the two does not leak a second pane",
@@ -328,6 +334,7 @@ fn resume_dedupes_by_pane_then_session_identity() {
                 ),
             ],
             vec![exec_resume("claude", "new")],
+            vec!["claude"],
         ),
         (
             "two same-kind agents on distinct panes both survive",
@@ -341,6 +348,7 @@ fn resume_dedupes_by_pane_then_session_identity() {
                 exec_resume("claude", "a2"),
                 exec_resume("codex", "c1"),
             ],
+            vec!["claude", "claude", "codex"],
         ),
         (
             "paneless records dedupe on provider session identity",
@@ -349,13 +357,24 @@ fn resume_dedupes_by_pane_then_session_identity() {
                 paneless(agent("claude", "same", qe, 2)),
             ],
             vec![exec_resume("claude", "same")],
+            vec!["claude"],
         ),
     ] {
         let plan = plan(&agents);
-        assert_eq!(plan.tabs.len(), 1, "{label}");
-        assert_eq!(plan.tabs[0].label, "#query-engine", "{label}");
-        // Freshest leads within the tab.
-        assert_eq!(single_column(&plan.tabs[0]), expected, "{label}");
+        assert_eq!(plan.tabs.len(), expected.len(), "{label}");
+        let labels: Vec<&str> = plan.tabs.iter().map(|tab| tab.label.as_str()).collect();
+        assert_eq!(labels, expected_labels, "{label}");
+        // Each surviving agent gets its own single-pane tab, freshest first.
+        let argvs: Vec<Vec<String>> = plan
+            .tabs
+            .iter()
+            .map(|tab| {
+                let panes = single_column(tab);
+                assert_eq!(panes.len(), 1, "{label}");
+                panes.into_iter().next().unwrap()
+            })
+            .collect();
+        assert_eq!(argvs, expected, "{label}");
         // A superseded relaunch is dropped silently, never reported as a skip.
         assert!(plan.skipped.is_empty(), "{label}");
     }
@@ -520,7 +539,7 @@ fn resumed_peer_keeps_its_launch_generation_without_a_parent() {
 }
 
 #[test]
-fn disambiguates_reborn_tabs_with_the_same_basename() {
+fn reborn_tabs_with_the_same_basename_keep_their_cwds_and_fresh_labels() {
     let agents = vec![
         agent("claude", "a1", "/work/repoA/main", 5),
         agent("codex", "c1", "/work/repoB/main", 9),
@@ -529,13 +548,13 @@ fn disambiguates_reborn_tabs_with_the_same_basename() {
 
     assert_eq!(plan.tabs.len(), 2);
     assert_eq!(plan.tabs[0].cwd, PathBuf::from("/work/repoA/main"));
-    assert_eq!(plan.tabs[0].label, "#repoA/main");
+    assert_eq!(plan.tabs[0].label, "claude");
     assert_eq!(
         single_column(&plan.tabs[0]),
         vec![exec_resume("claude", "a1")]
     );
     assert_eq!(plan.tabs[1].cwd, PathBuf::from("/work/repoB/main"));
-    assert_eq!(plan.tabs[1].label, "#repoB/main");
+    assert_eq!(plan.tabs[1].label, "codex");
     assert_eq!(
         single_column(&plan.tabs[1]),
         vec![exec_resume("codex", "c1")]
@@ -557,10 +576,10 @@ fn design_lane(home: crate::ids::LaneHome, checkout: &str) -> crate::ids::Lane {
 fn resume_tab_labels_and_replayed_channel() {
     for (label, agent, project_root, tab_label, lane, team) in [
         (
-            "no channel falls back to the worktree directory",
+            "no lane pin uses the short agent label",
             agent("codex", "c1", "/code/query-engine", 1),
             None,
-            "#query-engine",
+            "codex",
             None,
             None,
         ),
@@ -638,7 +657,7 @@ fn flat_resume_tab_env_pins_cwd_and_the_replayed_channel() {
             Some("design"),
         ),
         (
-            "a trunk tab is labelled root and states an empty channel",
+            "a trunk tab uses its short agent label and states an empty channel",
             AgentState {
                 lane: Some(crate::ids::Lane::own(
                     crate::ids::LaneHome::Trunk,
@@ -646,7 +665,7 @@ fn flat_resume_tab_env_pins_cwd_and_the_replayed_channel() {
                 )),
                 ..agent("codex", "c1", "/code/project", 1)
             },
-            "#root",
+            "codex",
             None,
         ),
     ] {
@@ -1098,4 +1117,77 @@ fn relaunch_login_answers_by_history_pool() {
          apart, so the session cannot resume there; pass an account that shares `work`'s history, \
          or `work` itself"
     );
+}
+
+#[test]
+fn trunk_agents_plan_one_tab_each_labelled_by_profile_or_kind_and_worktree_lane_uses_channel() {
+    let trunk_profiled = |id: &str, secs_ago: i64| {
+        let mut state = agent("claude", id, "/repo", secs_ago);
+        state.profile = Some("coder".to_owned());
+        set_trunk(&mut state);
+        state
+    };
+    let mut trunk_bare = agent("codex", "bare", "/repo", 40);
+    set_trunk(&mut trunk_bare);
+    let mut worktree = agent("claude", "wt", "/repo-wt/feature", 50);
+    worktree.profile = Some("coder".to_owned());
+    worktree.lane = Some(checkout_lane("/repo-wt/feature"));
+    let mut named_trunk = agent("claude", "named", "/repo", 60);
+    named_trunk.profile = Some("coder".to_owned());
+    named_trunk.lane = Some(design_lane(crate::ids::LaneHome::Trunk, "/repo"));
+
+    let profiles = profiles("coder", profile("claude"));
+    let agents = [
+        trunk_profiled("c1", 10),
+        trunk_profiled("c2", 20),
+        trunk_profiled("c3", 30),
+        trunk_bare,
+        worktree,
+        named_trunk,
+    ];
+    let detailed = plan_resume_detailed(
+        &agents,
+        &BTreeSet::new(),
+        ctx(10, Some(Path::new("/repo")), &profiles),
+        |_| true,
+        |_| true,
+        |_| None,
+    );
+    let shapes: Vec<_> = detailed
+        .tabs
+        .iter()
+        .map(|planned| {
+            (
+                planned.tab.label.as_str(),
+                planned.tab.cwd.as_path(),
+                planned.tab.layout.columns.len(),
+                planned.tab.layout.columns[0].panes.len(),
+                planned.pane_keys.len(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shapes,
+        [
+            ("coder", Path::new("/repo"), 1, 1, 1),
+            ("coder", Path::new("/repo"), 1, 1, 1),
+            ("coder", Path::new("/repo"), 1, 1, 1),
+            ("codex", Path::new("/repo"), 1, 1, 1),
+            ("#feature", Path::new("/repo-wt/feature"), 1, 1, 1),
+            ("#design", Path::new("/repo"), 1, 1, 1),
+        ]
+    );
+
+    // `resume.max` counts panes, so it bounds flat tabs one for one.
+    let capped = plan_resume_detailed(
+        &agents[..3],
+        &BTreeSet::new(),
+        ctx(2, Some(Path::new("/repo")), &profiles),
+        |_| true,
+        |_| true,
+        |_| None,
+    );
+    assert_eq!(capped.tabs.len(), 2);
+    assert_eq!(capped.skipped.len(), 1);
+    assert_eq!(capped.skipped[0].reason, ResumeSkipReason::OverCap);
 }

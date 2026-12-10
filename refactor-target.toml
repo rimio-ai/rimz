@@ -741,7 +741,7 @@ allowed-dependencies = [
     "workspace",
     "worktree",
 ]
-surface-budget = 79
+surface-budget = 80
 
 [[module]]
 path = "crates/rimz/src/harness/launch.rs"

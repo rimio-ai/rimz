@@ -627,12 +627,13 @@ pub struct SidebarPaneOptions {
     /// sidebar recovery keep this false so a live shell is never respawned.
     pub pristine_birth: bool,
     pub config: crate::config::MultiplexerConfig,
-    /// Prior worktree channels the reborn session re-seeds, one tab each, so a
-    /// rebirth comes back where the user left off instead of empty. Empty on
-    /// every launch that births nothing to restore (first start, healthy
-    /// reattach) — then the birth is exactly the bare working room. Built from
-    /// the durable agent rollup by [`crate::harness::resume::plan_resume`]; the backend
-    /// seeds the tabs and stays ignorant of agents and the store.
+    /// Prior team cohorts and resumed root agents the reborn session re-seeds,
+    /// one tab each, so a rebirth comes back where the user left off instead of
+    /// empty. Empty on every launch that births nothing to restore (first
+    /// start, healthy reattach) — then the birth is exactly the bare working
+    /// room. Built from the durable agent rollup by the rebirth recovery
+    /// planner (`crate::harness::rebirth::plan_recovery`); the backend seeds
+    /// the tabs and stays ignorant of agents and the store.
     pub resume_tabs: Vec<ResumeTab>,
     /// One-shot render-cadence override passed to newly spawned sidebars. This
     /// is intentionally not persisted; crash recovery rebuilds argv from
@@ -703,16 +704,16 @@ pub(crate) fn sidebar_serve_args(mux: MuxName, opts: &SidebarPaneOptions) -> Vec
     args
 }
 
-/// One worktree channel the reborn session re-seeds: a fresh tab running the
-/// restored pane layout for that channel, keeping resumed conversations idle
-/// (no auto-prompt, no new token spend until the user types). Pure data — the
+/// One resumed agent or restored team tab the reborn session re-seeds: a fresh
+/// tab running its pane layout, keeping resumed conversations idle (no
+/// auto-prompt, no new token spend until the user types). Pure data — the
 /// backend seeds `{layout, cwd, env}` and knows nothing of agents or the store.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResumeTab {
-    /// Short display and view label, e.g. `#feature-migration`. Doubles as the
-    /// Zellij tab / tmux window name and the seed's idempotency key.
+    /// Short display and view label, e.g. `coder` or `#feature-migration`. Used
+    /// as the Zellij tab / tmux window name; multiple tabs may share a label.
     pub label: String,
-    /// The channel's worktree: the cwd every resumed pane runs in.
+    /// The cwd every resumed pane in the tab runs in.
     pub cwd: PathBuf,
     /// Environment applied to every command pane in the tab (the pane identity
     /// pin), the same way `TabOptions.env` applies to a live tab.
@@ -741,6 +742,8 @@ pub enum ResumeTabUnconfirmed {
     Absent,
     #[error("its tab holds {found} of {planned} panes")]
     ShortOfPanes { found: usize, planned: usize },
+    #[error("{opened} of {planned} tabs of that name opened whole")]
+    IncompleteNamesakes { opened: usize, planned: usize },
     #[error("the session's tabs could not be listed: {0}")]
     Unlisted(String),
 }
@@ -753,36 +756,56 @@ struct ResumeTabShape {
     panes: usize,
 }
 
-/// Match each planned resume tab, in order, to a distinct live tab of its name
-/// that holds at least its panes.
+/// Confirm planned resume tabs per name: all plans of a name confirm only when
+/// each can claim a distinct live tab of that name holding at least its panes.
+/// Confirmation cannot tell which namesake failed, and a wrong claim drops a
+/// never-opened agent from the pending record.
 fn confirm_resume_tab_shapes(
     planned: &[ResumeTabShape],
     live: &[ResumeTabShape],
 ) -> Vec<std::result::Result<(), ResumeTabUnconfirmed>> {
-    let mut claimed = vec![false; live.len()];
-    planned
-        .iter()
-        .map(|tab| {
-            let mut found = None;
-            for (index, view) in live.iter().enumerate() {
-                if claimed[index] || view.name != tab.name {
-                    continue;
-                }
-                if view.panes >= tab.panes {
-                    claimed[index] = true;
-                    return Ok(());
-                }
-                found = found.max(Some(view.panes));
+    let mut groups: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (index, tab) in planned.iter().enumerate() {
+        groups.entry(tab.name.as_str()).or_default().push(index);
+    }
+    let mut live_by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for view in live {
+        live_by_name
+            .entry(view.name.as_str())
+            .or_default()
+            .push(view.panes);
+    }
+    let mut outcomes = vec![Ok(()); planned.len()];
+    for (name, indices) in groups {
+        let live_panes = live_by_name.remove(name).unwrap_or_default();
+        if let [index] = indices.as_slice() {
+            let needed = planned[*index].panes;
+            if !live_panes.iter().any(|&panes| panes >= needed) {
+                outcomes[*index] = Err(match live_panes.into_iter().max() {
+                    Some(found) => ResumeTabUnconfirmed::ShortOfPanes {
+                        found,
+                        planned: needed,
+                    },
+                    None => ResumeTabUnconfirmed::Absent,
+                });
             }
-            Err(match found {
-                Some(found) => ResumeTabUnconfirmed::ShortOfPanes {
-                    found,
-                    planned: tab.panes,
-                },
-                None => ResumeTabUnconfirmed::Absent,
-            })
-        })
-        .collect()
+            continue;
+        }
+        // Team labels are unique in a recovery plan, so every namesake group
+        // shares one pane shape (one-pane flat agents).
+        let needed = planned[indices[0]].panes;
+        let opened = live_panes.iter().filter(|&&panes| panes >= needed).count();
+        if opened < indices.len() {
+            let error = ResumeTabUnconfirmed::IncompleteNamesakes {
+                opened,
+                planned: indices.len(),
+            };
+            for index in indices {
+                outcomes[index] = Err(error.clone());
+            }
+        }
+    }
+    outcomes
 }
 
 /// An interactive palette job addressed to one room and its opening client,
@@ -1508,10 +1531,14 @@ pub trait MuxBackend: Send + Sync {
     fn show_view(&self, session: &str, name: &str) -> Result<ViewShown>;
 
     /// Whether each tab a birth seeded is open in `session`, one result per
-    /// tab in order. A tab is open when a live tab of its name holds at least
-    /// its panes besides sidebar chrome and exited panes; each planned tab
-    /// claims its own live tab. Waits a bounded time for a layout still
-    /// materializing, and reads tab structure only, never pane content.
+    /// tab in order. Live tabs count by name, without sidebar chrome and exited
+    /// panes, and on tmux only the windows RimZ owns (`@rimz_tab_base` set). A
+    /// name planned once confirms when a live tab of that name holds at least
+    /// its panes (`Absent` or `ShortOfPanes` otherwise). A name planned
+    /// several times confirms all its plans only when as many live tabs of
+    /// that name hold their panes (`IncompleteNamesakes` for each otherwise).
+    /// Waits a bounded time for a layout still materializing, and reads tab
+    /// structure only, never pane content.
     /// Expiring that wait after a successful listing preserves its last
     /// observed outcomes; any other listing failure, including an initial
     /// timeout, leaves every tab unconfirmed.

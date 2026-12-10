@@ -65,14 +65,20 @@ fn mixed_lane_resume_uses_checkout_for_tab_and_each_panes_recorded_cwd() {
     let LaneResumeAction::RestoreClosed { plan, .. } = action else {
         panic!("expected restore")
     };
-    let RecoveryEntry::Flat(tab) = &plan.recovery.entries[0] else {
-        panic!("expected flat tab")
-    };
-    assert_eq!(tab.tab.cwd, Path::new("/repo"));
-    let panes = &tab.tab.layout.columns[0].panes;
-    assert_eq!(panes.len(), 2);
-    for (pane, expected) in panes.iter().zip(["/empty/room/searcher", "/repo"]) {
-        let request = decode_exec_request(&pane.argv);
+    assert_eq!(plan.recovery.entries.len(), 2);
+    for (entry, expected) in plan
+        .recovery
+        .entries
+        .iter()
+        .zip(["/empty/room/searcher", "/repo"])
+    {
+        let RecoveryEntry::Flat(tab) = entry else {
+            panic!("expected flat tab")
+        };
+        assert_eq!(tab.tab.cwd, Path::new("/repo"));
+        let panes = &tab.tab.layout.columns[0].panes;
+        assert_eq!(panes.len(), 1);
+        let request = decode_exec_request(&panes[0].argv);
         assert_eq!(
             request.worktree_path.as_deref().unwrap_or(&tab.tab.cwd),
             Path::new(expected)
@@ -1368,7 +1374,8 @@ fn lane_restore_gives_a_team_and_a_standalone_agent_in_one_channel_distinct_tabs
     let agents = [
         in_auth(team_agent("claude", "planner", "planner", "/lane", 1)),
         in_auth(team_agent("codex", "coder", "coder", "/lane", 2)),
-        in_auth(agent("claude", "flat", "/lane", 3)),
+        in_auth(agent("claude", "flat-a", "/lane", 3)),
+        in_auth(agent("codex", "flat-b", "/lane", 4)),
     ];
     let action = LaneCase::new(LaneResumeSelector::Current, &agents)
         .current_root("/lane")
@@ -1389,10 +1396,169 @@ fn lane_restore_gives_a_team_and_a_standalone_agent_in_one_channel_distinct_tabs
         panic!("expected closed restore");
     };
 
+    let entry_labels: Vec<&str> = plan
+        .recovery
+        .entries
+        .iter()
+        .map(RecoveryEntry::label)
+        .collect();
+    assert_eq!(
+        entry_labels,
+        ["#auth", "#auth-2", "#auth-2"],
+        "team keeps #auth and colliding flat tabs share the next free label"
+    );
     assert_eq!(
         plan.recovery.labels(),
         ["#auth", "#auth-2"],
-        "the team keeps the channel label; the standalone tab is renamed so tmux seeds both"
+        "user-facing label lists name each distinct label once"
+    );
+}
+
+#[test]
+fn recovery_plan_gives_colliding_teams_unique_labels_and_relabels_flat_past_them() {
+    let (_, profiles, commands) = team_configs();
+    let teams: TeamsConfig = toml::from_str(
+        r#"
+        [alpha]
+        leader = "planner"
+        layout = "planner,coder"
+        roles = [
+            { role = "planner", profile = "claude-plan" },
+            { role = "coder", profile = "codex-code" },
+        ]
+        [beta]
+        leader = "planner"
+        layout = "planner,coder"
+        roles = [
+            { role = "planner", profile = "claude-plan" },
+            { role = "coder", profile = "codex-code" },
+        ]
+        [gamma]
+        leader = "planner"
+        layout = "planner,coder"
+        roles = [
+            { role = "planner", profile = "claude-plan" },
+            { role = "coder", profile = "codex-code" },
+        ]
+        "#,
+    )
+    .expect("multi-team fixture");
+    let named_team = |team: &str, id: &str, role: &str, lane: &str, secs_ago: i64| {
+        in_lane(
+            AgentState {
+                team: Some(team.to_owned()),
+                role: Some(role.to_owned()),
+                ..agent(
+                    if role == "planner" { "claude" } else { "codex" },
+                    id,
+                    "/lane",
+                    secs_ago,
+                )
+            },
+            lane,
+        )
+    };
+    let agents = [
+        named_team("alpha", "a-plan", "planner", "auth", 1),
+        named_team("alpha", "a-code", "coder", "auth", 2),
+        named_team("beta", "b-plan", "planner", "auth", 3),
+        named_team("beta", "b-code", "coder", "auth", 4),
+        named_team("gamma", "g-plan", "planner", "auth-2", 5),
+        named_team("gamma", "g-code", "coder", "auth-2", 6),
+        in_lane(agent("claude", "flat-a", "/lane", 7), "auth"),
+        in_lane(agent("codex", "flat-b", "/lane", 8), "auth"),
+    ];
+    let (team_plan, flat_agents) = split_team_and_flat(
+        &agents,
+        &AccountsConfig::default(),
+        &teams,
+        &profiles,
+        &commands,
+        &crate::config::Selection::default(),
+        None,
+        &WORKSPACE,
+        |_| true,
+        |_| true,
+        false,
+        &agents,
+        dead,
+        |_| None,
+    );
+    let flat = plan_resume_detailed(
+        &flat_agents,
+        &BTreeSet::new(),
+        ctx(128, None, &profiles),
+        |_| true,
+        |_| true,
+        |_| None,
+    );
+    let recovery = RecoveryPlan::new(teams, team_plan, flat);
+    let labeled: Vec<(&str, &str)> = recovery
+        .entries
+        .iter()
+        .map(|entry| match entry {
+            RecoveryEntry::Team(team) => (team.team.as_str(), team.label.as_str()),
+            RecoveryEntry::Flat(flat) => ("flat", flat.tab.label.as_str()),
+        })
+        .collect();
+    assert_eq!(
+        labeled,
+        [
+            ("alpha", "#auth"),
+            ("beta", "#auth-3"),
+            ("gamma", "#auth-2"),
+            ("flat", "#auth-4"),
+            ("flat", "#auth-4"),
+        ],
+        "colliding teams skip names already held by other teams, and colliding flat tabs skip every team label"
+    );
+}
+
+#[test]
+fn closed_lane_restore_orders_team_and_flat_tabs_by_freshness() {
+    let (teams, profiles, commands) = team_configs();
+    let in_auth = |agent: AgentState| in_lane(AgentState { ..agent }, "auth");
+    let agents = [
+        in_auth(agent("claude", "newest-flat", "/lane", 1)),
+        in_auth(team_agent("claude", "planner", "planner", "/lane", 10)),
+        in_auth(team_agent("codex", "coder", "coder", "/lane", 12)),
+        in_auth(agent("codex", "oldest-flat", "/lane", 20)),
+    ];
+    let action = LaneCase::new(LaneResumeSelector::Current, &agents)
+        .current_root("/lane")
+        .max(128)
+        .restore(|| {
+            Ok(LaneRestoreConfig {
+                teams,
+                profiles,
+                subagent_profiles: ProfilesConfig::default(),
+                commands,
+                selection: crate::config::Selection::default(),
+                failed_definitions: BTreeMap::new(),
+            })
+        })
+        .run()
+        .unwrap();
+    let LaneResumeAction::RestoreClosed { plan, .. } = action else {
+        panic!("expected closed restore");
+    };
+    let order: Vec<(&str, &str)> = plan
+        .recovery
+        .entries
+        .iter()
+        .map(|entry| match entry {
+            RecoveryEntry::Team(team) => ("team", team.label.as_str()),
+            RecoveryEntry::Flat(flat) => (flat.pane_keys[0].1.as_str(), flat.tab.label.as_str()),
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            ("newest-flat", "#auth-2"),
+            ("team", "#auth"),
+            ("oldest-flat", "#auth-2"),
+        ],
+        "closed lane restore must order team and flat tabs freshest first"
     );
 }
 
@@ -1693,10 +1859,12 @@ fn recovery_plan_sorts_equal_freshness_by_label() {
     let when: Timestamp = "2025-01-01T00:00:00Z".parse().unwrap();
     let zed = AgentState {
         last_activity: when,
+        lane: Some(checkout_lane("/work/zed")),
         ..agent("codex", "zed", "/work/zed", 1)
     };
     let alpha = AgentState {
         last_activity: when,
+        lane: Some(checkout_lane("/work/alpha")),
         ..agent("codex", "alpha", "/work/alpha", 1)
     };
     let flat = plan_resume_detailed(
@@ -2003,4 +2171,47 @@ fn discovered_lane_refuses_undeclared_recorded_root_and_skips_other_account_root
         matches!(err, LaneResumeError::Nothing { .. }),
         "expected Nothing when only the other-account root was discovered, got {err:?}"
     );
+}
+
+#[test]
+fn recovery_and_resume_label_lists_dedupe_in_plan_order() {
+    let mut c1 = agent("claude", "c1", "/repo", 1);
+    c1.profile = Some("coder".to_owned());
+    set_trunk(&mut c1);
+    let mut auth1 = agent("claude", "a1", "/repo-wt/auth", 2);
+    auth1.lane = Some(checkout_lane("/repo-wt/auth"));
+    let mut c2 = agent("claude", "c2", "/repo", 3);
+    c2.profile = Some("coder".to_owned());
+    set_trunk(&mut c2);
+    let mut bare = agent("claude", "b1", "/repo", 4);
+    set_trunk(&mut bare);
+    let mut auth2 = agent("codex", "a2", "/repo-wt/auth", 5);
+    auth2.lane = Some(checkout_lane("/repo-wt/auth"));
+
+    let profiles = profiles("coder", profile("claude"));
+    let flat = plan_resume_detailed(
+        &[c1, auth1, c2, bare, auth2],
+        &BTreeSet::new(),
+        ctx(10, Some(Path::new("/repo")), &profiles),
+        |_| true,
+        |_| true,
+        |_| None,
+    );
+    let recovery = RecoveryPlan::new(TeamsConfig::default(), TeamRestorePlan::default(), flat);
+    let entry_labels: Vec<&str> = recovery.entries.iter().map(RecoveryEntry::label).collect();
+    assert_eq!(entry_labels, ["coder", "#auth", "coder", "claude", "#auth"]);
+    assert_eq!(recovery.labels(), ["coder", "#auth", "claude"]);
+
+    let materialized = recovery
+        .materialize(
+            "rimz-test",
+            RecoveryMaterializer::BestEffort {
+                store: None,
+                workspace_id: &WORKSPACE,
+                hold_unloaded: None,
+            },
+        )
+        .expect("materialize flat tabs");
+    assert_eq!(materialized.resume.tabs.len(), 5);
+    assert_eq!(materialized.resume.labels(), ["coder", "#auth", "claude"]);
 }

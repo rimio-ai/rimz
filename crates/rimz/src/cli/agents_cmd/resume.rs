@@ -1014,7 +1014,7 @@ pub(super) fn resume_lane(
                 if count == 1 { "" } else { "s" }
             )?;
             for (index, (tab, agents)) in plan.tabs.into_iter().zip(tab_agents).enumerate() {
-                if let Err(error) = room.open_resume_tab(tab, focus.takes_focus()) {
+                if let Err(error) = room.open_resume_tab(tab, focus.takes_focus() && index == 0) {
                     for launch in plan
                         .team_launches
                         .iter()

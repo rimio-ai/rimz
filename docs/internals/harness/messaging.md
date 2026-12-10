@@ -961,7 +961,7 @@ Two hidden helpers do the pipeline's background work, each spawned detached: `me
 
 ## Channels
 
-A channel is the cooperation lane inside one room. It is the group the sidebar draws, the `#channel` suffix an address takes, and the tab name RimZ recovers on rebirth.
+A channel is the cooperation lane inside one room. It is the group the sidebar draws, the `#channel` suffix an address takes, and the `#channel` tab name for pinned lanes and restored teams on rebirth.
 
 ### Where a lane comes from
 
