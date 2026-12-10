@@ -323,14 +323,14 @@ fn show_cursor_to_a_closed_pane_is_ok_while_frame_writes_still_error() {
     draw_held_cells(&mut terminal, 1, 1, false);
     drop(pty);
 
-    terminal.backend_mut().show_cursor().unwrap();
-
     terminal.backend_mut().begin_frame();
     terminal.backend_mut().write_all(b"frame").unwrap();
     let err = terminal.backend_mut().end_frame(false, 40).unwrap_err();
     assert_eq!(err.raw_os_error(), Some(nix::libc::EIO));
     let err = terminal.backend_mut().hide_cursor().unwrap_err();
     assert_eq!(err.raw_os_error(), Some(nix::libc::EIO));
+
+    terminal.backend_mut().show_cursor().unwrap();
 }
 
 #[test]
