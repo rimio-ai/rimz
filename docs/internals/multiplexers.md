@@ -950,6 +950,8 @@ tmux defers client-driven resizes of hidden windows until selection. `MuxBackend
 
 An attach launched by RimZ disables alternate scroll on the outer terminal and restores the saved prior mode when the client exits. tmux disables outer mouse reporting in `tty_start_tty` before its first repaint restores the requested mouse mode, and a terminal with alternate scroll enabled turns wheel ticks in that gap into arrow keys. The CLI brackets the client process with XTSAVE and XTRESTORE, because a tmux `client-detached` hook runs after the departed client's tty name is cleared. Ghostty 1.3.1 implements those operations for mode 1007, and a terminal that ignores them is left with alternate scroll off.
 
+Inside a pane, RimZ requests only click and wheel tracking with SGR encoding (`?1000` and `?1006`, `crates/rimz/src/tui.rs::ENABLE_CLICK_WHEEL_CAPTURE`) rather than crossterm's `EnableMouseCapture` (`?1000h`, `?1002h`, `?1003h`, `?1015h`, and `?1006h` in crossterm 0.29.0), so a RimZ pane never triggers tmux's outer all-motion mouse mode ([tmux reference → outer terminal mouse mode](../externals/mux-adapter/tmux-reference.md#outer-terminal-mouse-mode)).
+
 Terminal mode save slots are not a stack, so a one-shot SSH attach brackets only the local terminal and marks the remote launch as already bracketed through an environment variable; a remote build that does not read the marker does not bracket either. Reconnect supervision has no local bracket, and the remote RimZ owns it. Zellij attaches go through the same lifecycle.
 
 The waiting RimZ parent mirrors a client's `SIGTSTP` stop and resumes the child with its foreground job, keeping tmux's `prefix` + `C-z` suspend. Child exit codes pass through unchanged after terminal restoration.
