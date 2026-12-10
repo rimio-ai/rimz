@@ -1259,7 +1259,7 @@ These keys work while the sidebar has focus. With native room style, `Alt+p` foc
 | `=` | return the sidebar to its configured width in every tab of the room, dropping a width set with `<` / `>` |
 | `d d` | close the selected card, stopping its agent in the pane it is in now, as [`rimz sidebar close`](../reference/cli/sidebar.md#close-and-reopen) does |
 | `:` | open the [command palette](../reference/cli/palette.md) in a popup, starting on the selected card |
-| `o` / `O` | open the palette's [`+` mode](../reference/cli/palette.md#launch-an-agent) in a popup to launch an agent, starting on the selected card; `O` selects `new worktree from trunk` in the where step |
+| `o` / `O` | open the palette's [`+` mode](../reference/cli/palette.md#launch-an-agent) in a popup to launch an agent, starting on the selected card; `O` seeds `-w --from-trunk` in the query |
 | `.` | run the room's [last palette launch](../reference/cli/palette.md#repeat-the-last-launch) again in a popup |
 | `q` | focus the work pane you were last in in the sidebar's tab (else the first work pane there), the pane `rimz sidebar focus --toggle` returns to; a notice says when the tab has none |
 | `Ctrl+l` | clear the pane and paint it again from scratch |

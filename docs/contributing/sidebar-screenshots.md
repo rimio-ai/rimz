@@ -96,7 +96,7 @@ Presets are `empty`, `dashboard` (Claude and Codex provider panels with subscrip
 
 ## Palette fixture frames
 
-The palette snapshot suite (`crates/rimz/src/cli/palette/tests/fixtures.rs`) shares one static fixture table across its insta text snapshots and `.ansi` frame export. Set `PALETTE_FRAMES_DIR` when running `export_palette_fixture_ansi_frames` to write all 55 coloured `palette-<fixture>@<size>.ansi` frames (35 fixtures across their pinned sizes) into that directory, then rasterize them with `cargo xtask screenshot frames`:
+The palette snapshot suite (`crates/rimz/src/cli/palette/tests/fixtures.rs`) shares one static fixture table across its insta text snapshots and `.ansi` frame export. Set `PALETTE_FRAMES_DIR` when running `export_palette_fixture_ansi_frames` to write all 116 coloured `palette-<fixture>@<size>.ansi` frames (82 fixtures across their pinned sizes) into that directory, then rasterize them with `cargo xtask screenshot frames`:
 
 ```sh
 PALETTE_FRAMES_DIR="$TMPDIR/palette-frames" cargo xtask test --name export_palette_fixture_ansi_frames
@@ -107,7 +107,7 @@ Relative `PALETTE_FRAMES_DIR` paths resolve against the workspace root, matching
 
 Both the sidebar line renderer and the palette fixture exporter serialize buffers through `rimz::tui::write_buffer_line_ansi`. That writer emits `Color::Reset` foreground cells as TokyoNight Night's default foreground (`#c0caf5`) and omits `Color::Reset` background so the screenshot SVG canvas supplies `#1a1b26`. Under the default colour theme every painted palette cell carries an explicit theme role colour, while unstyled cells (or any `Color::Reset` cell under a custom non-TokyoNight scheme) appear in those TokyoNight Night defaults.
 
-Palette fixtures do not use `⑂` (`U+2442`) or `⧉` (`U+29C9`), so `fonts-noto-core` is not required to render them. Glyphs absent from Cascadia Code NF (`⌫`, `✗`, `⚠`, `↳`) fall back through the screenshot font stack (`JetBrainsMono Nerd Font Mono` and `DejaVu Sans Mono`).
+Palette fixtures do not use `⑂` (`U+2442`) or `⧉` (`U+29C9`), so `fonts-noto-core` is not required to render them. Glyphs absent from Cascadia Code NF (`⌫`, `✗`, `⚠`, `↳`, `★`, `↺`, `⇥`, `⇧`) fall back through the screenshot font stack (`JetBrainsMono Nerd Font Mono`, `Noto Sans Symbols 2`, `Noto Sans Math`, and `DejaVu Sans Mono`).
 
 ## Fidelity
 
