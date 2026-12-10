@@ -88,7 +88,7 @@ An empty `OMP_PROFILE` still wins over `PI_PROFILE`, as in OMP itself ([upstream
 | Fork a recorded session | `omp --fork <id>` |
 | Ask and Plan | `--approval-mode always-ask` |
 | Auto | `--approval-mode write` |
-| Yolo | `--approval-mode yolo` |
+| Auto-approve and Yolo | `--approval-mode yolo` (`Auto-approve` records `auto-approve` and warns that auto-approve runs as yolo on `omp`) |
 | Model | `--model <model>` |
 | Effort | `--thinking <level>` |
 | System-prompt replacement | `--system-prompt <text>` |

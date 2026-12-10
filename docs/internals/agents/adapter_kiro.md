@@ -25,7 +25,7 @@ The launch spec maps RimZ's launch inputs onto `kiro-cli` argv:
 | launch prompt | a bare trailing positional (`PromptStyle::Positional`) |
 | profile `model` | `--model <model>` |
 | profile `effort` | `--effort <effort>` |
-| permission `yolo` | `--trust-all-tools`, before the prompt |
+| permission `auto-approve`, `yolo` | `--trust-all-tools`, before the prompt (`auto-approve` records `auto-approve` and warns that auto-approve runs as yolo on `kiro`) |
 | permission `ask`, `auto`, `plan` | none |
 | exact resume | `kiro-cli chat --v3 --resume-id <session_id>` |
 | bare `--resume` | `kiro-cli chat --v3 --resume-picker` |

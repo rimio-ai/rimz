@@ -23,7 +23,7 @@ The adapter lives in [`crates/rimz/src/agents/adapters/hermes/`](../../../crates
 | exact resume | `hermes chat --cli --resume <id>` |
 | profile `model` | `--model <model>` |
 | profile `effort` | `--reasoning <level>`, refused outside `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra` |
-| yolo | `--yolo` |
+| auto-approve, yolo | `--yolo` (`auto-approve` records `auto-approve` and warns that auto-approve runs as yolo on `hermes`) |
 | ask, plan | nothing |
 | manual compaction | `/compress`, with any focus text after the command (`CompactGuidance::Trailing`) |
 
@@ -31,7 +31,7 @@ The prompt is one joined token because argparse can read a separate value that s
 
 Effort is a `StaticPresetMatcher::ValueFlag`, so `render_preset` refuses a level outside the list before it launches a Hermes that would reject it.
 
-Ask and plan add no flag. Hermes's `/plan` is a prompt convention with no enforced read-only policy ([reference](../../externals/agent-adapter/hermes-reference.md#planning-and-added-system-text)), so `hermes-plan` launches plain Hermes. Hermes has no automatic-approval tier between ask and yolo, so `hermes-auto` is not registered. There is no resume picker and no fork, since Hermes's `/branch` is untraced.
+Ask and plan add no flag. Hermes's `/plan` is a prompt convention with no enforced read-only policy ([reference](../../externals/agent-adapter/hermes-reference.md#planning-and-added-system-text)), so `hermes-plan` launches plain Hermes. Hermes has no automatic-approval tier between ask and yolo, so `hermes-auto` is not registered, while `hermes-auto-approve` is registered and passes `--yolo` with recorded mode `auto-approve`. There is no resume picker and no fork, since Hermes's `/branch` is untraced.
 
 Hermes launches carry no RimZ text outside the user's prompt:
 

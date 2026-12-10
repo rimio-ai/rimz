@@ -117,7 +117,7 @@ A pull request's code is whatever its author pushed, and `--from-pr` puts it in 
 
 ### An unattended run
 
-An unattended run changes who is watching, not what can execute. The run still decides permissions the agent's own way: either you keep every native prompt, so each one becomes a waiting card that routes to you, or you pass the agent's own bypass flag. The tradeoffs, and what an out-of-range agent version does to the prompt path, are in [permissions for an unattended run](./loops.md#permissions-for-an-unattended-run).
+An unattended run changes who is watching, not what can execute. The run still decides permissions the agent's own way: either you keep every native prompt, so each one becomes a waiting card that routes to you, or you pass the agent's own bypass flag. Local `auto-approve` runs Auto with delayed once-allow on Claude Code, runs as Yolo (passing the provider's bypass flag or env, or Pi's native no-prompt posture, while recording `auto-approve` so child ceilings stay capped below Yolo) on Yolo-group agents (Pi, OMP, OpenCode, DeepSeek, Copilot, Qwen, Qoder, Kimi, Hermes, Muse, Kiro, and plugins declaring `yolo` arguments), and stays on Auto elsewhere (where Droid, Amp, and MiniMax Code have no interactive Yolo flag or delayed press and can stall on a prompt). The tradeoffs, and what an out-of-range agent version does to the prompt path, are in [permissions for an unattended run](./loops.md#permissions-for-an-unattended-run).
 
 ## Provider sandbox isolation
 

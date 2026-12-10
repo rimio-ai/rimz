@@ -229,7 +229,7 @@ Without `[launch]`, RimZ has no command to start the agent. With it, `rimz agent
 
 A launch that sets `model` or `system-prompt-file` fails before any pane opens when the matching flag is not declared. A missing `effort-flag` instead warns and launches without the requested effort. A launch that sets `auto-compact`, `fast`, or `code-mode` warns and runs without that setting for a plugin, since the manifest has no switch for it ([auto-compaction window](./agent-support.md#auto-compaction-window)). Invalid auto-compact counts still refuse.
 
-`[launch.permission-args]` holds the arguments each permission mode (`ask`, `auto`, `yolo`, `plan`) appends. Each defaults to no arguments, so the agent keeps its own default. Modes are described in [permission modes](./agent-support.md#permission-modes).
+`[launch.permission-args]` holds the arguments each permission mode (`ask`, `auto`, `yolo`, `plan`) appends. Each defaults to no arguments, so the agent keeps its own default. When `yolo` is non-empty, `auto-approve` joins the Yolo group: RimZ records `auto-approve`, appends the `yolo` arguments, runs no delayed press, and warns that `auto-approve` runs as yolo on the plugin; when `yolo` is empty, `auto-approve` maps to `auto` and stays manual. Modes are described in [permission modes](./agent-support.md#permission-modes).
 
 ### `[transcripts]`
 

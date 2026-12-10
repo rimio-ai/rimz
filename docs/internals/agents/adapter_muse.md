@@ -107,7 +107,7 @@ The spec's `LaunchSpec` renders this argv:
 | resume | `muse resume <id>` |
 | resume picker | `muse resume` |
 | fork | none: Muse has no CLI fork flag |
-| permission mode | Auto `--permission-profile :auto-review`, Ask `--permission-profile :ask-me`, Plan `--permission-profile :read-only`, Yolo `--yolo` |
+| permission mode | Auto `--permission-profile :auto-review`, Ask `--permission-profile :ask-me`, Plan `--permission-profile :read-only`, Auto-approve and Yolo `--yolo` (`Auto-approve` records `auto-approve` and warns that auto-approve runs as yolo on `muse`) |
 | model preset | `--model <model>` |
 | effort preset | `--reasoning-effort <effort>` |
 | scoped isolation | adds `--disable-sandbox`, Yolo included (`MuseAdapter::configure_launch_args`) |

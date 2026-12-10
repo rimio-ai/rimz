@@ -24,7 +24,7 @@ RimZ launches `qodercli`, never the `qoder` dispatcher. `qoder` spawns an inner 
 | initial prompt | `qodercli -i <prompt>`, flag and value as separate arguments |
 | resume | `qodercli --resume <id>`. A bare RimZ resume opens the native picker, `qodercli --resume` |
 | fork | `qodercli --resume <id> --fork-session` |
-| permission mode | Ask `--permission-mode default`, Auto `--permission-mode auto`, Plan `--permission-mode plan`, Yolo `--dangerously-skip-permissions` |
+| permission mode | Ask `--permission-mode default`, Auto `--permission-mode auto`, Auto-approve `--dangerously-skip-permissions` (records `auto-approve` and warns that auto-approve runs as yolo on `qoder`), Plan `--permission-mode plan`, Yolo `--dangerously-skip-permissions` |
 | model preset | `--model <model>` |
 | effort preset | `--reasoning-effort <effort>` |
 | launch reminders | `--append-system-prompt <text>` (`append_system_text_channel`) |
