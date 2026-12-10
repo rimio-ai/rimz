@@ -1398,7 +1398,7 @@ fn width_target_event_reloads_the_target_without_a_producer_fetch() {
         &rig.runtime,
         crate::mux::SidebarWidth::default(),
         std::num::NonZeroU16::new(90).expect("nonzero width"),
-        200,
+        std::num::NonZeroU16::new(200).unwrap(),
     )
     .expect("pin width target");
 

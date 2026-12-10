@@ -661,7 +661,7 @@ fn roster_event_batch_keeps_one_step_until_feedback() {
         &rig.runtime,
         crate::mux::SidebarWidth::default(),
         std::num::NonZeroU16::new(48).unwrap(),
-        300,
+        std::num::NonZeroU16::new(300).unwrap(),
     )
     .unwrap();
     let envelope = width_event(&rig, SidebarEvent::WidthTargetChanged, observed_at_ms);
