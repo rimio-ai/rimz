@@ -13,6 +13,10 @@ mod fix;
 mod show;
 pub(super) use show::show;
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "check runs with checkout inputs, flags, usage log, and caller surface"
+)]
 pub(super) fn run(
     notes: &[PathBuf],
     dir: &Path,
@@ -21,6 +25,7 @@ pub(super) fn run(
     servers: &BTreeMap<String, crate::config::LspServerConfig>,
     fix: bool,
     usage: Option<&super::usage::Log>,
+    surface: query::Surface,
 ) -> Result<Vec<Result<Report, query::QueryErr>>, query::QueryErr> {
     let mut context = Context::new(
         root,
@@ -28,6 +33,8 @@ pub(super) fn run(
         servers,
         None,
         usage.map(|log| (log, "check")),
+        surface,
+        None,
     )?;
     Ok(notes
         .iter()
@@ -116,6 +123,9 @@ struct Context<'a> {
     outlines: BTreeMap<PathBuf, FileOutline>,
     failures: BTreeMap<String, Failure>,
     usage: Option<(&'a super::usage::Log, &'static str)>,
+    surface: query::Surface,
+    /// `None` for `check` (which takes no server argument on either surface).
+    server_hint: Option<query::Surface>,
 }
 
 /// A server failure replayed for later files in the same call. Only a failed request was a
@@ -172,6 +182,8 @@ impl<'a> Context<'a> {
         servers: &'a BTreeMap<String, crate::config::LspServerConfig>,
         server: Option<&'a str>,
         usage: Option<(&'a super::usage::Log, &'static str)>,
+        surface: query::Surface,
+        server_hint: Option<query::Surface>,
     ) -> Result<Self, query::QueryErr> {
         let output = crate::proc::git_command(root)
             .args([
@@ -210,6 +222,8 @@ impl<'a> Context<'a> {
             outlines: BTreeMap::new(),
             failures: BTreeMap::new(),
             usage,
+            surface,
+            server_hint,
         })
     }
 
@@ -264,11 +278,25 @@ impl<'a> Context<'a> {
     }
 
     fn outline(&mut self, path: &Path) -> Result<Option<&FileOutline>, query::QueryErr> {
-        let (checkout, entries, servers, server) =
-            (self.checkout, self.entries, self.servers, self.server);
+        let (checkout, entries, servers, server, server_hint) = (
+            self.checkout,
+            self.entries,
+            self.servers,
+            self.server,
+            self.server_hint,
+        );
         self.outline_with(
             path,
-            || query::select(checkout, entries.to_vec(), servers, server, Some(path)),
+            || {
+                query::select(
+                    checkout,
+                    entries.to_vec(),
+                    servers,
+                    server,
+                    Some(path),
+                    server_hint,
+                )
+            },
             |server, path| {
                 query::execute(
                     server,
@@ -287,6 +315,7 @@ impl<'a> Context<'a> {
             self.servers,
             self.server,
             None,
+            self.server_hint,
         )?;
         if let Some(error) = replay_failure(&self.failures, self.usage, &entry) {
             return Err(error);
@@ -304,11 +333,17 @@ impl<'a> Context<'a> {
         request: impl FnOnce(&registry::Entry, &Path) -> Result<query::Output, query::QueryErr>,
     ) -> Result<Option<&FileOutline>, query::QueryErr> {
         let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
-        if !self
-            .servers
-            .values()
-            .any(|config| config.extensions.iter().any(|ext| ext == extension))
-        {
+        let covered = match self.server {
+            Some(name) => self
+                .servers
+                .get(name)
+                .is_some_and(|config| config.extensions.iter().any(|ext| ext == extension)),
+            None => self.servers.values().any(|config| {
+                config.resolved_kind().supports_navigation()
+                    && config.extensions.iter().any(|ext| ext == extension)
+            }),
+        };
+        if !covered {
             return Ok(None);
         }
         let dirty = self.is_dirty(path)?;
@@ -319,6 +354,7 @@ impl<'a> Context<'a> {
                 let mut candidates = self.entries.iter().filter(|entry| {
                     entry.root == self.checkout
                         && self.server.is_none_or(|server| entry.server == server)
+                        && (self.server.is_some() || query::entry_navigates(entry, self.servers))
                         && self.servers.get(&entry.server).is_some_and(|config| {
                             config.extensions.iter().any(|ext| ext == extension)
                         })
@@ -366,7 +402,7 @@ impl<'a> Context<'a> {
 
 fn unchecked_detail(path: &Path) -> String {
     let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
-    format!("no server configured for .{extension}")
+    format!("no navigating server configured for .{extension}")
 }
 
 #[derive(Debug, PartialEq, Eq)]

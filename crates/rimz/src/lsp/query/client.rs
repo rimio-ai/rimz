@@ -92,6 +92,7 @@ pub fn select(
     servers: &BTreeMap<String, crate::config::LspServerConfig>,
     server: Option<&str>,
     path: Option<&Path>,
+    server_hint: Option<Surface>,
 ) -> std::result::Result<Entry, QueryErr> {
     select_with_probe(
         root,
@@ -99,8 +100,34 @@ pub fn select(
         servers,
         server,
         path,
+        server_hint,
         registry::socket_denied,
     )
+}
+
+/// Whether a registry row belongs to a server kind that answers semantic navigation and outline
+/// queries, preferring effective configuration so `kind` edits take effect without broker
+/// reconciliation and falling back to the row's recorded kind when the server is not in config.
+pub(in crate::lsp) fn entry_navigates(
+    entry: &Entry,
+    servers: &BTreeMap<String, crate::config::LspServerConfig>,
+) -> bool {
+    servers
+        .get(&entry.server)
+        .map(crate::config::LspServerConfig::resolved_kind)
+        .or(entry.kind)
+        .unwrap_or(crate::config::LspServerKind::Generic)
+        .supports_navigation()
+}
+
+fn navigating_coverage(
+    servers: &BTreeMap<String, crate::config::LspServerConfig>,
+) -> BTreeMap<String, Vec<String>> {
+    servers
+        .iter()
+        .filter(|(_, config)| config.resolved_kind().supports_navigation())
+        .map(|(name, config)| (name.clone(), config.extensions.clone()))
+        .collect()
 }
 
 fn select_with_probe(
@@ -109,23 +136,32 @@ fn select_with_probe(
     servers: &BTreeMap<String, crate::config::LspServerConfig>,
     server: Option<&str>,
     path: Option<&Path>,
+    server_hint: Option<Surface>,
     probe: impl FnOnce() -> bool,
 ) -> std::result::Result<Entry, QueryErr> {
     let extension = path.and_then(Path::extension).and_then(|ext| ext.to_str());
-    if server.is_none()
-        && !servers.is_empty()
-        && let Some(extension) = extension
-        && !servers
-            .values()
-            .any(|config| config.extensions.iter().any(|ext| ext == extension))
-    {
-        return Err(QueryErr::UncoveredExtension {
-            extension: extension.into(),
-            coverage: servers
-                .iter()
-                .map(|(name, config)| (name.clone(), config.extensions.clone()))
-                .collect(),
-        });
+    if server.is_none() && !servers.is_empty() {
+        match extension {
+            Some(extension) => {
+                let covered = servers.values().any(|config| {
+                    config.resolved_kind().supports_navigation()
+                        && config.extensions.iter().any(|ext| ext == extension)
+                });
+                if !covered {
+                    return Err(QueryErr::UncoveredExtension {
+                        extension: extension.into(),
+                        coverage: navigating_coverage(servers),
+                    });
+                }
+            }
+            None if !servers
+                .values()
+                .any(|config| config.resolved_kind().supports_navigation()) =>
+            {
+                return Err(QueryErr::NoNavigatingServer { root: root.into() });
+            }
+            None => {}
+        }
     }
     let mut entries: Vec<_> = entries
         .into_iter()
@@ -138,13 +174,14 @@ fn select_with_probe(
                 servers
                     .get(&entry.server)
                     .is_some_and(|config| config.extensions.iter().any(|ext| ext == extension))
-            })
+            }) && entry_navigates(entry, servers)
         })
         .collect();
     if entries.len() > 1 {
         return Err(QueryErr::MultipleServers {
             root: root.into(),
             servers: entries.iter().map(|entry| entry.server.clone()).collect(),
+            hint: server_hint,
         });
     }
     let entry = entries.pop().ok_or_else(|| QueryErr::Unavailable {

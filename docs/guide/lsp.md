@@ -106,7 +106,7 @@ Your editor already runs rust-analyzer for completion, navigation, and diagnosti
 | Neovim | Set `cmd = { "rimz", "lsp", "attach", "--server", "rust" }`, with `root_dir` set to the checkout; `--root` is optional. |
 | Helix | Set `language-server.rust-analyzer = { command = "rimz", args = ["lsp", "attach", "--server", "rust"] }`. |
 
-For Python, attach to the `ty` server configured above for navigation and type checking. Keep Ruff as your editor's own server for linting and formatting: Ruff does not answer the agents' navigation queries. Ruff can also be shared, but a second shared server on `py` requires `--server` on Python queries and makes `rimz lsp check` unable to choose a server for Python anchors.
+For Python, attach to the `ty` server configured above for navigation and type checking. Ruff does not answer the agents' navigation queries, so keep Ruff as your editor's own server for linting and formatting or share it alongside `ty`: implicit queries, `rimz lsp show`, and `rimz lsp check` skip non-navigating server kinds such as Ruff and still pick `ty`, while an explicit `--server` (or MCP `server`) targets any named server.
 
 | Python editor | Setting |
 | --- | --- |
@@ -114,7 +114,7 @@ For Python, attach to the `ty` server configured above for navigation and type c
 | Helix | Set `language-server.ty = { command = "rimz", args = ["lsp", "attach", "--server", "ty"] }` and include `ty` in the Python language's `language-servers` list alongside the editor's own Ruff server. |
 | Zed | Python binary overrides have not been verified with attachment; this guide does not promise ty, Pyright, basedpyright, or Ruff attachment in Zed yet. |
 
-Pyright and basedpyright remain alternatives to ty. Choose one shared Python server per checkout; to use Pyright instead, replace the ty entry with:
+Pyright and basedpyright remain alternatives to ty. Choose one navigating shared Python server per checkout; to use Pyright instead, replace the ty entry with:
 
 ```toml
 [lsp.servers.pyright]
@@ -164,7 +164,7 @@ rimz lsp check notes.md --fix
 
 This refreshes existing hints without adding hints to bare anchors, and completes a unique short path to the full path from the checkout root for symbol and line-only anchors alike, then checks the updated notes. When several files share a short path, completion needs the symbol to single out one file and no candidate with unsaved editor changes; otherwise the path stays flagged. When several items match a symbol, the hint must select exactly one within three lines; a unique item can be fixed even when its hint has drifted farther, and so can a type whose other matches are its impl blocks. A single line number more than three lines past the selected item's start, but still inside it, is left as written and flagged `line-inside`, because that line needs its own `path:~N` anchor. It preserves hint syntax and leaves hints that cannot select one item or come from unsaved editor changes alone; completing a unique path does not depend on editor contents. Review the notes diff to keep or undo the changed paths and hints. A second run with nothing to change leaves the file untouched.
 
-Fix remaining flagged paths, symbols, or lines and rerun. A path suffix that still names several files after `--fix` needs more of the path. The summary counts what passed, failed, remained unchecked, or was external; `unchecked` means no server covers that language, so verify those anchors by hand. Cite another repository with `owner/repo@ref:path::Symbol` or `owner/repo@ref:path:~N`: these count as `external`, without being verified or flagged as failures. The [reference](../reference/cli/lsp.md#check-anchors-in-a-notes-file) defines the accepted anchors and JSON output.
+Fix remaining flagged paths, symbols, or lines and rerun. A path suffix that still names several files after `--fix` needs more of the path. The summary counts what passed, failed, remained unchecked, or was external; `unchecked` means no navigating server covers that language, so verify those anchors by hand. Cite another repository with `owner/repo@ref:path::Symbol` or `owner/repo@ref:path:~N`: these count as `external`, without being verified or flagged as failures. The [reference](../reference/cli/lsp.md#check-anchors-in-a-notes-file) defines the accepted anchors and JSON output.
 
 ## See what is running, and stop it
 

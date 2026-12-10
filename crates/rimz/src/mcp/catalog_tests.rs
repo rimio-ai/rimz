@@ -656,6 +656,14 @@ fn calls_carry_their_arguments_as_data() {
     assert_eq!(check.verb, LspVerb::Check);
     assert_eq!(check.targets, ["notes.md"]);
     assert!(check.fix);
+    assert_eq!(check.server, None);
+    let Call::Lsp(with_server) = call(
+        "lsp",
+        json!({"verb": "refs", "targets": ["Store"], "server": "ra"}),
+    ) else {
+        panic!("an lsp call with server");
+    };
+    assert_eq!(with_server.server.as_deref(), Some("ra"));
     let Call::Shell(shell) = call(
         "shell",
         json!({"command": "--version; echo $(id)", "on": "fail", "timeout": "2h"}),
@@ -1107,7 +1115,7 @@ fn arguments_outside_the_schema_shape_are_refused() {
         ("lsp", json!({"verb": "refs", "targets": ["X"], "limit": 5})),
         (
             "lsp",
-            json!({"verb": "refs", "targets": ["X"], "server": "ra"}),
+            json!({"verb": "check", "targets": ["a.md"], "server": "ra"}),
         ),
         (
             "lsp",
@@ -1134,6 +1142,22 @@ fn arguments_outside_the_schema_shape_are_refused() {
             tool(name).call(arguments.clone()).is_err(),
             "{name} took {arguments}"
         );
+    }
+    let err = tool("lsp")
+        .call(json!({"verb": "check", "targets": ["a.md"], "server": "ra"}))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("`check` does not take `server`"), "{err}");
+    for verb in [
+        "def", "hover", "refs", "callers", "callees", "impl", "symbols", "find", "show",
+    ] {
+        let Call::Lsp(args) = call(
+            "lsp",
+            json!({"verb": verb, "targets": ["X"], "server": "ty"}),
+        ) else {
+            panic!("an lsp call for {verb}");
+        };
+        assert_eq!(args.server.as_deref(), Some("ty"), "{verb}");
     }
 }
 

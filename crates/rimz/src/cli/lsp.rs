@@ -288,7 +288,12 @@ fn query_context(globals: &GlobalFlags) -> Result<invoke::QueryContext> {
         None => super::pinned_room_root(),
         Some(_) => None,
     };
-    invoke::QueryContext::open(Path::new("."), globals.root.clone(), pinned_room)
+    invoke::QueryContext::open(
+        Path::new("."),
+        globals.root.clone(),
+        pinned_room,
+        query::Surface::Cli,
+    )
 }
 
 /// The usage log of the participant room, the one `list` reads. A verified pane pin names it

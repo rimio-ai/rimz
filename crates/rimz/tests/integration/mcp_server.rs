@@ -4935,6 +4935,402 @@ fn lsp_show_on_one_target_that_fails_is_a_failure() {
     assert!(several.as_str().unwrap().contains("fn x() {}"), "{several}");
 }
 
+/// MCP `lsp` ignores non-navigating servers on implicit selection, honors explicit `server`
+/// (except on `check`), turns all-server-failed batches into failures across `query`, `check`,
+/// and `show`, and emits MCP field hints with no CLI `--flag`.
+#[test]
+fn lsp_server_selection_batch_failures_and_mcp_hints() {
+    let env = Env::new();
+    assert!(
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&env.project_root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let root = env.project_root.canonicalize().unwrap();
+    let mut show_lines = String::from("// fixture\nstruct Parent;\n\nfn child() {}\n");
+    for n in 5..=206 {
+        show_lines.push_str(&format!("// line {n}\n"));
+    }
+    std::fs::write(root.join("show.rs"), &show_lines).unwrap();
+    std::fs::write(root.join("refs.rs"), "fn target() {}\n").unwrap();
+    std::fs::write(root.join("app.py"), "def greet():\n    return 1\n").unwrap();
+    std::fs::write(root.join("notes_a.md"), "`show.rs::Parent`\n").unwrap();
+    std::fs::write(root.join("notes_b.md"), "`show.rs::Parent`\n").unwrap();
+    std::fs::write(root.join("notes_line.md"), "`show.rs:1`\n").unwrap();
+    std::fs::write(root.join("py_notes.md"), "`app.py::greet`\n").unwrap();
+
+    let stub = crate::common::cargo_bin("lsp-server-stub", env!("CARGO_BIN_EXE_lsp-server-stub"));
+    let stub_cmd = vec![stub.to_string_lossy().into_owned()];
+    let server_cfg = |exts: &[&str], kind: Option<&str>| -> rimz::config::LspServerConfig {
+        let mut value = json!({
+            "command": stub_cmd,
+            "extensions": exts,
+            "root-markers": ["show.rs"],
+            "memory-estimate": "1M",
+        });
+        if let Some(kind) = kind {
+            value["kind"] = json!(kind);
+        }
+        serde_json::from_value(value).unwrap()
+    };
+
+    let mut machine = rimz::config::MachineConfig::default();
+    machine
+        .lsp
+        .servers
+        .insert("rust".into(), server_cfg(&["rs"], Some("rust-analyzer")));
+    machine
+        .lsp
+        .servers
+        .insert("ty".into(), server_cfg(&["py"], Some("generic")));
+    machine
+        .lsp
+        .servers
+        .insert("ruff".into(), server_cfg(&["py"], Some("ruff")));
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        toml::to_string(&std::collections::BTreeMap::from([("lsp", &machine.lsp)])).unwrap(),
+    )
+    .unwrap();
+
+    let mut mcp = serve(&env, &[]);
+    mcp.initialize();
+    let cwd = &env.project_root;
+
+    // 1. Before any broker starts, all-server-failed batches fail on query, check, and show;
+    // mixed and all-verdict batches remain success text.
+    let (def_batch_fail, is_error) = mcp.answer(
+        1,
+        "lsp",
+        json!({"verb": "def", "targets": ["show.rs:1:1", "refs.rs:1:1"], "cwd": cwd}),
+    );
+    assert!(
+        is_error,
+        "all-server-failed def batch must fail: {def_batch_fail}"
+    );
+    let err = def_batch_fail["error"].as_str().unwrap();
+    assert!(
+        err.contains("==> show.rs:1:1 <==") && err.contains("==> refs.rs:1:1 <=="),
+        "{err}"
+    );
+
+    let (check_batch_fail, is_error) = mcp.answer(
+        2,
+        "lsp",
+        json!({"verb": "check", "targets": ["notes_a.md", "notes_b.md"], "cwd": cwd}),
+    );
+    assert!(
+        is_error,
+        "all-server-failed check batch must fail: {check_batch_fail}"
+    );
+    let err = check_batch_fail["error"].as_str().unwrap();
+    assert!(
+        err.contains("notes_a.md  error  ") && err.contains("notes_b.md  error  "),
+        "{err}"
+    );
+
+    let (check_mixed, is_error) = mcp.answer(
+        3,
+        "lsp",
+        json!({"verb": "check", "targets": ["notes_a.md", "notes_line.md"], "cwd": cwd}),
+    );
+    assert!(!is_error, "mixed check batch must stay text: {check_mixed}");
+
+    let (show_batch_fail, is_error) = mcp.answer(
+        4,
+        "lsp",
+        json!({"verb": "show", "targets": ["show.rs::Parent", "app.py::greet"], "cwd": cwd}),
+    );
+    assert!(
+        is_error,
+        "all-server-failed show batch must fail: {show_batch_fail}"
+    );
+    let err = show_batch_fail["error"].as_str().unwrap();
+    assert!(
+        err.contains("show.rs::Parent") && err.contains("app.py::greet"),
+        "{err}"
+    );
+
+    let (show_verdicts, is_error) = mcp.answer(
+        5,
+        "lsp",
+        json!({"verb": "show", "targets": ["missing_a.rs:1", "missing_b.rs:1"], "cwd": cwd}),
+    );
+    assert!(
+        !is_error,
+        "all-verdict show batch must stay text: {show_verdicts}"
+    );
+
+    // 2. Script deterministic answers for app.py, show.rs outline, and refs.rs references.
+    let loc = |path: &str, line: u32| {
+        json!({
+            "uri": format!("file://{path}"),
+            "range": {"start": {"line": line, "character": 0}, "end": {"line": line, "character": 4}}
+        })
+    };
+    let mut ref_items: Vec<Value> = (0..51)
+        .map(|line| loc(&root.join("refs.rs").display().to_string(), line))
+        .collect();
+    ref_items.push(loc(&root.join("tests/t.rs").display().to_string(), 0));
+    ref_items.push(loc("/outside/dep.rs", 0));
+    std::fs::write(
+        root.join("stub-answers.json"),
+        serde_json::to_vec(&json!({
+            "textDocument/documentSymbol": {
+                "app.py": [{
+                    "name": "greet",
+                    "kind": 12,
+                    "range": {"start": {"line": 0, "character": 0}, "end": {"line": 1, "character": 12}},
+                    "selectionRange": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 9}},
+                    "children": []
+                }],
+                "show.rs": [{
+                    "name": "Parent",
+                    "kind": 5,
+                    "range": {"start": {"line": 0, "character": 0}, "end": {"line": 204, "character": 1}},
+                    "selectionRange": {"start": {"line": 1, "character": 7}, "end": {"line": 1, "character": 13}},
+                    "children": [{
+                        "name": "child",
+                        "kind": 6,
+                        "range": {"start": {"line": 3, "character": 0}, "end": {"line": 3, "character": 13}},
+                        "selectionRange": {"start": {"line": 3, "character": 3}, "end": {"line": 3, "character": 8}},
+                        "children": []
+                    }]
+                }]
+            },
+            "textDocument/definition": {
+                "app.py:0:4": [loc(&root.join("app.py").display().to_string(), 0)],
+                "show.rs:1:7": [loc(&root.join("show.rs").display().to_string(), 1)]
+            },
+            "textDocument/references": {
+                "refs.rs:0:3": ref_items
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let policy = rimz::config::LspConfig {
+        idle_timeout: "20m".into(),
+        reserve_percent: 0,
+        reserve_min: "0".into(),
+        ..Default::default()
+    };
+    let spawn = |name: &str, cfg: rimz::config::LspServerConfig| {
+        crate::lsp::spawn_test_broker(
+            &env,
+            &rimz::lsp::admission::ServeRequest {
+                root: root.clone(),
+                project: env.project_root.clone(),
+                server: name.into(),
+                settings_hash: format!("mcp-test-{name}"),
+                config: cfg,
+                policy: policy.clone(),
+                eager: false,
+            },
+        )
+    };
+    let mut brokers = vec![
+        spawn("rust", machine.lsp.servers["rust"].clone()),
+        spawn("ty", machine.lsp.servers["ty"].clone()),
+        spawn("ruff", machine.lsp.servers["ruff"].clone()),
+    ];
+
+    // 3. Ruff beside ty on .py: implicit def, show, and check pick ty with no MultipleServers.
+    let (py_def, is_error) = mcp.answer(
+        6,
+        "lsp",
+        json!({"verb": "def", "targets": ["app.py:1:5"], "cwd": cwd}),
+    );
+    assert!(
+        !is_error,
+        "implicit def with ruff+ty must pick ty: {py_def}"
+    );
+    assert!(py_def.as_str().unwrap().contains("app.py:1:1"), "{py_def}");
+
+    let (py_show, is_error) = mcp.answer(
+        7,
+        "lsp",
+        json!({"verb": "show", "targets": ["app.py::greet"], "cwd": cwd}),
+    );
+    assert!(
+        !is_error,
+        "implicit show with ruff+ty must pick ty: {py_show}"
+    );
+    assert!(
+        py_show.as_str().unwrap().contains("def greet():"),
+        "{py_show}"
+    );
+
+    let (py_check, is_error) = mcp.answer(
+        8,
+        "lsp",
+        json!({"verb": "check", "targets": ["py_notes.md"], "cwd": cwd}),
+    );
+    assert!(
+        !is_error,
+        "implicit check with ruff+ty must pick ty: {py_check}"
+    );
+    assert!(
+        py_check
+            .as_str()
+            .unwrap()
+            .contains("1 anchors in py_notes.md: 1 ok, 0 failed, 0 unchecked"),
+        "{py_check}"
+    );
+
+    // 4. Explicit `server`: honors ruff on def and show, refuses unknown names, refuses check.
+    let (ruff_def, is_error) = mcp.answer(
+        9,
+        "lsp",
+        json!({"verb": "def", "targets": ["app.py:1:5"], "server": "ruff", "cwd": cwd}),
+    );
+    assert!(!is_error, "named ruff def must be honored: {ruff_def}");
+
+    let (ruff_show, is_error) = mcp.answer(
+        10,
+        "lsp",
+        json!({"verb": "show", "targets": ["app.py::greet"], "server": "ruff", "cwd": cwd}),
+    );
+    assert!(!is_error, "named ruff show must be honored: {ruff_show}");
+
+    let (unknown_server, is_error) = mcp.answer(
+        11,
+        "lsp",
+        json!({"verb": "def", "targets": ["app.py:1:5"], "server": "nope", "cwd": cwd}),
+    );
+    assert!(is_error, "unknown server must fail: {unknown_server}");
+    assert!(
+        unknown_server["error"]
+            .as_str()
+            .unwrap()
+            .contains("no language server named nope"),
+        "{unknown_server}"
+    );
+
+    let (check_with_server, is_error) = mcp.answer(
+        12,
+        "lsp",
+        json!({"verb": "check", "targets": ["py_notes.md"], "server": "ty", "cwd": cwd}),
+    );
+    assert!(
+        is_error,
+        "check with server must be refused: {check_with_server}"
+    );
+    assert_eq!(
+        check_with_server["error"],
+        json!("invalid arguments: `check` does not take `server`"),
+        "{check_with_server}"
+    );
+
+    // 5. MCP list footers and show outline zoom name MCP fields and no CLI `--flag`.
+    let (refs_text, is_error) = mcp.answer(
+        13,
+        "lsp",
+        json!({"verb": "refs", "targets": ["refs.rs:1:4"], "no_tests": true, "cwd": cwd}),
+    );
+    assert!(!is_error, "{refs_text}");
+    let refs_str = refs_text.as_str().unwrap();
+    assert!(refs_str.contains("1 more; pass all: true"), "{refs_str}");
+    assert!(
+        refs_str.contains("1 outside the checkout hidden; pass external: true to show them"),
+        "{refs_str}"
+    );
+    assert!(
+        refs_str.contains("1 test references hidden; omit no_tests to show them"),
+        "{refs_str}"
+    );
+    assert!(
+        !refs_str.contains("--"),
+        "CLI flag leaked to MCP: {refs_str}"
+    );
+
+    let (large_show, is_error) = mcp.answer(
+        14,
+        "lsp",
+        json!({"verb": "show", "targets": ["show.rs::Parent"], "cwd": cwd}),
+    );
+    assert!(!is_error, "{large_show}");
+    let show_str = large_show.as_str().unwrap();
+    assert!(
+        show_str.contains("full: true prints the body"),
+        "expected MCP full hint: {show_str}"
+    );
+    assert!(
+        !show_str.contains("--"),
+        "CLI flag leaked to MCP: {show_str}"
+    );
+
+    // 6. All-verdict def batch stays success text.
+    let (def_verdicts, is_error) = mcp.answer(
+        15,
+        "lsp",
+        json!({"verb": "def", "targets": ["NoSuchA", "NoSuchB"], "server": "rust", "cwd": cwd}),
+    );
+    assert!(
+        !is_error,
+        "all-verdict def batch must stay text: {def_verdicts}"
+    );
+
+    // 7. MultipleServers hint on MCP says `pass server: NAME` (and excludes ruff); check omits it.
+    let (multi_def, is_error) = mcp.answer(
+        16,
+        "lsp",
+        json!({"verb": "def", "targets": ["NoSuchA"], "cwd": cwd}),
+    );
+    assert!(is_error, "{multi_def}");
+    assert_eq!(
+        multi_def["error"].as_str().unwrap(),
+        format!(
+            "multiple language servers for {}: rust, ty; pass server: NAME",
+            root.display()
+        )
+    );
+
+    machine
+        .lsp
+        .servers
+        .insert("other".into(), server_cfg(&["rs"], Some("generic")));
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        toml::to_string(&std::collections::BTreeMap::from([("lsp", &machine.lsp)])).unwrap(),
+    )
+    .unwrap();
+    brokers.push(spawn("other", machine.lsp.servers["other"].clone()));
+
+    let (multi_check, is_error) = mcp.answer(
+        17,
+        "lsp",
+        json!({"verb": "check", "targets": ["notes_a.md"], "cwd": cwd}),
+    );
+    assert!(is_error, "{multi_check}");
+    assert_eq!(
+        multi_check["error"].as_str().unwrap(),
+        format!(
+            "multiple language servers for {}: other, rust",
+            root.display()
+        )
+    );
+
+    let (disambiguated, is_error) = mcp.answer(
+        18,
+        "lsp",
+        json!({"verb": "def", "targets": ["show.rs:2:8"], "server": "rust", "cwd": cwd}),
+    );
+    assert!(!is_error, "explicit server disambiguates: {disambiguated}");
+
+    for (mut broker, directory) in brokers {
+        assert_eq!(
+            crate::lsp::editor_rpc(&directory, json!({"op":"stop","reason":"checkout removed"}))["ok"],
+            true
+        );
+        broker.wait().unwrap();
+    }
+}
+
 /// `rimz agents explain <profile> --mcps` shows what each launch hands over:
 /// RimZ's server and the load mode of each tool, the user's servers it keeps,
 /// each mark it did not apply beside the load it concerns (never on stderr),

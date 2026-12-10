@@ -39,11 +39,22 @@ fn show_folder_reading_wins_and_preserves_the_enclosing_line_target() {
         outlines: BTreeMap::new(),
         failures: BTreeMap::new(),
         usage: None,
+        surface: query::Surface::Cli,
+        server_hint: Some(query::Surface::Cli),
     };
     let (anchor, position) = parse_argument("lib.rs:4").unwrap();
     let (anchor, path) = resolve_argument(&context, anchor, Path::new("src")).unwrap();
     assert_eq!(
-        render_item(&anchor, position, &path, &nodes(), &source(), false, false),
+        render_item(
+            &anchor,
+            position,
+            &path,
+            &nodes(),
+            &source(),
+            false,
+            false,
+            query::Surface::Cli,
+        ),
         (
             "src/lib.rs:3-5\n     3\t  line 3\n     4\t  line 4\n     5\t  line 5\n".into(),
             0
@@ -62,6 +73,8 @@ fn show_missing_folder_path_names_both_readings_and_the_suffix_fallback() {
         outlines: BTreeMap::new(),
         failures: BTreeMap::new(),
         usage: None,
+        surface: query::Surface::Cli,
+        server_hint: Some(query::Surface::Cli),
     };
     let anchor = parse_argument("gone.rs:1-2").unwrap().0;
     let error = resolve_argument(&context, anchor, Path::new("src"))
@@ -87,6 +100,10 @@ fn show_missing_folder_path_names_both_readings_and_the_suffix_fallback() {
 }
 
 fn read(argument: &str, dirty: bool, full: bool) -> (String, i32) {
+    read_on(argument, dirty, full, query::Surface::Cli)
+}
+
+fn read_on(argument: &str, dirty: bool, full: bool, surface: query::Surface) -> (String, i32) {
     let (anchor, position) = parse_argument(argument).unwrap();
     render_item(
         &anchor,
@@ -96,6 +113,7 @@ fn read(argument: &str, dirty: bool, full: bool) -> (String, i32) {
         &source(),
         dirty,
         full,
+        surface,
     )
 }
 
@@ -147,9 +165,21 @@ fn show_zoom_uses_child_selection_and_full_never_truncates() {
             &leaf,
             &source(),
             false,
-            false
+            false,
+            query::Surface::Cli,
         ),
         body
+    );
+}
+
+#[test]
+fn show_zoom_uses_mcp_field_hint_on_mcp_surface() {
+    assert_eq!(
+        read_on("src/lib.rs::Parent", true, false, query::Surface::Mcp),
+        (
+            "src/lib.rs:1-205  (unsaved in editor)  (outline: 205 lines; full: true prints the body)\n     4\tline 4 (3-5)\n".into(),
+            0
+        )
     );
 }
 
@@ -175,7 +205,8 @@ fn show_lines_cover_indented_starts_but_not_exclusive_ends() {
                 &nodes,
                 &source(),
                 false,
-                false
+                false,
+                query::Surface::Cli,
             ),
             read(expected, false, false),
             "{argument}"
@@ -227,6 +258,7 @@ fn show_unavailable_outline_falls_back_only_for_bare_lines() {
         &servers,
         None,
         None,
+        query::Surface::Cli,
     )
     .unwrap();
     assert_eq!(blocks[0], ("lib.rs:2-2\n     2\tsecond\n".into(), 0));
@@ -272,7 +304,8 @@ fn show_clamps_symbol_and_position_ranges_from_unsaved_outlines() {
                     &nodes,
                     &source(),
                     dirty,
-                    false
+                    false,
+                    query::Surface::Cli,
                 ),
                 (
                     format!(
@@ -292,7 +325,8 @@ fn show_clamps_symbol_and_position_ranges_from_unsaved_outlines() {
             &nodes,
             &source(),
             false,
-            false
+            false,
+            query::Surface::Cli,
         ),
         (
             "src/lib.rs:211  line-outside  file has 210 lines\n".into(),
@@ -310,7 +344,16 @@ fn show_zoom_omits_children_past_the_clamped_range() {
     outside.selection.start.line = 210;
     nodes.push(outside);
     assert_eq!(
-        render_item(&parse_argument("src/lib.rs::Parent").unwrap().0, None, Path::new("src/lib.rs"), &nodes, &source(), false, false),
+        render_item(
+            &parse_argument("src/lib.rs::Parent").unwrap().0,
+            None,
+            Path::new("src/lib.rs"),
+            &nodes,
+            &source(),
+            false,
+            false,
+            query::Surface::Cli,
+        ),
         ("src/lib.rs:1-210  (outline: 210 lines; --full prints the body)\n     4\tline 4 (3-5)\n".into(), 0)
     );
 }
@@ -359,6 +402,7 @@ fn show_prints_all_hits_unless_a_hint_selects_a_subset() {
             &source(),
             false,
             false,
+            query::Surface::Cli,
         )
     };
     let first = read("src/lib.rs::Parent::child").0;
@@ -395,6 +439,7 @@ fn show_type_prints_struct_and_impl_in_outline_order() {
             &source(),
             false,
             false,
+            query::Surface::Cli,
         );
         assert_eq!(exit, 0);
         let headers: Vec<_> = text
@@ -446,6 +491,8 @@ fn show_named(
         )]),
         failures: BTreeMap::new(),
         usage: None,
+        surface: query::Surface::Cli,
+        server_hint: Some(query::Surface::Cli),
     };
     let arguments: Vec<String> = arguments
         .iter()
@@ -572,6 +619,7 @@ fn show_refuses_text_that_is_neither_an_anchor_nor_a_name() {
             &BTreeMap::new(),
             None,
             None,
+            query::Surface::Cli,
         )
     };
     for argument in ["a b", "src/lib.rs:12:batch", "Store::", "::open", "1abc"] {
@@ -600,6 +648,7 @@ fn show_validates_the_whole_batch_before_reading() {
             &BTreeMap::new(),
             None,
             None,
+            query::Surface::Cli,
         )
         .is_err()
     );

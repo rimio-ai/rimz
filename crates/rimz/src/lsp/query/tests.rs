@@ -698,6 +698,7 @@ fn configured_but_absent_server_has_neutral_reason() {
         &BTreeMap::from([("rust".into(), config)]),
         Some("rust"),
         None,
+        Some(Surface::Cli),
     )
     .unwrap_err();
     assert_eq!(
@@ -709,6 +710,7 @@ fn configured_but_absent_server_has_neutral_reason() {
 #[test]
 fn missing_source_does_not_discard_locations() {
     let result = render_with_source(
+        Surface::Cli,
         Verb::Refs,
         Path::new("/checkout"),
         None,
@@ -750,6 +752,7 @@ fn no_tests_filters_before_limit_and_looks_up_each_surviving_file_once() {
         }
         let mut looked_up = Vec::new();
         let output = render_with_source(
+            Surface::Cli,
             verb,
             Path::new("/checkout"),
             None,
@@ -808,6 +811,7 @@ fn definition_link_spans_preserve_selection_and_fallbacks() {
         }
         for verb in [Verb::Def, Verb::Impl] {
             let rendered = render_with_source(
+                Surface::Cli,
                 verb,
                 Path::new("/checkout"),
                 None,
@@ -836,6 +840,7 @@ fn dirty_locations_never_read_disk_source() {
     for verb in [Verb::Def, Verb::Refs, Verb::Impl] {
         let mut consulted = Vec::new();
         let rendered = render_with_source(
+            Surface::Cli,
             verb,
             Path::new("/checkout"),
             None,
@@ -867,6 +872,7 @@ fn no_tests_keeps_scope_and_module_kind_and_handles_flat_outlines() {
     for external in [false, true] {
         let mut looked_up = Vec::new();
         let output = render_with_source(
+            Surface::Cli,
             Verb::Refs,
             Path::new("/checkout"),
             None,
@@ -898,6 +904,7 @@ fn no_tests_keeps_scope_and_module_kind_and_handles_flat_outlines() {
         assert_eq!(looked_up.len(), 2);
     }
     let output = render_with_source(
+        Surface::Cli,
         Verb::Refs,
         Path::new("/checkout"),
         None,
@@ -916,6 +923,7 @@ fn no_tests_keeps_scope_and_module_kind_and_handles_flat_outlines() {
         "no results\n1 test references hidden; drop --no-tests to show them\n"
     );
     let output = render_with_source(
+        Surface::Cli,
         Verb::Refs,
         Path::new("/srv/tests/checkout"),
         None,
@@ -969,6 +977,7 @@ fn dirty_locations_match_equivalent_uri_spellings() {
     ] {
         for verb in [Verb::Def, Verb::Refs, Verb::Impl] {
             let rendered = render_with_source(
+                Surface::Cli,
                 verb,
                 Path::new("/checkout"),
                 None,
@@ -1341,6 +1350,7 @@ fn find_ranks_exact_prefix_contains_then_other() {
     );
     assert_eq!(
         render(
+            Surface::Cli,
             Verb::Find,
             root,
             None,
@@ -1676,6 +1686,7 @@ fn hover_text_trims_leading_blank_lines() {
         let result = json!({"contents":{"kind":"markdown","value":text}});
         assert_eq!(
             render(
+                Surface::Cli,
                 Verb::Hover,
                 Path::new("/checkout"),
                 None,
@@ -1702,6 +1713,7 @@ fn uncovered_extension_is_a_target_failure() {
         &BTreeMap::from([("rust".into(), config)]),
         None,
         Some(Path::new("README.md")),
+        Some(Surface::Cli),
     )
     .unwrap_err();
     assert_eq!(error.exit_code(), 1);
@@ -1715,6 +1727,7 @@ fn uncovered_extension_is_a_target_failure() {
         &BTreeMap::new(),
         None,
         Some(Path::new("README.md")),
+        Some(Surface::Cli),
     )
     .unwrap_err();
     assert_eq!(error.exit_code(), 3);
@@ -1736,6 +1749,7 @@ fn multiple_servers_name_the_root_without_configuration_prefix() {
         &BTreeMap::new(),
         None,
         None,
+        Some(Surface::Cli),
     )
     .unwrap_err();
     assert_eq!(error.exit_code(), 1);
@@ -1814,6 +1828,7 @@ fn assert_test_last_groups(verb: Verb, noun: &str) {
     for limit in [None, NonZeroUsize::new(4)] {
         let mut outlines = Vec::new();
         let rendered = render_with_source(
+            Surface::Cli,
             verb,
             Path::new("/checkout"),
             None,
@@ -1908,6 +1923,7 @@ fn find_names_reuse_outlines_per_symbol_and_remain_reusable() {
     ];
     let mut requests = Vec::new();
     let rendered = render(
+        Surface::Cli,
         Verb::Find,
         root,
         None,
@@ -2023,6 +2039,7 @@ fn find_skips_extern_blocks_and_keeps_complete_self_types() {
     ]);
     let mut requests = 0;
     let rendered = render(
+        Surface::Cli,
         Verb::Find,
         Path::new("/checkout"),
         None,
@@ -2069,6 +2086,7 @@ fn find_keeps_names_from_outlines_read_before_a_failure() {
     for failed in [None, Some(json!({"invalid":"outline"}))] {
         let mut requests = Vec::new();
         let rendered = render(
+            Surface::Cli,
             Verb::Find,
             Path::new("/checkout"),
             None,
@@ -2111,6 +2129,7 @@ fn find_keeps_names_from_outlines_read_before_a_failure() {
 fn find_null_outlines_keep_classifying_later_files_and_counting_tests() {
     let mut requests = Vec::new();
     let rendered = render(
+        Surface::Cli,
         Verb::Find,
         Path::new("/checkout"),
         None,
@@ -2171,6 +2190,7 @@ fn find_keeps_rank_within_production_and_tests() {
     .unwrap();
     let mut outlines = Vec::new();
     let rendered = render(
+        Surface::Cli,
         Verb::Find,
         root,
         None,
@@ -2214,6 +2234,7 @@ fn capped_test_walk_stops_at_production_limit() {
         let mut outlines = Vec::new();
         let mut reads = Vec::new();
         let rendered = render_with_source(
+            Surface::Cli,
             verb,
             Path::new("/checkout"),
             None,
@@ -2269,6 +2290,7 @@ fn assert_outline_fallback(no_tests: bool) {
                 .map(|(path, line)| list_item(verb, &format!("file:///checkout/{path}"), line))
                 .into();
             let rendered = render_with_source(
+                Surface::Cli,
                 verb,
                 Path::new("/checkout"),
                 None,
@@ -2376,6 +2398,7 @@ fn failed_test_outlines_disable_enrichment_and_counts() {
         assert_eq!(partition.items.len(), if no_tests { 3 } else { 4 });
         assert_eq!(partition.hidden, no_tests.then_some(1), "path-rule tests");
         let header = finish_list(
+            Surface::Cli,
             vec![],
             0,
             4,
@@ -2402,6 +2425,7 @@ fn test_only_lists_keep_counts_and_boundary() {
         (Verb::Find, "symbols"),
     ] {
         let rendered = render_with_source(
+            Surface::Cli,
             verb,
             Path::new("/checkout"),
             None,
@@ -2454,6 +2478,7 @@ fn list_caps_count_locations_and_only_read_displayed_source() {
             let mut reads = Vec::new();
             let mut outlines = Vec::new();
             let rendered = render_with_source(
+                Surface::Cli,
                 verb,
                 Path::new("/checkout"),
                 None,
@@ -2514,6 +2539,7 @@ fn list_caps_count_locations_and_only_read_displayed_source() {
             }
         }
         let rendered = render(
+            Surface::Cli,
             verb,
             Path::new("/checkout"),
             None,
@@ -2540,6 +2566,7 @@ fn grouped_locations_trim_unicode_snippets_and_sort_positions() {
     let location = |uri, line| json!({"uri":uri,"range":{"start":{"line":line,"character":2},"end":{"line":line,"character":3}}});
     let text = format!("  {}é{}  ", "a".repeat(98), "z".repeat(51));
     let rendered = render_with_source(
+        Surface::Cli,
         Verb::Refs,
         Path::new("/checkout"),
         None,
@@ -2568,6 +2595,7 @@ fn verb_text_renderers() {
     let location = json!({"uri": uri, "range": range()});
     let show = |verb, result| {
         render_with_source(
+            Surface::Cli,
             verb,
             root,
             Some(uri),
@@ -2740,6 +2768,7 @@ fn json_targets_equal_the_text_positions_and_strip_to_the_raw_answer() {
     ];
     for (verb, raw) in shapes {
         let text = render_with_source(
+            Surface::Cli,
             verb,
             root,
             Some(uri),
@@ -2810,6 +2839,7 @@ fn list_verbs_hide_external_items() {
         let hidden = if verb == Verb::Find { 3 } else { 2 };
         assert_eq!(
             render(
+                Surface::Cli,
                 verb,
                 Path::new("/checkout"),
                 None,
@@ -2829,6 +2859,7 @@ fn list_verbs_hide_external_items() {
         );
         assert_eq!(
             render(
+                Surface::Cli,
                 verb,
                 Path::new("/checkout"),
                 None,
@@ -2860,6 +2891,7 @@ fn list_verbs_hide_external_items() {
         );
         assert_eq!(
             render(
+                Surface::Cli,
                 verb,
                 Path::new("/checkout"),
                 None,
@@ -2892,6 +2924,7 @@ fn find_scope_preserves_ranked_order() {
     .unwrap();
     assert_eq!(
         render(
+            Surface::Cli,
             Verb::Find,
             root,
             None,
@@ -2905,6 +2938,7 @@ fn find_scope_preserves_ranked_order() {
     );
     assert_eq!(
         render(
+            Surface::Cli,
             Verb::Find,
             root,
             None,
@@ -2933,6 +2967,7 @@ fn single_answer_verbs_ignore_scope() {
         for scope in [Scope::Checkout, Scope::External] {
             assert_eq!(
                 render(
+                    Surface::Cli,
                     verb,
                     Path::new("/checkout"),
                     None,
@@ -3131,9 +3166,13 @@ fn unavailable_and_indexing_errors_preserve_skill_exit_contract() {
             extension: "txt".into(),
             coverage: BTreeMap::new(),
         },
+        QueryErr::NoNavigatingServer {
+            root: "/checkout".into(),
+        },
         QueryErr::MultipleServers {
             root: "/checkout".into(),
             servers: BTreeSet::from(["rust".into(), "other".into()]),
+            hint: Some(Surface::Cli),
         },
         QueryErr::Failed(LspErr::Protocol("bad query".into())),
     ] {
@@ -3480,4 +3519,445 @@ fn execute_refuses_a_target_its_verb_cannot_answer() {
             "{verb:?} {target:?}: {error}"
         );
     }
+}
+
+fn stopped_entry(
+    root: &Path,
+    server: &str,
+    kind: Option<crate::config::LspServerKind>,
+) -> crate::lsp::registry::Entry {
+    serde_json::from_value(json!({
+        "root": root,
+        "project": null,
+        "server": server,
+        "kind": kind,
+        "nonce": "n",
+        "broker_pid": 0,
+        "broker_start_token": "t",
+        "server_pid": null,
+        "server_start_token": null,
+        "state": crate::lsp::registry::State::Stopped {
+            reason: crate::lsp::registry::StopReason::MemoryPressure,
+            at_ms: 0,
+        },
+        "started_at_ms": 0,
+        "ready_at_ms": null,
+        "estimate_bytes": 0,
+        "settings_hash": "h",
+        "request_count": 0,
+        "last_request_at_ms": null,
+        "peak_rss_kb": 0,
+        "leases": []
+    }))
+    .unwrap()
+}
+
+fn server_config(
+    command: &[&str],
+    extensions: &[&str],
+    kind: Option<crate::config::LspServerKind>,
+) -> crate::config::LspServerConfig {
+    let mut value = json!({
+        "command": command,
+        "extensions": extensions,
+        "root-markers": ["pyproject.toml"],
+    });
+    if let Some(kind) = kind {
+        value["kind"] = serde_json::to_value(kind).unwrap();
+    }
+    serde_json::from_value(value).unwrap()
+}
+
+fn selected_server(result: std::result::Result<crate::lsp::registry::Entry, QueryErr>) -> String {
+    match result {
+        Err(QueryErr::MemoryPressure { server, .. }) => server,
+        other => panic!("expected selected stopped entry, got {other:?}"),
+    }
+}
+
+#[test]
+fn implicit_selection_skips_non_navigating_servers_and_honors_named_ones() {
+    use crate::config::LspServerKind;
+
+    let root = Path::new("/checkout");
+    let ruff_cfg = server_config(&["ruff", "server"], &["py"], None);
+    let ty_cfg = server_config(&["ty", "server"], &["py"], None);
+    let rust_cfg = server_config(
+        &["rust-analyzer"],
+        &["rs"],
+        Some(LspServerKind::RustAnalyzer),
+    );
+
+    // Ruff beside ty: both path and pathless implicit queries pick ty without MultipleServers.
+    let py_servers = BTreeMap::from([
+        ("ruff".to_owned(), ruff_cfg.clone()),
+        ("ty".to_owned(), ty_cfg.clone()),
+    ]);
+    let py_entries = vec![
+        stopped_entry(root, "ruff", Some(LspServerKind::Ruff)),
+        stopped_entry(root, "ty", Some(LspServerKind::Generic)),
+    ];
+    for path in [Some(Path::new("app.py")), None] {
+        assert_eq!(
+            selected_server(select(
+                root,
+                py_entries.clone(),
+                &py_servers,
+                None,
+                path,
+                Some(Surface::Cli),
+            )),
+            "ty",
+            "path={path:?}"
+        );
+    }
+
+    // Legacy row (kind: None) resolves through effective config and is also ignored beside ty.
+    let legacy_py_entries = vec![
+        stopped_entry(root, "ruff", None),
+        stopped_entry(root, "ty", None),
+    ];
+    for path in [Some(Path::new("app.py")), None] {
+        assert_eq!(
+            selected_server(select(
+                root,
+                legacy_py_entries.clone(),
+                &py_servers,
+                None,
+                path,
+                Some(Surface::Cli),
+            )),
+            "ty",
+            "legacy path={path:?}"
+        );
+    }
+
+    // Explicit --server ruff is honored whatever its kind, both path and pathless.
+    for path in [Some(Path::new("app.py")), None] {
+        assert_eq!(
+            selected_server(select(
+                root,
+                py_entries.clone(),
+                &py_servers,
+                Some("ruff"),
+                path,
+                Some(Surface::Cli),
+            )),
+            "ruff",
+            "named path={path:?}"
+        );
+    }
+
+    // Ruff alone: implicit path and pathless queries refuse in the UncoveredExtension class
+    // (exit 1, not a server error) with clean wording and no empty coverage parens.
+    let ruff_only_servers = BTreeMap::from([("ruff".to_owned(), ruff_cfg.clone())]);
+    for entries in [
+        vec![stopped_entry(root, "ruff", Some(LspServerKind::Ruff))],
+        vec![stopped_entry(root, "ruff", None)],
+    ] {
+        let path_err = select(
+            root,
+            entries.clone(),
+            &ruff_only_servers,
+            None,
+            Some(Path::new("app.py")),
+            Some(Surface::Cli),
+        )
+        .unwrap_err();
+        assert_eq!(
+            (path_err.exit_code(), path_err.server_error().is_some()),
+            (1, false),
+            "{path_err}"
+        );
+        assert_eq!(
+            path_err.to_string(),
+            "no language server handles .py files; use grep for this target"
+        );
+
+        let pathless_err = select(
+            root,
+            entries.clone(),
+            &ruff_only_servers,
+            None,
+            None,
+            Some(Surface::Cli),
+        )
+        .unwrap_err();
+        assert_eq!(
+            (
+                pathless_err.exit_code(),
+                pathless_err.server_error().is_some()
+            ),
+            (1, false),
+            "{pathless_err}"
+        );
+        assert!(
+            !pathless_err.to_string().contains("()"),
+            "no empty coverage parens: {pathless_err}"
+        );
+
+        // Named ruff still works when Ruff is the only server.
+        assert_eq!(
+            selected_server(select(
+                root,
+                entries,
+                &ruff_only_servers,
+                Some("ruff"),
+                Some(Path::new("app.py")),
+                Some(Surface::Cli),
+            )),
+            "ruff"
+        );
+    }
+
+    // Ruff beside Rust: .py lists only navigating coverage (rust); pathless picks rust.
+    let mixed_servers =
+        BTreeMap::from([("ruff".to_owned(), ruff_cfg), ("rust".to_owned(), rust_cfg)]);
+    let mixed_entries = vec![
+        stopped_entry(root, "ruff", Some(LspServerKind::Ruff)),
+        stopped_entry(root, "rust", Some(LspServerKind::RustAnalyzer)),
+    ];
+    let py_err = select(
+        root,
+        mixed_entries.clone(),
+        &mixed_servers,
+        None,
+        Some(Path::new("app.py")),
+        Some(Surface::Cli),
+    )
+    .unwrap_err();
+    assert_eq!(
+        py_err.to_string(),
+        "no language server handles .py files (rust covers .rs); use grep for this target"
+    );
+    assert_eq!(
+        selected_server(select(
+            root,
+            mixed_entries,
+            &mixed_servers,
+            None,
+            None,
+            Some(Surface::Cli),
+        )),
+        "rust"
+    );
+
+    // ty configured for .py, only Ruff running -> NotRunning (exit 3), never UncoveredExtension.
+    let only_ruff_running = vec![stopped_entry(root, "ruff", Some(LspServerKind::Ruff))];
+    for path in [Some(Path::new("app.py")), None] {
+        let err = select(
+            root,
+            only_ruff_running.clone(),
+            &py_servers,
+            None,
+            path,
+            Some(Surface::Cli),
+        )
+        .unwrap_err();
+        assert_eq!(
+            (err.exit_code(), err.server_error().is_some()),
+            (3, true),
+            "path={path:?}: {err}"
+        );
+    }
+
+    // Edited kind in config overrides the kind frozen on the live row at spawn.
+    let wrapper_as_ruff = server_config(&["my-ruff"], &["py"], Some(LspServerKind::Ruff));
+    let edited_to_ruff_servers = BTreeMap::from([
+        ("my-ruff".to_owned(), wrapper_as_ruff),
+        ("ty".to_owned(), ty_cfg),
+    ]);
+    let frozen_generic_entries = vec![
+        stopped_entry(root, "my-ruff", Some(LspServerKind::Generic)),
+        stopped_entry(root, "ty", Some(LspServerKind::Ty)),
+    ];
+    for path in [Some(Path::new("app.py")), None] {
+        assert_eq!(
+            selected_server(select(
+                root,
+                frozen_generic_entries.clone(),
+                &edited_to_ruff_servers,
+                None,
+                path,
+                Some(Surface::Cli),
+            )),
+            "ty",
+            "edited generic->ruff must skip live row: path={path:?}"
+        );
+    }
+    let edited_to_generic_servers = BTreeMap::from([(
+        "my-tool".to_owned(),
+        server_config(&["my-tool"], &["py"], Some(LspServerKind::Generic)),
+    )]);
+    let frozen_ruff_entries = vec![stopped_entry(root, "my-tool", Some(LspServerKind::Ruff))];
+    for path in [Some(Path::new("app.py")), None] {
+        assert_eq!(
+            selected_server(select(
+                root,
+                frozen_ruff_entries.clone(),
+                &edited_to_generic_servers,
+                None,
+                path,
+                Some(Surface::Cli),
+            )),
+            "my-tool",
+            "edited ruff->generic must select live row: path={path:?}"
+        );
+    }
+    // Unconfigured row falls back to its recorded kind.
+    let unconfigured_entries = vec![
+        stopped_entry(root, "orphan-ruff", Some(LspServerKind::Ruff)),
+        stopped_entry(root, "orphan-nav", Some(LspServerKind::Generic)),
+    ];
+    assert_eq!(
+        selected_server(select(
+            root,
+            unconfigured_entries,
+            &BTreeMap::new(),
+            None,
+            None,
+            Some(Surface::Cli),
+        )),
+        "orphan-nav",
+        "unconfigured rows must fall back to Entry.kind"
+    );
+}
+
+#[test]
+fn mcp_footers_and_multiple_server_hints_name_no_cli_flags() {
+    use crate::config::LspServerKind;
+
+    let root = Path::new("/checkout");
+    let loc = |path: &str, line: u32| {
+        json!({
+            "uri": format!("file://{path}"),
+            "range": {
+                "start": {"line": line, "character": 0},
+                "end": {"line": line, "character": 4},
+            }
+        })
+    };
+    // 2 production refs, 1 test ref, 1 external ref; limit 1 triggers cap + external + no_tests.
+    let result = json!([
+        loc("/checkout/src/a.rs", 0),
+        loc("/checkout/src/a.rs", 1),
+        loc("/checkout/tests/a.rs", 0),
+        loc("/outside/dep.rs", 0),
+    ]);
+    let options = ListOptions {
+        scope: Scope::Checkout,
+        limit: NonZeroUsize::new(1),
+        no_tests: true,
+    };
+    let dirty = BTreeSet::new();
+
+    let cli = render(
+        Surface::Cli,
+        Verb::Refs,
+        root,
+        None,
+        result.clone(),
+        options,
+        &dirty,
+        |_| Ok(Value::Null),
+    )
+    .unwrap();
+    assert!(cli.contains("1 more; add --limit N or --all"), "{cli}");
+    assert!(
+        cli.contains("1 outside the checkout hidden; add --external to show them"),
+        "{cli}"
+    );
+    assert!(
+        cli.contains("1 test references hidden; drop --no-tests to show them"),
+        "{cli}"
+    );
+
+    let mcp = render(
+        Surface::Mcp,
+        Verb::Refs,
+        root,
+        None,
+        result,
+        options,
+        &dirty,
+        |_| Ok(Value::Null),
+    )
+    .unwrap();
+    assert!(mcp.contains("1 more; pass all: true"), "{mcp}");
+    assert!(
+        mcp.contains("1 outside the checkout hidden; pass external: true to show them"),
+        "{mcp}"
+    );
+    assert!(
+        mcp.contains("1 test references hidden; omit no_tests to show them"),
+        "{mcp}"
+    );
+    assert!(
+        !mcp.contains("--"),
+        "MCP footers must never emit CLI flags: {mcp}"
+    );
+
+    let servers = BTreeMap::from([
+        (
+            "rust".to_owned(),
+            server_config(
+                &["rust-analyzer"],
+                &["rs"],
+                Some(LspServerKind::RustAnalyzer),
+            ),
+        ),
+        (
+            "other".to_owned(),
+            server_config(&["other-lsp"], &["rs"], Some(LspServerKind::Generic)),
+        ),
+    ]);
+    let entries = vec![
+        stopped_entry(root, "rust", Some(LspServerKind::RustAnalyzer)),
+        stopped_entry(root, "other", Some(LspServerKind::Generic)),
+    ];
+
+    let cli_multi = select(
+        root,
+        entries.clone(),
+        &servers,
+        None,
+        Some(Path::new("lib.rs")),
+        Some(Surface::Cli),
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        cli_multi,
+        "multiple language servers for /checkout: other, rust; choose --server NAME"
+    );
+
+    let mcp_multi = select(
+        root,
+        entries.clone(),
+        &servers,
+        None,
+        Some(Path::new("lib.rs")),
+        Some(Surface::Mcp),
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        mcp_multi,
+        "multiple language servers for /checkout: other, rust; pass server: NAME"
+    );
+
+    let check_multi = select(
+        root,
+        entries,
+        &servers,
+        None,
+        Some(Path::new("lib.rs")),
+        None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        check_multi,
+        "multiple language servers for /checkout: other, rust"
+    );
 }
