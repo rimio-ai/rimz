@@ -1,4 +1,4 @@
-//! Large-class details pane and small-class single-line strip (round1 section 3.5).
+//! Large-class details pane and small-class single-line strip.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -6,8 +6,8 @@ use ratatui::style::Style;
 use unicode_width::UnicodeWidthStr;
 
 use super::{
-    PaletteTheme, StyledSeg, cut_to_width, put_str, put_styled_segments, put_truncated, wrap_lines,
-    wrap_lines_capped,
+    PaletteTheme, StyledSeg, cut_to_width, put_str, put_styled_segments, put_truncated,
+    split_wrap_tokens, wrap_lines, wrap_lines_capped,
 };
 use crate::cli::palette::Mode;
 use crate::cli::palette::model::{
@@ -187,8 +187,7 @@ impl PaneCursor {
             return;
         }
 
-        // Multi-line wrap (P5): drop the mark first, then wrap under the value column up to 3
-        // lines.
+        // Drop the mark first when wrapping, then wrap under the value column up to 3 lines.
         let wrapped =
             wrap_styled_segments_capped(segments, val_w, MAX_FORM_VALUE_LINES, theme.muted());
         for (idx, line) in wrapped.into_iter().enumerate() {
@@ -438,7 +437,7 @@ fn render_new_details(
     }
     cur.rule(buf, theme);
 
-    let active_label = state.field.as_ref().map(|f| f.kind.label());
+    let active_field = state.field.as_ref().map(|f| f.kind);
     if let Some(draft) = new_draft {
         for row in &draft.form.rows {
             let segments: Vec<StyledSeg<'_>> = row
@@ -446,11 +445,11 @@ fn render_new_details(
                 .iter()
                 .map(|seg| StyledSeg::plain(&seg.text, form_tone_style(&seg.tone, theme)))
                 .collect();
-            let active = active_label == Some(row.label);
+            let active = row.field.is_some() && row.field == active_field;
             cur.kv_form_row(
                 buf,
                 active,
-                row.label,
+                row.label(),
                 &segments,
                 row.mark.as_deref(),
                 theme,
@@ -612,6 +611,17 @@ fn wrap_styled_segments_capped(
         }
     };
 
+    let push_gap =
+        |gap: &str, style: Style, current_w: usize, pending_gap: &mut Option<(String, Style)>| {
+            if current_w == 0 || gap.is_empty() {
+                return;
+            }
+            match pending_gap {
+                Some((existing, _)) => existing.push_str(gap),
+                None => *pending_gap = Some((gap.to_owned(), style)),
+            }
+        };
+
     for seg in segments {
         // Keep `→ <provider>` together so the arrow never orphans onto its own line.
         if seg.text.starts_with("→ ") {
@@ -625,46 +635,51 @@ fn wrap_styled_segments_capped(
             );
             continue;
         }
-        let mut idx = 0usize;
-        while idx < seg.text.len() {
-            let rest = &seg.text[idx..];
-            let Some(first) = rest.chars().next() else {
-                break;
-            };
-            if first == '\n' {
+        for (para_idx, paragraph) in seg.text.split('\n').enumerate() {
+            if para_idx > 0 {
                 lines.push(std::mem::take(&mut current));
                 current_w = 0;
                 pending_gap = None;
-                idx += 1;
-                continue;
             }
-            let is_ws = first.is_whitespace();
-            let mut end = idx;
-            for (rel, ch) in rest.char_indices() {
-                if ch == '\n' || ch.is_whitespace() != is_ws {
-                    break;
-                }
-                end = idx + rel + ch.len_utf8();
-            }
-            let slice = &seg.text[idx..end];
-            if is_ws {
-                if current_w > 0 {
-                    match &mut pending_gap {
-                        Some((gap, _)) => gap.push_str(slice),
-                        None => pending_gap = Some((slice.to_owned(), seg.style)),
+            let base = paragraph.as_ptr() as usize;
+            let mut pos = 0usize;
+            for token in split_wrap_tokens(paragraph) {
+                let start = token.as_ptr() as usize - base;
+                push_gap(
+                    &paragraph[pos..start],
+                    seg.style,
+                    current_w,
+                    &mut pending_gap,
+                );
+                if UnicodeWidthStr::width(token) <= max_width
+                    || !token.chars().any(char::is_whitespace)
+                {
+                    push_word(
+                        &mut lines,
+                        &mut current,
+                        &mut current_w,
+                        &mut pending_gap,
+                        token,
+                        seg.style,
+                    );
+                } else {
+                    for (word_idx, word) in token.split_whitespace().enumerate() {
+                        if word_idx > 0 {
+                            push_gap(" ", seg.style, current_w, &mut pending_gap);
+                        }
+                        push_word(
+                            &mut lines,
+                            &mut current,
+                            &mut current_w,
+                            &mut pending_gap,
+                            word,
+                            seg.style,
+                        );
                     }
                 }
-            } else {
-                push_word(
-                    &mut lines,
-                    &mut current,
-                    &mut current_w,
-                    &mut pending_gap,
-                    slice,
-                    seg.style,
-                );
+                pos = start + token.len();
             }
-            idx = end;
+            push_gap(&paragraph[pos..], seg.style, current_w, &mut pending_gap);
         }
     }
     if !current.is_empty() {

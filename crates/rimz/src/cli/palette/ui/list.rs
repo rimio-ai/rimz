@@ -3,6 +3,7 @@
 use jiff::Timestamp;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use rimz::agents::ModelCatalog;
 use unicode_width::UnicodeWidthStr;
 
@@ -144,15 +145,60 @@ pub(super) fn render_list(
         scroll = 0;
     }
 
-    let has_above = scroll > 0;
-    let has_below = scroll + viewport_h < total_rows;
-    let gutter_x = area.right() - 1;
+    let selected = state.selected;
+    render_viewport_rows(
+        buf,
+        area,
+        &rows,
+        scroll,
+        theme,
+        |row| row.is_selected(selected),
+        |buf, area, y, row, is_selected| render_row(buf, area, y, row, is_selected, theme),
+    );
+    drop(rows);
+    state.scroll = scroll;
+}
 
+fn paint_selection_band(buf: &mut Buffer, area: Rect, y: u16, theme: &PaletteTheme) {
+    buf.set_style(Rect::new(area.x, y, area.width, 1), theme.selection_bg());
+    put_char(buf, area.x, y, '▶', theme.selection_primary());
+}
+
+fn paint_header_row(
+    buf: &mut Buffer,
+    area: Rect,
+    y: u16,
+    label: &str,
+    right: Option<(&str, Style)>,
+    theme: &PaletteTheme,
+) {
+    let right_w = right.map_or(0, |(text, _)| UnicodeWidthStr::width(text));
+    let label_max =
+        usize::from(area.width).saturating_sub(2 + usize::from(right.is_some()) + right_w);
+    put_truncated(buf, area.x + 1, y, label_max, label, theme.header());
+    if let Some((text, style)) = right {
+        let rx = area.right().saturating_sub(2 + right_w as u16);
+        put_str(buf, rx, y, area.right() - 1, text, style);
+    }
+}
+
+fn render_viewport_rows<T>(
+    buf: &mut Buffer,
+    area: Rect,
+    rows: &[T],
+    scroll: usize,
+    theme: &PaletteTheme,
+    is_selected: impl Fn(&T) -> bool,
+    mut paint: impl FnMut(&mut Buffer, Rect, u16, &T, bool),
+) {
+    let viewport_h = usize::from(area.height);
+    let has_above = scroll > 0;
+    let has_below = scroll + viewport_h < rows.len();
+    let gutter_x = area.right() - 1;
     for (vis_idx, row) in rows.iter().skip(scroll).take(viewport_h).enumerate() {
         let y = area.y + vis_idx as u16;
-        let selected = row.is_selected(state.selected);
-        render_row(buf, area, y, row, selected, theme);
-
+        let selected = is_selected(row);
+        paint(buf, area, y, row, selected);
         let gutter_char = if vis_idx == 0 && has_above {
             Some('↑')
         } else if vis_idx + 1 == viewport_h && has_below {
@@ -169,8 +215,6 @@ pub(super) fn render_list(
             put_char(buf, gutter_x, y, ch, style);
         }
     }
-    drop(rows);
-    state.scroll = scroll;
 }
 
 fn build_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<ListRow<'a>> {
@@ -336,13 +380,12 @@ fn render_row(
     theme: &PaletteTheme,
 ) {
     if selected {
-        buf.set_style(Rect::new(area.x, y, area.width, 1), theme.selection_bg());
-        put_char(buf, area.x, y, '▶', theme.selection_primary());
+        paint_selection_band(buf, area, y, theme);
     }
     let content_x = area.x + 2;
     let content_w = usize::from(area.width).saturating_sub(3);
     // New-mode rows reserve col 1 for the glyph slot (★/✓) and col 2 as a gap so wide glyphs
-    // never touch the first letter (round2 §3.2).
+    // never touch the first letter.
     let new_content_x = area.x + 3;
     let new_content_w = usize::from(area.width).saturating_sub(4);
     let primary_style = if selected {
@@ -360,17 +403,14 @@ fn render_row(
     match row {
         ListRow::Header { label, count } => {
             let count_text = count.map(|n| n.to_string());
-            let right_w = count_text
-                .as_deref()
-                .map(|text| UnicodeWidthStr::width(text) + 1)
-                .unwrap_or(0);
-            let label_max = usize::from(area.width).saturating_sub(2 + right_w);
-            put_truncated(buf, area.x + 1, y, label_max, label, theme.header());
-            if let Some(count_text) = count_text {
-                let cw = UnicodeWidthStr::width(count_text.as_str()) as u16;
-                let cx = area.right().saturating_sub(2 + cw);
-                put_str(buf, cx, y, area.right() - 1, &count_text, theme.faint());
-            }
+            paint_header_row(
+                buf,
+                area,
+                y,
+                label,
+                count_text.as_deref().map(|text| (text, theme.faint())),
+                theme,
+            );
         }
         ListRow::Command { entry, .. } => {
             let indices = indices_for(entry.highlight.as_ref(), MatchField::Command);
@@ -965,31 +1005,17 @@ fn render_picker_list(
         scroll = 0;
     }
 
-    let has_above = scroll > 0;
-    let has_below = scroll + viewport_h < total_rows;
-    let gutter_x = area.right() - 1;
-
-    for (vis_idx, row) in expanded.iter().skip(scroll).take(viewport_h).enumerate() {
-        let y = area.y + vis_idx as u16;
-        let selected = selected_idx.is_some() && row.selectable_idx() == selected_idx;
-        render_picker_row(buf, area, y, row, selected, header_count >= 2, theme);
-
-        let gutter_char = if vis_idx == 0 && has_above {
-            Some('↑')
-        } else if vis_idx + 1 == viewport_h && has_below {
-            Some('↓')
-        } else {
-            None
-        };
-        if let Some(ch) = gutter_char {
-            let style = if selected {
-                theme.on_selection(theme.faint())
-            } else {
-                theme.faint()
-            };
-            put_char(buf, gutter_x, y, ch, style);
-        }
-    }
+    render_viewport_rows(
+        buf,
+        area,
+        &expanded,
+        scroll,
+        theme,
+        |row| selected_idx.is_some() && row.selectable_idx() == selected_idx,
+        |buf, area, y, row, is_selected| {
+            render_picker_row(buf, area, y, row, is_selected, header_count >= 2, theme);
+        },
+    );
 
     if let Some(active) = state.field.as_mut() {
         active.scroll = scroll;
@@ -1006,8 +1032,7 @@ fn render_picker_row(
     theme: &PaletteTheme,
 ) {
     if selected {
-        buf.set_style(Rect::new(area.x, y, area.width, 1), theme.selection_bg());
-        put_char(buf, area.x, y, '▶', theme.selection_primary());
+        paint_selection_band(buf, area, y, theme);
     }
     let new_content_x = area.x + 3;
     let new_content_w = usize::from(area.width).saturating_sub(4);
@@ -1049,32 +1074,19 @@ fn render_picker_row(
                 count,
                 right_brand,
             } => {
-                if let Some((text, brand)) = right_brand {
-                    let rw = UnicodeWidthStr::width(text.as_str());
-                    let label_max = usize::from(area.width).saturating_sub(3 + rw);
-                    put_truncated(buf, area.x + 1, y, label_max, label, theme.header());
+                let count_text = show_header_counts
+                    .then_some(*count)
+                    .flatten()
+                    .map(|n| n.to_string());
+                let right = if let Some((text, brand)) = right_brand {
                     let style = brand
                         .as_deref()
                         .map_or_else(|| theme.muted(), |k| theme.brand(k, false));
-                    let rx = area.right().saturating_sub(2 + rw as u16);
-                    put_str(buf, rx, y, area.right() - 1, text, style);
+                    Some((text.as_str(), style))
                 } else {
-                    let count_text = show_header_counts
-                        .then_some(*count)
-                        .flatten()
-                        .map(|n| n.to_string());
-                    let right_w = count_text
-                        .as_deref()
-                        .map(|t| UnicodeWidthStr::width(t) + 1)
-                        .unwrap_or(0);
-                    let label_max = usize::from(area.width).saturating_sub(2 + right_w);
-                    put_truncated(buf, area.x + 1, y, label_max, label, theme.header());
-                    if let Some(count_text) = count_text {
-                        let cw = UnicodeWidthStr::width(count_text.as_str()) as u16;
-                        let cx = area.right().saturating_sub(2 + cw);
-                        put_str(buf, cx, y, area.right() - 1, &count_text, theme.faint());
-                    }
-                }
+                    count_text.as_deref().map(|text| (text, theme.faint()))
+                };
+                paint_header_row(buf, area, y, label, right, theme);
             }
             PickerDisplayRow::Model {
                 checked,

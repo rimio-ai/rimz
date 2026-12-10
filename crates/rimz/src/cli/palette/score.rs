@@ -284,10 +284,7 @@ pub(super) fn fuzzy_score(query: &str, text: &str) -> Option<i64> {
 
 /// Scores a row's fields in priority order (earlier entries have higher priority) and returns the
 /// winning field decided by match class first, then field priority, then score.
-pub(super) fn score_fields<F: Copy>(
-    query: &str,
-    fields: &[(F, FieldKind, &str)],
-) -> Option<FieldMatch<F>> {
+fn score_fields<F: Copy>(query: &str, fields: &[(F, FieldKind, &str)]) -> Option<FieldMatch<F>> {
     let &(first_field, _, _) = fields.first()?;
     let count = fields.len();
     if query.is_empty() {
@@ -345,20 +342,22 @@ pub(super) fn score_card(query: &str, card: &Candidate) -> Option<FieldMatch<Car
     )
 }
 
-fn best_identity_text<'a>(query: &str, candidates: &[&'a str]) -> &'a str {
+fn best_identity_match<'a>(
+    query: &str,
+    candidates: impl IntoIterator<Item = (usize, &'a str)>,
+) -> (usize, &'a str) {
     if query.is_empty() {
-        return "";
+        return (0, "");
     }
     candidates
-        .iter()
-        .copied()
-        .filter(|text| !text.is_empty())
-        .filter_map(|text| {
+        .into_iter()
+        .filter(|(_, text)| !text.is_empty())
+        .filter_map(|(idx, text)| {
             let matched = match_field(query, text, FieldKind::Identity)?;
-            Some(((matched.class, matched.score), text))
+            Some(((matched.class, matched.score), (idx, text)))
         })
         .max_by_key(|(rank, _)| *rank)
-        .map_or("", |(_, text)| text)
+        .map_or((0, ""), |(_, hit)| hit)
 }
 
 pub(super) fn score_profile(
@@ -368,7 +367,7 @@ pub(super) fn score_profile(
 ) -> Option<FieldMatch<ProfileField>> {
     let display_model = profile.display_model(catalog);
     let aliases = profile.model_aliases(catalog);
-    let best_alias = best_identity_text(query, &aliases);
+    let (_, best_alias) = best_identity_match(query, aliases.into_iter().enumerate());
     score_fields(
         query,
         &[
@@ -400,21 +399,15 @@ pub(super) fn score_recent(
     catalog: &ModelCatalog,
 ) -> Option<FieldMatch<RecentField>> {
     let aliases = recent_model_aliases(row, profile, &display.model, catalog);
-    let best_alias = best_identity_text(query, &aliases);
-    let (best_extra_idx, best_extra_text) = if query.is_empty() {
-        (0, "")
-    } else {
+    let (_, best_alias) = best_identity_match(query, aliases.into_iter().enumerate());
+    let (best_extra_idx, best_extra_text) = best_identity_match(
+        query,
         display
             .extras
             .iter()
             .enumerate()
-            .filter_map(|(idx, extra)| {
-                let matched = match_field(query, &extra.text, FieldKind::Identity)?;
-                Some(((matched.class, matched.score), (idx, extra.text.as_str())))
-            })
-            .max_by_key(|(rank, _)| *rank)
-            .map_or((0, ""), |(_, hit)| hit)
-    };
+            .map(|(idx, extra)| (idx, extra.text.as_str())),
+    );
     score_fields(
         query,
         &[
@@ -456,21 +449,15 @@ pub(super) fn score_worktree(
 
 pub(super) fn score_model(query: &str, entry: &ModelEntry) -> Option<FieldMatch<ModelField>> {
     let id = entry.id.as_deref().unwrap_or("");
-    let (best_alias_idx, best_alias_text) = if query.is_empty() {
-        (0, "")
-    } else {
+    let (best_alias_idx, best_alias_text) = best_identity_match(
+        query,
         entry
             .aliases
             .iter()
             .enumerate()
             .filter(|(_, alias)| alias.as_str() != id && alias.as_str() != entry.name)
-            .filter_map(|(idx, alias)| {
-                let matched = match_field(query, alias, FieldKind::Identity)?;
-                Some(((matched.class, matched.score), (idx, alias.as_str())))
-            })
-            .max_by_key(|(rank, _)| *rank)
-            .map_or((0, ""), |(_, hit)| hit)
-    };
+            .map(|(idx, alias)| (idx, alias.as_str())),
+    );
     score_fields(
         query,
         &[

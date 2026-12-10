@@ -424,20 +424,14 @@ fn render_input(
         } else {
             theme.body()
         };
-        if let Some(active) = state.field.as_mut() {
+        if let Some(active) = state.field.as_ref() {
             let text_budget = if typing {
                 field_avail.saturating_sub(1)
             } else {
                 field_avail
             };
-            active.input_scroll = PaletteState::clamp_scroll_for_text(&active.text, text_budget);
-            if active.input_scroll > 0 && text_budget > 0 {
-                let mut visible = String::from("…");
-                visible.extend(active.text.chars().skip(active.input_scroll));
-                x = put_str(buf, x, y, x + text_budget as u16, &visible, text_style);
-            } else if text_budget > 0 {
-                x = put_str(buf, x, y, x + text_budget as u16, &active.text, text_style);
-            }
+            let scroll = PaletteState::clamp_scroll_for_text(&active.text, text_budget);
+            x = put_scrolled_text(buf, x, y, text_budget, &active.text, scroll, text_style);
             if typing && x < left_limit {
                 put_char(buf, x, y, '█', theme.body());
             }
@@ -481,13 +475,15 @@ fn render_input(
     if typing {
         let text_budget = avail.saturating_sub(1);
         state.clamp_input_scroll(before, text_budget);
-        if state.input_scroll > 0 && text_budget > 0 {
-            let mut visible = String::from("…");
-            visible.extend(before.chars().skip(state.input_scroll));
-            x = put_str(buf, x, y, x + text_budget as u16, &visible, text_style);
-        } else if text_budget > 0 {
-            x = put_str(buf, x, y, x + text_budget as u16, before, text_style);
-        }
+        x = put_scrolled_text(
+            buf,
+            x,
+            y,
+            text_budget,
+            before,
+            state.input_scroll,
+            text_style,
+        );
         if x < left_limit {
             put_char(buf, x, y, '█', theme.body());
             x += 1;
@@ -502,13 +498,29 @@ fn render_input(
             editable.as_str()
         };
         state.clamp_input_scroll(nav_text, avail);
-        if state.input_scroll > 0 && avail > 0 {
-            let mut visible = String::from("…");
-            visible.extend(nav_text.chars().skip(state.input_scroll));
-            put_str(buf, x, y, x + avail as u16, &visible, text_style);
-        } else if avail > 0 {
-            put_str(buf, x, y, x + avail as u16, nav_text, text_style);
-        }
+        put_scrolled_text(buf, x, y, avail, nav_text, state.input_scroll, text_style);
+    }
+}
+
+fn put_scrolled_text(
+    buf: &mut Buffer,
+    x: u16,
+    y: u16,
+    budget: usize,
+    text: &str,
+    scroll: usize,
+    style: Style,
+) -> u16 {
+    if budget == 0 {
+        return x;
+    }
+    let max_x = x + budget as u16;
+    if scroll > 0 {
+        let mut visible = String::from("…");
+        visible.extend(text.chars().skip(scroll));
+        put_str(buf, x, y, max_x, &visible, style)
+    } else {
+        put_str(buf, x, y, max_x, text, style)
     }
 }
 
@@ -764,38 +776,24 @@ fn footer_hints(
                 vec![block_hint, hint("esc", "for j/k")]
             };
         }
-        if state.launch_failure().is_some() {
+        let result_enter = if state.launch_failure().is_some() {
+            Some(hint("⏎", "retry"))
+        } else if state.launch_needs_answer().is_some() {
+            Some(hint("⏎", "answer in the terminal"))
+        } else {
+            None
+        };
+        if let Some(enter) = result_enter {
             return if state.input_mode == InputMode::Navigating {
                 vec![
                     hint("esc", "close"),
-                    hint("⏎", "retry"),
+                    enter,
                     hint("⇥", "options"),
                     hint("/", "type"),
                     hint("j k", "move"),
                 ]
             } else {
-                vec![
-                    hint("⏎", "retry"),
-                    hint("⇥", "options"),
-                    hint("esc", "for j/k"),
-                ]
-            };
-        }
-        if state.launch_needs_answer().is_some() {
-            return if state.input_mode == InputMode::Navigating {
-                vec![
-                    hint("esc", "close"),
-                    hint("⏎", "answer in the terminal"),
-                    hint("⇥", "options"),
-                    hint("/", "type"),
-                    hint("j k", "move"),
-                ]
-            } else {
-                vec![
-                    hint("⏎", "answer in the terminal"),
-                    hint("⇥", "options"),
-                    hint("esc", "for j/k"),
-                ]
+                vec![enter, hint("⇥", "options"), hint("esc", "for j/k")]
             };
         }
         if state.input_mode == InputMode::Navigating {
@@ -807,7 +805,7 @@ fn footer_hints(
                 hint("j k", "move"),
             ];
         }
-        let pin_word = if state.is_selected_pinned_with_draft(entries, new_draft) {
+        let pin_word = if state.is_selected_pinned_with_draft(new_draft) {
             "unpin"
         } else {
             "pin"
@@ -945,7 +943,7 @@ fn collapse_prompt(cmd: &str, prompt: Option<(&str, &str)>) -> String {
 }
 
 /// Preserves the leading `$ rimz <subcmd> <verb>` prefix when a middle cut would chop the verb
-/// itself and only a target remains, cutting the end of the target instead (P7).
+/// itself and only a target remains, cutting the end of the target instead.
 fn cut_target_after_verb(cmd: &str, max_width: usize) -> Option<String> {
     if max_width < 2 {
         return None;
@@ -1207,7 +1205,7 @@ pub(super) fn wrap_lines(text: &str, max_width: usize) -> Vec<String> {
     lines
 }
 
-fn split_wrap_tokens(paragraph: &str) -> Vec<&str> {
+pub(super) fn split_wrap_tokens(paragraph: &str) -> Vec<&str> {
     let mut tokens = Vec::new();
     let mut idx = 0;
     while idx < paragraph.len() {
