@@ -856,3 +856,38 @@ fn grok_4_7_and_4_6_lookup_and_fast_variant_pricing() {
         assert_eq!(book.price("grok-4.7-fast"), Some(p47));
     }
 }
+
+#[test]
+fn exclude_cache_write_cost_zeroes_write_tiers_and_keeps_long_context_threshold() {
+    let price = Pricing {
+        input: 3e-6,
+        output: 15e-6,
+        cache_create: 3.75e-6,
+        cache_create_1h: Some(6e-6),
+        cache_read: 3e-7,
+        input_above_200k: Some(6e-6),
+        output_above_200k: Some(22.5e-6),
+        cache_create_above_200k: Some(7.5e-6),
+        cache_read_above_200k: Some(6e-7),
+        long_context_threshold: Some(200_000),
+        fast_multiplier: 2.0,
+        ..Pricing::empty()
+    };
+    let split = TokenSplit {
+        input: 150_000,
+        output: 1_000,
+        cache_write: 60_000,
+        cache_write_1h: 10_000,
+        cache_read: 5_000,
+        fast: true,
+    };
+    let total = price.cost_of(split);
+    let without = {
+        let _guard = managed_pricing_isolation::exclude_cache_write_cost();
+        price.cost_of(split)
+    };
+    let expected_without = (150_000.0 * 6e-6 + 1_000.0 * 22.5e-6 + 5_000.0 * 6e-7) * 2.0;
+    let expected_cache_write = (60_000.0 * 7.5e-6 + 10_000.0 * 6e-6) * 2.0;
+    assert!((without - expected_without).abs() < 1e-12);
+    assert!(((total - without) - expected_cache_write).abs() < 1e-12);
+}

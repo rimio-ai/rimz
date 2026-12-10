@@ -80,6 +80,13 @@ pub use effort::{
     slot_effort_with_memo, sum_optional_cost,
 };
 pub(in crate::agents) use effort::{SlotEffortBreakdown, slot_effort_breakdown};
+#[cfg(test)]
+pub(in crate::agents) fn subagent_child_id(path: &Path) -> Option<String> {
+    aggregate::subagent_child_id(path)
+}
+
+#[cfg(test)]
+pub(in crate::agents) use effort::slot_effort_breakdown_with_env;
 pub use engine::current_provider_spending_cache;
 pub use engine::rebuild_spending_history;
 #[doc(hidden)]
@@ -428,7 +435,7 @@ impl SpendingWalker {
     }
 
     /// Exercise account-aware discovery without reading the machine's login config.
-    #[cfg(feature = "testkit")]
+    #[cfg(any(test, feature = "testkit"))]
     #[doc(hidden)]
     pub fn discover_login_spending_files(
         &mut self,
@@ -475,6 +482,26 @@ impl SpendingWalker {
         observer: &mut dyn WalkObserver,
     ) -> SpendingWalkResult {
         self.walk_inner(cache_path, req, FleetWalk::Local, observer)
+    }
+
+    /// Post-dedup entries counted by the most recent walk, paired with each source file path.
+    #[cfg(test)]
+    pub(in crate::agents) fn counted_entries_with_paths<'a>(
+        &'a self,
+        files: &'a [SpendingFile],
+    ) -> Vec<(&'a Path, &'a CachedEntry)> {
+        let Some(memo) = self.memo.as_ref() else {
+            return Vec::new();
+        };
+        memo.counted
+            .iter()
+            .filter_map(|location| {
+                let file = files.get(location.file_index)?;
+                let cached = self.cache.files.get(file.path.to_string_lossy().as_ref())?;
+                let entry = cached.entries.get(location.entry_index)?;
+                Some((file.path.as_path(), entry))
+            })
+            .collect()
     }
 
     fn walk_inner(

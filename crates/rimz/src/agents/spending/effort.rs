@@ -136,27 +136,58 @@ pub fn slot_effort_with_memo(
     slot_effort_breakdown_with_memo(sessions, prices, memo).total
 }
 
+/// Fold every transcript file from every continuation of one durable seat, resolving each
+/// session's home through an explicit login environment instead of ambient process state or
+/// machine accounts config.
+#[cfg(test)]
+pub(in crate::agents) fn slot_effort_breakdown_with_env(
+    sessions: &[EffortSessionRef<'_>],
+    login_env: &BTreeMap<String, String>,
+    prices: &PriceBook,
+) -> SlotEffortBreakdown {
+    slot_effort_breakdown_inner(sessions, prices, &mut EffortParseMemo::default(), |_| {
+        Some(login_env)
+    })
+}
+
 fn slot_effort_breakdown_with_memo(
     sessions: &[EffortSessionRef<'_>],
     prices: &PriceBook,
     memo: &mut EffortParseMemo,
 ) -> SlotEffortBreakdown {
     let mut login_envs = BTreeMap::new();
+    for session in sessions {
+        if find_definition(session.kind).is_none() {
+            continue;
+        }
+        // A session whose account is no longer declared has no home to read.
+        login_envs
+            .entry((session.kind, session.login.cloned().unwrap_or_default()))
+            .or_insert_with(|| {
+                crate::agents::session_login_env(
+                    &AgentKind::new_unchecked(session.kind),
+                    session.login,
+                )
+                .ok()
+            });
+    }
+    slot_effort_breakdown_inner(sessions, prices, memo, |session| {
+        let key = (session.kind, session.login.cloned().unwrap_or_default());
+        login_envs.get(&key).and_then(Option::as_ref)
+    })
+}
+
+fn slot_effort_breakdown_inner<'a, 's>(
+    sessions: &[EffortSessionRef<'s>],
+    prices: &PriceBook,
+    memo: &mut EffortParseMemo,
+    mut login_env_for: impl FnMut(&EffortSessionRef<'s>) -> Option<&'a BTreeMap<String, String>>,
+) -> SlotEffortBreakdown {
     let resolved = sessions
         .iter()
         .filter_map(|session| {
             let adapter = find_definition(session.kind)?;
-            // A session whose account is no longer declared has no home to read.
-            let login_env = login_envs
-                .entry((session.kind, session.login.cloned().unwrap_or_default()))
-                .or_insert_with(|| {
-                    crate::agents::session_login_env(
-                        &AgentKind::new_unchecked(session.kind),
-                        session.login,
-                    )
-                    .ok()
-                })
-                .as_ref()?;
+            let login_env = login_env_for(session)?;
             let prior_path = session
                 .transcript_path
                 .filter(|path| !path.is_empty())

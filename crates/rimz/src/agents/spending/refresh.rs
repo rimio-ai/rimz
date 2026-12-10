@@ -271,13 +271,26 @@ fn refresh_spending_cache_jobs(
     let workers = spending_parse_workers(jobs.len());
     let next = AtomicUsize::new(0);
     let (tx, rx) = mpsc::sync_channel(workers);
+    #[cfg(test)]
+    let pinned_clock = crate::utils::time::pinned_clock();
+    #[cfg(test)]
+    let managed_pricing = crate::agents::pricing::managed_pricing_isolation::snapshot();
     std::thread::scope(|scope| {
         for _ in 0..workers {
             let tx = tx.clone();
             let next = &next;
             let shared_jobs = jobs;
             let shared_prices = prices;
+            #[cfg(test)]
+            let worker_managed_pricing = managed_pricing.clone();
             scope.spawn(move || {
+                #[cfg(test)]
+                let _clock_guard = pinned_clock.map(crate::utils::time::pin_clock);
+                #[cfg(test)]
+                let _managed_pricing_guard =
+                    crate::agents::pricing::managed_pricing_isolation::install(
+                        worker_managed_pricing,
+                    );
                 loop {
                     let job_index = next.fetch_add(1, Ordering::Relaxed);
                     if job_index >= shared_jobs.len() {
