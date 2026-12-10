@@ -49,9 +49,29 @@ pub(super) fn report_resume(plan: &rimz::harness::resume::ResumePlan) {
             .join(", ");
         let _ = writeln!(std::io::stderr(), "rimz: not resumed: {detail}");
     }
-    for warning in &plan.warnings {
-        let _ = writeln!(std::io::stderr(), "rimz: {warning}");
+    for line in warning_lines(&plan.warnings) {
+        let _ = writeln!(std::io::stderr(), "{line}");
     }
+}
+
+fn warning_lines(warnings: &[String]) -> Vec<String> {
+    let mut counted: Vec<(&str, usize)> = Vec::new();
+    for warning in warnings {
+        match counted
+            .iter_mut()
+            .find(|(seen, _)| *seen == warning.as_str())
+        {
+            Some((_, count)) => *count += 1,
+            None => counted.push((warning, 1)),
+        }
+    }
+    counted
+        .into_iter()
+        .map(|(warning, count)| match count {
+            1 => format!("rimz: {warning}"),
+            count => format!("rimz: {warning} ({count} times)"),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -84,6 +104,21 @@ mod tests {
             };
             assert_eq!(death_notice(&death), expected);
         }
+    }
+
+    #[test]
+    fn warning_lines_print_each_distinct_warning_once_with_its_count() {
+        let warnings = [
+            "hooks missing",
+            "tab failed",
+            "hooks missing",
+            "hooks missing",
+        ]
+        .map(String::from);
+        assert_eq!(
+            warning_lines(&warnings),
+            ["rimz: hooks missing (3 times)", "rimz: tab failed"]
+        );
     }
 
     #[test]
