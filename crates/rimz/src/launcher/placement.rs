@@ -244,7 +244,6 @@ fn prepare_resolved(
             title,
             panes,
             focus: focus.takes_focus(),
-            dock_sidebar: true,
             after: tab_anchor,
             sidebar,
         })),

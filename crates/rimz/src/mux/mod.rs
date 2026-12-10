@@ -1072,7 +1072,6 @@ pub struct TabOptions {
     pub title: String,
     pub panes: LayoutPanes,
     pub focus: bool,
-    pub dock_sidebar: bool,
     /// Open immediately after the view containing this pane. `None` appends.
     /// Placement is best-effort; an unsupported move leaves the view appended.
     pub after: Option<PaneId>,
@@ -1519,7 +1518,7 @@ pub trait MuxBackend: Send + Sync {
     /// Open one user-facing tab/window with a caller-built pane layout. Most
     /// callers include the global sidebar by backend convention: tmux relies on
     /// the session's `after-new-window` hook; Zellij renders it into the tab
-    /// layout. A caller-built layout can opt out through [`TabOptions::dock_sidebar`].
+    /// layout.
     fn open_tab(&self, opts: &TabOptions) -> Result<()>;
     /// Show the first view of `session`, in the backend's native order, whose
     /// name with RimZ's status glyph suffix stripped equals `name`. It never

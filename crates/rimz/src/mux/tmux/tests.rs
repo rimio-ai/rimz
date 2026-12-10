@@ -1858,7 +1858,6 @@ fn open_tab_rejects_an_empty_layout() {
             focused_pane: 0,
         },
         focus: true,
-        dock_sidebar: true,
         after: None,
         sidebar: sidebar.clone(),
     };

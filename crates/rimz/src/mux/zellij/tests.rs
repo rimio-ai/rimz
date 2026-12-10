@@ -5398,7 +5398,6 @@ esac
             focused_pane: 0,
         },
         focus: true,
-        dock_sidebar: false,
         after: None,
         sidebar: room.sidebar_options(120),
     });
@@ -5450,7 +5449,6 @@ exit 0
                 focused_pane: 0,
             },
             focus: true,
-            dock_sidebar: true,
             after: None,
             sidebar: room.sidebar_options(120),
         })
@@ -5499,7 +5497,6 @@ esac
                 focused_pane: 0,
             },
             focus: true,
-            dock_sidebar: true,
             after: None,
             sidebar: room.sidebar_options(120),
         })
@@ -5605,7 +5602,6 @@ exit 0
                 focused_pane: 0,
             },
             focus: version == "0.44.3",
-            dock_sidebar: false,
             after: Some(PaneId::from_parts(crate::MuxName::Zellij, "terminal_7")),
             sidebar: room.sidebar_options(120),
         })
@@ -5687,7 +5683,6 @@ exit 0
                 focused_pane: 0,
             },
             focus: false,
-            dock_sidebar: true,
             after: None,
             sidebar: room.sidebar_options(120),
         })

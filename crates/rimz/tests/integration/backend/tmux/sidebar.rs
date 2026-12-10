@@ -102,7 +102,6 @@ fn hidden_sidebar_mirrors_a_new_card_before_native_switch() {
             title: "agents".to_owned(),
             panes: agent_layout(server._tempdir.path()),
             focus: false,
-            dock_sidebar: true,
             after: None,
             sidebar: opts,
         })
@@ -223,7 +222,6 @@ fn two_clients_share_the_sidebar_view_through_detach() {
             title: "agents".to_owned(),
             panes: agent_layout(server._tempdir.path()),
             focus: false,
-            dock_sidebar: true,
             after: None,
             sidebar: opts,
         })
@@ -670,7 +668,6 @@ fn assert_manual_sidebar_resize_is_adopted(with_floating_pane: bool) {
                 focused_pane: 0,
             },
             focus: false,
-            dock_sidebar: true,
             after: None,
             sidebar: opts,
         })

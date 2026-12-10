@@ -328,9 +328,6 @@ pub(super) fn render_background_view_layout(opts: &BackgroundViewOptions) -> Res
 /// current live target because Zellij resize-pins fixed-size layout panes.
 pub(super) fn render_tab_layout(opts: &TabOptions, sidebar_percent: u16) -> Result<String> {
     opts.panes.leading_pane("zellij")?;
-    if !opts.dock_sidebar {
-        return render_undocked_tab_layout(opts);
-    }
     let sidebar = sidebar_pane_kdl(&opts.sidebar, Some(&opts.sidebar.cwd), sidebar_percent)?;
     let status_bar = status_bar_kdl(opts.sidebar.config.status_bar);
     let mut position = 0;
@@ -350,31 +347,6 @@ pub(super) fn render_tab_layout(opts: &TabOptions, sidebar_percent: u16) -> Resu
     Ok(format!(
         r#"layout {{
 {body}
-    {status_bar}
-}}
-"#,
-    ))
-}
-
-fn render_undocked_tab_layout(opts: &TabOptions) -> Result<String> {
-    let status_bar = status_bar_kdl(opts.sidebar.config.status_bar);
-    let mut position = 0;
-    let focus_position = opts.panes.focus_position();
-    let mut columns = String::new();
-    for column in &opts.panes.columns {
-        columns.push_str(&render_tab_column(
-            column,
-            &opts.sidebar.cwd,
-            &opts.env,
-            &mut position,
-            focus_position,
-            8,
-        )?);
-    }
-    Ok(format!(
-        r#"layout {{
-    pane split_direction="vertical" {{
-{columns}    }}
     {status_bar}
 }}
 "#,

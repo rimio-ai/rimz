@@ -1506,14 +1506,6 @@ impl MuxBackend for TmuxBackend {
         self.cmd()
             .args(Self::window_owner_args(&window_id, &opts.title, &founders))
             .run()?;
-        if !opts.dock_sidebar {
-            let rebalance_even = opts
-                .panes
-                .columns
-                .iter()
-                .all(|column| column.panes.len() == 1);
-            self.remove_sidebar_from_tab(&window_id, &first_pane, rebalance_even)?;
-        }
 
         if opts.focus {
             self.cmd()

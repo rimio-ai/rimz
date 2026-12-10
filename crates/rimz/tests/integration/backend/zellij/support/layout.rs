@@ -64,18 +64,6 @@ pub(in crate::backend::zellij) fn named_work_pane_geometry(
     Ok(work)
 }
 
-pub(in crate::backend::zellij) fn named_sidebar_pane_geometry(
-    xdg: &Path,
-    session: &str,
-    tab_name: &str,
-) -> Result<Option<PaneGeometry>, String> {
-    Ok(list_panes(xdg, session)?
-        .panes
-        .iter()
-        .find(|pane| pane.tab_name.as_deref() == Some(tab_name) && pane.is_sidebar())
-        .map(|pane| pane.geometry()))
-}
-
 /// The sidebar of tab `tab_id`. A tab is addressed by id once found, since
 /// the sidebar's status pass may rename a RimZ tab that hosts no agent.
 pub(in crate::backend::zellij) fn tab_sidebar_pane_geometry(
