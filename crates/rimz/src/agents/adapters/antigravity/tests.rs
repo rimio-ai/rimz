@@ -12142,3 +12142,777 @@ fn decode_hook_reads_antigravity_home_from_passed_login_env() {
         Some("named prompt")
     );
 }
+
+mod pane {
+    use super::*;
+    use crate::agents::capabilities::SessionCapability as _;
+    use crate::agents::local_session_cache::testkit;
+    use crate::agents::session::{NamedSession, PaneSessionDemand, PaneSessionNeed};
+    use std::collections::BTreeMap;
+
+    const OWNER: &str = "11111111-1111-4111-8111-111111111111";
+    const RECENT: &str = "22222222-2222-4222-8222-222222222222";
+    const NEXT: &str = "33333333-3333-4333-8333-333333333333";
+
+    fn named(ids: &[&str]) -> Vec<NamedSession> {
+        ids.iter()
+            .map(|id| NamedSession {
+                id: AgentSessionId::from(*id),
+                transcript_path: None,
+            })
+            .collect()
+    }
+
+    fn demand_for(
+        workspace: &str,
+        own: &[&str],
+        named_ids: &[&str],
+        recorded: &[&str],
+        since: Option<&str>,
+    ) -> PaneSessionDemand {
+        PaneSessionDemand {
+            workspace: PathBuf::from(workspace),
+            panes: vec![PaneSessionNeed {
+                own: named(own),
+                named: named(named_ids),
+                fresh_since: since.map(|at| at.parse().unwrap()),
+            }],
+            recorded: named(recorded),
+        }
+    }
+
+    fn write_conversation(
+        home: &Path,
+        id: &str,
+        basename: &str,
+        created: &str,
+        activity: &str,
+        prompt: &str,
+    ) -> PathBuf {
+        let body = format!(
+            "{}\n{}\n",
+            user_record(0, created, prompt),
+            planner_record(1, activity, None),
+        );
+        write_transcript_named(home, id, basename, &body)
+    }
+
+    fn write_index(home: &Path, entries: &[(&str, &str)]) {
+        std::fs::create_dir_all(home.join("cache")).unwrap();
+        let map: BTreeMap<&str, &str> = entries.iter().copied().collect();
+        std::fs::write(
+            home.join("cache/last_conversations.json"),
+            serde_json::to_vec(&map).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn ids(found: &[LocalSessionObservation]) -> Vec<String> {
+        let mut ids: Vec<_> = found.iter().map(|row| row.session_id.to_string()).collect();
+        ids.sort();
+        ids
+    }
+
+    fn set_mtime_secs(path: &Path, secs: u64) {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs)),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn pane_warm_work_is_independent_of_history_for_settled_and_open_windows() {
+        let mut actual = Vec::new();
+        for history in [50, 500] {
+            let temp = tempfile::tempdir().unwrap();
+            for index in 0..history {
+                write_conversation(
+                    temp.path(),
+                    &format!("{index:08x}-aaaa-4aaa-8aaa-{index:012x}"),
+                    "transcript_full.jsonl",
+                    "2024-01-01T00:00:00Z",
+                    "2024-01-01T00:01:00Z",
+                    "history prompt",
+                );
+            }
+            write_conversation(
+                temp.path(),
+                OWNER,
+                "transcript_full.jsonl",
+                "2024-01-01T00:00:00Z",
+                "2024-01-01T00:01:00Z",
+                "owner prompt",
+            );
+            write_conversation(
+                temp.path(),
+                RECENT,
+                "transcript_full.jsonl",
+                "2025-01-02T00:00:00Z",
+                "2025-01-02T00:01:00Z",
+                "recent prompt",
+            );
+            write_index(temp.path(), &[("/workspace/project", RECENT)]);
+
+            for open in [false, true] {
+                let mut demand = demand_for(
+                    "/workspace/project",
+                    &[OWNER],
+                    &[],
+                    &[],
+                    Some("2025-01-01T00:00:00Z"),
+                );
+                if open {
+                    demand.panes.push(PaneSessionNeed {
+                        own: Vec::new(),
+                        named: Vec::new(),
+                        fresh_since: Some("2025-01-01T00:00:00Z".parse().unwrap()),
+                    });
+                }
+                let mut cache = session::PaneDiscoveryCacheHarness::new();
+                let now = Instant::now();
+                cache.refresh(temp.path(), std::slice::from_ref(&demand), now);
+                let before = testkit::read_counts();
+                let found = cache.refresh(temp.path(), &[demand], now);
+                let after = testkit::read_counts();
+                actual.push((
+                    history,
+                    open,
+                    ids(&found),
+                    (after.0 - before.0, after.1 - before.1, after.2 - before.2),
+                ));
+            }
+        }
+        let mut expected = Vec::new();
+        for history in [50, 500] {
+            expected.push((history, false, vec![OWNER.to_owned()], (7, 0, 0)));
+            expected.push((
+                history,
+                true,
+                vec![OWNER.to_owned(), RECENT.to_owned()],
+                (12, 0, 0),
+            ));
+        }
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn pane_window_reopen_keeps_learned_history() {
+        let temp = tempfile::tempdir().unwrap();
+        for index in 0..50 {
+            write_conversation(
+                temp.path(),
+                &format!("{index:08x}-aaaa-4aaa-8aaa-{index:012x}"),
+                "transcript_full.jsonl",
+                "2024-01-01T00:00:00Z",
+                "2024-01-01T00:01:00Z",
+                "history",
+            );
+        }
+        let owner_path = write_conversation(
+            temp.path(),
+            OWNER,
+            "transcript_full.jsonl",
+            "2025-01-02T00:00:00Z",
+            "2025-01-02T00:01:00Z",
+            "owner v1",
+        );
+        write_index(temp.path(), &[("/workspace/project", OWNER)]);
+
+        let now = Instant::now();
+        let mut cache = session::PaneDiscoveryCacheHarness::new();
+        let open = demand_for(
+            "/workspace/project",
+            &[],
+            &[],
+            &[],
+            Some("2025-01-02T00:00:00Z"),
+        );
+        assert_eq!(ids(&cache.refresh(temp.path(), &[open], now)), [OWNER]);
+
+        let settled = demand_for(
+            "/workspace/project",
+            &[OWNER],
+            &[],
+            &[],
+            Some("2025-01-02T00:00:00Z"),
+        );
+        for _ in 0..2 {
+            let before = testkit::read_counts();
+            assert_eq!(
+                ids(&cache.refresh(temp.path(), std::slice::from_ref(&settled), now)),
+                [OWNER]
+            );
+            let after = testkit::read_counts();
+            assert_eq!((after.1 - before.1, after.2 - before.2), (0, 0));
+        }
+
+        write_conversation(
+            temp.path(),
+            RECENT,
+            "transcript_full.jsonl",
+            "2025-01-03T00:00:00Z",
+            "2025-01-03T00:01:00Z",
+            "recent",
+        );
+        write_index(temp.path(), &[("/workspace/project", RECENT)]);
+        let reopen = demand_for(
+            "/workspace/project",
+            &[],
+            &[],
+            &[],
+            Some("2025-01-03T00:00:00Z"),
+        );
+        let before = testkit::read_counts();
+        assert_eq!(
+            ids(&cache.refresh(temp.path(), std::slice::from_ref(&reopen), now)),
+            [RECENT]
+        );
+        let after = testkit::read_counts();
+        assert_eq!(after.1 - before.1, 0, "no directory listing on reopen");
+        assert_eq!(
+            after.2 - before.2,
+            1,
+            "only the new index-current conversation is read"
+        );
+
+        let before = testkit::read_counts();
+        assert_eq!(ids(&cache.refresh(temp.path(), &[settled], now)), [OWNER]);
+        let after = testkit::read_counts();
+        assert_eq!(
+            (after.1 - before.1, after.2 - before.2),
+            (0, 0),
+            "previously learned history stays warm across window reopen"
+        );
+
+        std::fs::remove_file(&owner_path).unwrap();
+        let mut combined = demand_for(
+            "/workspace/project",
+            &[OWNER],
+            &[],
+            &[],
+            Some("2025-01-03T00:00:00Z"),
+        );
+        combined.panes.push(PaneSessionNeed {
+            own: Vec::new(),
+            named: Vec::new(),
+            fresh_since: Some("2025-01-03T00:00:00Z".parse().unwrap()),
+        });
+        let before = testkit::read_counts();
+        assert_eq!(
+            ids(&cache.refresh(temp.path(), std::slice::from_ref(&combined), now)),
+            [RECENT]
+        );
+        let after = testkit::read_counts();
+        assert_eq!((after.1 - before.1, after.2 - before.2), (0, 0));
+
+        write_conversation(
+            temp.path(),
+            OWNER,
+            "transcript_full.jsonl",
+            "2025-01-03T00:02:00Z",
+            "2025-01-03T00:03:00Z",
+            "owner v2",
+        );
+        let before = testkit::read_counts();
+        let found = cache.refresh(temp.path(), &[combined], now);
+        let after = testkit::read_counts();
+        assert_eq!(ids(&found), [OWNER, RECENT]);
+        assert_eq!(
+            (after.1 - before.1, after.2 - before.2),
+            (0, 1),
+            "recreating OWNER refolds only OWNER"
+        );
+        let owner_row = found.iter().find(|row| row.session_id == OWNER).unwrap();
+        assert_eq!(
+            local_state(owner_row).latest_prompt.as_deref(),
+            Some("owner v2")
+        );
+    }
+
+    #[test]
+    fn pane_workspace_changes_keep_the_account_history_warm() {
+        let temp = tempfile::tempdir().unwrap();
+        write_conversation(
+            temp.path(),
+            OWNER,
+            "transcript_full.jsonl",
+            "2025-01-02T00:00:00Z",
+            "2025-01-02T00:01:00Z",
+            "workspace a",
+        );
+        write_conversation(
+            temp.path(),
+            RECENT,
+            "transcript_full.jsonl",
+            "2025-01-02T00:00:00Z",
+            "2025-01-02T00:01:00Z",
+            "workspace b",
+        );
+        write_index(
+            temp.path(),
+            &[("/workspace/a", OWNER), ("/workspace/b", RECENT)],
+        );
+        let env = BTreeMap::from([(
+            session::HOME_ENV.to_owned(),
+            temp.path().display().to_string(),
+        )]);
+        let first = demand_for("/workspace/a", &[OWNER], &[], &[], None);
+        let second = demand_for("/workspace/b", &[RECENT], &[], &[], None);
+
+        let found = AntigravityAdapter
+            .discover_pane_sessions(std::slice::from_ref(&first), &env, Timestamp::now())
+            .unwrap();
+        assert_eq!(ids(&found), [OWNER]);
+
+        let before = testkit::read_counts();
+        let found = AntigravityAdapter
+            .discover_pane_sessions(&[first.clone(), second.clone()], &env, Timestamp::now())
+            .unwrap();
+        let after = testkit::read_counts();
+        assert_eq!(ids(&found), [OWNER, RECENT]);
+        assert_eq!(after.1 - before.1, 0);
+        assert_eq!(
+            after.2 - before.2,
+            1,
+            "only workspace B's conversation is read"
+        );
+
+        let before = testkit::read_counts();
+        let found = AntigravityAdapter
+            .discover_pane_sessions(std::slice::from_ref(&first), &env, Timestamp::now())
+            .unwrap();
+        let after = testkit::read_counts();
+        assert_eq!(ids(&found), [OWNER]);
+        assert_eq!((after.1 - before.1, after.2 - before.2), (0, 0));
+
+        let before = testkit::read_counts();
+        let found = AntigravityAdapter
+            .discover_pane_sessions(&[first, second], &env, Timestamp::now())
+            .unwrap();
+        let after = testkit::read_counts();
+        assert_eq!(ids(&found), [OWNER, RECENT]);
+        assert_eq!(
+            (after.1 - before.1, after.2 - before.2),
+            (0, 0),
+            "re-adding workspace B reuses warm account history"
+        );
+    }
+
+    #[test]
+    fn pane_named_paths_match_full_scan_and_enforce_isolation_and_promotion() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = "/workspace/project";
+        let other = "/workspace/other";
+
+        let owner_full = write_conversation(
+            temp.path(),
+            OWNER,
+            "transcript_full.jsonl",
+            AT_09,
+            AT_09,
+            "full prompt",
+        );
+        write_conversation(
+            temp.path(),
+            OWNER,
+            "transcript.jsonl",
+            AT_09,
+            AT_09,
+            "legacy prompt",
+        );
+        let recent_fallback = write_conversation(
+            temp.path(),
+            RECENT,
+            "transcript.jsonl",
+            AT_10,
+            AT_10,
+            "fallback prompt",
+        );
+        let next_full = write_conversation(
+            temp.path(),
+            NEXT,
+            "transcript_full.jsonl",
+            AT_11,
+            AT_11,
+            "recorded prompt",
+        );
+        write_index(temp.path(), &[(project, OWNER), (other, NEXT)]);
+
+        let project_demand = demand_for(
+            project,
+            &[OWNER],
+            &[RECENT, OWNER],
+            &[NEXT, OWNER],
+            Some("2026-07-14T00:00:00Z"),
+        );
+        let other_demand = demand_for(other, &[], &[], &[NEXT], None);
+        let demands = [project_demand, other_demand];
+        let demanded_keys: std::collections::BTreeSet<(PathBuf, AgentSessionId)> = [
+            (PathBuf::from(project), AgentSessionId::from(OWNER)),
+            (PathBuf::from(project), AgentSessionId::from(RECENT)),
+            (PathBuf::from(project), AgentSessionId::from(NEXT)),
+            (PathBuf::from(other), AgentSessionId::from(NEXT)),
+        ]
+        .into_iter()
+        .collect();
+        let keyed = |rows: Vec<LocalSessionObservation>| {
+            rows.into_iter()
+                .filter(|row| {
+                    demanded_keys.contains(&(row.workspace.clone(), row.session_id.clone()))
+                })
+                .map(|row| ((row.workspace.clone(), row.session_id.clone()), row))
+                .collect::<BTreeMap<_, _>>()
+        };
+
+        let now = Instant::now();
+        let mut full_cache = session::DiscoveryCacheHarness::new();
+        let mut pane_cache = session::PaneDiscoveryCacheHarness::new();
+
+        let full_before = testkit::read_counts();
+        let full =
+            keyed(full_cache.refresh(temp.path(), &[Path::new(project), Path::new(other)], now));
+        let full_after = testkit::read_counts();
+        assert_eq!(
+            full_after.1 - full_before.1,
+            1,
+            "full scan must count its brain/ listing so pane zero-listing assertions catch regressions"
+        );
+        let pane_rows = pane_cache.refresh(temp.path(), &demands, now);
+        assert_eq!(pane_rows.len(), 4, "one row per demanded (workspace, id)");
+        let pane_map = keyed(pane_rows);
+        assert_eq!(
+            pane_map, full,
+            "pane discovery must match full scan before backstop"
+        );
+
+        let owner_obs = &pane_map[&(PathBuf::from(project), AgentSessionId::from(OWNER))];
+        assert_eq!(owner_obs.transcript_path, owner_full);
+        assert_eq!(owner_obs.fresh_binding_at, Some(owner_obs.created_at));
+        assert_eq!(
+            local_state(owner_obs).latest_prompt.as_deref(),
+            Some("full prompt")
+        );
+
+        let recent_obs = &pane_map[&(PathBuf::from(project), AgentSessionId::from(RECENT))];
+        assert_eq!(recent_obs.transcript_path, recent_fallback);
+        assert_eq!(recent_obs.fresh_binding_at, None);
+
+        let next_in_project = &pane_map[&(PathBuf::from(project), AgentSessionId::from(NEXT))];
+        assert_eq!(next_in_project.transcript_path, next_full);
+        assert_eq!(next_in_project.fresh_binding_at, None);
+
+        let next_in_other = &pane_map[&(PathBuf::from(other), AgentSessionId::from(NEXT))];
+        assert_eq!(
+            next_in_other.fresh_binding_at,
+            Some(next_in_other.created_at),
+            "recorded row gets fresh_binding_at iff index-current for its workspace"
+        );
+
+        let recent_promoted = write_conversation(
+            temp.path(),
+            RECENT,
+            "transcript_full.jsonl",
+            AT_10,
+            AT_12,
+            "promoted prompt",
+        );
+        let full_promoted =
+            keyed(full_cache.refresh(temp.path(), &[Path::new(project), Path::new(other)], now));
+        let pane_promoted = keyed(pane_cache.refresh(temp.path(), &demands, now));
+        assert_eq!(pane_promoted, full_promoted);
+        assert_eq!(
+            pane_promoted[&(PathBuf::from(project), AgentSessionId::from(RECENT))].transcript_path,
+            recent_promoted
+        );
+
+        writeln!(
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&owner_full)
+                .unwrap(),
+            "{}",
+            user_record(5, "2026-07-13T23:25:00Z", "after backstop")
+        )
+        .unwrap();
+        let after_backstop = now + Duration::from_secs(31);
+        let full_after = keyed(full_cache.refresh(
+            temp.path(),
+            &[Path::new(project), Path::new(other)],
+            after_backstop,
+        ));
+        let pane_after = keyed(pane_cache.refresh(temp.path(), &demands, after_backstop));
+        assert_eq!(pane_after, full_after);
+        assert_eq!(
+            local_state(&pane_after[&(PathBuf::from(project), AgentSessionId::from(OWNER))])
+                .latest_prompt
+                .as_deref(),
+            Some("after backstop")
+        );
+
+        let invalid = demand_for(
+            project,
+            &["../escape", "-flag", ""],
+            &["nested/id"],
+            &[".."],
+            None,
+        );
+        let before = testkit::read_counts();
+        assert!(
+            pane_cache
+                .refresh(temp.path(), &[invalid], after_backstop)
+                .is_empty()
+        );
+        let after = testkit::read_counts();
+        assert_eq!(
+            (after.0 - before.0, after.1 - before.1, after.2 - before.2),
+            (2, 0, 0)
+        );
+
+        let isolation = tempfile::tempdir().unwrap();
+        let native_home = isolation.path().join(".gemini/antigravity-cli");
+        let home_a = isolation.path().join("account-a");
+        let home_b = isolation.path().join("account-b");
+        let foreign_transcript = write_conversation(
+            &home_a,
+            OWNER,
+            "transcript_full.jsonl",
+            AT_09,
+            AT_09,
+            "account a",
+        );
+        let local_b = write_conversation(
+            &home_b,
+            RECENT,
+            "transcript_full.jsonl",
+            AT_10,
+            AT_10,
+            "account b",
+        );
+        write_conversation(
+            &native_home,
+            NEXT,
+            "transcript_full.jsonl",
+            AT_11,
+            AT_11,
+            "native account",
+        );
+
+        let mut hinted = demand_for(project, &[OWNER, RECENT], &[], &[], None);
+        hinted.panes[0].own[0].transcript_path = Some(foreign_transcript.clone());
+        hinted.panes[0].own[1].transcript_path = Some(PathBuf::from("../escape/transcript.jsonl"));
+        let env_for = |account: &Path| {
+            BTreeMap::from([
+                ("HOME".to_owned(), isolation.path().display().to_string()),
+                (session::HOME_ENV.to_owned(), account.display().to_string()),
+            ])
+        };
+        let found_b = AntigravityAdapter
+            .discover_pane_sessions(
+                std::slice::from_ref(&hinted),
+                &env_for(&home_b),
+                Timestamp::now(),
+            )
+            .unwrap();
+        assert_eq!(ids(&found_b), [RECENT]);
+        assert_eq!(found_b[0].transcript_path, local_b);
+
+        let missing_env = env_for(&isolation.path().join("missing-account"));
+        let missing_found = AntigravityAdapter
+            .discover_pane_sessions(
+                &[demand_for(project, &[NEXT], &[], &[], None)],
+                &missing_env,
+                Timestamp::now(),
+            )
+            .unwrap();
+        assert!(missing_found.is_empty());
+
+        let demand_a = demand_for(project, &[OWNER], &[], &[], None);
+        let demand_b = demand_for(project, &[RECENT], &[], &[], None);
+        assert_eq!(
+            ids(&AntigravityAdapter
+                .discover_pane_sessions(
+                    std::slice::from_ref(&demand_a),
+                    &env_for(&home_a),
+                    Timestamp::now()
+                )
+                .unwrap()),
+            [OWNER]
+        );
+        assert_eq!(
+            ids(&AntigravityAdapter
+                .discover_pane_sessions(
+                    std::slice::from_ref(&demand_b),
+                    &env_for(&home_b),
+                    Timestamp::now()
+                )
+                .unwrap()),
+            [RECENT]
+        );
+        let before = testkit::read_counts();
+        let warm_a = AntigravityAdapter
+            .discover_pane_sessions(&[demand_a], &env_for(&home_a), Timestamp::now())
+            .unwrap();
+        let after = testkit::read_counts();
+        assert_eq!(ids(&warm_a), [OWNER]);
+        assert_eq!(warm_a[0].transcript_path, foreign_transcript);
+        assert_eq!((after.1 - before.1, after.2 - before.2), (0, 0));
+
+        #[cfg(unix)]
+        {
+            let sym_root = tempfile::tempdir().unwrap();
+            let real_dir = sym_root.path().join("real");
+            let real_file = write_conversation(
+                &real_dir,
+                OWNER,
+                "transcript_full.jsonl",
+                AT_09,
+                AT_09,
+                "real",
+            );
+
+            let sym_home = sym_root.path().join("sym-home");
+            std::fs::create_dir_all(sym_home.join("brain")).unwrap();
+            std::os::unix::fs::symlink(
+                real_dir.join("brain").join(OWNER),
+                sym_home.join("brain").join(OWNER),
+            )
+            .unwrap();
+            let link_logs = sym_home
+                .join("brain")
+                .join(RECENT)
+                .join(".system_generated/logs");
+            std::fs::create_dir_all(&link_logs).unwrap();
+            std::os::unix::fs::symlink(&real_file, link_logs.join("transcript_full.jsonl"))
+                .unwrap();
+
+            let mut sym_cache = session::PaneDiscoveryCacheHarness::new();
+            assert!(
+                sym_cache
+                    .refresh(
+                        &sym_home,
+                        &[demand_for(project, &[OWNER, RECENT], &[], &[], None)],
+                        Instant::now(),
+                    )
+                    .is_empty(),
+                "symlinked session dirs and transcripts must be rejected"
+            );
+
+            let brain_swap = sym_root.path().join("brain-swap");
+            write_conversation(
+                &brain_swap,
+                OWNER,
+                "transcript_full.jsonl",
+                AT_09,
+                AT_09,
+                "warm real",
+            );
+            let mut swap_cache = session::PaneDiscoveryCacheHarness::new();
+            let req = demand_for(project, &[OWNER], &[], &[], None);
+            assert_eq!(
+                ids(&swap_cache.refresh(&brain_swap, std::slice::from_ref(&req), Instant::now())),
+                [OWNER]
+            );
+            std::fs::remove_dir_all(brain_swap.join("brain")).unwrap();
+            std::os::unix::fs::symlink(real_dir.join("brain"), brain_swap.join("brain")).unwrap();
+            assert!(
+                swap_cache
+                    .refresh(&brain_swap, &[req], Instant::now())
+                    .is_empty(),
+                "symlinked brain/ must not serve warm cache entries"
+            );
+        }
+    }
+
+    #[test]
+    fn pane_own_conversation_past_full_scan_cap_is_discovered() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = Path::new("/workspace/project");
+
+        let oldest = write_conversation(
+            temp.path(),
+            OWNER,
+            "transcript_full.jsonl",
+            "2024-01-01T00:00:00Z",
+            "2024-01-01T00:01:00Z",
+            "oldest own conversation",
+        );
+        set_mtime_secs(&oldest, 1_700_000_000);
+
+        for index in 0..(session::MAX_DISCOVERED_SESSIONS + 8) {
+            let path = write_conversation(
+                temp.path(),
+                &format!("{index:08x}-aaaa-4aaa-8aaa-{index:012x}"),
+                "transcript_full.jsonl",
+                "2025-01-01T00:00:00Z",
+                "2025-01-01T00:01:00Z",
+                "newer conversation",
+            );
+            set_mtime_secs(&path, 1_750_000_000 + index as u64);
+        }
+
+        let full = session::discover_under(temp.path(), workspace);
+        assert_eq!(full.len(), session::MAX_DISCOVERED_SESSIONS);
+        assert!(
+            full.iter().all(|row| row.session_id != OWNER),
+            "full scan must drop the oldest conversation past MAX_DISCOVERED_SESSIONS"
+        );
+
+        let mut cache = session::PaneDiscoveryCacheHarness::new();
+        let found = cache.refresh(
+            temp.path(),
+            &[demand_for("/workspace/project", &[OWNER], &[], &[], None)],
+            Instant::now(),
+        );
+        assert_eq!(ids(&found), [OWNER]);
+        assert_eq!(found[0].transcript_path, oldest);
+        assert_eq!(
+            local_state(&found[0]).latest_prompt.as_deref(),
+            Some("oldest own conversation")
+        );
+    }
+
+    #[test]
+    fn pane_open_window_omits_index_current_conversation_older_than_fresh_since() {
+        let temp = tempfile::tempdir().unwrap();
+        write_conversation(
+            temp.path(),
+            RECENT,
+            "transcript_full.jsonl",
+            "2025-01-01T00:00:00Z",
+            "2025-01-02T00:05:00Z",
+            "older than window",
+        );
+        write_index(temp.path(), &[("/workspace/project", RECENT)]);
+
+        let now = Instant::now();
+        let mut cache = session::PaneDiscoveryCacheHarness::new();
+        let strictly_newer = demand_for(
+            "/workspace/project",
+            &[],
+            &[],
+            &[],
+            Some("2025-01-02T00:00:00Z"),
+        );
+        let omitted = cache.refresh(temp.path(), &[strictly_newer], now);
+        assert!(
+            omitted.is_empty(),
+            "index-current conversation created before fresh_since must not be emitted: {omitted:?}"
+        );
+
+        let inclusive = demand_for(
+            "/workspace/project",
+            &[],
+            &[],
+            &[],
+            Some("2025-01-01T00:00:00Z"),
+        );
+        let included = cache.refresh(temp.path(), &[inclusive], now);
+        assert_eq!(ids(&included), [RECENT]);
+        assert_eq!(included[0].fresh_binding_at, Some(included[0].created_at));
+    }
+}

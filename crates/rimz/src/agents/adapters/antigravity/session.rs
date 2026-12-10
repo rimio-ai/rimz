@@ -2,10 +2,11 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use jiff::Timestamp;
@@ -17,8 +18,10 @@ use crate::agents::lifecycle::TurnPhase;
 #[cfg(test)]
 use crate::agents::local_session_cache::ValueRefreshKind;
 use crate::agents::local_session_cache::{
-    IncrementalCatalog, StableValueCache, StampedPaths, normalized_workspace_inputs,
+    IncrementalCatalog, ProviderPathStamp, StableValueCache, StampedPaths, full_scan_due,
+    normalized_workspace_inputs, read_dir,
 };
+use crate::agents::session::PaneSessionDemand;
 use crate::agents::{
     AgentStatus, BackgroundShell, LocalSessionObservation, LocalSessionProjection,
     LocalSessionState, SpawnedSubagent, TranscriptMessage, TranscriptRole, non_empty_trimmed,
@@ -41,7 +44,7 @@ pub(super) const SOURCE_SYSTEM: &str = "SYSTEM";
 pub(super) const TYPE_PLANNER_RESPONSE: &str = "PLANNER_RESPONSE";
 pub(super) const TYPE_CHECKPOINT: &str = "CHECKPOINT";
 pub(super) const TYPE_GENERIC: &str = "GENERIC";
-const MAX_DISCOVERED_SESSIONS: usize = 512;
+pub(super) const MAX_DISCOVERED_SESSIONS: usize = 512;
 const TRANSCRIPT_BASENAMES: [&str; 2] = [FULL_TRANSCRIPT, "transcript.jsonl"];
 
 #[derive(Deserialize)]
@@ -181,6 +184,20 @@ struct ConversationCandidate {
 }
 
 impl ConversationCandidate {
+    fn from_id(home: &Path, id: String) -> Self {
+        let session_dir = home.join(BRAIN_DIR).join(&id);
+        let generated_dir = session_dir.join(GENERATED_DIR);
+        let logs_dir = generated_dir.join(LOGS_DIR);
+        Self {
+            id,
+            session_dir,
+            generated_dir,
+            preferred: logs_dir.join(TRANSCRIPT_BASENAMES[0]),
+            fallback: logs_dir.join(TRANSCRIPT_BASENAMES[1]),
+            logs_dir,
+        }
+    }
+
     fn dependencies(&self) -> Vec<PathBuf> {
         vec![
             self.session_dir.clone(),
@@ -231,8 +248,18 @@ struct DiscoveryWork {
     tail_folds: usize,
 }
 
+#[derive(Default)]
+struct AntigravityPaneDiscovery {
+    conversations: StableValueCache<String, Option<Arc<DiscoveredConversation>>>,
+    index: StableValueCache<(), Arc<BTreeMap<PathBuf, String>>>,
+    last_backstop: Option<Instant>,
+}
+
 thread_local! {
-    static DISCOVERY: RefCell<AntigravityDiscoverySnapshot> = RefCell::new(AntigravityDiscoverySnapshot::default());
+    static DISCOVERY: RefCell<AntigravityDiscoverySnapshot> =
+        RefCell::new(AntigravityDiscoverySnapshot::default());
+    static PANE_DISCOVERY: RefCell<HashMap<PathBuf, (Instant, AntigravityPaneDiscovery)>> =
+        RefCell::new(HashMap::new());
 }
 
 #[cfg(test)]
@@ -280,7 +307,7 @@ fn enumerate_conversations(home: &Path, topology: &mut StampedPaths) -> Vec<Conv
     if !readable {
         return Vec::new();
     }
-    let Ok(entries) = fs::read_dir(&brain) else {
+    let Ok(entries) = read_dir(&brain) else {
         return Vec::new();
     };
     entries
@@ -291,19 +318,186 @@ fn enumerate_conversations(home: &Path, topology: &mut StampedPaths) -> Vec<Conv
             if !valid_conversation_id(&id) {
                 return None;
             }
-            let session_dir = entry.path();
-            let generated_dir = session_dir.join(GENERATED_DIR);
-            let logs_dir = generated_dir.join(LOGS_DIR);
-            Some(ConversationCandidate {
-                id,
-                session_dir,
-                generated_dir,
-                preferred: logs_dir.join(TRANSCRIPT_BASENAMES[0]),
-                fallback: logs_dir.join(TRANSCRIPT_BASENAMES[1]),
-                logs_dir,
-            })
+            Some(ConversationCandidate::from_id(home, id))
         })
         .collect()
+}
+
+#[cfg(test)]
+pub(super) struct PaneDiscoveryCacheHarness(AntigravityPaneDiscovery);
+
+#[cfg(test)]
+impl PaneDiscoveryCacheHarness {
+    pub(super) fn new() -> Self {
+        Self(AntigravityPaneDiscovery::default())
+    }
+
+    pub(super) fn refresh(
+        &mut self,
+        home: &Path,
+        demand: &[PaneSessionDemand],
+        now: Instant,
+    ) -> Vec<LocalSessionObservation> {
+        self.0.refresh(home, demand, now)
+    }
+}
+
+pub(super) fn discover_panes(
+    demand: &[PaneSessionDemand],
+    login_env: &BTreeMap<String, String>,
+) -> Vec<LocalSessionObservation> {
+    if demand.is_empty() {
+        return Vec::new();
+    }
+    let Some(home) = login_home(login_env) else {
+        return Vec::new();
+    };
+    let now = Instant::now();
+    PANE_DISCOVERY.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.retain(|_, (last_used, _)| !full_scan_due(Some(*last_used), now));
+        let (last_used, snapshot) = cache
+            .entry(home.clone())
+            .or_insert_with(|| (now, AntigravityPaneDiscovery::default()));
+        *last_used = now;
+        snapshot.refresh(&home, demand, now)
+    })
+}
+
+impl AntigravityPaneDiscovery {
+    fn refresh(
+        &mut self,
+        home: &Path,
+        demands: &[PaneSessionDemand],
+        now: Instant,
+    ) -> Vec<LocalSessionObservation> {
+        let brain_stamp = ProviderPathStamp::read(&home.join(BRAIN_DIR));
+        if !brain_stamp.is_dir() {
+            self.conversations.retain(|_| false);
+            self.last_backstop = None;
+            return Vec::new();
+        }
+
+        let forced = full_scan_due(self.last_backstop, now);
+        let index = self.refresh_index(home, forced);
+        let mut checked = HashMap::<String, Option<Arc<DiscoveredConversation>>>::new();
+        let mut seen = HashSet::<(PathBuf, AgentSessionId)>::new();
+        let mut observations = Vec::new();
+
+        for demand in demands {
+            let workspace = &demand.workspace;
+            let current = index
+                .get(workspace)
+                .filter(|id| valid_conversation_id(id))
+                .map(String::as_str);
+
+            let mut workspace_observations = Vec::new();
+            for session in demand
+                .panes
+                .iter()
+                .flat_map(|pane| pane.own.iter().chain(&pane.named))
+                .chain(&demand.recorded)
+            {
+                let Some(conversation) =
+                    self.check_conversation(home, session.id.as_str(), forced, &mut checked)
+                else {
+                    continue;
+                };
+                if seen.insert((workspace.clone(), session.id.clone())) {
+                    workspace_observations.push(materialize(&conversation, workspace, current));
+                }
+            }
+
+            if let Some(since) =
+                demand.fresh_window(|id| seen.contains(&(workspace.clone(), id.clone())))
+                && let Some(current_id) = current
+                && let Some(conversation) =
+                    self.check_conversation(home, current_id, forced, &mut checked)
+                && conversation.created_at >= since
+            {
+                let session_id = AgentSessionId::from(conversation.session_id.clone());
+                if seen.insert((workspace.clone(), session_id)) {
+                    workspace_observations.push(materialize(
+                        &conversation,
+                        workspace,
+                        Some(current_id),
+                    ));
+                }
+            }
+
+            workspace_observations.sort_by(|left, right| {
+                left.created_at
+                    .cmp(&right.created_at)
+                    .then_with(|| left.session_id.cmp(&right.session_id))
+            });
+            observations.extend(workspace_observations);
+        }
+
+        if forced {
+            self.conversations.retain(|id| checked.contains_key(id));
+            self.last_backstop = Some(now);
+        }
+
+        observations
+    }
+
+    fn check_conversation(
+        &mut self,
+        home: &Path,
+        id: &str,
+        forced: bool,
+        checked: &mut HashMap<String, Option<Arc<DiscoveredConversation>>>,
+    ) -> Option<Arc<DiscoveredConversation>> {
+        if !valid_conversation_id(id) {
+            return None;
+        }
+        if let Some(found) = checked.get(id) {
+            return found.clone();
+        }
+        let candidate = ConversationCandidate::from_id(home, id.to_owned());
+        let dependencies = StampedPaths::exact(candidate.dependencies());
+        let result = self.conversations.refresh(
+            candidate.id.clone(),
+            dependencies,
+            forced,
+            |dependencies| {
+                candidate
+                    .selected_path(dependencies)
+                    .as_deref()
+                    .and_then(|path| discover_conversation(home, path, &candidate.id))
+                    .map(Arc::new)
+            },
+        );
+        let found = result.into_current().flatten();
+        checked.insert(candidate.id, found.clone());
+        found
+    }
+
+    fn refresh_index(&mut self, home: &Path, forced: bool) -> Arc<BTreeMap<PathBuf, String>> {
+        let path = home.join("cache/last_conversations.json");
+        let result = self.index.refresh(
+            (),
+            StampedPaths::exact([path.clone()]),
+            forced,
+            |dependencies| Arc::new(read_last_conversations(&path, dependencies)),
+        );
+        result.into_current().unwrap_or_default()
+    }
+}
+
+fn read_last_conversations(path: &Path, dependencies: &StampedPaths) -> BTreeMap<PathBuf, String> {
+    if dependencies
+        .iter()
+        .next()
+        .is_some_and(|(_, stamp)| stamp.is_file())
+    {
+        fs::read(path)
+            .ok()
+            .and_then(|body| serde_json::from_slice::<BTreeMap<PathBuf, String>>(&body).ok())
+            .unwrap_or_default()
+    } else {
+        BTreeMap::new()
+    }
 }
 
 pub(super) fn discover(
@@ -427,22 +621,7 @@ impl AntigravityDiscoverySnapshot {
             (),
             StampedPaths::exact([path.clone()]),
             forced,
-            |dependencies| {
-                if dependencies
-                    .iter()
-                    .next()
-                    .is_some_and(|(_, stamp)| stamp.is_file())
-                {
-                    fs::read(&path)
-                        .ok()
-                        .and_then(|body| {
-                            serde_json::from_slice::<BTreeMap<PathBuf, String>>(&body).ok()
-                        })
-                        .unwrap_or_default()
-                } else {
-                    BTreeMap::new()
-                }
-            },
+            |dependencies| read_last_conversations(&path, dependencies),
         );
         #[cfg(test)]
         if result.kind() != ValueRefreshKind::Cached {

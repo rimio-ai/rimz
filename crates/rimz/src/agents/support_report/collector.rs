@@ -24,6 +24,7 @@ use crate::agents::context::record::AgentContextRecord;
 use crate::agents::context::{AgentContext, AgentTurnError, TurnSettleOutcome};
 use crate::agents::definition::{AgentDefinition, LocalSessionDiscovery};
 use crate::agents::lifecycle::{AskKind, LifecycleSignal, TurnPhase};
+use crate::agents::local_session_cache::normalized_workspace_inputs;
 use crate::agents::pricing;
 use crate::agents::registry::definition_by_kind;
 use crate::agents::samples::{
@@ -1508,7 +1509,7 @@ fn discover_local_sessions_by_mode(
             agent.discover_local_sessions(&[Path::new(workspace)], login_env)
         }
         LocalSessionDiscovery::PerPane => {
-            let workspaces = [PathBuf::from(workspace)];
+            let workspaces = normalized_workspace_inputs(&[Path::new(workspace)]);
             let demands = snapshot.pane_session_demands(panes, kind_id, &workspaces);
             agent
                 .discover_pane_sessions(&demands, login_env, checkpoint_time)

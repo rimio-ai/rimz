@@ -4042,3 +4042,97 @@ fn lagging_compaction_retires_stale_sidecar_occupancy_in_replay() {
         "retired lagging sidecar must clear projected context_fill_pct until a new post-compaction reading arrives"
     );
 }
+
+#[test]
+fn replay_normalizes_unnormalized_antigravity_sample_workspace() {
+    let dir = TempDir::new().unwrap();
+    let id = "00000000-0000-4000-8000-000000002301";
+    let workspace = "/workspace/tmp/../sample";
+    let transcript = format!("brain/{id}/.system_generated/logs/transcript_full.jsonl");
+    let path = dir
+        .path()
+        .join("antigravity")
+        .join("1.5.25-fixture")
+        .join("question_waiting.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let doc = json!({
+        "adapter": "antigravity",
+        "version": "1.5.25-fixture",
+        "scenario": "question_waiting",
+        "provenance": "synthetic",
+        "citation": "synthetic test fixture",
+        "clock_epoch": "2026-12-06T00:00:00Z",
+        "workspace": workspace,
+        "steps": [
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "transcript",
+                    "path": transcript,
+                    "rows": [
+                        {
+                            "step_index": 0,
+                            "source": "USER_EXPLICIT",
+                            "type": "USER_INPUT",
+                            "status": "DONE",
+                            "created_at": "2026-12-06T00:00:00Z",
+                            "content": "Pick one."
+                        },
+                        {
+                            "step_index": 1,
+                            "source": "MODEL",
+                            "type": "PLANNER_RESPONSE",
+                            "status": "DONE",
+                            "created_at": "2026-12-06T00:00:02Z",
+                            "tool_calls": [
+                                {
+                                    "name": "ask_question",
+                                    "args": {
+                                        "questions": [
+                                            { "question": "Which option?" }
+                                        ]
+                                    }
+                                }
+                            ]
+                        }
+                    ]
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 1000,
+                "channel": {
+                    "type": "hook",
+                    "event": "PreInvocation",
+                    "payload": {
+                        "conversationId": id,
+                        "workspacePaths": [workspace],
+                        "modelName": "gemini-4-neon-low",
+                        "lastUserInput": "Pick one.",
+                        "hookEventName": "PreInvocation",
+                        "cwd": workspace,
+                        "invocationNum": 0,
+                        "initialNumSteps": 1,
+                        "transcriptPath": format!("{{{{provider_home}}}}/brain/{id}/.system_generated/logs/transcript_full.jsonl")
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "offset_ms": 2000,
+                "status": "waiting"
+            }
+        ]
+    });
+    fs::write(&path, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+
+    let loaded = corpus_from(dir.path()).expect("unnormalized workspace fixture loads");
+    let replayed =
+        super::replay_sample(&loaded[0].sample).expect("unnormalized workspace fixture replays");
+    assert!(
+        replayed.unmet.is_empty(),
+        "unnormalized Antigravity workspace must replay transcript wait: {:?}",
+        replayed.unmet
+    );
+}

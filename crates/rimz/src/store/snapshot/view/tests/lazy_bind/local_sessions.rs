@@ -99,7 +99,7 @@ fn local_session_tokenizing_is_bounded_per_simple_pane_and_kind() {
 
 #[test]
 fn pane_demand_preserves_full_scan_bindings_and_merged_rows() {
-    for kind in ["claude", "codex"] {
+    for kind in ["claude", "codex", "antigravity"] {
         for scenario in [
             "stamped",
             "fenced",
@@ -109,33 +109,39 @@ fn pane_demand_preserves_full_scan_bindings_and_merged_rows() {
             "reserved-missing",
             "provisional",
             "absent-pane",
+            "paneless-recorded",
             "several-panes",
             "registered-only",
             "no-clock",
         ] {
-            assert_demand_equivalence(kind, scenario);
+            for reads_recorded in [false, true] {
+                assert_demand_equivalence(kind, scenario, reads_recorded);
+            }
         }
     }
 }
 
-fn assert_demand_equivalence(kind: &str, scenario: &str) {
+fn assert_demand_equivalence(kind: &str, scenario: &str, reads_recorded: bool) {
     let observed = |id, created| {
         let mut observation = identity_observation(kind, id, 1);
         observation.created_at = ago(created);
         observation.fresh_binding_at = Some(ago(created));
         observation
     };
-    let mut panes = vec![pane("%1", kind, "/repo/tmp/../main")];
+    let command = if kind == "antigravity" { "agy" } else { kind };
+    let mut panes = vec![pane("%1", command, "/repo/tmp/../main")];
     panes[0].pane_process_start = Some(ago(100));
     let mut observations = vec![observed("history", 1000)];
     let mut agents = Vec::new();
     let mut expected_own = Vec::new();
     let mut expected_named = Vec::new();
+    let mut expected_recorded = Vec::new();
     match scenario {
         "stamped" | "fenced" => {
             agents.push(agent(kind, "owned", AgentStatus::Idle, 1).in_pane("%1"));
             observations.push(observed("owned", 1000));
             expected_own.push("owned");
+            expected_recorded.push("owned");
         }
         "co-resident" => {
             let mut old = agent(kind, "old", AgentStatus::Idle, 1).in_pane("%1");
@@ -148,6 +154,7 @@ fn assert_demand_equivalence(kind: &str, scenario: &str) {
             observations.extend([observed("old", 600), observed("owned", 20)]);
             expected_own.push("owned");
             expected_named.push("old");
+            expected_recorded.extend(["old", "owned"]);
         }
         "resume" => {
             panes[0].resumed_session_id = Some(AgentSessionId::from("resumed"));
@@ -164,6 +171,7 @@ fn assert_demand_equivalence(kind: &str, scenario: &str) {
             agents.push(child);
             observations.extend([observed("owned", 1000), observed("other", 20)]);
             expected_own.push("owned");
+            expected_recorded.push("owned");
         }
         "reserved-missing" => {
             let mut owner = agent(kind, "missing", AgentStatus::Idle, 1).in_pane("%1");
@@ -172,6 +180,7 @@ fn assert_demand_equivalence(kind: &str, scenario: &str) {
             agents.push(owner);
             observations.push(observed("other", 60));
             expected_own.push("missing");
+            expected_recorded.push("missing");
         }
         "provisional" | "registered-only" => {
             let mut launch = agent(kind, "launch_new", AgentStatus::Idle, 1).in_pane("%1");
@@ -185,9 +194,18 @@ fn assert_demand_equivalence(kind: &str, scenario: &str) {
         "absent-pane" => {
             agents.push(agent(kind, "absent", AgentStatus::Idle, 1).in_pane("%9"));
             observations.extend([observed("absent", 1000), observed("new", 20)]);
+            expected_recorded.push("absent");
+        }
+        "paneless-recorded" => {
+            agents.extend([
+                agent(kind, "paneless", AgentStatus::Idle, 1),
+                agent(kind, "paneless-old", AgentStatus::Idle, 1),
+            ]);
+            observations.extend([observed("paneless", 20), observed("paneless-old", 1000)]);
+            expected_recorded.extend(["paneless", "paneless-old"]);
         }
         "several-panes" => {
-            let mut newer = pane("%2", kind, "/repo/main");
+            let mut newer = pane("%2", command, "/repo/main");
             newer.pane_process_start = Some(ago(30));
             panes.push(newer);
             observations.extend([observed("older", 60), observed("newer", 30)]);
@@ -199,6 +217,7 @@ fn assert_demand_equivalence(kind: &str, scenario: &str) {
         _ => panic!("unknown fixture {scenario}"),
     }
     for agent in &mut agents {
+        agent.worktree_path = Some("/repo/main".to_owned());
         agent.transcript_path = Some(format!("/hooks/{}.jsonl", agent.agent_id));
     }
     let mut snapshot = room(agents);
@@ -212,7 +231,7 @@ fn assert_demand_equivalence(kind: &str, scenario: &str) {
     let other_kind = if kind == "claude" { "codex" } else { "claude" };
     for mut foreign in [
         pane("%7", other_kind, "/repo/main"),
-        pane("%8", kind, "/elsewhere"),
+        pane("%8", command, "/elsewhere"),
     ] {
         foreign.pane_process_start = Some(ago(50));
         panes.push(foreign);
@@ -229,12 +248,12 @@ fn assert_demand_equivalence(kind: &str, scenario: &str) {
                 if observation.workspace != demand.workspace {
                     return false;
                 }
-                let named = demand.panes.iter().any(|pane| {
-                    pane.own
-                        .iter()
-                        .chain(&pane.named)
-                        .any(|named| named.id == observation.session_id)
-                });
+                let named = demand
+                    .panes
+                    .iter()
+                    .flat_map(|pane| pane.own.iter().chain(&pane.named))
+                    .chain(demand.recorded.iter().filter(|_| reads_recorded))
+                    .any(|named| named.id == observation.session_id);
                 let window = demand.fresh_window(|id| {
                     observations
                         .iter()
@@ -247,7 +266,25 @@ fn assert_demand_equivalence(kind: &str, scenario: &str) {
             })
         })
         .cloned()
-        .collect();
+        .collect::<Vec<_>>();
+    if scenario == "absent-pane" {
+        assert_eq!(
+            filtered
+                .iter()
+                .any(|observation| observation.session_id == "absent"),
+            reads_recorded,
+            "{kind}/{scenario} reads_recorded must toggle absent recorded observation"
+        );
+    }
+    if scenario == "paneless-recorded" {
+        assert_eq!(
+            filtered
+                .iter()
+                .any(|observation| observation.session_id == "paneless-old"),
+            reads_recorded,
+            "{kind}/{scenario} reads_recorded must toggle older paneless recorded observation"
+        );
+    }
     let (limited, limited_diag) = snapshot
         .clone()
         .with_local_sessions_and_diagnostics(&panes, filtered);
@@ -270,6 +307,16 @@ fn assert_demand_equivalence(kind: &str, scenario: &str) {
         pairs(&full),
         "{kind}/{scenario} bound pairs"
     );
+    if scenario == "paneless-recorded" {
+        assert!(
+            pairs(&full).contains(&(
+                AgentKind::new_unchecked(kind),
+                AgentSessionId::from("paneless"),
+                Some(panes[0].pane_id.clone()),
+            )),
+            "{kind}/{scenario} full scan must bind and merge the paneless live row"
+        );
+    }
     assert_eq!(
         serde_json::to_value(&limited.agents).unwrap(),
         serde_json::to_value(&full.agents).unwrap(),
@@ -322,6 +369,18 @@ fn assert_demand_equivalence(kind: &str, scenario: &str) {
         expected_named,
         "{kind}/{scenario}"
     );
+    assert_eq!(
+        ids(&demand.recorded),
+        expected_recorded,
+        "{kind}/{scenario} recorded"
+    );
+    for session in &demand.recorded {
+        assert_eq!(
+            session.transcript_path,
+            Some(PathBuf::from(format!("/hooks/{}.jsonl", session.id))),
+            "{kind}/{scenario} recorded transcript hint"
+        );
+    }
     for session in demand.panes[0].own.iter().chain(&demand.panes[0].named) {
         assert_eq!(
             session.transcript_path,

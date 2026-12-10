@@ -252,7 +252,7 @@ static ANTIGRAVITY_DESCRIPTOR: AgentSpec = AgentSpec {
         lifecycle_reports_fill: false,
         registers_lazily: true,
         reports_start_on_resume: false,
-        local_session_discovery: LocalSessionDiscovery::FullScan,
+        local_session_discovery: LocalSessionDiscovery::PerPane,
         daemon_hooked_sessions: false,
         direct_account_usage: true,
         same_pane_session: SamePaneSessionPolicy::FollowLatest,
@@ -986,6 +986,15 @@ impl crate::agents::capabilities::SessionCapability for AntigravityAdapter {
         login_env: &BTreeMap<String, String>,
     ) -> Vec<LocalSessionObservation> {
         session::discover(workspaces, login_env)
+    }
+
+    fn discover_pane_sessions(
+        &self,
+        demand: &[crate::agents::session::PaneSessionDemand],
+        login_env: &BTreeMap<String, String>,
+        _now: Timestamp,
+    ) -> Option<Vec<LocalSessionObservation>> {
+        Some(session::discover_panes(demand, login_env))
     }
 
     fn resumed_session_id_from_cmdline(&self, cmdline: &str) -> Option<crate::ids::AgentSessionId> {
