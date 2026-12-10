@@ -117,17 +117,21 @@ pub(super) fn write_receipt(
     Ok(())
 }
 
+pub(super) fn no_room_hint(parsed: &schedule::ParsedTrigger) -> Option<&'static str> {
+    let schedule::Trigger::Condition { expr, .. } = &parsed.trigger else {
+        return None;
+    };
+    expr.reads_forge().then_some(
+        "ci and pr readings come from the room's sidebar; the loop timer alone never sees them",
+    )
+}
+
 pub(super) fn write_no_room_hint(
     out: &mut impl Write,
     parsed: &schedule::ParsedTrigger,
 ) -> Result<()> {
-    if let schedule::Trigger::Condition { expr, .. } = &parsed.trigger
-        && expr.reads_forge()
-    {
-        writeln!(
-            out,
-            "ci and pr readings come from the room's sidebar; the loop timer alone never sees them"
-        )?;
+    if let Some(hint) = no_room_hint(parsed) {
+        writeln!(out, "{hint}")?;
     }
     Ok(())
 }

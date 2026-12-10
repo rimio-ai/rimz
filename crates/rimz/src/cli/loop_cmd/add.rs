@@ -246,26 +246,11 @@ fn validate_add_args(args: &AddArgs) -> Result<()> {
             );
         }
     }
-    let project_error = args.project.then(|| {
-        [
-            (
-                !args.when.is_empty(),
-                "--project tasks cannot use --when yet; add it without --project",
-            ),
-            (
-                args.each_worktree,
-                "--project tasks cannot use --each-worktree; per-worktree fan-out is machine state",
-            ),
-            (
-                args.cron.is_none(),
-                "--project tasks must repeat; set --cron",
-            ),
-        ]
-        .into_iter()
-        .find_map(|(invalid, message)| invalid.then_some(message))
-    });
-    if let Some(message) = project_error.flatten() {
-        bail!(message);
+    if args.project && !repeats {
+        bail!(
+            "--project tasks must repeat: a repository cannot delete its own one-shot row; set \
+             --cron, or --repeat beside --when"
+        );
     }
     if let Some(kind) = &args.provider
         && rimz::agents::find_definition(kind).is_none()
@@ -460,15 +445,20 @@ pub(super) fn enable(args: ScopeArgs, globals: &GlobalFlags) -> Result<()> {
     let mut out = ui::out();
     for (name, task) in tasks {
         let key = task.key(&name);
-        let Some(enabled) = task.enable(&name, entries.get(&key), now)? else {
+        if let Some(enabled) = task.enable(&name, entries.get(&key), now)? {
+            write!(out, "loop `{name}`: enabled")?;
+            if let Some(next) = task_next_fire_text(&name, &task, Some(&enabled), &now_zoned) {
+                write!(out, " · next {next}")?;
+            }
+            writeln!(out)?;
+        } else {
             writeln!(out, "loop `{name}`: already enabled")?;
-            continue;
-        };
-        write!(out, "loop `{name}`: enabled")?;
-        if let Some(next) = task_next_fire_text(&name, &task, Some(&enabled), &now_zoned) {
-            write!(out, " · next {next}")?;
         }
-        writeln!(out)?;
+        if !render::room_open(&task.entry().resolved_root())
+            && let Ok(parsed) = task.trigger()
+        {
+            condition::write_no_room_hint(&mut out, parsed)?;
+        }
     }
     Ok(())
 }

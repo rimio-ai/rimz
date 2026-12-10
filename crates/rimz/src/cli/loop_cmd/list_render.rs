@@ -147,6 +147,8 @@ fn needs_you(
             } else {
                 row.continuation.clone()
             };
+            let continuation =
+                append_continuation_line(continuation, closed_room_forge_hint(room, row));
             (cells, continuation, reason_style(row.attention))
         })
         .collect::<Vec<_>>();
@@ -360,6 +362,25 @@ fn name_cells(row: &TaskRow, worktree: bool) -> Vec<String> {
     cells
 }
 
+fn closed_room_forge_hint(room: &Room, row: &TaskRow) -> Option<&'static str> {
+    if room.open {
+        return None;
+    }
+    let parsed = row.task.as_ref()?.trigger().as_ref().ok()?;
+    condition::no_room_hint(parsed)
+}
+
+fn append_continuation_line(mut base: String, extra: Option<&str>) -> String {
+    let Some(extra) = extra else {
+        return base;
+    };
+    if !base.is_empty() {
+        base.push('\n');
+    }
+    base.push_str(extra);
+    base
+}
+
 fn routine_rows(
     out: &mut impl Write,
     room: &Room,
@@ -395,7 +416,11 @@ fn routine_rows(
                 action(row),
                 row.last_text(now),
             ]);
-            (cells, row.continuation.clone(), last_style(row))
+            let continuation = append_continuation_line(
+                row.continuation.clone(),
+                closed_room_forge_hint(room, row),
+            );
+            (cells, continuation, last_style(row))
         })
         .collect::<Vec<_>>();
     let headers = columns(&["RUNS", "NEXT", "ACTION", "LAST"], worktree);
@@ -450,7 +475,11 @@ fn waiting_rows(
             }
             let mut cells = name_cells(row, worktree);
             cells.extend([trigger, action(row)]);
-            (cells, row.continuation.clone(), ui::palette::body())
+            let continuation = append_continuation_line(
+                row.continuation.clone(),
+                closed_room_forge_hint(room, row),
+            );
+            (cells, continuation, ui::palette::body())
         })
         .collect::<Vec<_>>();
     let headers = columns(&["WAITING FOR", "THEN"], worktree);
@@ -687,7 +716,10 @@ fn trigger_width(
             .saturating_sub(other + 2 + (headers.len() - 1) * 2)
             .max(24);
         rows.iter()
-            .flat_map(|(cells, continuation, _)| [&cells[trigger_column], continuation])
+            .flat_map(|(cells, continuation, _)| {
+                std::iter::once(cells[trigger_column].as_str())
+                    .chain(continuation.lines().filter(|line| !line.is_empty()))
+            })
             .flat_map(|text| wrap_trigger(text, wrap_width))
             .map(|line| line.width())
             .chain([headers[trigger_column].width()])
@@ -725,10 +757,10 @@ fn write_wrapped_table(
                 })
             }));
         }
-        if !continuation.is_empty() {
+        for segment in continuation.lines().filter(|line| !line.is_empty()) {
             let lines = trigger_width.map_or_else(
-                || vec![continuation.clone()],
-                |width| wrap_trigger(continuation, width),
+                || vec![segment.to_owned()],
+                |width| wrap_trigger(segment, width),
             );
             for line in lines {
                 let mut cells = vec![String::new(); cells.len()];
