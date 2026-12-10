@@ -39,6 +39,10 @@ RimZ puts your coding agents in one Zellij or tmux room and routes your attentio
   <br/><sub>The sidebar triages the fleet on the left; agents work in their own panes.</sub>
 </p>
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/rimio-ai/rimz/HEAD/docs/rimz-pilot.gif" alt="Animated RimZ sidebar: @coder delegates to subagents, waits on reviews, asks during a layout freeze, and finishes beside the provider dashboard" width="454">
+</p>
+
 RimZ is one lightweight binary inside the Zellij or tmux you already run. Your keybinds stay, the agent CLIs run stock, and the official web, desktop, and mobile apps keep working untouched.
 
 That small footprint carries the primitives **harness engineering** and **loop engineering** build on: the sidebar for observability, one command grammar for [every supported agent](#agent-compatibility-matrix), durable messages that steer and queue, supervised runs with exit codes for scripts and CI, teams and subagents that split work across models, wakeups that put the fleet on a clock or on an event, and dollar budgets that bound what it spends. The harness itself (guardrails, policies, self-running loops) is yours to build on top.
