@@ -81,9 +81,30 @@ fn due_permission_ask_selects_only_eligible_auto_approve_native_permission_past_
         since,
         Some(PermissionMode::AutoApprove),
     );
-    assert_eq!(due_permission_ask(&good, before), None);
+    assert_eq!(due_permission_ask(&good, None, before), None);
     assert_eq!(
-        due_permission_ask(&good, due).map(|a| &a.id),
+        due_permission_ask(&good, None, due).map(|a| &a.id),
+        Some(&ask_id("0000000000000001"))
+    );
+    // A clock floor later than `ask.since` delays due time to `floor + 5m`;
+    // a floor earlier than `ask.since` leaves due time at `ask.since + 5m`.
+    let later_floor = since + Duration::from_secs(120);
+    assert_eq!(
+        due_permission_ask(&good, Some(since - Duration::from_secs(60)), due).map(|a| &a.id),
+        Some(&ask_id("0000000000000001"))
+    );
+    assert_eq!(due_permission_ask(&good, Some(later_floor), due), None);
+    assert_eq!(
+        due_permission_ask(
+            &good,
+            Some(later_floor),
+            later_floor + Duration::from_secs(5 * 60 - 1)
+        ),
+        None
+    );
+    assert_eq!(
+        due_permission_ask(&good, Some(later_floor), later_floor + AUTO_APPROVE_DELAY)
+            .map(|a| &a.id),
         Some(&ask_id("0000000000000001"))
     );
 
@@ -91,7 +112,7 @@ fn due_permission_ask_selects_only_eligible_auto_approve_native_permission_past_
     for kind in [AskKind::Question, AskKind::PlanApproval] {
         let mut wrong = good.clone();
         wrong.open_ask.as_mut().expect("ask").kind = kind;
-        assert_eq!(due_permission_ask(&wrong, due), None, "{kind:?}");
+        assert_eq!(due_permission_ask(&wrong, None, due), None, "{kind:?}");
     }
 
     // Prompts not raised in granted Auto mode (Manual fallback, absent, or
@@ -104,7 +125,7 @@ fn due_permission_ask_selects_only_eligible_auto_approve_native_permission_past_
     ] {
         let mut wrong = good.clone();
         wrong.open_ask.as_mut().expect("ask").granted_mode = granted;
-        assert_eq!(due_permission_ask(&wrong, due), None, "{granted:?}");
+        assert_eq!(due_permission_ask(&wrong, None, due), None, "{granted:?}");
     }
 
     // Raised asks (only raised_ask set, no open_ask) are never eligible.
@@ -120,7 +141,7 @@ fn due_permission_ask_selects_only_eligible_auto_approve_native_permission_past_
         text: None,
         brief: Some("confirm?".to_owned()),
     });
-    assert_eq!(due_permission_ask(&raised, due), None);
+    assert_eq!(due_permission_ask(&raised, None, due), None);
 
     // Non-AutoApprove modes are never eligible.
     for mode in [
@@ -132,18 +153,18 @@ fn due_permission_ask_selects_only_eligible_auto_approve_native_permission_past_
     ] {
         let mut wrong = good.clone();
         wrong.mode = mode;
-        assert_eq!(due_permission_ask(&wrong, due), None, "{mode:?}");
+        assert_eq!(due_permission_ask(&wrong, None, due), None, "{mode:?}");
     }
 
     // Ineligible adapter (Codex) is never selected even if stamped AutoApprove.
     let mut codex = good.clone();
     codex.kind = AgentKind::new_unchecked("codex");
-    assert_eq!(due_permission_ask(&codex, due), None);
+    assert_eq!(due_permission_ask(&codex, None, due), None);
 
     // Ended, hibernated, or provider subagent rows are never selected.
     let mut ended = good.clone();
     ended.ended_at = Some(due);
-    assert_eq!(due_permission_ask(&ended, due), None);
+    assert_eq!(due_permission_ask(&ended, None, due), None);
 
     let mut hibernated = good.clone();
     hibernated.hibernation = Some(Hibernation {
@@ -153,24 +174,39 @@ fn due_permission_ask_selects_only_eligible_auto_approve_native_permission_past_
         wake_error: None,
         unloaded_at: Some(due),
     });
-    assert_eq!(due_permission_ask(&hibernated, due), None);
+    assert_eq!(due_permission_ask(&hibernated, None, due), None);
 
     let mut provider_child = good.clone();
     provider_child.parent_agent_id = Some("parent-1".into());
-    assert_eq!(due_permission_ask(&provider_child, due), None);
+    assert_eq!(due_permission_ask(&provider_child, None, due), None);
 }
 
 fn recording(observed_since: Timestamp) -> (AutoApprover, Arc<Mutex<Vec<AutoApproveRequest>>>) {
+    recording_with_focus_restart(observed_since, true)
+}
+
+fn recording_with_focus_restart(
+    observed_since: Timestamp,
+    focus_restarts_clock: bool,
+) -> (AutoApprover, Arc<Mutex<Vec<AutoApproveRequest>>>) {
     let spawned = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&spawned);
-    let approver = AutoApprover::with_spawner(observed_since, move |request| {
+    let mut approver = AutoApprover::with_spawner(observed_since, move |request| {
         sink.lock().expect("spawned").push(request.clone());
         true
     });
+    approver.set_focus_restarts_clock(focus_restarts_clock);
     (approver, spawned)
 }
 
-fn take(spawned: &Mutex<Vec<AutoApproveRequest>>) -> Vec<(AskId, AutoApproveReason)> {
+fn take(spawned: &Mutex<Vec<AutoApproveRequest>>) -> Vec<AskId> {
+    std::mem::take(&mut *spawned.lock().expect("spawned"))
+        .into_iter()
+        .map(|request| request.ask_id)
+        .collect()
+}
+
+fn take_with_reason(spawned: &Mutex<Vec<AutoApproveRequest>>) -> Vec<(AskId, AutoApproveReason)> {
     std::mem::take(&mut *spawned.lock().expect("spawned"))
         .into_iter()
         .map(|request| (request.ask_id, request.reason))
@@ -178,7 +214,7 @@ fn take(spawned: &Mutex<Vec<AutoApproveRequest>>) -> Vec<(AskId, AutoApproveReas
 }
 
 #[test]
-fn approver_holds_at_any_age_an_ask_whose_pane_a_client_focused_while_it_was_open() {
+fn approver_restarts_delay_on_client_focus_at_or_after_open_and_yields_no_claim() {
     let dir = tempfile::tempdir().expect("tempdir");
     let since = Timestamp::from_millisecond(1_700_000_000_250).expect("ts");
     let agent = claude_with_permission_ask(
@@ -195,26 +231,156 @@ fn approver_holds_at_any_age_an_ask_whose_pane_a_client_focused_while_it_was_ope
     let opened_ms = since.as_millisecond() as u64;
     let (mut approver, spawned) = recording(since);
 
-    // Focus that ended before the ask opened leaves it to the delay.
+    // Focus that ended before the ask opened does not move the clock.
     approver.saw(&pane, opened_ms - 1);
     approver.run(&snapshot, &state, &runtime, young);
     assert_eq!(
         take(&spawned),
         [],
-        "a young ask focused only before it opened"
+        "young ask focused only before open waits"
     );
 
-    // A client focusing the pane at or after the ask opened takes it, at any age.
-    approver.saw(&pane, opened_ms);
+    // Focus at or after open yields no request/claim and restarts the 5m clock from focus.
+    let focus1 = since + Duration::from_secs(90);
+    approver.saw(&pane, focus1.as_millisecond() as u64);
     approver.run(&snapshot, &state, &runtime, young);
+    assert_eq!(take(&spawned), [], "focus yields no immediate Seen claim");
+    assert!(
+        !state.auto_approve_claims.exists(),
+        "focus must not create a claim record"
+    );
+
+    // Original open + 5m is no longer due; focus1 + 5m - 1s is not yet due.
+    approver.run(&snapshot, &state, &runtime, since + AUTO_APPROVE_DELAY);
+    assert_eq!(take(&spawned), [], "open + 5m must wait for focus1 + 5m");
+    approver.run(
+        &snapshot,
+        &state,
+        &runtime,
+        focus1 + AUTO_APPROVE_DELAY - Duration::from_secs(1),
+    );
+    assert_eq!(take(&spawned), [], "1s before focus1 + 5m must wait");
+
+    // A later focus restarts the clock again.
+    let focus2 = focus1 + Duration::from_secs(120);
+    approver.saw(&pane, focus2.as_millisecond() as u64);
+    approver.run(&snapshot, &state, &runtime, focus1 + AUTO_APPROVE_DELAY);
     assert_eq!(
         take(&spawned),
-        [(ask_id("0000000000000002"), AutoApproveReason::Seen)]
+        [],
+        "a later focus restarts the 5m clock past focus1 + 5m"
+    );
+    approver.run(
+        &snapshot,
+        &state,
+        &runtime,
+        focus2 + AUTO_APPROVE_DELAY - Duration::from_secs(1),
+    );
+    assert_eq!(take(&spawned), [], "1s before focus2 + 5m must wait");
+
+    // Once focus2 + 5m elapses, the ask becomes due.
+    approver.run(&snapshot, &state, &runtime, focus2 + AUTO_APPROVE_DELAY);
+    assert_eq!(
+        take_with_reason(&spawned),
+        [(ask_id("0000000000000002"), AutoApproveReason::Due)],
+        "ask becomes due 5 minutes after the latest focus"
     );
 }
 
 #[test]
-fn host_pass_spawns_only_unclaimed_bound_seen_or_due_asks_respects_throttle_and_fails_closed() {
+fn approver_hands_over_with_seen_immediately_on_focus_when_input_does_not_outlive_viewer() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pre_existing_since = Timestamp::from_millisecond(1_700_000_000_000).expect("ts");
+    let observed_since = pre_existing_since + Duration::from_secs(60);
+    let opened_since = observed_since + Duration::from_secs(10);
+    let young = opened_since + Duration::from_secs(60);
+
+    let pre_existing = claude_with_permission_ask(
+        "sess-pre-non-tty",
+        "0000000000000050",
+        pre_existing_since,
+        Some(PermissionMode::AutoApprove),
+    );
+    let focused = claude_with_permission_ask(
+        "sess-seen-non-tty",
+        "0000000000000051",
+        opened_since,
+        Some(PermissionMode::AutoApprove),
+    );
+    let (snapshot, state, runtime) = snapshot_with(
+        dir.path(),
+        vec![pre_existing, focused],
+        &["sess-pre-non-tty", "sess-seen-non-tty"],
+        young,
+    );
+    let focused_pane = snapshot
+        .live_agent_pane(
+            &AgentKind::new_unchecked("claude"),
+            &"sess-seen-non-tty".into(),
+        )
+        .expect("bound pane");
+    let (mut approver, spawned) = recording_with_focus_restart(observed_since, false);
+
+    // Focus that ended before the ask opened does not hand over; pre-existing
+    // ask opened before observation does NOT yield Seen either (AC9).
+    approver.saw(&focused_pane, opened_since.as_millisecond() as u64 - 1);
+    approver.run(&snapshot, &state, &runtime, young);
+    assert_eq!(
+        take_with_reason(&spawned),
+        [],
+        "focus before open and pre-observation asks must not yield Seen"
+    );
+
+    // Focus at or after open yields a Seen request immediately while the ask
+    // is still young (no 5-minute wait).
+    approver.saw(&focused_pane, opened_since.as_millisecond() as u64);
+    approver.run(&snapshot, &state, &runtime, young);
+    assert_eq!(
+        take_with_reason(&spawned),
+        [(ask_id("0000000000000051"), AutoApproveReason::Seen)],
+        "focus at or after open off Linux must yield Seen immediately"
+    );
+
+    // Settling that Seen claim keeps the focused ask quiet while the
+    // pre-observation ask stays on its observation + 5m Due clock.
+    claim(
+        &state,
+        AutoApproveClaim {
+            ask_id: ask_id("0000000000000051"),
+            kind: AgentKind::new_unchecked("claude"),
+            agent_id: "sess-seen-non-tty".into(),
+            claimed_at: young,
+            keys_sent: false,
+            provisional: false,
+        },
+    )
+    .expect("settle seen claim");
+    approver.run(
+        &snapshot,
+        &state,
+        &runtime,
+        observed_since + AUTO_APPROVE_DELAY - Duration::from_secs(1),
+    );
+    assert_eq!(
+        take_with_reason(&spawned),
+        [],
+        "pre-observation ask still waits until observed_since + 5m off Linux"
+    );
+    approver.run(
+        &snapshot,
+        &state,
+        &runtime,
+        observed_since + AUTO_APPROVE_DELAY,
+    );
+    assert_eq!(
+        take_with_reason(&spawned),
+        [(ask_id("0000000000000050"), AutoApproveReason::Due)],
+        "pre-observation ask becomes Due at observed_since + 5m off Linux"
+    );
+}
+
+#[test]
+fn host_pass_spawns_only_unclaimed_bound_due_asks_respects_throttle_and_fails_closed() {
     let dir = tempfile::tempdir().expect("tempdir");
     let since = Timestamp::from_second(1_700_000_000).expect("ts");
     let now = since + Duration::from_secs(5 * 60);
@@ -236,16 +402,16 @@ fn host_pass_spawns_only_unclaimed_bound_seen_or_due_asks_respects_throttle_and_
         since,
         Some(PermissionMode::AutoApprove),
     );
-    let seen = claude_with_permission_ask(
-        "sess-seen",
+    let focused = claude_with_permission_ask(
+        "sess-focused",
         "0000000000000014",
         since,
         Some(PermissionMode::AutoApprove),
     );
     let (snapshot, state, runtime) = snapshot_with(
         dir.path(),
-        vec![ready.clone(), unbound, claimed, seen],
-        &["sess-ready", "sess-claimed", "sess-seen"],
+        vec![ready.clone(), unbound, claimed, focused],
+        &["sess-ready", "sess-claimed", "sess-focused"],
         now,
     );
     claim(
@@ -261,19 +427,16 @@ fn host_pass_spawns_only_unclaimed_bound_seen_or_due_asks_respects_throttle_and_
     )
     .expect("claim");
     let (mut approver, spawned) = recording(since);
-    let seen_pane = snapshot
-        .live_agent_pane(&AgentKind::new_unchecked("claude"), &"sess-seen".into())
+    let focused_pane = snapshot
+        .live_agent_pane(&AgentKind::new_unchecked("claude"), &"sess-focused".into())
         .expect("bound pane");
-    approver.saw(&seen_pane, since.as_millisecond() as u64 + 1_000);
+    approver.saw(&focused_pane, since.as_millisecond() as u64 + 10_000);
 
     approver.run(&snapshot, &state, &runtime, now);
     assert_eq!(
         take(&spawned),
-        [
-            (ask_id("0000000000000010"), AutoApproveReason::Due),
-            (ask_id("0000000000000014"), AutoApproveReason::Seen),
-        ],
-        "only bound unclaimed asks spawn, a seen one to be held"
+        [ask_id("0000000000000010")],
+        "only bound unclaimed asks past their clock spawn; focused ask waits for focus + 5m"
     );
 
     // Immediate repeat for the same ask is throttled.
@@ -282,7 +445,19 @@ fn host_pass_spawns_only_unclaimed_bound_seen_or_due_asks_respects_throttle_and_
 
     // After the throttle expires (a helper released its claim on a transient hold), it retries.
     approver.run(&snapshot, &state, &runtime, now + Duration::from_secs(6));
-    assert_eq!(take(&spawned).len(), 2, "retries after throttle");
+    assert_eq!(
+        take(&spawned),
+        [ask_id("0000000000000010")],
+        "retries ready ask after throttle while focused ask still waits"
+    );
+
+    // Once focus + 5m arrives, the focused ask becomes due too.
+    approver.run(&snapshot, &state, &runtime, now + Duration::from_secs(12));
+    assert_eq!(
+        take(&spawned),
+        [ask_id("0000000000000010"), ask_id("0000000000000014"),],
+        "focused ask spawns once 5 minutes pass from its focus sighting"
+    );
 
     // A brand-new ask on the same agent is NOT throttled by the earlier ask's stamp.
     let mut next_ask = ready;
@@ -291,17 +466,17 @@ fn host_pass_spawns_only_unclaimed_bound_seen_or_due_asks_respects_throttle_and_
         dir.path(),
         vec![next_ask],
         &["sess-ready"],
-        now + Duration::from_secs(7),
+        now + Duration::from_secs(13),
     );
     approver.run(
         &next_snapshot,
         &state,
         &runtime,
-        now + Duration::from_secs(7),
+        now + Duration::from_secs(13),
     );
     assert_eq!(
         take(&spawned),
-        [(ask_id("0000000000000013"), AutoApproveReason::Due)],
+        [ask_id("0000000000000013")],
         "new ask id bypasses previous ask throttle"
     );
 
@@ -311,18 +486,17 @@ fn host_pass_spawns_only_unclaimed_bound_seen_or_due_asks_respects_throttle_and_
         &next_snapshot,
         &state,
         &runtime,
-        now + Duration::from_secs(20),
+        now + Duration::from_secs(25),
     );
     assert_eq!(take(&spawned), [], "corrupt claim store fails closed");
 }
 
 #[test]
-fn approver_never_sends_due_for_ask_opened_before_observation_began() {
+fn approver_starts_clock_at_observation_for_ask_opened_before_observation_began() {
     let dir = tempfile::tempdir().expect("tempdir");
     let pre_existing_since = Timestamp::from_second(1_700_000_000).expect("ts");
-    let observed_since = pre_existing_since + Duration::from_secs(1);
-    let post_start_since = observed_since + Duration::from_secs(5);
-    let due_now = post_start_since + AUTO_APPROVE_DELAY;
+    let observed_since = pre_existing_since + Duration::from_secs(60);
+    let post_start_since = observed_since + Duration::from_secs(30);
 
     let pre_existing = claude_with_permission_ask(
         "sess-pre",
@@ -340,18 +514,57 @@ fn approver_never_sends_due_for_ask_opened_before_observation_began() {
         dir.path(),
         vec![pre_existing, post_start],
         &["sess-pre", "sess-post"],
-        due_now,
+        observed_since + AUTO_APPROVE_DELAY,
     );
     let (mut approver, spawned) = recording(observed_since);
 
-    approver.run(&snapshot, &state, &runtime, due_now);
+    // Past pre_existing's own 5m age, but still before observed_since + 5m: spawns nothing.
+    approver.run(
+        &snapshot,
+        &state,
+        &runtime,
+        pre_existing_since + AUTO_APPROVE_DELAY,
+    );
     assert_eq!(
         take(&spawned),
-        [
-            (ask_id("0000000000000020"), AutoApproveReason::Seen),
-            (ask_id("0000000000000021"), AutoApproveReason::Due),
-        ],
-        "an ask opened before observation began must be left to the user, never sent Due"
+        [],
+        "ask opened before observation must not spawn at open + 5m"
+    );
+    approver.run(
+        &snapshot,
+        &state,
+        &runtime,
+        observed_since + AUTO_APPROVE_DELAY - Duration::from_secs(1),
+    );
+    assert_eq!(
+        take(&spawned),
+        [],
+        "1s before observed_since + 5m must still wait"
+    );
+
+    // At observed_since + 5m, the pre-existing ask becomes due (post-start still waits 30s).
+    approver.run(
+        &snapshot,
+        &state,
+        &runtime,
+        observed_since + AUTO_APPROVE_DELAY,
+    );
+    assert_eq!(
+        take(&spawned),
+        [ask_id("0000000000000020")],
+        "ask opened before observation becomes due at observed_since + 5m"
+    );
+
+    // At post_start_since + 5m, the post-start ask becomes due too.
+    approver.run(
+        &snapshot,
+        &state,
+        &runtime,
+        post_start_since + AUTO_APPROVE_DELAY,
+    );
+    assert!(
+        take(&spawned).contains(&ask_id("0000000000000021")),
+        "ask opened after observation becomes due at its own open + 5m"
     );
 }
 
@@ -416,7 +629,7 @@ fn waiting_auto_approve_row_whose_turn_ended_spawns_nothing() {
     ] {
         assert_eq!(row.actionable_blocking_ask(), None, "{}", row.agent_id);
         assert_eq!(eligible_permission_ask(row), None, "{}", row.agent_id);
-        assert_eq!(due_permission_ask(row, due), None, "{}", row.agent_id);
+        assert_eq!(due_permission_ask(row, None, due), None, "{}", row.agent_id);
     }
 
     let (snapshot, state, runtime) = snapshot_with(
@@ -486,17 +699,19 @@ fn approver_caches_settled_claims_without_rereading_and_prunes_on_close() {
     approver.run(&snapshot, &state, &runtime, due + Duration::from_secs(12));
     assert_eq!(
         take(&spawned),
-        [(ask_id("0000000000000040"), AutoApproveReason::Due)],
+        [ask_id("0000000000000040")],
         "closing the ask prunes the cached claim id"
     );
 
-    // A provisional reservation (in-flight `Due` helper) is NOT cached, so
-    // if the helper releases it on a transient decline, the next pass retries.
+    // A provisional reservation (in-flight helper, including after `mark_sent`
+    // before the post-lock re-sample commits) is NOT cached, so releasing or
+    // turning it into a focus restart leaves the ask reachable by the same host.
     let (mut prov_approver, prov_spawned) = recording(since);
+    let target_ask = ask_id("0000000000000040");
     claim(
         &state,
         AutoApproveClaim {
-            ask_id: ask_id("0000000000000040"),
+            ask_id: target_ask.clone(),
             kind: AgentKind::new_unchecked("claude"),
             agent_id: "sess-cached".into(),
             claimed_at: due + Duration::from_secs(20),
@@ -505,13 +720,44 @@ fn approver_caches_settled_claims_without_rereading_and_prunes_on_close() {
         },
     )
     .expect("provisional claim");
+    assert!(crate::store::auto_approve::mark_sent(&state, &target_ask).expect("mark_sent"));
     prov_approver.run(&snapshot, &state, &runtime, due + Duration::from_secs(20));
     assert_eq!(take(&prov_spawned), []);
-    crate::store::auto_approve::release(&state, &ask_id("0000000000000040")).expect("release");
-    prov_approver.run(&snapshot, &state, &runtime, due + Duration::from_secs(26));
+
+    let restarted_at = due + Duration::from_secs(21);
+    assert!(
+        crate::store::auto_approve::release(&state, &target_ask, Some(restarted_at))
+            .expect("release with restart")
+    );
+    // Past the 5s throttle, the helper-recorded restart floor suppresses respawn for 5m.
+    prov_approver.run(
+        &snapshot,
+        &state,
+        &runtime,
+        restarted_at + Duration::from_secs(6),
+    );
     assert_eq!(
         take(&prov_spawned),
-        [(ask_id("0000000000000040"), AutoApproveReason::Due)],
-        "releasing a provisional claim allows a retry on the next pass"
+        [],
+        "helper-recorded restart floor must suppress 5s respawn loop"
+    );
+    prov_approver.run(
+        &snapshot,
+        &state,
+        &runtime,
+        restarted_at + AUTO_APPROVE_DELAY - Duration::from_secs(1),
+    );
+    assert_eq!(take(&prov_spawned), [], "1s before restart + 5m must wait");
+    // At restarted_at + 5m, the SAME host reaches the ask again (not stranded).
+    prov_approver.run(
+        &snapshot,
+        &state,
+        &runtime,
+        restarted_at + AUTO_APPROVE_DELAY,
+    );
+    assert_eq!(
+        take(&prov_spawned),
+        [target_ask],
+        "post-mark_sent focus restart must remain reachable by the same host after 5m"
     );
 }

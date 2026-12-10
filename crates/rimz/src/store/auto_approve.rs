@@ -1,29 +1,43 @@
-//! Durable at-most-once auto-approve claim marks keyed by [`AskId`].
+//! Durable at-most-once auto-approve claim marks and helper-recorded focus
+//! clock restarts keyed by [`AskId`].
 //!
-//! Each detached `agents auto-approve` helper reserves an ask under the
-//! workspace lock before draining ingress, rechecking the ask, and sampling
-//! holds. A `Due` reservation starts `provisional: true` so a racing host fold
-//! does not cache it while a transient decline may still release it. A user
-//! viewing, jumping to, or having sent input to the pane at or after the ask
-//! opened settles the claim via [`clear_sent`] (`provisional: false`,
-//! `keys_sent: false`), leaving that ask to the user for good; any other
-//! decline before a key is sent releases it so a later pass can retry. Once all
-//! checks pass under the pane write lock, [`mark_sent`] persists
-//! `keys_sent: true` immediately before the post-lock focus re-sample and first
-//! keystroke so no racing hook can misattribute the press to the user; if that
-//! re-sample finds a late user visit or the first keystroke fails with nothing
-//! typed, [`clear_sent`] clears `keys_sent` while keeping the settled claim
-//! durable so the ask is never pressed and a later human answer keeps human
-//! origin (a transient hold on the post-`mark_sent` re-sample drops the unsent
-//! reservation via [`release_before_send`]). Readers fail closed on unreadable
-//! or unknown-version records.
+//! Each detached `agents auto-approve` helper handles a `seen` request by
+//! recording a settled unsent claim (`provisional: false`, `keys_sent: false`)
+//! via [`claim`], or reserves a `due` ask under the workspace lock before
+//! draining ingress, rechecking the ask, and sampling holds. A reservation
+//! starts `provisional: true` so a racing host fold does not cache it while a
+//! transient decline or live focus may still drop it. Non-excluded pane input
+//! at or after the ask opened (or live focus off Linux, where pane input does
+//! not outlive the viewer) settles the claim unsent via [`settle`]
+//! (`provisional: false`, `keys_sent: false`) while still holding the pane
+//! write lock, leaving that ask to the user for good. On Linux, live focus
+//! (`Focused`, `UnplacedViewer`, or `FocusAnchor`) drops the provisional
+//! reservation and records a monotonic restart floor under `restarts[ask_id]`
+//! atomically via [`release`] with `Some(at)` under the pane write lock (both
+//! before and after [`mark_sent`], before the first keystroke), so both the
+//! room host and later helpers wait a fresh 5 minutes from that sighting
+//! without settling a claim. Any other decline before a key is sent releases
+//! the provisional reservation via [`release`] with `None` so a later pass can
+//! retry (still under the pane write lock whenever a gate closure declined).
+//! Under the pane write lock, [`mark_sent`] persists `keys_sent: true` while
+//! keeping `provisional: true` immediately before the post-lock focus re-sample
+//! and first keystroke: racing hook transcript writers attribute RimZ origin,
+//! while a racing host fold cannot cache the still-abortable reservation if
+//! that re-sample aborts and clears `keys_sent` before the pane lock drops.
+//! Once keystrokes are sent, confirmation and transcript recording complete
+//! before [`settle`] with `keys_sent = true` clears `provisional` and removes
+//! any restart floor for the ask; if the first keystroke fails with nothing
+//! typed, [`settle`] with `keys_sent = false` clears `keys_sent` while keeping
+//! the settled claim durable so the ask is never pressed and a later human
+//! answer keeps human origin. Readers fail closed on unreadable or
+//! unknown-version records.
 //!
-//! Claims are pruned by age alone (`CLAIM_RETENTION`, 30 days) when a later
-//! claim is written. An ask left open for the user past 30 days therefore loses
-//! its durable claim after the next write and, if the host has restarted since
-//! the ask opened, becomes eligible for a fresh observation pass (or `Due` if
-//! the host started before the ask opened).
+//! Claims and restart floors are pruned by age alone (`CLAIM_RETENTION`, 30
+//! days) on subsequent writes. An ask left open for the user past 30 days
+//! therefore loses its durable claim after the next write and becomes eligible
+//! on a subsequent observation pass.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -69,32 +83,66 @@ pub struct AutoApproveClaim {
     pub agent_id: AgentSessionId,
     pub claimed_at: Timestamp,
     /// Set under the pane write lock immediately before the first keystroke
-    /// (and cleared if a post-`mark_sent` focus check aborts or the first
-    /// keystroke fails with nothing typed). Hook transcript writers attribute
-    /// RimZ origin only when this marker is true.
+    /// (and cleared if a post-`mark_sent` check aborts or the first keystroke
+    /// fails with nothing typed). Hook transcript writers attribute RimZ origin
+    /// only when this marker is true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keys_sent: bool,
-    /// Set on a `Due` helper's pre-send reservation until the claim settles
-    /// (user present, seen, or keys sent), so the room host caches only
-    /// settled claims and never skips retries after a transient release.
+    /// Set on a helper's pre-send reservation until the claim settles via
+    /// [`settle`] (input since ask, failed first keystroke, or after keys are
+    /// sent), so the room host caches only settled claims and never strands an
+    /// ask whose pre-send reservation is later released or turned into a clock
+    /// restart.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub provisional: bool,
+}
+
+/// Strict snapshot of `records/auto-approve.json`: durable at-most-once claims
+/// and helper-recorded focus restart floors.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AutoApproveState {
+    pub claims: Vec<AutoApproveClaim>,
+    /// Helper-recorded focus sightings (`Focused`, `UnplacedViewer`,
+    /// `FocusAnchor`) keyed by [`AskId`]. Each entry restarts that ask's
+    /// 5-minute clock from at least the recorded timestamp without settling a
+    /// claim, and is removed when the ask settles, ages past 30 days, or the
+    /// room resets.
+    pub restarts: BTreeMap<AskId, Timestamp>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct AutoApproveRecord {
     version: u32,
     claims: Vec<AutoApproveClaim>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    restarts: BTreeMap<AskId, Timestamp>,
 }
 
-/// Strict lock-free read of durable auto-approve claims.
-/// Absent file reads as empty; unreadable, corrupt, or unknown-version files
-/// fail closed.
-pub fn read_strict(paths: &StatePaths) -> Result<Vec<AutoApproveClaim>, AutoApproveStoreErr> {
+fn write_record(paths: &StatePaths, state: AutoApproveState) -> Result<(), AutoApproveStoreErr> {
+    atomic::write_temp_then_rename(
+        &paths.auto_approve_claims,
+        &AutoApproveRecord {
+            version: AUTO_APPROVE_VERSION,
+            claims: state.claims,
+            restarts: state.restarts,
+        },
+    )?;
+    Ok(())
+}
+
+fn prune_restarts(restarts: &mut BTreeMap<AskId, Timestamp>, now: Timestamp) {
+    let retention_secs = CLAIM_RETENTION.as_secs() as i64;
+    restarts.retain(|_, at| now.duration_since(*at).as_secs() < retention_secs);
+}
+
+/// Strict lock-free read of durable auto-approve claims and focus restart
+/// floors. Absent file reads as empty; unreadable, corrupt, or unknown-version
+/// files fail closed.
+pub fn read_strict(paths: &StatePaths) -> Result<AutoApproveState, AutoApproveStoreErr> {
     let path = &paths.auto_approve_claims;
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(AutoApproveState::default()),
         Err(source) => {
             return Err(AutoApproveStoreErr::Io {
                 path: path.clone(),
@@ -113,7 +161,10 @@ pub fn read_strict(paths: &StatePaths) -> Result<Vec<AutoApproveClaim>, AutoAppr
             version: record.version,
         });
     }
-    Ok(record.claims)
+    Ok(AutoApproveState {
+        claims: record.claims,
+        restarts: record.restarts,
+    })
 }
 
 /// Whether `ask_id` carries a durable auto-approve claim whose keys were sent.
@@ -123,7 +174,8 @@ pub fn read_strict(paths: &StatePaths) -> Result<Vec<AutoApproveClaim>, AutoAppr
 /// records fail closed.
 pub fn is_sent(paths: &StatePaths, ask_id: &AskId) -> bool {
     match read_strict(paths) {
-        Ok(claims) => claims
+        Ok(state) => state
+            .claims
             .iter()
             .any(|claim| claim.ask_id == *ask_id && claim.keys_sent),
         Err(error) => {
@@ -137,89 +189,94 @@ pub fn is_sent(paths: &StatePaths, ask_id: &AskId) -> bool {
     }
 }
 
-/// Release a reserved claim for `ask_id` when no keystroke was sent, so a
-/// later pass can retry once a transient hold clears. Never drops a claim with
-/// `keys_sent` already set.
-pub fn release(paths: &StatePaths, ask_id: &AskId) -> Result<bool, AutoApproveStoreErr> {
-    let _guard = WorkspaceLock::acquire(&paths.workspace_lock)?;
-    let mut claims = read_strict(paths)?;
-    let before = claims.len();
-    claims.retain(|claim| claim.ask_id != *ask_id || claim.keys_sent);
-    if claims.len() == before {
-        return Ok(false);
-    }
-    atomic::write_temp_then_rename(
-        &paths.auto_approve_claims,
-        &AutoApproveRecord {
-            version: AUTO_APPROVE_VERSION,
-            claims,
-        },
-    )?;
-    Ok(true)
-}
-
-/// Drop a claim for `ask_id` after [`mark_sent`] when a post-`mark_sent` check
-/// declines for a transient hold before any keystroke has been sent. Callers
-/// must never invoke this once a keystroke may have reached the pane.
-pub fn release_before_send(
+/// Drop a provisional (unsettled) reservation for `ask_id` before any keystroke
+/// is sent, optionally recording a monotonic focus restart floor at `restart_at`
+/// in the same atomic write. Refuses to drop or restart an already-settled
+/// (`!provisional`) claim. Callers must never invoke this once a keystroke may
+/// have reached the pane.
+pub fn release(
     paths: &StatePaths,
     ask_id: &AskId,
+    restart_at: Option<Timestamp>,
 ) -> Result<bool, AutoApproveStoreErr> {
     let _guard = WorkspaceLock::acquire(&paths.workspace_lock)?;
-    let mut claims = read_strict(paths)?;
-    let before = claims.len();
-    claims.retain(|claim| claim.ask_id != *ask_id);
-    if claims.len() == before {
+    let mut state = read_strict(paths)?;
+    if state
+        .claims
+        .iter()
+        .any(|claim| claim.ask_id == *ask_id && !claim.provisional)
+    {
         return Ok(false);
     }
-    atomic::write_temp_then_rename(
-        &paths.auto_approve_claims,
-        &AutoApproveRecord {
-            version: AUTO_APPROVE_VERSION,
-            claims,
-        },
-    )?;
+    let before = state.claims.len();
+    state.claims.retain(|claim| claim.ask_id != *ask_id);
+    let dropped = state.claims.len() != before;
+    if let Some(at) = restart_at {
+        prune_restarts(&mut state.restarts, at);
+        state
+            .restarts
+            .entry(ask_id.clone())
+            .and_modify(|prev| *prev = (*prev).max(at))
+            .or_insert(at);
+        write_record(paths, state)?;
+        return Ok(true);
+    }
+    if !dropped {
+        return Ok(false);
+    }
+    write_record(paths, state)?;
     Ok(true)
 }
 
 /// Mark an existing claim for `ask_id` as sending keys, persisted immediately
 /// before the post-lock focus re-sample and first keystroke so racing hook
-/// transcript writers attribute RimZ origin.
+/// transcript writers attribute RimZ origin. Preserves `provisional` so a
+/// racing host fold cannot cache the reservation before the re-sample commits.
 pub fn mark_sent(paths: &StatePaths, ask_id: &AskId) -> Result<bool, AutoApproveStoreErr> {
-    set_keys_sent(paths, ask_id, true)
+    let _guard = WorkspaceLock::acquire(&paths.workspace_lock)?;
+    let mut state = read_strict(paths)?;
+    let Some(claim) = state
+        .claims
+        .iter_mut()
+        .find(|claim| claim.ask_id == *ask_id)
+    else {
+        return Ok(false);
+    };
+    if claim.keys_sent {
+        return Ok(true);
+    }
+    claim.keys_sent = true;
+    write_record(paths, state)?;
+    Ok(true)
 }
 
-/// Settle an existing claim for `ask_id` unsent (`keys_sent: false`,
-/// `provisional: false`) when the user is found present, before or after
-/// [`mark_sent`], or the first keystroke failed with nothing typed, keeping the
-/// claim in place so the ask is not retried while the user's later answer
-/// stays attributed to the user.
-pub fn clear_sent(paths: &StatePaths, ask_id: &AskId) -> Result<bool, AutoApproveStoreErr> {
-    set_keys_sent(paths, ask_id, false)
-}
-
-fn set_keys_sent(
+/// Permanently settle an existing claim for `ask_id` (`provisional: false`,
+/// `keys_sent`), removing any prior focus restart floor for the ask. Pass
+/// `keys_sent = true` once keystrokes have been sent, or `keys_sent = false`
+/// when pane input landed at or after the ask opened, live focus was sampled
+/// off Linux, or the first keystroke failed with nothing typed so the ask is
+/// never retried while a later human answer keeps human origin.
+pub fn settle(
     paths: &StatePaths,
     ask_id: &AskId,
     keys_sent: bool,
 ) -> Result<bool, AutoApproveStoreErr> {
     let _guard = WorkspaceLock::acquire(&paths.workspace_lock)?;
-    let mut claims = read_strict(paths)?;
-    let Some(claim) = claims.iter_mut().find(|claim| claim.ask_id == *ask_id) else {
+    let mut state = read_strict(paths)?;
+    let Some(claim) = state
+        .claims
+        .iter_mut()
+        .find(|claim| claim.ask_id == *ask_id)
+    else {
         return Ok(false);
     };
-    if claim.keys_sent == keys_sent && !claim.provisional {
+    let restart_removed = state.restarts.remove(ask_id).is_some();
+    if claim.keys_sent == keys_sent && !claim.provisional && !restart_removed {
         return Ok(true);
     }
     claim.keys_sent = keys_sent;
     claim.provisional = false;
-    atomic::write_temp_then_rename(
-        &paths.auto_approve_claims,
-        &AutoApproveRecord {
-            version: AUTO_APPROVE_VERSION,
-            claims,
-        },
-    )?;
+    write_record(paths, state)?;
     Ok(true)
 }
 
@@ -228,29 +285,28 @@ fn set_keys_sent(
 /// claimed, and `Err` when the lock or claim record cannot be read or written.
 pub fn claim(paths: &StatePaths, claim: AutoApproveClaim) -> Result<bool, AutoApproveStoreErr> {
     let _guard = WorkspaceLock::acquire(&paths.workspace_lock)?;
-    let mut claims = read_strict(paths)?;
-    if claims
+    let mut state = read_strict(paths)?;
+    if state
+        .claims
         .iter()
         .any(|existing| existing.ask_id == claim.ask_id)
     {
         return Ok(false);
     }
     let retention_secs = CLAIM_RETENTION.as_secs() as i64;
-    claims.retain(|existing| {
+    state.claims.retain(|existing| {
         claim
             .claimed_at
             .duration_since(existing.claimed_at)
             .as_secs()
             < retention_secs
     });
-    claims.push(claim);
-    atomic::write_temp_then_rename(
-        &paths.auto_approve_claims,
-        &AutoApproveRecord {
-            version: AUTO_APPROVE_VERSION,
-            claims,
-        },
-    )?;
+    prune_restarts(&mut state.restarts, claim.claimed_at);
+    if !claim.provisional {
+        state.restarts.remove(&claim.ask_id);
+    }
+    state.claims.push(claim);
+    write_record(paths, state)?;
     Ok(true)
 }
 
@@ -293,7 +349,8 @@ mod tests {
         let now = Timestamp::from_second(1_700_000_000).expect("ts");
         let ask = ask_id("0000000000000001");
 
-        assert!(read_strict(&paths).expect("missing reads empty").is_empty());
+        let empty = read_strict(&paths).expect("missing reads empty");
+        assert!(empty.claims.is_empty() && empty.restarts.is_empty());
         assert!(!is_sent(&paths, &ask));
 
         assert!(
@@ -302,11 +359,17 @@ mod tests {
         );
         assert!(!is_sent(&paths, &ask), "unsent reservation is not sent");
         assert_eq!(
-            read_strict(&paths).expect("reload"),
+            read_strict(&paths).expect("reload").claims,
             vec![make_claim("0000000000000001", now)]
         );
 
         let before = std::fs::read(&paths.auto_approve_claims).expect("file exists");
+        assert!(
+            !std::str::from_utf8(&before)
+                .expect("utf8")
+                .contains("restarts"),
+            "empty restarts map is omitted on disk"
+        );
         assert!(
             !claim(
                 &paths,
@@ -322,58 +385,104 @@ mod tests {
     }
 
     #[test]
-    fn release_drops_unsent_claim_and_mark_sent_locks_it_in() {
+    fn release_mark_sent_settle_and_restart_clock_preserve_invariants() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (paths, _) = test_paths(dir.path());
         let now = Timestamp::from_second(1_700_000_000).expect("ts");
         let ask = ask_id("0000000000000009");
 
-        assert!(claim(&paths, make_claim("0000000000000009", now)).expect("claim"));
+        let mut prov = make_claim("0000000000000009", now);
+        prov.provisional = true;
+        assert!(claim(&paths, prov.clone()).expect("claim"));
         assert!(!is_sent(&paths, &ask));
-        assert!(release(&paths, &ask).expect("release unsent"));
-        assert!(read_strict(&paths).expect("empty after release").is_empty());
-
-        // Re-claiming after release succeeds; once marked sent, release refuses to drop it.
-        assert!(claim(&paths, make_claim("0000000000000009", now)).expect("reclaim"));
-        assert!(mark_sent(&paths, &ask).expect("mark sent"));
-        assert!(is_sent(&paths, &ask));
-        assert!(
-            !release(&paths, &ask).expect("sent claim must not be released"),
-            "sent claim must remain durable"
-        );
-        let claims = read_strict(&paths).expect("read");
-        assert_eq!(claims.len(), 1);
-        assert!(claims[0].keys_sent);
-
-        // `clear_sent` clears the marker without dropping the durable claim.
-        assert!(clear_sent(&paths, &ask).expect("clear sent"));
-        assert!(!is_sent(&paths, &ask));
-        let claims = read_strict(&paths).expect("read after clear_sent");
-        assert_eq!(claims.len(), 1);
-        assert!(!claims[0].keys_sent);
-        assert!(!claims[0].provisional);
-
-        // `clear_sent` settles a provisional reservation without marking keys_sent;
-        // `release_before_send` drops a pre-send `mark_sent` claim atomically.
-        let ask2 = ask_id("000000000000000a");
-        let mut provisional = make_claim("000000000000000a", now);
-        provisional.provisional = true;
-        assert!(claim(&paths, provisional).expect("provisional claim"));
-        assert!(clear_sent(&paths, &ask2).expect("settle held"));
-        let claims = read_strict(&paths).expect("read after settling");
-        let settled = claims.iter().find(|c| c.ask_id == ask2).expect("ask2");
-        assert!(!settled.provisional && !settled.keys_sent);
-
-        assert!(mark_sent(&paths, &ask2).expect("mark sent ask2"));
-        assert!(is_sent(&paths, &ask2));
-        assert!(release_before_send(&paths, &ask2).expect("release before send"));
-        assert!(!is_sent(&paths, &ask2));
+        assert!(release(&paths, &ask, None).expect("release unsent"));
         assert!(
             read_strict(&paths)
-                .expect("read after release_before_send")
-                .iter()
-                .all(|c| c.ask_id != ask2)
+                .expect("empty after release")
+                .claims
+                .is_empty()
         );
+
+        // Re-claiming provisionally: `mark_sent` sets `keys_sent` while keeping `provisional: true`
+        // until `settle` commits.
+        assert!(claim(&paths, prov).expect("provisional claim"));
+        assert!(mark_sent(&paths, &ask).expect("mark sent"));
+        assert!(is_sent(&paths, &ask));
+        let state = read_strict(&paths).expect("read");
+        assert_eq!(state.claims.len(), 1);
+        assert!(state.claims[0].keys_sent && state.claims[0].provisional);
+
+        // `settle(..., true)` clears `provisional` while keeping `keys_sent: true`, and `release`
+        // refuses once settled.
+        assert!(settle(&paths, &ask, true).expect("settle sent"));
+        let state = read_strict(&paths).expect("read after settle(true)");
+        assert!(state.claims[0].keys_sent && !state.claims[0].provisional);
+        assert!(
+            !release(&paths, &ask, None).expect("settled claim must not be released"),
+            "settled claim must remain durable"
+        );
+        assert!(
+            !release(&paths, &ask, Some(now + Duration::from_secs(10))).expect("restart refused"),
+            "release must refuse a settled sent claim"
+        );
+
+        // `settle(..., false)` clears `keys_sent` without dropping the durable settled claim.
+        assert!(settle(&paths, &ask, false).expect("settle unsent"));
+        assert!(!is_sent(&paths, &ask));
+        let state = read_strict(&paths).expect("read after settle(false)");
+        assert_eq!(state.claims.len(), 1);
+        assert!(!state.claims[0].keys_sent && !state.claims[0].provisional);
+        assert!(
+            !release(&paths, &ask, Some(now + Duration::from_secs(10)))
+                .expect("restart refused on settled"),
+            "release must refuse an already-settled unsent claim"
+        );
+
+        // `release(..., Some(at))` drops a provisional claim (before or after `mark_sent`) and
+        // records a monotonic restart floor; `settle` removes the floor on settlement.
+        let ask2 = ask_id("000000000000000a");
+        let mut prov2 = make_claim("000000000000000a", now);
+        prov2.provisional = true;
+        assert!(claim(&paths, prov2.clone()).expect("prov2 claim"));
+        let t1 = now + Duration::from_secs(30);
+        assert!(release(&paths, &ask2, Some(t1)).expect("release with restart"));
+        let state = read_strict(&paths).expect("read after restart");
+        assert!(state.claims.iter().all(|c| c.ask_id != ask2));
+        assert_eq!(state.restarts.get(&ask2), Some(&t1));
+
+        // Older timestamp does not regress the restart floor.
+        assert!(release(&paths, &ask2, Some(now)).expect("older restart"));
+        assert_eq!(
+            read_strict(&paths).expect("read").restarts.get(&ask2),
+            Some(&t1)
+        );
+
+        // Post-`mark_sent` focus hold drops the claim and advances the floor atomically.
+        let t2 = now + Duration::from_secs(400);
+        assert!(claim(&paths, prov2.clone()).expect("reclaim prov2"));
+        assert!(mark_sent(&paths, &ask2).expect("mark sent ask2"));
+        assert!(is_sent(&paths, &ask2));
+        assert!(release(&paths, &ask2, Some(t2)).expect("restart before send"));
+        assert!(!is_sent(&paths, &ask2));
+        let state = read_strict(&paths).expect("read after post-mark_sent restart");
+        assert!(state.claims.iter().all(|c| c.ask_id != ask2));
+        assert_eq!(state.restarts.get(&ask2), Some(&t2));
+
+        // Transient post-`mark_sent` hold (`release(..., None)`) keeps the prior restart floor.
+        assert!(claim(&paths, prov2.clone()).expect("reclaim prov2 again"));
+        assert!(mark_sent(&paths, &ask2).expect("mark sent ask2 again"));
+        assert!(release(&paths, &ask2, None).expect("release before send"));
+        assert!(!is_sent(&paths, &ask2));
+        let state = read_strict(&paths).expect("read after post-mark_sent release");
+        assert!(state.claims.iter().all(|c| c.ask_id != ask2));
+        assert_eq!(state.restarts.get(&ask2), Some(&t2));
+
+        // Settling via `settle(..., true)` removes the restart floor.
+        assert!(claim(&paths, prov2).expect("reclaim prov2 final"));
+        assert!(mark_sent(&paths, &ask2).expect("mark sent final"));
+        assert!(settle(&paths, &ask2, true).expect("settle sent final"));
+        let state = read_strict(&paths).expect("read after final settle");
+        assert!(!state.restarts.contains_key(&ask2));
     }
 
     #[test]
@@ -406,19 +515,30 @@ mod tests {
             claim(&paths, make_claim("0000000000000003", now)),
             Err(AutoApproveStoreErr::UnsupportedVersion { version: 99, .. })
         ));
+
+        // Legacy version-1 files without a `restarts` key decode with empty restarts.
+        std::fs::write(
+            &paths.auto_approve_claims,
+            br#"{"version": 1, "claims": []}"#,
+        )
+        .expect("legacy v1 write");
+        let legacy = read_strict(&paths).expect("legacy v1 reads cleanly");
+        assert!(legacy.claims.is_empty() && legacy.restarts.is_empty());
     }
 
     #[test]
-    fn expired_claims_are_pruned_on_subsequent_claim() {
+    fn expired_claims_and_restarts_are_pruned_on_subsequent_write() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (paths, _) = test_paths(dir.path());
         let old = Timestamp::from_second(1_700_000_000).expect("old");
         let fresh = old + Duration::from_secs(31 * 24 * 60 * 60);
 
         assert!(claim(&paths, make_claim("0000000000000004", old)).expect("claim old"));
+        assert!(release(&paths, &ask_id("0000000000000008"), Some(old)).expect("restart old"));
         assert!(claim(&paths, make_claim("0000000000000005", fresh)).expect("claim fresh"));
-        let claims = read_strict(&paths).expect("read");
-        assert_eq!(claims, vec![make_claim("0000000000000005", fresh)]);
+        let state = read_strict(&paths).expect("read");
+        assert_eq!(state.claims, vec![make_claim("0000000000000005", fresh)]);
+        assert!(state.restarts.is_empty(), "expired restart must be pruned");
     }
 
     #[test]
@@ -447,21 +567,24 @@ mod tests {
                 .count()
         });
         assert_eq!(winners, 1, "exactly one racer may win the once mark");
-        assert_eq!(read_strict(&paths).expect("read").len(), 1);
+        assert_eq!(read_strict(&paths).expect("read").claims.len(), 1);
     }
 
     #[test]
-    fn store_reset_clears_auto_approve_claims() {
+    fn store_reset_clears_auto_approve_claims_and_restarts() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (paths, runtime) = test_paths(dir.path());
         let store = Store::open(paths.clone(), runtime).expect("store");
         let now = Timestamp::from_second(1_700_000_000).expect("ts");
 
         assert!(claim(&paths, make_claim("0000000000000007", now)).expect("claim"));
+        assert!(release(&paths, &ask_id("000000000000000b"), Some(now)).expect("restart"));
         assert!(paths.auto_approve_claims.exists());
 
         store.reset_records(false).expect("reset");
         assert!(!paths.auto_approve_claims.exists());
         assert!(!is_sent(&paths, &ask_id("0000000000000007")));
+        let after = read_strict(&paths).expect("empty after reset");
+        assert!(after.claims.is_empty() && after.restarts.is_empty());
     }
 }

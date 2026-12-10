@@ -5117,18 +5117,10 @@ fn publish_fold_publishes_before_running_auto_approve() {
 
 #[test]
 fn approve_asks_ignores_carried_or_withheld_client_views() {
-    let fixture = FetchFixture::new();
     let since = jiff::Timestamp::from_second(1_700_000_000).expect("ts");
     let young = since + Duration::from_secs(60);
     let young_ms = young.as_millisecond() as u64;
     let agent_pane = PaneId::from_parts(MuxName::Zellij, "terminal_3");
-    let snapshot = auto_approve_test_snapshot(
-        &fixture.workspace_id,
-        &agent_pane,
-        "00000000000000a2",
-        since,
-        young,
-    );
     let view = crate::pane::ClientPaneView {
         client_id: crate::ids::MuxClientId::Zellij(1),
         pane_id: agent_pane.clone(),
@@ -5172,13 +5164,21 @@ fn approve_asks_ignores_carried_or_withheld_client_views() {
             None,
         ),
     ] {
+        let fixture = FetchFixture::new();
+        let snapshot = auto_approve_test_snapshot(
+            &fixture.workspace_id,
+            &agent_pane,
+            "00000000000000a2",
+            since,
+            young,
+        );
         let mut worker = fixture.worker();
         let spawned = Arc::new(Mutex::new(Vec::new()));
         let sink_log = Arc::clone(&spawned);
         worker.clock = super::super::clock::LoopClock::play(young);
         worker.auto_approve =
             crate::harness::auto_approve::AutoApprover::with_spawner(since, move |request| {
-                sink_log.lock().unwrap().push(request.clone());
+                sink_log.lock().unwrap().push(request.ask_id.clone());
                 true
             });
         let mut frame = crate::sidebar::frame::assemble_frame(
@@ -5217,7 +5217,22 @@ fn approve_asks_ignores_carried_or_withheld_client_views() {
         );
         assert!(
             spawned.lock().unwrap().is_empty(),
-            "{label} must not count as a fresh focus visit"
+            "{label} must not spawn while the ask is young"
+        );
+        // Advancing to `since + 5m` (earlier than `young + 5m`) proves the
+        // carried, withheld, or pre-ask view did not restart the clock.
+        worker.clock.advance(Duration::from_secs(4 * 60));
+        worker.publish_fold(
+            &fixture.state,
+            frameless(snapshot.clone()),
+            FetchPhase::Final,
+            SnapshotSource::Cached,
+            &mut sink,
+        );
+        assert_eq!(
+            *spawned.lock().unwrap(),
+            [crate::ids::AskId::parse("ask_00000000000000a2").unwrap()],
+            "{label} must not restart the 5-minute clock past open + 5m"
         );
     }
 }
@@ -5243,7 +5258,7 @@ fn approve_asks_uses_worker_clock_not_wall_clock() {
     worker.clock = super::super::clock::LoopClock::play(young);
     worker.auto_approve =
         crate::harness::auto_approve::AutoApprover::with_spawner(since, move |request| {
-            sink_log.lock().unwrap().push(request.reason);
+            sink_log.lock().unwrap().push(request.ask_id.clone());
             true
         });
     let (wake, _events) = wake_channel();
@@ -5270,7 +5285,7 @@ fn approve_asks_uses_worker_clock_not_wall_clock() {
     );
     assert_eq!(
         *spawned.lock().unwrap(),
-        [crate::harness::auto_approve::AutoApproveReason::Due],
+        [crate::ids::AskId::parse("ask_00000000000000a3").unwrap()],
         "advancing the worker clock past 5 minutes makes the ask due"
     );
 }

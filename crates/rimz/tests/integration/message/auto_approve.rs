@@ -1,7 +1,7 @@
 use super::*;
 
 use rimz::agents::PermissionMode;
-use rimz::harness::auto_approve::{AutoApproveReason, AutoApproveRequest};
+use rimz::harness::auto_approve::{AutoApproveReason, AutoApproveRequest, focus_restarts_clock};
 use rimz::ids::AskId;
 use rimz::store::auto_approve::read_strict;
 use rimz::transcript::{EntryOrigin, HARNESS_FROM, TranscriptKind};
@@ -281,6 +281,23 @@ exit 0"#,
         }
     }
 
+    fn backdate_restart(&self, ask_id: &AskId, at: jiff::Timestamp) {
+        let path = self.env.store().paths().auto_approve_claims.clone();
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("read auto-approve.json"))
+                .expect("parse auto-approve.json");
+        let restarts = doc["restarts"]
+            .as_object_mut()
+            .expect("restarts object must exist");
+        assert!(
+            restarts.contains_key(ask_id.as_str()),
+            "expected restart floor for {ask_id} in {doc}"
+        );
+        restarts.insert(ask_id.as_str().to_owned(), json!(at));
+        std::fs::write(&path, serde_json::to_vec(&doc).unwrap())
+            .expect("rewrite auto-approve.json");
+    }
+
     /// The room host's fetch cycle over a Zellij room: the agent's tab
     /// (`tab_1`, holding `terminal_3` and `extra`) has no sidebar pane, and the
     /// room's one sidebar and its client's view sit in `tab_2` on `terminal_9`.
@@ -454,9 +471,11 @@ fn auto_approve_presses_once_allow_records_assist_and_harness_transcript_and_nev
             "expected Claude once-allow key `1` ({mux:?}): {writes:?}"
         );
 
-        let claims = read_strict(fixture.env.store().paths()).unwrap();
-        assert_eq!(claims.len(), 1);
-        assert_eq!(claims[0].ask_id, ask_id);
+        let state = read_strict(fixture.env.store().paths()).unwrap();
+        assert_eq!(state.claims.len(), 1);
+        assert_eq!(state.claims[0].ask_id, ask_id);
+        assert!(state.claims[0].keys_sent && !state.claims[0].provisional);
+        assert!(state.restarts.is_empty());
 
         let stats = fixture.assist_stats();
         assert_eq!(stats["rollup"]["auto_approvals"], 1, "{stats}");
@@ -540,7 +559,9 @@ fn auto_approve_unconfirmed_and_failed_presses_keep_once_mark_and_never_double_p
 
         run_success(&mut fixture.helper_cmd(&req, 150), "unconfirmed press");
         assert_eq!(fixture.write_events().len(), 1);
-        assert_eq!(read_strict(fixture.env.store().paths()).unwrap().len(), 1);
+        let state = read_strict(fixture.env.store().paths()).unwrap();
+        assert_eq!(state.claims.len(), 1);
+        assert!(state.claims[0].keys_sent && !state.claims[0].provisional);
         let stats = fixture.assist_stats();
         assert_eq!(stats["rollup"]["auto_approvals"], 1, "{stats}");
         assert_eq!(stats["events"][0]["outcome"], "unconfirmed", "{stats}");
@@ -566,7 +587,7 @@ fn auto_approve_unconfirmed_and_failed_presses_keep_once_mark_and_never_double_p
         let out = fixture.helper_cmd(&req, 150).output().unwrap();
         assert!(!out.status.success(), "failed pane write must exit nonzero");
         assert_eq!(fixture.write_events().len(), 1);
-        let failed_claims = read_strict(fixture.env.store().paths()).unwrap();
+        let failed_claims = read_strict(fixture.env.store().paths()).unwrap().claims;
         assert_eq!(failed_claims.len(), 1);
         assert!(
             !failed_claims[0].keys_sent,
@@ -591,9 +612,11 @@ fn auto_approve_unconfirmed_and_failed_presses_keep_once_mark_and_never_double_p
 }
 
 #[test]
-fn auto_approve_leaves_a_focused_or_typed_ask_to_the_user_for_good() {
-    // 1. Unreadable focus releases the reservation for a retry; a focused pane
-    // keeps it, so the ask is never pressed, even after the user unfocuses.
+fn auto_approve_restarts_clock_on_focus_and_presses_after_unfocus_and_delay() {
+    // 1. Unreadable focus releases the reservation with no restart floor; a
+    // focused pane releases the reservation and restarts the 5-minute clock
+    // instead of settling a claim, suppressing presses until 5 minutes after
+    // the sighting and pressing once after the user leaves and the delay passes.
     for mux in [MuxName::Tmux, MuxName::Zellij] {
         let fixture = AutoApproveFixture::new(mux, "claude", Some(PermissionMode::AutoApprove));
         let ask_id = AskId::parse("ask_00000000000000c1").unwrap();
@@ -610,42 +633,103 @@ fn auto_approve_leaves_a_focused_or_typed_ask_to_the_user_for_good() {
             fixture.write_events().is_empty(),
             "unreadable focus ({mux:?}) must fail closed"
         );
+        let state = read_strict(fixture.env.store().paths()).unwrap();
         assert!(
-            read_strict(fixture.env.store().paths()).unwrap().is_empty(),
-            "unreadable focus ({mux:?}) must release the reservation for a retry"
+            state.claims.is_empty() && state.restarts.is_empty(),
+            "unreadable focus ({mux:?}) must release with no restart floor: {state:?}"
         );
 
         std::fs::remove_file(&fixture.fail_clients).unwrap();
         fixture.set_focused(true);
+        let before_focus = jiff::Timestamp::now() - Duration::from_secs(1);
         let focused = run_success(&mut fixture.helper_cmd(&req, 2_000), "held while focused");
-        fixture.set_focused(false);
-        let unfocused = run_success(
-            &mut fixture.helper_cmd(&req, 2_000),
-            "still the user's after unfocus",
-        );
-        // A transient decline (unreadable focus, a hook drain failure, pending ingress) releases
-        // the reservation; the helpers' stderr names which one did.
-        let helper_stderr = format!(
-            "focused stderr:\n{}\nunfocused stderr:\n{}",
-            String::from_utf8_lossy(&focused.stderr),
-            String::from_utf8_lossy(&unfocused.stderr)
-        );
+        // A transient decline (unreadable focus, a hook drain failure, pending ingress) leaves
+        // the ask pressable; the helper's stderr names which one did.
+        let focused_stderr = String::from_utf8_lossy(&focused.stderr);
         assert!(
             fixture.write_events().is_empty(),
-            "a focused ask ({mux:?}) is never pressed, even after unfocus\n{helper_stderr}"
+            "focused ask ({mux:?}) must not press\n{focused_stderr}"
         );
-        let claims = read_strict(fixture.env.store().paths()).unwrap();
-        assert_eq!(claims.len(), 1, "{claims:?}\n{helper_stderr}");
-        assert!(!claims[0].keys_sent, "{claims:?}\n{helper_stderr}");
-        assert!(
-            fixture.assist_stats()["events"]
-                .as_array()
-                .unwrap()
-                .is_empty()
-        );
+        let state = read_strict(fixture.env.store().paths()).unwrap();
+        if focus_restarts_clock() {
+            assert!(
+                state.claims.is_empty(),
+                "focused ask ({mux:?}) must not settle a claim: {state:?}"
+            );
+            let restarted_at = *state
+                .restarts
+                .get(&ask_id)
+                .expect("focus sighting must record a restart floor");
+            assert!(
+                restarted_at >= before_focus,
+                "restart floor must reflect the live focus sighting: {restarted_at}"
+            );
+
+            // User unfocuses immediately: an immediate retry must wait out the
+            // fresh 5-minute clock rather than pressing right away.
+            fixture.set_focused(false);
+            run_success(
+                &mut fixture.helper_cmd(&req, 2_000),
+                "held during fresh delay after unfocus",
+            );
+            assert!(
+                fixture.write_events().is_empty(),
+                "ask ({mux:?}) must not press before 5 minutes pass after focus sighting"
+            );
+            assert!(
+                fixture.assist_stats()["events"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+            );
+
+            // Once 5 minutes have elapsed since the sighting, the helper presses
+            // once, confirms, settles the claim, and clears the restart floor.
+            fixture.backdate_restart(&ask_id, jiff::Timestamp::now() - DUE_AGE);
+            run_success(
+                &mut fixture.helper_cmd(&req, 5_000),
+                "presses after unfocus and delay",
+            );
+            assert_eq!(
+                fixture.write_events().len(),
+                1,
+                "ask ({mux:?}) must press once after unfocus and delay"
+            );
+            let state = read_strict(fixture.env.store().paths()).unwrap();
+            assert_eq!(state.claims.len(), 1, "{state:?}");
+            assert!(state.claims[0].keys_sent && !state.claims[0].provisional);
+            assert!(
+                state.restarts.is_empty(),
+                "settling the ask must clear its restart floor: {state:?}"
+            );
+            assert_eq!(fixture.assist_stats()["rollup"]["auto_approvals"], 1);
+        } else {
+            let _ = before_focus;
+            assert_eq!(
+                state.claims.len(),
+                1,
+                "focused ask ({mux:?}) off Linux must settle unsent: {state:?}"
+            );
+            assert!(!state.claims[0].keys_sent && !state.claims[0].provisional);
+            assert!(state.restarts.is_empty(), "{state:?}");
+
+            fixture.set_focused(false);
+            run_success(
+                &mut fixture.helper_cmd(&req, 2_000),
+                "still the user's after unfocus off Linux",
+            );
+            assert!(fixture.write_events().is_empty());
+            assert!(
+                fixture.assist_stats()["events"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+            );
+        }
     }
 
-    // 2. Recent typing in the pane keeps the reservation the same way.
+    // 2. Pane input at or after open still hands the ask to the user for good,
+    // including when the pane is focused at the same time.
     if cfg!(target_os = "linux") {
         let fixture =
             AutoApproveFixture::new(MuxName::Tmux, "claude", Some(PermissionMode::AutoApprove));
@@ -670,18 +754,27 @@ fn auto_approve_leaves_a_focused_or_typed_ask_to_the_user_for_good() {
             .unwrap();
         };
         write_typing(rimz::utils::time::unix_now_ms().saturating_sub(2_000));
+        fixture.set_focused(true);
         let req = fixture.request(&ask_id, since);
 
-        run_success(&mut fixture.helper_cmd(&req, 500), "held on recent typing");
+        run_success(
+            &mut fixture.helper_cmd(&req, 500),
+            "input since ask while focused settles permanently",
+        );
+        fixture.set_focused(false);
         write_typing(rimz::utils::time::unix_now_ms().saturating_sub(10 * 60 * 1_000));
         run_success(
             &mut fixture.helper_cmd(&req, 500),
-            "still the user's once typing is old",
+            "still the user's after unfocus and old typing",
         );
-        assert!(fixture.write_events().is_empty(), "recent typing must hold");
-        let claims = read_strict(fixture.env.store().paths()).unwrap();
-        assert_eq!(claims.len(), 1, "{claims:?}");
-        assert!(!claims[0].keys_sent, "{claims:?}");
+        assert!(
+            fixture.write_events().is_empty(),
+            "input since ask must permanently hand over even when pane was focused"
+        );
+        let state = read_strict(fixture.env.store().paths()).unwrap();
+        assert_eq!(state.claims.len(), 1, "{state:?}");
+        assert!(!state.claims[0].keys_sent && !state.claims[0].provisional);
+        assert!(state.restarts.is_empty(), "{state:?}");
         assert!(
             fixture.assist_stats()["events"]
                 .as_array()
@@ -692,31 +785,33 @@ fn auto_approve_leaves_a_focused_or_typed_ask_to_the_user_for_good() {
 }
 
 #[test]
-fn auto_approve_leaves_an_ask_focused_in_a_tab_without_a_sidebar_to_the_user_after_they_leave() {
+fn auto_approve_restarts_clock_for_ask_focused_in_a_tab_without_a_sidebar_and_presses_after_delay()
+{
     let fixture =
         AutoApproveFixture::new(MuxName::Zellij, "claude", Some(PermissionMode::AutoApprove));
     let agent_pane = fixture.pane_id.clone();
     let viewer = PaneId::from_parts(MuxName::Zellij, "terminal_9");
-    // Place the ask past DELAY on the wall clock too so the real `Due` helper
-    // check at the end still sees it as due, while driving the host strictly
-    // through its deterministic worker clock (no sleeps).
-    let since = jiff::Timestamp::now() - DUE_AGE;
+    // Place the ask 12m in the past on wall clock (whole-second so ms focus
+    // timestamps align cleanly) so after host-clock focus at +2m and delay
+    // (+7m = 5m ago on wall clock), the real helper accepts it.
+    let since = jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() - 12 * 60).unwrap();
     let observed_start = since - Duration::from_secs(30);
     let mut host = fixture.host_cycle(&[]);
     host.set_clock(observed_start);
     host.run_cycle();
 
-    // Advance past ask opening so the ask is young (30s old) on the worker clock.
     let ask_id = AskId::parse("ask_00000000000000c3").unwrap();
     fixture.open_ask_at(AskKind::Permission, &ask_id, since);
-    host.advance_clock(Duration::from_secs(60));
+    host.advance_clock(Duration::from_secs(90));
     host.run_cycle();
     assert!(
         host.take_auto_approve_requests().is_empty(),
         "a young unseen ask waits"
     );
 
-    let visit_ms = (since + Duration::from_secs(30)).as_millisecond() as u64;
+    // User visits the agent pane in a sidebar-less tab at `since + 2m`, then leaves 1s later.
+    let visit = since + Duration::from_secs(120);
+    let visit_ms = visit.as_millisecond() as u64;
     host.note_focus(
         std::slice::from_ref(&agent_pane),
         std::slice::from_ref(&viewer),
@@ -725,52 +820,90 @@ fn auto_approve_leaves_an_ask_focused_in_a_tab_without_a_sidebar_to_the_user_aft
     host.note_focus(
         std::slice::from_ref(&viewer),
         std::slice::from_ref(&agent_pane),
-        visit_ms + 1,
+        visit_ms + 1_000,
     );
     host.run_cycle();
-    let requests = host.take_auto_approve_requests();
-    assert_eq!(
-        requests
-            .iter()
-            .map(|request| (&request.ask_id, request.reason))
-            .collect::<Vec<_>>(),
-        [(&ask_id, AutoApproveReason::Seen)],
-        "a focus visit while the ask is open hands it to the user"
-    );
-    run_success(
-        &mut fixture.helper_cmd(&requests[0], 500),
-        "hold the seen ask",
-    );
-    let claims = read_strict(fixture.env.store().paths()).unwrap();
-    assert_eq!(claims.len(), 1, "{claims:?}");
-    assert!(!claims[0].keys_sent, "{claims:?}");
+    if focus_restarts_clock() {
+        assert!(
+            host.take_auto_approve_requests().is_empty(),
+            "focus restarts the clock without spawning a Seen claim"
+        );
+        assert!(
+            read_strict(fixture.env.store().paths())
+                .unwrap()
+                .claims
+                .is_empty()
+        );
 
-    host.advance_clock(DELAY);
-    host.run_cycle();
-    assert!(
-        host.take_auto_approve_requests().is_empty(),
-        "the host never hands a held ask to the helper again"
-    );
-    fixture.install_confirm_hook(false);
-    run_success(
-        &mut fixture.helper_cmd(&fixture.request(&ask_id, since), 500),
-        "a due request for the held ask",
-    );
-    assert!(
-        fixture.write_events().is_empty(),
-        "a held ask is never pressed"
-    );
-    assert_eq!(read_strict(fixture.env.store().paths()).unwrap(), claims);
-    assert!(
-        fixture.assist_stats()["events"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+        // At `since + 5m30s` (past original open + 5m, before leave + 5m): still waits.
+        host.advance_clock(Duration::from_secs(4 * 60 + 30));
+        host.run_cycle();
+        assert!(
+            host.take_auto_approve_requests().is_empty(),
+            "focus visit must push the due time past original open + 5m"
+        );
+
+        // At `visit + 5m` (1s before `leave + 5m`): still waits on the leave timestamp.
+        host.advance_clock(Duration::from_secs(90));
+        host.run_cycle();
+        assert!(
+            host.take_auto_approve_requests().is_empty(),
+            "leaving the pane sets the restart clock floor"
+        );
+
+        // At `leave + 5m` (`since + 7m01s`, 1s later): host dispatches the helper.
+        host.advance_clock(Duration::from_secs(1));
+        host.run_cycle();
+        let requests = host.take_auto_approve_requests();
+        assert_eq!(
+            requests
+                .iter()
+                .map(|request| (&request.ask_id, request.reason))
+                .collect::<Vec<_>>(),
+            [(&ask_id, AutoApproveReason::Due)],
+            "host must dispatch 5 minutes after the user left the tab"
+        );
+        fixture.install_confirm_hook(false);
+        run_success(
+            &mut fixture.helper_cmd(&requests[0], 5_000),
+            "press after focus and delay",
+        );
+        assert_eq!(
+            fixture.write_events().len(),
+            1,
+            "helper must press once after focus and full 5-minute delay"
+        );
+        assert_eq!(fixture.assist_stats()["rollup"]["auto_approvals"], 1);
+    } else {
+        let requests = host.take_auto_approve_requests();
+        assert_eq!(
+            requests
+                .iter()
+                .map(|request| (&request.ask_id, request.reason))
+                .collect::<Vec<_>>(),
+            [(&ask_id, AutoApproveReason::Seen)],
+            "focus in a sidebar-less tab off Linux must yield Seen immediately"
+        );
+        fixture.install_confirm_hook(false);
+        run_success(
+            &mut fixture.helper_cmd(&requests[0], 5_000),
+            "settle seen claim off Linux",
+        );
+        assert!(fixture.write_events().is_empty());
+        let state = read_strict(fixture.env.store().paths()).unwrap();
+        assert_eq!(state.claims.len(), 1, "{state:?}");
+        assert!(!state.claims[0].keys_sent && !state.claims[0].provisional);
+        assert!(
+            fixture.assist_stats()["events"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
 }
 
 #[test]
-fn auto_approve_reads_a_parent_with_a_waiting_child_as_seen_only_from_its_own_pane() {
+fn auto_approve_restarts_parent_clock_only_from_its_own_pane_not_a_waiting_child() {
     let fixture =
         AutoApproveFixture::new(MuxName::Zellij, "claude", Some(PermissionMode::AutoApprove));
     let parent_pane = fixture.pane_id.clone();
@@ -807,8 +940,6 @@ fn auto_approve_reads_a_parent_with_a_waiting_child_as_seen_only_from_its_own_pa
         fixture.env.store().append_event(&event).unwrap();
     }
     let mut host = fixture.host_cycle(&["terminal_5"]);
-    // Start observation before the ask opened so the observation floor does
-    // not immediately mark the ask Seen before focus moves.
     host.set_clock(since - Duration::from_secs(10));
     host.advance_clock(Duration::from_secs(70));
     host.run_cycle();
@@ -832,36 +963,68 @@ fn auto_approve_reads_a_parent_with_a_waiting_child_as_seen_only_from_its_own_pa
     );
     assert!(host.take_auto_approve_requests().is_empty());
 
-    let now_ms = rimz::utils::time::unix_now_ms();
+    // Focusing the waiting child's pane at `since + 2m` must NOT restart the parent's clock.
+    let child_visit_ms = (since + Duration::from_secs(120)).as_millisecond() as u64;
     host.note_focus(
         std::slice::from_ref(&child_pane),
         std::slice::from_ref(&viewer),
-        now_ms,
+        child_visit_ms,
     );
+    host.advance_clock(Duration::from_secs(4 * 60)); // now = since + 5m
     host.run_cycle();
-    assert!(
-        host.take_auto_approve_requests().is_empty(),
-        "focus on the child's pane never puts the parent's ask in front of the user"
+    assert_eq!(
+        host.take_auto_approve_requests()
+            .iter()
+            .map(|request| (&request.agent_id, &request.ask_id))
+            .collect::<Vec<_>>(),
+        [(&fixture.session_id.clone().into(), &ask_id)],
+        "focus on the child's pane must not delay the parent's clock past open + 5m"
     );
+
+    // Focusing the parent's OWN pane at `since + 5m + 10s` restarts its clock
+    // on Linux or yields `Seen` immediately off Linux.
+    let parent_visit = since + DELAY + Duration::from_secs(10);
     host.note_focus(
         std::slice::from_ref(&parent_pane),
         std::slice::from_ref(&child_pane),
-        now_ms + 1,
+        parent_visit.as_millisecond() as u64,
     );
+    // Past the 5s throttle (`since + 5m + 20s`).
+    host.advance_clock(Duration::from_secs(20));
     host.run_cycle();
-    let requests = host.take_auto_approve_requests();
-    assert_eq!(
-        requests
-            .iter()
-            .map(|request| (&request.agent_id, &request.ask_id, request.reason))
-            .collect::<Vec<_>>(),
-        [(
-            &fixture.session_id.clone().into(),
-            &ask_id,
-            AutoApproveReason::Seen
-        )],
-        "focus on the parent's own pane does"
-    );
+    if focus_restarts_clock() {
+        assert!(
+            host.take_auto_approve_requests().is_empty(),
+            "focus on the parent's own pane must restart its 5-minute clock"
+        );
+        host.advance_clock(DELAY - Duration::from_secs(10));
+        host.run_cycle();
+        assert_eq!(
+            host.take_auto_approve_requests()
+                .iter()
+                .map(|request| (&request.agent_id, &request.ask_id, request.reason))
+                .collect::<Vec<_>>(),
+            [(
+                &fixture.session_id.clone().into(),
+                &ask_id,
+                AutoApproveReason::Due
+            )],
+            "parent becomes due 5 minutes after its own pane was focused"
+        );
+    } else {
+        assert_eq!(
+            host.take_auto_approve_requests()
+                .iter()
+                .map(|request| (&request.agent_id, &request.ask_id, request.reason))
+                .collect::<Vec<_>>(),
+            [(
+                &fixture.session_id.clone().into(),
+                &ask_id,
+                AutoApproveReason::Seen
+            )],
+            "focus on the parent's own pane off Linux must yield Seen"
+        );
+    }
 }
 
 #[test]
@@ -942,7 +1105,10 @@ fn auto_approve_never_presses_an_ask_claude_auto_denied() {
             "{label}: no press may land after Claude refused"
         );
         assert!(
-            read_strict(fixture.env.store().paths()).unwrap().is_empty(),
+            read_strict(fixture.env.store().paths())
+                .unwrap()
+                .claims
+                .is_empty(),
             "{label}: must not claim"
         );
     }
@@ -973,7 +1139,12 @@ fn auto_approve_skips_answered_non_permission_non_matching_modes_and_young_asks(
 
         run_success(&mut fixture.helper_cmd(&req, 500), "already answered");
         assert!(fixture.write_events().is_empty());
-        assert!(read_strict(fixture.env.store().paths()).unwrap().is_empty());
+        assert!(
+            read_strict(fixture.env.store().paths())
+                .unwrap()
+                .claims
+                .is_empty()
+        );
         assert!(
             fixture.assist_stats()["events"]
                 .as_array()
@@ -1001,7 +1172,12 @@ fn auto_approve_skips_answered_non_permission_non_matching_modes_and_young_asks(
             fixture.write_events().is_empty(),
             "{ask_kind:?} must never be pressed"
         );
-        assert!(read_strict(fixture.env.store().paths()).unwrap().is_empty());
+        assert!(
+            read_strict(fixture.env.store().paths())
+                .unwrap()
+                .claims
+                .is_empty()
+        );
     }
     {
         let fixture =
@@ -1015,7 +1191,12 @@ fn auto_approve_skips_answered_non_permission_non_matching_modes_and_young_asks(
             fixture.write_events().is_empty(),
             "raised ask must never be pressed"
         );
-        assert!(read_strict(fixture.env.store().paths()).unwrap().is_empty());
+        assert!(
+            read_strict(fixture.env.store().paths())
+                .unwrap()
+                .claims
+                .is_empty()
+        );
     }
 
     // 3. Auto, Yolo, unknown mode, and ineligible kind (Codex) are never pressed.
@@ -1038,7 +1219,12 @@ fn auto_approve_skips_answered_non_permission_non_matching_modes_and_young_asks(
             fixture.write_events().is_empty(),
             "({kind}, {mode:?}) must never be pressed"
         );
-        assert!(read_strict(fixture.env.store().paths()).unwrap().is_empty());
+        assert!(
+            read_strict(fixture.env.store().paths())
+                .unwrap()
+                .claims
+                .is_empty()
+        );
     }
 
     // 4. An ask younger than the fixed 5-minute delay is never pressed.
@@ -1062,7 +1248,12 @@ fn auto_approve_skips_answered_non_permission_non_matching_modes_and_young_asks(
             fixture.write_events().is_empty(),
             "an ask open 4m50s must hold"
         );
-        assert!(read_strict(fixture.env.store().paths()).unwrap().is_empty());
+        assert!(
+            read_strict(fixture.env.store().paths())
+                .unwrap()
+                .claims
+                .is_empty()
+        );
     }
 }
 
@@ -1100,14 +1291,23 @@ fn auto_approve_only_presses_when_permission_request_reports_auto_mode() {
                 1,
                 "{label}: expected once-allow press"
             );
-            assert_eq!(read_strict(fixture.env.store().paths()).unwrap().len(), 1);
+            assert_eq!(
+                read_strict(fixture.env.store().paths())
+                    .unwrap()
+                    .claims
+                    .len(),
+                1
+            );
         } else {
             assert!(
                 fixture.write_events().is_empty(),
                 "{label}: must stay manual and never press"
             );
             assert!(
-                read_strict(fixture.env.store().paths()).unwrap().is_empty(),
+                read_strict(fixture.env.store().paths())
+                    .unwrap()
+                    .claims
+                    .is_empty(),
                 "{label}: must not claim"
             );
         }
@@ -1152,7 +1352,10 @@ fn auto_approve_drains_or_holds_on_pending_closing_hook_in_ingress() {
             "hold_drainer={hold_drainer}: closing hook in ingress must prevent keystroke"
         );
         assert!(
-            read_strict(fixture.env.store().paths()).unwrap().is_empty(),
+            read_strict(fixture.env.store().paths())
+                .unwrap()
+                .claims
+                .is_empty(),
             "hold_drainer={hold_drainer}: closing hook in ingress must leave no claim"
         );
     }
@@ -1169,7 +1372,7 @@ fn auto_approve_failed_send_leaves_later_user_answer_as_human() {
 
     let out = fixture.helper_cmd(&req, 150).output().unwrap();
     assert!(!out.status.success(), "failed pane write must exit nonzero");
-    let claims = read_strict(fixture.env.store().paths()).unwrap();
+    let claims = read_strict(fixture.env.store().paths()).unwrap().claims;
     assert_eq!(claims.len(), 1);
     assert!(
         !claims[0].keys_sent,
@@ -1207,7 +1410,7 @@ fn auto_approve_failed_send_leaves_later_user_answer_as_human() {
 }
 
 #[test]
-fn auto_approve_resamples_focus_after_claim_lock_wait_and_leaves_the_ask_to_the_user() {
+fn auto_approve_resamples_focus_after_claim_lock_wait_and_restarts_clock() {
     let fixture =
         AutoApproveFixture::new(MuxName::Tmux, "claude", Some(PermissionMode::AutoApprove));
     let ask_id = AskId::parse("ask_00000000000000ad").unwrap();
@@ -1218,7 +1421,7 @@ fn auto_approve_resamples_focus_after_claim_lock_wait_and_leaves_the_ask_to_the_
     // Hold WorkspaceLock while the helper starts unfocused, flip the pane to
     // focused during the claim lock wait, then release WorkspaceLock. Because
     // the helper takes the claim before sampling focus, it must see the new
-    // focus, press nothing, and keep its claim so the ask stays the user's.
+    // focus, press nothing, release the claim, and record a restart floor.
     let lock =
         rimz::disk::lock::WorkspaceLock::acquire(&fixture.env.store().paths().workspace_lock)
             .expect("hold workspace lock");
@@ -1238,14 +1441,48 @@ fn auto_approve_resamples_focus_after_claim_lock_wait_and_leaves_the_ask_to_the_
         fixture.write_events().is_empty(),
         "focus gained during claim wait must hold"
     );
-    assert_eq!(read_strict(fixture.env.store().paths()).unwrap().len(), 1);
+    let state = read_strict(fixture.env.store().paths()).unwrap();
+    if focus_restarts_clock() {
+        assert!(
+            state.claims.is_empty(),
+            "focus must not settle a claim: {state:?}"
+        );
+        assert!(
+            state.restarts.contains_key(&ask_id),
+            "focus gained during claim wait must record a restart floor: {state:?}"
+        );
 
-    fixture.set_focused(false);
-    run_success(
-        &mut fixture.helper_cmd(&req, 5_000),
-        "still the user's after unfocus",
-    );
-    assert!(fixture.write_events().is_empty());
+        // Unfocusing immediately still respects the restarted 5-minute clock.
+        fixture.set_focused(false);
+        run_success(
+            &mut fixture.helper_cmd(&req, 2_000),
+            "held during fresh delay after lock-wait focus",
+        );
+        assert!(fixture.write_events().is_empty());
+
+        // Once the restarted delay passes, the helper presses once and confirms.
+        fixture.backdate_restart(&ask_id, jiff::Timestamp::now() - DUE_AGE);
+        run_success(
+            &mut fixture.helper_cmd(&req, 5_000),
+            "presses once after lock-wait focus delay elapses",
+        );
+        assert_eq!(fixture.write_events().len(), 1);
+        let state = read_strict(fixture.env.store().paths()).unwrap();
+        assert_eq!(state.claims.len(), 1);
+        assert!(state.claims[0].keys_sent && !state.claims[0].provisional);
+        assert!(state.restarts.is_empty());
+    } else {
+        assert_eq!(state.claims.len(), 1, "{state:?}");
+        assert!(!state.claims[0].keys_sent && !state.claims[0].provisional);
+        assert!(state.restarts.is_empty(), "{state:?}");
+
+        fixture.set_focused(false);
+        run_success(
+            &mut fixture.helper_cmd(&req, 2_000),
+            "still settled unsent after unfocus off Linux",
+        );
+        assert!(fixture.write_events().is_empty());
+    }
 }
 
 #[test]
@@ -1359,7 +1596,7 @@ fn auto_approve_holds_for_good_on_pane_input_after_ask_even_when_typing_hold_exp
             fixture.write_events().is_empty(),
             "input after ask.since must hold even after typing_hold expires"
         );
-        let claims = read_strict(fixture.env.store().paths()).unwrap();
+        let claims = read_strict(fixture.env.store().paths()).unwrap().claims;
         assert_eq!(
             claims.len(),
             1,
@@ -1421,7 +1658,7 @@ fn auto_approve_holds_for_good_on_pane_input_after_ask_even_when_typing_hold_exp
             fixture.write_events().is_empty(),
             "tty atime advance after ask.since must hold even with typing-hold = off and no viewer"
         );
-        let claims = read_strict(fixture.env.store().paths()).unwrap();
+        let claims = read_strict(fixture.env.store().paths()).unwrap().claims;
         assert_eq!(
             claims.len(),
             1,
@@ -1479,7 +1716,10 @@ fn auto_approve_releases_claim_on_typing_hold_from_input_before_ask() {
         "active typing hold must not press"
     );
     assert!(
-        read_strict(fixture.env.store().paths()).unwrap().is_empty(),
+        read_strict(fixture.env.store().paths())
+            .unwrap()
+            .claims
+            .is_empty(),
         "input before ask.since inside typing_hold must release the claim for retry"
     );
 
@@ -1490,13 +1730,13 @@ fn auto_approve_releases_claim_on_typing_hold_from_input_before_ask() {
         "retries and approves once pre-ask typing hold expires",
     );
     assert_eq!(fixture.write_events().len(), 1);
-    let claims = read_strict(fixture.env.store().paths()).unwrap();
+    let claims = read_strict(fixture.env.store().paths()).unwrap().claims;
     assert_eq!(claims.len(), 1);
     assert!(claims[0].keys_sent);
 }
 
 #[test]
-fn auto_approve_resamples_focus_after_mark_sent_and_clears_sent_marker_without_pressing() {
+fn auto_approve_resamples_focus_after_mark_sent_and_restarts_clock_without_pressing_or_stranding() {
     let fixture =
         AutoApproveFixture::new(MuxName::Tmux, "claude", Some(PermissionMode::AutoApprove));
     let ask_id = AskId::parse("ask_00000000000000b7").unwrap();
@@ -1517,15 +1757,14 @@ fn auto_approve_resamples_focus_after_mark_sent_and_clears_sent_marker_without_p
         fixture.write_events().is_empty(),
         "a focus visit sampled after mark_sent must send nothing"
     );
-    let claims = read_strict(fixture.env.store().paths()).unwrap();
-    assert_eq!(
-        claims.len(),
-        1,
-        "late focus keeps the durable claim: {claims:?}"
+    let state = read_strict(fixture.env.store().paths()).unwrap();
+    assert!(
+        state.claims.iter().all(|claim| !claim.keys_sent),
+        "aborted post-mark_sent visit must leave no keys_sent: true claim on disk: {state:?}"
     );
     assert!(
-        !claims[0].keys_sent,
-        "aborted post-mark_sent visit must not leave keys_sent: true: {claims:?}"
+        !rimz::store::auto_approve::is_sent(fixture.env.store().paths(), &ask_id),
+        "aborted post-mark_sent visit must not leave is_sent true"
     );
     assert!(
         fixture.assist_stats()["events"]
@@ -1534,4 +1773,100 @@ fn auto_approve_resamples_focus_after_mark_sent_and_clears_sent_marker_without_p
             .is_empty(),
         "aborted post-mark_sent visit must not record an assist"
     );
+    if focus_restarts_clock() {
+        assert!(
+            state.claims.is_empty(),
+            "post-mark_sent focus hold must drop the reservation instead of settling: {state:?}"
+        );
+        assert!(
+            state.restarts.contains_key(&ask_id),
+            "aborted post-mark_sent focus visit must record a restart floor: {state:?}"
+        );
+
+        // Immediate retry respects the restart floor and presses nothing.
+        run_success(
+            &mut fixture.helper_cmd(&req, 500),
+            "immediate retry waits for restarted delay",
+        );
+        assert!(fixture.write_events().is_empty());
+
+        // Once the restarted delay passes, the helper presses once and settles.
+        fixture.backdate_restart(&ask_id, jiff::Timestamp::now() - DUE_AGE);
+        run_success(
+            &mut fixture.helper_cmd(&req, 5_000),
+            "presses once after post-mark_sent focus delay passes",
+        );
+        assert_eq!(fixture.write_events().len(), 1);
+        let state = read_strict(fixture.env.store().paths()).unwrap();
+        assert_eq!(state.claims.len(), 1);
+        assert!(state.claims[0].keys_sent && !state.claims[0].provisional);
+        assert!(state.restarts.is_empty());
+    } else {
+        assert_eq!(state.claims.len(), 1, "{state:?}");
+        assert!(!state.claims[0].keys_sent && !state.claims[0].provisional);
+        assert!(state.restarts.is_empty(), "{state:?}");
+
+        run_success(
+            &mut fixture.helper_cmd(&req, 500),
+            "retry respects settled unsent claim off Linux",
+        );
+        assert!(fixture.write_events().is_empty());
+    }
+}
+
+#[test]
+fn auto_approve_honours_trunk_seen_request_without_pressing() {
+    // Trunk wire shape sent by an older sidebar host (or a non-Linux host on
+    // focus): `"reason":"seen"` for a due ask with nobody focused must settle
+    // the claim unsent and send no keystrokes.
+    let fixture =
+        AutoApproveFixture::new(MuxName::Tmux, "claude", Some(PermissionMode::AutoApprove));
+    let ask_id = AskId::parse("ask_00000000000000b8").unwrap();
+    let since = fixture.open_ask(AskKind::Permission, &ask_id, DUE_AGE);
+    fixture.install_confirm_hook(false);
+
+    let trunk_seen_json = json!({
+        "workspace_id": fixture.env.workspace_id,
+        "kind": fixture.kind,
+        "agent_id": fixture.session_id,
+        "pane_id": fixture.pane_id,
+        "label": format!("@{}", fixture.kind),
+        "ask_id": ask_id,
+        "ask_since": since,
+        "reason": "seen",
+    })
+    .to_string();
+    let mut cmd = fixture.rimz_with_mux();
+    cmd.env("RIMZ_MESSAGE_INTERVAL_MS", "0")
+        .env("RIMZ_TEST_AUTO_APPROVE_CONFIRM_MS", "500")
+        .args(["agents", "auto-approve", "--request", &trunk_seen_json]);
+    run_success(&mut cmd, "trunk seen request must settle unsent");
+
+    assert!(
+        fixture.write_events().is_empty(),
+        "trunk seen request must never press keys even past delay with nobody focused"
+    );
+    let state = read_strict(fixture.env.store().paths()).unwrap();
+    assert_eq!(
+        state.claims.len(),
+        1,
+        "trunk seen request must record a settled claim: {state:?}"
+    );
+    assert!(!state.claims[0].keys_sent && !state.claims[0].provisional);
+    assert!(state.restarts.is_empty());
+    assert!(
+        fixture.assist_stats()["events"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "trunk seen request must record no assist"
+    );
+
+    // A later Due request for the same ask still presses nothing.
+    let due_req = fixture.request(&ask_id, since);
+    run_success(
+        &mut fixture.helper_cmd(&due_req, 500),
+        "later due request respects settled seen claim",
+    );
+    assert!(fixture.write_events().is_empty());
 }

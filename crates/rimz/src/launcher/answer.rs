@@ -369,6 +369,15 @@ fn check_pane_hold_with(
         Err(err) => Err(err),
     };
 
+    // Pane input at or after `ask_since` permanently hands the ask to the user
+    // and must win over live focus/unplaced-viewer/anchor holds, which restart
+    // the delay clock on Linux and hand over off Linux.
+    if let Ok(observed) = observed
+        && observed.input_at_or_after(ask_since.as_millisecond())
+    {
+        return Some(PaneHoldReason::InputSinceAsk);
+    }
+
     let view = match cached_view {
         Some(view) => view,
         None => match read_view() {
@@ -405,10 +414,6 @@ fn check_pane_hold_with(
             | TypingDeadlineErr::Update(_),
         ) => return Some(PaneHoldReason::TypingUnreadable),
     };
-
-    if observed.input_at_or_after(ask_since.as_millisecond()) {
-        return Some(PaneHoldReason::InputSinceAsk);
-    }
 
     if observed
         .deadline(typing_hold)
@@ -800,5 +805,90 @@ mod tests {
                 Some(PaneHoldReason::TypingUnreadable)
             );
         }
+    }
+
+    #[test]
+    fn input_since_ask_wins_over_focus_unplaced_viewer_and_focus_anchor() {
+        if !crate::mux::typing::InputSource::uses_tty() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let runtime = test_runtime(dir.path());
+        let target = pane(MuxName::Tmux, "%1");
+        let (ask_since, now_ms) = (ts(35_000), 50_000u64);
+        std::fs::create_dir_all(runtime.typing_path().parent().expect("parent")).expect("dir");
+        let write_input = |input_ms: u64| {
+            let raw = serde_json::json!({ "panes": { target.to_string(): {
+                "tty": null, "atime_s": null, "viewers": [], "quiet_until_ms": 0, "input_ms": input_ms
+            }}});
+            std::fs::write(runtime.typing_path(), serde_json::to_vec(&raw).unwrap()).unwrap();
+        };
+        let focused = || ClientView {
+            viewed_panes: vec![target.clone()],
+            clients: vec![client(MuxName::Tmux, &target)],
+            presence: ClientPresence::default(),
+        };
+        let readonly = crate::mux::tmux::parse_client_view(
+            b"human|%2|1|root||focused\nreadonly|%2|1|root||ignore-size,read-only\n",
+        );
+
+        write_input(40_000);
+        assert_eq!(
+            check_pane_hold_with(&runtime, "room", &target, ask_since, None, now_ms, || Ok(
+                focused()
+            )),
+            Some(PaneHoldReason::InputSinceAsk),
+            "InputSinceAsk must win over Focused"
+        );
+        assert_eq!(
+            check_pane_hold_with(&runtime, "room", &target, ask_since, None, now_ms, || Ok(
+                readonly.clone()
+            )),
+            Some(PaneHoldReason::InputSinceAsk),
+            "InputSinceAsk must win over UnplacedViewer"
+        );
+        crate::mux::focus_anchor::store(
+            &runtime,
+            &FocusAnchor {
+                nonce: FocusNonce::new(),
+                session_name: "room".to_owned(),
+                pane_id: target.clone(),
+                origin: FocusOrigin::User,
+                repair_generation: None,
+                input_at_ms: None,
+                issued_at_ms: now_ms - 500,
+                applied_at_ms: None,
+                state: FocusIntentState::Requested,
+                pre_action: Vec::new(),
+                source_pane: None,
+                placement: None,
+                order: None,
+            },
+        )
+        .expect("store fresh anchor");
+        assert_eq!(
+            check_pane_hold_with(&runtime, "room", &target, ask_since, None, now_ms, || Ok(
+                ClientView::default()
+            )),
+            Some(PaneHoldReason::InputSinceAsk),
+            "InputSinceAsk must win over FocusAnchor"
+        );
+
+        // Pre-ask typing + focused pane: Focused wins over RecentTyping so focus restarts the
+        // clock.
+        write_input(20_000);
+        assert_eq!(
+            check_pane_hold_with(
+                &runtime,
+                "room",
+                &target,
+                ask_since,
+                Some(Duration::from_secs(60)),
+                now_ms,
+                || Ok(focused())
+            ),
+            Some(PaneHoldReason::Focused),
+            "Focused must still win over pre-ask RecentTyping"
+        );
     }
 }
