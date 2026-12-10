@@ -2352,7 +2352,7 @@ impl PaletteState {
             return entries;
         }
 
-        let mut scored_recents = all_recents
+        let (mut exact_recents, mut fuzzy_recents): (Vec<_>, Vec<_>) = all_recents
             .chain(
                 setup
                     .history
@@ -2366,37 +2366,43 @@ impl PaletteState {
                 let display = recent_display(&row.key, profile, &setup.catalog);
                 let matched = score_recent(filter, row, profile, &display, &setup.catalog)?;
                 let exact = profile.name.eq_ignore_ascii_case(filter);
-                let rank = (exact, matched.rank());
+                let rank = matched.rank();
                 let highlight = MatchHighlight::from_indices(
                     MatchField::Recent(matched.field),
                     matched.matched.indices,
                 );
                 Some((
+                    exact,
                     rank,
                     recent_entry(row_ref, row, profile, display, highlight),
                 ))
             })
-            .collect::<Vec<_>>();
-        scored_recents.sort_by_key(|(rank, _)| Reverse(*rank));
-        entries.extend(scored_recents.into_iter().map(|(_, entry)| entry));
+            .partition(|(exact, _, _)| *exact);
+        exact_recents.sort_by_key(|(_, rank, _)| Reverse(*rank));
+        fuzzy_recents.sort_by_key(|(_, rank, _)| Reverse(*rank));
 
-        let mut scored_profiles = setup
+        let (mut exact_profiles, mut fuzzy_profiles): (Vec<_>, Vec<_>) = setup
             .profiles
             .iter()
             .enumerate()
             .filter_map(|(idx, profile)| {
                 let matched = score_profile(filter, profile, &setup.catalog)?;
                 let exact = profile.name.eq_ignore_ascii_case(filter);
-                let rank = (exact, matched.rank());
+                let rank = matched.rank();
                 let highlight = MatchHighlight::from_indices(
                     MatchField::Profile(matched.field),
                     matched.matched.indices,
                 );
-                Some((rank, profile_entry(idx, profile, highlight)))
+                Some((exact, rank, profile_entry(idx, profile, highlight)))
             })
-            .collect::<Vec<_>>();
-        scored_profiles.sort_by_key(|(rank, _)| Reverse(*rank));
-        entries.extend(scored_profiles.into_iter().map(|(_, entry)| entry));
+            .partition(|(exact, _, _)| *exact);
+        exact_profiles.sort_by_key(|(_, rank, _)| Reverse(*rank));
+        fuzzy_profiles.sort_by_key(|(_, rank, _)| Reverse(*rank));
+
+        entries.extend(exact_recents.into_iter().map(|(_, _, entry)| entry));
+        entries.extend(exact_profiles.into_iter().map(|(_, _, entry)| entry));
+        entries.extend(fuzzy_recents.into_iter().map(|(_, _, entry)| entry));
+        entries.extend(fuzzy_profiles.into_iter().map(|(_, _, entry)| entry));
 
         entries
     }
