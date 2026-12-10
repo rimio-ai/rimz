@@ -8,14 +8,14 @@ use rimz::agents::ModelCatalog;
 use unicode_width::UnicodeWidthStr;
 
 use super::{
-    PaletteTheme, StyledSeg, put_char, put_highlighted, put_str, put_styled_segments,
+    FrameView, PaletteTheme, StyledSeg, put_char, put_highlighted, put_str, put_styled_segments,
     put_truncated, wrap_lines,
 };
 use crate::cli::palette::Mode;
 use crate::cli::palette::launch::{Profile, RecentDisplay, RecentRow};
 use crate::cli::palette::model::{
-    Candidate, CommandGroup, Entry, ListMessage, ListMessageTone, MatchField, MatchHighlight,
-    NewRowRef, PaletteState,
+    Candidate, CommandGroup, Entry, ListMessageTone, MatchField, MatchHighlight, NewRowRef,
+    PaletteState,
 };
 use crate::cli::palette::picker::{ModelTag, PickerDisplayRow, PickerView};
 use crate::cli::palette::score::{
@@ -76,9 +76,7 @@ pub(super) fn render_list(
     buf: &mut Buffer,
     area: Rect,
     state: &mut PaletteState,
-    entries: &[Entry],
-    picker_view: Option<&PickerView>,
-    list_message: Option<&ListMessage>,
+    view: &FrameView<'_>,
     theme: &PaletteTheme,
 ) {
     let viewport_h = usize::from(area.height);
@@ -86,7 +84,7 @@ pub(super) fn render_list(
         return;
     }
 
-    if let Some(message) = list_message {
+    if let Some(message) = view.list_message {
         let style = match message.tone {
             ListMessageTone::Muted => theme.muted(),
             ListMessageTone::Warn => theme.warn(),
@@ -110,7 +108,7 @@ pub(super) fn render_list(
         return;
     }
 
-    if let Some(picker) = picker_view {
+    if let Some(picker) = view.picker_view {
         render_picker_list(buf, area, state, picker, theme);
         return;
     }
@@ -119,7 +117,7 @@ pub(super) fn render_list(
         return;
     }
 
-    let mut rows = build_rows(state, entries);
+    let mut rows = build_rows(state, view.entries);
     let header_count = rows
         .iter()
         .filter(|row| matches!(row, ListRow::Header { .. }))

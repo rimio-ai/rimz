@@ -6,13 +6,11 @@ use ratatui::style::Style;
 use unicode_width::UnicodeWidthStr;
 
 use super::{
-    PaletteTheme, StyledSeg, cut_to_width, put_str, put_styled_segments, put_truncated,
+    FrameView, PaletteTheme, StyledSeg, cut_to_width, put_str, put_styled_segments, put_truncated,
     split_wrap_tokens, wrap_lines, wrap_lines_capped,
 };
 use crate::cli::palette::Mode;
-use crate::cli::palette::model::{
-    CommandGroup, Effect, Entry, ListMessage, PaletteState, SelectedNewRow,
-};
+use crate::cli::palette::model::{CommandGroup, Effect, Entry, PaletteState, SelectedNewRow};
 use crate::cli::palette::new_draft::{FormTone, NewDraftView};
 use crate::cli::palette::picker::PickerView;
 
@@ -259,28 +257,31 @@ pub(super) fn render_details_pane(
     buf: &mut Buffer,
     area: Rect,
     state: &PaletteState,
-    entries: &[Entry],
-    new_draft: Option<&NewDraftView>,
-    picker_view: Option<&PickerView>,
-    list_message: Option<&ListMessage>,
+    view: &FrameView<'_>,
     theme: &PaletteTheme,
 ) {
     let Some(mut cur) = PaneCursor::new(area) else {
         return;
     };
-    if picker_view.is_none()
-        && (list_message.is_some()
+    if view.picker_view.is_none()
+        && (view.list_message.is_some()
             || (state.mode() == Mode::New && state.launch_state().is_loading()))
     {
         return;
     }
     match state.mode() {
-        Mode::Cards => render_agent_details(buf, &mut cur, state, entries, theme),
-        Mode::Worktrees => render_worktree_details(buf, &mut cur, state, entries, theme),
-        Mode::Commands => render_command_details(buf, &mut cur, state, entries, theme),
-        Mode::New => {
-            render_new_details(buf, &mut cur, state, entries, new_draft, picker_view, theme)
-        }
+        Mode::Cards => render_agent_details(buf, &mut cur, state, view.entries, theme),
+        Mode::Worktrees => render_worktree_details(buf, &mut cur, state, view.entries, theme),
+        Mode::Commands => render_command_details(buf, &mut cur, state, view.entries, theme),
+        Mode::New => render_new_details(
+            buf,
+            &mut cur,
+            state,
+            view.entries,
+            view.new_draft,
+            view.picker_view,
+            theme,
+        ),
     }
 }
 
@@ -729,19 +730,16 @@ pub(super) fn render_strip(
     buf: &mut Buffer,
     area: Rect,
     state: &PaletteState,
-    entries: &[Entry],
-    new_draft: Option<&NewDraftView>,
-    picker_view: Option<&PickerView>,
-    list_message: Option<&ListMessage>,
+    view: &FrameView<'_>,
     theme: &PaletteTheme,
 ) {
-    if picker_view.is_none()
-        && (list_message.is_some()
+    if view.picker_view.is_none()
+        && (view.list_message.is_some()
             || (state.mode() == Mode::New && state.launch_state().is_loading()))
     {
         return;
     }
-    let Some(text) = strip_text(state, entries, new_draft) else {
+    let Some(text) = strip_text(state, view.entries, view.new_draft) else {
         return;
     };
     put_truncated(
