@@ -1851,10 +1851,10 @@ fn follow_poll_fails_on_unreadable_transcript_or_store() {
 fn place_follow_resolves_each_poll_and_picks_up_newcomers() {
     let now = jiff::Timestamp::now();
     for (target, caller, expected_channel, entry_channel) in [
-        (Some("#docs"), "main", Some("docs"), "docs"),
-        (Some("@all"), "main", None, "docs"),
-        (Some("@all#docs"), "main", Some("docs"), "docs"),
-        (None, "main", Some("main"), "main"),
+        (Some("#docs"), "root", Some("docs"), "docs"),
+        (Some("@all"), "root", None, "docs"),
+        (Some("@all#docs"), "root", Some("docs"), "docs"),
+        (None, "root", Some("root"), "root"),
     ] {
         let dir = tempfile::TempDir::new().unwrap();
         let (workspace, paths, _store) = temp_store_room(&dir, caller);

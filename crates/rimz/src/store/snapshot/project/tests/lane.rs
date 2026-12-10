@@ -84,7 +84,9 @@ fn the_first_lane_stands_against_registration_bound_launch_and_old_channel() {
 #[test]
 fn a_lane_less_row_takes_the_first_lane_as_it_is_whatever_its_old_stamp() {
     let trunk = Lane::own(LaneHome::Trunk, "/repo");
-    for stamp in ["main", "repo", "design"] {
+    // Neither `root`, historical `main`, nor any other old channel stamp makes a lane-less row
+    // trunk.
+    for stamp in ["root", "main", "repo", "design"] {
         let old = lane_launch(
             AgentLaunchState::Starting,
             LaunchParams {

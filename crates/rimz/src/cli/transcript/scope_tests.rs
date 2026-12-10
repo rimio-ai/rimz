@@ -172,7 +172,7 @@ fn channel_and_all_targets_keep_channel_scope() {
     let channel = resolve_scope(
         Some("#docs"),
         None,
-        &context("main"),
+        &context("root"),
         &identities,
         None,
         &snapshot(vec![]),
@@ -185,7 +185,7 @@ fn channel_and_all_targets_keep_channel_scope() {
     let all = resolve_scope(
         Some("@all#docs"),
         None,
-        &context("main"),
+        &context("root"),
         &identities,
         None,
         &snapshot(vec![]),
@@ -208,7 +208,7 @@ fn degenerate_agent_targets_use_resolver_errors() {
     );
     let identities = build_identities(&[other]);
 
-    for caller_channel in ["main", "other"] {
+    for caller_channel in ["root", "other"] {
         for raw in ["", "@", "@#other", "foo:bar"] {
             let err = resolve_scope(
                 Some(raw),
