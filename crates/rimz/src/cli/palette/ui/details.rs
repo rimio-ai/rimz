@@ -103,6 +103,36 @@ impl PaneCursor {
         }
     }
 
+    fn wrapped_tail(&mut self, buf: &mut Buffer, text: &str, style: Style, ellipsis_style: Style) {
+        let remaining = usize::from(self.bottom.saturating_sub(self.y));
+        if remaining == 0 {
+            return;
+        }
+        let lines = wrap_lines(text, self.inner_w);
+        if lines.len() <= remaining {
+            for line in lines {
+                self.text_line(buf, &line, style);
+            }
+            return;
+        }
+        if remaining == 1 {
+            if let Some(last) = lines.last() {
+                let segs = [
+                    StyledSeg::plain("… ", ellipsis_style),
+                    StyledSeg::plain(last, style),
+                ];
+                put_styled_segments(buf, self.x, self.y, self.inner_w, &segs, ellipsis_style);
+                self.y += 1;
+            }
+            return;
+        }
+        self.text_line(buf, "…", ellipsis_style);
+        let tail_start = lines.len() - (remaining - 1);
+        for line in &lines[tail_start..] {
+            self.text_line(buf, line, style);
+        }
+    }
+
     fn write_kv_prefix(&self, buf: &mut Buffer, active: bool, label: &str, theme: &PaletteTheme) {
         if active {
             put_str(buf, self.x, self.y, self.x + 2, "› ", theme.accent());
@@ -465,20 +495,14 @@ fn render_new_details(
             None => "LAUNCH FAILED".to_owned(),
         };
         cur.text_line(buf, &header, theme.alarm_header());
-        let remaining = usize::from(cur.bottom.saturating_sub(cur.y));
-        if remaining > 0 {
-            cur.wrapped(buf, &failure.detail, theme.body(), Some(remaining));
-        }
+        cur.wrapped_tail(buf, &failure.detail, theme.body(), theme.muted());
         return;
     }
 
     if let Some(needs) = needs_answer {
         cur.rule(buf, theme);
         cur.text_line(buf, "NEEDS AN ANSWER", theme.warn_header());
-        let remaining = usize::from(cur.bottom.saturating_sub(cur.y));
-        if remaining > 0 {
-            cur.wrapped(buf, &needs.detail, theme.body(), Some(remaining));
-        }
+        cur.wrapped_tail(buf, &needs.detail, theme.body(), theme.muted());
         return;
     }
 
