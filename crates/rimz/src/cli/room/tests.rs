@@ -358,9 +358,6 @@ fn trust_birth_prompt_offer_renders_only_present_summary_lines() {
         summary: SurfaceSummary {
             lsp_servers: vec!["ru\u{1b}]0;x\u{7}st: rust-analyzer".to_owned()],
             task_names: vec!["sync".to_owned()],
-            profiles: Vec::new(),
-            subagent_profiles: Vec::new(),
-            teams: Vec::new(),
             env_agents: vec!["claude".to_owned()],
             accounts: vec!["claude=work".to_owned()],
             definitions: Vec::new(),

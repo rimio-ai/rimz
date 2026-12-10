@@ -413,7 +413,6 @@ surface-budget = 32
 
 [[module]]
 path = "crates/rimz/src/trust.rs"
-upward-dependencies = ["agents"]
 surface-budget = 42
 
 [[module]]

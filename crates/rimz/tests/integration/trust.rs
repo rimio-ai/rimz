@@ -1080,7 +1080,7 @@ fn trust_rejects_project_layout_table_naming_what_replaced_it() {
 }
 
 #[test]
-fn trust_rejects_singular_append_prompt_key_with_plural_fix() {
+fn trust_status_loads_retired_toml_profile_rows_with_legacy_inner_keys() {
     let env = Env::new();
     env.write_config(
         &env.project_root,
@@ -1089,82 +1089,24 @@ fn trust_rejects_singular_append_prompt_key_with_plural_fix() {
     env.rimz()
         .args(["trust", "status"])
         .assert()
-        .failure()
-        .stderr(contains("append-system-prompt-files"));
+        .success()
+        .stdout(contains("untrusted"));
 }
 
 #[test]
 fn config_without_retired_prompt_field_keeps_legacy_surface_hash() {
     let config: rimz::trust::ProjectConfig =
         toml::from_str("[profiles.x]\nagent = \"claude\"\n").expect("config");
+    // Retired TOML profile rows left the executable surface, so a repo that
+    // carried rows re-keys once to the row-less hash.
     assert_eq!(
+        rimz::trust::executable_surface_hash(&config),
+        rimz::trust::executable_surface_hash(&rimz::trust::ProjectConfig::default()),
+    );
+    assert_ne!(
         rimz::trust::executable_surface_hash(&config),
         "sha256:74540a29de2af542ed3c03114b07a7e1f51189584dab6ed978f0fa2002ba407e"
     );
-}
-
-#[test]
-fn config_without_auto_compact_keeps_subagent_and_role_surface_hashes() {
-    for (text, expected) in [
-        (
-            "[subagents.profiles.x]\nagent = \"claude\"\n",
-            "sha256:2ee42e422e184752349f9fef76da2863f3ff33a07a6cb4cdeac53686556ac7fb",
-        ),
-        (
-            "[[agents.teams.review.roles]]\nrole = \"lead\"\nprofile = \"claude\"\n",
-            "sha256:72fa1fe5e5cc42bd321b442846148d0b1f16cf080e1e7a28b3d27fe16ac2b38c",
-        ),
-    ] {
-        let config: rimz::trust::ProjectConfig = toml::from_str(text).expect("config");
-        assert_eq!(rimz::trust::executable_surface_hash(&config), expected);
-    }
-}
-
-#[test]
-fn trust_hash_covers_subagent_profile_namespace_and_launch_fields() {
-    let cases = [
-        "[subagents.profiles.x]\nharness = \"claude\"\n",
-        "[subagents.profiles.x]\nharness = \"codex\"\n",
-        "[subagents.profiles.x]\nextends = \"base\"\n",
-        "[subagents.profiles.x]\nharness = \"claude\"\nmode = \"ask\"\n",
-        "[subagents.profiles.x]\nharness = \"claude\"\nmodel = \"opus\"\n",
-        "[subagents.profiles.x]\nharness = \"claude\"\nmodel = \"inherit\"\n",
-        "[subagents.profiles.x]\nmodel = \"inherit\"\n",
-        "[subagents.profiles.x]\nharness = \"claude\"\neffort = \"low\"\n",
-        "[subagents.profiles.x]\nharness = \"claude\"\nauto-compact = \"200k\"\n",
-        "[subagents.profiles.x]\nharness = \"claude\"\nsystem-prompt-file = \"prompts/x.md\"\n",
-        "[subagents.profiles.x]\nharness = \"claude\"\nappend-system-prompt-files = [\"prompts/a.md\"]\n",
-        "[subagents.profiles.x]\nharness = \"claude\"\nargs = \"--profile x\"\n",
-        "[subagents.profiles.y]\nharness = \"claude\"\n",
-    ];
-    let hashes = cases
-        .into_iter()
-        .map(|text| {
-            let config: rimz::trust::ProjectConfig = toml::from_str(text).expect("config");
-            rimz::trust::executable_surface_hash(&config)
-        })
-        .collect::<std::collections::HashSet<_>>();
-
-    assert_eq!(hashes.len(), cases.len());
-}
-
-#[test]
-fn trust_hash_covers_auto_compact_on_profiles_and_team_roles() {
-    for base in [
-        "[profiles.x]\nharness = \"claude\"\n",
-        "[subagents.profiles.x]\nharness = \"claude\"\n",
-        "[[agents.teams.review.roles]]\nrole = \"lead\"\nprofile = \"claude\"\n",
-    ] {
-        let hashes = ["", "auto-compact = \"200k\"\n", "auto-compact = \"300k\"\n"]
-            .into_iter()
-            .map(|field| {
-                let config: rimz::trust::ProjectConfig =
-                    toml::from_str(&format!("{base}{field}")).expect("config");
-                rimz::trust::executable_surface_hash(&config)
-            })
-            .collect::<std::collections::HashSet<_>>();
-        assert_eq!(hashes.len(), 3, "{base}");
-    }
 }
 
 #[test]

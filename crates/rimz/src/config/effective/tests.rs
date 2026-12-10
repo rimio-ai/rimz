@@ -1689,23 +1689,21 @@ fn project_lsp_policy_is_machine_only() {
 }
 
 #[test]
-fn project_prompt_fields_reject_inline_text() {
-    for declaration in [
-        "[profiles.planner]\nharness = 'claude'\nsystem-prompt-file = { origin = 'x', text = 'y' }",
-        "[profiles.planner]\nharness = 'claude'\nappend-system-prompt-files = [{ origin = 'x', text = 'y' }]",
-        "[agents.teams.review]\nappend-system-prompt-files = [{ origin = 'x', text = 'y' }]",
-        "[[agents.teams.review.roles]]\nrole = 'planner'\nprofile = 'claude'\nsystem-prompt-file = { origin = 'x', text = 'y' }",
-    ] {
-        assert!(
-            toml::from_str::<crate::trust::ProjectConfig>(declaration).is_err(),
-            "{declaration}"
-        );
-    }
+fn prompt_fields_reject_inline_text() {
     for field in [
         "system-prompt-file = { origin = 'x', text = 'y' }",
         "append-system-prompt-files = [{ origin = 'x', text = 'y' }]",
     ] {
         assert!(toml::from_str::<Profile>(&format!("agent = 'claude'\n{field}")).is_err());
+    }
+    for declaration in [
+        "append-system-prompt-files = [{ origin = 'x', text = 'y' }]",
+        "[[roles]]\nrole = 'planner'\nprofile = 'claude'\nsystem-prompt-file = { origin = 'x', text = 'y' }",
+    ] {
+        assert!(
+            toml::from_str::<Team>(declaration).is_err(),
+            "{declaration}"
+        );
     }
 }
 
