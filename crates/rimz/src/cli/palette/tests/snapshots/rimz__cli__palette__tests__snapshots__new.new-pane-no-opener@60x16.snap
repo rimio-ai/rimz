@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
 
 
 
- ✗ --new-pane needs the pane the palette was opened from, a…
+ ✗ --new-pane cannot split while a popup is open; run it in…
  $ rimz agents lau…tormer --new-pane  fix the flag to launch

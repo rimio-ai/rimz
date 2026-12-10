@@ -208,7 +208,7 @@ pub(super) struct PaletteArgs {
     /// Address this room rather than the current directory's room.
     #[arg(long)]
     session_name: Option<String>,
-    /// Opener pane whose card Commands targets and New uses for default checkout and --new-pane.
+    /// Opener pane whose card Commands targets and New uses for the default checkout.
     #[arg(long)]
     from_pane: Option<PaneId>,
     /// Open in a centred multiplexer popup.
@@ -415,7 +415,7 @@ fn spawn_launch_in_frame(
     state.begin_launch(summary);
     match std::env::current_exe()
         .map_err(|err| err.to_string())
-        .and_then(|program| RunningLaunch::spawn(&program, &ctx.workspace, state.opener(), args))
+        .and_then(|program| RunningLaunch::spawn(&program, &ctx.workspace, args))
     {
         Ok(running) => Some(running),
         Err(error) => {
@@ -563,7 +563,7 @@ fn run_terminal(
                     Effect::Launch => {
                         if state.launch_needs_answer().is_some() {
                             drop(guard.take());
-                            let outcome = run_launch_in_terminal(ctx, state.opener(), &action.args);
+                            let outcome = run_launch_in_terminal(ctx, &action.args);
                             record_last_launch_if_succeeded(&last_launch, &action.args, &outcome);
                             state.finish_launch(outcome);
                             if state.closed {
@@ -776,15 +776,6 @@ fn format_rimz_command(args: &[String]) -> String {
     line
 }
 
-fn draft_has_new_pane(args: &[String]) -> bool {
-    let cmd = format_rimz_command(args);
-    matches!(
-        crate::cli::agents_cmd::draft::LaunchDraft::parse(&cmd),
-        crate::cli::agents_cmd::draft::DraftParse::Ready(draft)
-            if draft.slots().placement == Some(rimz::launcher::placement::Placement::NewPane)
-    )
-}
-
 struct RepeatLaunch {
     query: String,
     args: Vec<String>,
@@ -876,10 +867,9 @@ impl RunningLaunch {
     fn spawn(
         program: &Path,
         workspace: &ResolvedWorkspace,
-        opener: Option<&PaneId>,
         args: Vec<String>,
     ) -> std::result::Result<Self, String> {
-        let command = launch_command(program, workspace, opener, &args);
+        let command = launch_command(program, workspace, &args);
         Self::spawn_command(command, args)
     }
 
@@ -923,14 +913,10 @@ impl RunningLaunch {
     }
 }
 
-fn run_launch_in_terminal(
-    ctx: &Ctx,
-    opener: Option<&PaneId>,
-    args: &[String],
-) -> LaunchChildOutcome {
+fn run_launch_in_terminal(ctx: &Ctx, args: &[String]) -> LaunchChildOutcome {
     match std::env::current_exe() {
         Ok(program) => {
-            let command = launch_command(&program, &ctx.workspace, opener, args);
+            let command = launch_command(&program, &ctx.workspace, args);
             run_launch_in_terminal_command(command, io::stderr())
         }
         Err(error) => LaunchChildOutcome::SpawnError(error.to_string()),
@@ -985,36 +971,15 @@ fn run_launch_in_terminal_command(
     }
 }
 
-/// Builds the launch child with workspace pin and palette-origin mark, stripping both pane
-/// variables except when the draft explicitly carries `--new-pane` and an opener pane is known.
-fn launch_command(
-    program: &Path,
-    workspace: &ResolvedWorkspace,
-    opener: Option<&PaneId>,
-    args: &[String],
-) -> Command {
+/// Builds the launch child with workspace pin and palette-origin mark, always stripping both
+/// multiplexer pane variables so popup launches open a new tab instead of trying to split or
+/// replace the popup.
+fn launch_command(program: &Path, workspace: &ResolvedWorkspace, args: &[String]) -> Command {
     let mut command = child_command(program, workspace, args);
     command
         .env_remove("TMUX_PANE")
         .env_remove("ZELLIJ_PANE_ID")
         .env(rimz::launch_history::PALETTE_LAUNCH_ENV, "1");
-    if draft_has_new_pane(args)
-        && let Some(pane) = opener
-    {
-        match pane.mux() {
-            MuxName::Tmux => {
-                command.env("TMUX_PANE", pane.raw());
-            }
-            MuxName::Zellij => {
-                if let Ok(zellij_pane) =
-                    rimz::mux::zellij::pane_topology::ZellijPaneId::try_from(pane)
-                    && let Some(id) = zellij_pane.terminal_id()
-                {
-                    command.env("ZELLIJ_PANE_ID", id.to_string());
-                }
-            }
-        }
-    }
     command
 }
 

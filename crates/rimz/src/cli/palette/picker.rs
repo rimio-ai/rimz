@@ -123,10 +123,7 @@ pub(super) enum PickerChoice {
     WhereCwd(PathBuf),
     WhereNewUnnamed,
     WhereNewNamed(String),
-    Open {
-        placement: Option<Placement>,
-        bg: bool,
-    },
+    Open { bg: bool },
     Mode(Option<PermissionMode>),
     Fast(Option<bool>),
 }
@@ -237,8 +234,6 @@ pub(super) struct PickerContext<'a> {
     pub(super) selected_row: &'a SelectedNewRow<'a>,
     pub(super) summary: &'a DraftSummary,
     pub(super) opener_place: &'a PlaceOption,
-    pub(super) opener_known: bool,
-    pub(super) opener_label: Option<&'a str>,
     pub(super) cards: &'a [Candidate],
 }
 
@@ -1154,47 +1149,14 @@ fn build_where_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
 }
 
 fn build_open_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) -> PickerView {
-    let pane_target = match ctx.opener_label {
-        Some(handle) if !handle.is_empty() => format!("pane beside {handle}"),
-        _ => "pane beside the opener".to_owned(),
-    };
-
-    let mut items = vec![
+    let items = [
+        (PickerChoice::Open { bg: false }, "new tab", "default"),
         (
-            PickerChoice::Open {
-                placement: None,
-                bg: false,
-            },
-            "new tab".to_owned(),
-            "default".to_owned(),
-        ),
-        (
-            PickerChoice::Open {
-                placement: None,
-                bg: true,
-            },
-            "new tab, stay here".to_owned(),
-            "--bg".to_owned(),
+            PickerChoice::Open { bg: true },
+            "new tab, stay here",
+            "--bg",
         ),
     ];
-    if ctx.opener_known {
-        items.push((
-            PickerChoice::Open {
-                placement: Some(Placement::NewPane),
-                bg: false,
-            },
-            pane_target.clone(),
-            "--new-pane".to_owned(),
-        ));
-        items.push((
-            PickerChoice::Open {
-                placement: Some(Placement::NewPane),
-                bg: true,
-            },
-            format!("{pane_target}, stay here"),
-            "--new-pane --bg".to_owned(),
-        ));
-    }
 
     let current_is_pane = ctx.summary.placement == Some(Placement::NewPane);
     let current_bg = ctx.summary.bg;
@@ -1210,7 +1172,7 @@ fn build_open_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) 
     for (choice, label, right) in items {
         let (label_indices, right_indices) = if filter.is_empty() {
             (Vec::new(), Vec::new())
-        } else if let Some(m) = score_option(filter, &label, &right) {
+        } else if let Some(m) = score_option(filter, label, right) {
             match m.field {
                 OptionField::Label => (m.matched.indices, Vec::new()),
                 OptionField::Detail => (Vec::new(), m.matched.indices),
@@ -1219,13 +1181,8 @@ fn build_open_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) 
             continue;
         };
         let idx = choices.len();
-        let checked = match &choice {
-            PickerChoice::Open { placement, bg } => {
-                (placement.as_ref() == Some(&Placement::NewPane)) == current_is_pane
-                    && *bg == current_bg
-            }
-            _ => false,
-        };
+        let checked =
+            matches!(&choice, PickerChoice::Open { bg } if !current_is_pane && *bg == current_bg);
         if checked && checked_index.is_none() {
             checked_index = Some(idx);
         }
@@ -1233,17 +1190,17 @@ fn build_open_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) 
         rows.push(PickerDisplayRow::Option {
             selectable_idx: idx,
             checked,
-            label,
+            label: label.to_owned(),
             label_indices,
             label_warn: false,
-            right,
+            right: right.to_owned(),
             right_indices,
         });
     }
 
-    if !ctx.opener_known && (filter.is_empty() || fuzzy_match(filter, "pane").is_some()) {
+    if filter.is_empty() || fuzzy_match(filter, "pane").is_some() {
         rows.push(PickerDisplayRow::Info(
-            "no pane offered: the palette does not know its opener".to_owned(),
+            "no pane offered: cannot split while a popup is open".to_owned(),
         ));
     }
 
@@ -1524,13 +1481,9 @@ pub(super) fn apply_choice_to_query(
                 notices.push(format!("--cwd replaced by {flag}"));
             }
         }
-        PickerChoice::Open { placement, bg } => {
-            let placement_flag = match placement {
-                Some(Placement::NewPane) => Some("--new-pane"),
-                _ => None,
-            };
+        PickerChoice::Open { bg } => {
             let bg_flag = bg.then_some("--bg");
-            raw = set_flag(&raw, Slot::Placement, placement_flag);
+            raw = set_flag(&raw, Slot::Placement, None);
             raw = set_flag(&raw, Slot::Background, bg_flag);
         }
         PickerChoice::Mode(mode) => {

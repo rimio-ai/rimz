@@ -1087,12 +1087,7 @@ fn launch_command_pins_workspace_marks_palette_origin_and_strips_pane_vars() {
         mux_hint: None,
     };
     let args = ["agents".to_owned(), "launch".to_owned(), "coder".to_owned()];
-    let command = launch_command(
-        std::path::Path::new("/bin/rimz"),
-        &workspace,
-        Some(&pane(3)),
-        &args,
-    );
+    let command = launch_command(std::path::Path::new("/bin/rimz"), &workspace, &args);
     let envs = command
         .get_envs()
         .collect::<std::collections::BTreeMap<_, _>>();
@@ -3666,18 +3661,25 @@ fn new_draft_pending_and_errors_block_enter_with_muted_footer_and_hints() {
         );
     }
 
-    // `--new-pane` with unknown opener -> alarm notice, muted footer, `fix the flag to launch`.
-    let mut no_opener = make_state(None);
-    no_opener.set_query("+brain --new-pane".to_owned());
-    let pane_notice = no_opener.active_notice().expect("no-opener notice");
-    assert_eq!(pane_notice.tone, NoticeTone::Alarm);
-    assert_eq!(
-        pane_notice.text,
-        "--new-pane needs the pane the palette was opened from, and it does not know it here; drop it to open a new tab"
-    );
-    assert!(no_opener.selected_action().is_none());
-    assert!(!no_opener.footer_command().1);
-    assert!(footer_row(&mut no_opener, 100, 30).contains("fix the flag to launch"));
+    // `--new-pane` is unavailable from a popup whether or not the opener is known -> alarm notice,
+    // muted footer, `fix the flag to launch`.
+    for opener in [Some(pane(2)), None] {
+        let mut pane_state = make_state(opener.clone());
+        pane_state.set_query("+brain --new-pane".to_owned());
+        let pane_notice = pane_state.active_notice().expect("new-pane notice");
+        assert_eq!(pane_notice.tone, NoticeTone::Alarm, "{opener:?}");
+        assert_eq!(
+            pane_notice.text,
+            "--new-pane cannot split while a popup is open; run it in a shell or drop it for a new tab",
+            "{opener:?}"
+        );
+        assert!(pane_state.selected_action().is_none(), "{opener:?}");
+        assert!(!pane_state.footer_command().1, "{opener:?}");
+        assert!(
+            footer_row(&mut pane_state, 100, 30).contains("fix the flag to launch"),
+            "{opener:?}"
+        );
+    }
 }
 
 #[test]
@@ -4456,7 +4458,7 @@ fn repeat_drops_agent_name_and_named_from_trunk_while_preserving_other_flags() {
 }
 
 #[test]
-fn launch_command_sets_opener_pane_id_only_for_new_pane() {
+fn launch_command_strips_pane_vars_even_for_new_pane() {
     let workspace = ResolvedWorkspace {
         workspace_id: rimz::ids::WorkspaceId::from_project_root(std::path::Path::new("/project")),
         project_root: PathBuf::from("/project"),
@@ -4467,83 +4469,33 @@ fn launch_command_sets_opener_pane_id_only_for_new_pane() {
         session_name: "room".to_owned(),
         mux_hint: None,
     };
-    let tmux_opener = PaneId::from_parts(rimz::MuxName::Tmux, "%3");
-    let zellij_opener = PaneId::from_parts(rimz::MuxName::Zellij, "terminal_7");
-    let envs_of = |opener: Option<&PaneId>, args: &[&str]| {
+    let envs_of = |args: &[&str]| {
         let owned: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
-        let cmd = launch_command(
-            std::path::Path::new("/bin/rimz"),
-            &workspace,
-            opener,
-            &owned,
-        );
+        let cmd = launch_command(std::path::Path::new("/bin/rimz"), &workspace, &owned);
         cmd.get_envs()
             .map(|(k, v)| (k.to_os_string(), v.map(std::ffi::OsStr::to_os_string)))
             .collect::<std::collections::BTreeMap<_, _>>()
     };
 
-    // Normal launch, `--prompt=--new-pane`, and `-- --new-pane` strip both pane vars even when
-    // opener is known.
-    for opener in [Some(&tmux_opener), Some(&zellij_opener), None] {
-        for args in [
-            &["agents", "launch", "coder"][..],
-            &["agents", "launch", "coder", "--new-tab"],
-            &["agents", "launch", "coder", "--prompt=--new-pane"],
-            &["agents", "launch", "coder", "--", "--new-pane"],
-        ] {
-            let envs = envs_of(opener, args);
-            assert_eq!(
-                envs.get(std::ffi::OsStr::new("TMUX_PANE")),
-                Some(&None),
-                "{opener:?} {args:?}"
-            );
-            assert_eq!(
-                envs.get(std::ffi::OsStr::new("ZELLIJ_PANE_ID")),
-                Some(&None),
-                "{opener:?} {args:?}"
-            );
-        }
+    for args in [
+        &["agents", "launch", "coder"][..],
+        &["agents", "launch", "coder", "--new-tab"],
+        &["agents", "launch", "coder", "--new-pane"],
+        &["agents", "launch", "coder", "--prompt=--new-pane"],
+        &["agents", "launch", "coder", "--", "--new-pane"],
+    ] {
+        let envs = envs_of(args);
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("TMUX_PANE")),
+            Some(&None),
+            "{args:?}"
+        );
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("ZELLIJ_PANE_ID")),
+            Some(&None),
+            "{args:?}"
+        );
     }
-
-    // `--new-pane` with tmux opener sets `TMUX_PANE=%3` and strips `ZELLIJ_PANE_ID`.
-    let tmux_envs = envs_of(
-        Some(&tmux_opener),
-        &["agents", "launch", "coder", "--new-pane"],
-    );
-    assert_eq!(
-        tmux_envs.get(std::ffi::OsStr::new("TMUX_PANE")),
-        Some(&Some(std::ffi::OsString::from("%3")))
-    );
-    assert_eq!(
-        tmux_envs.get(std::ffi::OsStr::new("ZELLIJ_PANE_ID")),
-        Some(&None)
-    );
-
-    // `--new-pane` with Zellij opener sets bare terminal id `ZELLIJ_PANE_ID=7` and strips
-    // `TMUX_PANE`.
-    let zellij_envs = envs_of(
-        Some(&zellij_opener),
-        &["agents", "launch", "coder", "--new-pane"],
-    );
-    assert_eq!(
-        zellij_envs.get(std::ffi::OsStr::new("ZELLIJ_PANE_ID")),
-        Some(&Some(std::ffi::OsString::from("7")))
-    );
-    assert_eq!(
-        zellij_envs.get(std::ffi::OsStr::new("TMUX_PANE")),
-        Some(&None)
-    );
-
-    // `--new-pane` with unknown opener strips both.
-    let unknown_envs = envs_of(None, &["agents", "launch", "coder", "--new-pane"]);
-    assert_eq!(
-        unknown_envs.get(std::ffi::OsStr::new("TMUX_PANE")),
-        Some(&None)
-    );
-    assert_eq!(
-        unknown_envs.get(std::ffi::OsStr::new("ZELLIJ_PANE_ID")),
-        Some(&None)
-    );
 }
 
 #[cfg(unix)]
@@ -5214,7 +5166,7 @@ fn rule_6_1_3_picks_write_and_remove_flags_preserving_every_other_byte() {
     assert_eq!(no_model.query, "+antigravity");
 
     // 6. Where, Open, Mode, Fast, Name, and positional Prompt replacement.
-    let mut full = picker_test_state(opener, FoldedHistory::default());
+    let mut full = picker_test_state(opener.clone(), FoldedHistory::default());
     press_text(&mut full, "brain 'old prompt'");
     // Model -> Effort -> Where: pick engine-dedup.
     full.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
@@ -5222,9 +5174,7 @@ fn rule_6_1_3_picks_write_and_remove_flags_preserving_every_other_byte() {
     full.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     press_text(&mut full, "engine-dedup");
     full.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // take where -> Open
-    // Open: pick pane beside @level-kernel, stay here (index 3).
-    full.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
-    full.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    // Open: pick new tab, stay here (index 1, `--bg`).
     full.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
     full.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // take open -> Mode
     // Mode: pick yolo.
@@ -5246,7 +5196,7 @@ fn rule_6_1_3_picks_write_and_remove_flags_preserving_every_other_byte() {
         args.windows(2).any(|w| w == ["-w", "engine-dedup"]),
         "{args:?}"
     );
-    assert!(args.iter().any(|a| a == "--new-pane"), "{args:?}");
+    assert!(!args.iter().any(|a| a == "--new-pane"), "{args:?}");
     assert!(args.iter().any(|a| a == "--bg"), "{args:?}");
     assert!(args.iter().any(|a| a == "--yolo"), "{args:?}");
     assert!(args.iter().any(|a| a == "--fast"), "{args:?}");
@@ -5260,6 +5210,17 @@ fn rule_6_1_3_picks_write_and_remove_flags_preserving_every_other_byte() {
         "positional prompt must be replaced: {}",
         full.query
     );
+
+    // 7. Picking `new tab` from a typed `--new-pane` clears the refused flag.
+    let mut clear_pane = picker_test_state(opener, FoldedHistory::default());
+    press_text(&mut clear_pane, "brain --new-pane");
+    assert!(clear_pane.selected_action().is_none());
+    for _ in 0..4 {
+        clear_pane.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    }
+    clear_pane.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(clear_pane.query, "+brain");
+    assert!(clear_pane.selected_action().is_some());
 }
 
 #[test]
@@ -5419,9 +5380,9 @@ fn where_picker_uses_published_snapshot_counts_exact_match_and_worktree_validato
 }
 
 #[test]
-fn name_field_reuses_launcher_validator_and_open_picker_respects_opener() {
+fn name_field_reuses_launcher_validator_and_open_picker_omits_pane_rows() {
     let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
-    let mut state = picker_test_state(opener, FoldedHistory::default());
+    let mut state = picker_test_state(opener.clone(), FoldedHistory::default());
     type_text(&mut state, "brain");
     // Prompt <- Shift-Tab, Name <- Shift-Tab.
     state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
@@ -5452,20 +5413,34 @@ fn name_field_reuses_launcher_validator_and_open_picker_respects_opener() {
     assert_eq!(state.input_mode, InputMode::Navigating);
     assert_eq!(state.query, "+brain -n 'brainstorm neon'");
 
-    // Open picker without opener hides pane rows and shows muted explanation.
-    let mut no_opener = picker_test_state(None, FoldedHistory::default());
-    type_text(&mut no_opener, "brain");
-    for _ in 0..4 {
-        no_opener.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    // Open picker omits pane rows and shows muted explanation whether or not the opener is known.
+    for case_opener in [opener, None] {
+        let mut open_state = picker_test_state(case_opener.clone(), FoldedHistory::default());
+        type_text(&mut open_state, "brain");
+        for _ in 0..4 {
+            open_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+        }
+        let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(
+            &mut open_state,
+            60,
+            16,
+            true,
+        ));
+        assert!(
+            rendered.contains("no pane offered: cannot split while a popup is open"),
+            "{case_opener:?}:\n{rendered}"
+        );
+        assert!(
+            !rendered.contains("--new-pane"),
+            "pane rows must not appear ({case_opener:?}):\n{rendered}"
+        );
+        assert!(
+            input_row(&mut open_state, 60, 16)
+                .trim_end()
+                .ends_with(" 2"),
+            "{case_opener:?}"
+        );
     }
-    let rendered =
-        fixtures::buffer_text(&fixtures::render_state_buffer(&mut no_opener, 60, 16, true));
-    assert!(rendered.contains("no pane offered: the palette does not know its opener"));
-    assert!(
-        !rendered.contains("--new-pane"),
-        "pane rows must not appear without opener:\n{rendered}"
-    );
-    assert!(input_row(&mut no_opener, 60, 16).trim_end().ends_with(" 2"));
 }
 
 #[test]

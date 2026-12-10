@@ -26,7 +26,8 @@ use super::launch::{
 use super::model::{Action, Effect, FooterCommand, PaletteState, SelectedNewRow};
 use super::picker::FormField;
 
-const NEW_PANE_NO_OPENER: &str = "--new-pane needs the pane the palette was opened from, and it does not know it here; drop it to open a new tab";
+const NEW_PANE_UNAVAILABLE: &str =
+    "--new-pane cannot split while a popup is open; run it in a shell or drop it for a new tab";
 
 /// Injectable parser hook (`LaunchDraft::parse` in production; a counting double in tests).
 pub(super) type DraftParser = Arc<dyn Fn(&str) -> DraftParse + Send + Sync>;
@@ -562,8 +563,6 @@ pub(super) struct ResolveInput<'a> {
     pub(super) setup: &'a LaunchSetup,
     pub(super) selected: &'a SelectedNewRow<'a>,
     pub(super) opener_place: &'a PlaceOption,
-    pub(super) opener_known: bool,
-    pub(super) opener_label: Option<&'a str>,
     pub(super) rest: &'a str,
     pub(super) preview_cache: &'a HashMap<String, PreviewOutcome>,
     pub(super) parser: Option<&'a DraftParser>,
@@ -959,9 +958,9 @@ fn validate_blocking(input: &ResolveInput<'_>, fields: &ResolvedFields) -> Optio
         }
     }
 
-    if fields.placement == Some(Placement::NewPane) && !input.opener_known {
+    if fields.placement == Some(Placement::NewPane) {
         return Some(DraftBlock::Error {
-            notice: NEW_PANE_NO_OPENER.to_owned(),
+            notice: NEW_PANE_UNAVAILABLE.to_owned(),
             hint: "fix the flag to launch",
         });
     }
@@ -1262,15 +1261,11 @@ fn project_form_and_strip(
     );
 
     // --- 4. Open ---
-    let pane_label = match input.opener_label {
-        Some(handle) if !handle.is_empty() => format!("pane beside {handle}"),
-        _ => "pane beside the opener".to_owned(),
-    };
     let (open_text, open_is_default) = match (fields.placement, fields.bg) {
         (None | Some(Placement::NewTab), false) => ("new tab".to_owned(), true),
         (None | Some(Placement::NewTab), true) => ("new tab, stay here".to_owned(), false),
-        (Some(Placement::NewPane), false) => (pane_label, false),
-        (Some(Placement::NewPane), true) => (format!("{pane_label}, stay here"), false),
+        (Some(Placement::NewPane), false) => ("new pane".to_owned(), false),
+        (Some(Placement::NewPane), true) => ("new pane, stay here".to_owned(), false),
         (Some(Placement::SamePane), _) => ("same pane".to_owned(), false),
     };
     let open_mark = (!open_is_default).then(|| "← new tab".to_owned());

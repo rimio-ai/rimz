@@ -3,13 +3,13 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
   Agents  [+ New]  > Commands                                                             rimz-7552
- + brain › open: █                                                                                4
+ + brain › open: █                                                                                2
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  OPEN                                                     │ brainstormer · claude
  ✓ new tab                                       default  │ Talks a fuzzy problem, hunch, or
 ▶  new tab, stay here                               --bg  │ direction through with the user,
-   pane beside @level-kernel                  --new-pane  │ arguing its own view, until they can
-   pane beside @level-kernel, stay here  --new-pane --bg  │ say what they want and what to do next.
+   no pane offered: cannot split while a popup is open    │ arguing its own view, until they can
+                                                          │ say what they want and what to do next.
                                                           │ For a question not yet a defined…
                                                           │ ───────────────────────────────────────
                                                           │   model   opus
