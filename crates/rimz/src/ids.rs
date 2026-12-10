@@ -979,7 +979,7 @@ impl FromStr for MessageToken {
 /// `ask_<16 base32hex chars>` has the same compact, time-sortable shape as a
 /// [`MessageId`]. It is minted when hook ingestion observes a blocking prompt
 /// and remains attached to that prompt until the lifecycle reducer clears it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AskId(String);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

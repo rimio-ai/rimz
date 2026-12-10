@@ -1114,8 +1114,7 @@ enum AgentsSubcmd {
     /// Hidden helper that interrupts a mid-turn stalled agent once per turn.
     #[command(hide = true)]
     StallInterrupt(HelperRequestArgs<rimz::harness::stall_interrupt::StallInterruptRequest>),
-    /// Hidden helper that holds a seen `auto-approve` permission ask for the user or
-    /// presses once-allow on a due one.
+    /// Hidden helper that presses once-allow on a due `auto-approve` permission ask.
     #[command(hide = true)]
     AutoApprove(HelperRequestArgs<rimz::harness::auto_approve::AutoApproveRequest>),
     /// Hidden helper that tells a parent its child went silent past the stall window.
