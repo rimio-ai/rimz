@@ -3263,6 +3263,10 @@ fn invalid_chain_targets_and_cycles_are_diagnosed() {
             "runs on 'claude' but model 'astra' runs on 'codex'",
         ),
         (
+            "harness: codex\nmodel: opus[1m]\ntools: []",
+            "runs on 'codex' but model 'opus[1m]' runs on 'claude'",
+        ),
+        (
             "model: astra",
             "lists neither `capabilities` nor `tools`, which codex needs; write one",
         ),
@@ -3273,6 +3277,40 @@ fn invalid_chain_targets_and_cycles_are_diagnosed() {
     definition(root.path(), "agents/probe.md", "extends: other", "");
     definition(root.path(), "agents/other.md", "extends: probe", "");
     error(root.path(), "other -> probe -> other");
+}
+
+#[test]
+fn bracketed_model_infers_provider_and_tier_hint() {
+    let root = fixture();
+    definition(
+        root.path(),
+        "agents/wide.md",
+        "model: opus[1m]\ntools: [Read]",
+        "",
+    );
+    let loaded = clean(root.path());
+    let profile = &loaded.agent_profiles.0["wide"];
+    assert_eq!(profile.agent, "claude");
+    assert_eq!(profile.model.as_deref(), Some("opus[1m]"));
+
+    let tiers: crate::config::tiers::TierConfig =
+        toml::from_str("senior = ['opus[1m]', 'astra']").unwrap();
+    definition(root.path(), "agents/wide.md", "model: opus[1m]", "");
+    let failed = load(
+        root.path(),
+        SkillCheck::Skip,
+        &CommandsConfig::default(),
+        &root.path().join("config.toml"),
+        &tiers,
+        Some(crate::config::AutoCompactDefault::BuiltIn),
+    );
+    assert_eq!(failed.errors.len(), 1, "{:?}", failed.errors);
+    let msg = &failed.errors[0].message;
+    assert!(msg.contains("which claude needs"), "{msg}");
+    assert!(
+        msg.contains("use `tier: senior` to allow another model or family"),
+        "{msg}"
+    );
 }
 
 #[test]
@@ -7831,6 +7869,15 @@ fn build_idempotence_ancestors_no_disk_read_equality_and_errors() {
                 .expect("definition-backed row")
                 .build(Some(codex_rt), "codex", Some("opus")),
             "runs on 'codex' but model 'opus' runs on 'claude'",
+        ),
+        (
+            "bracketed model incompatible with harness",
+            loaded.agent_profiles.0["parent"]
+                .definition
+                .as_ref()
+                .expect("definition-backed row")
+                .build(Some(codex_rt), "codex", Some("opus[1m]")),
+            "runs on 'codex' but model 'opus[1m]' runs on 'claude'",
         ),
     ] {
         let err = call.expect_err(label);

@@ -155,17 +155,28 @@ fn definitions(kind: &str) -> DefinitionSpec {
     spec_by_kind(kind).map_or(DefinitionSpec::EMPTY, |spec| spec.launch.definitions)
 }
 
+/// Split a trailing `[qualifier]` suffix off a model spelling (e.g. `opus[1m]` -> `("opus",
+/// "1m")`).
+pub(super) fn split_variant(spelling: &str) -> Option<(&str, &str)> {
+    let trimmed = spelling.strip_suffix(']')?;
+    let (base, qualifier) = trimmed.rsplit_once('[')?;
+    (!base.is_empty() && !qualifier.is_empty()).then_some((base, qualifier))
+}
+
 pub fn definition_model_kind(model: &str) -> Option<&'static str> {
-    all_definitions()
-        .find(|definition| {
+    let exact = |name: &str| {
+        all_definitions().find(|definition| {
             definition
                 .spec()
                 .launch
                 .definitions
                 .models
                 .iter()
-                .any(|entry| entry.name == model || entry.id == model)
+                .any(|entry| entry.name == name || entry.id == name)
         })
+    };
+    exact(model)
+        .or_else(|| split_variant(model).and_then(|(base, _)| exact(base)))
         .or_else(|| {
             all_definitions().find(|definition| {
                 definition

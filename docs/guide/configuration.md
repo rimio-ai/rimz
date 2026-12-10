@@ -760,7 +760,7 @@ junior = ["sol", "sonnet"]
 intern = ["luna", "haiku"]
 ```
 
-List order is preference. A written tier replaces that tier's whole list; `[]` empties it, and unwritten tiers retain their defaults. Entries may name any model. Claude, Codex, and Antigravity skip models with no known native family; Pi and OpenCode can try them, and an unknown model is refused at launch. Each entry may belong to only one tier; an alias and a full model ID are distinct entries. Aliases resolve at launch through [model alias pins and the account catalog](#model-aliases). Old per-family tables are refused with the replacement list syntax; effort belongs in definitions, not the table.
+List order is preference. A written tier replaces that tier's whole list; `[]` empties it, and unwritten tiers retain their defaults. Entries may name any model. Claude, Codex, and Antigravity skip models with no known native family; Pi and OpenCode can try them, and an unknown model is refused at launch. Each entry may belong to only one tier; an alias, a full model ID, and a trailing `[...]` variant spelling (such as `opus[1m]`, whose native family is inferred from its base) are distinct entries. Aliases resolve at launch through [model alias pins and the account catalog](#model-aliases). Old per-family tables are refused with the replacement list syntax; effort belongs in definitions, not the table.
 
 In an agent or subagent Markdown definition, replace `model:` with `tier:`. On Claude or Codex, an optional `harness:` prefers a family rather than pinning it:
 

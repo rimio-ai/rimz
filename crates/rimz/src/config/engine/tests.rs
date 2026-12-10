@@ -217,6 +217,19 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
             "codex/-/astra/-",
         ),
         (
+            "file: another provider's bracketed model moves the kind",
+            world().run(|t, p| {
+                file(
+                    &lines("antigravity", Some("opus[1m]")),
+                    None,
+                    &prefer(None),
+                    t,
+                    p,
+                )
+            }),
+            "claude/-/opus[1m]/-",
+        ),
+        (
             "file: a model client keeps any model and its variant",
             world().run(|t, p| {
                 let lines = Lines {
@@ -472,6 +485,17 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
                 launch(&req, t, p)
             }),
             "codex/-/astra/-",
+        ),
+        (
+            "launch: a role's bracketed model moves L to the base's provider",
+            world().run(|t, p| {
+                let req = Launch {
+                    role: Some("opus[1m]"),
+                    ..launch_of(def("rev", "antigravity", Some("neon"), None), None)
+                };
+                launch(&req, t, p)
+            }),
+            "claude/-/opus[1m]/-",
         ),
         (
             "launch: a role's model yields to --model",
@@ -972,6 +996,17 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
                 )
             }),
             "claude/-/base/-",
+        ),
+        (
+            "resume: L's bracketed model owned by the session's kind survives the switch",
+            world().run(|t, p| {
+                resume(
+                    &resume_of("claude", def("rev", "pi", Some("opus[1m]"), None)),
+                    t,
+                    p,
+                )
+            }),
+            "claude/-/opus[1m]/-",
         ),
         (
             "resume: a failed build on the session's own kind stays typed",
@@ -1519,6 +1554,20 @@ fn fresh_harness_without_model_refuses_with_structured_facts_and_tool_wording() 
              plan.",
         ),
         (
+            "subagent profile with bracketed provider model",
+            run(Launch {
+                target_kind: SubagentProfile,
+                ..launch_of(
+                    def("advisor", "claude", Some("opus[1m]"), None),
+                    Some(rt("codex")),
+                )
+            }),
+            "Harness: Subagent profile `advisor` runs `opus[1m]`, a Claude model; `harness` alone \
+             does not change the model. Pass the `model` you want; it moves `advisor` to that \
+             model's provider. Add `harness` only to run that model through another provider's \
+             plan.",
+        ),
+        (
             "subagent profile with unowned custom model",
             run(Launch {
                 target_kind: SubagentProfile,
@@ -1659,6 +1708,15 @@ fn fresh_harness_without_model_refuses_with_structured_facts_and_tool_wording() 
             }),
             "Harness: `neon` is an Antigravity model, and harness `claude` cannot run it; pass a \
              Claude `model` or drop `harness`.",
+        ),
+        (
+            "explicit incompatible bracketed model",
+            run(Launch {
+                model: Some("opus[1m]"),
+                ..launch_of(def("advisor", "claude", None, None), Some(rt("codex")))
+            }),
+            "Harness: `opus[1m]` is a Claude model, and harness `codex` cannot run it; pass a \
+             Codex `model` or drop `harness`.",
         ),
         (
             "no-model harness pin alone (droid)",

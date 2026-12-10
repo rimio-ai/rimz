@@ -920,6 +920,16 @@ fn fast_support_and_provider_switch_follow_adapter_rules() {
         ModelCatalog::switches_provider(antigravity, "opus"),
         Some("claude")
     );
+    assert_eq!(
+        ModelCatalog::switches_provider(antigravity, "opus[1m]"),
+        Some("claude")
+    );
+    assert_eq!(ModelCatalog::switches_provider(claude, "opus[1m]"), None);
+    assert_eq!(ModelCatalog::switches_provider(pi, "opus[1m]"), None);
+    assert_eq!(
+        ModelCatalog::switches_provider(antigravity, "claude-sonnet-4-6[1m]"),
+        None
+    );
 }
 
 #[test]
@@ -964,6 +974,10 @@ fn describe_covers_unlisted_spellings_and_unlisted_variants() {
     assert_eq!(claude_id.effort.levels, usual());
     assert!(claude_id.fast);
     assert_eq!(claude_id.source, ModelSource::Unlisted);
+
+    let claude_id_variant = catalog.describe("claude-sonnet-4-6[1m]");
+    assert_eq!(claude_id_variant.provider.as_deref(), Some("claude"));
+    assert_eq!(claude_id_variant.source, ModelSource::Unlisted);
 
     let gemini_id = catalog.describe("gemini-4-future");
     assert_eq!(gemini_id.id, None);

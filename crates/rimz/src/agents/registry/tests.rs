@@ -1210,6 +1210,11 @@ fn runtime_runs_model_matches_provider_and_keeps_model_rules() {
         ("antigravity", "neon", true),
         ("antigravity", "claude-sonnet-4-6", true),
         ("antigravity", "gpt-5", false),
+        ("claude", "opus[1m]", true),
+        ("codex", "opus[1m]", false),
+        ("pi", "opus[1m]", true),
+        ("antigravity", "opus[1m]", false),
+        ("antigravity", "claude-sonnet-4-6[1m]", true),
     ];
     let actual: Vec<_> = cases
         .iter()
@@ -1239,6 +1244,10 @@ fn runtime_runs_tier_model_skips_unowned_on_single_provider_harnesses() {
         ("antigravity", "claude-sonnet-4-6", true),
         ("antigravity", "gpt-5", false),
         ("antigravity", "deepseek-v4.1-flash", false),
+        ("claude", "opus[1m]", true),
+        ("codex", "opus[1m]", false),
+        ("pi", "opus[1m]", true),
+        ("antigravity", "opus[1m]", false),
     ];
     let actual: Vec<_> = cases
         .iter()

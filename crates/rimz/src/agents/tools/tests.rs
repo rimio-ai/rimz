@@ -386,7 +386,7 @@ fn tool_vocabulary_and_support() {
 
 #[test]
 fn model_catalog_and_defaults() {
-    for (model, kind) in [
+    let kind_cases = [
         ("fable", Some("claude")),
         ("gpt-6-astra", Some("codex")),
         ("astra", Some("codex")),
@@ -400,9 +400,27 @@ fn model_catalog_and_defaults() {
         ("gemini-4-hydrogen-high", Some("antigravity")),
         ("gemini-x", Some("antigravity")),
         ("gemini-pro-orchestrator-neon", Some("antigravity")),
-    ] {
-        assert_eq!(definition_model_kind(model), kind, "{model}");
-    }
+        ("opus[1m]", Some("claude")),
+        ("fable[1m]", Some("claude")),
+        ("sonnet[1m]", Some("claude")),
+        ("claude-opus-4-8[1m]", Some("claude")),
+        ("claude-sonnet-4-6[1m]", Some("claude")),
+        ("astra[fast]", Some("codex")),
+        ("gpt-6-astra[fast]", Some("codex")),
+        ("neon[fast]", Some("antigravity")),
+        ("gemini-4-neon[fast]", Some("antigravity")),
+        ("opus[]", None),
+        ("[1m]", None),
+        ("opus[1m", None),
+        ("opus[1m]extra", None),
+        ("opus[1m][2m]", None),
+        ("custom[1m]", None),
+    ];
+    let actual_kinds: Vec<_> = kind_cases
+        .iter()
+        .map(|&(model, _)| (model, definition_model_kind(model)))
+        .collect();
+    assert_eq!(actual_kinds, kind_cases);
     for id in [
         "gemini-pro-orchestrator-neon",
         "gemini-pro-orchestrator",
