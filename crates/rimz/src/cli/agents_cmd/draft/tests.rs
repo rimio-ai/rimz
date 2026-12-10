@@ -321,6 +321,18 @@ fn parse_pending_states_cover_open_quotes_and_trailing_value_flags() {
         ),
         ("brain -w -", &["agents", "launch", "brain", "--worktree=-"]),
         ("brain -- -", &["agents", "launch", "brain", "--", "-"]),
+        (
+            "brain --prompt - --bg",
+            &["agents", "launch", "brain", "--bg", "--prompt=-"],
+        ),
+        (
+            "brain -w - --bg",
+            &["agents", "launch", "brain", "--worktree=-", "--bg"],
+        ),
+        (
+            "brain -- - --bg",
+            &["agents", "launch", "brain", "--", "-", "--bg"],
+        ),
         ("brain -- --", &["agents", "launch", "brain", "--", "--"]),
         (
             "brain -- --mod",
@@ -367,6 +379,12 @@ fn parse_errors_are_one_line_and_name_the_flag() {
             "brainstormer --modle opus",
             "--modle is not a launch flag: did you mean --model?",
         ),
+        ("brain - --bg", "- is not a launch flag"),
+        ("brain - fix", "- is not a launch flag"),
+        ("- --bg", "- is not a launch flag"),
+        ("brain - --mod", "- is not a launch flag"),
+        ("brain - --model", "- is not a launch flag"),
+        ("brain --report - --bg", "- is not a launch flag"),
         (
             "brain --mod neon",
             "--mod is not a launch flag: did you mean --model?",
@@ -2076,6 +2094,13 @@ fn set_flag_replaces_appends_removes_and_preserves_other_bytes() {
             Slot::Prompt,
             Some("hi"),
             "brain - --prompt hi",
+        ),
+        (
+            "mid-query lone hyphen preserved when setting prompt",
+            "brain - --bg",
+            Slot::Prompt,
+            Some("fix"),
+            "brain - --bg --prompt fix",
         ),
         // Erroring queries (unknown flag, conflicts, missing req, trailing backslash, missing
         // val).

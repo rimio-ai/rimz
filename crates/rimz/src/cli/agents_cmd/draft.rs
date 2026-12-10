@@ -212,7 +212,11 @@ impl LaunchDraft {
 
         let built = cli_command();
         let launch_cmd = launch_subcommand(built);
-        let pending_flag = trailing_strict_flag_prefix(&words, launch_cmd);
+        let scanned = scan_launch_tokens(&words, false, launch_cmd);
+        if has_mid_query_lone_hyphen(&words, &scanned) {
+            return DraftParse::Error("- is not a launch flag".to_owned());
+        }
+        let pending_flag = trailing_strict_flag_prefix(&words, &scanned, launch_cmd);
 
         let mut matches = match try_parse_cli_matches_from(built.clone(), argv) {
             Ok(matches) => matches,
@@ -902,11 +906,25 @@ fn is_strict_flag_prefix(cmd: &clap::Command, token: &str) -> bool {
     has_strict
 }
 
+/// Whether any non-final token in flag position (not consumed as a flag's value and not after
+/// `--`) is a standalone `-`.
+fn has_mid_query_lone_hyphen(words: &[SpannedWord], scanned: &ScannedLaunch) -> bool {
+    let Some(last_idx) = words.len().checked_sub(1) else {
+        return false;
+    };
+    scanned.items.iter().any(|item| {
+        item.first_idx == item.last_idx
+            && item.first_idx < last_idx
+            && words[item.first_idx].word == "-"
+    })
+}
+
 /// Return the final token of `words` when it sits in flag position (not a flag's value, not after
 /// an earlier `--` separator, and not following a dangling value-taking flag) and is a strict
 /// prefix of a visible launch flag spelling.
 fn trailing_strict_flag_prefix<'a>(
     words: &'a [SpannedWord],
+    scanned: &ScannedLaunch,
     launch_cmd: &clap::Command,
 ) -> Option<&'a str> {
     if words.len() <= launch_prefix_len(words) {
@@ -917,7 +935,6 @@ fn trailing_strict_flag_prefix<'a>(
     if !is_strict_flag_prefix(launch_cmd, last_word) {
         return None;
     }
-    let scanned = scan_launch_tokens(words, false, launch_cmd);
     let in_flag_position = if scanned.passthrough_idx == Some(last_idx) {
         !scanned
             .items
