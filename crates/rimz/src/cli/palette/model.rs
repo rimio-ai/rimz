@@ -913,16 +913,11 @@ impl PaletteState {
                     Some(text) => format!("this launch asks: {text}"),
                     None => "this launch asks for confirmation in a terminal".to_owned(),
                 };
-                let detail = match sentence {
-                    Some(text) => {
-                        let sep = if text.ends_with(['.', '!', '?']) {
-                            " "
-                        } else {
-                            ". "
-                        };
-                        format!("{text}{sep}Enter runs it in this terminal so you can answer.")
-                    }
-                    None => "Enter runs it in this terminal so you can answer.".to_owned(),
+                let trimmed = stderr.trim();
+                let detail = if trimmed.is_empty() {
+                    "Enter runs it in this terminal so you can answer.".to_owned()
+                } else {
+                    format!("{trimmed}\nEnter runs it in this terminal so you can answer.")
                 };
                 self.launch_exec =
                     LaunchExecState::NeedsAnswer(LaunchNeedsAnswer { notice, detail });
@@ -1819,6 +1814,7 @@ impl PaletteState {
         let Some(row_ref) = entry.new_row else {
             return;
         };
+        let prev_result_row = self.has_launch_result().then(|| Some(entry.id.clone()));
         let Some(pin_key) = self
             .resolve_new_draft(&entries)
             .and_then(|draft| draft.pin_key)
@@ -1871,6 +1867,7 @@ impl PaletteState {
                 .iter()
                 .position(|item| item.id == kept_id)
                 .unwrap_or_else(|| self.selected.min(updated.len().saturating_sub(1)));
+            self.clear_launch_result_if_row_changed(prev_result_row);
             self.notice = Some(Notice {
                 tone: NoticeTone::Muted,
                 text: format!("unpinned {combo}"),
@@ -1919,6 +1916,7 @@ impl PaletteState {
             .iter()
             .position(|item| item.id == kept_id)
             .unwrap_or_else(|| self.selected.min(updated.len().saturating_sub(1)));
+        self.clear_launch_result_if_row_changed(prev_result_row);
         self.notice = Some(Notice {
             tone: NoticeTone::Muted,
             text: format!("pinned {combo}"),

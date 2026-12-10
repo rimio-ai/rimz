@@ -17,11 +17,11 @@ expression: buffer_text(&buffer)
                                                           │   prompt  none
                                                           │ ───────────────────────────────────────
                                                           │ NEEDS AN ANSWER
-                                                          │ worktree `old-spike` is not
+                                                          │ error: worktree `old-spike` is not
                                                           │ RimZ-managed; rerun in a terminal to
-                                                          │ confirm entering it. Enter runs it in
-                                                          │ this terminal so you can answer.
-                                                          │
+                                                          │ confirm entering it
+                                                          │ Enter runs it in this terminal so you
+                                                          │ can answer.
                                                           │
                                                           │
                                                           │
