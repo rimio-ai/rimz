@@ -5867,3 +5867,137 @@ fn lsp_warm_server_named_first_yields_to_a_waiting_required_server_in_its_launch
     assert_eq!(records[0]["server"], "a-ruff");
     assert_eq!(records[0]["details"], json!({"cause": "required queue"}));
 }
+
+#[test]
+fn lsp_stalled_server_stdin_crashes_and_reaps_child() {
+    struct Cleanup {
+        broker: std::process::Child,
+        directory: std::path::PathBuf,
+    }
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            if let Ok(mut stream) = UnixStream::connect(self.directory.join("sock")) {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                let _ = writeln!(
+                    stream,
+                    "{}",
+                    json!({"op": "stop", "reason": "checkout removed"})
+                );
+                let mut line = String::new();
+                let _ = BufReader::new(stream).read_line(&mut line);
+            }
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while self.broker.try_wait().ok().flatten().is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let _ = self.broker.kill();
+            let _ = self.broker.wait();
+        }
+    }
+
+    let env = Env::new();
+    let (broker, directory) = editor_broker_modes(&env, "10m", &["--stall-stdin"]);
+    let mut cleanup = Cleanup {
+        broker,
+        directory: directory.clone(),
+    };
+    let mut editor = Editor::attach(&directory, "staller");
+    editor.ready();
+
+    let before = editor_rpc(&directory, json!({"op": "status"}));
+    let server_pid = before["server_pid"]
+        .as_u64()
+        .expect("server_pid must be set while running") as u32;
+    let server_token = before["server_start_token"]
+        .as_str()
+        .expect("server_start_token must be set while running")
+        .to_owned();
+    assert_eq!(
+        rimz::proc::process_liveness(server_pid, Some(&server_token)),
+        rimz::proc::ProcessLiveness::Live,
+        "stub server must be live before flooding stdin: {before}"
+    );
+
+    // Bound socket writes so a synchronously stalled router fails instead of hanging.
+    editor
+        .0
+        .get_ref()
+        .set_write_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+
+    // Fill the OS stdin pipe buffer first so the writer blocks in write_all.
+    let chunk = "x".repeat(64 * 1024);
+    for _ in 0..4 {
+        let frame = json!({"jsonrpc": "2.0", "method": "test/flood", "params": chunk});
+        if rimz::lsp::protocol::write_frame(editor.0.get_mut(), &frame).is_err() {
+            break;
+        }
+    }
+    // Flood small notifications until the bounded writer queue saturates and crashes the server.
+    'flood: for _ in 0..64 {
+        for _ in 0..256 {
+            let frame = json!({"jsonrpc": "2.0", "method": "test/flood", "params": null});
+            if rimz::lsp::protocol::write_frame(editor.0.get_mut(), &frame).is_err() {
+                break 'flood;
+            }
+        }
+        let status = editor_rpc(&directory, json!({"op": "status"}));
+        if !status["last_crash"].is_null() {
+            break;
+        }
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        let status = editor_rpc(&directory, json!({"op": "status"}));
+        if !status["last_crash"].is_null() || Instant::now() >= deadline {
+            break status;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(
+        status["state"]["dormant"]["reason"], "crashed",
+        "stalled server must end Crashed: {status}"
+    );
+    assert!(
+        status["server_pid"].is_null(),
+        "server_pid must be cleared after crash: {status}"
+    );
+    assert!(
+        status["server_start_token"].is_null(),
+        "server_start_token must be cleared after crash: {status}"
+    );
+    assert!(
+        !status["last_crash"].is_null(),
+        "last_crash must be recorded after queue saturation: {status}"
+    );
+    assert!(
+        status["last_crash"]["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("queue full")),
+        "last_crash.error must report stdin queue saturation: {status}"
+    );
+    assert_eq!(
+        rimz::proc::process_liveness(server_pid, Some(&server_token)),
+        rimz::proc::ProcessLiveness::Dead,
+        "stalled server process must be killed and reaped once server_pid is cleared"
+    );
+
+    let records = lsp_records(&env, "crashed");
+    assert_eq!(
+        records.len(),
+        1,
+        "expected one crashed diagnostic: {records:?}"
+    );
+    assert_eq!(
+        records[0]["details"]["error"],
+        status["last_crash"]["error"]
+    );
+
+    editor_rpc(
+        &directory,
+        json!({"op": "stop", "reason": "checkout removed"}),
+    );
+    assert!(cleanup.broker.wait().unwrap().success());
+}
