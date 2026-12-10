@@ -641,6 +641,38 @@ fn publish_with(
     Ok(true)
 }
 
+#[cfg(feature = "testkit")]
+pub(crate) fn run_host_projection_pass(
+    snapshot: &SidebarSnapshot,
+    panes: &[PaneRef],
+    state: &StatePaths,
+    runtime: &RuntimePaths,
+    session_name: &str,
+    machine: &MachineConfig,
+    last_published: &mut Option<AgentProjectionPublication>,
+) -> crate::disk::atomic::Result<crate::testkit::HostProjectionPass> {
+    let admitted = snapshot.card_admitted_live_panes(panes.to_vec(), None);
+    let inputs = LocalSessionInputs::from_panes(&admitted);
+    let pane_demands = inputs.pane_demands(snapshot, &admitted);
+    let observations = inputs.discover(state, &pane_demands, machine);
+    let observation_count = observations.len();
+    let publication = AgentProjectionPublication {
+        session_name: session_name.to_owned(),
+        wiring: WiredAgentProjection::default(),
+        inputs,
+        observations,
+    };
+    let published = publish_with(
+        &runtime.agent_projection_path(),
+        &publication,
+        last_published,
+    )?;
+    Ok(crate::testkit::HostProjectionPass {
+        observations: observation_count,
+        published,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;

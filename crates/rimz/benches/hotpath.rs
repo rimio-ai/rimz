@@ -2841,6 +2841,42 @@ fn droid_changed_session_refresh(bencher: Bencher) {
         .bench_local_values(|fixture| divan::black_box(fixture.refresh.refresh()));
 }
 
+fn warm_antigravity_host_projection() -> (TempDir, rimz::testkit::AntigravityHostProjectionFixture)
+{
+    let dir = TempDir::new().expect("tempdir");
+    let fixture = rimz::testkit::antigravity_host_projection_fixture(dir.path());
+    let initial = fixture.run_pass();
+    assert!(initial.published, "warmup pass must seed publication");
+    let steady = fixture.run_pass();
+    assert!(
+        !steady.published,
+        "second warmup pass must hit equality skip"
+    );
+    (dir, fixture)
+}
+
+#[divan::bench(sample_count = 20, sample_size = 1, skip_ext_time)]
+fn antigravity_host_projection_unchanged(bencher: Bencher) {
+    let (_dir, fixture) = warm_antigravity_host_projection();
+    bencher.bench_local(|| {
+        let pass = fixture.run_pass();
+        assert!(!pass.published);
+        divan::black_box(pass)
+    });
+}
+
+#[divan::bench(sample_count = 20, sample_size = 1, skip_ext_time)]
+fn antigravity_host_projection_changed(bencher: Bencher) {
+    let (_dir, fixture) = warm_antigravity_host_projection();
+    bencher
+        .with_inputs(|| fixture.advance_active_transcript())
+        .bench_local_values(|()| {
+            let pass = fixture.run_pass();
+            assert!(pass.published);
+            divan::black_box(pass)
+        });
+}
+
 #[divan::bench(sample_count = 20, sample_size = 1, skip_ext_time)]
 fn render_fixed(bencher: Bencher) {
     bencher

@@ -388,6 +388,283 @@ pub fn changed_droid_session_fixture(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostProjectionPass {
+    pub observations: usize,
+    pub published: bool,
+}
+
+pub struct AntigravityHostProjectionFixture {
+    state: crate::disk::paths::StatePaths,
+    runtime: crate::disk::paths::RuntimePaths,
+    snapshot: crate::store::snapshot::SidebarSnapshot,
+    panes: Vec<crate::pane::PaneRef>,
+    machine: crate::config::MachineConfig,
+    last_published:
+        std::cell::RefCell<Option<crate::sidebar::agent_projection::AgentProjectionPublication>>,
+    active_transcript: std::path::PathBuf,
+    active_step: std::cell::Cell<u64>,
+    base_timestamp: jiff::Timestamp,
+}
+
+impl AntigravityHostProjectionFixture {
+    pub fn run_pass(&self) -> HostProjectionPass {
+        let mut last_published = self.last_published.borrow_mut();
+        crate::sidebar::agent_projection::run_host_projection_pass(
+            &self.snapshot,
+            &self.panes,
+            &self.state,
+            &self.runtime,
+            fleet::SESSION_NAME,
+            &self.machine,
+            &mut last_published,
+        )
+        .expect("antigravity host projection pass")
+    }
+
+    pub fn advance_active_transcript(&self) {
+        use std::io::Write as _;
+
+        let tick = self.active_step.get() + 1;
+        self.active_step.set(tick);
+        let at = self
+            .base_timestamp
+            .checked_add(jiff::SignedDuration::from_secs(
+                i64::try_from(tick).expect("bench tick fits i64"),
+            ))
+            .expect("bench timestamp");
+        let line = format!(
+            "{{\"step_index\":{},\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"{at}\",\"content\":\"step {tick}\",\"tool_calls\":[{{\"name\":\"run_command\",\"args\":{{}}}}],\"model\":\"gemini-4-neon-high\",\"input_tokens\":1200,\"cache_read_tokens\":300,\"output_tokens\":34}}\n",
+            3 + tick,
+        );
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&self.active_transcript)
+            .expect("open active Antigravity transcript");
+        file.write_all(line.as_bytes())
+            .expect("append active Antigravity transcript");
+    }
+}
+
+const ANTIGRAVITY_BENCH_CONVERSATIONS: usize = 1_000;
+const ANTIGRAVITY_BENCH_WORKSPACES: usize = 14;
+const ANTIGRAVITY_BENCH_ROOT_PANES: usize = 10;
+const ANTIGRAVITY_BENCH_LIVE_ROWS: usize = 17;
+const ANTIGRAVITY_BENCH_INDEX_ARCHIVED_KEYS: usize = 180;
+
+fn antigravity_bench_conversation_id(index: usize) -> String {
+    format!("00000000-0000-4000-8000-{index:012x}")
+}
+
+fn antigravity_bench_transcript_path(home: &std::path::Path, id: &str) -> std::path::PathBuf {
+    home.join("brain")
+        .join(id)
+        .join(".system_generated/logs/transcript_full.jsonl")
+}
+
+fn write_antigravity_bench_transcript(
+    path: &std::path::Path,
+    index: usize,
+    base: jiff::Timestamp,
+    active_running: bool,
+) {
+    let checkpoint_at = base
+        .checked_add(jiff::SignedDuration::from_secs(1))
+        .expect("checkpoint timestamp");
+    let tool_calls = if active_running {
+        r#","tool_calls":[{"name":"run_command","args":{}}]"#
+    } else {
+        ""
+    };
+    let body = format!(
+        concat!(
+            "{{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"created_at\":\"{base}\",\"content\":\"Inspect the repository and verify the workspace state for conversation {index:04}\"}}\n",
+            "{{\"step_index\":1,\"source\":\"SYSTEM\",\"type\":\"CONVERSATION_HISTORY\",\"status\":\"DONE\",\"created_at\":\"{base}\"}}\n",
+            "{{\"step_index\":2,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"created_at\":\"{base}\",\"content\":\"done\"{tool_calls},\"model\":\"gemini-4-neon-high\",\"input_tokens\":1200,\"cache_read_tokens\":300,\"output_tokens\":34}}\n",
+            "{{\"step_index\":3,\"source\":\"SYSTEM\",\"type\":\"CHECKPOINT\",\"status\":\"DONE\",\"created_at\":\"{checkpoint_at}\",\"content\":\"internal checkpoint excluded from visible history\"}}\n",
+        ),
+        base = base,
+        index = index,
+        tool_calls = tool_calls,
+        checkpoint_at = checkpoint_at,
+    );
+    std::fs::create_dir_all(path.parent().expect("transcript parent")).expect("transcript dirs");
+    std::fs::write(path, body).expect("write Antigravity transcript fixture");
+}
+
+pub fn antigravity_host_projection_fixture(
+    root: &std::path::Path,
+) -> AntigravityHostProjectionFixture {
+    let base_timestamp = "2026-07-13T23:23:09Z"
+        .parse::<jiff::Timestamp>()
+        .expect("fixed fixture timestamp");
+    let antigravity_home = crate::utils::path::normalize_path_lexical(&root.join("antigravity"));
+    std::fs::create_dir_all(antigravity_home.join("brain")).expect("brain dir");
+    std::fs::create_dir_all(antigravity_home.join("cache")).expect("cache dir");
+
+    for index in ANTIGRAVITY_BENCH_LIVE_ROWS..ANTIGRAVITY_BENCH_CONVERSATIONS {
+        let id = antigravity_bench_conversation_id(index);
+        let path = antigravity_bench_transcript_path(&antigravity_home, &id);
+        write_antigravity_bench_transcript(&path, index, base_timestamp, false);
+    }
+    for index in 0..ANTIGRAVITY_BENCH_LIVE_ROWS {
+        let id = antigravity_bench_conversation_id(index);
+        let path = antigravity_bench_transcript_path(&antigravity_home, &id);
+        let running = index == 0 || index >= ANTIGRAVITY_BENCH_ROOT_PANES;
+        write_antigravity_bench_transcript(&path, index, base_timestamp, running);
+    }
+
+    let workspaces: Vec<std::path::PathBuf> = (0..ANTIGRAVITY_BENCH_WORKSPACES)
+        .map(|index| {
+            let dir = crate::utils::path::normalize_path_lexical(
+                &root.join(format!("workspaces/ws-{index:02}")),
+            );
+            std::fs::create_dir_all(&dir).expect("workspace dir");
+            dir
+        })
+        .collect();
+
+    let mut index_map = std::collections::BTreeMap::new();
+    for (index, workspace) in workspaces.iter().enumerate() {
+        let current = if index < ANTIGRAVITY_BENCH_WORKSPACES - 2 {
+            antigravity_bench_conversation_id(index)
+        } else {
+            antigravity_bench_conversation_id(
+                ANTIGRAVITY_BENCH_LIVE_ROWS + (index - (ANTIGRAVITY_BENCH_WORKSPACES - 2)),
+            )
+        };
+        index_map.insert(workspace.clone(), current);
+    }
+    for extra in 0..ANTIGRAVITY_BENCH_INDEX_ARCHIVED_KEYS {
+        let archived = crate::utils::path::normalize_path_lexical(
+            &root.join(format!("workspaces/archived-{extra:03}")),
+        );
+        index_map.insert(
+            archived,
+            antigravity_bench_conversation_id(ANTIGRAVITY_BENCH_LIVE_ROWS + 2 + extra),
+        );
+    }
+    std::fs::write(
+        antigravity_home.join("cache/last_conversations.json"),
+        serde_json::to_vec(&index_map).expect("serialize last_conversations.json"),
+    )
+    .expect("write last_conversations.json");
+
+    let bench_login: crate::ids::LoginName = "bench".parse().expect("valid bench login");
+    let kind = crate::ids::AgentKind::new_unchecked("antigravity");
+    let mut machine = crate::config::MachineConfig::default();
+    machine.accounts.antigravity.insert(
+        bench_login.clone(),
+        crate::config::NamedAccount {
+            home: Some(antigravity_home.clone()),
+            history: crate::config::AccountHistory::Standalone,
+            ..Default::default()
+        },
+    );
+    machine
+        .accounts
+        .use_accounts
+        .insert(kind.clone(), bench_login.clone());
+
+    let panes: Vec<crate::pane::PaneRef> = workspaces
+        .iter()
+        .enumerate()
+        .map(|(index, workspace)| crate::pane::PaneRef {
+            pane_id: crate::ids::PaneId::from_parts(
+                crate::ids::MuxName::Zellij,
+                format!("terminal_{}", index + 1),
+            ),
+            session_name: fleet::SESSION_NAME.to_owned(),
+            view_id: Some(format!("tab_{}", index % 8)),
+            view_kind: Some(crate::ids::ViewKind::Tab),
+            view_name: Some(format!("Tab #{}", (index % 8) + 1)),
+            title: None,
+            is_floating: false,
+            command: Some("agy".to_owned()),
+            foreground_cmdline: Some("agy".to_owned()),
+            spawn_command: None,
+            cwd: Some(workspace.to_string_lossy().into_owned()),
+            pane_pid: None,
+            pane_process_start: Some(base_timestamp),
+            hosted_agent_kind: Some(kind.clone()),
+            hosted_agent_process_start: Some(base_timestamp),
+            resumed_session_id: None,
+            elevated_agent: None,
+            first_seen_at_ms: None,
+        })
+        .collect();
+
+    let mut agents = Vec::with_capacity(ANTIGRAVITY_BENCH_LIVE_ROWS);
+    for index in 0..ANTIGRAVITY_BENCH_LIVE_ROWS {
+        let id = antigravity_bench_conversation_id(index);
+        let transcript = antigravity_bench_transcript_path(&antigravity_home, &id);
+        let workspace_index = if index < ANTIGRAVITY_BENCH_WORKSPACES {
+            index
+        } else {
+            index - ANTIGRAVITY_BENCH_WORKSPACES
+        };
+        let mut agent = agent_state("antigravity", &id, base_timestamp);
+        agent.status = if index == 0 || index >= ANTIGRAVITY_BENCH_ROOT_PANES {
+            crate::agents::AgentStatus::Running
+        } else {
+            crate::agents::AgentStatus::Idle
+        };
+        agent.registered_at = Some(base_timestamp);
+        agent.last_activity = base_timestamp;
+        agent.worktree_path = Some(workspaces[workspace_index].to_string_lossy().into_owned());
+        agent.transcript_path = Some(transcript.to_string_lossy().into_owned());
+        agent.login = Some(bench_login.clone());
+        agent.launch_id = Some(crate::ids::AgentSessionId::from(format!(
+            "launch-agy-{index:02}"
+        )));
+
+        if let Some(pane) = panes.get(index) {
+            agent.pane = Some(pane.clone());
+            if index >= ANTIGRAVITY_BENCH_ROOT_PANES {
+                agent.parent_agent_id = Some(crate::ids::AgentSessionId::from(
+                    antigravity_bench_conversation_id(0),
+                ));
+                agent.launch_depth = Some(1);
+            }
+        } else if index < ANTIGRAVITY_BENCH_LIVE_ROWS - 1 {
+            agent.parent_agent_id = Some(crate::ids::AgentSessionId::from(
+                antigravity_bench_conversation_id(workspace_index),
+            ));
+            agent.launch_depth = Some(1);
+        }
+        agents.push(agent);
+    }
+
+    let workspace_id = crate::ids::WorkspaceId::from_project_root(&workspaces[0]);
+    let state = crate::disk::paths::StatePaths::under(workspace_id.clone(), &root.join("state"))
+        .expect("fixture state paths");
+    state.ensure_dirs().expect("fixture state dirs");
+    let runtime =
+        crate::disk::paths::RuntimePaths::under(workspace_id.clone(), &root.join("runtime"))
+            .expect("fixture runtime paths");
+    runtime.ensure_dirs().expect("fixture runtime dirs");
+
+    let snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+        workspace_id,
+        agents,
+        base_timestamp,
+    );
+    let active_transcript =
+        antigravity_bench_transcript_path(&antigravity_home, &antigravity_bench_conversation_id(0));
+
+    AntigravityHostProjectionFixture {
+        state,
+        runtime,
+        snapshot,
+        panes,
+        machine,
+        last_published: std::cell::RefCell::new(None),
+        active_transcript,
+        active_step: std::cell::Cell::new(0),
+        base_timestamp,
+    }
+}
+
 pub mod fleet {
     use crate::agents::account::{AccountsCache, ProviderRecord};
     use crate::agents::lifecycle::LifecycleSignal;
@@ -880,5 +1157,110 @@ pub mod fleet {
             elevated_agent: None,
             first_seen_at_ms: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn antigravity_host_projection_fixture_drives_host_pass_and_pane_demands() {
+        let temp = tempfile::tempdir().unwrap();
+        let fixture = antigravity_host_projection_fixture(temp.path());
+
+        let first = fixture.run_pass();
+        assert!(first.published, "first pass writes initial publication");
+        assert!(
+            first.observations >= ANTIGRAVITY_BENCH_LIVE_ROWS,
+            "first pass should discover at least the 17 live rows, got {}",
+            first.observations
+        );
+
+        let unchanged = fixture.run_pass();
+        assert!(
+            !unchanged.published,
+            "unchanged pass hits equality skip without rewriting"
+        );
+        assert_eq!(unchanged.observations, first.observations);
+
+        fixture.advance_active_transcript();
+        let changed = fixture.run_pass();
+        assert!(
+            changed.published,
+            "advancing the active conversation transcript must trigger a rewrite"
+        );
+        assert_eq!(changed.observations, first.observations);
+
+        let settled = fixture.run_pass();
+        assert!(
+            !settled.published,
+            "second pass after advance skips again once last_published catches up"
+        );
+
+        // Verify the fixture's snapshot and admitted panes produce exact PerPane demands for
+        // Task 2: all 14 workspaces settled on their stamped root or launched-child session, plus
+        // 17 live recorded rows (3 paneless) in those workspaces.
+        let admitted = fixture
+            .snapshot
+            .card_admitted_live_panes(fixture.panes.clone(), None);
+        assert_eq!(admitted.len(), ANTIGRAVITY_BENCH_WORKSPACES);
+
+        let kind = crate::ids::AgentKind::new_unchecked("antigravity");
+        let workspaces: Vec<std::path::PathBuf> = (0..ANTIGRAVITY_BENCH_WORKSPACES)
+            .map(|index| {
+                crate::utils::path::normalize_path_lexical(
+                    &temp.path().join(format!("workspaces/ws-{index:02}")),
+                )
+            })
+            .collect();
+        let demands = fixture
+            .snapshot
+            .pane_session_demands(&admitted, &kind, &workspaces);
+        assert_eq!(demands.len(), ANTIGRAVITY_BENCH_WORKSPACES);
+        for (index, demand) in demands.iter().enumerate() {
+            assert_eq!(demand.workspace, workspaces[index]);
+            assert_eq!(demand.panes.len(), 1);
+            let expected_id =
+                crate::ids::AgentSessionId::from(antigravity_bench_conversation_id(index));
+            assert_eq!(demand.panes[0].own.len(), 1);
+            assert_eq!(demand.panes[0].own[0].id, expected_id);
+            assert!(
+                demand.panes[0].own[0]
+                    .transcript_path
+                    .as_deref()
+                    .is_some_and(std::path::Path::is_file),
+                "pane {index} transcript_path hint should point at its transcript file"
+            );
+            assert_eq!(
+                demand.fresh_window(|id| id == &expected_id),
+                None,
+                "pane {index} should be settled once its own session is found"
+            );
+        }
+
+        let live_rows: Vec<_> = fixture
+            .snapshot
+            .agents
+            .iter()
+            .filter(|agent| {
+                agent.kind == kind && agent.ended_at.is_none() && !agent.agent_id.is_provisional()
+            })
+            .collect();
+        assert_eq!(live_rows.len(), ANTIGRAVITY_BENCH_LIVE_ROWS);
+        assert_eq!(
+            live_rows
+                .iter()
+                .filter(|agent| agent.pane.is_none())
+                .count(),
+            3
+        );
+        assert_eq!(
+            live_rows
+                .iter()
+                .filter(|agent| agent.is_launched_child())
+                .count(),
+            6
+        );
     }
 }
