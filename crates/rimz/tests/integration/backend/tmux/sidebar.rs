@@ -1846,7 +1846,8 @@ fn open_sidebar_seeds_resume_windows_idempotently() {
 }
 
 /// Resume confirmation reads the session's windows: a planned tab is open only
-/// when its own window holds its panes beside the hook-docked sidebar.
+/// when its own window holds its panes beside the hook-docked sidebar, and
+/// same-named tabs confirm all-or-nothing per name group.
 #[test]
 fn confirm_resume_tabs_reports_each_planned_window() {
     use rimz::mux::ResumeTabUnconfirmed;
@@ -1856,9 +1857,16 @@ fn confirm_resume_tabs_reports_each_planned_window() {
     server.ensure_with_shell("rimz-confirm");
     let (_stub_dir, stub) = sidebar_command_stub();
     let work = TempDir::new().expect("resume cwd");
+    let coders: Vec<_> = (0..4)
+        .map(|index| {
+            super::super::one_pane_resume_tab(work.path(), "coder", &format!("coder-{index}"))
+        })
+        .collect();
     let seeded = super::super::identity_marker_tab(work.path(), "seeded", &[2]);
+    let mut planned = coders.clone();
+    planned.push(seeded.clone());
     let sidebar = SidebarPaneOptions {
-        resume_tabs: vec![seeded.clone()],
+        resume_tabs: planned.clone(),
         ..sidebar_opts(server._tempdir.path(), "rimz-confirm", stub, Some(80))
     };
     server
@@ -1867,6 +1875,115 @@ fn confirm_resume_tabs_reports_each_planned_window() {
         .expect("open_sidebar");
     let panes = server.wait_for_panes("rimz-confirm:#seeded", 3);
 
+    // Every one of the four same-named windows opened with its own sidebar,
+    // work pane, and window owner metadata, and focus landed on the first tab.
+    let coder_windows: Vec<String> = server
+        .stdout(&[
+            "list-windows",
+            "-t",
+            "rimz-confirm",
+            "-F",
+            "#{window_id}|#{window_name}",
+        ])
+        .lines()
+        .filter_map(|line| {
+            let (id, name) = line.split_once('|')?;
+            (name == "coder").then(|| id.to_owned())
+        })
+        .collect();
+    assert_eq!(
+        coder_windows.len(),
+        4,
+        "expected four same-named coder windows, got {:?}",
+        server.window_names("rimz-confirm"),
+    );
+    let mut observed_titles = BTreeSet::new();
+    let mut first_coder_window = None;
+    for window_id in &coder_windows {
+        let window_panes = server.wait_for_panes(window_id, 2);
+        let work_panes: Vec<_> = window_panes
+            .iter()
+            .filter(|pane| pane.left > 0)
+            .map(|pane| pane.id.as_str())
+            .collect();
+        assert_eq!(
+            work_panes.len(),
+            1,
+            "each flat coder window should hold one work pane beside the sidebar: {window_panes:?}",
+        );
+        let work_pane = work_panes[0];
+        let title = server.display(work_pane, "#{@rimz_title}");
+        if title == "coder-0" {
+            first_coder_window = Some(window_id.clone());
+        }
+        observed_titles.insert(title);
+        assert_eq!(
+            server.display(window_id, "#{@rimz_tab_base}"),
+            "coder",
+            "window {window_id} base owner",
+        );
+        assert_eq!(
+            server
+                .display(window_id, "#{@rimz_tab_founders}")
+                .split_whitespace()
+                .collect::<Vec<_>>(),
+            vec![work_pane],
+            "window {window_id} founder list",
+        );
+    }
+    assert_eq!(
+        observed_titles,
+        ["coder-0", "coder-1", "coder-2", "coder-3"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>(),
+        "every planned namesake opened its own distinct pane",
+    );
+    assert_eq!(
+        Some(server.display("rimz-confirm", "#{window_id}")),
+        first_coder_window,
+        "birth must focus the first planned resume window",
+    );
+    assert_eq!(
+        server.backend.confirm_resume_tabs("rimz-confirm", &planned),
+        vec![Ok(()); planned.len()],
+        "every seeded namesake and multi-pane window confirms",
+    );
+    // Replaying the same multi-namesake plan opens no extra windows.
+    server
+        .backend
+        .open_sidebar(&sidebar, &[])
+        .expect("replay open_sidebar");
+    assert_eq!(
+        server
+            .window_names("rimz-confirm")
+            .into_iter()
+            .filter(|name| name == "coder")
+            .count(),
+        4,
+        "replaying a four-namesake plan must open no duplicate windows",
+    );
+
+    let mut five_coders = coders;
+    five_coders.push(super::super::one_pane_resume_tab(
+        work.path(),
+        "coder",
+        "coder-4",
+    ));
+    assert_eq!(
+        server
+            .backend
+            .confirm_resume_tabs("rimz-confirm", &five_coders),
+        vec![
+            Err(ResumeTabUnconfirmed::IncompleteNamesakes {
+                opened: 4,
+                planned: 5
+            });
+            5
+        ],
+        "a short namesake group leaves every plan of that name unconfirmed",
+    );
+
     let absent = super::super::identity_marker_tab(work.path(), "absent", &[1]);
     let wider = super::super::identity_marker_tab(work.path(), "seeded", &[3]);
     assert_eq!(
@@ -1874,10 +1991,16 @@ fn confirm_resume_tabs_reports_each_planned_window() {
             .backend
             .confirm_resume_tabs("rimz-confirm", &[seeded.clone(), absent, seeded.clone()]),
         [
-            Ok(()),
+            Err(ResumeTabUnconfirmed::IncompleteNamesakes {
+                opened: 1,
+                planned: 2
+            }),
             Err(ResumeTabUnconfirmed::Absent),
-            // One live window answers for one planned tab.
-            Err(ResumeTabUnconfirmed::Absent),
+            // One live window cannot confirm a two-plan name group.
+            Err(ResumeTabUnconfirmed::IncompleteNamesakes {
+                opened: 1,
+                planned: 2
+            }),
         ]
     );
     assert_eq!(
@@ -1911,6 +2034,146 @@ fn confirm_resume_tabs_reports_each_planned_window() {
             found: 1,
             planned: 2
         })]
+    );
+}
+
+#[test]
+fn pristine_birth_seeds_and_confirms_a_resume_tab_matching_the_shell_window_name() {
+    use rimz::mux::ResumeTabUnconfirmed;
+
+    require_tmux!();
+    let server = TmuxServer::new();
+    let session = "rimz-shell-collide";
+    let workspace_id = rimz::ids::WorkspaceId::from_project_root(server._tempdir.path());
+    server
+        .backend
+        .ensure_session(&session_opts(
+            session,
+            workspace_id,
+            server._tempdir.path(),
+            server._tempdir.path(),
+            Some((120, 32)),
+        ))
+        .expect("ensure_session");
+    let initial_windows = server.window_names(session);
+    assert_eq!(
+        initial_windows.len(),
+        1,
+        "pristine birth starts with one window: {initial_windows:?}"
+    );
+    let shell_name = initial_windows[0].clone();
+    assert_eq!(
+        server.display(session, "#{@rimz_tab_base}"),
+        "",
+        "pristine birth shell window must be unowned"
+    );
+
+    let (_stub_dir, stub) = sidebar_command_stub();
+    let work = TempDir::new().expect("resume cwd");
+    let planned = vec![super::super::one_pane_resume_tab(
+        work.path(),
+        &shell_name,
+        "agent-0",
+    )];
+
+    // Before seeding, the unowned birth shell window must not confirm a resume
+    // tab that shares its automatic name.
+    let pre_seed_confirm = server.backend.confirm_resume_tabs(session, &planned);
+
+    let sidebar = SidebarPaneOptions {
+        pristine_birth: true,
+        resume_tabs: planned.clone(),
+        ..sidebar_opts(server._tempdir.path(), session, stub, Some(120))
+    };
+    server
+        .backend
+        .open_sidebar(&sidebar, &[])
+        .expect("open_sidebar pristine birth");
+
+    let windows_after_seed = server.stdout(&[
+        "list-windows",
+        "-t",
+        session,
+        "-F",
+        "#{window_id}|#{@rimz_tab_base}|#{window_name}",
+    ]);
+    let owned_shell_windows: Vec<String> = windows_after_seed
+        .lines()
+        .filter_map(|line| {
+            let mut cols = line.splitn(3, '|');
+            let id = cols.next()?;
+            let base = cols.next()?;
+            let name = cols.next()?;
+            (!base.is_empty() && name == shell_name).then(|| id.to_owned())
+        })
+        .collect();
+    assert_eq!(
+        (pre_seed_confirm, owned_shell_windows.len()),
+        (vec![Err(ResumeTabUnconfirmed::Absent)], 1),
+        "unowned birth window `{shell_name}` must neither confirm before seeding nor suppress seeding a RimZ-owned window; windows: {windows_after_seed:?}",
+    );
+    let seeded_window = &owned_shell_windows[0];
+    let seeded_panes = server.wait_for_panes(seeded_window, 2);
+    let work_pane = seeded_panes
+        .iter()
+        .find(|pane| pane.left > 0)
+        .expect("seeded work pane");
+    assert_eq!(
+        server.display(&work_pane.id, "#{@rimz_title}"),
+        "agent-0",
+        "seeded window must host the resumed agent pane",
+    );
+    assert_eq!(
+        server.backend.confirm_resume_tabs(session, &planned),
+        [Ok(())],
+        "seeded RimZ-owned `{shell_name}` window must confirm",
+    );
+
+    // Confirming two tabs of that name must not count the unowned birth shell window.
+    let two_planned = vec![
+        planned[0].clone(),
+        super::super::one_pane_resume_tab(work.path(), &shell_name, "agent-1"),
+    ];
+    assert_eq!(
+        server.backend.confirm_resume_tabs(session, &two_planned),
+        [
+            Err(ResumeTabUnconfirmed::IncompleteNamesakes {
+                opened: 1,
+                planned: 2
+            }),
+            Err(ResumeTabUnconfirmed::IncompleteNamesakes {
+                opened: 1,
+                planned: 2
+            }),
+        ],
+        "unowned birth window `{shell_name}` must not count as a second resumed window",
+    );
+
+    // Replaying the same plan counts the RimZ-owned window and opens no duplicate.
+    server
+        .backend
+        .open_sidebar(&sidebar, &[])
+        .expect("replay open_sidebar");
+    let after_replay = server
+        .stdout(&[
+            "list-windows",
+            "-t",
+            session,
+            "-F",
+            "#{window_id}|#{@rimz_tab_base}|#{window_name}",
+        ])
+        .lines()
+        .filter(|line| {
+            let mut cols = line.splitn(3, '|');
+            let _ = cols.next();
+            let base = cols.next().unwrap_or_default();
+            let name = cols.next().unwrap_or_default();
+            !base.is_empty() && name == shell_name
+        })
+        .count();
+    assert_eq!(
+        after_replay, 1,
+        "replaying open_sidebar must not open a duplicate `{shell_name}` window"
     );
 }
 

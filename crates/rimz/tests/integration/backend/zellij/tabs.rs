@@ -1292,3 +1292,137 @@ fn native_focused_split_preserves_docked_sidebar() {
          {sidebar_before:?}, after {sidebar_after:?}",
     );
 }
+
+/// All-closed lane restore opens one tab per flat agent serially; three serial
+/// `open_tab` calls sharing one title must each confirm and record their own
+/// new tab rather than colliding with earlier namesakes.
+#[test]
+fn open_tab_serial_same_name_opens_distinct_tabs() {
+    use std::collections::BTreeSet;
+
+    require_zellij!();
+
+    let room = LiveZellijSession::new("serialsame");
+    let xdg = room.path();
+    let name = room.name().to_owned();
+    let cwd = TempDir::new().expect("cwd tempdir");
+    let (_stub_dir, stub) = sidebar_stub_alive_for(600);
+    let workspace_id = WorkspaceId::from_project_root(Path::new("/tmp/rimz-serialsame"));
+    let sidebar = SidebarPaneOptions {
+        runtime: rimz::RuntimePaths::for_state_under(
+            &rimz::StatePaths::under(workspace_id.clone(), cwd.path()).expect("fixture state"),
+            cwd.path(),
+        ),
+        session_name: name.clone(),
+        workspace_id: workspace_id.clone(),
+        project_root: cwd.path().to_path_buf(),
+        extra_env: Default::default(),
+        cwd: cwd.path().to_path_buf(),
+        target: rimz::mux::SidebarTarget {
+            share: rimz::mux::WidthPermille::from_percent(25),
+            max_cols: std::num::NonZeroU16::new(50).expect("nonzero test width"),
+            pinned: false,
+        },
+        max_percent: 50,
+        detected_view_size: None,
+        rimz_bin: stub,
+        pristine_birth: false,
+        config: rimz::config::MultiplexerConfig::default(),
+        resume_tabs: Vec::new(),
+        refresh_ms: None,
+    };
+    let backend = ZellijBackend::with_runtime_dir(xdg);
+    publish_room_bin(xdg, &sidebar);
+    backend.open_sidebar(&sidebar, &[]).expect("open_sidebar");
+    wait_for_pane_count(xdg, &name, 2);
+    let _client = AttachedClient::attach(&room, 160, 40);
+
+    let runtime = rimz::RuntimePaths::under(workspace_id, xdg).expect("runtime paths");
+    let mut seen_tabs: BTreeSet<u64> = expect_list_panes(xdg, &name)
+        .tab_ids()
+        .into_iter()
+        .collect();
+    let mut opened_tabs = Vec::new();
+    for index in 0..3 {
+        let pane_title = format!("coder-{index}");
+        backend
+            .open_tab(&TabOptions {
+                env: Default::default(),
+                title: "coder".to_owned(),
+                panes: LayoutPanes {
+                    columns: vec![tiled_column(vec![PaneCmd {
+                        argv: vec!["sleep".to_owned(), "600".to_owned()],
+                        name: Some(pane_title.clone().into()),
+                    }])],
+                    focused_pane: 0,
+                },
+                focus: true,
+                dock_sidebar: true,
+                after: None,
+                sidebar: sidebar.clone(),
+            })
+            .unwrap_or_else(|err| panic!("serial open_tab #{index} failed: {err}"));
+        let snapshot = expect_list_panes(xdg, &name);
+        let new_tabs: Vec<u64> = snapshot
+            .tab_ids()
+            .into_iter()
+            .filter(|id| !seen_tabs.contains(id))
+            .collect();
+        assert_eq!(
+            new_tabs.len(),
+            1,
+            "serial open_tab #{index} must create one new tab beyond {seen_tabs:?}: {snapshot:#?}",
+        );
+        let tab_id = new_tabs[0];
+        seen_tabs.insert(tab_id);
+        opened_tabs.push(tab_id);
+
+        let tab_panes: Vec<_> = snapshot
+            .panes
+            .iter()
+            .filter(|pane| pane.tab_id == tab_id && pane.is_live_terminal())
+            .collect();
+        assert!(
+            tab_panes
+                .iter()
+                .all(|pane| pane.tab_name.as_deref() == Some("coder")),
+            "new tab {tab_id} should carry title 'coder': {tab_panes:#?}",
+        );
+        assert_eq!(
+            tab_panes.iter().filter(|pane| pane.is_sidebar()).count(),
+            1,
+            "new tab {tab_id} should carry one sidebar: {tab_panes:#?}",
+        );
+        let work_panes: Vec<_> = tab_panes.iter().filter(|pane| !pane.is_sidebar()).collect();
+        assert_eq!(
+            work_panes.len(),
+            1,
+            "new tab {tab_id} should carry one work pane: {tab_panes:#?}",
+        );
+        assert_eq!(
+            work_panes[0].title.as_deref(),
+            Some(pane_title.as_str()),
+            "new tab {tab_id} should host {pane_title}: {tab_panes:#?}",
+        );
+        let work_pane_id =
+            PaneId::from_parts(MuxName::Zellij, format!("terminal_{}", work_panes[0].id));
+        let owners: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(runtime.lane_path("tab-owners.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            owners["tabs"][tab_id.to_string()]["base"],
+            "coder",
+            "new tab {tab_id} owner base in {owners}",
+        );
+        assert_eq!(
+            owners["tabs"][tab_id.to_string()]["founders"],
+            serde_json::json!([work_pane_id]),
+            "new tab {tab_id} owner founders in {owners}",
+        );
+    }
+    assert_eq!(
+        opened_tabs.iter().collect::<BTreeSet<_>>().len(),
+        3,
+        "all three serial opens must yield distinct tab ids: {opened_tabs:?}",
+    );
+}

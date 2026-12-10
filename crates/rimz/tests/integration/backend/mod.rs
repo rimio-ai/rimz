@@ -61,6 +61,37 @@ fn identity_marker_tab(
     }
 }
 
+/// A one-pane resume tab carrying an explicit tab `label` and pane title
+/// `pane_name`, matching the shape of a flat-resumed trunk agent.
+fn one_pane_resume_tab(
+    cwd: &std::path::Path,
+    label: &str,
+    pane_name: &str,
+) -> rimz::mux::ResumeTab {
+    let project_root = cwd.parent().expect("resume cwd has a parent");
+    let env = rimz::workspace::pane_pin_env(
+        &rimz::ids::WorkspaceId::from_project_root(project_root),
+        project_root,
+        cwd,
+        None,
+    );
+    rimz::mux::ResumeTab {
+        label: label.to_owned(),
+        cwd: cwd.to_owned(),
+        env,
+        layout: rimz::mux::LayoutPanes {
+            columns: vec![rimz::mux::LayoutColumn {
+                panes: vec![rimz::mux::PaneCmd {
+                    argv: vec!["sleep".to_owned(), "600".to_owned()],
+                    name: Some(pane_name.into()),
+                }],
+                stacked: false,
+            }],
+            focused_pane: 0,
+        },
+    }
+}
+
 /// Wait for every marker an [`identity_marker_tab`] pane writes, and assert
 /// each carries the tab's cwd and channel.
 fn assert_identity_markers(tab: &rimz::mux::ResumeTab, channel: &str) {
