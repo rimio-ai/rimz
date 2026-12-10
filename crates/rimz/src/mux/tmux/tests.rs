@@ -2384,3 +2384,158 @@ fn tmux_cmd_resolves_per_frame_path() {
     assert_eq!(PathBuf::from(first), tmux_a);
     assert_eq!(PathBuf::from(second), tmux_b);
 }
+
+#[cfg(unix)]
+#[test]
+fn apply_room_options_batches_sections_in_frozen_order() {
+    let (temp, shim) = crate::mux::zellij::tests::support::zellij_shim(
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+if [ "$4" = show-options ] && [ "$5" = -s ] && [ "$6" = terminal-features ]; then
+    printf 'terminal-features[8] *:sync\n'
+    exit 0
+fi
+if [ ! -f "$dir/batch" ]; then
+    shift 3
+    printf '%s\n' "$@" > "$dir/batch"
+fi
+exit 0
+"#,
+    );
+    let mut backend = TmuxBackend::with_socket("/test/socket");
+    backend.program = Some(shim);
+
+    backend
+        .apply_room_options("rimz-test", &MultiplexerConfig::default())
+        .expect("apply room options");
+
+    let raw = std::fs::read_to_string(temp.path().join("batch")).unwrap();
+    let lines: Vec<&str> = raw.lines().collect();
+    let actual: Vec<Vec<String>> = lines
+        .split(|word| *word == ";")
+        .map(|cmd| cmd.iter().map(|word| (*word).to_owned()).collect())
+        .collect();
+
+    let mut expected: Vec<Vec<String>> = vec![
+        vec![
+            "set-option".into(),
+            "-s".into(),
+            "focus-events".into(),
+            "on".into(),
+        ],
+        vec![
+            "set-option".into(),
+            "-s".into(),
+            "set-clipboard".into(),
+            "on".into(),
+        ],
+        vec![
+            "set-option".into(),
+            "-s".into(),
+            "extended-keys".into(),
+            "on".into(),
+        ],
+        vec![
+            "set-option".into(),
+            "-s".into(),
+            "extended-keys-format".into(),
+            "csi-u".into(),
+        ],
+        vec![
+            "set-option".into(),
+            "-s".into(),
+            "escape-time".into(),
+            "10".into(),
+        ],
+        vec![
+            "set-option".into(),
+            "-s".into(),
+            "user-keys[240]".into(),
+            "\u{1b}[27u".into(),
+        ],
+        vec![
+            "set-option".into(),
+            "-su".into(),
+            "terminal-features[8]".into(),
+        ],
+        vec![
+            "set-option".into(),
+            "-s".into(),
+            "terminal-features[240]".into(),
+            "*:sync".into(),
+        ],
+        vec![
+            "set-option".into(),
+            "-s".into(),
+            "terminal-features[241]".into(),
+            "*:extkeys".into(),
+        ],
+        vec![
+            "set-option".into(),
+            "-s".into(),
+            "terminal-features[242]".into(),
+            "*:hyperlinks".into(),
+        ],
+        vec![
+            "set-option".into(),
+            "-t".into(),
+            "rimz-test".into(),
+            "mouse".into(),
+            "on".into(),
+        ],
+        vec![
+            "set-option".into(),
+            "-t".into(),
+            "rimz-test".into(),
+            "history-limit".into(),
+            "100000".into(),
+        ],
+        vec![
+            "set-option".into(),
+            "-t".into(),
+            "rimz-test".into(),
+            "renumber-windows".into(),
+            "on".into(),
+        ],
+        vec![
+            "set-option".into(),
+            "-t".into(),
+            "rimz-test".into(),
+            "set-titles".into(),
+            "on".into(),
+        ],
+        vec![
+            "set-option".into(),
+            "-t".into(),
+            "rimz-test".into(),
+            "set-titles-string".into(),
+            "#S | #{?#{@rimz_title},#{@rimz_title},#{pane_current_command}}".into(),
+        ],
+        vec![
+            "bind-key".into(),
+            "-n".into(),
+            "S-Enter".into(),
+            "send-keys".into(),
+            "Escape".into(),
+            "[13;2u".into(),
+        ],
+        vec![
+            "bind-key".into(),
+            "-n".into(),
+            "M-Enter".into(),
+            "send-keys".into(),
+            "Escape".into(),
+            "[13;3u".into(),
+        ],
+        vec![
+            "bind-key".into(),
+            "-n".into(),
+            "User240".into(),
+            "send-keys".into(),
+            "Escape".into(),
+        ],
+    ];
+    expected.extend(stack_hook_commands());
+
+    assert_eq!(actual, expected);
+}

@@ -2847,6 +2847,48 @@ fn toggle_fullscreen_runs_one_session_action_with_pane_id() {
 
 #[cfg(unix)]
 #[test]
+fn zellij_pane_target_precedence_checks_backend_session_and_width_before_parsing() {
+    let room = TestRoom::new();
+    let (temp, shim) = support::logging_shim();
+    let backend = room.backend(&shim);
+    let malformed = PaneId::from_parts(crate::MuxName::Zellij, "not_a_zellij_pane");
+    let tmux_pane = PaneId::from_parts(crate::MuxName::Tmux, "%1");
+
+    let focus_err = backend
+        .focus_pane_from(&malformed, &tmux_pane, "rimz-test", &room.runtime)
+        .expect_err("source backend mismatch must precede target parse");
+    assert!(
+        matches!(
+            focus_err,
+            MuxErr::PaneBackendMismatch {
+                ref pane_id,
+                expected: crate::MuxName::Zellij,
+                actual: crate::MuxName::Tmux,
+            } if pane_id == &tmux_pane
+        ),
+        "expected PaneBackendMismatch for source, got: {focus_err:?}"
+    );
+
+    let fullscreen_err = backend
+        .toggle_fullscreen(&malformed, None)
+        .expect_err("missing session must precede target parse");
+    assert!(
+        matches!(
+            fullscreen_err,
+            MuxErr::Output { ref program, ref reason }
+                if program == "zellij" && reason == "fullscreen toggle requires a session name"
+        ),
+        "expected missing-session Output error, got: {fullscreen_err:?}"
+    );
+
+    backend
+        .nudge_sidebar_width("rimz-test", &malformed, 40, 40)
+        .expect("equal width must return Ok before target parse");
+    assert_eq!(shim_log(&temp), "", "equal-width nudge must run no command");
+}
+
+#[cfg(unix)]
+#[test]
 fn split_pane_emits_close_on_exit_only_when_requested() {
     let (temp, shim) = zellij_shim(
         r#"#!/bin/sh
