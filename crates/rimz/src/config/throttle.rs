@@ -10,6 +10,7 @@ const THROTTLE_UNITS: &[DurationUnit] = &[
     DurationUnit::Minute,
     DurationUnit::Hour,
 ];
+const WAIT_TIMEOUT_MAX: Duration = Duration::from_secs(9 * 60);
 
 /// Machine-only `[throttle]` in `config.toml`: open-agent caps, launch stagger,
 /// and resource protection. Values are validated at deserialize.
@@ -26,6 +27,11 @@ pub struct ThrottleConfig {
         deserialize_with = "deserialize_throttle_duration"
     )]
     pub check_timeout: Option<String>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_wait_timeout"
+    )]
+    pub wait_timeout: Option<String>,
     #[serde(
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_throttle_duration"
@@ -72,6 +78,11 @@ impl ThrottleConfig {
     pub fn check_timeout(&self) -> Duration {
         throttle_duration(self.check_timeout.as_deref().unwrap_or("30s"))
             .unwrap_or(Duration::from_secs(30))
+    }
+
+    pub fn wait_timeout(&self) -> Duration {
+        throttle_duration(self.wait_timeout.as_deref().unwrap_or("4m"))
+            .unwrap_or(Duration::from_secs(4 * 60))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -124,6 +135,23 @@ where
             .is_zero()
     {
         return Err(D::Error::custom("must be greater than zero"));
+    }
+    Ok(raw)
+}
+
+fn deserialize_wait_timeout<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(deserializer)?;
+    if let Some(value) = raw.as_deref() {
+        let duration = throttle_duration(value).map_err(D::Error::custom)?;
+        if duration.is_zero() {
+            return Err(D::Error::custom("must be greater than zero"));
+        }
+        if duration > WAIT_TIMEOUT_MAX {
+            return Err(D::Error::custom("must be at most 9m"));
+        }
     }
     Ok(raw)
 }
@@ -236,6 +264,53 @@ mod tests {
             let err =
                 toml::from_str::<MachineConfig>(&format!("[throttle]\n{text}\n")).expect_err(text);
             assert!(err.to_string().contains(expected), "{text}: {err}");
+        }
+    }
+
+    #[test]
+    fn wait_timeout_defaults_to_four_minutes_and_enforces_nine_minute_cap() {
+        let defaults = MachineConfig::default().throttle;
+        assert_eq!(defaults.wait_timeout(), Duration::from_secs(4 * 60));
+
+        for (raw, expected) in [
+            ("1s", Duration::from_secs(1)),
+            ("30s", Duration::from_secs(30)),
+            ("4m", Duration::from_secs(4 * 60)),
+            ("9m", Duration::from_secs(9 * 60)),
+            ("540s", Duration::from_secs(540)),
+        ] {
+            let parsed: MachineConfig =
+                toml::from_str(&format!("[throttle]\nwait-timeout = \"{raw}\"\n")).expect(raw);
+            assert!(!parsed.throttle.is_empty(), "{raw}");
+            assert_eq!(parsed.throttle.wait_timeout(), expected, "{raw}");
+            let round_trip: MachineConfig =
+                toml::from_str(&toml::to_string(&parsed).expect("serialize")).expect("reparse");
+            assert_eq!(round_trip, parsed, "{raw}");
+        }
+
+        let rejections: Vec<_> = [
+            ("0s", "must be greater than zero"),
+            ("1d", "unit"),
+            ("soon", "duration"),
+            ("541s", "at most 9m"),
+            ("10m", "at most 9m"),
+            ("1h", "at most 9m"),
+        ]
+        .into_iter()
+        .map(|(raw, expected)| {
+            let err =
+                toml::from_str::<MachineConfig>(&format!("[throttle]\nwait-timeout = \"{raw}\"\n"))
+                    .err()
+                    .map(|error| error.to_string());
+            (
+                raw,
+                err.as_deref().is_some_and(|msg| msg.contains(expected)),
+                err,
+            )
+        })
+        .collect();
+        for (raw, matched, err) in &rejections {
+            assert!(*matched, "{raw}: {err:?}");
         }
     }
 }

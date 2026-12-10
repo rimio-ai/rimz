@@ -68,9 +68,19 @@ impl CheckOutcome {
         }
     }
 
-    /// The command's stdout alone, kept under `CheckEcho::TeeApart`.
     pub(in crate::harness) fn stdout(&self) -> Option<&str> {
         self.stdout.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(in crate::harness) fn with_streams(
+        mut self,
+        stdout: Option<String>,
+        stderr_line: String,
+    ) -> Self {
+        self.stdout = stdout;
+        self.stderr_line = stderr_line;
+        self
     }
 
     pub(in crate::harness) fn output(&self) -> &str {
@@ -100,6 +110,7 @@ impl CheckOutcome {
 
 pub enum CheckEcho {
     Capture,
+    CaptureApart,
     Tee {
         file: File,
     },
@@ -374,6 +385,7 @@ pub(crate) fn run_command(
 ) -> Result<CheckOutcome> {
     let (prefix, file, cap, stdout_cap) = match echo {
         CheckEcho::Capture => (None, None, CHECK_OUTPUT_CAP, None),
+        CheckEcho::CaptureApart => (None, None, CHECK_OUTPUT_CAP, Some(CHECK_OUTPUT_CAP)),
         CheckEcho::Tee { file } => (None, Some(file), WAIT_TAIL_CAP, None),
         CheckEcho::TeeApart { file, stdout_cap } => {
             (None, Some(file), WAIT_TAIL_CAP, Some(stdout_cap))
