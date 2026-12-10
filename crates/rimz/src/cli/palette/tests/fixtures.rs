@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use ratatui::Terminal;
@@ -19,10 +20,12 @@ use rimz::ids::{PaneId, WorkspaceId};
 use rimz::launch_history::{self, LaunchOrigin};
 use serde::{Deserialize, Serialize};
 
-use crate::cli::palette::Mode;
 use crate::cli::palette::launch::{FoldedHistory, LaunchDataState, LaunchSetup, Profile, Tree};
-use crate::cli::palette::model::{Candidate, ChildOutcome, InputMode, PaletteState};
+use crate::cli::palette::model::{
+    Candidate, ChildOutcome, InputMode, KeyOutcome, LaunchChildOutcome, PaletteState,
+};
 use crate::cli::palette::ui::{PaletteTheme, render};
+use crate::cli::palette::{Mode, prepare_repeat};
 
 const SESSION: &str = "rimz-7552";
 const ISOLATED_FIXTURE_ENV: &str = "RIMZ_TEST_PALETTE_FIXTURE";
@@ -473,6 +476,36 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         sizes: &[FixtureSize::S],
         isolated_home: true,
         build: build_new_history_unreadable,
+    },
+    PaletteFixture {
+        name: "new.launching",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: true,
+        build: build_new_launching,
+    },
+    PaletteFixture {
+        name: "new.launch-failed",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: true,
+        build: build_new_launch_failed,
+    },
+    PaletteFixture {
+        name: "new.launch-name-taken",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_new_launch_name_taken,
+    },
+    PaletteFixture {
+        name: "new.repeat-none",
+        sizes: &[FixtureSize::S],
+        isolated_home: true,
+        build: build_new_repeat_none,
+    },
+    PaletteFixture {
+        name: "new.repeat-failed",
+        sizes: &[FixtureSize::L],
+        isolated_home: true,
+        build: build_new_repeat_failed,
     },
     PaletteFixture {
         name: "too-small",
@@ -1768,4 +1801,110 @@ fn build_new_pin_skipped() -> PaletteState {
 
 fn build_new_history_unreadable() -> PaletteState {
     ready_new_with(false, seed_history_unreadable())
+}
+
+const EXIT_WIP_STDERR: &str = "\
+rimz: warning: worktree `stage-file` has uncommitted changes
+  2 modified files in /workspace/rimz-worktrees/stage-file
+error: worktree `stage-file` has work in progress; launch fresh with `rimz agents brainstormer -w stage-file --existing`
+  worktree `stage-file`: created 2h ago
+  last agent activity: 15m ago
+";
+
+const EXIT_NAME_TAKEN_STDERR: &str = "\
+warning: active session holds agent name `level-kernel`
+  pane tmux:%2 in #main
+error: agent name `level-kernel` is already in use
+  pick another name with `-n <name>` or omit `-n` to generate one
+";
+
+fn build_new_launching() -> PaletteState {
+    let mut state = build_new_recents();
+    type_chars(&mut state, "brain -w palette-m --from-trunk");
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate
+    );
+    let summary = state
+        .current_launch_summary()
+        .expect("launching fixture summary");
+    state.begin_launch(summary);
+    state.tick_launch(Duration::from_secs(4), 0);
+    state
+}
+
+fn build_new_launch_failed() -> PaletteState {
+    let mut state = build_new_recents();
+    type_chars(&mut state, "brain -w stage-file");
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate
+    );
+    let summary = state
+        .current_launch_summary()
+        .expect("launch-failed fixture summary");
+    state.begin_launch(summary);
+    state.finish_launch(LaunchChildOutcome::from_exit(
+        Some(1),
+        EXIT_WIP_STDERR.to_owned(),
+    ));
+    state
+}
+
+fn build_new_launch_name_taken() -> PaletteState {
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brain -n level-kernel");
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate
+    );
+    let summary = state
+        .current_launch_summary()
+        .expect("launch-name-taken fixture summary");
+    state.begin_launch(summary);
+    state.finish_launch(LaunchChildOutcome::from_exit(
+        Some(1),
+        EXIT_NAME_TAKEN_STDERR.to_owned(),
+    ));
+    state
+}
+
+fn build_new_repeat_none() -> PaletteState {
+    let mut state = build_new_recents();
+    state.set_repeat_none_notice();
+    state
+}
+
+fn build_new_repeat_failed() -> PaletteState {
+    let recorded: Vec<String> = [
+        "agents",
+        "launch",
+        "brainstormer",
+        "--model",
+        "neon",
+        "-w",
+        "stage-file",
+        "-n",
+        "lead",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    let replay = prepare_repeat(&recorded, "main").expect("repeat-failed replay draft");
+    let mut state = build_new_recents();
+    let body = replay
+        .query
+        .strip_prefix('+')
+        .expect("repeat query starts with +");
+    type_chars(&mut state, body);
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate
+    );
+    state.begin_launch(replay.summary);
+    state.finish_launch(LaunchChildOutcome::from_exit(
+        Some(1),
+        EXIT_WIP_STDERR.to_owned(),
+    ));
+    state
 }

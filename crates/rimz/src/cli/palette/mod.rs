@@ -40,8 +40,10 @@ use serde::{Deserialize, Serialize};
 use super::usage::UsageError;
 use super::{Ctx, GlobalFlags};
 use launch::{FoldedHistory, LaunchDataState, LaunchSetup};
-use model::{Action, ChildOutcome, Effect, KeyOutcome, PaletteState, candidates};
-use new_draft::{PreviewEnv, PreviewWorker};
+use model::{
+    Action, ChildOutcome, Effect, KeyOutcome, LaunchChildOutcome, PaletteState, candidates,
+};
+use new_draft::{LaunchingSummary, PreviewEnv, PreviewWorker};
 use ui::{PaletteTheme, render};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
@@ -217,7 +219,7 @@ pub(super) struct PaletteArgs {
     /// With --mode new, preselect a new worktree from trunk.
     #[arg(long)]
     new_worktree: bool,
-    /// Run this room's last palette launch again, without the palette.
+    /// Run this room's last palette launch again.
     #[arg(long, conflicts_with_all = ["mode", "new_worktree"])]
     repeat: bool,
 }
@@ -248,14 +250,9 @@ fn read_last_launch(path: &Path) -> Result<Vec<String>> {
         .context(NO_LAST_LAUNCH)
 }
 
-/// Runs a launch, and records it as the room's last palette launch once it exits 0.
-fn launch_and_record(
-    path: &Path,
-    args: &[String],
-    runner: impl FnOnce(&[String]) -> ChildOutcome,
-) -> ChildOutcome {
-    let outcome = runner(args);
-    if matches!(outcome, ChildOutcome::Success) {
+/// Records `args` as the room's last palette launch when the child exited 0.
+fn record_last_launch_if_succeeded(path: &Path, args: &[String], outcome: &LaunchChildOutcome) {
+    if matches!(outcome, LaunchChildOutcome::Success) {
         let record = LastLaunch {
             args: args.to_vec(),
             launched_at: rimz::utils::time::unix_now_ms(),
@@ -264,7 +261,6 @@ fn launch_and_record(
             tracing::warn!(%error, path = %path.display(), "cannot record the palette launch");
         }
     }
-    outcome
 }
 
 pub(super) fn run(args: PaletteArgs, globals: &GlobalFlags) -> Result<()> {
@@ -281,10 +277,14 @@ pub(super) fn run(args: PaletteArgs, globals: &GlobalFlags) -> Result<()> {
         }
         None => Ctx::open(globals)?,
     };
-    let repeat = args
-        .repeat
-        .then(|| read_last_launch(&ctx.runtime().palette_last_launch_path()))
-        .transpose()?;
+    // Open deviation from round2 §9: keep the outer `--popup --repeat` pre-popup refusal intact
+    // while `crates/rimz/tests/integration/palette.
+    // rs::popup_repeat_refuses_before_opening_without_a_readable_record` pins it; plain `rimz
+    // palette --repeat` (and the in-popup process) opens New mode with the notice when no
+    // record exists.
+    if args.popup && args.repeat {
+        let _ = read_last_launch(&ctx.runtime().palette_last_launch_path())?;
+    }
     let mux = match &args.session_name {
         Some(session) => super::render::room::present_mux_pick(
             rimz::room::session::pick_mux_for_session(session, globals.mux),
@@ -296,10 +296,8 @@ pub(super) fn run(args: PaletteArgs, globals: &GlobalFlags) -> Result<()> {
         .clone()
         .or_else(|| rimz::mux::own_pane_id(mux));
     if !args.popup {
-        return match repeat {
-            Some(launch) => run_repeat(&ctx, launch),
-            None => run_terminal(&ctx, args.mode, mux, opener, args.new_worktree),
-        };
+        let mode = if args.repeat { Mode::New } else { args.mode };
+        return run_terminal(&ctx, mode, mux, opener, args.new_worktree, args.repeat);
     }
     let backend = rimz::mux::backend_for(mux);
     let mut typing_pane = None;
@@ -412,20 +410,28 @@ fn popup_args(
     argv
 }
 
-/// Runs the recorded launch in this terminal as the `+` mode runs one.
-fn run_repeat(ctx: &Ctx, args: Vec<String>) -> Result<()> {
-    let action = Action {
-        args,
-        effect: Effect::Launch,
-    };
-    writeln!(super::render::out(), "$ {}", action.command_line())?;
-    let path = ctx.runtime().palette_last_launch_path();
-    match launch_and_record(&path, &action.args, |_| run_child(ctx, &action)) {
-        ChildOutcome::Success => Ok(()),
-        ChildOutcome::Failure(error) => {
-            writeln!(super::render::err(), "{error}")?;
-            wait_for_key()?;
-            bail!("palette launch failed: {error}")
+fn root_checkout_name(root: &Path) -> String {
+    root.file_name().map_or_else(
+        || root.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+fn spawn_launch_in_frame(
+    ctx: &Ctx,
+    state: &mut PaletteState,
+    summary: LaunchingSummary,
+    args: Vec<String>,
+) -> Option<RunningLaunch> {
+    state.begin_launch(summary);
+    match std::env::current_exe()
+        .map_err(|err| err.to_string())
+        .and_then(|program| RunningLaunch::spawn(&program, &ctx.workspace, state.opener(), args))
+    {
+        Ok(running) => Some(running),
+        Err(error) => {
+            state.finish_launch(LaunchChildOutcome::SpawnError(error));
+            None
         }
     }
 }
@@ -436,6 +442,7 @@ fn run_terminal(
     mux: MuxName,
     opener: Option<PaneId>,
     new_worktree: bool,
+    repeat: bool,
 ) -> Result<()> {
     let mut guard = Some(TerminalModeGuard::enable(
         MouseCapture::Off,
@@ -456,12 +463,26 @@ fn run_terminal(
         && rimz::tui::truecolor();
     let theme = PaletteTheme::resolve(&theme_config, truecolor, no_color);
     let mut state = PaletteState::new(mode, opener, &ctx.workspace.session_name);
-    if mode == Mode::New && new_worktree {
+    let last_launch = ctx.runtime().palette_last_launch_path();
+    let root_name = root_checkout_name(&ctx.workspace.project_root);
+    let mut running_launch: Option<RunningLaunch> = None;
+    if repeat {
+        let prepared = read_last_launch(&last_launch)
+            .ok()
+            .and_then(|recorded| prepare_repeat(&recorded, &root_name));
+        match prepared {
+            Some(replay) => {
+                state.set_query(replay.query);
+                running_launch =
+                    spawn_launch_in_frame(ctx, &mut state, replay.summary, replay.args);
+            }
+            None => state.set_repeat_none_notice(),
+        }
+    } else if mode == Mode::New && new_worktree {
         state.seed_new_worktree();
     }
     let mut reader =
         PublishedSnapshotReader::new(ctx.runtime().clone(), &ctx.workspace.session_name, None);
-    let last_launch = ctx.runtime().palette_last_launch_path();
     let mut launch_loader = LaunchLoader::new();
     let mut preview_worker = PreviewWorker::new();
     let mut next_refresh = Instant::now();
@@ -469,13 +490,29 @@ fn run_terminal(
     // on profiles, overlapping the first snapshot read with the launch worker.
     let mut defer_first_refresh = mode == Mode::New;
     loop {
+        if let Some(running) = running_launch.as_mut() {
+            if let Some(outcome) = running.poll() {
+                let launched_args = running.args.clone();
+                running_launch = None;
+                record_last_launch_if_succeeded(&last_launch, &launched_args, &outcome);
+                state.finish_launch(outcome);
+                if state.closed {
+                    return Ok(());
+                }
+            } else {
+                let elapsed = running.started.elapsed();
+                let tick_nanos = crate::cli::spinner::SPINNER_TICK.as_nanos().max(1);
+                let frame = (elapsed.as_nanos() / tick_nanos) as usize;
+                state.tick_launch(elapsed, frame);
+            }
+        }
         if state.mode() == Mode::New {
             launch_loader.ensure_started(
                 &ctx.workspace,
                 ctx.runtime(),
                 ctx.store.paths(),
                 mux,
-                new_worktree,
+                new_worktree && !repeat,
                 &mut state,
             );
         }
@@ -509,11 +546,13 @@ fn run_terminal(
                 continue;
             }
         }
-        if let Some(req) = state.preview_request_needed() {
+        if !state.is_launching()
+            && let Some(req) = state.preview_request_needed()
+        {
             preview_worker.request(req);
         }
         let mut timeout = launch_loader.poll_timeout(EVENT_POLL);
-        if preview_worker.is_busy() {
+        if running_launch.is_some() || preview_worker.is_busy() {
             timeout = timeout.min(LAUNCH_POLL_INTERVAL);
         }
         if !event::poll(timeout)? {
@@ -529,25 +568,45 @@ fn run_terminal(
             KeyOutcome::Continue => {}
             KeyOutcome::Close => return Ok(()),
             KeyOutcome::Activate => {
-                let effect = state.selected_action().map(|action| action.effect);
-                let show = effect == Some(Effect::Show);
-                if show || effect == Some(Effect::Launch) {
-                    drop(guard.take());
-                }
-                state.activate(|action| match action.effect {
+                let Some(action) = state.selected_action() else {
+                    continue;
+                };
+                match action.effect {
                     Effect::Launch => {
-                        launch_and_record(&last_launch, &action.args, |_| run_child(ctx, action))
+                        let summary = state.current_launch_summary().unwrap_or_else(|| {
+                            let cmd = format_rimz_command(&action.args);
+                            match crate::cli::agents_cmd::draft::LaunchDraft::parse(&cmd) {
+                                crate::cli::agents_cmd::draft::DraftParse::Ready(draft) => {
+                                    LaunchingSummary::from_draft(&draft, &root_name)
+                                }
+                                _ => LaunchingSummary {
+                                    profile: action.args.get(2).cloned().unwrap_or_default(),
+                                    model: None,
+                                    place: root_name.clone(),
+                                    short_place: root_name.clone(),
+                                },
+                            }
+                        });
+                        running_launch =
+                            spawn_launch_in_frame(ctx, &mut state, summary, action.args);
                     }
-                    Effect::Act | Effect::Show => run_child(ctx, action),
-                });
-                if show || (effect == Some(Effect::Launch) && state.notice.is_some()) {
-                    if let Some(notice) = &state.notice {
-                        writeln!(super::render::err(), "{}", notice.text)?;
+                    Effect::Show => {
+                        drop(guard.take());
+                        state.activate(|selected| run_child(ctx, selected));
+                        if let Some(notice) = &state.notice {
+                            writeln!(super::render::err(), "{}", notice.text)?;
+                        }
+                        wait_for_key()?;
+                        if state.closed {
+                            return Ok(());
+                        }
                     }
-                    wait_for_key()?;
-                }
-                if state.closed {
-                    return Ok(());
+                    Effect::Act => {
+                        state.activate(|selected| run_child(ctx, selected));
+                        if state.closed {
+                            return Ok(());
+                        }
+                    }
                 }
             }
         }
@@ -700,24 +759,199 @@ fn child_command(program: &Path, workspace: &ResolvedWorkspace, args: &[String])
     command
 }
 
-/// A launch runs in the palette's terminal so its prompts can be answered, and without the
-/// palette's pane, which placement would otherwise replace.
-fn launch_command(program: &Path, workspace: &ResolvedWorkspace, args: &[String]) -> Command {
+fn format_rimz_command(args: &[String]) -> String {
+    let mut line = String::from("rimz");
+    for arg in args {
+        line.push(' ');
+        line.push_str(&crate::cli::agents_cmd::draft::quote_word(arg));
+    }
+    line
+}
+
+fn draft_has_new_pane(args: &[String]) -> bool {
+    let cmd = format_rimz_command(args);
+    matches!(
+        crate::cli::agents_cmd::draft::LaunchDraft::parse(&cmd),
+        crate::cli::agents_cmd::draft::DraftParse::Ready(draft)
+            if draft.slots().placement == Some(rimz::launcher::placement::Placement::NewPane)
+    )
+}
+
+struct RepeatLaunch {
+    query: String,
+    args: Vec<String>,
+    summary: LaunchingSummary,
+}
+
+/// Rewrites a recorded `last-launch.json` argv through `draft::set_flag`: drops `-n NAME` (so a
+/// replay never collides with the live agent's name) and drops `--from-trunk` on a named worktree
+/// (so `-w NAME --from-trunk` re-enters `NAME`).
+fn prepare_repeat(recorded: &[String], root_name: &str) -> Option<RepeatLaunch> {
+    use crate::cli::agents_cmd::draft::{
+        DraftParse, DraftPlace, LaunchDraft, Slot, quote_word, set_flag,
+    };
+
+    let raw = format_rimz_command(recorded);
+    let without_name = set_flag(&raw, Slot::Name, None);
+    let DraftParse::Ready(mut draft) = LaunchDraft::parse(&without_name) else {
+        return None;
+    };
+    if let Some(DraftPlace::Worktree {
+        name,
+        from_trunk: true,
+    }) = draft.slots().place
+        && !name.is_empty()
+    {
+        let place_flag = if name.starts_with('-') {
+            quote_word(&format!("--worktree={name}"))
+        } else {
+            format!("-w {}", quote_word(name))
+        };
+        let without_trunk = set_flag(&without_name, Slot::Place, Some(&place_flag));
+        if let DraftParse::Ready(reparsed) = LaunchDraft::parse(&without_trunk) {
+            draft = reparsed;
+        }
+    }
+    let args = draft.argv();
+    let cmd_line = draft.command_line();
+    let body = cmd_line.strip_prefix("rimz agents launch ")?;
+    let summary = LaunchingSummary::from_draft(&draft, root_name);
+    Some(RepeatLaunch {
+        query: format!("+{body}"),
+        args,
+        summary,
+    })
+}
+
+struct RunningLaunch {
+    args: Vec<String>,
+    started: Instant,
+    child: std::process::Child,
+    stderr: std::fs::File,
+}
+
+fn create_stderr_capture_file() -> io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let path = std::env::temp_dir().join(format!(
+        "rimz-palette-launch-{}.stderr",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let file = opts.open(&path)?;
+    // Unlink immediately on Unix so neither normal exit nor Ctrl-c leaves a temp file behind; the
+    // kernel reclaims the inode once both the palette and the detached child close their fds.
+    #[cfg(unix)]
+    let _ = std::fs::remove_file(&path);
+    Ok(file)
+}
+
+fn read_captured_stderr(file: &mut std::fs::File) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+
+    if file.seek(SeekFrom::Start(0)).is_err() {
+        return String::new();
+    }
+    let mut bytes = Vec::new();
+    if file.read_to_end(&mut bytes).is_err() {
+        return String::new();
+    }
+    let raw = String::from_utf8_lossy(&bytes);
+    anstream::adapter::strip_str(&raw).to_string()
+}
+
+impl RunningLaunch {
+    fn spawn(
+        program: &Path,
+        workspace: &ResolvedWorkspace,
+        opener: Option<&PaneId>,
+        args: Vec<String>,
+    ) -> std::result::Result<Self, String> {
+        let command = launch_command(program, workspace, opener, &args);
+        Self::spawn_command(command, args)
+    }
+
+    /// Spawns the launch child unattended (`stdin` and `stdout` on `/dev/null`, `stderr` into an
+    /// unlinked regular file) in its own Unix process group (`process_group(0)`), so Ctrl-c can
+    /// close the palette without killing, stalling, or SIGPIPE-ing the child.
+    fn spawn_command(mut command: Command, args: Vec<String>) -> std::result::Result<Self, String> {
+        let stderr = create_stderr_capture_file().map_err(|err| err.to_string())?;
+        let stderr_stdio = stderr.try_clone().map_err(|err| err.to_string())?;
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(stderr_stdio));
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let child = command.spawn().map_err(|err| err.to_string())?;
+        Ok(Self {
+            args,
+            started: Instant::now(),
+            child,
+            stderr,
+        })
+    }
+
+    fn poll(&mut self) -> Option<LaunchChildOutcome> {
+        match self.child.try_wait() {
+            Ok(Some(status)) => {
+                let stderr = if status.success() {
+                    String::new()
+                } else {
+                    read_captured_stderr(&mut self.stderr)
+                };
+                Some(LaunchChildOutcome::from_status(status, stderr))
+            }
+            Ok(None) => None,
+            Err(error) => Some(LaunchChildOutcome::SpawnError(error.to_string())),
+        }
+    }
+}
+
+/// Builds the launch child with workspace pin and palette-origin mark, stripping both pane
+/// variables except when the draft explicitly carries `--new-pane` and an opener pane is known.
+fn launch_command(
+    program: &Path,
+    workspace: &ResolvedWorkspace,
+    opener: Option<&PaneId>,
+    args: &[String],
+) -> Command {
     let mut command = child_command(program, workspace, args);
     command
         .env_remove("TMUX_PANE")
         .env_remove("ZELLIJ_PANE_ID")
         .env(rimz::launch_history::PALETTE_LAUNCH_ENV, "1");
+    if draft_has_new_pane(args)
+        && let Some(pane) = opener
+    {
+        match pane.mux() {
+            MuxName::Tmux => {
+                command.env("TMUX_PANE", pane.raw());
+            }
+            MuxName::Zellij => {
+                if let Ok(zellij_pane) =
+                    rimz::mux::zellij::pane_topology::ZellijPaneId::try_from(pane)
+                    && let Some(id) = zellij_pane.terminal_id()
+                {
+                    command.env("ZELLIJ_PANE_ID", id.to_string());
+                }
+            }
+        }
+    }
     command
 }
 
 fn run_child(ctx: &Ctx, action: &Action) -> ChildOutcome {
     let outcome = (|| -> Result<_> {
         let program = std::env::current_exe()?;
-        let mut command = match action.effect {
-            Effect::Launch => launch_command(&program, &ctx.workspace, &action.args),
-            Effect::Act | Effect::Show => child_command(&program, &ctx.workspace, &action.args),
-        };
+        let mut command = child_command(&program, &ctx.workspace, &action.args);
         let (status, stderr) = match action.effect {
             Effect::Show | Effect::Launch => (command.status()?, String::new()),
             Effect::Act => {

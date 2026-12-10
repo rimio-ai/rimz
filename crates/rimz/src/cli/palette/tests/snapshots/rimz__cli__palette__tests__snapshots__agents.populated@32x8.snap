@@ -9,4 +9,4 @@ expression: buffer_text(&buffer)
   @sure-vista          success
   @even-glyph          success ↓
  #root · branch main · running
- $ rimz pane foc…vel-kernel#root
+ $ rimz pane focus @level-kerne…

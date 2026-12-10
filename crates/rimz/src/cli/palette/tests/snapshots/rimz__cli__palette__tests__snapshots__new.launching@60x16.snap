@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                     rimz-7552
+ + brain -w palette-m --from-trunk                        3
+ RECENT                                                  2
+▶  brainstormer · neon · high        antigravity   ×9   2h
+   brainstormer · opus · high             claude   ×6   1d
+ PROFILES                                                1
+   brainstormer    claude · opus · high
+
+
+
+
+
+
+
+ ⇥ palette-m, new · new tab
+ ⠋ launching brainstormer on neon in palette-m…          4s

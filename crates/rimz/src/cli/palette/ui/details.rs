@@ -423,8 +423,9 @@ fn render_new_details(
             .map_or_else(|| theme.muted(), |key| theme.brand(key, false));
         (profile.kind.as_str(), style)
     });
+    let failure = state.launch_failure();
     cur.title(buf, &profile.name, kind_sec, theme);
-    if !profile.description.is_empty() {
+    if failure.is_none() && !profile.description.is_empty() {
         cur.wrapped(buf, &profile.description, theme.body(), Some(5));
     }
     cur.rule(buf, theme);
@@ -438,6 +439,20 @@ fn render_new_details(
                 .collect();
             cur.kv_form_row(buf, false, row.label, &segments, row.mark.as_deref(), theme);
         }
+    }
+
+    if let Some(failure) = failure {
+        cur.rule(buf, theme);
+        let header = match failure.exit_code {
+            Some(code) => format!("LAUNCH FAILED · exit {code}"),
+            None => "LAUNCH FAILED".to_owned(),
+        };
+        cur.text_line(buf, &header, theme.alarm_header());
+        let remaining = usize::from(cur.bottom.saturating_sub(cur.y));
+        if remaining > 0 {
+            cur.wrapped(buf, &failure.detail, theme.body(), Some(remaining));
+        }
+        return;
     }
 
     if let SelectedNewRow::Recent { row, .. } = &selected {
