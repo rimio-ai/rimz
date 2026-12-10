@@ -218,56 +218,31 @@ fn prepare(
         checkout::anchor_caller_workspace(workspace, caller.as_ref(), context.root.as_deref())?;
     let caller_lane =
         super::context::caller_lane(&workspace.project_root, caller.as_ref(), harness_owned);
-    let subagent_referrer = request.subagent.then(|| {
-        crate::config::ProfileReferrer::for_caller(
-            caller.as_ref().and_then(|caller| caller.profile.as_deref()),
-            caller.as_ref().map(|caller| caller.kind.as_str()),
-            |workflow| effective.is_repo_workflow(workflow),
-        )
-    });
-    let caller_workflow = match subagent_referrer {
-        Some(
-            crate::config::ProfileReferrer::RepoWorkflow(workflow)
-            | crate::config::ProfileReferrer::MachineWorkflow(workflow),
-        ) => Some(workflow.to_owned()),
-        _ => None,
-    };
-    let qualified_request = if let Some(referrer) = subagent_referrer {
-        let raw_admission = caller_workflow.as_deref().map_or(
-            crate::harness::plan::EmbeddedAdmission::None,
-            crate::harness::plan::EmbeddedAdmission::Workflow,
-        );
-        raw_admission
-            .check_spec(&request.spec)
-            .map_err(anyhow::Error::msg)?;
-        let qualified = crate::config::qualify_profile_spec(
-            referrer,
-            crate::config::effective::ProfileScope::Subagents,
-            &request.spec,
-            &effective,
-            &machine_config.agents.commands,
-        );
-        if qualified.as_ref() != request.spec.as_str() {
+    let subagent_resolved = request
+        .subagent
+        .then(|| {
+            resolve_subagent_request(
+                &request.spec,
+                caller.as_ref(),
+                &effective,
+                &machine_config.agents.commands,
+            )
+            .map_err(anyhow::Error::msg)
+        })
+        .transpose()?;
+    let qualified_request = subagent_resolved.as_ref().and_then(|resolved| {
+        (resolved.spec.as_ref() != request.spec.as_str()).then(|| {
             let mut next = request.clone();
-            next.spec = qualified.into_owned();
-            Some(next)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+            next.spec = resolved.spec.as_ref().to_owned();
+            next
+        })
+    });
     let request = qualified_request.as_ref().unwrap_or(request);
-    let embedded = match (subagent_referrer, caller_workflow.as_deref()) {
-        (_, Some(workflow)) => crate::harness::plan::EmbeddedAdmission::Workflow(workflow),
-        (Some(crate::config::ProfileReferrer::Machine), None) => {
-            crate::harness::plan::EmbeddedAdmission::Machine
-        }
-        (Some(crate::config::ProfileReferrer::Repo), None) if request.spec.contains('~') => {
-            crate::harness::plan::EmbeddedAdmission::Any
-        }
-        _ => crate::harness::plan::EmbeddedAdmission::None,
-    };
+    let embedded = subagent_resolved
+        .as_ref()
+        .map_or(crate::harness::plan::EmbeddedAdmission::None, |resolved| {
+            resolved.embedded
+        });
     check_supervised_subagent_allowed(
         request,
         caller.as_ref(),
@@ -1305,6 +1280,72 @@ pub(super) fn resolve_deadline_ladder(
         warn,
         grace,
     })
+}
+
+struct ResolvedSubagentRequest<'a> {
+    spec: std::borrow::Cow<'a, str>,
+    embedded: crate::harness::plan::EmbeddedAdmission<'a>,
+}
+
+fn resolve_subagent_request<'a>(
+    raw: &'a str,
+    caller: Option<&'a AgentState>,
+    effective: &crate::config::effective::LaunchAgents,
+    commands: &crate::config::CommandsConfig,
+) -> std::result::Result<ResolvedSubagentRequest<'a>, String> {
+    let referrer = crate::config::ProfileReferrer::for_caller(
+        caller.and_then(|caller| caller.profile.as_deref()),
+        caller.map(|caller| caller.kind.as_str()),
+        |workflow| effective.is_repo_workflow(workflow),
+    );
+    let caller_workflow = match referrer {
+        crate::config::ProfileReferrer::RepoWorkflow(workflow)
+        | crate::config::ProfileReferrer::MachineWorkflow(workflow) => Some(workflow),
+        _ => None,
+    };
+    let raw_admission = caller_workflow.map_or(
+        crate::harness::plan::EmbeddedAdmission::None,
+        crate::harness::plan::EmbeddedAdmission::Workflow,
+    );
+    raw_admission.check_spec(raw)?;
+
+    if let Some(resolved) = crate::harness::subagent_policy::admitted_request_spec(
+        referrer, raw, caller, effective, commands,
+    ) {
+        let embedded = match crate::config::split_profile_key(resolved.as_ref()) {
+            crate::config::ProfileKey::Workflow { .. } => caller_workflow.map_or(
+                crate::harness::plan::EmbeddedAdmission::Any,
+                crate::harness::plan::EmbeddedAdmission::Workflow,
+            ),
+            crate::config::ProfileKey::Repo(_) => crate::harness::plan::EmbeddedAdmission::Any,
+            crate::config::ProfileKey::Machine(_) => {
+                crate::harness::plan::EmbeddedAdmission::Machine
+            }
+        };
+        return Ok(ResolvedSubagentRequest {
+            spec: resolved,
+            embedded,
+        });
+    }
+
+    let spec = crate::config::qualify_profile_spec(
+        referrer,
+        crate::config::effective::ProfileScope::Subagents,
+        raw,
+        effective,
+        commands,
+    );
+    let embedded = match (referrer, caller_workflow) {
+        (_, Some(workflow)) => crate::harness::plan::EmbeddedAdmission::Workflow(workflow),
+        (crate::config::ProfileReferrer::Machine, None) => {
+            crate::harness::plan::EmbeddedAdmission::Machine
+        }
+        (crate::config::ProfileReferrer::Repo, None) if spec.contains('~') => {
+            crate::harness::plan::EmbeddedAdmission::Any
+        }
+        _ => crate::harness::plan::EmbeddedAdmission::None,
+    };
+    Ok(ResolvedSubagentRequest { spec, embedded })
 }
 
 #[cfg(test)]

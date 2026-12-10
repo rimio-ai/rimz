@@ -55,6 +55,14 @@ pub fn catalog(
     let claims = |key: &str| {
         profiles.0.contains_key(key) || subagent_profiles.0.contains_key(key) || has_failed(key)
     };
+    let admits = |list: &[String], key: &str| {
+        list.iter()
+            .any(|name| name == key || subagent_profiles.key(name) == key)
+    };
+    let tier_claims = |key: &str| match &allowed {
+        Some(list) => admits(list, key),
+        None => claims(key),
+    };
     let row = |name: &str, key: &str, profile: &crate::config::Profile| SubagentProfile {
         name: name.to_owned(),
         key: key.to_owned(),
@@ -67,11 +75,9 @@ pub fn catalog(
         effort: crate::harness::spec::listed_tuning(key, subagent_profiles).0,
         description: profile.description.clone(),
     };
-    // Shared rows whose bare name a higher tier claims for `referrer` (in either tree or as a
-    // failed definition) stay hidden; only healthy higher-tier subagent rows take their place.
     let mut visible = std::collections::BTreeMap::new();
     for (key, profile) in subagent_profiles.nameable() {
-        if crate::config::resolve_profile_name(referrer, key, false, claims) != key.as_str() {
+        if crate::config::resolve_profile_name(referrer, key, false, tier_claims) != key.as_str() {
             continue;
         }
         visible.insert(key.clone(), row(key, key, profile));
@@ -82,7 +88,7 @@ pub fn catalog(
     ) {
         for (key, profile) in &subagent_profiles.0 {
             if let Some(bare) = crate::config::split_repo_profile(key)
-                && crate::config::resolve_profile_name(referrer, bare, false, claims)
+                && crate::config::resolve_profile_name(referrer, bare, false, tier_claims)
                     == key.as_str()
             {
                 visible.insert(bare.to_owned(), row(bare, key, profile));
@@ -95,6 +101,8 @@ pub fn catalog(
         for (key, profile) in &subagent_profiles.0 {
             if let Some((owner, bare)) = crate::config::split_embedded_profile(key)
                 && caller_workflow == owner
+                && crate::config::resolve_profile_name(referrer, bare, false, tier_claims)
+                    == key.as_str()
             {
                 visible.insert(bare.to_owned(), row(bare, key, profile));
             }
@@ -248,6 +256,39 @@ pub fn check_allowed(
                 .join(", ")
         ),
     })
+}
+
+pub(crate) fn admitted_request_spec<'a>(
+    referrer: crate::config::ProfileReferrer<'_>,
+    raw: &'a str,
+    caller: Option<&AgentState>,
+    effective: &crate::config::effective::LaunchAgents,
+    commands: &crate::config::CommandsConfig,
+) -> Option<std::borrow::Cow<'a, str>> {
+    let allowed = caller.and_then(|caller| {
+        let scope = ProfileScope::for_launch(caller.profile_scope, caller.is_launched_child());
+        allowed_specs(
+            caller.profile.as_deref(),
+            Some(caller.kind.as_str()),
+            scope,
+            &effective.profiles,
+            &effective.subagent_profiles,
+        )
+    });
+    let trimmed = raw.trim();
+    let allowed = allowed.as_deref()?;
+    if trimmed.is_empty() || trimmed.contains('~') || commands.0.contains_key(trimmed) {
+        return None;
+    }
+    let admits = |cand: &str| {
+        allowed.iter().any(|entry| {
+            entry == cand
+                || effective.profiles.key(entry) == effective.profiles.key(cand)
+                || effective.subagent_profiles.key(entry) == effective.subagent_profiles.key(cand)
+        })
+    };
+    let resolved = crate::config::resolve_profile_name(referrer, trimmed, false, admits);
+    admits(resolved.as_ref()).then_some(resolved)
 }
 
 #[cfg(test)]
