@@ -15,6 +15,7 @@ const RANDOM_BYTES: usize = 6;
 const HOME_PREFIX: &str = "rimz-test-home-";
 const RUNTIME_PREFIX: &str = "rr";
 const ZELLIJ_PREFIX: &str = "rz";
+pub const KEEP_ROOTS_BYTE: u8 = b'k';
 
 /// Roots whose environment values identify every process owned by one fixture.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -143,7 +144,7 @@ impl ReaperHandle {
         if keep_roots {
             // A reaper that already exited fails this write; its non-success
             // status then sends the owner to the in-process fallback.
-            let _ = keepalive.write_all(b"k");
+            let _ = keepalive.write_all(&[KEEP_ROOTS_BYTE]);
         }
         drop(keepalive);
         let deadline = Instant::now() + REAPER_WAIT_TIMEOUT;

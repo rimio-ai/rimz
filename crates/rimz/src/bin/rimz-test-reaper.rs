@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
-use rimz::testkit::sandbox::{SandboxSpec, TestSandbox};
+use rimz::testkit::sandbox::{KEEP_ROOTS_BYTE, SandboxSpec, TestSandbox};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -44,10 +44,10 @@ fn run() -> Result<(), String> {
     std::io::stdin()
         .read_to_end(&mut keepalive)
         .map_err(|err| format!("reading keepalive: {err}"))?;
-    if keepalive.is_empty() {
-        rimz::testkit::sandbox::cleanup(&spec);
-    } else {
+    if keepalive.contains(&KEEP_ROOTS_BYTE) {
         rimz::testkit::sandbox::reap(&spec);
+    } else {
+        rimz::testkit::sandbox::cleanup(&spec);
     }
     Ok(())
 }
