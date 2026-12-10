@@ -1075,7 +1075,7 @@ fn launches_are_offered_only_in_a_live_room() {
 }
 
 #[test]
-fn launch_child_inherits_the_terminal_without_the_palettes_pane() {
+fn launch_command_pins_workspace_marks_palette_origin_and_strips_pane_vars() {
     let workspace = ResolvedWorkspace {
         workspace_id: rimz::ids::WorkspaceId::from_project_root(std::path::Path::new("/project")),
         project_root: PathBuf::from("/project"),
@@ -1381,10 +1381,9 @@ fn repeat_and_new_worktree_refuse_the_modes_they_cannot_run_with() {
 fn last_launch_is_recorded_only_after_a_launch_exits_zero() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("last-launch.json");
-    let refusal = |path: &Path| read_last_launch(path).unwrap_err().to_string();
-    assert_eq!(refusal(&path), NO_LAST_LAUNCH);
+    assert_eq!(read_last_launch(&path), None);
     std::fs::write(&path, "{\"args\": [\"agents\"").unwrap();
-    assert_eq!(refusal(&path), NO_LAST_LAUNCH);
+    assert_eq!(read_last_launch(&path), None);
     let first = [
         "agents",
         "launch",
@@ -1395,7 +1394,7 @@ fn last_launch_is_recorded_only_after_a_launch_exits_zero() {
     ]
     .map(str::to_owned);
     record_last_launch_if_succeeded(&path, &first, &LaunchChildOutcome::Success);
-    assert_eq!(read_last_launch(&path).unwrap(), first);
+    assert_eq!(read_last_launch(&path).as_deref(), Some(first.as_slice()));
     let record: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert!(record["launched_at"].as_u64().unwrap() > 0, "{record}");
     let second = ["agents", "launch", "reviewer"].map(str::to_owned);
@@ -1404,13 +1403,22 @@ fn last_launch_is_recorded_only_after_a_launch_exits_zero() {
         &second,
         &LaunchChildOutcome::from_exit(Some(1), "error: boom\n".to_owned()),
     );
-    assert_eq!(read_last_launch(&path).unwrap(), first);
+    assert_eq!(read_last_launch(&path).as_deref(), Some(first.as_slice()));
+    record_last_launch_if_succeeded(
+        &path,
+        &second,
+        &LaunchChildOutcome::from_exit(
+            Some(i32::from(rimz::launcher::UnattendedRefusal::EXIT_CODE)),
+            "error: worktree `old-spike` is not RimZ-managed; rerun in a terminal to confirm entering it\n".to_owned(),
+        ),
+    );
+    assert_eq!(read_last_launch(&path).as_deref(), Some(first.as_slice()));
     record_last_launch_if_succeeded(
         &path,
         &second,
         &LaunchChildOutcome::SpawnError("enoent".to_owned()),
     );
-    assert_eq!(read_last_launch(&path).unwrap(), first);
+    assert_eq!(read_last_launch(&path).as_deref(), Some(first.as_slice()));
 }
 
 #[test]

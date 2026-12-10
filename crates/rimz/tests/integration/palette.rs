@@ -314,7 +314,7 @@ fn popup_sizes_from_the_theme_file_read_at_each_open() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn popup_repeat_refuses_before_opening_without_a_readable_record() {
+fn popup_repeat_opens_and_forwards_repeat_without_a_readable_record() {
     for record in [None, Some("{\"args\": [")] {
         let fixture = PopupFixture::new();
         let path = fixture.env.runtime_paths().palette_last_launch_path();
@@ -324,17 +324,21 @@ fn popup_repeat_refuses_before_opening_without_a_readable_record() {
         }
         let output = fixture.command().arg("--repeat").output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(1), "{record:?}: {stderr}");
-        assert!(
-            stderr.contains(
-                "no palette launch to repeat in this room; start one with rimz palette --mode new"
-            ),
-            "{record:?}: {stderr}"
-        );
+        assert!(output.status.success(), "{record:?}: {stderr}");
         let trace = std::fs::read_to_string(&fixture.trace).unwrap_or_default();
         assert!(
-            !trace.lines().any(|line| line == "display-popup"),
+            trace.lines().any(|line| line == "display-popup"),
             "{record:?}: {trace}"
+        );
+        let argv = std::fs::read_to_string(fixture.trace.with_extension("trace.argv")).unwrap();
+        let words: Vec<&str> = argv.lines().collect();
+        assert!(
+            words.contains(&"--repeat"),
+            "{record:?}: missing --repeat in popup argv: {words:?}"
+        );
+        assert!(
+            !words.contains(&"--mode"),
+            "{record:?}: --repeat should not also pass --mode: {words:?}"
         );
     }
 }
