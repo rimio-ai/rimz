@@ -208,7 +208,7 @@ pub(super) struct PaletteArgs {
     /// Address this room rather than the current directory's room.
     #[arg(long)]
     session_name: Option<String>,
-    /// Card to target until the palette selection moves.
+    /// Opener pane whose card Commands targets and New uses for default checkout and --new-pane.
     #[arg(long)]
     from_pane: Option<PaneId>,
     /// Open in a centred multiplexer popup.
@@ -217,16 +217,13 @@ pub(super) struct PaletteArgs {
     /// Attached tmux client to open on (tmux only).
     #[arg(long, requires = "popup")]
     client: Option<String>,
-    /// With --mode new, preselect a new worktree from trunk.
+    /// With --mode new, seed -w --from-trunk in the query.
     #[arg(long)]
     new_worktree: bool,
-    /// Run this room's last palette launch again.
+    /// Run this room's last palette launch again, or open New mode if none exists.
     #[arg(long, conflicts_with_all = ["mode", "new_worktree"])]
     repeat: bool,
 }
-
-const NO_LAST_LAUNCH: &str =
-    "no palette launch to repeat in this room; start one with rimz palette --mode new";
 
 /// The room's last palette launch: `args` follow `rimz` exactly as they ran.
 #[derive(Debug, Serialize, Deserialize)]
@@ -242,13 +239,12 @@ fn check_new_worktree(mode: Mode, new_worktree: bool) -> Result<()> {
     Ok(())
 }
 
-fn read_last_launch(path: &Path) -> Result<Vec<String>> {
+fn read_last_launch(path: &Path) -> Option<Vec<String>> {
     std::fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<LastLaunch>(&bytes).ok())
         .map(|record| record.args)
         .filter(|args| !args.is_empty())
-        .context(NO_LAST_LAUNCH)
 }
 
 /// Records `args` as the room's last palette launch when the child exited 0.
@@ -278,14 +274,6 @@ pub(super) fn run(args: PaletteArgs, globals: &GlobalFlags) -> Result<()> {
         }
         None => Ctx::open(globals)?,
     };
-    // Open deviation from round2 §9: keep the outer `--popup --repeat` pre-popup refusal intact
-    // while `crates/rimz/tests/integration/palette.
-    // rs::popup_repeat_refuses_before_opening_without_a_readable_record` pins it; plain `rimz
-    // palette --repeat` (and the in-popup process) opens New mode with the notice when no
-    // record exists.
-    if args.popup && args.repeat {
-        let _ = read_last_launch(&ctx.runtime().palette_last_launch_path())?;
-    }
     let mux = match &args.session_name {
         Some(session) => super::render::room::present_mux_pick(
             rimz::room::session::pick_mux_for_session(session, globals.mux),
@@ -469,7 +457,6 @@ fn run_terminal(
     let mut running_launch: Option<RunningLaunch> = None;
     if repeat {
         let prepared = read_last_launch(&last_launch)
-            .ok()
             .and_then(|recorded| prepare_repeat(&recorded, &root_name));
         match prepared {
             Some(replay) => {
