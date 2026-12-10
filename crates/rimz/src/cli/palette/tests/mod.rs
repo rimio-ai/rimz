@@ -7313,3 +7313,130 @@ fn where_picker_skips_empty_header_on_invalid_name_and_lists_slashed_existing_tr
         "selecting feat-fix via feat/fix filter must write -w feat-fix: {args:?}"
     );
 }
+
+#[test]
+fn merge_skips_conflicting_opener_place_and_surfaces_merge_errors() {
+    use rimz::agents::definition::PermissionMode;
+    use rimz::config::{CombinationFields, CombinationKey};
+
+    let recent_key = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("neon".to_owned()),
+        mode: Some(PermissionMode::Ask),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let history = FoldedHistory {
+        pins: Vec::new(),
+        recents: vec![RecentRow {
+            key: recent_key.clone(),
+            member_keys: vec![recent_key],
+            pinned: false,
+            stats: None,
+        }],
+        config_path: "~/.rimz/config.toml".to_owned(),
+        load_notice: None,
+    };
+
+    let tree_opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%3"));
+    let mut tree_state = picker_test_state(tree_opener, history.clone());
+    press_text(&mut tree_state, "brain --channel review");
+    let tree_entries = tree_state.entries();
+    let tree_draft = tree_state
+        .resolve_new_draft(&tree_entries)
+        .expect("tree draft");
+    let tree_args = tree_draft.action.expect("action").args;
+    assert!(
+        tree_args.windows(2).any(|w| w == ["--model", "neon"]),
+        "merge with --channel must keep recent row's --model neon: {tree_args:?}"
+    );
+    assert!(
+        tree_args.iter().any(|arg| arg == "--ask"),
+        "merge with --channel must keep recent row's --ask: {tree_args:?}"
+    );
+    assert!(
+        tree_args.windows(2).any(|w| w == ["--channel", "review"]),
+        "expected --channel review: {tree_args:?}"
+    );
+    assert!(
+        !tree_args
+            .iter()
+            .any(|arg| arg == "-w" || arg == "--worktree"),
+        "merge with --channel must not inject opener's -w: {tree_args:?}"
+    );
+    let where_row = tree_draft
+        .form
+        .rows
+        .iter()
+        .find(|row| row.field == Some(FormField::Where))
+        .expect("where row");
+    let where_val: String = where_row.segments.iter().map(|s| s.text.as_str()).collect();
+    assert!(
+        !where_val.contains("engine-dedup"),
+        "form where value must not name skipped opener tree: {where_val:?}"
+    );
+
+    let setup = tree_state.launch_setup().expect("setup").clone();
+    let mut cwd_state = launch_state(setup.clone(), Some("/tmp/external-checkout"));
+    press_text(&mut cwd_state, "brain --existing");
+    let cwd_entries = cwd_state.entries();
+    let cwd_draft = cwd_state
+        .resolve_new_draft(&cwd_entries)
+        .expect("cwd draft");
+    let cwd_args = cwd_draft.action.expect("action").args;
+    assert!(
+        cwd_args.windows(2).any(|w| w == ["--model", "neon"]),
+        "merge with --existing on unmanaged cwd must keep recent row's --model neon: {cwd_args:?}"
+    );
+    assert!(
+        cwd_args.iter().any(|arg| arg == "--ask"),
+        "merge with --existing on unmanaged cwd must keep recent row's --ask: {cwd_args:?}"
+    );
+    assert!(
+        cwd_args.iter().any(|arg| arg == "--existing"),
+        "expected --existing: {cwd_args:?}"
+    );
+    assert!(
+        !cwd_args.iter().any(|arg| arg == "--cwd"),
+        "merge with --existing must not inject unmanaged opener --cwd: {cwd_args:?}"
+    );
+    let cwd_where = cwd_draft
+        .form
+        .rows
+        .iter()
+        .find(|row| row.field == Some(FormField::Where))
+        .expect("where row");
+    let cwd_where_val: String = cwd_where.segments.iter().map(|s| s.text.as_str()).collect();
+    assert!(
+        !cwd_where_val.contains("external-checkout"),
+        "form where value must not name skipped unmanaged cwd: {cwd_where_val:?}"
+    );
+
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls_ref = Arc::clone(&calls);
+    let parser: new_draft::DraftParser = Arc::new(move |input| {
+        if calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            LaunchDraft::parse(input)
+        } else {
+            DraftParse::Error("forced merge conflict".to_owned())
+        }
+    });
+    let mut err_state = launch_state(setup, Some("/workspace/main")).with_draft_parser(parser);
+    press_text(&mut err_state, "brain --bg");
+    calls.store(0, std::sync::atomic::Ordering::SeqCst);
+    let err_entries = err_state.entries();
+    let err_draft = err_state
+        .resolve_new_draft(&err_entries)
+        .expect("err draft");
+    assert!(
+        err_draft.action.is_none(),
+        "failed merged reparse must block launch instead of launching typed draft without row fields"
+    );
+    assert_eq!(
+        err_draft.block,
+        Some(new_draft::DraftBlock::Error {
+            notice: "forced merge conflict".to_owned(),
+            hint: "fix the flag to launch",
+        })
+    );
+}

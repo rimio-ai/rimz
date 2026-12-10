@@ -21,7 +21,7 @@ use crate::cli::agents_cmd::draft::{
 use super::launch::{
     LaunchSetup, Place, PlaceOption, Profile, canonicalize_pin_key, fast_flag, fold_model_name,
     launch_args_for_combination, mode_display, model_label_and_differs, open_tab_label, place_args,
-    place_flag_text, resolve_provider_and_fast, same_path,
+    place_flag_text, resolve_provider_and_fast, root_checkout_name, same_path,
 };
 use super::model::{Action, Effect, FooterCommand, PaletteState, SelectedNewRow, command_line};
 use super::picker::FormField;
@@ -422,6 +422,7 @@ pub(super) struct DraftSummary {
     pub(super) fast: Option<bool>,
     pub(super) mode: Option<PermissionMode>,
     pub(super) place: Option<OwnedPlace>,
+    pub(super) opener_place_omitted: bool,
     pub(super) placement: Option<Placement>,
     pub(super) bg: bool,
     pub(super) name: Option<String>,
@@ -581,20 +582,13 @@ pub(super) fn resolve_new_draft(input: &ResolveInput<'_>) -> NewDraftView {
     };
 
     match parsed {
-        DraftParse::Pending(pending) => {
-            let hint = match pending {
-                Pending::Value(flag) => format!("finish {flag}"),
-                Pending::Flag(_) => "finish the flag".to_owned(),
-                Pending::Quote => "close the quote".to_owned(),
-            };
-            build_blocked_parse_view(
-                input,
-                profile,
-                row_key,
-                rest_trimmed,
-                DraftBlock::Pending { hint },
-            )
-        }
+        DraftParse::Pending(pending) => build_blocked_parse_view(
+            input,
+            profile,
+            row_key,
+            rest_trimmed,
+            pending_block(pending),
+        ),
         DraftParse::Error(message) => build_blocked_parse_view(
             input,
             profile,
@@ -614,34 +608,99 @@ pub(super) fn resolve_new_draft(input: &ResolveInput<'_>) -> NewDraftView {
                 place_is_cwd: matches!(typed_slots.place, Some(DraftPlace::Cwd(_))),
                 overrides_model: typed_slots.model.is_some() || typed_slots.tier.is_some(),
             };
-            let merged = merge_with_row_and_opener(
+            match merge_with_row_and_opener(
                 typed_draft,
                 &parse_input,
                 row_key,
                 &input.opener_place.place,
                 input.parser,
-            );
-            let argv = merged.argv();
-            let cmd_line = merged.command_line();
-            let fields = ResolvedFields::from_draft(&merged, &argv);
-            let action = Action {
-                args: argv,
-                effect: Effect::Launch,
-            };
-            let footer = FooterCommand {
-                text: format!("$ {cmd_line}"),
-                prompt: action.split_trailing_prompt(),
-                enabled: true,
-            };
-            build_ready_view(
-                input,
-                profile,
-                &fields,
-                query_slots,
-                action,
-                footer,
-                cmd_line,
-            )
+            ) {
+                DraftParse::Pending(pending) => build_blocked_parse_view(
+                    input,
+                    profile,
+                    row_key,
+                    rest_trimmed,
+                    pending_block(pending),
+                ),
+                DraftParse::Error(message) => build_blocked_parse_view(
+                    input,
+                    profile,
+                    row_key,
+                    rest_trimmed,
+                    DraftBlock::Error {
+                        notice: message,
+                        hint: "fix the flag to launch",
+                    },
+                ),
+                DraftParse::Ready(merged) => {
+                    let argv = merged.argv();
+                    let cmd_line = merged.command_line();
+                    let fields = ResolvedFields::from_draft(&merged, &argv);
+                    let action = Action {
+                        args: argv,
+                        effect: Effect::Launch,
+                    };
+                    let footer = FooterCommand {
+                        text: format!("$ {cmd_line}"),
+                        prompt: action.split_trailing_prompt(),
+                        enabled: true,
+                    };
+                    build_ready_view(
+                        input,
+                        profile,
+                        &fields,
+                        query_slots,
+                        action,
+                        footer,
+                        cmd_line,
+                    )
+                }
+            }
+        }
+    }
+}
+
+fn pending_block(pending: Pending) -> DraftBlock {
+    let hint = match pending {
+        Pending::Value(flag) => format!("finish {flag}"),
+        Pending::Flag(_) => "finish the flag".to_owned(),
+        Pending::Quote => "close the quote".to_owned(),
+    };
+    DraftBlock::Pending { hint }
+}
+
+fn has_extra_flag(extras: &[String], flag: &str) -> bool {
+    extras.iter().any(|tok| {
+        tok == flag
+            || tok
+                .strip_prefix(flag)
+                .is_some_and(|rest| rest.starts_with('='))
+    })
+}
+
+fn extra_flag_value<'a>(extras: &'a [String], flag: &str) -> Option<&'a str> {
+    let mut iter = extras.iter();
+    while let Some(tok) = iter.next() {
+        if tok == flag {
+            return iter.next().map(String::as_str);
+        }
+        if let Some(rest) = tok.strip_prefix(flag)
+            && let Some(val) = rest.strip_prefix('=')
+        {
+            return Some(val);
+        }
+    }
+    None
+}
+
+fn place_conflicts_with_extras(place: &Place, extras: &[String]) -> bool {
+    match place {
+        Place::Root => false,
+        Place::Tree(_) => has_extra_flag(extras, "--channel") || has_extra_flag(extras, "--resume"),
+        Place::Cwd(_) => {
+            has_extra_flag(extras, "--existing")
+                || has_extra_flag(extras, "--continue")
+                || has_extra_flag(extras, "--resume")
         }
     }
 }
@@ -760,7 +819,7 @@ fn merge_with_row_and_opener(
     row_key: Option<&CombinationKey>,
     opener_place: &Place,
     parser: Option<&DraftParser>,
-) -> LaunchDraft {
+) -> DraftParse {
     let slots = typed.slots();
     let mut query = parse_input.to_owned();
     let mut dirty = false;
@@ -802,6 +861,7 @@ fn merge_with_row_and_opener(
         }
     }
     if slots.place.is_none()
+        && !place_conflicts_with_extras(opener_place, slots.extras)
         && let Some(place_flag) = place_flag_text(opener_place)
     {
         query = set_flag(&query, Slot::Place, Some(&place_flag));
@@ -809,15 +869,11 @@ fn merge_with_row_and_opener(
     }
 
     if !dirty {
-        return typed;
+        return DraftParse::Ready(typed);
     }
-    let reparsed = match parser {
+    match parser {
         Some(parser) => parser(&query),
         None => LaunchDraft::parse(&query),
-    };
-    match reparsed {
-        DraftParse::Ready(merged) => merged,
-        DraftParse::Pending(_) | DraftParse::Error(_) => typed,
     }
 }
 
@@ -1276,11 +1332,15 @@ fn project_form_and_strip(
     );
 
     let baseline_where = input.opener_place.label.as_str();
+    let opener_place_omitted = fields.place.is_none()
+        && (extra_flag_value(&fields.extras, "--channel").is_some()
+            || place_conflicts_with_extras(&input.opener_place.place, &fields.extras));
     let (where_segs, where_mark, where_strip, launch_place, launch_short_place) = project_where(
         input.setup,
         input.opener_place,
         baseline_where,
         fields.place.as_ref(),
+        &fields.extras,
     );
 
     let (open_text, open_is_default) = match fields.placement {
@@ -1448,6 +1508,7 @@ fn project_form_and_strip(
         fast: fields.fast,
         mode: fields.mode,
         place: fields.place.clone(),
+        opener_place_omitted,
         placement: fields.placement,
         bg: fields.bg,
         name: fields.name.clone(),
@@ -1470,11 +1531,41 @@ fn project_where(
     opener_place: &PlaceOption,
     baseline_where: &str,
     explicit: Option<&OwnedPlace>,
+    extras: &[String],
 ) -> (Vec<FormSegment>, Option<String>, String, String, String) {
     let mark_if_differs = || Some(format!("← {baseline_where}"));
 
     match explicit {
         None => {
+            if let Some(channel) = extra_flag_value(extras, "--channel") {
+                let stripped = channel.strip_prefix('#').unwrap_or(channel);
+                let label = format!("#{stripped}");
+                return (
+                    vec![
+                        FormSegment::body(&label),
+                        FormSegment::muted("  "),
+                        FormSegment::muted("channel"),
+                    ],
+                    mark_if_differs(),
+                    label.clone(),
+                    label.clone(),
+                    label,
+                );
+            }
+            if place_conflicts_with_extras(&opener_place.place, extras) {
+                let root_name = root_checkout_name(&setup.root);
+                return (
+                    vec![
+                        FormSegment::body(&root_name),
+                        FormSegment::muted("  "),
+                        FormSegment::muted("root checkout"),
+                    ],
+                    mark_if_differs(),
+                    root_name.clone(),
+                    root_name.clone(),
+                    root_name,
+                );
+            }
             let (place, short_place) = match &opener_place.place {
                 Place::Cwd(path) => cwd_launch_place_labels(path),
                 Place::Root | Place::Tree(_) => {
