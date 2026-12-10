@@ -235,8 +235,8 @@ struct SubagentLaunchArgs {
     /// Run the child under this isolation instead of inheriting the parent's.
     #[arg(long, value_name = "host|scoped|sandbox")]
     isolation: Option<rimz::config::Isolation>,
-    /// Run the child in auto-approve mode (delayed press on Claude, yolo on yolo-group agents), up
-    /// to the parent's own mode.
+    /// Run the child in auto-approve mode (delayed press on Claude and Antigravity, yolo on
+    /// yolo-group agents), up to the parent's own mode.
     #[arg(long, conflicts_with = "yolo")]
     auto_approve: bool,
     /// Run the child in yolo mode, up to the parent's own mode.

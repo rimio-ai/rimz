@@ -15,7 +15,7 @@
 //! `SessionEnd` fires on `/clear` and an in-process `/resume` too) removes it in
 //! the CLI's lifecycle hook, and the same provider process then writes a fresh
 //! sidecar under the new session id. A first reading therefore cannot carry
-//! anything from its predecessor; see [`write()`]'s `owner_started_at`.
+//! anything from its predecessor; see [`write_observation()`]'s `owner_started_at`.
 //!
 //! Ownership: every renderer's fetch worker reads this module through the
 //! shared enrichment fold; writes stay producer-side (CLI paths and the
@@ -29,7 +29,7 @@ use std::sync::Arc;
 use jiff::Timestamp;
 
 use crate::agents::context::record::AgentContextRecord;
-use crate::agents::context::{AgentContext, AgentTurnError};
+use crate::agents::context::{AgentContext, AgentTurnError, ContextObservation};
 use crate::agents::{AgentSpec, AgentState, AgentStatus, LocalContextRefresh};
 use crate::disk::atomic;
 use crate::disk::parse_cache::KeyedParseCache;
@@ -54,13 +54,26 @@ impl sidecar::SidecarRecord for AgentContextRecord {
     }
 }
 
-/// Persist (latest-wins) one session's context from a CLI producer.
-/// Atomic temp+rename (no fsync — disposable sidecar) via
-/// [`atomic::write_temp_then_rename_cache`]. `owner_started_at` is the
-/// verified owner process's start, the floor for a sidecar's first windows.
-/// `turn_error_observed` records whether the producer read its turn-error
-/// source (`true` lets `context.turn_error == None` clear a stored marker;
-/// `false` keeps any stored marker when `context.turn_error` is `None`).
+pub fn write_observation(
+    runtime: &RuntimePaths,
+    kind: &str,
+    observation: &ContextObservation,
+    owner_started_at: Option<Timestamp>,
+    mut on_event: impl FnMut(&'static str) -> bool,
+) -> Result<bool, atomic::AtomicErr> {
+    let observed_at = observation.context.observed_at;
+    update_record(
+        runtime,
+        kind,
+        observation.agent_id.as_str(),
+        observed_at,
+        |record, existed| {
+            record.apply_observation(existed, kind, observation, owner_started_at, &mut on_event)
+        },
+    )
+}
+
+#[cfg(any(test, feature = "testkit"))]
 pub fn write(
     runtime: &RuntimePaths,
     kind: &str,
@@ -69,25 +82,22 @@ pub fn write(
     owner_started_at: Option<Timestamp>,
     turn_error_observed: bool,
 ) -> Result<(), atomic::AtomicErr> {
-    let observed_at = context.observed_at;
-    update_record(runtime, kind, agent_id, observed_at, |record, _| {
-        record.apply_context_refresh(
-            kind,
-            agent_id,
-            context.clone(),
-            owner_started_at,
-            turn_error_observed,
-        )
-    })
-    .map(|_| ())
+    let observation = ContextObservation {
+        agent_id: agent_id.into(),
+        context: context.clone(),
+        provider_at_rest: false,
+        provider_permission_pending: None,
+        turn_error_observed,
+    };
+    write_observation(runtime, kind, &observation, owner_started_at, |_| true).map(|_| ())
 }
 
 /// Attach provider rest certificates to raw-active root sessions before a
 /// caller makes an ownership or reaping decision. Missing sidecars leave the
 /// durable lifecycle status authoritative. A test of a caller stages two live
 /// holders of one launch, rests the one the bare rows would pick with
-/// [`write()`], and names the expected row outright: an expectation computed by
-/// `launch_row` over the same rows passes either way.
+/// `agent_context::write`, and names the expected row outright: an expectation
+/// computed by `launch_row` over the same rows passes either way.
 pub fn attach_rest_certificates<'a>(
     runtime: &RuntimePaths,
     agents: impl IntoIterator<Item = &'a mut AgentState>,
@@ -231,7 +241,7 @@ pub fn merge_observed(
 
 /// Merge one mod reading onto the session's sidecar record (see
 /// `AgentContextRecord::merge_mod_reading`); the statusline's whole-record
-/// push is [`write()`]. `owner_started_at` floors the first windows as there.
+/// push is [`write_observation()`]. `owner_started_at` floors the first windows as there.
 /// Returns whether anything changed and was written.
 pub fn merge_mod_reading(
     runtime: &RuntimePaths,

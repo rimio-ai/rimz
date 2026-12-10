@@ -88,16 +88,13 @@ fn auto_approve_mode_spelling_rank_and_adapter_eligibility() {
     assert!(Auto.rank() < AutoApprove.rank());
     assert!(AutoApprove.rank() < Yolo.rank());
 
-    assert!(super::LaunchPermissionArgs::of_kind("claude").auto_approve_eligible());
-    for kind in [
-        "codex",
-        "antigravity",
-        "grok",
-        "deepseek",
-        "pi",
-        "opencode",
-        "missing",
-    ] {
+    for kind in ["claude", "antigravity"] {
+        assert!(
+            super::LaunchPermissionArgs::of_kind(kind).auto_approve_eligible(),
+            "{kind} must be auto-approve eligible"
+        );
+    }
+    for kind in ["codex", "grok", "deepseek", "pi", "opencode", "missing"] {
         assert!(
             !super::LaunchPermissionArgs::of_kind(kind).auto_approve_eligible(),
             "{kind} must not be auto-approve eligible"
@@ -122,7 +119,7 @@ fn auto_approve_mode_spelling_rank_and_adapter_eligibility() {
         ));
         expected.push((
             kind,
-            kind == "claude",
+            matches!(kind, "claude" | "antigravity"),
             launch.permission_args(expected_transport),
             launch.permission_env(expected_transport),
         ));

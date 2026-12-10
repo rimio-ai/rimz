@@ -1960,3 +1960,92 @@ fn same_second_local_wait_keeps_hook_subsecond_floor_across_activity_join() {
         "strictly newer hook activity still clears the transcript wait"
     );
 }
+
+#[test]
+fn local_fold_not_newer_than_open_ask_preserves_antigravity_permission_ask() {
+    use crate::agents::context::record::AgentContextRecord;
+    use crate::agents::{
+        AgentContext, AskKind, OpenAsk, PermissionMode, TurnSettle, TurnSettleOutcome,
+    };
+
+    let pane = pane("%1", "agy", "/repo/main");
+    let whole_second = ago(10);
+    let ask_since = whole_second + std::time::Duration::from_millis(336);
+    let open_ask = OpenAsk {
+        id: crate::ids::AskId::parse("ask_0123456789abcdef").unwrap(),
+        kind: AskKind::Permission,
+        detail: None,
+        extra_questions: 0,
+        native_key: None,
+        since: ask_since,
+        granted_mode: Some(PermissionMode::Auto),
+    };
+    let mut durable = agent("antigravity", "conversation-a", AgentStatus::Waiting, 0)
+        .worktree("/repo/main")
+        .in_pane("%1");
+    durable.mode = Some(PermissionMode::AutoApprove);
+    durable.phase = TurnPhase::Idle;
+    durable.last_activity = ask_since;
+    durable.last_seen = ask_since;
+    durable.turn_started_at = Some(ago(20));
+    durable.waiting_since = Some(ask_since);
+    durable.open_ask = Some(open_ask.clone());
+
+    let context_at = |at: jiff::Timestamp| {
+        let mut ctx = AgentContext::new("antigravity", at);
+        ctx.settle = Some(TurnSettle::new(at, TurnSettleOutcome::NativeWait));
+        AgentContextRecord::new("antigravity", "conversation-a", ctx)
+    };
+
+    for (label, local_activity, settle_at) in [
+        ("same-second floor", whole_second, ask_since),
+        (
+            "equal instant with newer NativeWait repaint",
+            ask_since,
+            ask_since + std::time::Duration::from_millis(250),
+        ),
+    ] {
+        let mut local = observation("conversation-a", 30, Some(10), Some(30));
+        local.kind = AgentKind::new_unchecked("antigravity");
+        local.last_activity = local_activity;
+        local.transcript_path = PathBuf::from("/agy/brain/conversation-a/transcript_full.jsonl");
+        let projected = lifecycle_state(&mut local);
+        projected.status = AgentStatus::Running;
+        projected.phase = TurnPhase::Reasoning;
+
+        let snapshot = room(vec![durable.clone()])
+            .with_local_sessions(std::slice::from_ref(&pane), vec![local])
+            .with_agent_context(vec![context_at(settle_at)])
+            .with_live_panes(vec![pane.clone()], None);
+        let agent = rollup_agent(&snapshot, "conversation-a");
+        assert_eq!(agent.status, AgentStatus::Waiting, "{label}");
+        assert_eq!(agent.waiting_since, Some(ask_since), "{label}");
+        assert_eq!(agent.open_ask.as_ref(), Some(&open_ask), "{label}");
+        assert_eq!(agent.actionable_blocking_ask(), Some(&open_ask), "{label}");
+        assert_eq!(
+            crate::harness::auto_approve::eligible_permission_ask(agent),
+            Some(&open_ask),
+            "{label}"
+        );
+        assert_eq!(
+            agent.transcript_path.as_deref(),
+            Some("/agy/brain/conversation-a/transcript_full.jsonl"),
+            "{label}"
+        );
+    }
+
+    let mut newer = observation("conversation-a", 30, Some(9), Some(30));
+    newer.kind = AgentKind::new_unchecked("antigravity");
+    newer.last_activity = whole_second + std::time::Duration::from_secs(1);
+    let projected = lifecycle_state(&mut newer);
+    projected.status = AgentStatus::Success;
+    projected.phase = TurnPhase::Idle;
+
+    let cleared = room(vec![durable])
+        .with_local_sessions(std::slice::from_ref(&pane), vec![newer])
+        .with_live_panes(vec![pane], None);
+    let agent = rollup_agent(&cleared, "conversation-a");
+    assert_eq!(agent.status, AgentStatus::Success);
+    assert_eq!(agent.waiting_since, None);
+    assert_eq!(agent.open_ask, None);
+}

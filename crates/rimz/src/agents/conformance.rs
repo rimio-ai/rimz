@@ -2830,8 +2830,8 @@ fn auto_approve_eligibility_requires_once_allow_and_auto_argv() {
     unsupported_kinds.sort_unstable();
     assert_eq!(
         eligible_kinds,
-        vec!["claude"],
-        "only Claude qualifies for delayed auto-approve presses today"
+        vec!["claude", "antigravity"],
+        "Claude and Antigravity qualify for delayed auto-approve presses today"
     );
     assert_eq!(
         yolo_group_kinds,
@@ -2843,7 +2843,7 @@ fn auto_approve_eligibility_requires_once_allow_and_auto_argv() {
     );
     assert_eq!(
         unsupported_kinds,
-        vec!["amp", "antigravity", "codex", "droid", "grok", "minimax"],
+        vec!["amp", "codex", "droid", "grok", "minimax"],
         "non-group ineligible built-ins map auto-approve like Auto"
     );
 }

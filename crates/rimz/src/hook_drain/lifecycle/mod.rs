@@ -176,8 +176,12 @@ pub(super) fn handle_lifecycle_frame(
     {
         return Ok(decoded.reply().clone());
     }
-    // A rest report that records nothing is no activity: it refreshes and reacts to nothing.
-    if decoded.reports_provider_rest() && recorded.is_none() {
+    // A rest report or guarded permission ask that records nothing is no activity: it refreshes and
+    // reacts to nothing.
+    if (decoded.reports_provider_rest()
+        || decoded.event_name() == crate::agents::PROVIDER_PERMISSION_ASK_EVENT)
+        && recorded.is_none()
+    {
         return Ok(decoded.reply().clone());
     }
     if let Some(recorded) = recorded.as_ref()

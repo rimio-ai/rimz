@@ -77,6 +77,22 @@ impl<'a> StatuslinePayload<'a> {
             .or_else(|| str_field(self.0, "conversationId").and_then(non_empty_trimmed))
     }
 
+    pub(super) fn tool_confirmation_pending(self) -> bool {
+        self.0.get("tool_confirmation_pending") == Some(&Value::Bool(true))
+    }
+
+    pub(super) fn root_permission_ask_pending(self) -> bool {
+        self.tool_confirmation_pending()
+            && str_field(self.0, "agent_state")
+                .is_some_and(|state| state.trim().eq_ignore_ascii_case("tool_use"))
+            && !self.has_live_subagent()
+    }
+
+    pub(super) fn permission_granted_mode(self) -> Option<crate::agents::PermissionMode> {
+        (str_field(self.0, "cycle_mode") == Some("auto"))
+            .then_some(crate::agents::PermissionMode::Auto)
+    }
+
     /// agy reads `idle` with no background task (`task_count` absent, `null`, or `0`)
     /// and no pending tool confirmation (`tool_confirmation_pending` absent, `null`, or `false`).
     pub(super) fn at_rest(self) -> bool {
@@ -151,7 +167,8 @@ impl<'a> StatuslinePayload<'a> {
             .and_then(non_empty_trimmed)
             .map(|effort| effort.to_ascii_lowercase())
             .or(label_effort);
-        let settle = (self.0.get("tool_confirmation_pending") == Some(&Value::Bool(true)))
+        let settle = self
+            .tool_confirmation_pending()
             .then(|| TurnSettle::new(observed_at, TurnSettleOutcome::NativeWait));
         let cw = self.0.get("context_window").and_then(Value::as_object);
         let cu = cw

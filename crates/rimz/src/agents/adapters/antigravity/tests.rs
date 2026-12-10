@@ -3069,6 +3069,448 @@ fn a_rest_frame_decodes_to_a_rest_report_routed_to_its_conversation() {
 }
 
 #[test]
+fn statusline_reports_permission_pending_for_confirmation_edges() {
+    // Sanitized agy 1.5.27 capture shape with `tool_confirmation_pending: true` and `cycle_mode:
+    // "auto"`.
+    let captured_pending = json!({
+        "cwd": "/workspace/sample",
+        "session_id": SESSION_ID,
+        "conversation_id": SESSION_ID,
+        "model": {"id": "Gemini 4 Neon (Low)", "display_name": "Gemini 4 Neon (Low)", "effort": "low"},
+        "version": "1.5.27",
+        "agent_state": "tool_use",
+        "cycle_mode": "auto",
+        "sandbox": {"enabled": false},
+        "plan_tier": "Google AI Ultra",
+        "tool_confirmation_pending": true,
+        "terminal_width": 140
+    });
+    let obs = AntigravityAdapter
+        .observe_context("antigravity", &captured_pending)
+        .unwrap();
+    assert_eq!(obs.provider_permission_pending, Some(true));
+    assert!(!obs.provider_at_rest);
+    assert_eq!(
+        obs.context.settle.map(|settle| settle.outcome),
+        Some(crate::agents::TurnSettleOutcome::NativeWait)
+    );
+
+    for (label, fields, expected) in [
+        ("absent", json!({"agent_state": "working"}), Some(false)),
+        (
+            "false",
+            json!({"agent_state": "working", "tool_confirmation_pending": false}),
+            Some(false),
+        ),
+        (
+            "null",
+            json!({"agent_state": "working", "tool_confirmation_pending": null}),
+            Some(false),
+        ),
+        (
+            "string true ignored",
+            json!({"agent_state": "tool_use", "tool_confirmation_pending": "true"}),
+            Some(false),
+        ),
+        (
+            "relayed subagent running without pending flag",
+            json!({
+                "agent_state": "idle",
+                "cycle_mode": "auto",
+                "subagents": [{"id": "child-1", "status": "running"}]
+            }),
+            Some(false),
+        ),
+        (
+            "bool true",
+            json!({"agent_state": "tool_use", "tool_confirmation_pending": true}),
+            Some(true),
+        ),
+    ] {
+        let mut payload = fields;
+        payload["conversation_id"] = json!(SESSION_ID);
+        let observation = AntigravityAdapter
+            .observe_context("antigravity", &payload)
+            .unwrap();
+        assert_eq!(observation.provider_permission_pending, expected, "{label}");
+    }
+}
+
+#[test]
+fn permission_ask_frame_decodes_open_close_and_cycle_mode_auto_proof() {
+    use crate::agents::{
+        AgentHookClass, AskKind, HookReply, LifecycleSignal, PROVIDER_PERMISSION_ASK_EVENT,
+        PermissionMode,
+    };
+
+    // Opening frame in granted Auto mode.
+    let open_auto = json!({
+        "conversation_id": SESSION_ID,
+        "agent_state": "tool_use",
+        "cycle_mode": "auto",
+        "tool_confirmation_pending": true,
+    });
+    let decoded = hook_output(
+        &AntigravityAdapter,
+        PROVIDER_PERMISSION_ASK_EVENT,
+        &open_auto,
+    );
+    assert_eq!(decoded.class(), AgentHookClass::AwaitingUser);
+    assert_eq!(decoded.ask_kind(), Some(AskKind::Permission));
+    assert_eq!(decoded.reply(), &HookReply::Silent);
+    assert_eq!(
+        decoded
+            .event_agent_id()
+            .map(crate::ids::AgentSessionId::as_str),
+        Some(SESSION_ID)
+    );
+    let obs = decoded.lifecycle().expect("open lifecycle");
+    assert_eq!(
+        obs.signal,
+        LifecycleSignal::AwaitingInput {
+            kind: AskKind::Permission,
+            ask_id: None,
+            detail: None,
+            extra_questions: 0,
+            native_key: None,
+            granted_mode: Some(PermissionMode::Auto),
+        }
+    );
+
+    // Any other or missing `cycle_mode` must never read as Auto.
+    for (label, cycle_mode) in [
+        ("missing", None),
+        ("null", Some(serde_json::Value::Null)),
+        ("accept-edits", Some(json!("accept-edits"))),
+        ("plan", Some(json!("plan"))),
+        ("default", Some(json!("default"))),
+        ("empty", Some(json!(""))),
+        ("uppercase Auto", Some(json!("Auto"))),
+        ("padded auto", Some(json!(" auto "))),
+        ("non-string", Some(json!(true))),
+    ] {
+        let mut payload = json!({
+            "conversation_id": SESSION_ID,
+            "agent_state": "tool_use",
+            "tool_confirmation_pending": true,
+        });
+        if let Some(value) = cycle_mode {
+            payload["cycle_mode"] = value;
+        }
+        let decoded = hook_output(&AntigravityAdapter, PROVIDER_PERMISSION_ASK_EVENT, &payload);
+        assert_eq!(decoded.class(), AgentHookClass::AwaitingUser, "{label}");
+        assert_eq!(decoded.ask_kind(), Some(AskKind::Permission), "{label}");
+        assert_eq!(
+            decoded.lifecycle().unwrap().signal,
+            LifecycleSignal::AwaitingInput {
+                kind: AskKind::Permission,
+                ask_id: None,
+                detail: None,
+                extra_questions: 0,
+                native_key: None,
+                granted_mode: None,
+            },
+            "{label}: non-auto cycle_mode must leave granted_mode None"
+        );
+    }
+
+    // Closing frames (absent, null, false) emit keyless AskResolved without ending the turn.
+    for (label, fields) in [
+        ("absent", json!({"agent_state": "working"})),
+        (
+            "false",
+            json!({"agent_state": "working", "tool_confirmation_pending": false}),
+        ),
+        (
+            "null",
+            json!({"agent_state": "working", "tool_confirmation_pending": null}),
+        ),
+    ] {
+        let mut payload = fields;
+        payload["conversation_id"] = json!(SESSION_ID);
+        let decoded = hook_output(&AntigravityAdapter, PROVIDER_PERMISSION_ASK_EVENT, &payload);
+        assert_eq!(decoded.class(), AgentHookClass::Lifecycle, "{label}");
+        assert_eq!(decoded.ask_kind(), None, "{label}");
+        assert_eq!(decoded.reply(), &HookReply::Silent, "{label}");
+        assert_eq!(
+            decoded.lifecycle().unwrap().signal,
+            LifecycleSignal::AskResolved { native_key: None },
+            "{label}"
+        );
+    }
+
+    // Missing conversation_id decodes to Unknown and emits no lifecycle signal.
+    let missing_id = json!({"tool_confirmation_pending": true, "cycle_mode": "auto"});
+    let unknown = hook_output(
+        &AntigravityAdapter,
+        PROVIDER_PERMISSION_ASK_EVENT,
+        &missing_id,
+    );
+    assert_eq!(unknown.class(), AgentHookClass::Unknown);
+    assert!(unknown.lifecycle().is_none());
+}
+
+#[test]
+fn permission_ask_requires_tool_use_and_no_active_subagent_on_agy_1_5_28_frames() {
+    use crate::agents::{
+        AgentHookClass, AskKind, LifecycleSignal, PROVIDER_PERMISSION_ASK_EVENT, PermissionMode,
+        TurnSettleOutcome,
+    };
+
+    // Sanitized agy 1.5.28 root card frame: tool_use, auto, pending, no subagents.
+    let root_card = json!({
+        "cwd": "/workspace/sample",
+        "session_id": SESSION_ID,
+        "conversation_id": SESSION_ID,
+        "model": {"id": "Gemini 4 Neon (Low)", "display_name": "Gemini 4 Neon (Low)", "effort": "low"},
+        "version": "1.5.28",
+        "agent_state": "tool_use",
+        "cycle_mode": "auto",
+        "sandbox": {"enabled": false},
+        "plan_tier": "Google AI Ultra",
+        "tool_confirmation_pending": true,
+        "terminal_width": 55,
+    });
+    let root_obs = AntigravityAdapter
+        .observe_context("antigravity", &root_card)
+        .unwrap();
+    assert_eq!(root_obs.provider_permission_pending, Some(true));
+    assert!(!root_obs.provider_at_rest);
+    assert_eq!(
+        root_obs.context.settle.map(|settle| settle.outcome),
+        Some(TurnSettleOutcome::NativeWait)
+    );
+    let root_decoded = hook_output(
+        &AntigravityAdapter,
+        PROVIDER_PERMISSION_ASK_EVENT,
+        &root_card,
+    );
+    assert_eq!(root_decoded.class(), AgentHookClass::AwaitingUser);
+    assert_eq!(root_decoded.ask_kind(), Some(AskKind::Permission));
+    assert_eq!(
+        root_decoded.lifecycle().unwrap().signal,
+        LifecycleSignal::AwaitingInput {
+            kind: AskKind::Permission,
+            ask_id: None,
+            detail: None,
+            extra_questions: 0,
+            native_key: None,
+            granted_mode: Some(PermissionMode::Auto),
+        }
+    );
+
+    // Root card after prior subagents all finished (`completed`, case-insensitive) still opens.
+    for status in ["completed", "COMPLETED"] {
+        let mut after_subagent = root_card.clone();
+        after_subagent["subagents"] = json!([{
+            "name": "self",
+            "role": "run command",
+            "model": "Gemini 4 Neon (Low)",
+            "status": status,
+        }]);
+        let obs = AntigravityAdapter
+            .observe_context("antigravity", &after_subagent)
+            .unwrap();
+        assert_eq!(obs.provider_permission_pending, Some(true), "{status}");
+        let decoded = hook_output(
+            &AntigravityAdapter,
+            PROVIDER_PERMISSION_ASK_EVENT,
+            &after_subagent,
+        );
+        assert_eq!(decoded.class(), AgentHookClass::AwaitingUser, "{status}");
+        assert_eq!(decoded.ask_kind(), Some(AskKind::Permission), "{status}");
+    }
+
+    // Sanitized agy 1.5.28 relayed subagent open frame: idle, waiting subagent,
+    // cycle_mode auto, tool_confirmation_pending true. Must keep display-only NativeWait
+    // settle while opening no durable permission ask.
+    let relay_open = json!({
+        "cwd": "/workspace/sample",
+        "session_id": SESSION_ID,
+        "conversation_id": SESSION_ID,
+        "model": {"id": "Gemini 4 Neon (Low)", "display_name": "Gemini 4 Neon (Low)", "effort": "low"},
+        "version": "1.5.28",
+        "agent_state": "idle",
+        "cycle_mode": "auto",
+        "sandbox": {"enabled": false},
+        "subagents": [{
+            "name": "self",
+            "role": "run command",
+            "model": "Gemini 4 Neon (Low)",
+            "status": "waiting",
+        }],
+        "plan_tier": "Google AI Ultra",
+        "tool_confirmation_pending": true,
+        "terminal_width": 55,
+    });
+    let relay_obs = AntigravityAdapter
+        .observe_context("antigravity", &relay_open)
+        .unwrap();
+    assert_eq!(relay_obs.provider_permission_pending, Some(false));
+    assert!(!relay_obs.provider_at_rest);
+    assert_eq!(
+        relay_obs.context.settle.map(|settle| settle.outcome),
+        Some(TurnSettleOutcome::NativeWait)
+    );
+    let relay_decoded = hook_output(
+        &AntigravityAdapter,
+        PROVIDER_PERMISSION_ASK_EVENT,
+        &relay_open,
+    );
+    assert_eq!(relay_decoded.class(), AgentHookClass::Lifecycle);
+    assert_eq!(relay_decoded.ask_kind(), None);
+    assert_eq!(
+        relay_decoded.lifecycle().unwrap().signal,
+        LifecycleSignal::AskResolved { native_key: None }
+    );
+
+    // Every other non-verified shape (active subagent under tool_use, or non-tool_use state)
+    // keeps NativeWait settle but opens no durable permission ask.
+    for (label, payload) in [
+        (
+            "root card while subagent running",
+            json!({
+                "conversation_id": SESSION_ID,
+                "agent_state": "tool_use",
+                "cycle_mode": "auto",
+                "tool_confirmation_pending": true,
+                "subagents": [{"name": "self", "role": "worker", "status": "running"}],
+            }),
+        ),
+        (
+            "root card while subagent waiting",
+            json!({
+                "conversation_id": SESSION_ID,
+                "agent_state": "tool_use",
+                "cycle_mode": "auto",
+                "tool_confirmation_pending": true,
+                "subagents": [{"name": "self", "role": "worker", "status": "waiting"}],
+            }),
+        ),
+        (
+            "root card with completed and running subagents",
+            json!({
+                "conversation_id": SESSION_ID,
+                "agent_state": "tool_use",
+                "cycle_mode": "auto",
+                "tool_confirmation_pending": true,
+                "subagents": [{"status": "completed"}, {"status": "running"}],
+            }),
+        ),
+        (
+            "root card with unknown subagent status",
+            json!({
+                "conversation_id": SESSION_ID,
+                "agent_state": "tool_use",
+                "cycle_mode": "auto",
+                "tool_confirmation_pending": true,
+                "subagents": [{"status": "pending"}],
+            }),
+        ),
+        (
+            "root card with missing subagent status",
+            json!({
+                "conversation_id": SESSION_ID,
+                "agent_state": "tool_use",
+                "cycle_mode": "auto",
+                "tool_confirmation_pending": true,
+                "subagents": [{}],
+            }),
+        ),
+        (
+            "root card with non-array subagents",
+            json!({
+                "conversation_id": SESSION_ID,
+                "agent_state": "tool_use",
+                "cycle_mode": "auto",
+                "tool_confirmation_pending": true,
+                "subagents": "unexpected",
+            }),
+        ),
+        (
+            "pending flag under idle without subagents",
+            json!({
+                "conversation_id": SESSION_ID,
+                "agent_state": "idle",
+                "cycle_mode": "auto",
+                "tool_confirmation_pending": true,
+            }),
+        ),
+        (
+            "pending flag under working without subagents",
+            json!({
+                "conversation_id": SESSION_ID,
+                "agent_state": "working",
+                "cycle_mode": "auto",
+                "tool_confirmation_pending": true,
+            }),
+        ),
+        (
+            "pending flag with missing agent_state",
+            json!({
+                "conversation_id": SESSION_ID,
+                "cycle_mode": "auto",
+                "tool_confirmation_pending": true,
+            }),
+        ),
+    ] {
+        let obs = AntigravityAdapter
+            .observe_context("antigravity", &payload)
+            .unwrap();
+        assert_eq!(obs.provider_permission_pending, Some(false), "{label}");
+        assert_eq!(
+            obs.context.settle.map(|settle| settle.outcome),
+            Some(TurnSettleOutcome::NativeWait),
+            "{label}: display-only NativeWait settle still records"
+        );
+        let decoded = hook_output(&AntigravityAdapter, PROVIDER_PERMISSION_ASK_EVENT, &payload);
+        assert_eq!(decoded.class(), AgentHookClass::Lifecycle, "{label}");
+        assert_eq!(decoded.ask_kind(), None, "{label}");
+        assert_eq!(
+            decoded.lifecycle().unwrap().signal,
+            LifecycleSignal::AskResolved { native_key: None },
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn antigravity_permission_answer_offer_presses_one_without_enter_and_leaves_others_to_pane() {
+    use crate::agents::{
+        AnswerErr, AnswerRequest, AnswerStep, AskKind, PermissionDecision, PlanDecision,
+    };
+
+    let def = crate::agents::definition_by_kind("antigravity").unwrap();
+    let actions = def.answer_actions();
+    assert!(actions.supports(AskKind::Permission));
+    assert!(!actions.supports(AskKind::PlanApproval));
+    assert!(!actions.supports(AskKind::Question));
+    assert_eq!(
+        actions.pane_actions(AskKind::Permission),
+        Some("deny and persistent grants")
+    );
+    let options = actions.options(AskKind::Permission);
+    assert_eq!(options.len(), 1);
+    assert_eq!(options[0].label, "allow");
+    assert_eq!(options[0].caution, None);
+    assert_eq!(
+        actions.permission_decision("allow"),
+        Some(PermissionDecision::Allow)
+    );
+    assert_eq!(actions.permission_decision("deny"), None);
+
+    assert_eq!(
+        def.plan_answer(&AnswerRequest::Permission(PermissionDecision::Allow)),
+        Ok(vec![AnswerStep::Text("1".to_owned())]),
+        "once-allow must send bare `1` with no Enter"
+    );
+    assert!(matches!(
+        def.plan_answer(&AnswerRequest::PlanApproval(PlanDecision::Approve)),
+        Err(AnswerErr::Unsupported { .. })
+    ));
+}
+
+#[test]
 fn only_a_native_childs_first_invocation_reports_a_subagent_opener() {
     // Shapes from the 1.5.17 captures (live case-b, capture-timing): a child's first
     // PreInvocation carries no steps and an empty lastUserInput; a top-level opener carries its

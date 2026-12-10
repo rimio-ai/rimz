@@ -103,6 +103,7 @@ pub struct ContextObservation {
     /// subagents, and emptying listed background shells when newer than the
     /// row's last activity.
     pub provider_at_rest: bool,
+    pub provider_permission_pending: Option<bool>,
     /// This observation read its provider's turn-error source (for example, a
     /// readable transcript tail), so `context.turn_error == None` clears a
     /// stored marker instead of keeping it.
@@ -116,6 +117,7 @@ impl ContextObservation {
             agent_id,
             context,
             provider_at_rest: false,
+            provider_permission_pending: None,
             turn_error_observed: false,
         })
     }

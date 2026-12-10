@@ -3128,6 +3128,10 @@ impl AgentState {
         Some(observation)
     }
 
+    pub(crate) fn admits_provider_permission_ask(&self, observed_at: Timestamp) -> bool {
+        self.ended_at.is_none() && self.rest_interrupts_turn(observed_at)
+    }
+
     /// Whether a provider's report at `reported_at` that it rests ends a turn the hooks still hold
     /// open on this hook-folded row (agy's Escape): running and not parked on background work, or
     /// waiting, with no activity as new as the report. A rest after a normal turn end, or one a
