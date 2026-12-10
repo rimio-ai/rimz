@@ -935,14 +935,21 @@ fn provider_implementations_stay_behind_the_agents_boundary() {
 fn adapter_derived_kinds_use_the_typed_descriptor_accessor() {
     let root = temp_repo_root("typed-adapter-kind");
     let supervised = root.join("crates/rimz/src/cli/supervised.rs");
-    std::fs::create_dir_all(supervised.parent().expect("test path has parent")).expect("mkdir");
+    let run = root.join("crates/rimz/src/cli/supervised/run.rs");
+    let lifecycle = root.join("crates/rimz/src/cli/hooks/lifecycle/mod.rs");
+    for path in [&supervised, &run, &lifecycle] {
+        std::fs::create_dir_all(path.parent().expect("test path has parent")).expect("mkdir");
+    }
+    std::fs::write(&run, "fn clean() {}\n").expect("write clean run");
+    std::fs::write(&lifecycle, "fn clean() {}\n").expect("write clean lifecycle");
     std::fs::write(
         &supervised,
         "fn f(definition: &AgentDefinition) { AgentKind::new_unchecked(\n definition.spec().kind\n); }\n",
     )
     .expect("write unchecked adapter kind");
 
-    let err = ensure_adapter_kinds_stay_typed(&root, std::slice::from_ref(&supervised))
+    let files = [supervised.clone(), run, lifecycle];
+    let err = ensure_adapter_kinds_stay_typed(&root, &files)
         .expect_err("adapter-derived unchecked kind is rejected");
     assert!(err.to_string().contains("typed kind_id"));
 
@@ -951,7 +958,82 @@ fn adapter_derived_kinds_use_the_typed_descriptor_accessor() {
         "fn f(definition: &AgentDefinition) { let _ = definition.spec().kind_id(); }\n",
     )
     .expect("write typed adapter kind");
-    ensure_adapter_kinds_stay_typed(&root, &[supervised]).unwrap();
+    ensure_adapter_kinds_stay_typed(&root, &files).unwrap();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn pinned_invariant_paths_fail_when_missing() {
+    let root = temp_repo_root("pinned-invariant-paths");
+
+    let process_pins = [
+        "crates/rimz/src/cli/hooks.rs",
+        "crates/rimz/src/cli/hooks/owner.rs",
+        "crates/rimz/src/proc/pane_probe.rs",
+    ];
+    let participant_pins = [
+        "crates/rimz/src/cli/hooks.rs",
+        "crates/rimz/src/cli/pane.rs",
+        "crates/rimz/src/cli/sidebar.rs",
+        "crates/rimz/src/cli/statusline.rs",
+        "crates/rimz/src/cli/supervised/pane.rs",
+    ];
+    let adapter_kind_pins = [
+        "crates/rimz/src/cli/supervised.rs",
+        "crates/rimz/src/cli/supervised/run.rs",
+        "crates/rimz/src/cli/hooks/lifecycle/mod.rs",
+    ];
+
+    let write_files = |relatives: &[&str]| -> Vec<PathBuf> {
+        relatives
+            .iter()
+            .map(|relative| {
+                let path = root.join(relative);
+                std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+                std::fs::write(&path, "fn clean() {}\n").expect("write clean file");
+                path
+            })
+            .collect()
+    };
+
+    // Each check rejects a missing pinned file or directory prefix and names it.
+    let process_files = write_files(&process_pins[..2]);
+    let err = ensure_normalized_agent_process_decisions(&root, &process_files)
+        .expect_err("missing pane_probe pin must fail");
+    assert!(
+        err.to_string()
+            .contains("crates/rimz/src/proc/pane_probe.rs"),
+        "{err}"
+    );
+
+    let participant_files = write_files(&participant_pins[..4]);
+    let err = ensure_participant_identity(&root, &participant_files)
+        .expect_err("missing participant pin must fail");
+    assert!(
+        err.to_string()
+            .contains("crates/rimz/src/cli/supervised/pane.rs"),
+        "{err}"
+    );
+
+    let adapter_files = write_files(&adapter_kind_pins[..2]);
+    let err = ensure_adapter_kinds_stay_typed(&root, &adapter_files)
+        .expect_err("missing hooks/lifecycle prefix pin must fail");
+    assert!(
+        err.to_string()
+            .contains("crates/rimz/src/cli/hooks/lifecycle"),
+        "{err}"
+    );
+
+    // Once every pinned path exists and is tracked, all three pass.
+    let all_process = write_files(&process_pins);
+    ensure_normalized_agent_process_decisions(&root, &all_process).unwrap();
+
+    let all_participants = write_files(&participant_pins);
+    ensure_participant_identity(&root, &all_participants).unwrap();
+
+    let all_adapter_kinds = write_files(&adapter_kind_pins);
+    ensure_adapter_kinds_stay_typed(&root, &all_adapter_kinds).unwrap();
+
     let _ = std::fs::remove_dir_all(root);
 }
 
