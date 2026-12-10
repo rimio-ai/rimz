@@ -773,7 +773,8 @@ fn canonical_rendering_order_quoting_and_round_trip() {
 }
 
 struct PreviewFixture {
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
+    project: PathBuf,
     machine: MachineConfig,
     effective: LaunchAgents,
     runtime: RuntimePaths,
@@ -825,7 +826,8 @@ impl PreviewFixture {
         let state = StatePaths::under(id, root.path()).unwrap();
         runtime.ensure_dirs().unwrap();
         Self {
-            _root: root,
+            root,
+            project,
             machine,
             effective,
             runtime,
@@ -840,6 +842,7 @@ impl PreviewFixture {
             effective: &self.effective,
             room: with_room.then_some((&self.runtime, &self.state)),
             lane: None,
+            cwd: &self.project,
         }
     }
 
@@ -968,6 +971,93 @@ fn preview_plain_profile_model_override_effort_source_tier_move_and_multicell_re
             "unexpected multi-cell error for `{multi}`: {msg:?}"
         );
     }
+}
+
+#[test]
+fn preview_resolves_relative_prompt_files_against_context_cwd() {
+    let fixture = PreviewFixture::new();
+    let process_cwd = std::env::current_dir().unwrap();
+    assert_ne!(process_cwd, fixture.project);
+    assert!(
+        process_cwd.join("Cargo.toml").is_file(),
+        "expected Cargo.toml in process cwd {}",
+        process_cwd.display()
+    );
+
+    std::fs::create_dir_all(fixture.project.join("prompts/dir")).unwrap();
+    std::fs::write(fixture.project.join("prompts/system.md"), "System body.").unwrap();
+    std::fs::write(fixture.project.join("prompts/append.md"), "Append body.").unwrap();
+    let outside_abs = fixture.root.path().join("outside.md");
+    std::fs::write(&outside_abs, "Outside body.").unwrap();
+
+    let ctx = fixture.context(false);
+
+    // Relative `--system-prompt-file` and `--append-system-prompt-file` resolve against `ctx.cwd`,
+    // and the draft keeps the typed relative spellings.
+    let draft = parse_ready(
+        "lead --system-prompt-file prompts/system.md --append-system-prompt-file prompts/append.md",
+    );
+    let preview = draft
+        .preview(&ctx)
+        .expect("relative prompt files under ctx.cwd should resolve");
+    assert_eq!(preview.provider.as_str(), "claude");
+    assert_eq!(
+        draft.slots().extras,
+        [
+            "--system-prompt-file",
+            "prompts/system.md",
+            "--append-system-prompt-file",
+            "prompts/append.md",
+        ]
+    );
+
+    // Absolute prompt files outside `ctx.cwd` still resolve unchanged.
+    let abs_query = format!(
+        "lead --system-prompt-file {}",
+        quote_word(&outside_abs.to_string_lossy())
+    );
+    parse_ready(&abs_query)
+        .preview(&ctx)
+        .expect("absolute prompt file should resolve");
+
+    // Missing relative files (including one present in process cwd) and directories refuse.
+    let missing_sys = parse_ready("lead --system-prompt-file prompts/missing.md")
+        .preview(&ctx)
+        .expect_err("missing relative --system-prompt-file must fail")
+        .to_string();
+    assert!(
+        missing_sys.contains("--system-prompt-file") && missing_sys.contains("missing.md"),
+        "unexpected missing --system-prompt-file error: {missing_sys:?}"
+    );
+
+    let missing_append = parse_ready("lead --append-system-prompt-file prompts/missing.md")
+        .preview(&ctx)
+        .expect_err("missing relative --append-system-prompt-file must fail")
+        .to_string();
+    assert!(
+        missing_append.contains("--append-system-prompt-file")
+            && missing_append.contains("missing.md"),
+        "unexpected missing --append-system-prompt-file error: {missing_append:?}"
+    );
+
+    let from_process_cwd = parse_ready("lead --system-prompt-file Cargo.toml")
+        .preview(&ctx)
+        .expect_err("file only in process cwd must not resolve under ctx.cwd")
+        .to_string();
+    assert!(
+        from_process_cwd.contains("--system-prompt-file")
+            && from_process_cwd.contains("Cargo.toml"),
+        "unexpected process-cwd isolation error: {from_process_cwd:?}"
+    );
+
+    let dir_err = parse_ready("lead --system-prompt-file prompts/dir")
+        .preview(&ctx)
+        .expect_err("directory at relative prompt path must fail")
+        .to_string();
+    assert!(
+        dir_err.contains("is not a regular file"),
+        "unexpected directory refusal: {dir_err:?}"
+    );
 }
 
 #[test]
