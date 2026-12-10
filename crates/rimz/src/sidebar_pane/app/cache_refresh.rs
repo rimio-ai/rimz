@@ -129,8 +129,11 @@ fn refresh_loop(
                     &diag,
                     &mut refresh_state,
                 );
-                let steps = refresh_state.take_pass_spawns();
-                if let Some(event) = meter.finish(tick, crate::utils::time::unix_now_ms(), steps) {
+                if let Some(event) = meter.finish(
+                    tick,
+                    crate::utils::time::unix_now_ms(),
+                    refresh_state.pass_steps(),
+                ) {
                     crate::sidebar::meter::report(&diag, event);
                 }
                 result

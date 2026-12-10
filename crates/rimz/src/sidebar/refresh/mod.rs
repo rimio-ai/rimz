@@ -62,7 +62,7 @@ use self::rate_limits::refresh_rate_limits;
 use self::sessions::refresh_live_sessions;
 use self::usage::refresh_account_usage;
 use super::enrich::{PanelScope, RemoteControlServerHealth, fold_machine_config_with};
-use super::meter::PassSpawns;
+use super::meter::PassSteps;
 use crate::utils::time::unix_now_ms;
 
 const ORPHAN_SWEEP_SCAN_TTL: Duration = Duration::from_secs(60);
@@ -115,17 +115,16 @@ pub struct ProducerRefreshState {
     auto_continue_checks: HashMap<(AgentKind, AgentSessionId), Instant>,
     budget_checks: HashMap<(AgentKind, AgentSessionId), Instant>,
     session_checks: HashMap<(AgentKind, AgentSessionId), Instant>,
-    /// Spawns per step of the last `refresh_heavy_lanes` pass, handed to the
-    /// tick meter once.
-    pass_spawns: BTreeMap<String, u64>,
+    /// Per-step spawn counts and wall times of the last `refresh_heavy_lanes`
+    /// pass, cleared and reused at the start of each pass.
+    pass_steps: PassSteps,
     bookings: bookings::BookingsState,
 }
 
 impl ProducerRefreshState {
-    /// The last pass's per-step spawn counts; empty when no pass ran since the
-    /// previous call.
-    pub(crate) fn take_pass_spawns(&mut self) -> BTreeMap<String, u64> {
-        std::mem::take(&mut self.pass_spawns)
+    /// Per-step spawn counts and wall times of the last `refresh_heavy_lanes` pass.
+    pub(crate) fn pass_steps(&self) -> &PassSteps {
+        &self.pass_steps
     }
 }
 
@@ -266,7 +265,8 @@ pub(super) fn refresh_heavy_lanes(
         &config.remote_control,
         &state_paths.workspace_record,
     );
-    let mut steps = PassSpawns::default();
+    let mut steps = std::mem::take(&mut state.pass_steps);
+    steps.clear();
     steps.step("codex_daemon_reap", || {
         refresh_codex_daemon_reap_cache(
             daemon_probe_agents,
@@ -560,7 +560,7 @@ pub(super) fn refresh_heavy_lanes(
     steps.step("trunk", || {
         trunk::produce_trunk_state(base, runtime, config.sidebar.trunk.as_deref())
     });
-    state.pass_spawns = steps.into_steps();
+    state.pass_steps = steps;
 
     RefreshedLanes {
         spending,
@@ -753,6 +753,57 @@ mod tests {
         assert_eq!(
             claim.threshold,
             crate::store::message::AutoCompact::Tokens(60_000)
+        );
+    }
+
+    #[test]
+    fn refresh_state_reuses_pass_steps_buffer() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = WorkspaceId::from_project_root(dir.path());
+        let state_paths = crate::StatePaths::under(workspace.clone(), dir.path()).unwrap();
+        let runtime = RuntimePaths::under(workspace.clone(), dir.path()).unwrap();
+        state_paths.ensure_dirs().unwrap();
+        runtime.ensure_dirs().unwrap();
+        let home = dir.path().join("home");
+        let config = MachineConfig::parse_text(&home.join("config.toml"), "", &home).unwrap();
+        let snapshot = SidebarSnapshot::build_with_agents(workspace, Vec::new(), Timestamp::now());
+        let mut refresh_state = ProducerRefreshState::default();
+        let pass = |state: &mut ProducerRefreshState| {
+            refresh_heavy_lanes(
+                &snapshot,
+                &[],
+                &state_paths,
+                &runtime,
+                &config,
+                crate::agents::spending::service::SpendingServiceStartup::OneShot,
+                git_stats::GitPass::OneShot,
+                &crate::diag::DiagSink::disabled(),
+                state,
+            );
+        };
+
+        pass(&mut refresh_state);
+        let pass_len = refresh_state.pass_steps().len();
+        let pass_capacity = refresh_state.pass_steps().capacity();
+        assert!(pass_len > 0);
+
+        // Grow the recorder past what a pass allocates on its own, so a fresh buffer cannot
+        // match its capacity and an uncleared one cannot match the pass's step count.
+        while refresh_state.pass_steps().capacity() == pass_capacity {
+            refresh_state.pass_steps.step("sentinel", || ());
+        }
+        let grown_capacity = refresh_state.pass_steps().capacity();
+
+        pass(&mut refresh_state);
+        assert_eq!(
+            refresh_state.pass_steps().len(),
+            pass_len,
+            "a pass starts from a cleared recorder"
+        );
+        assert_eq!(
+            refresh_state.pass_steps().capacity(),
+            grown_capacity,
+            "a pass refills the retained buffer"
         );
     }
 }
