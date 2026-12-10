@@ -9,10 +9,11 @@ use anyhow::{Context, Result};
 use jiff::Timestamp;
 use serde_json::Value;
 
+use super::start_gate;
 use super::stop::{self, StopRoom};
 use super::{LaunchOutcome, Preparation, Unattended};
 use crate::harness::block::{self, BlockName, Caller};
-use crate::harness::throttle::{StepGate, Turn};
+use crate::harness::throttle::{AccountAmendment, StepGate, Turn};
 use crate::harness::workflow_run::{
     Admit, LaunchEnding, Launched, Look, Pin, Room, Seen, StepFacts,
 };
@@ -23,9 +24,6 @@ use crate::store::workflow_run::{
     TimeoutChildKind, TimeoutChildStop, TimeoutSnapshot, is_seat_launch, seat_launch,
 };
 use crate::{ResolvedWorkspace, RuntimePaths, StatePaths, Store};
-
-/// One admission group: the provider kind, the account, and how many agents a call starts on it.
-type Group = (crate::ids::AgentKind, Option<crate::ids::LoginName>, usize);
 
 /// A profile's `headroom` clause, by the profile's name.
 type Headroom = (String, String);
@@ -176,8 +174,7 @@ fn window_condition(clause: &str) -> String {
 pub(crate) struct WorkflowRoom {
     state: StatePaths,
     run: WorkflowRunId,
-    /// The machine's turn the last admission granted, for the launch it admitted.
-    turn: RefCell<Option<Turn>>,
+    admitted: RefCell<Option<(Turn, Vec<AccountAmendment>)>>,
 }
 
 /// The room a call acts in, opened for that call.
@@ -191,7 +188,7 @@ impl WorkflowRoom {
         Self {
             state: state.clone(),
             run: run.clone(),
-            turn: RefCell::new(None),
+            admitted: RefCell::new(None),
         }
     }
 
@@ -234,15 +231,14 @@ impl WorkflowRoom {
             .collect())
     }
 
-    /// A launch of an agent or team call as the script passed it: `Err` before anything opened.
-    fn open(
+    fn build_open_request(
         &self,
         block: BlockName,
         object: &Value,
         base: &Path,
         pin: &Pin,
         owner: Option<&str>,
-    ) -> std::result::Result<Launched, String> {
+    ) -> std::result::Result<super::LayoutRequest, String> {
         let workflow = (block == BlockName::Agent).then_some(owner).flatten();
         let machine = crate::config::MachineConfig::load_lenient();
         let ctx = self.ctx().map_err(|error| format!("{error:#}"))?;
@@ -282,7 +278,14 @@ impl WorkflowRoom {
             .mux;
         let cwd = launch.cwd.clone();
         let automation = self.step_stamp(block, object)?;
-        let request = super::LayoutRequest {
+        let (throttle_turn, account_amendments) = self
+            .admitted
+            .borrow_mut()
+            .take()
+            .map_or((None, Vec::new()), |(turn, amendments)| {
+                (Some(turn), amendments)
+            });
+        Ok(super::LayoutRequest {
             context: super::LaunchContext {
                 workspace: ctx.workspace,
                 store: ctx.store,
@@ -322,14 +325,39 @@ impl WorkflowRoom {
                 loop_on: fire.as_ref().and_then(|fire| fire.on),
                 loop_booked_by: fire.map(|fire| fire.booked_by).unwrap_or_default(),
                 workflow_step: Some(pin.clone()),
-                throttle_turn: self.turn.borrow_mut().take(),
+                throttle_turn,
                 reader: None,
                 response_receipt: false,
                 launched_at: None,
                 completion: super::RunCompletion::Detached,
             }),
             embedded_workflow: workflow.map(str::to_owned),
-        };
+            account_amendments,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn build_open_request_for_test(
+        &self,
+        block: BlockName,
+        object: &Value,
+        base: &Path,
+        pin: &Pin,
+        owner: Option<&str>,
+    ) -> std::result::Result<super::LayoutRequest, String> {
+        self.build_open_request(block, object, base, pin, owner)
+    }
+
+    /// A launch of an agent or team call as the script passed it: `Err` before anything opened.
+    fn open(
+        &self,
+        block: BlockName,
+        object: &Value,
+        base: &Path,
+        pin: &Pin,
+        owner: Option<&str>,
+    ) -> std::result::Result<Launched, String> {
+        let request = self.build_open_request(block, object, base, pin, owner)?;
         let mut interaction = Unattended;
         let prepared =
             super::prepare_layout(request, &mut interaction).map_err(|error| {
@@ -384,9 +412,14 @@ impl WorkflowRoom {
     /// The seats an agent or team call opens, each on the account it runs under.
     fn demand(&self, block: BlockName, object: &Value, owner: Option<&str>) -> Result<Vec<Seat>> {
         let machine = crate::config::MachineConfig::load_lenient();
-        let effective = crate::config::effective::load(&machine, &self.project_root()?)?;
+        let project_root = self.project_root()?;
+        let effective = crate::config::effective::load(&machine, &project_root)?;
         let workflow = (block == BlockName::Agent).then_some(owner).flatten();
-        let runtime = RuntimePaths::for_state(&self.state)?;
+        let room_logins = crate::agents::RoomLoginSet::resolve(
+            &self.state.workspace_record,
+            Some(&project_root),
+            &machine,
+        );
         seats(&effective, &machine, block, object, workflow)?
             .into_iter()
             .map(|mut seat| {
@@ -394,9 +427,12 @@ impl WorkflowRoom {
                     crate::store::writer::LaunchLogin::RoomDefault,
                     crate::store::writer::LaunchLogin::Pinned,
                 );
-                let login =
-                    crate::harness::task_login::task_login(&requested, &seat.kind, &runtime)?;
-                seat.account = login.map(|login| login.name().clone());
+                seat.account = start_gate::forecast_account(
+                    &seat.kind,
+                    &requested,
+                    &room_logins,
+                    &machine.accounts,
+                )?;
                 Ok(seat)
             })
             .collect()
@@ -576,7 +612,7 @@ impl Room for WorkflowRoom {
         skip: bool,
         owner: Option<&str>,
     ) -> Admit {
-        let seats = match self.demand(block, object, owner) {
+        let mut seats = match self.demand(block, object, owner) {
             Ok(seats) => seats,
             Err(error) => return Admit::Refuse(format!("{error:#}")),
         };
@@ -587,24 +623,47 @@ impl Room for WorkflowRoom {
             Err(refusal) if !skip => return Admit::Refuse(refusal),
             _ => {}
         }
-        let mut groups: Vec<Group> = Vec::new();
-        for seat in seats {
-            match groups
-                .iter_mut()
-                .find(|(kind, account, _)| *kind == seat.kind && *account == seat.account)
-            {
-                Some(group) => group.2 += 1,
-                None => groups.push((seat.kind, seat.account, 1)),
-            }
-        }
+        let groups = start_gate::group_forecast(
+            seats.iter().map(|seat| (&seat.kind, seat.account.as_ref())),
+        );
         let root = match self.project_root() {
             Ok(root) => root,
             Err(_) if skip => return Admit::Go,
             Err(error) => return Admit::Hold(format!("{error:#}"), None),
         };
+        self.admitted.borrow_mut().take();
         match crate::harness::throttle::admit_step(&root, base, groups, skip) {
-            StepGate::Go(turn, _amendments) => {
-                *self.turn.borrow_mut() = Some(turn);
+            StepGate::Go(turn, amendments) => {
+                if !skip && !amendments.is_empty() {
+                    let mut amended = false;
+                    for seat in &mut seats {
+                        if let Some(amendment) = amendments.iter().find(|amendment| {
+                            amendment.kind == seat.kind && amendment.asked == seat.account
+                        }) && seat.account.as_ref() != Some(&amendment.answered)
+                        {
+                            seat.account = Some(amendment.answered.clone());
+                            amended = true;
+                        }
+                    }
+                    if amended {
+                        let windows = crate::harness::when::WindowReadings::new(
+                            runtime.as_ref(),
+                            Timestamp::now(),
+                        );
+                        match short_headroom(&seats, base, &windows) {
+                            Ok(Some(hold)) => {
+                                drop(turn);
+                                return Admit::Hold(hold, None);
+                            }
+                            Err(refusal) => {
+                                drop(turn);
+                                return Admit::Refuse(refusal);
+                            }
+                            Ok(None) => {}
+                        }
+                    }
+                }
+                *self.admitted.borrow_mut() = Some((turn, amendments));
                 Admit::Go
             }
             // A step that skips capacity launches whatever the gate answers.

@@ -618,9 +618,18 @@ fn a_subagent_call_launches_a_child_of_the_caller_from_outside_the_room() {
     );
     assert!(!is_error, "{answer}");
     drop(binder);
+    fn non_gate_warnings(answer: &serde_json::Value) -> Vec<&str> {
+        answer["warnings"]
+            .as_array()
+            .expect("warnings array")
+            .iter()
+            .map(|entry| entry.as_str().expect("warning string"))
+            .filter(|line| !line.starts_with("rimz: waiting to start: queued: "))
+            .collect()
+    }
     assert_eq!(
-        answer["warnings"],
-        json!(["warning: `qwen` effort high is unsupported on qwen; launching without it"]),
+        non_gate_warnings(&answer),
+        vec!["warning: `qwen` effort high is unsupported on qwen; launching without it"],
         "{answer}"
     );
 
@@ -643,8 +652,8 @@ fn a_subagent_call_launches_a_child_of_the_caller_from_outside_the_room() {
         "{answer}"
     );
     assert_eq!(
-        answer["warnings"],
-        json!(["warning: `qwen` effort high is unsupported on qwen; launching without it"]),
+        non_gate_warnings(&answer),
+        vec!["warning: `qwen` effort high is unsupported on qwen; launching without it"],
         "{answer}"
     );
     assert_eq!(

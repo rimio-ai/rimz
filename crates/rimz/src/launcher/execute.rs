@@ -723,4 +723,14 @@ fn publish_run(
 }
 
 #[cfg(test)]
+pub(super) fn open_fresh_for_test(
+    fresh: FreshLaunch,
+    leader: Option<LeaderRun>,
+    interaction: &mut dyn Interaction,
+    backend: &dyn crate::mux::MuxBackend,
+) -> Result<LaunchOutcome> {
+    open_fresh(fresh, leader, interaction, backend)
+}
+
+#[cfg(test)]
 mod tests;

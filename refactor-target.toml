@@ -715,7 +715,7 @@ allowed-dependencies = [
     "store::writer",
     "workspace",
 ]
-surface-budget = 62
+surface-budget = 63
 
 [[module]]
 path = "crates/rimz/src/harness/resume.rs"
@@ -1043,7 +1043,6 @@ surface-budget = 1
 path = "crates/rimz/src/harness/throttle"
 # Neutral home-wide start throttle that loop fires and workflow starts both admit through.
 allowed-dependencies = [
-    "(crate)",
     "address",
     "agents",
     "config",
@@ -1065,7 +1064,7 @@ allowed-dependencies = [
     "workspace",
     "worktree",
 ]
-surface-budget = 42
+surface-budget = 17
 
 [[module]]
 path = "crates/rimz/src/harness/when"

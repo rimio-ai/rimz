@@ -13,6 +13,130 @@ pub(super) enum Reconciled {
     PromptDispatched,
 }
 
+pub(super) enum CohortCheck<'a> {
+    Absent,
+    Closed {
+        channel: Option<crate::ids::LaneName>,
+    },
+    ReaddSeat {
+        lane: Option<crate::ids::Lane>,
+        role: &'a str,
+    },
+    Present {
+        focus: Option<(crate::ids::AgentKind, crate::ids::AgentSessionId)>,
+        leader: Option<crate::ids::AgentSessionId>,
+        members: Vec<crate::ids::AgentSessionId>,
+    },
+}
+
+pub(super) fn cohort_target(
+    workspace: &crate::ResolvedWorkspace,
+    config: &crate::config::WorktreeConfig,
+    explicit_worktree_name: Option<&str>,
+    team: Option<&str>,
+    cell_count: usize,
+) -> Result<Option<(String, PathBuf)>> {
+    if team.is_none() && cell_count < 2 {
+        return Ok(None);
+    }
+    Ok(explicit_worktree_name
+        .map(|name| {
+            cohort_worktree_path(workspace, config, name).map(|path| (name.to_owned(), path))
+        })
+        .transpose()?)
+}
+
+pub(super) struct ReconcileInputs<'a> {
+    pub(super) spec_display: &'a str,
+    pub(super) prompt_seat_index: Option<usize>,
+    pub(super) allow_readd: bool,
+}
+
+pub(super) fn reconcile_inputs<'a>(
+    launch: &'a LayoutLaunch,
+    leader_run: Option<&LeaderRun>,
+    layout: &LayoutSpec,
+    qualified_spec: Option<&'a str>,
+) -> Result<ReconcileInputs<'a>> {
+    let prompt = launch
+        .prompt
+        .as_deref()
+        .filter(|prompt| !prompt.trim().is_empty());
+    let leader = crate::harness::spec::prompt_leader(layout);
+    let prompt_seat_index = if prompt.is_some() {
+        Some(leader?)
+    } else {
+        leader.ok()
+    };
+    let spec_display = qualified_spec
+        .or(launch.spec.as_deref())
+        .unwrap_or("<spec>");
+    let workflow_step = leader_run.is_some_and(|run| run.workflow_step.is_some());
+    let loop_task = leader_run.is_some_and(|run| run.loop_task.is_some());
+    let allow_readd = !workflow_step && !loop_task && launch.loop_fire.is_none();
+    Ok(ReconcileInputs {
+        spec_display,
+        prompt_seat_index,
+        allow_readd,
+    })
+}
+
+pub(super) fn inspect_cohort_launch<'a>(
+    agents: &[crate::agents::AgentState],
+    path: &Path,
+    team: Option<&str>,
+    cells: &'a [crate::harness::plan::CohortCell],
+    inputs: &ReconcileInputs<'_>,
+) -> CohortCheck<'a> {
+    if !path.exists() {
+        return CohortCheck::Absent;
+    }
+    match crate::harness::resume::inspect_cohort_relaunch(
+        agents,
+        path,
+        cells,
+        team,
+        inputs.prompt_seat_index,
+    ) {
+        crate::harness::resume::CohortRelaunchState::Absent => CohortCheck::Absent,
+        crate::harness::resume::CohortRelaunchState::Closed { channel } => {
+            CohortCheck::Closed { channel }
+        }
+        crate::harness::resume::CohortRelaunchState::Present {
+            focus,
+            leader,
+            members,
+        } => {
+            if inputs.allow_readd
+                && let Some(role) = readd_role(
+                    inputs.spec_display,
+                    team,
+                    cells,
+                    inputs.prompt_seat_index,
+                    leader.as_ref(),
+                )
+            {
+                let lane = members
+                    .iter()
+                    .filter_map(|id| agents.iter().find(|agent| &agent.agent_id == id))
+                    .filter(|agent| agent.lane.is_some())
+                    .max_by(|left, right| {
+                        left.last_activity
+                            .cmp(&right.last_activity)
+                            .then_with(|| left.agent_id.cmp(&right.agent_id))
+                    })
+                    .and_then(|agent| agent.lane.clone());
+                return CohortCheck::ReaddSeat { lane, role };
+            }
+            CohortCheck::Present {
+                focus,
+                leader,
+                members,
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn reconcile_cohort_launch(
     workspace: &crate::ResolvedWorkspace,
@@ -20,16 +144,14 @@ pub(super) fn reconcile_cohort_launch(
     store: &crate::Store,
     name: &str,
     path: &Path,
-    spec_display: &str,
+    inputs: &ReconcileInputs<'_>,
     team: Option<&str>,
     cells: &[crate::harness::plan::CohortCell],
-    seat_index: Option<usize>,
     leader_index: Option<usize>,
     prompt: Option<&str>,
     existing: bool,
     focus: LaunchFocus,
     task_step: bool,
-    allow_readd: bool,
     subagent_profile: bool,
     report: Option<bool>,
     call_asks: bool,
@@ -39,46 +161,31 @@ pub(super) fn reconcile_cohort_launch(
         return Ok(Reconciled::Absent);
     }
     let projection = store.runtime_projection(crate::RuntimeScope::Audit)?;
-    let subject = cohort_subject(spec_display, team);
-    match crate::harness::resume::inspect_cohort_relaunch(
-        &projection.agents,
-        path,
-        cells,
-        team,
-        seat_index,
-    ) {
-        crate::harness::resume::CohortRelaunchState::Absent => Ok(Reconciled::Absent),
-        crate::harness::resume::CohortRelaunchState::Present {
+    let subject = cohort_subject(inputs.spec_display, team);
+    match inspect_cohort_launch(&projection.agents, path, team, cells, inputs) {
+        CohortCheck::Absent => Ok(Reconciled::Absent),
+        CohortCheck::ReaddSeat { lane, role } => {
+            let running = already_running(name, &subject, team);
+            interaction.notice(Notice::Reconcile(&format!(
+                "{running} without its {role} seat; starting a fresh one"
+            )))?;
+            Ok(Reconciled::ReaddSeat { lane })
+        }
+        CohortCheck::Present {
             focus: mut member,
             leader,
             members,
         } => {
             let running = already_running(name, &subject, team);
-            if allow_readd
-                && let Some(role) =
-                    readd_role(spec_display, team, cells, seat_index, leader.as_ref())
-            {
-                let cohort_lane = members
-                    .iter()
-                    .filter_map(|id| projection.agents.iter().find(|agent| &agent.agent_id == id))
-                    .filter(|agent| agent.lane.is_some())
-                    .max_by(|left, right| {
-                        left.last_activity
-                            .cmp(&right.last_activity)
-                            .then_with(|| left.agent_id.cmp(&right.agent_id))
-                    })
-                    .and_then(|agent| agent.lane.clone());
-                interaction.notice(Notice::Reconcile(&format!(
-                    "{running} without its {role} seat; starting a fresh one"
-                )))?;
-                return Ok(Reconciled::ReaddSeat { lane: cohort_lane });
-            }
             if call_asks {
                 bail!("{running}; {NO_FRESH_SEAT}");
             }
             // The prompt's seat leads, except on a launch of another role alone.
-            let seat = match seat_index.and_then(|index| cells.get(index)?.role.as_deref()) {
-                Some(role) if seat_index != leader_index => format!("{role} seat"),
+            let seat = match inputs
+                .prompt_seat_index
+                .and_then(|index| cells.get(index)?.role.as_deref())
+            {
+                Some(role) if inputs.prompt_seat_index != leader_index => format!("{role} seat"),
                 _ => "leader".to_owned(),
             };
             let peers = projection.agents.iter().collect::<Vec<_>>();
@@ -181,7 +288,7 @@ pub(super) fn reconcile_cohort_launch(
             interaction.notice(Notice::Reconcile(&running))?;
             Ok(Reconciled::Done)
         }
-        crate::harness::resume::CohortRelaunchState::Closed { channel } => {
+        CohortCheck::Closed { channel } => {
             let Some(marker) = crate::worktree::read_marker_for_worktree(path)? else {
                 return Ok(Reconciled::Continue);
             };
@@ -190,7 +297,7 @@ pub(super) fn reconcile_cohort_launch(
                 path,
                 &marker,
                 name,
-                spec_display,
+                inputs.spec_display,
                 team,
                 prompt,
                 existing,
@@ -418,5 +525,103 @@ mod tests {
             .map(|(label, _, expected)| (*label, *expected))
             .collect();
         assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn reconcile_inputs_derives_spec_seat_and_allow_readd_from_one_rule() {
+        let one_agent =
+            LayoutSpec::single(Cell::agent(crate::ids::AgentKind::new_unchecked("claude")));
+        let command_only = LayoutSpec::single(Cell::Command {
+            argv: vec!["sh".into()],
+        });
+        let blank_leader = |workflow_step, loop_task, loop_fire| LeaderRun {
+            resume: None,
+            reminder_section: None,
+            lifecycle: crate::store::run::RunLifecycle::Turn,
+            keep: false,
+            report_to: ReportTo::Nobody,
+            timeout: None,
+            retry_of: None,
+            cleanup: false,
+            subagent: false,
+            warn: Vec::new(),
+            grace: None,
+            loop_task,
+            loop_fire,
+            loop_on: None,
+            loop_booked_by: Vec::new(),
+            workflow_step,
+            throttle_turn: None,
+            reader: None,
+            response_receipt: false,
+            launched_at: None,
+            completion: RunCompletion::Detached,
+        };
+
+        let plain = LayoutLaunch {
+            spec: Some("builder".into()),
+            ..Default::default()
+        };
+        let qualified = reconcile_inputs(&plain, None, &one_agent, Some("duo.builder")).unwrap();
+        assert_eq!(qualified.spec_display, "duo.builder");
+        assert_eq!(qualified.prompt_seat_index, Some(0));
+        assert!(qualified.allow_readd);
+
+        let empty = LayoutLaunch::default();
+        let fallback = reconcile_inputs(&empty, None, &command_only, None)
+            .expect("no prompt permits missing prompt leader");
+        assert_eq!(fallback.spec_display, "<spec>");
+        assert_eq!(fallback.prompt_seat_index, None);
+        assert!(fallback.allow_readd);
+
+        let prompted_cmd = LayoutLaunch {
+            prompt: Some("go".into()),
+            ..Default::default()
+        };
+        assert!(
+            reconcile_inputs(&prompted_cmd, None, &command_only, None).is_err(),
+            "nonblank prompt without a prompt leader must fail"
+        );
+
+        let fire = crate::ids::FireId::new(&crate::ids::TaskId::new());
+        let with_launch_fire = LayoutLaunch {
+            spec: Some("duo.builder".into()),
+            loop_fire: Some(fire.clone()),
+            ..Default::default()
+        };
+        assert!(
+            !reconcile_inputs(&with_launch_fire, None, &one_agent, None)
+                .unwrap()
+                .allow_readd
+        );
+
+        let wf_leader = blank_leader(
+            Some(crate::harness::workflow_run::Pin {
+                run: crate::ids::WorkflowRunId::new(),
+                step: 1,
+                attempt: 1,
+            }),
+            None,
+            None,
+        );
+        assert!(
+            !reconcile_inputs(&plain, Some(&wf_leader), &one_agent, None)
+                .unwrap()
+                .allow_readd
+        );
+
+        let task_leader = blank_leader(None, Some("nightly".into()), None);
+        assert!(
+            !reconcile_inputs(&plain, Some(&task_leader), &one_agent, None)
+                .unwrap()
+                .allow_readd
+        );
+
+        let fire_only_leader = blank_leader(None, None, Some(fire));
+        assert!(
+            reconcile_inputs(&plain, Some(&fire_only_leader), &one_agent, None)
+                .unwrap()
+                .allow_readd
+        );
     }
 }

@@ -119,14 +119,14 @@ impl Pressure {
 
 /// The process that owns a ticket until its launch is reported.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub(super) struct Owner {
+struct Owner {
     pid: u32,
     start: Option<String>,
 }
 
 /// Everything the gate reads from outside its own queue. Tests replace it;
 /// [`SystemHost`] is the machine.
-pub(super) trait Host: Send + Sync {
+trait Host: Send + Sync {
     fn now_ms(&self) -> u64;
     fn sleep(&self, duration: Duration);
     fn queue_dir(&self) -> PathBuf;
@@ -153,7 +153,7 @@ pub(super) trait Host: Send + Sync {
 }
 
 /// The real machine: the home's queue, `/proc`, and the known workspaces.
-pub(super) struct SystemHost;
+struct SystemHost;
 
 impl Host for SystemHost {
     fn check_cache(&self) -> PathBuf {
@@ -317,46 +317,46 @@ impl StartOrigin {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AccountAmendment {
-    pub kind: AgentKind,
-    pub asked: Option<LoginName>,
-    pub answered: LoginName,
+pub(crate) struct AccountAmendment {
+    pub(crate) kind: AgentKind,
+    pub(crate) asked: Option<LoginName>,
+    pub(crate) answered: LoginName,
 }
 
 #[derive(Clone, Debug)]
-pub struct StartRequest<'a> {
-    pub root: &'a Path,
-    pub checkout: &'a Path,
-    pub groups: &'a [(AgentKind, Option<LoginName>, usize)],
-    pub task: &'a str,
-    pub fire: Option<crate::ids::FireId>,
-    pub automation_stamped: bool,
+pub(crate) struct StartRequest<'a> {
+    pub(crate) root: &'a Path,
+    pub(crate) checkout: &'a Path,
+    pub(crate) groups: &'a [(AgentKind, Option<LoginName>, usize)],
+    pub(crate) task: &'a str,
+    pub(crate) fire: Option<crate::ids::FireId>,
+    pub(crate) automation_stamped: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TypedCheck {
-    pub amendments: Vec<AccountAmendment>,
-    pub notices: Vec<String>,
+pub(crate) struct TypedCheck {
+    pub(crate) amendments: Vec<AccountAmendment>,
+    pub(crate) notices: Vec<String>,
 }
 
 /// The run asking for a turn.
 #[derive(Clone, Debug)]
-pub(in crate::harness) struct Run {
-    pub(in crate::harness) task: String,
+struct Run {
+    task: String,
     /// The fire that started the run, when a loop fire did.
-    pub(in crate::harness) fire: Option<crate::ids::FireId>,
-    pub(in crate::harness) root: PathBuf,
-    pub(in crate::harness) checkout: PathBuf,
+    fire: Option<crate::ids::FireId>,
+    root: PathBuf,
+    checkout: PathBuf,
     /// Where the launch writes, read for the free-disk floor.
-    pub(in crate::harness) disk: PathBuf,
-    pub(in crate::harness) workspace: WorkspaceId,
+    disk: PathBuf,
+    workspace: WorkspaceId,
     /// Distinct provider-kind/account groups of the agents this start opens.
-    pub(in crate::harness) groups: Vec<StartGroup>,
+    groups: Vec<StartGroup>,
     /// Absolute UNIX milliseconds, or no bound for blocking admission.
-    pub(in crate::harness) gives_up_ms: Option<u64>,
+    gives_up_ms: Option<u64>,
     /// The start was given `capacity = "skip"`: it launches past every hold it meets and
     /// carries each one to its attempt.
-    pub(in crate::harness) skip: bool,
+    skip: bool,
     origin: StartOrigin,
     automation_stamped: bool,
     fail_on_check_error: bool,
@@ -372,14 +372,14 @@ impl Run {
 }
 
 #[derive(Clone, Debug)]
-pub struct StartGroup {
-    pub(in crate::harness) kind: AgentKind,
-    pub(in crate::harness) account: Option<LoginName>,
-    pub(in crate::harness) agents: usize,
+struct StartGroup {
+    kind: AgentKind,
+    account: Option<LoginName>,
+    agents: usize,
 }
 
 #[derive(Debug)]
-pub(in crate::harness) enum Attempt {
+enum Attempt {
     Turn(Turn, Vec<AccountAmendment>),
     Held(Hold),
 }
@@ -452,7 +452,7 @@ fn start_groups(groups: &[(AgentKind, Option<LoginName>, usize)]) -> Vec<StartGr
         .collect()
 }
 
-pub fn admit_blocking(
+pub(crate) fn admit_blocking(
     config: &MachineConfig,
     request: &StartRequest<'_>,
     on_hold: impl FnMut(HoldKind, &str),
@@ -530,7 +530,7 @@ fn admit_blocking_in(
     }
 }
 
-pub fn check_typed(
+pub(crate) fn check_typed(
     config: &MachineConfig,
     root: &Path,
     checkout: &Path,
@@ -603,7 +603,7 @@ fn check_typed_in(
     Ok(result)
 }
 
-pub(super) fn try_admit_in(
+fn try_admit_in(
     host: &Arc<dyn Host>,
     config: &ThrottleConfig,
     accounts: &AccountsConfig,
@@ -983,13 +983,13 @@ fn parse_check_stdout(
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub(in crate::harness) struct Hold {
-    pub(in crate::harness) kind: HoldKind,
-    pub(in crate::harness) text: String,
+struct Hold {
+    kind: HoldKind,
+    text: String,
     /// The providers the hold waits on, which the run record saves as `capacity_wait.kinds`:
     /// the ones a capacity check denied, else the run's own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(in crate::harness) kinds: Vec<AgentKind>,
+    kinds: Vec<AgentKind>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -1158,7 +1158,7 @@ fn duration_ms(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-pub(in crate::harness) fn check_group_size(config: &ThrottleConfig, run: &Run) -> Result<()> {
+fn check_group_size(config: &ThrottleConfig, run: &Run) -> Result<()> {
     let agents = run.groups.iter().map(|group| group.agents).sum::<usize>();
     let automation_cap = run
         .automation_stamped

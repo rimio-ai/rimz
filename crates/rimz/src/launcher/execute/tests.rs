@@ -483,6 +483,7 @@ fn a_session_leader_on_a_team_of_tiered_seats_is_resident() {
                 automation: None,
                 leader_run: None,
                 embedded_workflow: None,
+                account_amendments: Vec::new(),
             };
             crate::launcher::resident_leader(
                 &request,
