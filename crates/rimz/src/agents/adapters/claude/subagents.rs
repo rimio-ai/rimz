@@ -84,6 +84,7 @@ fn interrupted_subagent(transcript: PathBuf) -> Option<SpawnedSubagent> {
             ..Default::default()
         },
         finished: true,
+        interrupted: true,
     })
 }
 

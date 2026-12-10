@@ -70,6 +70,8 @@ struct StagedLifecycleEvent {
     envelope: EventEnvelope,
     event: Option<LifecycleEvent>,
     transition: Option<Transition>,
+    #[cfg(test)]
+    reconciled_interrupted: bool,
 }
 
 impl Store {
@@ -216,83 +218,21 @@ impl Store {
                 .as_ref()
                 .is_some_and(|agent_id| rollup.agent_identity().is_side_session(agent_id));
             let mut staged = Vec::new();
-            let mut receipt = if known_side
-                || intent.observation.origin == Some(SessionOrigin::SideConversation)
-            {
-                let host = session_death::side_conversation_host(
-                    agents,
-                    &intent.agent_kind,
-                    intent.observation,
-                );
-                let mut receipt = AgentLifecycleReceipt {
-                    prior_status: None,
-                    transition: None,
-                    waiting_cleared: false,
-                    cleared_ask_id: None,
-                    primary_event_id: None,
-                    events: Vec::new(),
-                    rotation_due: false,
-                    side_conversation: Some(SideConversation {
-                        host: host.map(|host| host.agent_id.clone()),
-                        host_running: host.is_some_and(|host| host.status == AgentStatus::Running),
-                    }),
-                    stale: false,
-                    replaced: false,
-                    fenced: false,
-                };
-                if known_side {
-                    return Ok(receipt);
-                }
-                receipt.primary_event_id = Some(stage(
-                    &self.inner.paths.workspace_id,
-                    &intent,
-                    intent.event_name,
-                    &event::observation_for_event(intent.observation),
-                    None,
-                    None,
-                    &mut staged,
-                ));
-                receipt
-            } else {
-                let row = intent
-                    .observation
-                    .agent_id
-                    .as_ref()
-                    .and_then(|agent_id| agents.find(&intent.agent_kind, agent_id));
-                let prior_status = row.map(|agent| agent.status);
-                if !intent.event_name.starts_with("rimz.")
-                    && intent.observation.agent_id.as_ref().is_some_and(|agent_id| {
-                        crate::store::hibernate::read_cached(txn.paths).iter().any(|entry| {
+            let mut receipt = stage_lifecycle_events(
+                &self.inner.paths.workspace_id,
+                &intent,
+                agents,
+                known_side,
+                |agent_id| {
+                    crate::store::hibernate::read_cached(txn.paths)
+                        .iter()
+                        .any(|entry| {
                             entry.kind == intent.agent_kind
                                 && &entry.agent_id == agent_id
                                 && entry.stage().is_unload()
                         })
-                    })
-                {
-                    return Ok(AgentLifecycleReceipt {
-                        prior_status,
-                        fenced: true,
-                        ..Default::default()
-                    });
-                }
-                // Read before the fold.
-                let (stale, replaced) = session_place(agents, row, intent.observation);
-                let (transition, append_primary) =
-                    primary_lifecycle_decision(agents, &intent.agent_kind, intent.observation);
-                // Only hook-first roots take the room default; launched rows and children keep their account.
-                let creates_row = |agent_id: &AgentSessionId| {
-                    agents.find(&intent.agent_kind, agent_id).is_none()
-                };
-                let login = if intent
-                    .observation
-                    .agent_id
-                    .as_ref()
-                    .is_some_and(creates_row)
-                    || intent
-                        .spawned_subagents
-                        .iter()
-                        .any(|child| creates_row(&child.child_agent_id))
-                {
+                },
+                || {
                     let accounts = crate::agents::room_accounts(
                         &txn.paths.workspace_record,
                         None,
@@ -305,95 +245,21 @@ impl Store {
                             None
                         }
                     }
-                } else {
-                    None
-                };
-                let primary_event_id = if append_primary {
-                    let mut observation = event::observation_for_event(intent.observation);
-                    if !stale {
-                        // Stated weak spot: a close applied late carries whatever the
-                        // sidecar holds at append time, with no timestamp check dating
-                        // the reading. A replayed frame reuses its appended event and
-                        // never reads the sidecar again.
-                        if let Some(retired) = retired_context_tokens_for_compaction(
-                            &intent.agent_kind,
-                            row,
-                            intent.observation,
-                            transition,
-                            |agent_id| {
-                                crate::store::agent_context::read_one(
-                                    &self.inner.runtime,
-                                    intent.agent_kind.as_str(),
-                                    agent_id.as_str(),
-                                )
-                                .and_then(|record| record.context.tokens)
-                                .and_then(|tokens| tokens.used_tokens())
-                            },
-                        ) {
-                            observation.retired_context_tokens = Some(retired);
-                        }
-                    }
-                    if prior_status.is_none() {
-                        // The event that creates a row carries its lane, whatever the signal,
-                        // and a native child's is its parent's: a row without one is in no lane.
-                        observation.launch.lane =
-                            intent.observation.launch.lane.clone().or_else(|| {
-                                let parent = intent.observation.parent_agent_id.as_ref()?;
-                                agents.find(&intent.agent_kind, parent)?.lane.clone()
-                            });
-                        observation.launch.login = ingress_login(
-                            agents,
-                            &intent.agent_kind,
-                            &observation,
-                            login.as_ref(),
-                        );
-                    }
-                    Some(stage(
-                        &self.inner.paths.workspace_id,
-                        &intent,
-                        intent.event_name,
-                        &observation,
-                        prior_status,
-                        transition,
-                        &mut staged,
-                    ))
-                } else {
-                    None
-                };
-                // A stale event or superseded turn report keeps its own record and derives
-                // nothing.
-                if !stale && !transition.is_some_and(Transition::is_superseded_turn_report) {
-                    derive_lifecycle_events(
-                        &self.inner.paths.workspace_id,
-                        &intent,
-                        agents,
-                        transition,
-                        login.as_ref(),
-                        &mut staged,
-                    );
-                }
-                let waiting_cleared =
-                    transition.is_some_and(|transition| transition.waiting_cleared);
-                let cleared_ask_id = waiting_cleared
-                    .then(|| {
-                        row.and_then(|agent| agent.open_ask.as_ref())
-                            .map(|ask| ask.id.clone())
-                    })
-                    .flatten();
-                AgentLifecycleReceipt {
-                    prior_status,
-                    transition,
-                    waiting_cleared,
-                    cleared_ask_id,
-                    primary_event_id,
-                    events: Vec::new(),
-                    rotation_due: false,
-                    side_conversation: None,
-                    stale,
-                    replaced,
-                    fenced: false,
-                }
-            };
+                },
+                |agent_id| {
+                    crate::store::agent_context::read_one(
+                        &self.inner.runtime,
+                        intent.agent_kind.as_str(),
+                        agent_id.as_str(),
+                    )
+                    .and_then(|record| record.context.tokens)
+                    .and_then(|tokens| tokens.used_tokens())
+                },
+                &mut staged,
+            );
+            if known_side || receipt.fenced {
+                return Ok(receipt);
+            }
             if let Some((_, at)) = txn.ingress {
                 for staged in &mut staged {
                     staged.envelope.timestamp = *at;
@@ -452,16 +318,7 @@ impl Store {
             receipt.rotation_due = !receipt.stale
                 && !staged.is_empty()
                 && claim_rotation(txn.paths, rotation_threshold, pending_bytes);
-            if receipt.stale {
-                receipt.transition = None;
-                receipt.waiting_cleared = false;
-                receipt.cleared_ask_id = None;
-            } else {
-                receipt.events = staged
-                    .into_iter()
-                    .filter_map(|staged| staged.event)
-                    .collect();
-            }
+            close_lifecycle_receipt(&mut receipt, &mut staged);
 
             Ok(receipt)
         })
@@ -475,6 +332,253 @@ fn claim_rotation(paths: &StatePaths, rotation_threshold: u64, pending_bytes: u6
     let log_bytes = std::fs::metadata(&paths.events_log).map_or(0, |metadata| metadata.len());
     log_bytes.saturating_add(pending_bytes) >= rotation_threshold
         && debounce::claim(&stamp, AUTO_ROTATE_DEBOUNCE)
+}
+
+#[cfg(test)]
+pub(crate) struct PlannedLifecycleEvent {
+    pub(crate) envelope: EventEnvelope,
+    pub(crate) event_name: Option<String>,
+    pub(crate) agent_id: Option<AgentSessionId>,
+    pub(crate) signal: LifecycleSignal,
+    pub(crate) origin: Option<SessionOrigin>,
+    pub(crate) is_state_snapshot: bool,
+    pub(crate) background_shells: Option<crate::agents::BackgroundShellReport>,
+    pub(crate) reconciled_interrupted: bool,
+}
+
+#[cfg(test)]
+pub(crate) struct PlannedLifecycleEvents {
+    pub(crate) receipt: AgentLifecycleReceipt,
+    pub(crate) events: Vec<PlannedLifecycleEvent>,
+}
+
+#[cfg(test)]
+pub(crate) fn plan_lifecycle_events(
+    workspace_id: &WorkspaceId,
+    intent: &AgentLifecycleIntent<'_>,
+    agents: &AgentRollup,
+    known_side: bool,
+    read_sidecar_tokens: impl FnOnce(&AgentSessionId) -> Option<u64>,
+) -> PlannedLifecycleEvents {
+    let mut staged = Vec::new();
+    let mut receipt = stage_lifecycle_events(
+        workspace_id,
+        intent,
+        agents,
+        known_side,
+        |_| false,
+        || None,
+        read_sidecar_tokens,
+        &mut staged,
+    );
+    close_lifecycle_receipt(&mut receipt, &mut staged);
+    let events = staged
+        .into_iter()
+        .map(|item| {
+            let (event_name, agent_id, signal, origin, is_state_snapshot, background_shells) =
+                if let event::EventKind::AgentLifecycle(payload) = item.envelope.kind() {
+                    let is_snapshot = payload.observation.is_state_snapshot();
+                    (
+                        payload.event_name,
+                        payload.observation.agent_id,
+                        payload.observation.signal,
+                        payload.observation.origin,
+                        is_snapshot,
+                        payload.observation.background_shells,
+                    )
+                } else {
+                    (
+                        None,
+                        None,
+                        intent.observation.signal.clone(),
+                        None,
+                        false,
+                        None,
+                    )
+                };
+            PlannedLifecycleEvent {
+                envelope: item.envelope,
+                event_name,
+                agent_id,
+                signal,
+                origin,
+                is_state_snapshot,
+                background_shells,
+                reconciled_interrupted: item.reconciled_interrupted,
+            }
+        })
+        .collect();
+    PlannedLifecycleEvents { receipt, events }
+}
+
+fn close_lifecycle_receipt(
+    receipt: &mut AgentLifecycleReceipt,
+    staged: &mut [StagedLifecycleEvent],
+) {
+    if receipt.stale {
+        receipt.transition = None;
+        receipt.waiting_cleared = false;
+        receipt.cleared_ask_id = None;
+    } else {
+        receipt.events = staged
+            .iter_mut()
+            .filter_map(|item| item.event.take())
+            .collect();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_lifecycle_events(
+    workspace_id: &WorkspaceId,
+    intent: &AgentLifecycleIntent<'_>,
+    agents: &AgentRollup,
+    known_side: bool,
+    is_fenced: impl FnOnce(&AgentSessionId) -> bool,
+    resolve_login: impl FnOnce() -> Option<LoginName>,
+    read_sidecar_tokens: impl FnOnce(&AgentSessionId) -> Option<u64>,
+    staged: &mut Vec<StagedLifecycleEvent>,
+) -> AgentLifecycleReceipt {
+    if known_side || intent.observation.origin == Some(SessionOrigin::SideConversation) {
+        let host =
+            session_death::side_conversation_host(agents, &intent.agent_kind, intent.observation);
+        let mut receipt = AgentLifecycleReceipt {
+            prior_status: None,
+            transition: None,
+            waiting_cleared: false,
+            cleared_ask_id: None,
+            primary_event_id: None,
+            events: Vec::new(),
+            rotation_due: false,
+            side_conversation: Some(SideConversation {
+                host: host.map(|host| host.agent_id.clone()),
+                host_running: host.is_some_and(|host| host.status == AgentStatus::Running),
+            }),
+            stale: false,
+            replaced: false,
+            fenced: false,
+        };
+        if known_side {
+            return receipt;
+        }
+        receipt.primary_event_id = Some(stage(
+            workspace_id,
+            intent,
+            intent.event_name,
+            &event::observation_for_event(intent.observation),
+            None,
+            None,
+            staged,
+        ));
+        return receipt;
+    }
+
+    let row = intent
+        .observation
+        .agent_id
+        .as_ref()
+        .and_then(|agent_id| agents.find(&intent.agent_kind, agent_id));
+    let prior_status = row.map(|agent| agent.status);
+    if !intent.event_name.starts_with("rimz.")
+        && intent.observation.agent_id.as_ref().is_some_and(is_fenced)
+    {
+        return AgentLifecycleReceipt {
+            prior_status,
+            fenced: true,
+            ..Default::default()
+        };
+    }
+    // Read before the fold.
+    let (stale, replaced) = session_place(agents, row, intent.observation);
+    let (transition, append_primary) =
+        primary_lifecycle_decision(agents, &intent.agent_kind, intent.observation);
+    // Only hook-first roots take the room default; launched rows and children keep their account.
+    let creates_row =
+        |agent_id: &AgentSessionId| agents.find(&intent.agent_kind, agent_id).is_none();
+    let login = if intent
+        .observation
+        .agent_id
+        .as_ref()
+        .is_some_and(creates_row)
+        || intent
+            .spawned_subagents
+            .iter()
+            .any(|child| creates_row(&child.child_agent_id))
+    {
+        resolve_login()
+    } else {
+        None
+    };
+    let primary_event_id = if append_primary {
+        let mut observation = event::observation_for_event(intent.observation);
+        if !stale {
+            // Stated weak spot: a close applied late carries whatever the
+            // sidecar holds at append time, with no timestamp check dating
+            // the reading. A replayed frame reuses its appended event and
+            // never reads the sidecar again.
+            if let Some(retired) = retired_context_tokens_for_compaction(
+                &intent.agent_kind,
+                row,
+                intent.observation,
+                transition,
+                read_sidecar_tokens,
+            ) {
+                observation.retired_context_tokens = Some(retired);
+            }
+        }
+        if prior_status.is_none() {
+            // The event that creates a row carries its lane, whatever the signal,
+            // and a native child's is its parent's: a row without one is in no lane.
+            observation.launch.lane = intent.observation.launch.lane.clone().or_else(|| {
+                let parent = intent.observation.parent_agent_id.as_ref()?;
+                agents.find(&intent.agent_kind, parent)?.lane.clone()
+            });
+            observation.launch.login =
+                ingress_login(agents, &intent.agent_kind, &observation, login.as_ref());
+        }
+        Some(stage(
+            workspace_id,
+            intent,
+            intent.event_name,
+            &observation,
+            prior_status,
+            transition,
+            staged,
+        ))
+    } else {
+        None
+    };
+    // A stale event or superseded turn report keeps its own record and derives
+    // nothing.
+    if !stale && !transition.is_some_and(Transition::is_superseded_turn_report) {
+        derive_lifecycle_events(
+            workspace_id,
+            intent,
+            agents,
+            transition,
+            login.as_ref(),
+            staged,
+        );
+    }
+    let waiting_cleared = transition.is_some_and(|transition| transition.waiting_cleared);
+    let cleared_ask_id = waiting_cleared
+        .then(|| {
+            row.and_then(|agent| agent.open_ask.as_ref())
+                .map(|ask| ask.id.clone())
+        })
+        .flatten();
+    AgentLifecycleReceipt {
+        prior_status,
+        transition,
+        waiting_cleared,
+        cleared_ask_id,
+        primary_event_id,
+        events: Vec::new(),
+        rotation_due: false,
+        side_conversation: None,
+        stale,
+        replaced,
+        fenced: false,
+    }
 }
 
 /// Compute the lifecycle transition for `observation` against `agents` and whether the store
@@ -497,8 +601,9 @@ pub(crate) fn primary_lifecycle_decision(
 
 /// Sidecar occupancy retired by a lagging-compaction close, if `observation` triggers one.
 ///
-/// The store writer's close-time retirement rule, shared with sample replay, which supplies the
-/// sidecar occupancy from memory instead of reading on-disk sidecars.
+/// The store writer's close-time retirement rule, shared with sample replay through
+/// [`stage_lifecycle_events`], which supplies the sidecar occupancy from memory instead of reading
+/// on-disk sidecars.
 pub(crate) fn retired_context_tokens_for_compaction(
     kind: &AgentKind,
     row: Option<&AgentState>,
@@ -664,6 +769,8 @@ fn derive_lifecycle_events(
             observation.prompt = crate::agents::SanitizedPrompt::new(child.prompt.as_deref());
             observation.usage = child.usage.clone();
             observation.pane_id = parent_pane.clone();
+            #[cfg(test)]
+            let staged_before = staged.len();
             let parented = child_state.is_some_and(|state| state.parent_agent_id.is_some());
             if !parented || child_state.is_some_and(awaits_spawn_metadata) {
                 append_adoption(
@@ -679,6 +786,12 @@ fn derive_lifecycle_events(
                 );
             } else if child_finished {
                 append_reconciliation(workspace_id, intent, agents, parent_id, observation, staged);
+            }
+            #[cfg(test)]
+            if child.interrupted && child_finished {
+                for item in &mut staged[staged_before..] {
+                    item.reconciled_interrupted = true;
+                }
             }
         }
     }
@@ -1076,6 +1189,8 @@ fn stage(
         envelope,
         event,
         transition,
+        #[cfg(test)]
+        reconciled_interrupted: false,
     });
     event_id
 }

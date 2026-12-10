@@ -430,7 +430,7 @@ fn project_sub_agent(
                     child = %child.agent_id,
                     "subagent has no type label — rendering a degraded placeholder",
                 );
-                degraded_subagent_label(&child.agent_id)
+                crate::agents::state::degraded_subagent_label(&child.agent_id)
             })
     };
     let verdict = child.nested_child_verdict(
@@ -573,16 +573,4 @@ fn child_cost_usd(child: &AgentState) -> Option<f64> {
             })
             .flatten()
     })
-}
-
-/// A placeholder label for a subagent that reported no type — a short id prefix
-/// so it reads as a distinct, traceable child rather than the provider kind.
-fn degraded_subagent_label(agent_id: &str) -> String {
-    let short = agent_id.split('-').next().unwrap_or(agent_id);
-    let short = short.get(..8).unwrap_or(short);
-    if short.is_empty() {
-        "subagent".to_owned()
-    } else {
-        format!("subagent {short}")
-    }
 }

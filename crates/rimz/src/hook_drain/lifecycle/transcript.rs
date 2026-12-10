@@ -25,48 +25,34 @@ pub(super) fn record_native_answer(
     let Some(answers) = decoded.native_answers() else {
         return;
     };
-    let answer = crate::transcript::answers_text(answers);
-    if answers.is_empty() || answer.is_empty() {
+    if answers.is_empty() {
         return;
     }
     let Some(agent_id) = decoded.event_agent_id() else {
         return;
     };
-
-    let open_ask = latest_open_native_ask(store, agent.spec().kind, agent_id.as_str());
     let state = agent_state(store, agent, agent_id);
-    // Prefer the cleared ask id from the lifecycle receipt (which covers
-    // native permission asks that wrote no `TranscriptKind::Ask` entry),
-    // then any still-open native ask on the row, then the newest transcript
-    // `Ask` entry (`rimz answer` can close it before Claude's PostToolUse
-    // arrives, so keeping the id lets idempotent append suppress duplicates).
-    let ask_id = recorded
-        .and_then(|recorded| recorded.receipt.cleared_ask_id.clone())
-        .or_else(|| {
-            state
-                .as_ref()
-                .and_then(|state| state.open_ask.as_ref())
-                .map(|ask| ask.id.clone())
-        })
-        .or_else(|| latest_native_ask_id(store, agent.spec().kind, agent_id.as_str()));
-    if crate::hook_drain::is_replay() && ask_id.is_none() {
+    let Some(mut entry) = decoded.native_answer_entry(
+        store.paths(),
+        crate::agents::NativeAnswerContext {
+            kind: agent.spec().kind_id(),
+            at: jiff::Timestamp::now(),
+            state: state.as_ref(),
+            waiting_cleared: recorded.is_some_and(|recorded| recorded.receipt.waiting_cleared),
+            cleared_ask_id: recorded.and_then(|recorded| recorded.receipt.cleared_ask_id.clone()),
+            require_ask_id: crate::hook_drain::is_replay(),
+        },
+        |id| crate::store::auto_approve::is_sent(store.paths(), id),
+    ) else {
         return;
-    }
-    let awaiting = recorded.is_some_and(|recorded| recorded.receipt.waiting_cleared)
-        || state
-            .as_ref()
-            .is_some_and(|state| state.is_awaiting_input())
-        || open_ask.is_some();
-    if !awaiting {
-        return;
-    }
+    };
 
     let worktree_path = decoded
         .worktree_path()
         .filter(|path| !path.is_empty())
         .map(Cow::Borrowed)
         .unwrap_or_else(|| Cow::Owned(workspace.worktree_root.display().to_string()));
-    let channel = entry_lane_name(
+    entry.channel = entry_lane_name(
         workspace,
         state.as_ref(),
         recorded
@@ -74,25 +60,6 @@ pub(super) fn record_native_answer(
             .or_else(|| state.as_ref().and_then(|state| state.checkout.as_deref()))
             .or(Some(worktree_path.as_ref())),
     );
-    let mut entry = crate::transcript::TranscriptEntry::new(
-        jiff::Timestamp::now(),
-        agent.spec().kind_id(),
-        agent_id.clone(),
-        crate::transcript::TranscriptKind::Answer,
-        answer,
-    );
-    entry.channel = channel;
-    let from = if ask_id
-        .as_ref()
-        .is_some_and(|id| crate::store::auto_approve::is_sent(store.paths(), id))
-    {
-        crate::transcript::HARNESS_FROM
-    } else {
-        crate::transcript::HUMAN_FROM
-    };
-    entry.from = Some(from.to_owned());
-    entry.answers = answers.to_vec();
-    entry.id = ask_id;
     stamp_parent(&mut entry, state.as_ref());
     if let Err(err) = crate::transcript::append_answer_if_missing(store.paths(), &entry) {
         warn!(
@@ -107,37 +74,12 @@ pub(super) fn record_native_answer(
 
 #[cfg(test)]
 pub(super) fn has_open_native_ask(store: &Store, kind: &str, agent_id: &str) -> bool {
-    latest_open_native_ask(store, kind, agent_id).is_some()
-}
-
-fn latest_open_native_ask(
-    store: &Store,
-    kind: &str,
-    agent_id: &str,
-) -> Option<crate::transcript::TranscriptEntry> {
     let kind = crate::ids::AgentKind::new_unchecked(kind);
     let agent_id = crate::ids::AgentSessionId::from(agent_id);
     crate::transcript::latest_open_ask(store.paths(), &kind, &agent_id)
         .ok()
         .flatten()
-}
-
-pub(super) fn latest_native_ask_id(
-    store: &Store,
-    kind: &str,
-    agent_id: &str,
-) -> Option<crate::ids::AskId> {
-    crate::transcript::read_since(store.paths(), crate::transcript::recent_floor())
-        .ok()?
-        .entries
-        .into_iter()
-        .rev()
-        .find(|entry| {
-            entry.entry == crate::transcript::TranscriptKind::Ask
-                && entry.kind == kind
-                && entry.agent_id == agent_id
-        })
-        .and_then(|entry| entry.id)
+        .is_some()
 }
 
 pub(super) struct ConversationInput<'a> {
@@ -229,37 +171,16 @@ pub(super) fn record_conversation(
     };
 
     let message = assistant_message.unwrap_or_default().trim();
-    if let Some(edit) = &observation.ask_queue {
-        for question in edit
-            .queued
-            .iter()
-            .filter(|_| !crate::hook_drain::is_replay())
-        {
-            let mut entry = entry_base(crate::transcript::TranscriptKind::Ask, String::new());
-            entry.id = question.ask_id.clone();
-            entry.questions = vec![question.question.clone()];
-            crate::transcript::append(store.paths(), &entry)?;
-        }
-        for answer in &edit.answered {
-            let Some(id) = &answer.ask_id else { continue };
-            let mut entry = entry_base(
-                crate::transcript::TranscriptKind::Answer,
-                answer.answer.clone(),
-            );
-            entry.id = Some(id.clone());
-            let from = if crate::store::auto_approve::is_sent(store.paths(), id) {
-                crate::transcript::HARNESS_FROM
-            } else {
-                crate::transcript::HUMAN_FROM
-            };
-            entry.from = Some(from.to_owned());
-            entry.answers = vec![crate::transcript::AskAnswer {
-                question: None,
-                chosen: vec![answer.answer.clone()],
-                note: None,
-            }];
-            crate::transcript::append_answer_if_missing(store.paths(), &entry)?;
-        }
+    let (queued_asks, queued_answers) = observation.ask_queue_transcript_entries(
+        !crate::hook_drain::is_replay(),
+        &entry_base,
+        |id| crate::store::auto_approve::is_sent(store.paths(), id),
+    );
+    for entry in queued_asks {
+        crate::transcript::append(store.paths(), &entry)?;
+    }
+    for entry in queued_answers {
+        crate::transcript::append_answer_if_missing(store.paths(), &entry)?;
     }
     if observation.parent_agent_id.is_some() {
         return Ok(());
@@ -317,19 +238,6 @@ pub(super) fn record_conversation(
             let mut entries = Vec::new();
             let mut matched_ids = Vec::new();
             let mut has_non_harness = false;
-            let mut open_ask_id = (recorded.receipt.waiting_cleared && !sections.is_empty())
-                .then(|| latest_open_native_ask(store, agent.spec().kind, agent_id.as_str()))
-                .flatten()
-                .and_then(|ask| ask.id)
-                .or_else(|| {
-                    existing
-                        .iter()
-                        .find(|entry| {
-                            entry.entry == crate::transcript::TranscriptKind::Answer
-                                && entry.ingress.as_ref() == store.hook_ingress_id()
-                        })
-                        .and_then(|entry| entry.id.clone())
-                });
             // One read per turn, and none when no section needs it.
             let mut run = None;
             for section in sections {
@@ -393,36 +301,40 @@ pub(super) fn record_conversation(
                         matched_ids.push(message.message_id.clone());
                     }
                 }
-                // Only direct human input answers an open ask. The entry's
-                // origin is what says so, after the run record has had its
-                // say: an attributed queue record arrived through RimZ's
-                // separate delivery path, and a harness-authored launch
-                // prompt would otherwise become the user's answer.
-                let fallback_prompt = if *origin == SectionOrigin::Human
-                    && section.record.is_none()
-                    && let Some(ask_id) = open_ask_id
-                        .take()
-                        .filter(|id| !crate::store::auto_approve::is_sent(store.paths(), id))
-                {
-                    let fallback = entry.clone();
-                    entry.entry = crate::transcript::TranscriptKind::Answer;
-                    entry.id = Some(ask_id);
-                    entry.from = Some(crate::transcript::HUMAN_FROM.to_owned());
-                    entry.answers = vec![crate::transcript::AskAnswer {
-                        question: None,
-                        chosen: vec![entry.text.clone()],
-                        note: None,
-                    }];
-                    Some(fallback)
-                } else {
-                    None
-                };
-                entries.push((entry, fallback_prompt, sender));
+                entries.push((entry, origin, sender));
             }
+            let human_answer = crate::store::message::human_answer_for_prompt_sections(
+                store.paths(),
+                &kind,
+                &agent_id,
+                jiff::Timestamp::now(),
+                &observation.signal,
+                recorded.receipt.waiting_cleared,
+                sections,
+                |index| entries[index].1.as_ref(),
+                || {
+                    existing
+                        .iter()
+                        .find(|entry| {
+                            entry.entry == crate::transcript::TranscriptKind::Answer
+                                && entry.ingress.as_ref() == store.hook_ingress_id()
+                        })
+                        .and_then(|entry| entry.id.clone())
+                },
+                |id| crate::store::auto_approve::is_sent(store.paths(), id),
+            );
             if !mid_turn || has_non_harness {
                 replace_turn_opened_by(store, agent, &agent_id, matched_ids);
             }
-            for (entry, fallback_prompt, sender) in entries {
+            for (index, (mut entry, _, sender)) in entries.into_iter().enumerate() {
+                let fallback_prompt = match &human_answer {
+                    Some((answer_index, ask_id)) if *answer_index == index => {
+                        let fallback = entry.clone();
+                        entry.make_human_answer(ask_id.clone());
+                        Some(fallback)
+                    }
+                    _ => None,
+                };
                 if already_recorded(&entry) {
                     continue;
                 }
@@ -461,10 +373,12 @@ pub(super) fn record_conversation(
             crate::transcript::TranscriptKind::Assistant,
             message.to_owned(),
         ),
-        LifecycleSignal::AwaitingInput { ask_id, .. } if !questions.is_empty() => {
-            let mut entry = entry_base(crate::transcript::TranscriptKind::Ask, message.to_owned());
-            entry.id = ask_id.clone();
-            entry.questions = questions.to_vec();
+        LifecycleSignal::AwaitingInput { .. } => {
+            let Some(entry) =
+                observation.blocking_ask_transcript_entry(assistant_message, questions, entry_base)
+            else {
+                return Ok(());
+            };
             entry
         }
         _ => return Ok(()),

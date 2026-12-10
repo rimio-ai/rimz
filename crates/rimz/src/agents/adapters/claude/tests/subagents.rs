@@ -105,6 +105,7 @@ fn interrupted_child_recovers_identity_and_usage() {
                 ..Default::default()
             },
             finished: true,
+            interrupted: true,
         }]
     );
 }

@@ -949,6 +949,18 @@ pub struct SubagentContext {
     pub observed_at: Timestamp,
 }
 
+impl SubagentContext {
+    pub fn with_cursor(&self, cursor: Option<&SubagentUsageCursor>) -> Self {
+        let mut context = self.clone();
+        context.cost_usd = cursor.and_then(SubagentUsageCursor::display_cost);
+        context.usage = cursor.and_then(|cursor| cursor.last_call.clone());
+        if let Some(model) = cursor.and_then(|cursor| cursor.model.clone()) {
+            context.model = Some(model);
+        }
+        context
+    }
+}
+
 /// One child's enrichment paired with the `agent_id` it belongs to — the
 /// adapter's output for a single `subagentStatusLine` task, before the store
 /// stamps the `kind` it is filed under. A payload renders many rows, so one

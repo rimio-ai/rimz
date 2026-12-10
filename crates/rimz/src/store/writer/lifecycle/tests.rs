@@ -1514,6 +1514,7 @@ fn spawned_child_reconciliation_closes_running_then_dedupes_by_metadata() {
             ..Default::default()
         },
         finished: true,
+        interrupted: false,
     };
     for (facts, expected) in [
         (spawned("old-model", 10), 1),
@@ -1857,6 +1858,7 @@ fn a_native_child_row_takes_its_parents_lane_on_either_creating_path() {
         model: None,
         usage: Default::default(),
         finished: true,
+        interrupted: false,
     };
     append(&parent, std::slice::from_ref(&spawned));
 
@@ -2024,6 +2026,7 @@ fn receipts_mark_a_replaced_sessions_events_and_drop_a_stale_ones_effects() {
         model: None,
         usage: Default::default(),
         finished: true,
+        interrupted: false,
     };
     let mut stop = AgentLifecycleObservation::new(
         Some(AgentSessionId::from("s2")),
@@ -2598,6 +2601,7 @@ fn unfinished_spawned_child_adopts_preserving_status_and_leaves_already_adopted_
         model: None,
         usage: Default::default(),
         finished: false,
+        interrupted: false,
     };
     let batch = [
         unfinished("child-open"),
@@ -2889,6 +2893,7 @@ fn parent_unparked_turn_end_closes_returned_children_and_leaves_unreturned_open(
         model: None,
         usage: Default::default(),
         finished: false,
+        interrupted: false,
     };
     let returned = [
         unfinished("child-running"),
@@ -3026,6 +3031,7 @@ fn spawn_metadata_fill_keeps_a_running_childs_turn_clocks() {
         model: None,
         usage: Default::default(),
         finished: false,
+        interrupted: false,
     };
     append_obs(&parent, std::slice::from_ref(&spawned));
     let filled = row();
@@ -3132,6 +3138,7 @@ fn parent_unparked_turn_end_clears_reconciled_child_background_shell_and_rests_p
         model: None,
         usage: Default::default(),
         finished: false,
+        interrupted: false,
     };
     let returned = [
         unfinished("child-parked-shell"),
@@ -3289,4 +3296,252 @@ fn unload_entry_fences_provider_end_and_owner_restamp_observations() {
         .find(|a| a.agent_id == agent_id)
         .unwrap();
     assert!(row.ended_at.is_some());
+}
+
+#[test]
+fn plan_lifecycle_events_matches_store_writer_for_primary_derived_and_side_events() {
+    let (_dir, store) = test_store();
+    let kind = AgentKind::new_unchecked("claude");
+    let pane = PaneId::parse("tmux:%1").unwrap();
+    let workspace_id = store.paths().workspace_id.clone();
+
+    let mut parent_start = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("parent")),
+        LifecycleSignal::TurnStarted { turn_id: None },
+    );
+    parent_start.pane_id = Some(pane.clone());
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind.clone(),
+            event_name: "UserPromptSubmit",
+            observation: &parent_start,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let mut child_start = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("child")),
+        LifecycleSignal::SubagentStarted,
+    );
+    child_start.parent_agent_id = Some(AgentSessionId::from("parent"));
+    child_start.launch.role = Some("Explore".to_owned());
+    child_start.pane_id = Some(pane.clone());
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind.clone(),
+            event_name: "SubagentStart",
+            observation: &child_start,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let mut parent_ask = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("parent")),
+        LifecycleSignal::AwaitingInput {
+            kind: crate::agents::AskKind::Permission,
+            ask_id: Some(crate::ids::AskId::new()),
+            detail: Some("Bash: ls".to_owned()),
+            extra_questions: 0,
+            native_key: Some("toolu_key".to_owned()),
+            granted_mode: None,
+        },
+    );
+    parent_ask.pane_id = Some(pane.clone());
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind.clone(),
+            event_name: "PermissionRequest",
+            observation: &parent_ask,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let mut cursor = crate::store::snapshot::RollupCursor::new();
+    let (_, rollup, _) = cursor.fold(store.paths()).unwrap();
+
+    let mut wrong_key_tool = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("child")),
+        LifecycleSignal::ToolUsed {
+            effect: ToolEffect::Observed,
+            name: Some("Read".to_owned()),
+            native_key: Some("toolu_other".to_owned()),
+            turn_id: None,
+        },
+    );
+    wrong_key_tool.parent_agent_id = Some(AgentSessionId::from("parent"));
+    wrong_key_tool.pane_id = Some(pane.clone());
+    let wrong_plan = crate::store::writer::plan_lifecycle_events(
+        &workspace_id,
+        &AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind.clone(),
+            event_name: "PostToolUse",
+            observation: &wrong_key_tool,
+            spawned_subagents: &[],
+        },
+        &rollup,
+        false,
+        |_| None,
+    );
+    assert_eq!(wrong_plan.events.len(), 1);
+    assert_eq!(wrong_plan.events[0].agent_id.as_deref(), Some("child"));
+
+    let mut matching_key_tool = wrong_key_tool;
+    matching_key_tool.signal = LifecycleSignal::ToolUsed {
+        effect: ToolEffect::Observed,
+        name: Some("Bash".to_owned()),
+        native_key: Some("toolu_key".to_owned()),
+        turn_id: None,
+    };
+    let matching_plan = crate::store::writer::plan_lifecycle_events(
+        &workspace_id,
+        &AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind.clone(),
+            event_name: "PostToolUse",
+            observation: &matching_key_tool,
+            spawned_subagents: &[],
+        },
+        &rollup,
+        false,
+        |_| None,
+    );
+    assert_eq!(matching_plan.events.len(), 2);
+    assert_eq!(matching_plan.events[0].agent_id.as_deref(), Some("child"));
+    assert_eq!(matching_plan.events[1].agent_id.as_deref(), Some("parent"));
+    assert!(!matching_plan.events[1].is_state_snapshot);
+    assert!(matches!(
+        matching_plan.events[1].envelope.kind(),
+        crate::store::event::EventKind::AgentLifecycle(payload)
+            if payload.event_name.as_deref() == Some("SubagentAskAnswered")
+    ));
+    assert!(matches!(
+        matching_plan.events[1].signal,
+        LifecycleSignal::ToolUsed {
+            native_key: Some(ref key),
+            ..
+        } if key == "toolu_key"
+    ));
+
+    let mut parent_end = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("parent")),
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        },
+    );
+    parent_end.pane_id = Some(pane.clone());
+    let spawned = [SpawnedSubagent {
+        child_agent_id: AgentSessionId::from("child"),
+        agent_name: None,
+        role: None,
+        prompt: None,
+        model: None,
+        usage: Default::default(),
+        finished: true,
+        interrupted: false,
+    }];
+    let reconcile_plan = crate::store::writer::plan_lifecycle_events(
+        &workspace_id,
+        &AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind.clone(),
+            event_name: "Stop",
+            observation: &parent_end,
+            spawned_subagents: &spawned,
+        },
+        &rollup,
+        false,
+        |_| None,
+    );
+    assert_eq!(reconcile_plan.events.len(), 2);
+    assert_eq!(reconcile_plan.events[0].agent_id.as_deref(), Some("parent"));
+    assert_eq!(reconcile_plan.events[1].agent_id.as_deref(), Some("child"));
+    assert!(matches!(
+        reconcile_plan.events[1].envelope.kind(),
+        crate::store::event::EventKind::AgentLifecycle(payload)
+            if payload.event_name.as_deref() == Some("SubagentReconciled")
+    ));
+    assert_eq!(
+        reconcile_plan.events[1].signal,
+        LifecycleSignal::SubagentStopped { errored: false }
+    );
+    assert!(!reconcile_plan.events[1].reconciled_interrupted);
+
+    let interrupted_spawned = [SpawnedSubagent {
+        interrupted: true,
+        ..spawned[0].clone()
+    }];
+    let interrupted_plan = crate::store::writer::plan_lifecycle_events(
+        &workspace_id,
+        &AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind.clone(),
+            event_name: "Stop",
+            observation: &parent_end,
+            spawned_subagents: &interrupted_spawned,
+        },
+        &rollup,
+        false,
+        |_| None,
+    );
+    assert_eq!(interrupted_plan.events.len(), 2);
+    assert!(!interrupted_plan.events[0].reconciled_interrupted);
+    assert!(interrupted_plan.events[1].reconciled_interrupted);
+
+    let mut side = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("side-1")),
+        LifecycleSignal::Registered,
+    );
+    side.origin = Some(SessionOrigin::SideConversation);
+    side.pane_id = Some(pane);
+    let side_first = crate::store::writer::plan_lifecycle_events(
+        &workspace_id,
+        &AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind.clone(),
+            event_name: "SessionStart",
+            observation: &side,
+            spawned_subagents: &[],
+        },
+        &rollup,
+        cursor.is_side_session(&AgentSessionId::from("side-1")),
+        |_| None,
+    );
+    assert_eq!(side_first.events.len(), 1);
+    assert_eq!(
+        side_first.events[0].origin,
+        Some(SessionOrigin::SideConversation)
+    );
+    assert!(side_first.receipt.side_conversation.is_some());
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind.clone(),
+            event_name: "SessionStart",
+            observation: &side,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    let (_, rollup_after_side, _) = cursor.fold(store.paths()).unwrap();
+    assert!(cursor.is_side_session(&AgentSessionId::from("side-1")));
+    let side_known = crate::store::writer::plan_lifecycle_events(
+        &workspace_id,
+        &AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind,
+            event_name: "TurnStarted",
+            observation: &side,
+            spawned_subagents: &[],
+        },
+        &rollup_after_side,
+        cursor.is_side_session(&AgentSessionId::from("side-1")),
+        |_| None,
+    );
+    assert!(side_known.events.is_empty());
+    assert!(side_known.receipt.side_conversation.is_some());
 }

@@ -41,7 +41,11 @@ use std::time::{Duration, Instant};
 use super::pricing::PriceBook;
 use super::{AgentCost, AgentDefinition};
 use crate::ids::LoginKey;
-use aggregate::{DedupPayload, SidechainDedup};
+use aggregate::DedupPayload;
+#[cfg(not(test))]
+use aggregate::SidechainDedup;
+#[cfg(test)]
+pub(in crate::agents) use aggregate::SidechainDedup;
 
 /// How long a published fleet-spending walk remains fresh.
 const SPENDING_TTL: Duration = Duration::from_secs(15);

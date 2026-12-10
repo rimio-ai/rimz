@@ -7,10 +7,12 @@
 //! payload-overrides-transcript pattern for the context gauge — so the
 //! per-adapter code carries only its provider-specific mapping.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tracing::debug;
 
 use crate::agents::PermissionMode;
 use crate::ids::{AgentSessionId, AskId, PaneId};
@@ -528,6 +530,7 @@ pub struct SpawnedSubagent {
     pub model: Option<String>,
     pub usage: AgentUsageSummary,
     pub finished: bool,
+    pub interrupted: bool,
 }
 
 /// Durable provider-neutral token and context-window enrichment.
@@ -824,6 +827,149 @@ impl AgentLifecycleObservation {
         self.state_snapshot == Some(true)
     }
 
+    pub const ASK_CALL_RESOLVED_EVENT: &'static str = "AskCallResolved";
+
+    pub fn assign_ask_ids<S: std::borrow::Borrow<super::AgentState>>(
+        &mut self,
+        prior_state: impl FnOnce(&AgentSessionId) -> Option<S>,
+    ) {
+        if let LifecycleSignal::AwaitingInput { ask_id, .. } = &mut self.signal {
+            ask_id.get_or_insert_with(crate::ids::AskId::new);
+        }
+        if let Some(edit) = &mut self.ask_queue {
+            let prior = self.agent_id.as_ref().and_then(prior_state);
+            let find_id = |key: &str| {
+                prior
+                    .as_ref()?
+                    .borrow()
+                    .queued_asks
+                    .iter()
+                    .find(|ask| ask.native_key == key)
+                    .map(|ask| ask.id.clone())
+            };
+            for question in &mut edit.queued {
+                question.ask_id =
+                    Some(find_id(&question.native_key).unwrap_or_else(crate::ids::AskId::new));
+            }
+            for answer in &mut edit.answered {
+                answer.ask_id = find_id(&answer.native_key);
+            }
+        }
+    }
+
+    pub fn resolved_keyed_ask<S: std::borrow::Borrow<super::AgentState>>(
+        &self,
+        agent: &super::AgentDefinition,
+        payload: &Value,
+        prior_state: impl FnOnce(&AgentSessionId) -> Option<S>,
+    ) -> Option<Self> {
+        let incoming_key = match &self.signal {
+            LifecycleSignal::ToolUsed {
+                native_key: Some(key),
+                ..
+            } => Some(key),
+            LifecycleSignal::TurnEnded {
+                errored: false,
+                parked_on_background: true,
+                ..
+            } => None,
+            _ => return None,
+        };
+        // A child's tool never answers its parent's ask on this path: Store
+        // derives that edge from the child observation itself.
+        if self.parent_agent_id.is_some() {
+            return None;
+        }
+        let agent_id = self.agent_id.as_ref()?;
+        let open_key = prior_state(agent_id)
+            .filter(|state| state.borrow().status == super::AgentStatus::Waiting)
+            .and_then(|state| state.borrow().open_ask.as_ref()?.native_key.clone())?;
+        if incoming_key == Some(&open_key) || !agent.tool_call_resolved(payload, &open_key) {
+            return None;
+        }
+        Some(Self::new(
+            Some(agent_id.clone()),
+            LifecycleSignal::ToolUsed {
+                effect: super::lifecycle::ToolEffect::Observed,
+                name: None,
+                native_key: Some(open_key),
+                turn_id: None,
+            },
+        ))
+    }
+
+    pub fn ask_queue_transcript_entries(
+        &self,
+        include_queued: bool,
+        mut make_entry: impl FnMut(
+            crate::transcript::TranscriptKind,
+            String,
+        ) -> crate::transcript::TranscriptEntry,
+        mut is_auto_approved: impl FnMut(&crate::ids::AskId) -> bool,
+    ) -> (
+        Vec<crate::transcript::TranscriptEntry>,
+        Vec<crate::transcript::TranscriptEntry>,
+    ) {
+        let Some(edit) = &self.ask_queue else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut asks = Vec::new();
+        if include_queued {
+            for question in &edit.queued {
+                let mut entry = make_entry(crate::transcript::TranscriptKind::Ask, String::new());
+                entry.id = question.ask_id.clone();
+                entry.questions = vec![question.question.clone()];
+                asks.push(entry);
+            }
+        }
+        let mut answers = Vec::new();
+        for answer in &edit.answered {
+            let Some(id) = &answer.ask_id else { continue };
+            let mut entry = make_entry(
+                crate::transcript::TranscriptKind::Answer,
+                answer.answer.clone(),
+            );
+            entry.id = Some(id.clone());
+            let from = if is_auto_approved(id) {
+                crate::transcript::HARNESS_FROM
+            } else {
+                crate::transcript::HUMAN_FROM
+            };
+            entry.from = Some(from.to_owned());
+            entry.answers = vec![crate::transcript::AskAnswer {
+                question: None,
+                chosen: vec![answer.answer.clone()],
+                note: None,
+            }];
+            answers.push(entry);
+        }
+        (asks, answers)
+    }
+
+    pub fn blocking_ask_transcript_entry(
+        &self,
+        assistant_message: Option<&str>,
+        questions: &[crate::transcript::AskQuestion],
+        make_entry: impl FnOnce(
+            crate::transcript::TranscriptKind,
+            String,
+        ) -> crate::transcript::TranscriptEntry,
+    ) -> Option<crate::transcript::TranscriptEntry> {
+        if self.parent_agent_id.is_some() || questions.is_empty() {
+            return None;
+        }
+        let LifecycleSignal::AwaitingInput { ask_id, .. } = &self.signal else {
+            return None;
+        };
+        let mut entry = make_entry(
+            crate::transcript::TranscriptKind::Ask,
+            assistant_message.unwrap_or_default().trim().to_owned(),
+        );
+        entry.id = ask_id.clone();
+        entry.questions = questions.to_vec();
+        Some(entry)
+    }
+
     /// Fill the worktree fields every adapter reads identically from the payload
     /// (`worktree_path` falls back to `cwd`). Returns `self` for chaining off
     /// [`new`](Self::new).
@@ -832,6 +978,225 @@ impl AgentLifecycleObservation {
         self.worktree_branch = optional_payload_string(payload, &["worktree_branch"]);
         self
     }
+
+    pub fn spawned_subagents<E: std::borrow::Borrow<BTreeMap<String, String>>>(
+        &self,
+        agent: &super::AgentDefinition,
+        default_workspace: Option<&Path>,
+        login_env: impl FnOnce() -> E,
+    ) -> Vec<SpawnedSubagent> {
+        if self.parent_agent_id.is_some()
+            || !matches!(
+                self.signal,
+                LifecycleSignal::ToolUsed { .. } | LifecycleSignal::TurnEnded { .. }
+            )
+        {
+            return Vec::new();
+        }
+        let Some(parent_id) = self.agent_id.as_ref() else {
+            return Vec::new();
+        };
+        let login_env = login_env();
+        agent.spawned_subagents(SubagentSpawnInput {
+            parent_agent_id: parent_id,
+            parent_transcript_path: self.transcript_path.as_deref().map(Path::new),
+            parent_workspace: self
+                .worktree_path
+                .as_deref()
+                .map(Path::new)
+                .or(default_workspace),
+            login_env: login_env.borrow(),
+        })
+    }
+
+    /// Join a hook's session to its parent: a known provider-native child by its row, whatever the
+    /// signal and state snapshots included, else a new one by its parent's transcript among the
+    /// roots on its pane. A hook the adapter reports as a native subagent's opener
+    /// (`HookOutput::opens_native_subagent`) that no transcript joins yet takes the one live root
+    /// of its kind on its pane as parent when that root runs in the hook's workspace, and joins
+    /// nothing when that root is absent, not unique, or elsewhere; the parent's reverse pass later
+    /// fills its spawn metadata.
+    pub fn correlate_subagent<'a, I, E>(
+        &mut self,
+        agent: &super::AgentDefinition,
+        prior_agents: I,
+        default_workspace: &Path,
+        opens_native_subagent: bool,
+        login_env: impl FnOnce() -> E,
+    ) where
+        I: IntoIterator<Item = &'a super::AgentState>,
+        I::IntoIter: Clone,
+        E: std::borrow::Borrow<BTreeMap<String, String>>,
+    {
+        if self.parent_agent_id.is_some() {
+            return;
+        }
+        let Some(child_id) = self.agent_id.clone() else {
+            return;
+        };
+        let prior_iter = prior_agents.into_iter();
+        let prior_state = prior_iter
+            .clone()
+            .find(|state| state.kind == agent.spec().kind && state.agent_id == child_id);
+        // Pane-backed launched children keep ordinary multi-turn lifecycle and run
+        // completion semantics. Their durable parent stamp is carried by the
+        // rollup; only provider-native children normalize root turn signals into
+        // subagent signals here.
+        if prior_state.is_some_and(|state| state.launch_depth.is_some()) {
+            return;
+        }
+        if let Some(parent_id) = prior_state
+            .and_then(|state| state.parent_agent_id.clone())
+            .filter(|parent_id| *parent_id != child_id)
+        {
+            self.parent_agent_id = Some(parent_id);
+            if !self.is_state_snapshot() {
+                normalize_correlated_subagent_signal(self);
+            }
+            return;
+        }
+        if self.is_state_snapshot()
+            || !matches!(
+                self.signal,
+                LifecycleSignal::TurnStarted { .. }
+                    | LifecycleSignal::TurnEnded {
+                        parked_on_background: false,
+                        ..
+                    }
+            )
+        {
+            return;
+        }
+        let (Some(pane_id), Some(child_workspace)) = (
+            self.pane_id.as_ref(),
+            self.worktree_path.as_deref().map(Path::new),
+        ) else {
+            return;
+        };
+        let mut candidates = prior_iter
+            .filter(|state| {
+                state.kind.as_str() == agent.spec().kind
+                    && state.agent_id != child_id
+                    && state
+                        .pane
+                        .as_ref()
+                        .is_some_and(|pane| pane.pane_id == *pane_id)
+            })
+            .collect::<Vec<_>>();
+        candidates.sort_by_key(|state| std::cmp::Reverse(state.last_activity));
+        let parent_workspace = |candidate: &super::AgentState| {
+            candidate
+                .worktree_path
+                .as_deref()
+                .map_or_else(|| default_workspace.to_path_buf(), PathBuf::from)
+        };
+        let pane_root = {
+            let mut live_roots = candidates.iter().filter(|state| {
+                state.parent_agent_id.is_none()
+                    && state.ended_at.is_none()
+                    && !state.agent_id.is_provisional()
+            });
+            match (live_roots.next(), live_roots.next()) {
+                (Some(root), None)
+                    if opens_native_subagent
+                        && same_canonical_path(child_workspace, &parent_workspace(root)) =>
+                {
+                    Some(root.agent_id.clone())
+                }
+                _ => None,
+            }
+        };
+        if candidates.len() > MAX_SUBAGENT_PARENT_CANDIDATES {
+            debug!(
+                kind = agent.spec().kind,
+                child_id = child_id.as_str(),
+                candidates = candidates.len(),
+                "lifecycle: skipped the subagent transcript scan because the pane-local parent set exceeded its bound",
+            );
+            candidates.clear();
+        }
+
+        let matched = if !candidates.is_empty() {
+            let login_env = login_env();
+            let login_env = login_env.borrow();
+            let mut matched = candidates.into_iter().filter_map(|candidate| {
+                let candidate_workspace = parent_workspace(candidate);
+                let correlation = agent.correlate_subagent(SubagentCorrelationInput {
+                    child_agent_id: &child_id,
+                    child_workspace: Some(child_workspace),
+                    parent_agent_id: &candidate.agent_id,
+                    parent_workspace: Some(&candidate_workspace),
+                    parent_transcript_path: candidate.transcript_path.as_deref().map(Path::new),
+                    login_env,
+                })?;
+                let root_parent = candidate
+                    .parent_agent_id
+                    .as_ref()
+                    .unwrap_or(&candidate.agent_id)
+                    .clone();
+                let root_parent_kind = candidate
+                    .parent_agent_kind
+                    .as_ref()
+                    .unwrap_or(&candidate.kind)
+                    .clone();
+                (root_parent != child_id).then_some((root_parent, root_parent_kind, correlation))
+            });
+            match (matched.next(), matched.next()) {
+                (Some(hit), None) => Some(hit),
+                (Some(_), Some(_)) => {
+                    debug!(
+                        kind = agent.spec().kind,
+                        child_id = child_id.as_str(),
+                        "lifecycle: ambiguous pane-local subagent parents — correlation quarantined",
+                    );
+                    return;
+                }
+                (None, _) => None,
+            }
+        } else {
+            None
+        };
+        let Some((parent_id, parent_kind, correlation)) = matched else {
+            if let Some(parent_id) = pane_root {
+                self.parent_agent_id = Some(parent_id);
+                normalize_correlated_subagent_signal(self);
+            }
+            return;
+        };
+        self.parent_agent_id = Some(parent_id);
+        if parent_kind.as_str() != agent.spec().kind {
+            self.launch.parent_agent_kind = Some(parent_kind);
+        }
+        self.agent_name = correlation.agent_name;
+        self.launch.role = correlation.role;
+        self.task = correlation.task;
+        self.prompt = super::SanitizedPrompt::new(correlation.prompt.as_deref());
+        self.launch.model = correlation.model;
+        normalize_correlated_subagent_signal(self);
+    }
+}
+
+const MAX_SUBAGENT_PARENT_CANDIDATES: usize = 64;
+
+/// Whether `a` and `b` name one directory; a path that does not resolve matches nothing, as
+/// the transcript join refuses it.
+fn same_canonical_path(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn normalize_correlated_subagent_signal(observation: &mut AgentLifecycleObservation) {
+    observation.signal = match observation.signal {
+        LifecycleSignal::TurnStarted { .. } => LifecycleSignal::SubagentStarted,
+        LifecycleSignal::TurnEnded {
+            errored,
+            parked_on_background: false,
+            ..
+        } => LifecycleSignal::SubagentStopped { errored },
+        ref signal => signal.clone(),
+    };
 }
 
 /// An authoritative context-window percentage stamped on the payload
@@ -878,498 +1243,4 @@ pub(crate) fn payload_has_context_observation(payload: &Value) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::{AgentUsageSummary, Automation, payload_has_context_observation};
-
-    /// The workflow automation an older RimZ wrote and reads: no depth.
-    #[derive(Debug, PartialEq, serde::Deserialize)]
-    #[serde(tag = "by", rename_all = "snake_case")]
-    enum DepthlessAutomation {
-        Loop,
-        Workflow { workflow: String, step: String },
-    }
-
-    #[test]
-    fn workflow_depth_decodes_both_ways_across_the_older_shape() {
-        let older = json!({"by": "workflow", "workflow": "land", "step": "build"});
-        let decoded: Automation = serde_json::from_value(older).unwrap();
-        assert_eq!(decoded.workflow_depth(), 1, "{decoded:?}");
-        assert_eq!(Automation::Loop.workflow_depth(), 0);
-        let newer = serde_json::to_value(Automation::Workflow {
-            workflow: "land".into(),
-            step: "build".into(),
-            depth: Some(2),
-        })
-        .unwrap();
-        assert_eq!(newer["depth"], 2);
-        assert_eq!(
-            serde_json::from_value::<DepthlessAutomation>(newer.clone()).unwrap(),
-            DepthlessAutomation::Workflow {
-                workflow: "land".into(),
-                step: "build".into(),
-            }
-        );
-        assert_eq!(
-            serde_json::from_value::<Automation>(newer)
-                .unwrap()
-                .workflow_depth(),
-            3
-        );
-    }
-
-    #[test]
-    fn tier_passes_share_move_detection_and_short_and_full_descriptions() {
-        let wire = serde_json::json!({
-            "tier": "senior", "model": "fable",
-            "unbuildable": [{"model": "opus", "error": "drop the user-only skill"}],
-            "skipped": [{"model": "astra", "reason": "logged_out"}]
-        });
-        let mut stamp: super::TierStamp = serde_json::from_value(wire.clone()).unwrap();
-        assert!(stamp.moved());
-        assert_eq!(
-            stamp
-                .passes()
-                .map(|pass| pass.to_string())
-                .collect::<Vec<_>>(),
-            ["opus: not buildable", "astra: logged out"]
-        );
-        assert_eq!(
-            stamp
-                .passes()
-                .map(|pass| format!("{pass:#}"))
-                .collect::<Vec<_>>(),
-            [
-                "opus: not buildable: drop the user-only skill",
-                "astra: logged out"
-            ]
-        );
-        assert_eq!(serde_json::to_value(&stamp).unwrap(), wire);
-        stamp.skipped.clear();
-        assert!(stamp.moved());
-        stamp.unbuildable.clear();
-        assert!(!stamp.moved());
-        assert!(stamp.passes().next().is_none());
-        assert!(
-            serde_json::to_value(&stamp)
-                .unwrap()
-                .get("unbuildable")
-                .is_none()
-        );
-
-        #[derive(serde::Deserialize)]
-        struct OldStamp {
-            tier: crate::config::tiers::ModelTier,
-            model: String,
-            skipped: Vec<super::TierSkip>,
-        }
-        let old: OldStamp = serde_json::from_value(wire).unwrap();
-        assert_eq!(old.tier, stamp.tier);
-        assert_eq!(old.model, stamp.model);
-        assert_eq!(old.skipped.len(), 1);
-    }
-
-    #[test]
-    fn context_observation_evidence_is_presence_based() {
-        assert!(!payload_has_context_observation(&json!({})));
-        assert!(!payload_has_context_observation(
-            &json!({"unrelated": null})
-        ));
-        for key in [
-            "model",
-            "provider",
-            "effort",
-            "rate_limits",
-            "total_cost_usd",
-            "context_window",
-            "total_tokens",
-            "context_pct",
-        ] {
-            assert!(
-                payload_has_context_observation(&json!({key: null})),
-                "{key} presence is context evidence"
-            );
-        }
-    }
-
-    #[test]
-    fn zero_split_with_a_nonzero_total_is_an_estimate_not_a_call() {
-        let mut usage = AgentUsageSummary {
-            context_window: Some(372_400),
-            total_tokens: Some(19_359),
-            fresh_input_tokens: Some(0),
-            cache_read_input_tokens: Some(0),
-            cache_write_input_tokens: Some(0),
-            output_tokens: Some(0),
-            ..Default::default()
-        };
-        assert_eq!(usage.input_context_tokens(), None);
-        assert_eq!(usage.context_used_tokens(), Some(19_359));
-        assert_eq!(usage.merge(None, None).context_pct, Some(5));
-
-        for total in [Some(0), None] {
-            usage.total_tokens = total;
-            assert_eq!(usage.input_context_tokens(), Some(0));
-            assert_eq!(usage.context_used_tokens(), Some(0));
-        }
-        usage.total_tokens = Some(19_359);
-        for (fresh, read, write) in [(1, 0, 0), (0, 1, 0), (0, 0, 1)] {
-            usage.fresh_input_tokens = Some(fresh);
-            usage.cache_read_input_tokens = Some(read);
-            usage.cache_write_input_tokens = Some(write);
-            assert_eq!(usage.input_context_tokens(), Some(1));
-        }
-    }
-
-    #[test]
-    fn usage_merge_carries_sparse_values_and_resolves_percentage_once() {
-        let prior = AgentUsageSummary {
-            context_pct: Some(91),
-            context_window: Some(200_000),
-            context_capacity: None,
-            total_tokens: Some(80_000),
-            run_total_tokens: Some(120_000),
-            cache_read_input_tokens: Some(60_000),
-            cache_write_input_tokens: Some(5_000),
-            fresh_input_tokens: Some(15_000),
-            output_tokens: Some(2_000),
-        };
-        let incoming = AgentUsageSummary {
-            total_tokens: Some(100_000),
-            fresh_input_tokens: Some(35_000),
-            ..AgentUsageSummary::default()
-        };
-
-        let merged = incoming.merge(Some(&prior), Some(1_000_000));
-
-        assert_eq!(merged.context_window, Some(200_000));
-        assert_eq!(merged.context_used_tokens(), Some(100_000));
-        assert_eq!(merged.context_pct, Some(50));
-        assert_eq!(merged.total_tokens, Some(100_000));
-        assert_eq!(merged.output_tokens, Some(2_000));
-        assert_eq!(merged.run_total_tokens, Some(120_000));
-        assert_eq!(
-            AgentUsageSummary {
-                run_total_tokens: Some(150_000),
-                ..Default::default()
-            }
-            .merge(Some(&merged), None)
-            .run_total_tokens,
-            Some(150_000)
-        );
-    }
-
-    #[test]
-    fn usage_merge_honors_explicit_prior_and_default_window_precedence() {
-        let explicit = AgentUsageSummary {
-            context_pct: Some(7),
-            total_tokens: Some(100_000),
-            ..AgentUsageSummary::default()
-        }
-        .merge(None, Some(200_000));
-        assert_eq!(explicit.context_pct, Some(7));
-
-        let derived = AgentUsageSummary {
-            total_tokens: Some(100_000),
-            ..AgentUsageSummary::default()
-        }
-        .merge(None, Some(200_000));
-        assert_eq!(derived.context_pct, Some(50));
-        assert_eq!(derived.context_window, None);
-
-        let prior = AgentUsageSummary {
-            context_pct: Some(63),
-            ..AgentUsageSummary::default()
-        };
-        assert_eq!(
-            AgentUsageSummary::default()
-                .merge(Some(&prior), None)
-                .context_pct,
-            Some(63)
-        );
-    }
-
-    #[test]
-    fn usage_merge_keeps_window_and_published_capacity_paired() {
-        let prior = AgentUsageSummary {
-            context_window: Some(983_010),
-            context_capacity: Some(1_048_576),
-            ..Default::default()
-        };
-        let sparse = AgentUsageSummary::default().merge(Some(&prior), None);
-        assert_eq!(sparse.context_window, prior.context_window);
-        assert_eq!(sparse.context_capacity, prior.context_capacity);
-
-        let switched = AgentUsageSummary {
-            context_window: Some(200_000),
-            ..Default::default()
-        }
-        .merge(Some(&prior), None);
-        assert_eq!(switched.context_window, Some(200_000));
-        assert_eq!(switched.context_capacity, None);
-
-        let published = AgentUsageSummary {
-            context_window: Some(200_000),
-            context_capacity: Some(400_000),
-            ..Default::default()
-        };
-        assert_eq!(published.merge(Some(&prior), None), published);
-    }
-
-    #[test]
-    fn report_to_resolve_follows_explicit_then_fire_then_one_task_then_nobody() {
-        use super::ReportTo;
-        for (explicit, under_fire, one_task, expected) in [
-            (Some(true), false, false, ReportTo::Launcher),
-            (Some(true), false, true, ReportTo::Launcher),
-            (Some(true), true, false, ReportTo::Launcher),
-            (Some(true), true, true, ReportTo::Launcher),
-            (Some(false), false, false, ReportTo::Nobody),
-            (Some(false), false, true, ReportTo::Nobody),
-            (Some(false), true, false, ReportTo::Nobody),
-            (Some(false), true, true, ReportTo::Nobody),
-            (None, true, false, ReportTo::Launcher),
-            (None, true, true, ReportTo::Launcher),
-            (None, false, true, ReportTo::Launcher),
-            (None, false, false, ReportTo::Nobody),
-        ] {
-            assert_eq!(
-                ReportTo::resolve(explicit, under_fire, one_task),
-                expected,
-                "explicit={explicit:?} under_fire={under_fire} one_task={one_task}"
-            );
-        }
-    }
-
-    #[test]
-    fn launch_params_and_agent_state_report_to_serde_is_forward_and_backward_compatible() {
-        use super::{LaunchParams, ReportTo};
-        use crate::agents::AgentState;
-        use jiff::Timestamp;
-
-        // Absent `report_to` decodes as `Launcher` (older build -> new build).
-        let old_params: LaunchParams = serde_json::from_str("{}").unwrap();
-        assert_eq!(old_params.report_to, ReportTo::Launcher);
-        let default_json = serde_json::to_value(&old_params).unwrap();
-        assert!(default_json.get("report_to").is_none(), "{default_json}");
-
-        // `Nobody` serializes as `"nobody"` and round-trips.
-        let nobody_params = LaunchParams {
-            report_to: ReportTo::Nobody,
-            ..LaunchParams::default()
-        };
-        let nobody_json = serde_json::to_value(&nobody_params).unwrap();
-        assert_eq!(nobody_json["report_to"], serde_json::json!("nobody"));
-        assert_eq!(
-            serde_json::from_value::<LaunchParams>(nobody_json.clone()).unwrap(),
-            nobody_params
-        );
-
-        // Simulated older binary structs without `report_to` ignore the new optional field.
-        #[derive(serde::Deserialize)]
-        struct OldLaunchParams {
-            #[serde(default)]
-            profile: Option<String>,
-        }
-        let decoded_old: OldLaunchParams = serde_json::from_value(nobody_json).unwrap();
-        assert_eq!(decoded_old.profile, None);
-
-        // Same contract on `AgentState` (stored in `EventCarryover` and snapshots).
-        let mut state = crate::testkit::agent_state("claude", "peer-1", Timestamp::UNIX_EPOCH);
-        assert_eq!(state.report_to, ReportTo::Launcher);
-        let state_default = serde_json::to_value(&state).unwrap();
-        assert!(state_default.get("report_to").is_none(), "{state_default}");
-        assert_eq!(
-            serde_json::from_value::<AgentState>(state_default)
-                .unwrap()
-                .report_to,
-            ReportTo::Launcher
-        );
-
-        state.report_to = ReportTo::Nobody;
-        let state_nobody = serde_json::to_value(&state).unwrap();
-        assert_eq!(state_nobody["report_to"], serde_json::json!("nobody"));
-        assert_eq!(
-            serde_json::from_value::<AgentState>(state_nobody.clone())
-                .unwrap()
-                .report_to,
-            ReportTo::Nobody
-        );
-        #[derive(serde::Deserialize)]
-        struct OldAgentState {
-            agent_id: String,
-        }
-        let old_row: OldAgentState = serde_json::from_value(state_nobody).unwrap();
-        assert_eq!(old_row.agent_id, "peer-1");
-    }
-
-    #[test]
-    fn replay_harness_converts_legacy_agent_and_keeps_same_kind_harness() {
-        use super::{LaunchRecord, ReplayHarness};
-        use crate::agents::find_runtime;
-
-        let opencode = find_runtime("opencode").expect("opencode runtime");
-        let opencode_mini = find_runtime("opencode-mini").expect("opencode-mini runtime");
-        let antigravity = find_runtime("antigravity").expect("antigravity runtime");
-
-        // Converted `harness` matching session kind replays without a discard notice.
-        let converted = LaunchRecord {
-            harness: Some("opencode-mini".into()),
-            ..Default::default()
-        };
-        assert_eq!(
-            converted.replay_harness("opencode"),
-            ReplayHarness {
-                runtime: Some(opencode_mini),
-                discarded_legacy_agent: None,
-            }
-        );
-
-        // `harness` naming another kind does not apply and emits no legacy discard notice.
-        let wrong_harness = LaunchRecord {
-            harness: Some("codex".into()),
-            ..Default::default()
-        };
-        assert_eq!(
-            wrong_harness.replay_harness("claude"),
-            ReplayHarness::default()
-        );
-
-        // Legacy `agent` naming a same-kind variant, canonical kind, or alias converts cleanly.
-        for (legacy_agent, session_kind, expected_runtime) in [
-            ("opencode-mini", "opencode", opencode_mini),
-            ("opencode", "opencode", opencode),
-            ("agy", "antigravity", antigravity),
-        ] {
-            let record = LaunchRecord {
-                agent: Some(legacy_agent.into()),
-                ..Default::default()
-            };
-            assert_eq!(
-                record.replay_harness(session_kind),
-                ReplayHarness {
-                    runtime: Some(expected_runtime),
-                    discarded_legacy_agent: None,
-                },
-                "legacy_agent={legacy_agent} session_kind={session_kind}"
-            );
-        }
-
-        // Legacy `agent` naming another kind, a profile, or an unknown word is discarded.
-        for (legacy_agent, session_kind) in [
-            ("codex", "claude"),
-            ("astra", "codex"),
-            ("nosuch", "claude"),
-        ] {
-            let record = LaunchRecord {
-                agent: Some(legacy_agent.into()),
-                ..Default::default()
-            };
-            assert_eq!(
-                record.replay_harness(session_kind),
-                ReplayHarness {
-                    runtime: None,
-                    discarded_legacy_agent: Some(legacy_agent.into()),
-                },
-                "legacy_agent={legacy_agent} session_kind={session_kind}"
-            );
-        }
-
-        // Blank or absent values yield neither runtime nor discard notice.
-        for agent in [None, Some(""), Some("   ")] {
-            let record = LaunchRecord {
-                agent: agent.map(str::to_owned),
-                ..Default::default()
-            };
-            assert_eq!(
-                record.replay_harness("claude"),
-                ReplayHarness::default(),
-                "agent={agent:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn account_amendment_stamp_round_trips_and_older_readers_ignore_it() {
-        use super::{AccountAmendmentStamp, LaunchParams};
-
-        let unamended = LaunchParams::default();
-        let unamended_json = serde_json::to_value(&unamended).unwrap();
-        assert!(
-            unamended_json.get("account_amendment").is_none(),
-            "unamended launch params must omit account_amendment: {unamended_json}"
-        );
-        assert_eq!(
-            serde_json::from_value::<LaunchParams>(unamended_json).unwrap(),
-            unamended
-        );
-
-        let moved = LaunchParams {
-            login: Some("work".parse().unwrap()),
-            account_amendment: Some(AccountAmendmentStamp {
-                from: Some("default".parse().unwrap()),
-            }),
-            ..LaunchParams::default()
-        };
-        let moved_json = serde_json::to_value(&moved).unwrap();
-        assert_eq!(
-            moved_json["account_amendment"],
-            serde_json::json!({"from": "default"})
-        );
-        assert_eq!(
-            serde_json::from_value::<LaunchParams>(moved_json.clone()).unwrap(),
-            moved
-        );
-
-        let unresolved = LaunchParams {
-            login: Some("work".parse().unwrap()),
-            account_amendment: Some(AccountAmendmentStamp { from: None }),
-            ..LaunchParams::default()
-        };
-        let unresolved_json = serde_json::to_value(&unresolved).unwrap();
-        assert_eq!(
-            unresolved_json["account_amendment"],
-            serde_json::json!({}),
-            "unresolved first pick must omit `from` without inventing a name"
-        );
-        assert_eq!(
-            serde_json::from_value::<LaunchParams>(unresolved_json.clone()).unwrap(),
-            unresolved
-        );
-
-        #[derive(serde::Deserialize)]
-        struct OldLaunchParams {
-            #[serde(default)]
-            login: Option<crate::ids::LoginName>,
-        }
-        #[derive(serde::Deserialize)]
-        struct OldLaunchPayload {
-            agent_id: String,
-            #[serde(flatten)]
-            launch: OldLaunchParams,
-        }
-        for payload in [moved_json, unresolved_json] {
-            let decoded: OldLaunchParams = serde_json::from_value(payload.clone()).unwrap();
-            assert_eq!(
-                decoded.login.as_ref().map(crate::ids::LoginName::as_str),
-                Some("work")
-            );
-            let mut flattened = payload;
-            flattened
-                .as_object_mut()
-                .unwrap()
-                .insert("agent_id".to_owned(), serde_json::json!("launch_1"));
-            let decoded: OldLaunchPayload = serde_json::from_value(flattened).unwrap();
-            assert_eq!(decoded.agent_id, "launch_1");
-            assert_eq!(
-                decoded
-                    .launch
-                    .login
-                    .as_ref()
-                    .map(crate::ids::LoginName::as_str),
-                Some("work")
-            );
-        }
-    }
-}
+mod tests;

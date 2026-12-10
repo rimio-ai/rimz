@@ -1201,6 +1201,13 @@ impl RollupCursor {
         Ok((cache.extent, merged, resume_outcomes))
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_side_session(&self, agent_id: &AgentSessionId) -> bool {
+        self.held
+            .as_ref()
+            .is_some_and(|held| held.cache.agent_identity.is_side_session(agent_id))
+    }
+
     /// [`Self::fold`] returning the whole fold base, shared with the cursor:
     /// a caller that drops it before the next fold leaves the cursor the only
     /// holder, so that fold resumes without copying it.

@@ -8,8 +8,9 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::ids::AgentSessionId;
-use crate::transcript::{AskAnswer, AskQuestion};
+use crate::disk::paths::StatePaths;
+use crate::ids::{AgentKind, AgentSessionId, AskId};
+use crate::transcript::{AskAnswer, AskQuestion, TranscriptEntry, TranscriptKind};
 
 use super::{
     AgentHookClass, AgentLifecycleObservation, AgentTurnError, AskKind, BackgroundShell,
@@ -115,6 +116,15 @@ impl ProviderRest {
     pub(super) const fn ends_parked_turn(self) -> bool {
         matches!(self, Self::Complete)
     }
+}
+
+pub struct NativeAnswerContext<'a> {
+    pub kind: AgentKind,
+    pub at: Timestamp,
+    pub state: Option<&'a super::AgentState>,
+    pub waiting_cleared: bool,
+    pub cleared_ask_id: Option<AskId>,
+    pub require_ask_id: bool,
 }
 
 /// Provider-neutral result of decoding one native hook payload.
@@ -310,6 +320,58 @@ impl HookOutput {
             CanonicalHookFact::NativeAnswers(answers) => Some(answers.as_slice()),
             _ => None,
         })
+    }
+
+    pub fn native_answer_entry(
+        &self,
+        paths: &StatePaths,
+        ctx: NativeAnswerContext<'_>,
+        is_auto_approved: impl FnOnce(&AskId) -> bool,
+    ) -> Option<TranscriptEntry> {
+        let answers = self.native_answers()?;
+        let answer = crate::transcript::answers_text(answers);
+        if answers.is_empty() || answer.is_empty() {
+            return None;
+        }
+        let agent_id = self.event_agent_id()?;
+
+        let open_ask = crate::transcript::latest_open_ask_at(paths, &ctx.kind, agent_id, ctx.at)
+            .ok()
+            .flatten();
+        let ask_id = ctx
+            .cleared_ask_id
+            .or_else(|| {
+                ctx.state
+                    .and_then(|state| state.open_ask.as_ref())
+                    .map(|ask| ask.id.clone())
+            })
+            .or_else(|| crate::transcript::latest_ask_id_at(paths, &ctx.kind, agent_id, ctx.at));
+        if ctx.require_ask_id && ask_id.is_none() {
+            return None;
+        }
+        let awaiting = ctx.waiting_cleared
+            || ctx.state.is_some_and(super::AgentState::is_awaiting_input)
+            || open_ask.is_some();
+        if !awaiting {
+            return None;
+        }
+
+        let mut entry = TranscriptEntry::new(
+            ctx.at,
+            ctx.kind,
+            agent_id.clone(),
+            TranscriptKind::Answer,
+            answer,
+        );
+        let from = if ask_id.as_ref().is_some_and(is_auto_approved) {
+            crate::transcript::HARNESS_FROM
+        } else {
+            crate::transcript::HUMAN_FROM
+        };
+        entry.from = Some(from.to_owned());
+        entry.answers = answers.to_vec();
+        entry.id = ask_id;
+        Some(entry)
     }
 
     pub fn final_message(&self) -> Option<&str> {

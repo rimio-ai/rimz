@@ -39,10 +39,8 @@ use serde_json::Value;
 use tracing::warn;
 
 use super::GlobalFlags;
-use rimz::agents::context::{ContextObservation, SubagentObservation};
-use rimz::agents::{
-    AgentDefinition, SubagentContext, SubagentUsageCursor, definition_by_kind, pricing,
-};
+use rimz::agents::context::ContextObservation;
+use rimz::agents::{AgentDefinition, definition_by_kind, pricing};
 use rimz::store::subagent_context::SubagentReporter;
 use rimz::workspace::WorkspaceResolver;
 
@@ -124,13 +122,14 @@ fn persist_mod_report(source: &str, stdin: &[u8], globals: &GlobalFlags) -> Resu
         agent.parent_owner_start(),
     )
     .context("merging the mod reading")?;
-    write_subagent_sidecars(
+    rimz::store::subagent_context::write_observations(
         &runtime,
         agent,
         &payload,
         &report.subagents,
         SubagentReporter::Mod,
-    )?;
+    )
+    .context("writing subagent-context sidecar")?;
     let _ = rimz::wakeup::wake_store_delta(&runtime, None, None);
     Ok(())
 }
@@ -325,22 +324,6 @@ fn append_provider_event(
     })
 }
 
-/// The observed child context with the transcript cursor's cost, usage, and
-/// model folded in. The cursor's model is the newest request the child made;
-/// before its first request the statusline task's own model stands.
-fn with_cursor(
-    observed: &SubagentContext,
-    cursor: Option<&SubagentUsageCursor>,
-) -> SubagentContext {
-    let mut context = observed.clone();
-    context.cost_usd = cursor.and_then(SubagentUsageCursor::display_cost);
-    context.usage = cursor.and_then(|cursor| cursor.last_call.clone());
-    if let Some(model) = cursor.and_then(|cursor| cursor.model.clone()) {
-        context.model = Some(model);
-    }
-    context
-}
-
 /// Runtime paths for an existing room, without opening the event log or taking its lock.
 fn runtime_paths_for_root(project_root: &std::path::Path) -> Result<rimz::RuntimePaths> {
     Ok(store_for_root(project_root)?.runtime_paths().clone())
@@ -375,52 +358,17 @@ fn persist_subagent_context(source: &str, stdin: &[u8], globals: &GlobalFlags) -
     }
     let workspace = WorkspaceResolver::resolve_participant(".", globals.root.clone())?;
     let runtime = runtime_paths_for_root(&workspace.project_root)?;
-    write_subagent_sidecars(
+    rimz::store::subagent_context::write_observations(
         &runtime,
         agent,
         &payload,
         &observations,
         SubagentReporter::StatusLine,
-    )?;
+    )
+    .context("writing subagent-context sidecar")?;
     // Repaint the parent's expanded card within a wakeup rather than on the next
     // poll tick. Best-effort, like every other wakeup.
     let _ = rimz::wakeup::wake_store_delta(&runtime, None, None);
-    Ok(())
-}
-
-/// One sidecar per observed child, its cost cursor advanced from the child's
-/// transcript beside the payload's parent `transcript_path`.
-fn write_subagent_sidecars(
-    runtime: &rimz::RuntimePaths,
-    agent: &AgentDefinition,
-    payload: &Value,
-    observations: &[SubagentObservation],
-    reporter: SubagentReporter,
-) -> Result<()> {
-    let (prices, book_fingerprint) =
-        pricing::cached_book_with_fingerprint(&runtime.shared_pricing_table_path());
-    for observation in observations {
-        rimz::store::subagent_context::update(
-            runtime,
-            agent.spec().kind,
-            &observation.agent_id,
-            reporter,
-            |prior| {
-                let prior_cursor = prior.and_then(|record| record.usage_cursor.as_ref());
-                let cursor = agent
-                    .subagent_cost_cursor(
-                        payload,
-                        &observation.agent_id,
-                        prior_cursor,
-                        &prices,
-                        book_fingerprint.as_deref(),
-                    )
-                    .or_else(|| prior_cursor.cloned());
-                (with_cursor(&observation.context, cursor.as_ref()), cursor)
-            },
-        )
-        .context("writing subagent-context sidecar")?;
-    }
     Ok(())
 }
 
@@ -650,6 +598,8 @@ mod tests {
 
     #[test]
     fn subagent_statusline_model_stands_until_the_transcript_names_one() {
+        use rimz::agents::{SubagentContext, SubagentUsageCursor};
+
         let observed_at = jiff::Timestamp::from_second(1_700_000_000).unwrap();
         let observed = SubagentContext {
             usage: None,
@@ -674,13 +624,13 @@ mod tests {
         };
 
         assert_eq!(
-            with_cursor(&observed, None).model.as_deref(),
+            observed.with_cursor(None).model.as_deref(),
             Some("task-model")
         );
-        let unnamed = with_cursor(&observed, Some(&cursor(None)));
+        let unnamed = observed.with_cursor(Some(&cursor(None)));
         assert_eq!(unnamed.model.as_deref(), Some("task-model"));
         assert_eq!(unnamed.cost_usd, Some(0.25));
-        let named = with_cursor(&observed, Some(&cursor(Some("transcript-model"))));
+        let named = observed.with_cursor(Some(&cursor(Some("transcript-model"))));
         assert_eq!(named.model.as_deref(), Some("transcript-model"));
     }
 
