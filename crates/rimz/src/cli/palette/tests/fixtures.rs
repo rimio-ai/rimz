@@ -1,6 +1,3 @@
-//! Static palette fixtures and buffer rendering helpers shared between insta snapshots and
-//! `.ansi` frame export.
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
@@ -88,8 +85,6 @@ pub(crate) fn assert_isolated_test_home() {
     );
 }
 
-/// Runs a single named test function in a fresh child test process with an isolated `HOME` and
-/// `RIMZ_HOME` so public `launch_history` APIs never touch the shared sandbox or real home.
 pub(crate) fn run_isolated_test_case(test_name: &str, case_env: &str, case: &str) {
     let tmp = tempfile::tempdir().expect("isolated home tempdir");
     let rimz_home = tmp.path().join(".rimz");
@@ -787,9 +782,6 @@ impl WireBuffer {
     }
 }
 
-/// Renders one fixture from [`FIXTURES`] at `size` into a ratatui `Buffer` using the default theme
-/// (either colour or no-colour). Fixtures flagged `isolated_home` execute inside a fresh child
-/// process with an isolated `HOME` and `RIMZ_HOME`.
 pub(crate) fn render_fixture_buffer(
     fixture: &PaletteFixture,
     size: FixtureSize,
@@ -1544,7 +1536,6 @@ fn places104(history: FoldedHistory) -> LaunchSetup {
     for name in named_others {
         trees.push(tree(name));
     }
-    // Fill to 96 other worktrees so main + `+ new worktree` + 6 active + 96 other = 104 rows.
     for idx in 1..=81 {
         trees.push(tree(&format!("wt-{idx:02}")));
     }
@@ -1876,7 +1867,6 @@ fn build_new_first_use() -> PaletteState {
 
 fn build_new_profiles() -> PaletteState {
     let mut state = ready_new_with(FoldedHistory::default());
-    // antigravity -> architect -> astra -> brainstormer.
     for _ in 0..3 {
         press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
     }
@@ -1987,7 +1977,6 @@ fn build_new_picker_model_unknown() -> PaletteState {
 }
 
 fn build_new_picker_model_no_model_profile() -> PaletteState {
-    // Row 0 in no-history profiles39 is `antigravity`, which configures no concrete model.
     let mut state = ready_new_with(FoldedHistory::default());
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
     state
@@ -2036,11 +2025,9 @@ fn build_new_effort_none() -> PaletteState {
 fn build_new_effort_dropped() -> PaletteState {
     let mut state = build_new_recents();
     type_chars(&mut state, "brain --model neon --effort xhigh");
-    // Move past the 2 matching recents onto the `brainstormer` profile row.
     press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
     press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
-    // `carbon` sits directly after `neon` in the SENIOR group.
     press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
     press_key(&mut state, KeyCode::Enter, KeyModifiers::NONE);
     assert_eq!(state.query, "+brain --model carbon");
@@ -2087,7 +2074,6 @@ fn build_new_where_name_invalid() -> PaletteState {
 }
 
 fn build_new_picker_open() -> PaletteState {
-    // Card 2 in `room16` is `@level-kernel`.
     let mut state = ready_new_with_opener(Some(pane(2)));
     type_chars(&mut state, "brain");
     for _ in 0..4 {
@@ -2210,8 +2196,6 @@ fn build_new_config_error() -> PaletteState {
 fn build_new_pinned() -> PaletteState {
     let mut state = build_new_recents();
     type_chars(&mut state, "brain --model neon");
-    // recent 0 (brainstormer · neon · high) -> recent 1 (brainstormer · opus · high) -> profile
-    // brainstormer.
     press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
     press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
     press_key(&mut state, KeyCode::Char('s'), KeyModifiers::CONTROL);
@@ -2220,7 +2204,6 @@ fn build_new_pinned() -> PaletteState {
 
 fn build_new_forgot() -> PaletteState {
     let mut state = build_new_recents();
-    // coder (pin) -> brainstormer · neon · high -> brainstormer · opus · high.
     press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
     press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
     press_key(&mut state, KeyCode::Char('x'), KeyModifiers::CONTROL);

@@ -1,5 +1,3 @@
-//! Large-class details pane and small-class single-line strip.
-
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -197,7 +195,6 @@ impl PaneCursor {
             .map(|seg| UnicodeWidthStr::width(seg.text))
             .sum();
 
-        // Single-line fit: draw the right-aligned `← X` mark when it fits with at least 1 gap col.
         if left_w <= val_w {
             self.write_kv_prefix(buf, active, label, theme);
             if let Some(mark) = mark {
@@ -215,7 +212,6 @@ impl PaneCursor {
             return;
         }
 
-        // Drop the mark first when wrapping, then wrap under the value column up to 3 lines.
         let wrapped =
             wrap_styled_segments_capped(segments, val_w, MAX_FORM_VALUE_LINES, theme.muted());
         for (idx, line) in wrapped.into_iter().enumerate() {
@@ -648,7 +644,6 @@ fn wrap_styled_segments_capped(
         };
 
     for seg in segments {
-        // Keep `→ <provider>` together so the arrow never orphans onto its own line.
         if seg.text.starts_with("→ ") {
             push_word(
                 &mut lines,

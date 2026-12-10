@@ -1,5 +1,3 @@
-//! List region rendering across every palette mode.
-
 use jiff::Timestamp;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -422,8 +420,6 @@ fn render_row(
     }
     let content_x = area.x + 2;
     let content_w = usize::from(area.width).saturating_sub(3);
-    // New-mode rows reserve col 1 for the glyph slot (★/✓) and col 2 as a gap so wide glyphs
-    // never touch the first letter.
     let new_content_x = area.x + 3;
     let new_content_w = usize::from(area.width).saturating_sub(4);
     let primary_style = if selected {
@@ -770,7 +766,6 @@ fn render_recent_row(
     match_style: ratatui::style::Style,
     theme: &PaletteTheme,
 ) {
-    // Leave one blank column between the right-aligned metadata and the scroll gutter.
     const MIN_COMBO_W: usize = 14;
     const PROVIDER_SLOT: usize = 11;
     const COUNT_SLOT: usize = 3;

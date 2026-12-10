@@ -927,8 +927,6 @@ fn collapse_prompt(cmd: &str, prompt: Option<(&str, &str)>) -> String {
     cmd.to_owned()
 }
 
-/// Preserves the leading `$ rimz <subcmd> <verb>` prefix when a middle cut would chop the verb
-/// itself and only a target remains, cutting the end of the target instead.
 fn cut_target_after_verb(cmd: &str, max_width: usize) -> Option<String> {
     if max_width < 2 {
         return None;

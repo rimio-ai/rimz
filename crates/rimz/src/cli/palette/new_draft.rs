@@ -1,6 +1,3 @@
-//! New-mode launch draft resolution, form and strip projection, semantic validation, and the
-//! off-thread effort preview worker.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
@@ -29,27 +26,19 @@ use super::picker::FormField;
 const NEW_PANE_UNAVAILABLE: &str =
     "--new-pane cannot split while a popup is open; run it in a shell or drop it for a new tab";
 
-/// Injectable parser hook (`LaunchDraft::parse` in production; a counting double in tests).
 pub(super) type DraftParser = Arc<dyn Fn(&str) -> DraftParse + Send + Sync>;
 
-/// Cached outcome of one `LaunchDraft::preview` call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum PreviewOutcome {
-    /// Preview succeeded and returned this resolved effort (`None` when the provider default
-    /// applies with no explicit effort).
     Resolved(Option<String>),
-    /// Preview returned an error; cached to avoid spinning retries while keeping the muted
-    /// catalog default on screen.
     Failed,
 }
 
-/// One request sent to the background effort preview worker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PreviewRequest {
     pub(super) query: String,
 }
 
-/// Already-loaded environment passed from the launch loader to the lazy effort preview worker.
 #[derive(Clone)]
 pub(super) struct PreviewEnv {
     pub(super) machine: Arc<MachineConfig>,
@@ -69,8 +58,6 @@ struct PreviewShared {
 type PreviewRunner =
     Box<dyn FnMut(&PreviewRequest, Option<&SidebarSnapshot>) -> PreviewOutcome + Send>;
 
-/// Single-threaded worker running at most one `LaunchDraft::preview` call at a time. Rapid
-/// updates overwrite the pending slot so intermediate drafts drop and the latest draft wins.
 pub(super) struct PreviewWorker {
     shared: Arc<(Mutex<PreviewShared>, Condvar)>,
     runner: Option<PreviewRunner>,
@@ -246,7 +233,6 @@ impl Drop for PreviewWorker {
     }
 }
 
-/// Reason Enter is blocked or inert on the current New-mode draft.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum DraftBlock {
     Pending { hint: String },
@@ -262,7 +248,6 @@ impl DraftBlock {
     }
 }
 
-/// Semantic style token for a segment inside a form value (resolved to `PaletteTheme` on draw).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum FormTone {
     Body,
@@ -323,13 +308,11 @@ impl FormRow {
     }
 }
 
-/// Derived 8- or 9-row form (`also` present only when non-empty).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct NewFormView {
     pub(super) rows: Vec<FormRow>,
 }
 
-/// Compact summary shown in the Launching footer (`launching <profile> [on <model>] in <place>…`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct LaunchingSummary {
     pub(super) profile: String,
@@ -396,8 +379,6 @@ fn short_cwd_label(path: &Path, fallback: &str) -> String {
         .map_or_else(|| fallback.to_owned(), str::to_owned)
 }
 
-/// Explicit flag slots present in the typed query before merging row/opener defaults, used by
-/// pickers to drop incompatible flags (`--tier`, `--effort`, `--fast`, `--cwd`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct QuerySlots {
     pub(super) tier: Option<ModelTier>,
@@ -407,7 +388,6 @@ pub(super) struct QuerySlots {
     pub(super) overrides_model: bool,
 }
 
-/// Resolved field values for one New-mode draft, shared between form projection and pickers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct DraftSummary {
     pub(super) effective_model_label: String,
@@ -431,7 +411,6 @@ pub(super) struct DraftSummary {
     pub(super) query_slots: QuerySlots,
 }
 
-/// Everything derived from `(selected row, query, preview_cache)` for one New-mode frame or key.
 pub(super) struct NewDraftView {
     pub(super) form: NewFormView,
     pub(super) strip: String,
@@ -445,8 +424,6 @@ pub(super) struct NewDraftView {
     pub(super) summary: DraftSummary,
 }
 
-/// Owned representation of the merged launch fields used to project the form, strip, and
-/// warnings identically for both the empty-rest fast path and a parsed `LaunchDraft`.
 #[derive(Default)]
 struct ResolvedFields {
     model: Option<String>,
@@ -530,7 +507,6 @@ impl ResolvedFields {
     }
 }
 
-/// Inputs from `PaletteState` needed to resolve the selected New-mode row against `rest`.
 pub(super) struct ResolveInput<'a> {
     pub(super) setup: &'a LaunchSetup,
     pub(super) selected: &'a SelectedNewRow<'a>,
@@ -541,10 +517,6 @@ pub(super) struct ResolveInput<'a> {
     pub(super) active_field: Option<FormField>,
 }
 
-/// Derives the complete New-mode view (form, strip, footer, notices, action, pin key, and
-/// preview request) from the selected row and unparsed `rest`.
-///
-/// When `rest` is empty, no parser is invoked.
 pub(super) fn resolve_new_draft(input: &ResolveInput<'_>) -> NewDraftView {
     let profile = input.selected.profile();
     let row_key = input.selected.row_key();
@@ -810,9 +782,6 @@ fn build_ready_view(
     }
 }
 
-/// Applies missing inherited fields from the selected recent row and opener checkout via
-/// `draft::set_flag` so the final `LaunchDraft` remains the single canonical source of `argv`,
-/// `command_line`, and `slots`.
 fn merge_with_row_and_opener(
     typed: LaunchDraft,
     parse_input: &str,
@@ -929,7 +898,6 @@ fn compute_warning(
     effective_provider: &str,
     supports_fast: bool,
 ) -> Option<String> {
-    // 1. Unknown model warning (`--model` not listed in catalog).
     if let Some(raw_model) = fields.model.as_deref()
         && catalog.entry_for(raw_model).is_none()
     {
@@ -944,7 +912,6 @@ fn compute_warning(
         });
     }
 
-    // 2. Effort warnings for explicit `--effort`.
     if let Some(explicit_effort) = fields.effort.as_deref()
         && let Some(described) = described_model
     {
@@ -981,7 +948,6 @@ fn compute_warning(
         }
     }
 
-    // 3. Fast warning on a provider without fast mode.
     if let Some(fast_on) = fields.fast
         && !supports_fast
     {

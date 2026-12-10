@@ -1,6 +1,3 @@
-//! New-mode field pickers (model, effort, where, open, mode, fast) and inline text fields
-//! (name, prompt), driven strictly through `draft::set_flag`.
-
 use std::cmp::Reverse;
 use std::path::PathBuf;
 
@@ -92,19 +89,13 @@ impl FormField {
     }
 }
 
-/// Active picker or text-field state held while editing one form field in New mode.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ActiveField {
     pub(super) kind: FormField,
-    /// Filter string in pickers, or editable text in `Name` / `Prompt`.
     pub(super) text: String,
-    /// Highlighted selectable index (0-based among selectable choices; unused in text fields).
     pub(super) selected: usize,
-    /// Vertical scroll offset inside the picker list.
     pub(super) scroll: usize,
-    /// List `InputMode` to restore when `Enter` or empty-filter `Backspace` closes the field.
     pub(super) return_input_mode: InputMode,
-    /// Whether the user moved selection or typed a filter since opening this picker.
     pub(super) touched: bool,
 }
 
@@ -135,7 +126,6 @@ pub(super) enum PickerDisplayRow {
     Header {
         label: String,
         count: Option<usize>,
-        /// Optional right-aligned text with optional provider brand key (used by Effort header).
         right_brand: Option<(String, Option<String>)>,
     },
     Model {
@@ -425,7 +415,6 @@ fn build_model_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
         }
     }
 
-    // `↺` row, last, only when the profile has no concrete model.
     let show_reset = profile.model.is_empty()
         && (profile.tier.is_some()
             || row_key.is_none_or(|k| k.model().is_none() && k.tier().is_none()));
@@ -768,8 +757,6 @@ fn build_where_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
         "current checkout"
     };
 
-    // Split managed trees (excluding opener if opener is a tree) into AGENTS HERE and OTHER
-    // WORKTREES.
     let mut active_trees: Vec<(&super::launch::Tree, usize)> = Vec::new();
     let mut other_trees: Vec<&super::launch::Tree> = Vec::new();
     for tree in trees {
@@ -798,7 +785,6 @@ fn build_where_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
             count: None,
             right_brand: None,
         });
-        // 1. Opener checkout
         {
             let idx = choices.len();
             let checked = is_checked_where(ctx, &opener_choice);
@@ -815,7 +801,6 @@ fn build_where_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
                 note_indices: Vec::new(),
             });
         }
-        // 2. `+ new worktree` (second, when in a git repo)
         if ctx.setup.trees.is_some() {
             let idx = choices.len();
             let choice = PickerChoice::WhereNewUnnamed;
@@ -855,7 +840,6 @@ fn build_where_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
                 });
             }
         }
-        // 3. Root checkout (when not the opener)
         if opener.place != Place::Root {
             let idx = choices.len();
             let choice = PickerChoice::WhereRoot;
@@ -926,7 +910,6 @@ fn build_where_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
             }
         }
     } else {
-        // Non-empty filter: check exact match against existing places first.
         let parsed_new = rimz::worktree::parse_requested_name(filter);
         let canonical_filter = parsed_new
             .as_ref()
@@ -1357,8 +1340,6 @@ fn build_fast_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) 
     }
 }
 
-/// Applies `choice` to `raw_query` (the text after `+`) strictly through `draft::set_flag`,
-/// returning `(updated_raw, removal_notice)`.
 pub(super) fn apply_choice_to_query(
     raw_query: &str,
     ctx: &PickerContext<'_>,
@@ -1600,8 +1581,6 @@ fn apply_resolved_pick_removals(
     }
 }
 
-/// Applies the inline text value of `Name` or `Prompt` to `raw_query` strictly via
-/// `draft::set_flag`.
 pub(super) fn apply_text_field_to_query(raw_query: &str, kind: FormField, text: &str) -> String {
     let slot = match kind {
         FormField::Name => Slot::Name,
