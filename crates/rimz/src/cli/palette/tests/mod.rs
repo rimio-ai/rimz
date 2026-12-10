@@ -6112,3 +6112,165 @@ fn blocked_and_pending_footers_on_recent_row_do_not_prepend_recorded_flags() {
     assert_eq!(form_value(&pane_override, FormField::Model), "opus");
     assert_eq!(form_value(&pane_override, FormField::Open), "new pane");
 }
+
+#[test]
+fn launch_result_blocks_keep_tail_and_mark_top_cut_when_overflowing() {
+    use ratatui::style::Color;
+    use rimz::theme::Palette;
+
+    let config = ThemeConfig::default();
+    let palette = Palette::resolve(&config, config.effective_theme_mode().depth(true));
+    let muted = crate::cli::render::tui_color(palette.muted());
+
+    let detail_lines = |buf: &ratatui::buffer::Buffer| -> Vec<(u16, u16, String)> {
+        let sep_x = (0..buf.area.width)
+            .find(|&x| buf[(x, 3)].symbol() == "│")
+            .expect("large frame has vertical separator");
+        let start_x = sep_x + 2;
+        (3..buf.area.height - 2)
+            .map(|y| {
+                let text: String = (start_x..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect();
+                (y, start_x, text.trim_end().to_owned())
+            })
+            .collect()
+    };
+
+    // Build a stderr whose leading warnings fill well over the 13-line 100x30 details block
+    // before the real error at the end.
+    let mut long_fail_stderr = String::new();
+    for idx in 1..=16 {
+        long_fail_stderr.push_str(&format!(
+            "rimz: warning: leading trust notice line {idx:02} for /workspace/main\n"
+        ));
+    }
+    long_fail_stderr.push_str(
+        "error: agent name `worker` is already in use\n  pick another name with `-n <name>`\n",
+    );
+
+    let mut failed = launch_state(setup(), Some("/project"));
+    let summary = failed.current_launch_summary().unwrap();
+    failed.begin_launch(summary);
+    failed.finish_launch(LaunchChildOutcome::from_exit(Some(1), long_fail_stderr));
+
+    for no_color in [false, true] {
+        let buf = fixtures::render_state_buffer(&mut failed, 100, 30, no_color);
+        let lines = detail_lines(&buf);
+        let hdr_pos = lines
+            .iter()
+            .position(|(_, _, text)| text == "LAUNCH FAILED · exit 1")
+            .expect("LAUNCH FAILED header");
+        let (cut_y, start_x, ref cut_text) = lines[hdr_pos + 1];
+        assert_eq!(
+            cut_text, "…",
+            "overflowing LAUNCH FAILED block must mark top cut with one `…` line: {lines:?}"
+        );
+        let expected_fg = if no_color { Color::Reset } else { muted };
+        assert_eq!(buf[(start_x, cut_y)].fg, expected_fg);
+
+        let block: String = lines[hdr_pos + 1..]
+            .iter()
+            .map(|(_, _, text)| text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            block.contains("agent name `worker` is already in use")
+                && block.contains("pick another name"),
+            "LAUNCH FAILED block must keep the error at the end:\n{block}"
+        );
+        assert!(
+            !block.contains("notice line 01"),
+            "leading warning head must be elided:\n{block}"
+        );
+    }
+
+    let small_failed =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut failed, 60, 16, true));
+    assert!(!small_failed.contains('│'), "{small_failed}");
+    assert!(
+        small_failed.contains("✗ launch failed: agent name `worker`"),
+        "60x16 notice must still show the real error:\n{small_failed}"
+    );
+
+    // 1-line remaining budget (80x18: body_h 14, 13 rows above detail because `where` wraps)
+    // still shows the error tail with a leading cut marker.
+    let tight_buf = fixtures::render_state_buffer(&mut failed, 80, 18, true);
+    let tight_text = fixtures::buffer_text(&tight_buf);
+    assert!(
+        tight_text.contains("… ") && tight_text.contains("-n <name>"),
+        "1-line LAUNCH FAILED block must still show cut marker and tail:\n{tight_text}"
+    );
+
+    // Build an exit-3 refusal whose text overflows the 100x30 NEEDS AN ANSWER block.
+    let long_clause = (1..=18)
+        .map(|idx| format!("leading-context-segment-{idx:02}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let long_needs_stderr =
+        format!("error: {long_clause}; confirm entering unmanaged worktree `old-spike`\n");
+    let refusal_code = i32::from(rimz::launcher::UnattendedRefusal::EXIT_CODE);
+
+    let mut needs = launch_state(setup(), Some("/project"));
+    let summary = needs.current_launch_summary().unwrap();
+    needs.begin_launch(summary);
+    needs.finish_launch(LaunchChildOutcome::from_exit(
+        Some(refusal_code),
+        long_needs_stderr,
+    ));
+
+    for no_color in [false, true] {
+        let buf = fixtures::render_state_buffer(&mut needs, 100, 30, no_color);
+        let lines = detail_lines(&buf);
+        let hdr_pos = lines
+            .iter()
+            .position(|(_, _, text)| text == "NEEDS AN ANSWER")
+            .expect("NEEDS AN ANSWER header");
+        let (cut_y, start_x, ref cut_text) = lines[hdr_pos + 1];
+        assert_eq!(
+            cut_text, "…",
+            "overflowing NEEDS AN ANSWER block must mark top cut with one `…` line: {lines:?}"
+        );
+        let expected_fg = if no_color { Color::Reset } else { muted };
+        assert_eq!(buf[(start_x, cut_y)].fg, expected_fg);
+
+        let block: String = lines[hdr_pos + 1..]
+            .iter()
+            .map(|(_, _, text)| text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            block.contains("unmanaged worktree `old-spike`")
+                && block.contains("this terminal so you can answer."),
+            "NEEDS AN ANSWER block must keep the ending instructions:\n{block}"
+        );
+        assert!(
+            !block.contains("leading-context-segment-01"),
+            "overflowing head must be elided:\n{block}"
+        );
+    }
+
+    let small_needs =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut needs, 60, 16, true));
+    assert!(!small_needs.contains('│'), "{small_needs}");
+    assert!(
+        small_needs.contains("⚠ this launch asks:"),
+        "60x16 needs-an-answer notice must render:\n{small_needs}"
+    );
+
+    // Short stderr that fits within the block emits no top cut marker.
+    let mut short_fail = launch_state(setup(), Some("/project"));
+    let summary = short_fail.current_launch_summary().unwrap();
+    short_fail.begin_launch(summary);
+    short_fail.finish_launch(LaunchChildOutcome::from_exit(
+        Some(1),
+        "error: opening agent tab\n".to_owned(),
+    ));
+    let short_buf = fixtures::render_state_buffer(&mut short_fail, 100, 30, true);
+    let short_lines = detail_lines(&short_buf);
+    let short_hdr = short_lines
+        .iter()
+        .position(|(_, _, text)| text == "LAUNCH FAILED · exit 1")
+        .expect("short LAUNCH FAILED header");
+    assert_eq!(short_lines[short_hdr + 1].2, "error: opening agent tab");
+}
