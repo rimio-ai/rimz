@@ -1,6 +1,3 @@
-//! Wall clock and parsers for compact, human-authored time values across RimZ domains.
-//! [`unix_now_ms`] is the crate's one Unix-millisecond clock.
-
 use std::num::ParseIntError;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -23,7 +20,6 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// RAII guard restoring the calling thread's replay clock on drop.
 #[cfg(test)]
 pub(crate) struct ReplayClockGuard {
     previous: Option<jiff::Timestamp>,
@@ -36,20 +32,17 @@ impl Drop for ReplayClockGuard {
     }
 }
 
-/// Pin wall-clock reads on the calling thread to `now` until the guard drops.
 #[cfg(test)]
 pub(crate) fn pin_clock(now: jiff::Timestamp) -> ReplayClockGuard {
     let previous = REPLAY_CLOCK.with(|cell| cell.replace(Some(now)));
     ReplayClockGuard { previous }
 }
 
-/// Currently pinned replay clock on the calling thread, if any.
 #[cfg(test)]
 pub(crate) fn pinned_clock() -> Option<jiff::Timestamp> {
     REPLAY_CLOCK.with(std::cell::Cell::get)
 }
 
-/// Format a wall-clock timestamp in local time, including its UTC offset.
 pub fn format_local_timestamp(timestamp: jiff::Timestamp) -> String {
     timestamp
         .to_zoned_datetime(jiff::tz::TimeZone::system())
@@ -57,7 +50,6 @@ pub fn format_local_timestamp(timestamp: jiff::Timestamp) -> String {
         .to_string()
 }
 
-/// A nonnegative duration floored to its largest unit: seconds, minutes, hours, or days.
 pub(crate) fn format_duration_coarse(seconds: i64) -> String {
     let seconds = seconds.max(0);
     if seconds < 60 {
@@ -71,7 +63,6 @@ pub(crate) fn format_duration_coarse(seconds: i64) -> String {
     }
 }
 
-/// A duration suffix RimZ accepts at a particular input boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DurationUnit {
     UnitlessSecond,
@@ -105,7 +96,6 @@ impl DurationUnit {
     }
 }
 
-/// A validated local wall-clock hour and minute.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ClockTime {
     hour: u8,
@@ -139,7 +129,6 @@ impl FromStr for ClockTime {
     }
 }
 
-/// A weekday by its English name or a common abbreviation, in any case.
 fn parse_weekday(token: &str) -> Option<jiff::civil::Weekday> {
     use jiff::civil::Weekday;
     match token.trim().to_ascii_lowercase().as_str() {
@@ -154,7 +143,6 @@ fn parse_weekday(token: &str) -> Option<jiff::civil::Weekday> {
     }
 }
 
-/// A wall-clock time on a calendar: `HH:MM`, `<weekday> HH:MM`, or `YYYY-MM-DD HH:MM`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CalendarAt {
     Daily(ClockTime),
@@ -188,9 +176,6 @@ impl CalendarAt {
         Some(Self::Dated(date, time))
     }
 
-    /// The instant in `now`'s zone: a daily or weekly time's first strictly after `now`, a
-    /// dated time as written, past or not. A time that repeats when clocks fall back means its
-    /// earlier occurrence, or its later one when only the later is still ahead of `now`.
     pub(crate) fn resolve(self, now: &jiff::ZonedDateTime) -> Option<jiff::Timestamp> {
         let civil = |date: jiff::civil::Date, time: ClockTime| {
             date.at(time.hour() as i8, time.minute() as i8, 0, 0)
@@ -201,7 +186,6 @@ impl CalendarAt {
                 .ok()
                 .map(|zoned| zoned.timestamp())
         };
-        // In a fold `at` takes the earlier occurrence; elsewhere this equals `at`.
         let later_at = |date: jiff::civil::Date, time: ClockTime| {
             now.time_zone()
                 .to_ambiguous_zoned_datetime(civil(date, time))
@@ -232,8 +216,6 @@ impl CalendarAt {
     }
 }
 
-/// A one-shot time as `at` takes it: a delay above zero (`30m`, `2h`) or a clock time. The two
-/// forms never meet, since a clock time always holds `:` and a delay never does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OnceAt {
     Delay(Duration),
@@ -252,7 +234,6 @@ impl OnceAt {
     }
 }
 
-/// Failures while parsing RimZ's compact duration and wall-clock inputs.
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum TimeInputErr {
     #[error("duration is empty")]
@@ -273,7 +254,6 @@ pub enum TimeInputErr {
 
 pub(crate) type Result<T> = std::result::Result<T, TimeInputErr>;
 
-/// Parse `<n><unit>` against the units accepted by one input boundary.
 pub fn parse_duration_units(raw: &str, allowed: &[DurationUnit]) -> Result<Duration> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -304,8 +284,6 @@ pub fn parse_duration_units(raw: &str, allowed: &[DurationUnit]) -> Result<Durat
     Ok(unit.duration(amount))
 }
 
-/// Parse one whole number and one of `s`/`m`/`h`/`d`, the grammar of a supervised run's
-/// deadline ladder and of durable-record durations.
 pub fn parse_compact_duration(raw: &str) -> Result<Duration> {
     parse_duration_units(
         raw,
@@ -318,8 +296,6 @@ pub fn parse_compact_duration(raw: &str) -> Result<Duration> {
     )
 }
 
-/// Render a span in the largest of `d`/`h`/`m`/`s` that divides it exactly,
-/// the inverse of [`parse_duration_units`] for whole seconds.
 pub fn format_duration_compact(duration: Duration) -> String {
     let seconds = duration.as_secs();
     for (unit, factor) in [("d", 86_400), ("h", 3_600), ("m", 60)] {
@@ -330,9 +306,6 @@ pub fn format_duration_compact(duration: Duration) -> String {
     format!("{seconds}s")
 }
 
-/// Render a bound as whole seconds or floored whole milliseconds.
-/// Unlike [`format_duration_compact`], this is exact to the millisecond and never
-/// rolls up to minutes. It is for display, not the durable-record format.
 pub fn format_duration_bound(duration: Duration) -> String {
     if duration.subsec_nanos() == 0 {
         return format!("{}s", duration.as_secs());
@@ -340,7 +313,6 @@ pub fn format_duration_bound(duration: Duration) -> String {
     format!("{}ms", duration.as_millis())
 }
 
-/// Serde adapters for compact, whole-second durations in durable records.
 pub(crate) mod duration_serde {
     use crate::utils::time::{
         Result, TimeInputErr, format_duration_compact, parse_compact_duration,

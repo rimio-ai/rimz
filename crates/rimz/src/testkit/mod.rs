@@ -1,9 +1,3 @@
-//! Test and benchmark fixtures for external targets.
-//!
-//! This module is behind the `testkit` feature so synthetic fleet builders stay
-//! out of the shipped binary while integration tests and benches can share the
-//! same event and pane shapes.
-
 pub mod host_pass;
 pub mod opencode;
 pub mod sandbox;
@@ -19,7 +13,6 @@ pub use crate::store::snapshot::fold_testkit::{
     carryover_bytes_parsed, fold_row_copies, rollup_rows_materialized,
 };
 
-/// Exercise stamped reads against real files without exporting the disk cache.
 pub fn read_cached_json(
     path: &std::path::Path,
 ) -> std::io::Result<Option<std::sync::Arc<serde_json::Value>>> {
@@ -30,7 +23,6 @@ pub fn read_cached_json(
     CACHE.with(|cache| cache.read_json(path))
 }
 
-/// Exercise the private park projection with explicit configuration.
 pub fn park_demotion(
     store: &crate::Store,
     config: &crate::config::MachineConfig,
@@ -47,7 +39,6 @@ pub fn park_demotion(
     )
 }
 
-/// Exercise live auto-continue with explicit configuration and snapshot time.
 pub fn resume_parked(
     store: &crate::Store,
     config: &crate::config::MachineConfig,
@@ -71,8 +62,6 @@ pub fn resume_parked(
     );
 }
 
-/// Process-wide work measured at snapshot, configuration, worktree-marker, and spending-fold
-/// boundaries.
 #[derive(Default)]
 pub struct WorkCounters {
     pub snapshot_assemblies: std::sync::atomic::AtomicU64,
@@ -84,12 +73,9 @@ pub struct WorkCounters {
     pub spending_fleet_folds: std::sync::atomic::AtomicU64,
 }
 
-/// Shared across threads; the binary's work log reads all but `spending_fleet_folds` on return
-/// from main.
 pub static WORK_COUNTERS: std::sync::LazyLock<WorkCounters> =
     std::sync::LazyLock::new(WorkCounters::default);
 
-/// Stop a test subprocess at an I/O boundary until its controller releases it.
 pub fn rendezvous(env: &str) {
     use std::io::Read as _;
     use std::os::unix::net::UnixStream;
@@ -106,7 +92,6 @@ pub fn rendezvous(env: &str) {
         .expect("test rendezvous release");
 }
 
-/// Constants shared with the real ttyd pixel layer, serialized for its Node harness.
 pub fn pixel_layer_config_json() -> String {
     serde_json::json!({
         "protocol": crate::web::TTYD_PIXEL_PROTOCOL,
@@ -116,7 +101,6 @@ pub fn pixel_layer_config_json() -> String {
     .to_string()
 }
 
-/// Benchmark one workspace derivation from an already-warm spending walker.
 pub fn spending_scope_from_warm_walker(
     walker: &mut crate::agents::spending::SpendingWalker,
     cache_path: &std::path::Path,
@@ -130,8 +114,6 @@ pub fn spending_scope_from_warm_walker(
         .scoped
 }
 
-/// Minimal idle [`crate::agents::AgentState`] for fixtures: identity + clocks, everything else
-/// absent.
 pub fn agent_state(kind: &str, agent_id: &str, at: jiff::Timestamp) -> crate::agents::AgentState {
     crate::agents::AgentState::seed(
         crate::ids::AgentKind::new_unchecked(kind),
@@ -141,8 +123,6 @@ pub fn agent_state(kind: &str, agent_id: &str, at: jiff::Timestamp) -> crate::ag
     )
 }
 
-/// The checkout a launch of `agent` stamps its lane at: an empty-dir row's
-/// displaced checkout, else its worktree.
 fn lane_checkout(agent: &crate::agents::AgentState) -> String {
     agent
         .checkout
@@ -151,22 +131,17 @@ fn lane_checkout(agent: &crate::agents::AgentState) -> String {
         .unwrap_or_default()
 }
 
-/// Put `agent` in its own worktree lane at its checkout, named after the
-/// checkout's directory.
 pub fn set_own_lane(agent: &mut crate::agents::AgentState) {
     let path = lane_checkout(agent);
     agent.lane = Some(crate::ids::Lane::own(crate::ids::LaneHome::Worktree, path));
 }
 
-/// Put `agent` in trunk's own lane `root` at its checkout.
 pub fn set_trunk(agent: &mut crate::agents::AgentState) {
     let path = lane_checkout(agent);
     agent.lane = Some(crate::ids::Lane::own(crate::ids::LaneHome::Trunk, path));
     agent.root_lane = true;
 }
 
-/// Put `agent` in the named lane `name`, homed at its own lane, or at its
-/// checkout as a worktree when it has none, and stamp `name` as its channel.
 pub fn set_lane(agent: &mut crate::agents::AgentState, name: &str) {
     if agent.lane.is_none() {
         set_own_lane(agent);
@@ -177,13 +152,11 @@ pub fn set_lane(agent: &mut crate::agents::AgentState, name: &str) {
     agent.root_lane = false;
 }
 
-/// [`set_lane`] by value.
 pub fn in_lane(mut agent: crate::agents::AgentState, name: &str) -> crate::agents::AgentState {
     set_lane(&mut agent, name);
     agent
 }
 
-/// Provider-local changed-session fixture used only by allocation/time benches.
 pub struct ChangedSessionRefreshFixture {
     adapter: &'static crate::agents::AgentDefinition,
     session_id: String,
@@ -681,7 +654,6 @@ pub mod fleet {
 
     pub const SESSION_NAME: &str = "rimz-perf";
 
-    /// One registered agent lifecycle event for a synthetic fleet slot.
     pub fn registered_lifecycle(workspace_id: &WorkspaceId, slot: usize) -> EventEnvelope {
         EventEnvelope::agent_lifecycle(
             workspace_id.clone(),
@@ -692,13 +664,10 @@ pub mod fleet {
         )
     }
 
-    /// Live session panes shaped like `list-panes` output, with no cwd so the
-    /// fleet stays off per-worktree git enrichment unless a test adds roots.
     pub fn synthetic_panes(n: usize) -> Vec<PaneRef> {
         (0..n).map(synthetic_pane).collect()
     }
 
-    /// Append `history_events` lifecycle frames spread across `fleet` slots.
     pub fn seed_fleet_store(
         paths: &StatePaths,
         fleet: usize,
@@ -716,10 +685,6 @@ pub mod fleet {
         Ok(())
     }
 
-    /// Stage `agents` retained history sessions into `agents.carryover.json`
-    /// through a real rotation, each row carrying a `prompt_bytes` prompt so a
-    /// row weighs what a production carryover row does (kilobytes, not bytes).
-    /// History ids (`history-{i}`) never collide with the live fleet's slots.
     pub fn seed_history_carryover(
         store: &crate::Store,
         agents: usize,
@@ -747,14 +712,10 @@ pub mod fleet {
         Ok(())
     }
 
-    /// Representative retained history: 98% ended, 39% with pane argv, unique
-    /// names and ids, and compact row sizes of about 4.8/13.2/35.9 kB (p50/p90/max).
     pub fn seed_ended_carryover(store: &crate::Store, rows: usize) -> crate::store::Result<()> {
         seed_carryover(store, rows, false, EndedText::Full)
     }
 
-    /// The same history as [`seed_ended_carryover`] in the shape a rotation
-    /// writes today: every row keeps prompt labels and ended rows drop pane argv.
     pub fn seed_trimmed_carryover(store: &crate::Store, rows: usize) -> crate::store::Result<()> {
         seed_carryover(store, rows, false, EndedText::Trimmed)
     }
@@ -824,7 +785,6 @@ pub mod fleet {
         Ok(())
     }
 
-    /// Independent live-agent, live-pane, and ended-history dimensions.
     #[derive(Clone, Copy, Debug)]
     pub struct ScaleRoom {
         pub agents: usize,
@@ -833,7 +793,6 @@ pub mod fleet {
         pub orphan_contexts: usize,
     }
 
-    /// Seed a room with fresh producer inputs and return its live pane frame.
     pub fn seed_scale_room(
         paths: &StatePaths,
         runtime: &RuntimePaths,
@@ -882,8 +841,6 @@ pub mod fleet {
         ))
     }
 
-    /// Observe a production-encoded team launch and a 2,400-byte prompt.
-    /// Cancel the setup turn so the fixture starts idle, retaining its text.
     pub fn seed_live_launch_text(
         store: &crate::Store,
         rimz_bin: &std::path::Path,
@@ -932,7 +889,6 @@ pub mod fleet {
             .map_err(io::Error::other)?
             .join(" ");
         if let Some(pane) = &mut pane {
-            // The wrapper in the foreground names its provider to the pane binder.
             pane.command = Some("rimz".to_owned());
             pane.spawn_command = Some(command.clone());
             pane.foreground_cmdline = Some(command);
@@ -967,7 +923,6 @@ pub mod fleet {
         Ok(())
     }
 
-    /// Publish complete snapshot caches after raw fixture appends, bypassing the cadence gate.
     pub fn checkpoint_fleet_store(store: &crate::Store) -> io::Result<()> {
         let stamp = store
             .paths()
@@ -986,7 +941,6 @@ pub mod fleet {
             .map_err(io::Error::other)
     }
 
-    /// Append lifecycle frames bound to synthetic panes with real worktree paths.
     pub fn seed_fleet_store_with_panes(
         paths: &StatePaths,
         panes: &[PaneRef],
@@ -1005,16 +959,10 @@ pub mod fleet {
         Ok(())
     }
 
-    /// Publish fresh pane, spending, and account sidecars for warm produce. A producer that
-    /// already produced sees the new pane frame only after
-    /// [`sidebar::produce::SnapshotProducer::adopt_published_frame`].
     pub fn publish_fresh_produce_inputs(runtime: &RuntimePaths, fleet: usize) -> io::Result<()> {
         publish_fresh_produce_inputs_for_panes(runtime, synthetic_panes(fleet))
     }
 
-    /// Publish fresh pane, spending, and account sidecars for custom pane shapes. A producer
-    /// that already produced sees the new pane frame only after
-    /// [`sidebar::produce::SnapshotProducer::adopt_published_frame`].
     pub fn publish_fresh_produce_inputs_for_panes(
         runtime: &RuntimePaths,
         panes: Vec<PaneRef>,
@@ -1071,7 +1019,6 @@ pub mod fleet {
         Ok(())
     }
 
-    /// Zellij-shaped produce options for the synthetic fleet.
     pub fn produce_options() -> ProduceOptions {
         ProduceOptions {
             mux: MuxName::Zellij,

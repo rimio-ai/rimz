@@ -1,5 +1,3 @@
-//! Testkit-only work counters at host I/O and attachment decision boundaries.
-
 use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -39,23 +37,16 @@ pub enum Counter {
     HeartbeatRenewal,
     HeartbeatFailure,
     ParkRead,
-    /// Acquisitions of the host's shared client views, including poisoned locks.
     ViewsLock,
-    /// Loads of a newly published views-record generation by an attachment.
     ViewsRecord,
-    /// Event-store takes at the attachment's three read funnels.
     EventsTake,
-    /// Pixel slots a sidebar painter took, counted at the permitted take.
     PixelSlotTake,
-    /// Kitty graphics bytes written at the permitted exits: slot sweeps, image
-    /// transmissions, and resident-image deletes.
     GraphicsBytes,
     HostFold,
 }
 
 const COUNTERS: usize = Counter::HostFold as usize + 1;
 
-/// Monotonic event counts, either process-wide or belonging to one thread.
 pub struct Counters([AtomicU64; COUNTERS]);
 
 impl Counters {
@@ -67,7 +58,6 @@ impl Counters {
         self.0[counter as usize].load(Ordering::Relaxed)
     }
 
-    /// Reset only while the measured work is quiescent; use deltas for a running thread.
     pub fn reset(&self) {
         for counter in &self.0 {
             counter.store(0, Ordering::Relaxed);
@@ -82,7 +72,6 @@ thread_local! {
     static TIMEOUT: Cell<Counter> = const { Cell::new(Counter::TimeoutIdle) };
 }
 
-/// Keep this handle to inspect a worker from another thread, even after it exits.
 pub fn thread_counters() -> Arc<Counters> {
     THREAD.with(Arc::clone)
 }

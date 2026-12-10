@@ -1,6 +1,3 @@
-//! Nearby names for command-line corrections.
-
-/// Pick up to three names at the nearest distance within two edits, in input order.
 pub fn nearest_names<'a>(input: &str, names: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
     let scored = names
         .into_iter()
@@ -19,7 +16,6 @@ pub fn nearest_names<'a>(input: &str, names: impl IntoIterator<Item = &'a str>) 
         .collect()
 }
 
-/// Pick the nearest name within two edits, breaking ties lexicographically.
 pub fn nearest_name<'a>(input: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     names
         .into_iter()

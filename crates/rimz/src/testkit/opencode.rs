@@ -1,5 +1,3 @@
-//! OpenCode 2 SQLite fixtures shared by adapter and consumer tests.
-
 use std::path::Path;
 
 use rusqlite::{Connection, params};

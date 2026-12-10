@@ -1,14 +1,9 @@
-//! Line-oriented ANSI serializer for ratatui [`Buffer`] frames, shared by the
-//! sidebar line renderer and palette fixture `.ansi` export.
-
 use std::io::{self, Write};
 
 use ratatui::buffer::{Buffer, Cell};
 use ratatui::style::{Color, Modifier};
 use unicode_width::UnicodeWidthStr;
 
-/// Ghostty TokyoNight's default foreground, paired with the screenshot canvas
-/// background in `xtask/src/screenshot/palette.rs`.
 const TOKYONIGHT_DEFAULT_FG: (u8, u8, u8) = (192, 202, 245);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,12 +13,6 @@ struct LineAnsiStyle {
     modifier: Modifier,
 }
 
-/// Serialize every row of `buffer` as SGR-styled UTF-8 terminated by `\x1b[0m\n`.
-///
-/// `Color::Reset` foreground is emitted as TokyoNight Night's default foreground
-/// `(192, 202, 245)` (`#c0caf5`) to pair with `xtask`'s `#1a1b26` screenshot
-/// canvas, and `Color::Reset` background is omitted so the canvas background
-/// shows through.
 pub fn write_buffer_line_ansi<W: Write>(writer: &mut W, buffer: &Buffer) -> io::Result<()> {
     let width = usize::from(buffer.area.width.max(1));
     for row in buffer.content.chunks(width) {

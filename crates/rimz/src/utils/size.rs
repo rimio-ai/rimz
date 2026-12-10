@@ -1,5 +1,3 @@
-//! Human byte sizes shared by configuration and command-line parsing.
-
 pub fn decimal_bytes(bytes: u64) -> String {
     for (factor, unit) in [(1_000_000_000_u64, "GB"), (1_000_000, "MB"), (1_000, "KB")] {
         if bytes >= factor {

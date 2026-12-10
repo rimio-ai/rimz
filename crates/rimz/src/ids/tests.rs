@@ -436,8 +436,6 @@ fn uuid_prefixed_ids_reject_bad_json_values() {
 
 #[test]
 fn short_returns_the_12_hex_tail() {
-    // `short()` slices from the end, so it works across prefixes of different
-    // lengths ("run" vs "sb").
     for (short, full) in [
         {
             let id = RunId::new();
@@ -450,16 +448,12 @@ fn short_returns_the_12_hex_tail() {
     ] {
         assert_eq!(short.len(), 12);
         assert!(short.chars().all(|c| c.is_ascii_hexdigit()));
-        // The short id is the hex tail of the UUID portion.
         assert!(full.ends_with(&short));
     }
 }
 
 #[test]
 fn short_disambiguates_same_millisecond_ids() {
-    // The first 12 hex of a v7 UUID are the millisecond timestamp, so two ids
-    // minted together share them; `short()` must take the random tail instead
-    // or their socket paths collide and one `bind` steals the other's.
     let a = SidebarInstanceId::parse("sb_019e8c565bbd708097fce9514f79da04").unwrap();
     let b = SidebarInstanceId::parse("sb_019e8c565bbd7b22854f93a905e1034c").unwrap();
     assert_eq!(
@@ -492,8 +486,6 @@ fn derived_message_ids_repeat_for_one_key() {
 
 #[test]
 fn agent_identity_newtypes_serialize_transparently() {
-    // The rollup cache and snapshot JSON shapes must stay byte-identical
-    // to the plain-string era — the newtypes are compile-time-only.
     let kind = AgentKind::new_unchecked("claude");
     assert_eq!(serde_json::to_string(&kind).unwrap(), r#""claude""#);
     let back: AgentKind = serde_json::from_str(r#""claude""#).unwrap();

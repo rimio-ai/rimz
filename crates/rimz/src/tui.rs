@@ -1,5 +1,3 @@
-//! Shared terminal-mode lifecycle for inline and pane-resident TUI surfaces.
-
 mod ansi;
 
 #[cfg(any(test, feature = "testkit"))]
@@ -64,7 +62,6 @@ fn end_log_capture_flush() {
     let _ = stderr.flush();
 }
 
-/// Tracing writer that diverts stderr into the active terminal surface.
 pub struct TuiLogWriter;
 
 struct CapturedLogOutput;
@@ -115,13 +112,6 @@ impl<'a> MakeWriter<'a> for TuiLogWriter {
     }
 }
 
-/// Click + wheel tracking (?1000) with SGR encoding (?1006) — the only modes
-/// the sidebar consumes (`sidebar_pane::app::input::encode_mouse`). Crossterm's
-/// `EnableMouseCapture` also requests ?1002/?1003/?1015; ?1003 (all-motion)
-/// forces tmux to upgrade the outer terminal to MOUSE_ALL and drop it back
-/// whenever the window mode union changes, and Ghostty reacts to that churn
-/// by converting wheel ticks into arrow keys aimed at the active pane
-/// (ghostty-org/ghostty discussions 4617 and 7630).
 const ENABLE_CLICK_WHEEL_CAPTURE: &str = "\x1b[?1000h\x1b[?1006h";
 const DISABLE_CLICK_WHEEL_CAPTURE: &str = "\x1b[?1006l\x1b[?1000l";
 
@@ -142,26 +132,19 @@ pub struct TerminalModeGuard {
     saved_hook: Option<SharedPanicHook>,
 }
 
-/// `NO_COLOR` opt-out shared by every terminal surface. The value is process
-/// static by convention, so cache it once rather than probing the env per frame.
 pub fn no_color() -> bool {
     static CACHED: OnceLock<bool> = OnceLock::new();
     *CACHED.get_or_init(|| std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()))
 }
 
-/// Terminal capability signals behind the truecolor decision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TruecolorSignals {
-    /// Raw `COLORTERM`, when set.
     pub colorterm: Option<String>,
-    /// Raw `TERM`, when set.
     pub term: Option<String>,
-    /// The terminfo entry for `$TERM` declares 24-bit color.
     pub terminfo: bool,
 }
 
 impl TruecolorSignals {
-    /// Read the live signals fresh from the environment and terminfo database.
     pub fn detect() -> Self {
         Self {
             colorterm: non_empty_env("COLORTERM"),
@@ -170,7 +153,6 @@ impl TruecolorSignals {
         }
     }
 
-    /// Whether 24-bit color is advertised by `COLORTERM` or terminfo.
     pub fn truecolor(&self) -> bool {
         colorterm_truecolor(self.colorterm.as_deref()) || self.terminfo
     }
@@ -180,10 +162,6 @@ fn colorterm_truecolor(colorterm: Option<&str>) -> bool {
     matches!(colorterm, Some("truecolor" | "24bit"))
 }
 
-/// 24-bit color advertised by the active terminal. The value is process static
-/// by convention, so cache it once rather than probing terminfo per frame.
-/// A truecolor `COLORTERM` settles the answer before terminfo is probed, which
-/// spawns `tput` up to eight times on the start-up path.
 pub fn truecolor() -> bool {
     static CACHED: OnceLock<bool> = OnceLock::new();
     *CACHED.get_or_init(|| {
@@ -191,11 +169,6 @@ pub fn truecolor() -> bool {
     })
 }
 
-/// Write a buffered terminal frame with raw-mode-safe, self-clearing lines.
-///
-/// Each erase runs while the cursor is still at the start of its line: a line
-/// that fills the terminal leaves the cursor on its last cell, and an erase
-/// issued there clears that cell.
 fn write_crlf(w: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
     let mut start = 0;
     for (index, byte) in bytes.iter().enumerate() {
@@ -219,7 +192,6 @@ fn write_crlf(w: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// Replace the visible terminal frame with one buffered write and flush.
 pub fn replace_frame(w: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
     queue!(w, cursor::MoveTo(0, 0))?;
     write_crlf(w, bytes)?;
@@ -230,9 +202,6 @@ fn terminfo_truecolor() -> bool {
     let Some(term) = std::env::var_os("TERM").filter(|term| !term.is_empty()) else {
         return false;
     };
-    // `tput -x` exposes ncurses extended capabilities such as `Tc`; older
-    // ncurses builds, including macOS 5.7, may miss them, so `mode =
-    // "truecolor"` remains the override when COLORTERM is also absent.
     terminfo_capability(&term, "Tc", &[])
         || terminfo_capability(&term, "RGB", &[])
         || (terminfo_capability(&term, "setrgbf", &["1", "2", "3"])
@@ -310,16 +279,12 @@ impl TerminalModeGuard {
         })
     }
 
-    /// Leave tty modes in place while this process continues, without
-    /// retaining this guard's log capture or panic hook.
     pub(crate) fn preserve_for_handoff(mut self) {
         end_log_capture_flush();
         self.restore_hook();
         std::mem::forget(self);
     }
 
-    /// Restore terminal modes and the panic hook, but retain log capture until
-    /// this guard is dropped or consumed by [`Self::into_captured_logs`].
     pub fn restore_modes_keep_capture(&mut self) {
         if let Some((mouse, screen)) = self.modes.take() {
             restore_terminal_modes(mouse, screen);
@@ -327,9 +292,6 @@ impl TerminalModeGuard {
         self.restore_hook();
     }
 
-    /// Disarm terminal cleanup and return captured logs without writing them.
-    /// The caller owns mode cleanup and the timing of replay. If another guard
-    /// still captures logs, its eventual release owns the shared buffer.
     pub fn into_captured_logs(mut self) -> Vec<u8> {
         let bytes = end_log_capture().unwrap_or_default();
         self.restore_hook();
@@ -337,12 +299,6 @@ impl TerminalModeGuard {
         bytes
     }
 
-    /// Hand the terminal to another full-screen application without clearing
-    /// the current screen or dropping mouse reporting. The successor paints
-    /// over the held frame and takes ownership of terminal modes; keeping mouse
-    /// capture armed closes the alternate-screen gap in which terminals turn a
-    /// residual wheel tick into an arrow key for the successor. The returned
-    /// guard retains cleanup ownership and restores the terminal when dropped.
     pub fn handoff_keep_screen(mut self) -> io::Result<Self> {
         if let Some((_, Screen::Alternate)) = self.modes {
             execute!(io::stdout(), terminal::EnableLineWrap, cursor::Show)?;
