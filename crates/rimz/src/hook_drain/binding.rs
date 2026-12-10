@@ -1,14 +1,20 @@
-use super::*;
 use serde::Serialize;
+use tracing::{debug, warn};
 
-use rimz::ids::{AgentKind, AgentSessionId, PaneId};
-use rimz::mux::ClientFocusOptions;
-use rimz::pane::{PaneRef, RuntimeOwnerKind};
-use rimz::store::runtime::process_owner;
-use rimz::store::snapshot::{
+use crate::Store;
+use crate::agents::AgentLifecycleObservation;
+use crate::agents::lifecycle::LifecycleSignal;
+use crate::ids::{AgentKind, AgentSessionId, MuxName, PaneId};
+use crate::mux::ClientFocusOptions;
+use crate::pane::{PaneRef, RuntimeOwnerKind};
+use crate::store::runtime::process_owner;
+use crate::store::snapshot::{
     HookPaneRecoveryCandidate, HookPaneRecoveryContext, HookPaneRecoveryMethod,
     HookPaneRecoveryPhase,
 };
+use crate::workspace::ResolvedWorkspace;
+
+use super::apply::FOCUSED_PANE_BIND_TIMEOUT;
 
 pub(super) fn enrich_pane_stamp_from_cache(
     workspace: &ResolvedWorkspace,
@@ -21,7 +27,7 @@ pub(super) fn enrich_pane_stamp_from_cache(
     let Some(pane_id) = observation.pane_id.as_ref() else {
         return;
     };
-    let Some(frame) = rimz::sidebar::cache::read_snapshot_cache(
+    let Some(frame) = crate::sidebar::cache::read_snapshot_cache(
         &store.runtime_paths().pane_frame_path(),
         &workspace.session_name,
     ) else {
@@ -183,7 +189,7 @@ pub(super) fn apply_recovered_pane_binding(
     pane: PaneRef,
 ) {
     apply_recovered_pane_binding_with(observation, agent_id, pane, |root_pid| {
-        rimz::proc::in_pane_agent_process_for_root(kind, root_pid).map(|process| process.pid)
+        crate::proc::in_pane_agent_process_for_root(kind, root_pid).map(|process| process.pid)
     });
 }
 
@@ -210,7 +216,7 @@ pub(super) fn apply_recovered_pane_binding_with(
 }
 
 fn log_binding_recovery(store: &Store, record: BindingRecoveryLog) {
-    rimz::diag::binding::append(store.paths(), &record);
+    crate::diag::binding::append(store.paths(), &record);
 }
 
 #[derive(Debug, Serialize)]
@@ -289,7 +295,7 @@ struct BindingProbeRecord {
 fn live_binding_inputs(
     mux_hint: Option<MuxName>,
     session_name: &str,
-    runtime: &rimz::RuntimePaths,
+    runtime: &crate::RuntimePaths,
     kind: &str,
     agent_id: &str,
 ) -> BindingInputs {
@@ -302,7 +308,7 @@ fn live_binding_inputs(
     let mut probes = Vec::new();
 
     for mux in muxes {
-        let backend = rimz::mux::backend_for(mux);
+        let backend = crate::mux::backend_for(mux);
         let mut probe = BindingProbeRecord {
             mux,
             pane_count: None,
@@ -310,7 +316,7 @@ fn live_binding_inputs(
             client_focus: None,
             focus_error: None,
         };
-        if !rimz::sidebar::produce::pane_fixture_active() {
+        if !crate::sidebar::produce::pane_fixture_active() {
             match session_is_live_with(session_name, || {
                 backend.list_sessions_within(FOCUSED_PANE_BIND_TIMEOUT)
             }) {
@@ -342,7 +348,7 @@ fn live_binding_inputs(
                 }
             }
         }
-        match rimz::sidebar::produce::repaired_pane_frame_for_binding(
+        match crate::sidebar::produce::repaired_pane_frame_for_binding(
             runtime,
             mux,
             session_name,
@@ -401,8 +407,8 @@ fn live_binding_inputs(
 
 fn session_is_live_with(
     session_name: &str,
-    list_sessions: impl FnOnce() -> rimz::mux::Result<Vec<String>>,
-) -> rimz::mux::Result<bool> {
+    list_sessions: impl FnOnce() -> crate::mux::Result<Vec<String>>,
+) -> crate::mux::Result<bool> {
     list_sessions().map(|sessions| sessions.iter().any(|session| session == session_name))
 }
 

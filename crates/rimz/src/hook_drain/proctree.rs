@@ -1,15 +1,17 @@
-use super::*;
+use std::path::{Path, PathBuf};
+
+use crate::workspace;
 
 /// Nearest ancestor whose `comm` matches `source` within the hook's own RimZ
 /// state world. A hook without `RIMZ_AGENT_PID` (for example, `xtask sandbox
 /// in` run from a host agent pane) must not adopt an ancestor from another
-/// state world, so [`rimz::mux::domain::ProcessDomain::same_world_as_process`]
+/// state world, so [`crate::mux::domain::ProcessDomain::same_world_as_process`]
 /// rejects foreign domains and fails closed when env is unreadable.
 pub(super) fn walk_to_agent_ancestor(source: &str) -> Option<u32> {
-    let domain = rimz::mux::domain::ProcessDomain::current();
+    let domain = crate::mux::domain::ProcessDomain::current();
     walk_to_agent_ancestor_in(
-        rimz::proc::ancestor_pids(),
-        rimz::proc::comm,
+        crate::proc::ancestor_pids(),
+        crate::proc::comm,
         |pid| domain.same_world_as_process(pid),
         source,
     )
@@ -29,13 +31,13 @@ fn walk_to_agent_ancestor_in(
 /// Whether `pid` can belong to `target`: false when `pid` carries a
 /// verified room pin for another workspace, true when it matches or carries no
 /// verified pin (so standalone same-domain agents without a room pin still link).
-pub(super) fn ancestor_matches_workspace(pid: u32, target: &rimz::WorkspaceId) -> bool {
-    ancestor_matches_workspace_with(|key| rimz::proc::env_var(pid, key), target)
+pub fn ancestor_matches_workspace(pid: u32, target: &crate::WorkspaceId) -> bool {
+    ancestor_matches_workspace_with(|key| crate::proc::env_var(pid, key), target)
 }
 
 fn ancestor_matches_workspace_with(
     env_var: impl Fn(&str) -> Option<String>,
-    target: &rimz::WorkspaceId,
+    target: &crate::WorkspaceId,
 ) -> bool {
     let Some(id) = env_var(workspace::ENV_WORKSPACE_ID) else {
         return true;
@@ -43,8 +45,9 @@ fn ancestor_matches_workspace_with(
     let Some(root) = env_var(workspace::ENV_PROJECT_ROOT) else {
         return true;
     };
-    workspace::verify_pin(&id, Path::new(&root))
-        .is_none_or(|verified_root| rimz::WorkspaceId::from_project_root(&verified_root) == *target)
+    workspace::verify_pin(&id, Path::new(&root)).is_none_or(|verified_root| {
+        crate::WorkspaceId::from_project_root(&verified_root) == *target
+    })
 }
 
 /// Whether the kernel-reported `comm` is one of the agent's declared process
@@ -52,7 +55,7 @@ fn ancestor_matches_workspace_with(
 /// its `comm` is `node`) or a target-triple release-binary name. The set lives
 /// on the definition; an unregistered kind falls back to the exact-name match.
 pub(super) fn matches_agent_kind(comm: &str, source: &str) -> bool {
-    match rimz::agents::spec_by_kind(source) {
+    match crate::agents::spec_by_kind(source) {
         Some(definition) => definition.runs_as(comm),
         None => comm == source,
     }
@@ -60,12 +63,12 @@ pub(super) fn matches_agent_kind(comm: &str, source: &str) -> bool {
 
 /// Verified pin roots from live processes of this agent kind at the hook's
 /// cwd in the hook's RimZ state world — the recovery source for a
-/// daemon-routed hook ([`run_feed`]). The agent spawned its hook with the
+/// daemon-routed hook (`run_feed`). The agent spawned its hook with the
 /// session cwd, so the in-pane agent process sharing that cwd carries the
 /// pane's pin. Every declared process name is a candidate — launchers
 /// included (`node` for Codex's JS bundle), so an unrelated same-name
 /// process at the same cwd can enter the scan;
-/// [`rimz::mux::domain::ProcessDomain::same_world_as_process`] skips
+/// [`crate::mux::domain::ProcessDomain::same_world_as_process`] skips
 /// processes in foreign state worlds (or with unreadable env), and the
 /// per-candidate [`workspace::verify_pin`] and the resolver's all-agree rule
 /// keep a stray candidate degrading to the static ladder rather than
@@ -73,18 +76,18 @@ pub(super) fn matches_agent_kind(comm: &str, source: &str) -> bool {
 /// then the `environ` reads) so only this agent's processes pay the
 /// process-private reads; unsupported hosts yield nothing and the resolver
 /// falls back to the static ladder.
-pub(super) fn sibling_agent_pins(source: &str, cwd: &Path) -> Vec<PathBuf> {
-    let domain = rimz::mux::domain::ProcessDomain::current();
-    rimz::proc::list_processes()
+pub fn sibling_agent_pins(source: &str, cwd: &Path) -> Vec<PathBuf> {
+    let domain = crate::mux::domain::ProcessDomain::current();
+    crate::proc::list_processes()
         .into_iter()
         .filter(|info| {
-            rimz::proc::comm(info.pid).is_some_and(|comm| matches_agent_kind(&comm, source))
+            crate::proc::comm(info.pid).is_some_and(|comm| matches_agent_kind(&comm, source))
         })
-        .filter(|info| rimz::proc::cwd(info.pid).is_some_and(|proc_cwd| proc_cwd == cwd))
+        .filter(|info| crate::proc::cwd(info.pid).is_some_and(|proc_cwd| proc_cwd == cwd))
         .filter(|info| domain.same_world_as_process(info.pid))
         .filter_map(|info| {
-            let id = rimz::proc::env_var(info.pid, workspace::ENV_WORKSPACE_ID)?;
-            let root = rimz::proc::env_var(info.pid, workspace::ENV_PROJECT_ROOT)?;
+            let id = crate::proc::env_var(info.pid, workspace::ENV_WORKSPACE_ID)?;
+            let root = crate::proc::env_var(info.pid, workspace::ENV_PROJECT_ROOT)?;
             workspace::verify_pin(&id, Path::new(&root))
         })
         .collect()
@@ -127,8 +130,8 @@ mod tests {
         let dir_b = tempfile::tempdir().unwrap();
         let root_a = dir_a.path().canonicalize().unwrap();
         let root_b = dir_b.path().canonicalize().unwrap();
-        let id_a = rimz::WorkspaceId::from_project_root(&root_a);
-        let id_b = rimz::WorkspaceId::from_project_root(&root_b);
+        let id_a = crate::WorkspaceId::from_project_root(&root_a);
+        let id_b = crate::WorkspaceId::from_project_root(&root_b);
 
         assert!(ancestor_matches_workspace_with(|_| None, &id_b));
         assert!(ancestor_matches_workspace_with(

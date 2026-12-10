@@ -1,4 +1,4 @@
-//! Elected hook ingress draining, recovery, and the local drain-through wire.
+//! Elected hook ingress draining, recovery, apply execution, and lifecycle processing.
 //!
 //! Drain-through callers poll the socket and lifetime lock until their deadline, requesting the
 //! elected drainer's result or applying inline as soon as the lock is free.
@@ -21,6 +21,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, RawFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(feature = "testkit")]
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -30,14 +31,25 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::Store;
-use crate::agents::hook_types::HOOK_ENV_EXTRA_NAMES;
+use crate::agents::hook_types::{HOOK_ENV_EXTRA_NAMES, HOOK_ENV_NAMES};
 use crate::agents::{HookIngressOwner, HookReply};
 use crate::disk::lock::WorkspaceLock;
+use crate::harness::drainer_outage::LeaseRefresh;
 use crate::ids::EventId;
 use crate::store::event_log::LogExtent;
 use crate::store::ingress::{self, HookIngress};
 
-use super::drainer_outage::LeaseRefresh;
+mod apply;
+mod binding;
+mod lifecycle;
+mod owner;
+mod proctree;
+#[cfg(test)]
+mod tests;
+
+pub use apply::{apply_stdin, apply_stream, process_frame};
+pub use owner::{HookAgentPid, hook_agent_pid};
+pub use proctree::{ancestor_matches_workspace, sibling_agent_pins};
 
 const DRAINER_IDLE: Duration = Duration::from_secs(60);
 const SOCKET_WAIT: Duration = Duration::from_millis(200);
@@ -45,26 +57,25 @@ const RETRY: Duration = Duration::from_millis(5);
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 const WIRE_LIMIT: u64 = 1024 * 1024;
 
-pub use crate::agents::hook_types::HOOK_ENV_NAMES;
-
 /// The claim a frame is applied under: the cursor's log extent at claim, the crashed attempt's
 /// when `recovering`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FrameClaim {
-    pub extent: LogExtent,
-    pub recovering: bool,
+struct FrameClaim {
+    extent: LogExtent,
+    recovering: bool,
 }
 
 impl FrameClaim {
     /// The extent a recovering apply replays from; `None` for a first attempt.
-    pub fn recover_from(self) -> Option<LogExtent> {
+    #[cfg(test)]
+    fn recover_from(self) -> Option<LogExtent> {
         self.recovering.then_some(self.extent)
     }
 }
 
 /// Applies the frames of one drain call, in order. The call drops it on every path out, and
 /// dropping it leaves no apply child alive or unreaped.
-pub trait FrameApplier {
+trait FrameApplier {
     fn apply(
         &mut self,
         store: &Store,
@@ -75,51 +86,8 @@ pub trait FrameApplier {
     ) -> anyhow::Result<HookReply>;
 }
 
-type Processor =
-    fn(&Store, &HookIngress, FrameClaim, &WorkspaceLock, Instant) -> anyhow::Result<HookReply>;
-
-impl FrameApplier for Processor {
-    fn apply(
-        &mut self,
-        store: &Store,
-        frame: &HookIngress,
-        claim: FrameClaim,
-        lifetime: &WorkspaceLock,
-        deadline: Instant,
-    ) -> anyhow::Result<HookReply> {
-        self(store, frame, claim, lifetime, deadline)
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Registered {
-    Frame(Processor),
-    Drain(fn() -> Box<dyn FrameApplier>),
-}
-static PROCESSOR: OnceLock<Registered> = OnceLock::new();
-
-/// Register a processor that applies each frame on its own.
-pub fn register_processor(processor: Processor) {
-    let _ = PROCESSOR.set(Registered::Frame(processor));
-}
-
-/// Register the applier each drain call starts and drops.
-pub fn register_applier(start: fn() -> Box<dyn FrameApplier>) {
-    let _ = PROCESSOR.set(Registered::Drain(start));
-}
-
-fn start_applier() -> io::Result<Box<dyn FrameApplier>> {
-    match PROCESSOR.get() {
-        Some(Registered::Frame(processor)) => Ok(Box::new(*processor)),
-        Some(Registered::Drain(start)) => Ok(start()),
-        None => Err(io::Error::other(
-            "hook processor was not registered by the CLI",
-        )),
-    }
-}
-
 /// Capture an apply child's output until the deadline, killing and reaping its PID on timeout.
-pub fn wait_for_apply(
+fn wait_for_apply(
     child: std::process::Child,
     deadline: Instant,
 ) -> io::Result<std::process::Output> {
@@ -258,7 +226,7 @@ pub fn capture_ingress_env(owner: HookIngressOwner) -> BTreeMap<String, String> 
 }
 
 /// The environment of the frame being applied, else this process's.
-pub fn login_env() -> BTreeMap<String, String> {
+fn login_env() -> BTreeMap<String, String> {
     FRAME
         .with(|frame| frame.borrow().as_ref().map(|frame| frame.env.clone()))
         .unwrap_or_else(crate::agents::ambient_env)
@@ -271,17 +239,17 @@ pub fn env_value(name: &str) -> Option<String> {
     })
 }
 
-pub fn frame_attempt() -> FrameAttempt {
+fn frame_attempt() -> FrameAttempt {
     FRAME
         .with(|frame| frame.borrow().as_ref().map(|frame| frame.attempt))
         .unwrap_or(FrameAttempt::First)
 }
 
-pub fn is_replay() -> bool {
+fn is_replay() -> bool {
     frame_attempt() == FrameAttempt::Replay
 }
 
-pub fn frame_timestamp() -> jiff::Timestamp {
+fn frame_timestamp() -> jiff::Timestamp {
     FRAME
         .with(|frame| frame.borrow().as_ref().map(|frame| frame.timestamp))
         .unwrap_or_else(jiff::Timestamp::now)
@@ -645,7 +613,11 @@ pub fn drain_through(
     let socket = store.runtime_paths().hook_drainer_socket_path();
     let lifetime_path = store.runtime_paths().hook_drainer_lock();
     let mut stream = UnixStream::connect(&socket).ok();
-    if stream.is_none() {
+    #[cfg(feature = "testkit")]
+    let skip_spawn = testkit::in_process_apply_active();
+    #[cfg(not(feature = "testkit"))]
+    let skip_spawn = false;
+    if stream.is_none() && !skip_spawn {
         let _ = spawn(store);
     }
     let mut accepted = false;
@@ -1069,6 +1041,36 @@ impl Drainer {
         lifetime: &WorkspaceLock,
         socket: Option<&OwnedSocket>,
         deadline: Option<Instant>,
+        respond: impl FnMut(&mut Self) -> Result<bool, HookDrainErr>,
+    ) -> Result<(), HookDrainErr> {
+        #[cfg(feature = "testkit")]
+        if testkit::in_process_apply_active() {
+            return self.drain_with(
+                store,
+                lifetime,
+                socket,
+                deadline,
+                testkit::InProcessApplier,
+                respond,
+            );
+        }
+        self.drain_with(
+            store,
+            lifetime,
+            socket,
+            deadline,
+            apply::RunApplier::default(),
+            respond,
+        )
+    }
+
+    fn drain_with(
+        &mut self,
+        store: &Store,
+        lifetime: &WorkspaceLock,
+        socket: Option<&OwnedSocket>,
+        deadline: Option<Instant>,
+        mut applier: impl FrameApplier,
         mut respond: impl FnMut(&mut Self) -> Result<bool, HookDrainErr>,
     ) -> Result<(), HookDrainErr> {
         let remaining = || {
@@ -1078,7 +1080,6 @@ impl Drainer {
         };
         let workspace_lock =
             || WorkspaceLock::acquire_with_timeout(&store.paths().workspace_lock, remaining());
-        let mut applier = None;
         loop {
             if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 return Err(
@@ -1220,10 +1221,6 @@ impl Drainer {
                     write_cursor(store.paths(), &cursor, &lock)?;
                     expected = cursor;
                 }
-                let applier = match &mut applier {
-                    Some(applier) => applier,
-                    slot @ None => slot.insert(start_applier()?),
-                };
                 let lag = jiff::Timestamp::now().duration_since(frame.ts);
                 if lag > jiff::SignedDuration::from_secs(10)
                     && let Ok(metadata) = fs::metadata(&store.paths().hook_ingress_log)
@@ -1409,503 +1406,138 @@ fn remove_socket(path: &std::path::Path) -> io::Result<()> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+#[cfg(feature = "testkit")]
+#[doc(hidden)]
+pub mod testkit {
+    use std::cell::Cell;
+    use std::path::Path;
+    use std::time::Instant;
 
-    #[derive(Default)]
-    struct CountingWriter {
-        writes: usize,
-        bytes: Vec<u8>,
+    use serde_json::Value;
+
+    use crate::Store;
+    use crate::agents::{AgentDefinition, HookIngressOwner, HookOutput, HookReply};
+    use crate::disk::lock::WorkspaceLock;
+    use crate::ids::MuxName;
+    use crate::store::event::EventEnvelope;
+    use crate::store::ingress::HookIngress;
+    use crate::workspace::ResolvedWorkspace;
+
+    use super::{FrameApplier, FrameAttempt, FrameClaim, apply, lifecycle, with_frame_env};
+
+    thread_local! {
+        static IN_PROCESS_APPLY: Cell<bool> = const { Cell::new(false) };
+        static FIXTURE_USER_INPUT_ROOT: Cell<bool> = const { Cell::new(false) };
     }
 
-    impl Write for CountingWriter {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.writes += 1;
-            self.bytes.extend_from_slice(bytes);
-            Ok(bytes.len())
+    struct FlagGuard {
+        slot: &'static std::thread::LocalKey<Cell<bool>>,
+        previous: bool,
+    }
+
+    impl Drop for FlagGuard {
+        fn drop(&mut self) {
+            self.slot.with(|flag| flag.set(self.previous));
         }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
     }
 
-    #[test]
-    fn wire_frame_is_encoded_with_one_write() {
-        let payload = serde_json::json!({
-            "through": 42, "reply_for": "event", "stop": false, "text": "line one\nline two",
-        });
-        let mut writer = CountingWriter::default();
-        write_line(&mut writer, &payload).unwrap();
-        assert_eq!(writer.bytes.last(), Some(&b'\n'));
-        assert_eq!(
-            serde_json::from_slice::<Value>(&writer.bytes).unwrap(),
-            payload
-        );
-        assert_eq!(writer.writes, 1);
+    fn with_flag<T>(
+        slot: &'static std::thread::LocalKey<Cell<bool>>,
+        run: impl FnOnce() -> T,
+    ) -> T {
+        let previous = slot.with(|flag| flag.replace(true));
+        let _guard = FlagGuard { slot, previous };
+        run()
     }
 
-    #[test]
-    fn serialization_failure_writes_no_partial_frame() {
-        let mut writer = CountingWriter::default();
-        let invalid = BTreeMap::from([((1, 2), "non-string key")]);
-        let result = write_line(&mut writer, &invalid);
-        assert!(result.is_err(), "{result:?}");
-        assert_eq!((writer.writes, writer.bytes), (0, Vec::new()));
+    pub(super) fn in_process_apply_active() -> bool {
+        IN_PROCESS_APPLY.with(Cell::get)
     }
 
-    fn fixture(prefix_frames: usize) -> (tempfile::TempDir, Store, Vec<(HookIngress, u64)>) {
-        use crate::disk::paths::{RuntimePaths, StatePaths};
-        use crate::ids::{AgentKind, WorkspaceId};
-        let dir = tempfile::tempdir().unwrap();
-        let id = WorkspaceId::from_project_root(dir.path());
-        let paths = StatePaths::under(id.clone(), dir.path()).unwrap();
-        let runtime = RuntimePaths::under(id, dir.path()).unwrap();
-        let store = Store::open(paths, runtime).unwrap();
-        let mut frames = Vec::new();
-        let mut bytes = Vec::new();
-        for _ in 0..prefix_frames + 4 {
-            let frame = HookIngress {
-                soft_compact_claim: None,
-                boot_id: None,
-                schema_version: "1".into(),
-                event_id: EventId::new(),
-                ts: "2026-01-01T00:00:00Z".parse().unwrap(),
-                source: AgentKind::new_unchecked("codex"),
-                event: None,
-                payload: "x".repeat(1024),
-                cwd: "/tmp/project".into(),
-                hook_pid: 1234,
-                env: BTreeMap::new(),
-            };
-            let payload = serde_json::to_string(&frame).unwrap();
-            writeln!(
-                bytes,
-                "{} {:08x} {}",
-                payload.len(),
-                crc32fast::hash(payload.as_bytes()),
-                payload
-            )
-            .unwrap();
-            frames.push((frame, bytes.len() as u64));
-        }
-        fs::create_dir_all(store.paths().hook_ingress_log.parent().unwrap()).unwrap();
-        fs::write(&store.paths().hook_ingress_log, bytes).unwrap();
-        let (frame, end) = &frames[prefix_frames - 1];
-        let lock = WorkspaceLock::acquire(&store.paths().workspace_lock).unwrap();
-        ingress::write_cursor(
-            store.paths(),
-            &ingress::HookDrainCursor {
-                applied: *end,
-                claimed: *end,
-                applied_event_id: Some(frame.event_id.clone()),
-                claimed_event_id: Some(frame.event_id.clone()),
-                ..Default::default()
-            },
-            &lock,
-        )
-        .unwrap();
-        (dir, store, frames.split_off(prefix_frames))
+    pub(super) fn fixture_user_input_root_active() -> bool {
+        FIXTURE_USER_INPUT_ROOT.with(Cell::get)
     }
 
-    #[test]
-    fn ingress_reads_are_independent_of_applied_prefix() {
-        register_processor(|_, _, _, _, _| Ok(HookReply::Silent));
-        let mut reads = Vec::new();
-        for prefix in [1, 4096] {
-            let (_dir, store, pending) = fixture(prefix);
-            let log_dir = store.paths().hook_ingress_log.parent().unwrap();
-            let before = crate::store::event_log::testkit::bytes_read_under(log_dir);
-            let lifetime =
-                WorkspaceLock::acquire(&store.runtime_paths().hook_drainer_lock()).unwrap();
-            let mut drain = Drainer::new(&store);
-            drain
-                .drain(&store, &lifetime, None, None, |_| Ok(false))
-                .unwrap();
-            let read = crate::store::event_log::testkit::bytes_read_under(log_dir) - before;
-            let frame_bytes = pending[1].1 - pending[0].1;
-            assert!(
-                read <= frame_bytes * 32,
-                "prefix {prefix}: read {read} bytes"
-            );
-            assert_eq!(
-                drain.completed.values().next().unwrap().0,
-                pending.last().unwrap().1
-            );
-            reads.push(read);
-        }
-        assert!(reads[0].abs_diff(reads[1]) <= 1024, "{reads:?}");
+    fn with_fixture_user_input_root<T>(run: impl FnOnce() -> T) -> T {
+        with_flag(&FIXTURE_USER_INPUT_ROOT, run)
     }
 
-    #[test]
-    fn applied_frame_count_advances_per_frame_and_resets_on_truncation() {
-        register_processor(|_, _, _, _, _| Ok(HookReply::Silent));
-        let (_dir, store, pending) = fixture(1);
-        {
-            let mut log = fs::OpenOptions::new()
-                .append(true)
-                .open(&store.paths().hook_ingress_log)
-                .unwrap();
-            log.write_all(b"3 deadbeef abc\n").unwrap();
-            let lock =
-                crate::disk::lock::SharedAppendLock::acquire(&store.paths().hook_ingress_lock)
-                    .unwrap();
-            let mut after_skip = pending[0].0.clone();
-            after_skip.event_id = EventId::new();
-            ingress::append(store.paths(), &after_skip, &lock).unwrap();
-        }
-        let lifetime = WorkspaceLock::acquire(&store.runtime_paths().hook_drainer_lock()).unwrap();
-        let mut counts = Vec::new();
-        Drainer::new(&store)
-            .drain(&store, &lifetime, None, None, |_| {
-                counts.push(ingress::read_cursor(store.paths())?.applied_frames);
-                Ok(false)
+    pub(super) struct InProcessApplier;
+
+    impl FrameApplier for InProcessApplier {
+        fn apply(
+            &mut self,
+            store: &Store,
+            frame: &HookIngress,
+            _claim: FrameClaim,
+            _lifetime: &WorkspaceLock,
+            _deadline: Instant,
+        ) -> anyhow::Result<HookReply> {
+            with_fixture_user_input_root(|| {
+                with_frame_env(frame, FrameAttempt::First, || {
+                    apply::process_frame(
+                        &store.for_hook_ingress(frame.event_id.clone(), frame.ts),
+                        frame,
+                        &[],
+                    )
+                })
             })
-            .unwrap();
-        assert_eq!(
-            counts,
-            (1..=6).map(Some).collect::<Vec<_>>(),
-            "applied and skipped frames each advance the count"
-        );
-        assert_eq!(
-            ingress::read_cursor(store.paths()).unwrap().applied_frames,
-            Some(0),
-            "truncation resets the count to zero"
-        );
-    }
-
-    #[test]
-    fn crash_redo_is_only_the_in_flight_frame() {
-        static CALLS: std::sync::Mutex<Vec<(Option<LogExtent>, LogExtent)>> =
-            std::sync::Mutex::new(Vec::new());
-        register_processor(|store, _, claim, _, _| {
-            let cursor = ingress::read_cursor(store.paths())?;
-            CALLS
-                .lock()
-                .unwrap()
-                .push((claim.recover_from(), cursor.log_extent_at_claim));
-            Ok(HookReply::Silent)
-        });
-        let (_dir, store, pending) = fixture(1);
-        let old = LogExtent {
-            generation: 9,
-            offset: 42,
-        };
-        {
-            let lock = WorkspaceLock::acquire(&store.paths().workspace_lock).unwrap();
-            let mut cursor = ingress::read_cursor(store.paths()).unwrap();
-            cursor.claimed = pending[0].1;
-            cursor.claimed_event_id = Some(pending[0].0.event_id.clone());
-            cursor.log_extent_at_claim = old;
-            ingress::write_cursor(store.paths(), &cursor, &lock).unwrap();
-        }
-        let lifetime = WorkspaceLock::acquire(&store.runtime_paths().hook_drainer_lock()).unwrap();
-        Drainer::new(&store)
-            .drain(&store, &lifetime, None, None, |_| Ok(false))
-            .unwrap();
-        let calls = CALLS.lock().unwrap();
-        assert_eq!(calls.len(), pending.len());
-        assert_eq!(calls[0], (Some(old), old));
-        for (recover, extent) in &calls[1..] {
-            assert_eq!(*recover, None);
-            assert_eq!(
-                *extent,
-                LogExtent {
-                    generation: 0,
-                    offset: 0
-                }
-            );
         }
     }
 
-    #[test]
-    fn other_boot_frames_drop_before_pending_or_claimed_application() {
-        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        register_processor(|_, _, _, _, _| {
-            CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            Ok(HookReply::Silent)
-        });
-        for claimed in [false, true] {
-            let (_dir, store, pending) = pending_boot_fixture(Some("other-boot"), 4);
-            let earlier_count = claimed.then_some(7);
-            if claimed {
-                let lock = WorkspaceLock::acquire(&store.paths().workspace_lock).unwrap();
-                let cursor = ingress::HookDrainCursor {
-                    claimed: pending[0].1,
-                    claimed_event_id: Some(pending[0].0.event_id.clone()),
-                    applied_frames: earlier_count,
-                    ..Default::default()
-                };
-                ingress::write_cursor(store.paths(), &cursor, &lock).unwrap();
-            }
-            let lifetime =
-                WorkspaceLock::acquire(&store.runtime_paths().hook_drainer_lock()).unwrap();
-            let mut drain = Drainer::new(&store);
-            drain.boot_id = Some("this-boot".into());
-            drain.diag = crate::diag::DiagSink::under(
-                store.paths().root.clone(),
-                store.paths().workspace_id.clone(),
-                "session",
-                None,
-            );
-            let log = drain.diag.log_path().unwrap();
-            let mut responses = 0;
-            drain
-                .drain(&store, &lifetime, None, None, |_| {
-                    let cursor = ingress::read_cursor(store.paths()).unwrap();
-                    let (frame, end) = pending.last().unwrap();
-                    assert_eq!((cursor.applied, cursor.claimed), (*end, *end));
-                    assert_eq!(cursor.applied_event_id.as_ref(), Some(&frame.event_id));
-                    assert_eq!(cursor.claimed_event_id.as_ref(), Some(&frame.event_id));
-                    assert_eq!(
-                        cursor.applied_frames,
-                        Some(earlier_count.unwrap_or(0) + pending.len() as u64),
-                        "a drop run advances the count by every frame it drops"
-                    );
-                    responses += 1;
-                    Ok(false)
-                })
-                .unwrap();
-            assert_eq!(
-                CALLS.load(std::sync::atomic::Ordering::Relaxed),
-                0,
-                "foreign frames must never invoke the processor, including recovery"
-            );
-            assert_eq!(responses, 1);
-            let records = fs::read_to_string(log)
-                .unwrap()
-                .lines()
-                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-                .collect::<Vec<_>>();
-            assert_eq!(records.len(), 1);
-            assert_eq!(
-                records[0]["event"],
-                serde_json::json!({
-                    "kind": "hook_ingress_dropped",
-                    "dropped": pending.len(),
-                    "first_ingress": pending[0].0.event_id,
-                    "last_ingress": pending.last().unwrap().0.event_id,
-                })
-            );
-        }
+    /// Apply pending frames in-process during `run` instead of spawning `rimz hooks drain` or
+    /// `rimz hooks apply` children, while still talking to an already-listening drainer socket
+    /// when one answers.
+    pub fn with_in_process_apply<T>(run: impl FnOnce() -> T) -> T {
+        with_flag(&IN_PROCESS_APPLY, run)
     }
 
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn other_boot_runs_publish_one_cursor_each_and_apply_intervening_frames() {
-        use rustix::fs::inotify;
+    pub fn handle_lifecycle_hook(
+        workspace: &ResolvedWorkspace,
+        store: &Store,
+        agent: &AgentDefinition,
+        decoded: &mut HookOutput,
+        payload: &Value,
+        ingress_owner: HookIngressOwner,
+        mux_hint: Option<MuxName>,
+    ) -> anyhow::Result<HookReply> {
+        handle_lifecycle_frame(
+            workspace,
+            &workspace.worktree_root,
+            store,
+            agent,
+            decoded,
+            payload,
+            ingress_owner,
+            mux_hint,
+            &[],
+        )
+    }
 
-        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        register_processor(|_, frame, claim, _, _| {
-            assert!(matches!(frame.boot_id.as_deref(), Some("this-boot") | None));
-            assert!(!claim.recovering);
-            CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            Ok(HookReply::Silent)
-        });
-        for boot in [Some("this-boot"), None] {
-            let (_dir, store, mut pending) = pending_boot_fixture(Some("other-boot"), 3);
-            {
-                let lock =
-                    crate::disk::lock::SharedAppendLock::acquire(&store.paths().hook_ingress_lock)
-                        .unwrap();
-                for boot in [boot, Some("other-boot"), Some("another-boot")] {
-                    let mut frame = pending[0].0.clone();
-                    frame.event_id = EventId::new();
-                    frame.boot_id = boot.map(str::to_owned);
-                    let end = ingress::append(store.paths(), &frame, &lock).unwrap();
-                    pending.push((frame, end));
-                }
-            }
-            let watch = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
-            // Interleaved source events prevent identical target events from coalescing.
-            inotify::add_watch(
-                &watch,
-                store.paths().hook_drain_cursor.parent().unwrap(),
-                inotify::WatchFlags::MOVED_FROM | inotify::WatchFlags::MOVED_TO,
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_lifecycle_frame(
+        workspace: &ResolvedWorkspace,
+        hook_cwd: &Path,
+        store: &Store,
+        agent: &AgentDefinition,
+        decoded: &mut HookOutput,
+        payload: &Value,
+        ingress_owner: HookIngressOwner,
+        mux_hint: Option<MuxName>,
+        recovered: &[EventEnvelope],
+    ) -> anyhow::Result<HookReply> {
+        with_fixture_user_input_root(|| {
+            lifecycle::handle_lifecycle_frame(
+                workspace,
+                hook_cwd,
+                store,
+                agent,
+                decoded,
+                payload,
+                ingress_owner,
+                mux_hint,
+                recovered,
             )
-            .unwrap();
-            let lifetime =
-                WorkspaceLock::acquire(&store.runtime_paths().hook_drainer_lock()).unwrap();
-            let mut drain = Drainer::new(&store);
-            drain.boot_id = Some("this-boot".into());
-            drain.diag = crate::diag::DiagSink::under(
-                store.paths().root.clone(),
-                store.paths().workspace_id.clone(),
-                "session",
-                None,
-            );
-            let log = drain.diag.log_path().unwrap();
-            let mut responses = Vec::new();
-            drain
-                .drain(&store, &lifetime, None, None, |drain| {
-                    let cursor = ingress::read_cursor(store.paths()).unwrap();
-                    assert_eq!(cursor.applied, cursor.claimed);
-                    assert_eq!(cursor.applied_event_id, cursor.claimed_event_id);
-                    assert_eq!(cursor.applied, drain.applied);
-                    assert!(
-                        fs::read_to_string(&log)
-                            .unwrap()
-                            .contains("hook_ingress_dropped")
-                    );
-                    responses.push(cursor.applied);
-                    Ok(cursor.applied == pending.last().unwrap().1)
-                })
-                .unwrap();
-            assert_eq!(responses, vec![pending[2].1, pending[3].1, pending[5].1]);
-            let mut buffer = [std::mem::MaybeUninit::uninit(); 4096];
-            let mut reader = inotify::Reader::new(&watch, &mut buffer);
-            let mut publications = 0;
-            loop {
-                match reader.next() {
-                    Ok(event) => {
-                        if event.file_name().is_some_and(|name| {
-                            name.to_bytes()
-                                == store
-                                    .paths()
-                                    .hook_drain_cursor
-                                    .file_name()
-                                    .unwrap()
-                                    .as_encoded_bytes()
-                        }) {
-                            publications += 1;
-                        }
-                    }
-                    Err(rustix::io::Errno::AGAIN) => break,
-                    Err(error) => panic!("cursor watch failed: {error}"),
-                }
-            }
-            assert_eq!(
-                publications, 4,
-                "one write per run, two for the applied frame"
-            );
-            let records = fs::read_to_string(log)
-                .unwrap()
-                .lines()
-                .map(|line| serde_json::from_str::<Value>(line).unwrap())
-                .collect::<Vec<_>>();
-            assert_eq!(records.len(), 2);
-            for (record, (first, last)) in records.iter().zip([(0, 2), (4, 5)]) {
-                assert_eq!(
-                    record["event"],
-                    serde_json::json!({
-                        "kind": "hook_ingress_dropped",
-                        "dropped": last - first + 1,
-                        "first_ingress": pending[first].0.event_id,
-                        "last_ingress": pending[last].0.event_id,
-                    })
-                );
-            }
-        }
-        assert_eq!(CALLS.load(std::sync::atomic::Ordering::Relaxed), 2);
-    }
-
-    fn pending_boot_fixture(
-        boot: Option<&str>,
-        count: usize,
-    ) -> (tempfile::TempDir, Store, Vec<(HookIngress, u64)>) {
-        let (dir, store, pending) = fixture(1);
-        let mut bytes = Vec::new();
-        let mut frames = Vec::new();
-        for (frame, _) in pending.into_iter().take(count) {
-            let mut wire = serde_json::to_value(frame).unwrap();
-            wire["boot_id"] = serde_json::json!(boot);
-            wire["ts"] = serde_json::json!(jiff::Timestamp::now());
-            let payload = serde_json::to_string(&wire).unwrap();
-            writeln!(
-                bytes,
-                "{} {:08x} {}",
-                payload.len(),
-                crc32fast::hash(payload.as_bytes()),
-                payload
-            )
-            .unwrap();
-            frames.push((serde_json::from_value(wire).unwrap(), bytes.len() as u64));
-        }
-        fs::write(&store.paths().hook_ingress_log, bytes).unwrap();
-        fs::remove_file(&store.paths().hook_drain_cursor).unwrap();
-        (dir, store, frames)
-    }
-
-    fn cursor_fsyncs(boot: Option<&str>, own_boot: Option<&str>, finish: bool) -> u64 {
-        register_processor(|_, _, _, _, _| Ok(HookReply::Silent));
-        let (_dir, store, _) = pending_boot_fixture(boot, if finish { 1 } else { 2 });
-        let lifetime = WorkspaceLock::acquire(&store.runtime_paths().hook_drainer_lock()).unwrap();
-        let mut drain = Drainer::new(&store);
-        drain.boot_id = own_boot.map(str::to_owned);
-        let before = crate::disk::atomic::testkit::fsync_count();
-        drain
-            .drain(&store, &lifetime, None, None, |_| Ok(!finish))
-            .unwrap();
-        crate::disk::atomic::testkit::fsync_count() - before
-    }
-
-    #[test]
-    fn same_boot_claim_and_applied_are_cache_class() {
-        assert_eq!(
-            cursor_fsyncs(Some("this-boot"), Some("this-boot"), false),
-            0
-        );
-    }
-
-    #[test]
-    fn unstamped_claim_and_applied_stay_durable() {
-        assert_eq!(cursor_fsyncs(None, Some("this-boot"), false), 4);
-    }
-
-    #[test]
-    fn unknown_drainer_boot_keeps_stamped_claims_durable() {
-        assert_eq!(cursor_fsyncs(Some("this-boot"), None, false), 4);
-    }
-
-    #[test]
-    fn singleton_same_boot_drain_only_syncs_the_truncation() {
-        assert_eq!(cursor_fsyncs(Some("this-boot"), Some("this-boot"), true), 1);
-    }
-
-    #[test]
-    fn receipt_never_claims_unapplied_ingress() {
-        let request = Request {
-            through: 100,
-            reply_for: None,
-            epoch: None,
-            stop: false,
-            lease: false,
-        };
-        let (_dir, store, _) = fixture(1);
-        assert_eq!(Drainer::new(&store).receipt(&request, None).applied, 0);
-    }
-
-    #[test]
-    fn handover_keeps_raw_lease_open_through_acquire_when_adoption_fails() {
-        use std::os::fd::IntoRawFd as _;
-
-        let open = |s: &UnixStream| matches!((&*s).read(&mut [0]), Err(e) if e.kind() == io::ErrorKind::WouldBlock);
-        let fail = |_| Err(io::Error::other("simulated EMFILE"));
-        let (peer, lease) = UnixStream::pair().unwrap();
-        peer.set_nonblocking(true).unwrap();
-        let ok: Result<Option<DrainerLease>, ()> = DrainerLease::handover_with(
-            Some(lease.into_raw_fd()),
-            fail,
-            || {
-                assert!(open(&peer), "raw lease closed before after_cloexec");
-                Ok(())
-            },
-            || {
-                assert!(open(&peer), "raw lease closed before acquire");
-                Ok(None)
-            },
-        );
-        assert!(ok.is_ok() && (&peer).read(&mut [0]).unwrap() == 0);
-
-        let (peer, lease) = UnixStream::pair().unwrap();
-        peer.set_nonblocking(true).unwrap();
-        let err = DrainerLease::handover_with(
-            Some(lease.into_raw_fd()),
-            fail,
-            || Err("after_cloexec"),
-            || unreachable!(),
-        );
-        assert!(err.err() == Some("after_cloexec") && (&peer).read(&mut [0]).unwrap() == 0);
+        })
     }
 }

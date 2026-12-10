@@ -742,7 +742,7 @@ fn sandbox_wrapper_holds_the_same_drainer_across_the_park_handoff() {
         .unwrap();
         let mut line = String::new();
         BufReader::new(stream).read_line(&mut line).unwrap();
-        serde_json::from_str::<rimz::harness::hook_drain::DrainReceipt>(&line).unwrap();
+        serde_json::from_str::<rimz::hook_drain::DrainReceipt>(&line).unwrap();
         pid as u32
     };
     let before = probe();

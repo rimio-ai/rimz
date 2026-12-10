@@ -2,16 +2,16 @@
 
 use super::*;
 
-use rimz::agents::peel_rimz_blocks;
-use rimz::agents::spending::session_effort::{self, SessionEffortEvent, SessionEffortRecord};
-use rimz::store::run::RunPromptOrigin;
+use crate::agents::peel_rimz_blocks;
+use crate::agents::spending::session_effort::{self, SessionEffortEvent, SessionEffortRecord};
+use crate::store::run::RunPromptOrigin;
 use std::borrow::Cow;
 
 #[cfg(test)]
 mod tests;
 
 /// Whether submitted `text` is `run`'s own prompt, RimZ blocks aside.
-pub(super) fn is_run_prompt(run: &rimz::store::run::RunRecord, text: &str) -> bool {
+pub(super) fn is_run_prompt(run: &crate::store::run::RunRecord, text: &str) -> bool {
     peel_rimz_blocks(&run.prompt).trim() == peel_rimz_blocks(text).trim()
 }
 
@@ -25,7 +25,7 @@ pub(super) fn record_native_answer(
     let Some(answers) = decoded.native_answers() else {
         return;
     };
-    let answer = rimz::transcript::answers_text(answers);
+    let answer = crate::transcript::answers_text(answers);
     if answers.is_empty() || answer.is_empty() {
         return;
     }
@@ -49,7 +49,7 @@ pub(super) fn record_native_answer(
                 .map(|ask| ask.id.clone())
         })
         .or_else(|| latest_native_ask_id(store, agent.spec().kind, agent_id.as_str()));
-    if rimz::harness::hook_drain::is_replay() && ask_id.is_none() {
+    if crate::hook_drain::is_replay() && ask_id.is_none() {
         return;
     }
     let awaiting = recorded.is_some_and(|recorded| recorded.receipt.waiting_cleared)
@@ -74,27 +74,27 @@ pub(super) fn record_native_answer(
             .or_else(|| state.as_ref().and_then(|state| state.checkout.as_deref()))
             .or(Some(worktree_path.as_ref())),
     );
-    let mut entry = rimz::transcript::TranscriptEntry::new(
+    let mut entry = crate::transcript::TranscriptEntry::new(
         jiff::Timestamp::now(),
         agent.spec().kind_id(),
         agent_id.clone(),
-        rimz::transcript::TranscriptKind::Answer,
+        crate::transcript::TranscriptKind::Answer,
         answer,
     );
     entry.channel = channel;
     let from = if ask_id
         .as_ref()
-        .is_some_and(|id| rimz::store::auto_approve::is_sent(store.paths(), id))
+        .is_some_and(|id| crate::store::auto_approve::is_sent(store.paths(), id))
     {
-        rimz::transcript::HARNESS_FROM
+        crate::transcript::HARNESS_FROM
     } else {
-        rimz::transcript::HUMAN_FROM
+        crate::transcript::HUMAN_FROM
     };
     entry.from = Some(from.to_owned());
     entry.answers = answers.to_vec();
     entry.id = ask_id;
     stamp_parent(&mut entry, state.as_ref());
-    if let Err(err) = rimz::transcript::append_answer_if_missing(store.paths(), &entry) {
+    if let Err(err) = crate::transcript::append_answer_if_missing(store.paths(), &entry) {
         warn!(
             agent = agent.spec().kind,
             event = %decoded.event_name(),
@@ -114,10 +114,10 @@ fn latest_open_native_ask(
     store: &Store,
     kind: &str,
     agent_id: &str,
-) -> Option<rimz::transcript::TranscriptEntry> {
-    let kind = rimz::ids::AgentKind::new_unchecked(kind);
-    let agent_id = rimz::ids::AgentSessionId::from(agent_id);
-    rimz::transcript::latest_open_ask(store.paths(), &kind, &agent_id)
+) -> Option<crate::transcript::TranscriptEntry> {
+    let kind = crate::ids::AgentKind::new_unchecked(kind);
+    let agent_id = crate::ids::AgentSessionId::from(agent_id);
+    crate::transcript::latest_open_ask(store.paths(), &kind, &agent_id)
         .ok()
         .flatten()
 }
@@ -126,14 +126,14 @@ pub(super) fn latest_native_ask_id(
     store: &Store,
     kind: &str,
     agent_id: &str,
-) -> Option<rimz::ids::AskId> {
-    rimz::transcript::read_since(store.paths(), rimz::transcript::recent_floor())
+) -> Option<crate::ids::AskId> {
+    crate::transcript::read_since(store.paths(), crate::transcript::recent_floor())
         .ok()?
         .entries
         .into_iter()
         .rev()
         .find(|entry| {
-            entry.entry == rimz::transcript::TranscriptKind::Ask
+            entry.entry == crate::transcript::TranscriptKind::Ask
                 && entry.kind == kind
                 && entry.agent_id == agent_id
         })
@@ -142,9 +142,9 @@ pub(super) fn latest_native_ask_id(
 
 pub(super) struct ConversationInput<'a> {
     pub(super) assistant_message: Option<&'a str>,
-    pub(super) questions: &'a [rimz::transcript::AskQuestion],
-    pub(super) sections: &'a [rimz::store::message::PromptSection<'a>],
-    pub(super) run_id: Option<&'a rimz::RunId>,
+    pub(super) questions: &'a [crate::transcript::AskQuestion],
+    pub(super) sections: &'a [crate::store::message::PromptSection<'a>],
+    pub(super) run_id: Option<&'a crate::RunId>,
     pub(super) mid_turn: bool,
 }
 
@@ -154,7 +154,7 @@ pub(super) fn record_conversation(
     agent: &AgentDefinition,
     recorded: &RecordedLifecycle,
     input: ConversationInput<'_>,
-) -> rimz::transcript::Result<()> {
+) -> crate::transcript::Result<()> {
     let ConversationInput {
         assistant_message,
         questions,
@@ -177,7 +177,7 @@ pub(super) fn record_conversation(
     let senders = sections
         .iter()
         .filter_map(|section| match &section.record?.sender {
-            rimz::store::message::MessageSender::Agent {
+            crate::store::message::MessageSender::Agent {
                 kind,
                 agent_id: Some(id),
                 ..
@@ -186,16 +186,16 @@ pub(super) fn record_conversation(
         });
     let launcher = if run_id.is_some()
         && sections.iter().any(|section| {
-            section.origin == rimz::transcript::SectionOrigin::Human && section.record.is_none()
+            section.origin == crate::transcript::SectionOrigin::Human && section.record.is_none()
         }) {
-        state.and_then(rimz::agents::AgentState::launcher)
+        state.and_then(crate::agents::AgentState::launcher)
     } else {
         None
     };
     let sender_rows = snapshot
         .as_ref()
         .map(|snapshot| {
-            store.rows_with_live_context(rimz::address::launch_rows(
+            store.rows_with_live_context(crate::address::launch_rows(
                 snapshot.agents.iter(),
                 senders.chain(launcher),
             ))
@@ -212,7 +212,7 @@ pub(super) fn record_conversation(
             .or(observation.worktree_path.as_deref()),
     );
     let entry_base = |entry, text: String| {
-        let mut entry = rimz::transcript::TranscriptEntry::new(
+        let mut entry = crate::transcript::TranscriptEntry::new(
             jiff::Timestamp::now(),
             kind.clone(),
             agent_id.clone(),
@@ -233,42 +233,41 @@ pub(super) fn record_conversation(
         for question in edit
             .queued
             .iter()
-            .filter(|_| !rimz::harness::hook_drain::is_replay())
+            .filter(|_| !crate::hook_drain::is_replay())
         {
-            let mut entry = entry_base(rimz::transcript::TranscriptKind::Ask, String::new());
+            let mut entry = entry_base(crate::transcript::TranscriptKind::Ask, String::new());
             entry.id = question.ask_id.clone();
             entry.questions = vec![question.question.clone()];
-            rimz::transcript::append(store.paths(), &entry)?;
+            crate::transcript::append(store.paths(), &entry)?;
         }
         for answer in &edit.answered {
             let Some(id) = &answer.ask_id else { continue };
             let mut entry = entry_base(
-                rimz::transcript::TranscriptKind::Answer,
+                crate::transcript::TranscriptKind::Answer,
                 answer.answer.clone(),
             );
             entry.id = Some(id.clone());
-            let from = if rimz::store::auto_approve::is_sent(store.paths(), id) {
-                rimz::transcript::HARNESS_FROM
+            let from = if crate::store::auto_approve::is_sent(store.paths(), id) {
+                crate::transcript::HARNESS_FROM
             } else {
-                rimz::transcript::HUMAN_FROM
+                crate::transcript::HUMAN_FROM
             };
             entry.from = Some(from.to_owned());
-            entry.answers = vec![rimz::transcript::AskAnswer {
+            entry.answers = vec![crate::transcript::AskAnswer {
                 question: None,
                 chosen: vec![answer.answer.clone()],
                 note: None,
             }];
-            rimz::transcript::append_answer_if_missing(store.paths(), &entry)?;
+            crate::transcript::append_answer_if_missing(store.paths(), &entry)?;
         }
     }
     if observation.parent_agent_id.is_some() {
         return Ok(());
     }
-    let mut existing = if rimz::harness::hook_drain::frame_attempt()
-        != rimz::harness::hook_drain::FrameAttempt::First
+    let mut existing = if crate::hook_drain::frame_attempt()
+        != crate::hook_drain::FrameAttempt::First
     {
-        rimz::transcript::read_since(store.paths(), rimz::harness::hook_drain::frame_timestamp())?
-            .entries
+        crate::transcript::read_since(store.paths(), crate::hook_drain::frame_timestamp())?.entries
     } else {
         Vec::new()
     };
@@ -283,11 +282,11 @@ pub(super) fn record_conversation(
             return true;
         };
         let queue_entry = match entry.entry {
-            rimz::transcript::TranscriptKind::Ask => edit
+            crate::transcript::TranscriptKind::Ask => edit
                 .queued
                 .iter()
                 .any(|question| question.ask_id.as_ref() == Some(id)),
-            rimz::transcript::TranscriptKind::Answer => edit
+            crate::transcript::TranscriptKind::Answer => edit
                 .answered
                 .iter()
                 .any(|answer| answer.ask_id.as_ref() == Some(id)),
@@ -299,7 +298,7 @@ pub(super) fn record_conversation(
     for entry in &existing {
         *recorded_counts.entry(entry.entry).or_insert(0usize) += 1;
     }
-    let mut already_recorded = |entry: &rimz::transcript::TranscriptEntry| {
+    let mut already_recorded = |entry: &crate::transcript::TranscriptEntry| {
         let Some(count) = recorded_counts.get_mut(&entry.entry) else {
             return false;
         };
@@ -326,7 +325,7 @@ pub(super) fn record_conversation(
                     existing
                         .iter()
                         .find(|entry| {
-                            entry.entry == rimz::transcript::TranscriptKind::Answer
+                            entry.entry == crate::transcript::TranscriptKind::Answer
                                 && entry.ingress.as_ref() == store.hook_ingress_id()
                         })
                         .and_then(|entry| entry.id.clone())
@@ -334,14 +333,14 @@ pub(super) fn record_conversation(
             // One read per turn, and none when no section needs it.
             let mut run = None;
             for section in sections {
-                use rimz::transcript::SectionOrigin;
+                use crate::transcript::SectionOrigin;
                 let mut origin = Cow::Borrowed(&section.origin);
                 let mut sender = match section.record.map(|message| &message.sender) {
-                    Some(rimz::store::message::MessageSender::Agent {
+                    Some(crate::store::message::MessageSender::Agent {
                         kind,
                         agent_id: Some(id),
                         ..
-                    }) => rimz::address::launch_row(
+                    }) => crate::address::launch_row(
                         sender_rows.iter().map(|row| row.as_ref()),
                         kind,
                         id,
@@ -352,7 +351,7 @@ pub(super) fn record_conversation(
                     && section.record.is_none()
                     && let Some(run) = run
                         .get_or_insert_with(|| {
-                            run_id.and_then(|id| rimz::harness::run::load(store.paths(), id).ok())
+                            run_id.and_then(|id| crate::harness::run::load(store.paths(), id).ok())
                         })
                         .as_ref()
                     && is_run_prompt(run, &section.text)
@@ -361,7 +360,7 @@ pub(super) fn record_conversation(
                         RunPromptOrigin::Parent => {
                             sender = state.and_then(|state| {
                                 let (kind, id) = state.launcher()?;
-                                rimz::address::launch_row(
+                                crate::address::launch_row(
                                     sender_rows.iter().map(|row| row.as_ref()),
                                     kind,
                                     id,
@@ -403,13 +402,13 @@ pub(super) fn record_conversation(
                     && section.record.is_none()
                     && let Some(ask_id) = open_ask_id
                         .take()
-                        .filter(|id| !rimz::store::auto_approve::is_sent(store.paths(), id))
+                        .filter(|id| !crate::store::auto_approve::is_sent(store.paths(), id))
                 {
                     let fallback = entry.clone();
-                    entry.entry = rimz::transcript::TranscriptKind::Answer;
+                    entry.entry = crate::transcript::TranscriptKind::Answer;
                     entry.id = Some(ask_id);
-                    entry.from = Some(rimz::transcript::HUMAN_FROM.to_owned());
-                    entry.answers = vec![rimz::transcript::AskAnswer {
+                    entry.from = Some(crate::transcript::HUMAN_FROM.to_owned());
+                    entry.answers = vec![crate::transcript::AskAnswer {
                         question: None,
                         chosen: vec![entry.text.clone()],
                         note: None,
@@ -429,12 +428,12 @@ pub(super) fn record_conversation(
                 }
                 let entry = append_turn_entry(store.paths(), &entry, fallback_prompt.as_ref())?;
                 let event = match entry.entry {
-                    rimz::transcript::TranscriptKind::Prompt
-                        if entry.origin() == rimz::transcript::EntryOrigin::Human =>
+                    crate::transcript::TranscriptKind::Prompt
+                        if entry.origin() == crate::transcript::EntryOrigin::Human =>
                     {
                         SessionEffortEvent::FromUser
                     }
-                    rimz::transcript::TranscriptKind::Message => SessionEffortEvent::FromAgent {
+                    crate::transcript::TranscriptKind::Message => SessionEffortEvent::FromAgent {
                         sender_kind: sender.map(|sender| sender.kind.clone()),
                         sender_session: sender.map(|sender| sender.agent_id.clone()),
                     },
@@ -459,11 +458,11 @@ pub(super) fn record_conversation(
             return Ok(());
         }
         LifecycleSignal::TurnEnded { .. } if !message.is_empty() => entry_base(
-            rimz::transcript::TranscriptKind::Assistant,
+            crate::transcript::TranscriptKind::Assistant,
             message.to_owned(),
         ),
         LifecycleSignal::AwaitingInput { ask_id, .. } if !questions.is_empty() => {
-            let mut entry = entry_base(rimz::transcript::TranscriptKind::Ask, message.to_owned());
+            let mut entry = entry_base(crate::transcript::TranscriptKind::Ask, message.to_owned());
             entry.id = ask_id.clone();
             entry.questions = questions.to_vec();
             entry
@@ -474,19 +473,19 @@ pub(super) fn record_conversation(
         return Ok(());
     }
     entry.reply_to = turn_opened_by(store, agent, &agent_id);
-    rimz::transcript::append(store.paths(), &entry)?;
+    crate::transcript::append(store.paths(), &entry)?;
     Ok(())
 }
 
 fn launched_parent_handle(
-    snapshot: &rimz::store::snapshot::SidebarSnapshot,
-    child: &rimz::agents::AgentState,
-    child_channel: Option<&rimz::ids::LaneName>,
-    parent: Option<&rimz::agents::AgentState>,
+    snapshot: &crate::store::snapshot::SidebarSnapshot,
+    child: &crate::agents::AgentState,
+    child_channel: Option<&crate::ids::LaneName>,
+    parent: Option<&crate::agents::AgentState>,
 ) -> Option<String> {
     let (kind, _) = child.launcher()?;
     let sender = match parent {
-        Some(parent) => rimz::store::message::MessageSender::Agent {
+        Some(parent) => crate::store::message::MessageSender::Agent {
             agent_id: None,
             kind: parent.kind.clone(),
             name: parent.name.clone(),
@@ -494,7 +493,7 @@ fn launched_parent_handle(
             role: parent.role.clone(),
             channel: parent.lane_name(),
         },
-        None => rimz::store::message::MessageSender::Agent {
+        None => crate::store::message::MessageSender::Agent {
             agent_id: None,
             kind: kind.clone(),
             name: None,
@@ -503,33 +502,33 @@ fn launched_parent_handle(
             channel: None,
         },
     };
-    let peers = rimz::address::addressable_agents(snapshot);
-    rimz::address::agent_sender_handle(&sender, &peers, child_channel)
+    let peers = crate::address::addressable_agents(snapshot);
+    crate::address::agent_sender_handle(&sender, &peers, child_channel)
 }
 
 fn append_turn_entry<'a>(
-    paths: &rimz::StatePaths,
-    entry: &'a rimz::transcript::TranscriptEntry,
-    fallback_prompt: Option<&'a rimz::transcript::TranscriptEntry>,
-) -> rimz::transcript::Result<&'a rimz::transcript::TranscriptEntry> {
+    paths: &crate::StatePaths,
+    entry: &'a crate::transcript::TranscriptEntry,
+    fallback_prompt: Option<&'a crate::transcript::TranscriptEntry>,
+) -> crate::transcript::Result<&'a crate::transcript::TranscriptEntry> {
     let Some(fallback_prompt) = fallback_prompt else {
-        rimz::transcript::append(paths, entry)?;
+        crate::transcript::append(paths, entry)?;
         return Ok(entry);
     };
-    if rimz::transcript::append_answer_if_missing(paths, entry)? {
+    if crate::transcript::append_answer_if_missing(paths, entry)? {
         return Ok(entry);
     }
-    rimz::transcript::append(paths, fallback_prompt)?;
+    crate::transcript::append(paths, fallback_prompt)?;
     Ok(fallback_prompt)
 }
 
 fn replace_turn_opened_by(
     store: &Store,
     agent: &AgentDefinition,
-    agent_id: &rimz::ids::AgentSessionId,
-    message_ids: Vec<rimz::ids::MessageId>,
+    agent_id: &crate::ids::AgentSessionId,
+    message_ids: Vec<crate::ids::MessageId>,
 ) {
-    if let Err(err) = rimz::store::agent_context::merge_turn_opened_by(
+    if let Err(err) = crate::store::agent_context::merge_turn_opened_by(
         store.runtime_paths(),
         agent.spec().kind,
         agent_id.as_str(),
@@ -547,9 +546,9 @@ fn replace_turn_opened_by(
 fn turn_opened_by(
     store: &Store,
     agent: &AgentDefinition,
-    agent_id: &rimz::ids::AgentSessionId,
-) -> Vec<rimz::ids::MessageId> {
-    rimz::store::agent_context::read_one(
+    agent_id: &crate::ids::AgentSessionId,
+) -> Vec<crate::ids::MessageId> {
+    crate::store::agent_context::read_one(
         store.runtime_paths(),
         agent.spec().kind,
         agent_id.as_str(),
@@ -564,7 +563,7 @@ pub(super) fn merge_turn_error_marker_and_transcript(
     agent: &AgentDefinition,
     event_name: &str,
     context_agent_id: &str,
-    marker: &rimz::agents::AgentTurnError,
+    marker: &crate::agents::AgentTurnError,
 ) -> bool {
     let updated =
         merge_turn_error_marker(store, agent, event_name, context_agent_id, marker.clone());
@@ -587,16 +586,16 @@ pub(super) fn record_turn_error_entry(
     agent: &AgentDefinition,
     event_name: &str,
     context_agent_id: &str,
-    marker: &rimz::agents::AgentTurnError,
+    marker: &crate::agents::AgentTurnError,
 ) {
-    if rimz::harness::hook_drain::is_replay() {
+    if crate::hook_drain::is_replay() {
         return;
     }
-    let mut entry = rimz::transcript::TranscriptEntry::new(
+    let mut entry = crate::transcript::TranscriptEntry::new(
         marker.at,
         agent.spec().kind_id(),
-        rimz::ids::AgentSessionId::from(context_agent_id),
-        rimz::transcript::TranscriptKind::Error,
+        crate::ids::AgentSessionId::from(context_agent_id),
+        crate::transcript::TranscriptKind::Error,
         marker
             .label
             .clone()
@@ -605,7 +604,7 @@ pub(super) fn record_turn_error_entry(
     let state = agent_state(store, agent, &entry.agent_id);
     entry.channel = entry_lane_name(workspace, state.as_ref(), None);
     stamp_parent(&mut entry, state.as_ref());
-    if let Err(err) = rimz::transcript::append(store.paths(), &entry) {
+    if let Err(err) = crate::transcript::append(store.paths(), &entry) {
         warn!(
             agent = agent.spec().kind,
             event = %event_name,
@@ -620,34 +619,34 @@ pub(super) fn record_turn_error_entry(
 /// row stored without one, and the checkout's own lane when there is no row.
 pub(super) fn entry_lane_name(
     workspace: &ResolvedWorkspace,
-    state: Option<&rimz::agents::AgentState>,
+    state: Option<&crate::agents::AgentState>,
     checkout: Option<&str>,
-) -> Option<rimz::ids::LaneName> {
+) -> Option<crate::ids::LaneName> {
     if let Some(state) = state {
         return state.lane_name();
     }
     let dir = checkout.map_or(workspace.worktree_root.as_path(), std::path::Path::new);
-    Some(rimz::worktree::own_lane(&workspace.project_root, dir).routing_name())
+    Some(crate::worktree::own_lane(&workspace.project_root, dir).routing_name())
 }
 
 pub(super) fn agent_state(
     store: &Store,
     agent: &AgentDefinition,
-    agent_id: &rimz::ids::AgentSessionId,
-) -> Option<rimz::agents::AgentState> {
+    agent_id: &crate::ids::AgentSessionId,
+) -> Option<crate::agents::AgentState> {
     store
         .agent_with_context(
             &agent.spec().kind_id(),
             agent_id,
-            rimz::RuntimeScope::Runtime,
+            crate::RuntimeScope::Runtime,
         )
         .ok()
         .flatten()
 }
 
 fn stamp_parent(
-    entry: &mut rimz::transcript::TranscriptEntry,
-    state: Option<&rimz::agents::AgentState>,
+    entry: &mut crate::transcript::TranscriptEntry,
+    state: Option<&crate::agents::AgentState>,
 ) {
     let Some(state) = state.filter(|state| state.is_launched_child()) else {
         return;
@@ -661,12 +660,12 @@ pub(super) fn merge_turn_error_marker(
     agent: &AgentDefinition,
     event_name: &str,
     context_agent_id: &str,
-    marker: rimz::agents::AgentTurnError,
+    marker: crate::agents::AgentTurnError,
 ) -> bool {
     let kind = agent.spec().kind;
     let class = marker.class;
     let label = marker.label.clone();
-    match rimz::store::agent_context::merge_turn_error(
+    match crate::store::agent_context::merge_turn_error(
         store.runtime_paths(),
         kind,
         context_agent_id,

@@ -1126,16 +1126,15 @@ fn late_request_claims_a_cached_reply_once() {
     let (frame, through) = append_frame(&env, frame);
     let mut drainer = drain_command(&env).spawn().unwrap();
     let _lease = drainer_connection(&store, Some(&mut drainer));
-    rimz::harness::hook_drain::drain_through(&store, through, None, Duration::from_secs(5))
-        .unwrap();
-    let receipt = rimz::harness::hook_drain::drain_through(
+    rimz::hook_drain::drain_through(&store, through, None, Duration::from_secs(5)).unwrap();
+    let receipt = rimz::hook_drain::drain_through(
         &store,
         through,
         Some(frame.event_id.clone()),
         Duration::from_secs(2),
     )
     .unwrap();
-    let second = rimz::harness::hook_drain::drain_through(
+    let second = rimz::hook_drain::drain_through(
         &store,
         through,
         Some(frame.event_id),
@@ -1164,8 +1163,7 @@ fn truncated_ingress_receipts_do_not_reuse_the_old_offset() {
     let mut drainer = drain_command(&env).spawn().unwrap();
     let _lease = drainer_connection(&store, Some(&mut drainer));
     let old =
-        rimz::harness::hook_drain::drain_through(&store, through, None, Duration::from_secs(5))
-            .unwrap();
+        rimz::hook_drain::drain_through(&store, through, None, Duration::from_secs(5)).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while std::fs::metadata(&store.paths().hook_ingress_log)
         .unwrap()
@@ -1686,7 +1684,7 @@ fn drainer_lease_waits_for_a_late_socket() {
         (listener, stream, received, request)
     });
     let started = Instant::now();
-    let lease = rimz::harness::hook_drain::DrainerLease::acquire(&store, Duration::from_secs(5));
+    let lease = rimz::hook_drain::DrainerLease::acquire(&store, Duration::from_secs(5));
     let (_listener, _stream, received, request) = binder.join().unwrap();
     assert_eq!(
         request["lease"], true,
@@ -1721,13 +1719,9 @@ fn drainer_lease_requires_an_answer_before_its_deadline() {
             std::thread::spawn(move || listener.accept().unwrap())
         });
         let started = Instant::now();
-        let lease =
-            rimz::harness::hook_drain::DrainerLease::acquire(&store, Duration::from_millis(200));
+        let lease = rimz::hook_drain::DrainerLease::acquire(&store, Duration::from_millis(200));
         let _connection = server.map(|server| server.join().unwrap());
-        let failed = matches!(
-            lease,
-            Err(rimz::harness::hook_drain::HookDrainErr::NoReceipt { .. })
-        );
+        let failed = matches!(lease, Err(rimz::hook_drain::HookDrainErr::NoReceipt { .. }));
         unanswered.push((accept, failed, started.elapsed()));
     }
     assert!(
@@ -1796,7 +1790,7 @@ fn drainer_lease_rejects_an_exiting_drainers_backlog() {
     let acquiring = store.clone();
     let worker = std::thread::spawn(move || {
         answers
-            .send(rimz::harness::hook_drain::DrainerLease::acquire(
+            .send(rimz::hook_drain::DrainerLease::acquire(
                 &acquiring,
                 Duration::from_secs(30),
             ))
@@ -1842,7 +1836,7 @@ fn drainer_lease_respawns_after_the_spawn_lock_is_released() {
     let acquiring = store.clone();
     let worker = std::thread::spawn(move || {
         started.send(()).unwrap();
-        rimz::harness::hook_drain::DrainerLease::acquire(&acquiring, Duration::from_secs(5))
+        rimz::hook_drain::DrainerLease::acquire(&acquiring, Duration::from_secs(5))
     });
     running.recv().unwrap();
     std::thread::sleep(Duration::from_millis(500));
@@ -2057,10 +2051,9 @@ fn reset_stops_a_leased_drainer_and_allows_a_successor() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     let _successor =
-        rimz::harness::hook_drain::DrainerLease::acquire(&store, Duration::from_secs(30)).unwrap();
+        rimz::hook_drain::DrainerLease::acquire(&store, Duration::from_secs(30)).unwrap();
     let (frame, through) = append_stop(&env);
-    rimz::harness::hook_drain::drain_through(&store, through, None, Duration::from_secs(5))
-        .unwrap();
+    rimz::hook_drain::drain_through(&store, through, None, Duration::from_secs(5)).unwrap();
     assert!(!derived(&env, &frame.event_id).is_empty());
 }
 
@@ -3510,9 +3503,8 @@ fn leased_drainer_does_not_retain_unrequested_replies() {
         frame.payload =
             json!({"conversationId": "unrequested-reply", "invocationNum": 0}).to_string();
         let (frame, end) = append_frame(&env, frame);
-        rimz::harness::hook_drain::drain_through(&store, end, None, Duration::from_secs(30))
-            .unwrap();
-        let receipt = rimz::harness::hook_drain::drain_through(
+        rimz::hook_drain::drain_through(&store, end, None, Duration::from_secs(30)).unwrap();
+        let receipt = rimz::hook_drain::drain_through(
             &store,
             end,
             Some(frame.event_id),

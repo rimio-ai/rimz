@@ -1277,7 +1277,7 @@ pub struct LocalSessionObservation {
 }
 
 /// A detached `rimz` helper an adapter requests after a lifecycle event lands
-/// — just the argv. [`crate::harness::hook_drain::spawn_refresh_detached`]
+/// — just the argv. `hook_drain::spawn_refresh_detached`
 /// owns the spawn discipline (fresh, fully-nulled stdio; fire-and-forget), so
 /// adapters stay pure mappers.
 pub struct RefreshSpawn {

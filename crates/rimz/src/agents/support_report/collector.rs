@@ -288,9 +288,9 @@ pub(super) fn replay_sample_with_prices_json(
                             )?;
                             continue;
                         }
-                        // The rest of this arm follows CLI hook ingress step for step
+                        // The rest of this arm follows hook lifecycle handling step for step
                         // (`handle_lifecycle_frame` and `manage_agent_context` under
-                        // `cli/hooks/lifecycle/`). Replay appends envelopes without the store's
+                        // `hook_drain/lifecycle/`). Replay appends envelopes without the store's
                         // hook receipt, so the receipt-gated paths are not mirrored: cache-ping
                         // edges, the side-conversation host touch, and stale or superseded reports.
                         let event_name = decoded.event_name().to_owned();

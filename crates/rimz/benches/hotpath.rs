@@ -114,7 +114,7 @@ mod latency {
 
     use rimz::agents::{AgentContext, AgentLifecycleObservation, LifecycleSignal};
     use rimz::disk::lock::{SharedAppendLock, WorkspaceLock};
-    use rimz::harness::hook_drain::{Connection, DrainReceipt, HookDrainErr};
+    use rimz::hook_drain::{Connection, DrainReceipt, HookDrainErr};
     use rimz::ids::{AgentKind, EventId, MuxName, PaneId};
     use rimz::store::event::{EventEnvelope, EventKind};
     use rimz::store::{agent_context, event_log, ingress};
@@ -1800,7 +1800,7 @@ fn hook_stop_budget(bencher: Bencher) {
     // Cleanup also includes the unmeasured warm-up; serial apply on the
     // live-sized copy can outlast the CLI's 30-second wait.
     let drain_start = Instant::now();
-    rimz::harness::hook_drain::drain_through(&store, 0, None, Duration::from_secs(120)).unwrap();
+    rimz::hook_drain::drain_through(&store, 0, None, Duration::from_secs(120)).unwrap();
     println!("{room} after-return drain: {:?}", drain_start.elapsed());
     drainer.kill().unwrap();
     drainer.wait().unwrap();

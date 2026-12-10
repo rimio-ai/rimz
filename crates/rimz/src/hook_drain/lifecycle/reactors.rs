@@ -2,17 +2,17 @@
 
 use super::*;
 
-const DELIVERY_FILTER: rimz::agents::SignalSet =
-    rimz::agents::DELIVERY_CHECKPOINT.union(rimz::agents::CONDITION_CHECKPOINT);
-const RUN_WAKE_FILTER: rimz::agents::SignalSet = rimz::agents::SignalSet::TURN_ENDED
-    .union(rimz::agents::SignalSet::TURN_INTERRUPTED)
-    .union(rimz::agents::SignalSet::ENDED);
-const ARCHIVE_FILTER: rimz::agents::SignalSet = rimz::agents::SignalSet::ENDED;
-const MOLT_CLOSE_FILTER: rimz::agents::SignalSet = rimz::agents::SignalSet::TURN_ENDED;
+const DELIVERY_FILTER: crate::agents::SignalSet =
+    crate::agents::DELIVERY_CHECKPOINT.union(crate::agents::CONDITION_CHECKPOINT);
+const RUN_WAKE_FILTER: crate::agents::SignalSet = crate::agents::SignalSet::TURN_ENDED
+    .union(crate::agents::SignalSet::TURN_INTERRUPTED)
+    .union(crate::agents::SignalSet::ENDED);
+const ARCHIVE_FILTER: crate::agents::SignalSet = crate::agents::SignalSet::ENDED;
+const MOLT_CLOSE_FILTER: crate::agents::SignalSet = crate::agents::SignalSet::TURN_ENDED;
 
 struct Reactor {
-    filter: rimz::agents::SignalSet,
-    run: fn(&ReactorCtx<'_>, &rimz::agents::LifecycleEvent),
+    filter: crate::agents::SignalSet,
+    run: fn(&ReactorCtx<'_>, &crate::agents::LifecycleEvent),
 }
 
 static REACTORS: &[Reactor] = &[
@@ -37,15 +37,15 @@ static REACTORS: &[Reactor] = &[
 pub(super) struct ReactorCtx<'a> {
     pub(super) workspace: &'a ResolvedWorkspace,
     pub(super) store: &'a Store,
-    pub(super) primary_event_id: Option<&'a rimz::ids::EventId>,
-    pub(super) run_completion: Option<&'a rimz::store::run::RunRecord>,
+    pub(super) primary_event_id: Option<&'a crate::ids::EventId>,
+    pub(super) run_completion: Option<&'a crate::store::run::RunRecord>,
     /// The events' row is a replaced session of its agent.
     pub(super) replaced: bool,
     /// The observation's launch, which the events do not carry.
-    pub(super) launch: Option<&'a rimz::ids::AgentSessionId>,
+    pub(super) launch: Option<&'a crate::ids::AgentSessionId>,
 }
 
-pub(super) fn dispatch(ctx: &ReactorCtx<'_>, events: &[rimz::agents::LifecycleEvent]) {
+pub(super) fn dispatch(ctx: &ReactorCtx<'_>, events: &[crate::agents::LifecycleEvent]) {
     for event in events {
         for reactor in REACTORS {
             if reactor.filter.contains(&event.signal) {
@@ -55,11 +55,11 @@ pub(super) fn dispatch(ctx: &ReactorCtx<'_>, events: &[rimz::agents::LifecycleEv
     }
 }
 
-fn queued_delivery(ctx: &ReactorCtx<'_>, event: &rimz::agents::LifecycleEvent) {
+fn queued_delivery(ctx: &ReactorCtx<'_>, event: &crate::agents::LifecycleEvent) {
     if ctx.replaced {
         return;
     }
-    rimz::harness::hibernate::clear_unload_wake_pending_for_agent(
+    crate::harness::hibernate::clear_unload_wake_pending_for_agent(
         ctx.store.runtime_paths(),
         &event.kind,
         &event.agent_id,
@@ -68,20 +68,20 @@ fn queued_delivery(ctx: &ReactorCtx<'_>, event: &rimz::agents::LifecycleEvent) {
     spawn_queue_delivery_if_checkpoint(ctx.workspace, ctx.store, event, ctx.launch);
 }
 
-fn run_wake(ctx: &ReactorCtx<'_>, event: &rimz::agents::LifecycleEvent) {
+fn run_wake(ctx: &ReactorCtx<'_>, event: &crate::agents::LifecycleEvent) {
     if ctx.primary_event_id != Some(&event.event_id) {
         return;
     }
     let Some(record) = ctx.run_completion else {
         return;
     };
-    rimz::store::run::wake_run(ctx.store.runtime_paths(), record);
+    crate::store::run::wake_run(ctx.store.runtime_paths(), record);
     if record.peer.is_some()
         && let Ok(rows) = ctx.store.audit_rows()
         && let Some(peer) = rows.find(&event.kind, &event.agent_id)
-        && let Some((_, launcher)) = rimz::harness::fleet::report_recipient(peer)
+        && let Some((_, launcher)) = crate::harness::fleet::report_recipient(peer)
     {
-        rimz::harness::orphan_sweep::spawn_digest_helper(
+        crate::harness::orphan_sweep::spawn_digest_helper(
             ctx.store.runtime_paths(),
             launcher.clone(),
         );
@@ -91,11 +91,11 @@ fn run_wake(ctx: &ReactorCtx<'_>, event: &rimz::agents::LifecycleEvent) {
 /// An end archives the queue's debt to the agent only once the agent has
 /// ended; a replaced session's end, or one whose agent lives on, archives
 /// nothing.
-fn archive_ended(ctx: &ReactorCtx<'_>, event: &rimz::agents::LifecycleEvent) {
+fn archive_ended(ctx: &ReactorCtx<'_>, event: &crate::agents::LifecycleEvent) {
     if ctx.replaced {
         return;
     }
-    if let Err(err) = rimz::message::deliver::archive_for_ended_agent(
+    if let Err(err) = crate::message::deliver::archive_for_ended_agent(
         ctx.store,
         &ctx.workspace.session_name,
         &event.kind,
@@ -112,16 +112,16 @@ fn archive_ended(ctx: &ReactorCtx<'_>, event: &rimz::agents::LifecycleEvent) {
 }
 
 /// A turn end of a session a molt replaced hands its booked close to the helper.
-fn molt_close(ctx: &ReactorCtx<'_>, event: &rimz::agents::LifecycleEvent) {
+fn molt_close(ctx: &ReactorCtx<'_>, event: &crate::agents::LifecycleEvent) {
     if ctx.replaced {
-        rimz::launcher::molt::close_after_turn(ctx.store, &event.kind, &event.agent_id);
+        crate::launcher::molt::close_after_turn(ctx.store, &event.kind, &event.agent_id);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rimz::agents::ToolEffect;
+    use crate::agents::ToolEffect;
 
     fn signals() -> Vec<LifecycleSignal> {
         vec![
@@ -143,7 +143,7 @@ mod tests {
             },
             LifecycleSignal::AwaitingInput {
                 extra_questions: 0,
-                kind: rimz::agents::AskKind::Question,
+                kind: crate::agents::AskKind::Question,
                 ask_id: None,
                 detail: None,
                 native_key: None,
@@ -163,7 +163,7 @@ mod tests {
     #[test]
     fn reactor_filters_declare_their_complete_trigger_tables() {
         let signals = signals();
-        let matching = |filter: rimz::agents::SignalSet| {
+        let matching = |filter: crate::agents::SignalSet| {
             signals
                 .iter()
                 .filter(|signal| filter.contains(signal))

@@ -2757,7 +2757,6 @@ mod runs {
                     .unwrap();
             rimz::store::ingress::append(store.paths(), &frame, &lock).unwrap();
         }
-        crate::cli::hooks::register_test_drainer();
         let context = RunExecContext {
             run_id: run.run_id.clone(),
             store,
@@ -2799,7 +2798,15 @@ mod runs {
                     let _ = stream.write_all(b"{\"applied\":0,\"reply\":null}\n");
                 });
             }
-            fail_run_if_child_exited_first(&context, &globals, RUN_EXIT_TERMINAL_GRACE, None, None);
+            rimz::hook_drain::testkit::with_in_process_apply(|| {
+                fail_run_if_child_exited_first(
+                    &context,
+                    &globals,
+                    RUN_EXIT_TERMINAL_GRACE,
+                    None,
+                    None,
+                );
+            });
             let completed =
                 rimz::harness::run::load(context.store.paths(), &context.run_id).unwrap();
             assert_eq!(

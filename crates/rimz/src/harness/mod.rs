@@ -19,7 +19,6 @@ pub(crate) mod duration;
 pub mod fleet;
 pub mod hibernate;
 pub mod home_write;
-pub mod hook_drain;
 pub mod idle_compact;
 pub mod idle_stop;
 pub mod lanes;

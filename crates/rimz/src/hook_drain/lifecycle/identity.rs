@@ -2,8 +2,8 @@
 
 use super::*;
 
-pub(super) fn env_run_id() -> Option<rimz::RunId> {
-    let raw = rimz::harness::hook_drain::env_value(rimz::harness::launch::ENV_RUN_ID)?;
+pub(super) fn env_run_id() -> Option<crate::RunId> {
+    let raw = crate::hook_drain::env_value(crate::harness::launch::ENV_RUN_ID)?;
     match raw.parse() {
         Ok(run_id) => Some(run_id),
         Err(err) => {
@@ -24,7 +24,7 @@ pub(super) fn agent_identity_env(
     var: &str,
     validate: IdentityValidator,
 ) -> Option<String> {
-    if let Some(raw) = rimz::harness::hook_drain::env_value(var) {
+    if let Some(raw) = crate::hook_drain::env_value(var) {
         if raw.trim().is_empty() {
             let _ = validate(raw, "env", var);
             return None;
@@ -33,7 +33,7 @@ pub(super) fn agent_identity_env(
             return Some(value);
         }
     }
-    let raw = rimz::proc::env_var(agent_pid?, var)?;
+    let raw = crate::proc::env_var(agent_pid?, var)?;
     validate(raw, "process", var)
 }
 
@@ -41,7 +41,7 @@ pub(super) fn agent_identity_env(
 /// stamp its event, from the pane env. Model and effort are seeded (env, else
 /// `configured_identity`) only where the flag says the session's rollup still
 /// lacks them, so a provider-observed value is never replaced by a seed.
-pub(in crate::cli::hooks) fn fill_root_launch_identity(
+pub(in crate::hook_drain) fn fill_root_launch_identity(
     observation: &mut AgentLifecycleObservation,
     configured_identity: (Option<String>, Option<String>),
     (seed_model, seed_effort): (bool, bool),
@@ -51,9 +51,9 @@ pub(in crate::cli::hooks) fn fill_root_launch_identity(
         return;
     }
     let agent_pid = observation.agent_pid;
-    rimz::harness::launch::fill_launch_identity_env(&mut observation.launch, |var| {
-        if (var == rimz::harness::launch::ENV_AGENT_MODEL && !seed_model)
-            || (var == rimz::harness::launch::ENV_AGENT_EFFORT && !seed_effort)
+    crate::harness::launch::fill_launch_identity_env(&mut observation.launch, |var| {
+        if (var == crate::harness::launch::ENV_AGENT_MODEL && !seed_model)
+            || (var == crate::harness::launch::ENV_AGENT_EFFORT && !seed_effort)
         {
             return None;
         }
@@ -61,7 +61,7 @@ pub(in crate::cli::hooks) fn fill_root_launch_identity(
     });
     if observation.launch_id.is_none() {
         observation.launch_id =
-            identity_env(agent_pid, rimz::harness::launch::ENV_AGENT_ID).map(Into::into);
+            identity_env(agent_pid, crate::harness::launch::ENV_AGENT_ID).map(Into::into);
     }
     if seed_model {
         observation.launch.model = observation.launch.model.take().or(configured_identity.0);
@@ -72,7 +72,7 @@ pub(in crate::cli::hooks) fn fill_root_launch_identity(
 }
 
 pub(super) fn validate_agent_name_env(raw: String, source: &str, _var: &str) -> Option<String> {
-    if rimz::agents::petname::valid_agent_name(&raw) {
+    if crate::agents::petname::valid_agent_name(&raw) {
         Some(raw)
     } else {
         warn!(

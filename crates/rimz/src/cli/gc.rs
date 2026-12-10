@@ -300,7 +300,7 @@ fn sweep(
                     )
                     .context("reconciling stale messages")?;
                 if reconcile.held_on_ingress > 0
-                    && let Err(error) = rimz::harness::hook_drain::nudge(&store, 0)
+                    && let Err(error) = rimz::hook_drain::nudge(&store, 0)
                 {
                     tracing::warn!(%error, "could not wake hook drainer for held messages");
                 }

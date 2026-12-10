@@ -8,8 +8,8 @@
 
 use super::*;
 use rimz::harness::drainer_outage::{LeaseRefresh, Tracker, Transition};
-use rimz::harness::hook_drain::HookDrainErr;
 use rimz::harness::parent_watch::WatchdogSeed;
+use rimz::hook_drain::HookDrainErr;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::sync::mpsc;
@@ -26,14 +26,14 @@ const UNLOAD_KILL_GRACE: Duration = rimz::store::runtime::OWNER_EXIT_BOUND;
 pub(super) fn drainer_lease(
     workspace: &rimz::ResolvedWorkspace,
     isolation: rimz::config::Isolation,
-) -> Result<Option<rimz::harness::hook_drain::DrainerLease>> {
+) -> Result<Option<rimz::hook_drain::DrainerLease>> {
     if !isolation.is_scoped() {
         return Ok(None);
     }
     let store = crate::cli::open_existing_store(workspace)?
         .context("sandbox hook drainer requires an existing room")?;
     Ok(Some(
-        rimz::harness::hook_drain::DrainerLease::acquire(&store, HOOK_DRAIN_WAIT)
+        rimz::hook_drain::DrainerLease::acquire(&store, HOOK_DRAIN_WAIT)
             .context("starting host hook drainer for scoped provider")?,
     ))
 }
@@ -393,7 +393,7 @@ pub(super) fn park(
     startup: ParkStartup<'_>,
     path: &Path,
     child: Child,
-    drainer_lease: Option<rimz::harness::hook_drain::DrainerLease>,
+    drainer_lease: Option<rimz::hook_drain::DrainerLease>,
     bind_guard: Option<rimz::sandbox::BindGuard>,
     #[cfg(unix)] host_relay: Option<(rimz::sandbox::relay::HostRelayListener, String)>,
     #[cfg(unix)] control_sock: Option<ControlSocket>,
@@ -414,7 +414,7 @@ pub(super) fn park(
         let handoff = (|| -> Result<()> {
             state.drainer_lease_fd = drainer_lease
                 .as_ref()
-                .map(rimz::harness::hook_drain::DrainerLease::prepare_handoff)
+                .map(rimz::hook_drain::DrainerLease::prepare_handoff)
                 .transpose()?;
             if let Some(guard) = bind_guard.as_mut() {
                 state.bind_guard = Some(BindGuardHandoff {
@@ -749,7 +749,7 @@ fn run_loop(
     });
     #[cfg(unix)]
     let own_pane = rimz::mux::ambient_pane_id();
-    let mut drainer_lease = rimz::harness::hook_drain::DrainerLease::handover(
+    let mut drainer_lease = rimz::hook_drain::DrainerLease::handover(
         state.drainer_lease_fd.take(),
         || {
             if let Some(guard) = &bind_guard {
@@ -910,7 +910,7 @@ fn run_loop(
                     std::thread::sleep(Duration::from_millis(delay_ms));
                 }
                 if let Err(error) =
-                    rimz::harness::hook_drain::drain_through(store, 0, None, UNLOAD_HOOK_DRAIN_WAIT)
+                    rimz::hook_drain::drain_through(store, 0, None, UNLOAD_HOOK_DRAIN_WAIT)
                 {
                     tracing::debug!(%error, "could not drain hooks during hibernate unload");
                 }
@@ -1252,8 +1252,7 @@ fn startup_evidence(
     identity: Option<&LaunchIdentity>,
 ) -> Option<rimz::harness::run::StartupEvidence> {
     if let Ok(Some(store)) = crate::cli::open_existing_store(workspace)
-        && let Err(error) =
-            rimz::harness::hook_drain::drain_through(&store, 0, None, HOOK_DRAIN_WAIT)
+        && let Err(error) = rimz::hook_drain::drain_through(&store, 0, None, HOOK_DRAIN_WAIT)
     {
         tracing::debug!(%error, "could not drain hooks before startup evidence");
     }
@@ -1704,7 +1703,7 @@ fn supervise_child(
     session_name: &str,
     mut monitor_state: RunMonitor,
     parent_watchdog: Option<rimz::harness::parent_watch::ParentWatch>,
-    drainer_lease: &mut Option<rimz::harness::hook_drain::DrainerLease>,
+    drainer_lease: &mut Option<rimz::hook_drain::DrainerLease>,
     unload_watch: Option<UnloadWatch<'_>>,
     mut observe_lease: impl FnMut(Instant, Instant, Result<LeaseRefresh, HookDrainErr>),
 ) -> Result<ExecOutcome> {

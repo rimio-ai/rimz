@@ -10,43 +10,43 @@ enum IdleStopRun {
 
 fn idle_stop_turn(
     prompt: &str,
-    sender: Option<rimz::store::message::MessageSender>,
+    sender: Option<crate::store::message::MessageSender>,
     frame_offset: i64,
     run: IdleStopRun,
     replay: bool,
     withdraws: bool,
 ) {
-    use rimz::harness::hook_drain::{FrameAttempt, with_frame_env};
-    use rimz::store::idle_stop::{self, IdleStopRequest};
+    use crate::hook_drain::{FrameAttempt, with_frame_env};
+    use crate::store::idle_stop::{self, IdleStopRequest};
     let dir = tempfile::tempdir().unwrap();
     let workspace = workspace();
-    let paths = rimz::disk::paths::StatePaths::under(workspace_id(), dir.path()).unwrap();
-    let runtime = rimz::disk::paths::RuntimePaths::under(workspace_id(), dir.path()).unwrap();
+    let paths = crate::disk::paths::StatePaths::under(workspace_id(), dir.path()).unwrap();
+    let runtime = crate::disk::paths::RuntimePaths::under(workspace_id(), dir.path()).unwrap();
     let store = Store::open(paths, runtime).unwrap();
-    let agent = rimz::agents::definition_by_kind("claude").unwrap();
-    let id = rimz::ids::AgentSessionId::from(rimz::ids::EventId::new().to_string());
-    let mut state = rimz::testkit::agent_state("claude", id.as_str(), jiff::Timestamp::UNIX_EPOCH);
+    let agent = crate::agents::definition_by_kind("claude").unwrap();
+    let id = crate::ids::AgentSessionId::from(crate::ids::EventId::new().to_string());
+    let mut state = crate::testkit::agent_state("claude", id.as_str(), jiff::Timestamp::UNIX_EPOCH);
     if matches!(run, IdleStopRun::Team | IdleStopRun::Peer) {
         store
-            .append_event(&rimz::store::event::EventEnvelope::agent_launched(
+            .append_event(&crate::store::event::EventEnvelope::agent_launched(
                 workspace_id(),
                 &workspace.session_name,
                 &state.kind,
-                rimz::store::event::AgentLaunchPayload {
+                crate::store::event::AgentLaunchPayload {
                     system_prompt_digest: None,
                     agent_id: id.clone(),
                     launch_id: Some(id.clone()),
                     agent_name: "idle-seat".into(),
                     agent_name_explicit: true,
-                    launch: rimz::agents::LaunchParams {
-                        launched_by: Some(Box::new(rimz::agents::LaunchedBy {
-                            kind: rimz::ids::AgentKind::new_unchecked("codex"),
+                    launch: crate::agents::LaunchParams {
+                        launched_by: Some(Box::new(crate::agents::LaunchedBy {
+                            kind: crate::ids::AgentKind::new_unchecked("codex"),
                             agent_id: "launcher-id".into(),
                         })),
                         team: matches!(run, IdleStopRun::Team).then(|| "forge".into()),
                         ..Default::default()
                     },
-                    state: rimz::store::event::AgentLaunchState::Bound,
+                    state: crate::store::event::AgentLaunchState::Bound,
                     run_id: None,
                     pane_id: None,
                     runtime_owner: None,
@@ -58,14 +58,14 @@ fn idle_stop_turn(
             ))
             .unwrap();
         state = agent_state(&store, agent, &id).unwrap();
-        let record = rimz::harness::run::create_peer_prompt(
+        let record = crate::harness::run::create_peer_prompt(
             store.paths(),
             &state,
             None,
             agent,
             "original task",
             &workspace.worktree_root,
-            rimz::store::run::ReportTo::Launcher,
+            crate::store::run::ReportTo::Launcher,
         )
         .unwrap()
         .unwrap();
@@ -75,18 +75,18 @@ fn idle_stop_turn(
         );
     }
     if let Some(sender) = sender {
-        let mut message = rimz::store::message::MessageRecord::new(
+        let mut message = crate::store::message::MessageRecord::new(
             workspace_id(),
             &state,
-            rimz::store::message::parse_message_header(prompt)
+            crate::store::message::parse_message_header(prompt)
                 .map(|(_, _, body)| body)
                 .unwrap_or_else(|| prompt.into()),
-            rimz::store::message::DeliveryGate::Done,
+            crate::store::message::DeliveryGate::Done,
         )
         .with_sender(sender);
-        message.status = rimz::store::message::MessageStatus::Sent;
+        message.status = crate::store::message::MessageStatus::Sent;
         if prompt == "/compact" {
-            message = message.with_body(rimz::store::message::MessageBody::Command);
+            message = message.with_body(crate::store::message::MessageBody::Command);
         }
         store
             .queue_message(&message, &workspace.session_name)
@@ -98,7 +98,7 @@ fn idle_stop_turn(
         IdleStopRequest {
             kind: state.kind.clone(),
             agent_id: id.clone(),
-            stop: rimz::agents::state::IdleStop {
+            stop: crate::agents::state::IdleStop {
                 after_secs: 300,
                 requested_at: at,
                 requested_by: Some("@lead".into()),
@@ -108,11 +108,11 @@ fn idle_stop_turn(
     .unwrap();
     let before = std::fs::read(&store.paths().idle_stop_requests).unwrap();
     let payload = serde_json::json!({"session_id": id, "prompt": prompt});
-    let mut frame = rimz::store::ingress::HookIngress {
+    let mut frame = crate::store::ingress::HookIngress {
         soft_compact_claim: None,
         boot_id: None,
         schema_version: "1".into(),
-        event_id: rimz::ids::EventId::new(),
+        event_id: crate::ids::EventId::new(),
         ts: jiff::Timestamp::from_second(1_000 + frame_offset).unwrap(),
         source: state.kind.clone(),
         event: Some("UserPromptSubmit".into()),
@@ -123,8 +123,8 @@ fn idle_stop_turn(
     };
     if matches!(run, IdleStopRun::Child) {
         frame.env.insert(
-            rimz::harness::launch::ENV_RUN_ID.into(),
-            rimz::ids::RunId::new().to_string(),
+            crate::harness::launch::ENV_RUN_ID.into(),
+            crate::ids::RunId::new().to_string(),
         );
     }
     let mut decoded = agent
@@ -132,7 +132,7 @@ fn idle_stop_turn(
         .unwrap();
     if replay {
         store
-            .append_agent_lifecycle(rimz::store::writer::AgentLifecycleIntent {
+            .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
                 session_name: &workspace.session_name,
                 agent_kind: state.kind.clone(),
                 event_name: "UserPromptSubmit",
@@ -156,14 +156,8 @@ fn idle_stop_turn(
                 agent,
                 &mut decoded,
                 &payload,
-                rimz::agents::HookIngressOwner::agent(Some(std::process::id())),
-                &crate::cli::GlobalFlags {
-                    root: None,
-                    mux: None,
-                    zellij: false,
-                    tmux: false,
-                    color: crate::cli::ColorWhen::Never,
-                },
+                crate::agents::HookIngressOwner::agent(Some(std::process::id())),
+                None,
                 &recovered,
             )
         })
@@ -183,7 +177,7 @@ fn idle_stop_turn(
             before
         );
     }
-    let assists = rimz::harness::assist_log::recent(&rimz::disk::paths::logs_dir(), None)
+    let assists = crate::harness::assist_log::recent(&crate::disk::paths::logs_dir(), None)
         .into_iter()
         .map(|record| serde_json::to_value(record).unwrap())
         .filter(|record| {
@@ -198,7 +192,7 @@ fn idle_stop_turn(
     }
     if prompt.starts_with("<task-notification>") || !matches!(run, IdleStopRun::None) {
         assert!(
-            rimz::agents::spending::user_input::load_in(user_input_state_root(&store).unwrap())
+            crate::agents::spending::user_input::load_in(user_input_state_root(&store).unwrap())
                 .is_empty()
         );
     }
@@ -223,7 +217,7 @@ fn human_turn_on_peer_run_withdraws_idle_stop_without_spend_input() {
 fn user_shell_message_withdraws_idle_stop() {
     idle_stop_turn(
         "keep working",
-        Some(rimz::store::message::MessageSender::Human),
+        Some(crate::store::message::MessageSender::Human),
         1,
         IdleStopRun::None,
         false,
@@ -235,22 +229,22 @@ fn user_shell_message_withdraws_idle_stop() {
 fn failed_idle_stop_withdrawal_keeps_the_rest_of_the_frame() {
     use std::os::unix::fs::PermissionsExt;
 
-    use rimz::harness::hook_drain::{FrameAttempt, with_frame_env};
-    use rimz::store::idle_stop::{self, IdleStopRequest};
+    use crate::hook_drain::{FrameAttempt, with_frame_env};
+    use crate::store::idle_stop::{self, IdleStopRequest};
     let dir = tempfile::tempdir().unwrap();
     let workspace = workspace();
-    let paths = rimz::disk::paths::StatePaths::under(workspace_id(), dir.path()).unwrap();
-    let runtime = rimz::disk::paths::RuntimePaths::under(workspace_id(), dir.path()).unwrap();
+    let paths = crate::disk::paths::StatePaths::under(workspace_id(), dir.path()).unwrap();
+    let runtime = crate::disk::paths::RuntimePaths::under(workspace_id(), dir.path()).unwrap();
     let store = Store::open(paths, runtime).unwrap();
-    let agent = rimz::agents::definition_by_kind("claude").unwrap();
-    let id = rimz::ids::AgentSessionId::from(rimz::ids::EventId::new().to_string());
-    let kind = rimz::ids::AgentKind::new_unchecked("claude");
+    let agent = crate::agents::definition_by_kind("claude").unwrap();
+    let id = crate::ids::AgentSessionId::from(crate::ids::EventId::new().to_string());
+    let kind = crate::ids::AgentKind::new_unchecked("claude");
     idle_stop::arm(
         store.paths(),
         IdleStopRequest {
             kind: kind.clone(),
             agent_id: id.clone(),
-            stop: rimz::agents::state::IdleStop {
+            stop: crate::agents::state::IdleStop {
                 after_secs: 300,
                 requested_at: jiff::Timestamp::from_second(1_000).unwrap(),
                 requested_by: Some("@lead".into()),
@@ -273,11 +267,11 @@ fn failed_idle_stop_withdrawal_keeps_the_rest_of_the_frame() {
         return;
     }
     let payload = serde_json::json!({"session_id": id, "prompt": "keep working"});
-    let frame = rimz::store::ingress::HookIngress {
+    let frame = crate::store::ingress::HookIngress {
         soft_compact_claim: None,
         boot_id: None,
         schema_version: "1".into(),
-        event_id: rimz::ids::EventId::new(),
+        event_id: crate::ids::EventId::new(),
         ts: jiff::Timestamp::from_second(1_001).unwrap(),
         source: kind,
         event: Some("UserPromptSubmit".into()),
@@ -298,14 +292,8 @@ fn failed_idle_stop_withdrawal_keeps_the_rest_of_the_frame() {
             agent,
             &mut decoded,
             &payload,
-            rimz::agents::HookIngressOwner::agent(Some(std::process::id())),
-            &crate::cli::GlobalFlags {
-                root: None,
-                mux: None,
-                zellij: false,
-                tmux: false,
-                color: crate::cli::ColorWhen::Never,
-            },
+            crate::agents::HookIngressOwner::agent(Some(std::process::id())),
+            None,
             &recovered,
         )
     });
@@ -317,16 +305,16 @@ fn failed_idle_stop_withdrawal_keeps_the_rest_of_the_frame() {
         before
     );
     assert!(
-        !rimz::harness::assist_log::recent(&rimz::disk::paths::logs_dir(), None)
+        !crate::harness::assist_log::recent(&crate::disk::paths::logs_dir(), None)
             .into_iter()
             .map(|record| serde_json::to_value(record).unwrap())
             .any(|record| record["assist"] == "idle_stop_withdrawn"
                 && record["agent_id"] == id.as_str())
     );
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     assert!(
         entries.iter().any(|entry| {
-            entry.entry == rimz::transcript::TranscriptKind::Prompt && entry.text == "keep working"
+            entry.entry == crate::transcript::TranscriptKind::Prompt && entry.text == "keep working"
         }),
         "{entries:?}"
     );
@@ -346,7 +334,7 @@ fn earlier_tied_supervised_and_replayed_turns_keep_idle_stop() {
 
 #[test]
 fn rimz_deliveries_and_background_notices_keep_idle_stop() {
-    use rimz::store::message::{HarnessNotice, MessageSender};
+    use crate::store::message::{HarnessNotice, MessageSender};
     for (notice, header) in [
         (HarnessNotice::Wait, "WAIT"),
         (HarnessNotice::Signal, "SIGNAL"),
@@ -365,7 +353,7 @@ fn rimz_deliveries_and_background_notices_keep_idle_stop() {
     idle_stop_turn(
         "Type: AGENT_MESSAGE\nFrom: @codex\nContent:\nan agent message",
         Some(MessageSender::Agent {
-            kind: rimz::ids::AgentKind::new_unchecked("codex"),
+            kind: crate::ids::AgentKind::new_unchecked("codex"),
             agent_id: None,
             name: None,
             profile: None,
@@ -407,21 +395,21 @@ fn rimz_deliveries_and_background_notices_keep_idle_stop() {
 fn registered_checkpoint_spawns_delivery_for_the_queued_head() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = workspace();
-    let paths = rimz::disk::paths::StatePaths::under(workspace_id(), dir.path()).unwrap();
-    let runtime = rimz::disk::paths::RuntimePaths::under(workspace_id(), dir.path()).unwrap();
+    let paths = crate::disk::paths::StatePaths::under(workspace_id(), dir.path()).unwrap();
+    let runtime = crate::disk::paths::RuntimePaths::under(workspace_id(), dir.path()).unwrap();
     let store = Store::open(paths, runtime).unwrap();
-    let state = rimz::testkit::agent_state("claude", "sess-1", jiff::Timestamp::UNIX_EPOCH);
-    let message = rimz::store::message::MessageRecord::new(
+    let state = crate::testkit::agent_state("claude", "sess-1", jiff::Timestamp::UNIX_EPOCH);
+    let message = crate::store::message::MessageRecord::new(
         workspace_id(),
         &state,
         "follow up".into(),
-        rimz::store::message::DeliveryGate::Done,
+        crate::store::message::DeliveryGate::Done,
     );
     store
         .queue_message(&message, &workspace.session_name)
         .unwrap();
     let receipt = store
-        .append_agent_lifecycle(rimz::store::writer::AgentLifecycleIntent {
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
             session_name: &workspace.session_name,
             agent_kind: state.kind.clone(),
             event_name: "SessionStart",
@@ -453,11 +441,11 @@ fn record_user_input_for_lifecycle(
     workspace: &ResolvedWorkspace,
     agent: &AgentDefinition,
     recorded: &RecordedLifecycle,
-    delivered: &[rimz::store::message::MessageRecord],
+    delivered: &[crate::store::message::MessageRecord],
     supervised: bool,
     state_root: Option<&std::path::Path>,
 ) {
-    let sections = rimz::store::message::classify_submitted_prompt(
+    let sections = crate::store::message::classify_submitted_prompt(
         recorded
             .observation
             .prompt
@@ -470,7 +458,7 @@ fn record_user_input_for_lifecycle(
         workspace,
         agent,
         recorded,
-        rimz::store::message::human_opened_turn(
+        crate::store::message::human_opened_turn(
             &recorded.observation,
             &Value::Null,
             &sections,
@@ -481,8 +469,8 @@ fn record_user_input_for_lifecycle(
     );
 }
 
-fn workspace_id() -> rimz::ids::WorkspaceId {
-    rimz::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/hooks-test"))
+fn workspace_id() -> crate::ids::WorkspaceId {
+    crate::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/hooks-test"))
 }
 
 fn workspace() -> ResolvedWorkspace {
@@ -490,7 +478,7 @@ fn workspace() -> ResolvedWorkspace {
         workspace_id: workspace_id(),
         project_root: std::path::PathBuf::from("/tmp/hooks-test"),
         cwd_project_root: None,
-        root_class: rimz::workspace::RootClass::Directory,
+        root_class: crate::workspace::RootClass::Directory,
         worktree_root: std::path::PathBuf::from("/tmp/hooks-test"),
         worktree_branch: None,
         session_name: "hooks-test".to_owned(),
@@ -500,7 +488,7 @@ fn workspace() -> ResolvedWorkspace {
 
 fn turn_started() -> RecordedLifecycle {
     let mut observation = AgentLifecycleObservation::new(
-        Some(rimz::ids::AgentSessionId::from("sess-1")),
+        Some(crate::ids::AgentSessionId::from("sess-1")),
         LifecycleSignal::TurnStarted { turn_id: None },
     );
     observation.worktree_path = Some("/tmp/hooks-test/worktree".to_owned());
@@ -513,12 +501,12 @@ fn turn_started() -> RecordedLifecycle {
 
 #[test]
 fn claude_wrapped_harness_delivery_does_not_record_user_input() {
-    use rimz::store::message::{DeliveryGate, HarnessNotice, MessageRecord, MessageSender};
+    use crate::store::message::{DeliveryGate, HarnessNotice, MessageRecord, MessageSender};
 
     let dir = tempfile::tempdir().unwrap();
     let workspace = workspace();
-    let agent = rimz::agents::definition_by_kind("claude").unwrap();
-    let state = rimz::testkit::agent_state("claude", "sess-1", jiff::Timestamp::UNIX_EPOCH);
+    let agent = crate::agents::definition_by_kind("claude").unwrap();
+    let state = crate::testkit::agent_state("claude", "sess-1", jiff::Timestamp::UNIX_EPOCH);
     let message = MessageRecord::new(
         workspace_id(),
         &state,
@@ -547,26 +535,26 @@ fn claude_wrapped_harness_delivery_does_not_record_user_input() {
         Some(dir.path()),
     );
 
-    assert!(rimz::agents::spending::user_input::load_in(dir.path()).is_empty());
+    assert!(crate::agents::spending::user_input::load_in(dir.path()).is_empty());
 }
 
 #[test]
 fn turn_started_records_only_unsupervised_user_inputs() {
     let dir = tempfile::tempdir().expect("tempdir");
     let workspace = workspace();
-    let agent = rimz::agents::definition_by_kind("claude").unwrap();
-    let agent_state = rimz::testkit::agent_state("claude", "sess-1", jiff::Timestamp::now());
-    let human = rimz::store::message::MessageRecord::new(
+    let agent = crate::agents::definition_by_kind("claude").unwrap();
+    let agent_state = crate::testkit::agent_state("claude", "sess-1", jiff::Timestamp::now());
+    let human = crate::store::message::MessageRecord::new(
         workspace_id(),
         &agent_state,
         "human prompt".to_owned(),
-        rimz::store::message::DeliveryGate::Done,
+        crate::store::message::DeliveryGate::Done,
     );
     let agent_message = human
         .clone()
-        .with_sender(rimz::store::message::MessageSender::Agent {
+        .with_sender(crate::store::message::MessageSender::Agent {
             agent_id: None,
-            kind: rimz::ids::AgentKind::new_unchecked("codex"),
+            kind: crate::ids::AgentKind::new_unchecked("codex"),
             name: None,
             profile: None,
             role: Some("coder".to_owned()),
@@ -598,7 +586,7 @@ fn turn_started_records_only_unsupervised_user_inputs() {
         Some(dir.path()),
     );
     let mut mixed = turn_started();
-    mixed.observation.prompt = rimz::agents::SanitizedPrompt::new(Some(
+    mixed.observation.prompt = crate::agents::SanitizedPrompt::new(Some(
         "Type: AGENT_MESSAGE\nFrom: @coder\nContent:\nhuman prompttyped directly",
     ));
     record_user_input_for_lifecycle(
@@ -619,8 +607,8 @@ fn turn_started_records_only_unsupervised_user_inputs() {
     );
     for excluded in [
         human.clone().with_automated(true),
-        rimz::store::message::MessageRecord {
-            gate: rimz::store::message::DeliveryGate::Resume,
+        crate::store::message::MessageRecord {
+            gate: crate::store::message::DeliveryGate::Resume,
             ..human.clone()
         },
     ] {
@@ -643,12 +631,12 @@ fn turn_started_records_only_unsupervised_user_inputs() {
         (vec![agent_message.clone()], false),
         (vec![human.clone()], true),
     ] {
-        let before = rimz::agents::spending::user_input::load_in(dir.path()).len();
+        let before = crate::agents::spending::user_input::load_in(dir.path()).len();
         super::record_user_input_for_lifecycle(
             &workspace,
             agent,
             &turn_started(),
-            rimz::store::message::human_opened_turn(
+            crate::store::message::human_opened_turn(
                 &turn_started().observation,
                 &Value::Null,
                 &[],
@@ -657,11 +645,11 @@ fn turn_started_records_only_unsupervised_user_inputs() {
             ),
             Some(dir.path()),
         );
-        let after = rimz::agents::spending::user_input::load_in(dir.path()).len();
+        let after = crate::agents::spending::user_input::load_in(dir.path()).len();
         assert_eq!(after > before, opens_the_window, "delivered: {delivered:?}");
     }
 
-    let records = rimz::agents::spending::user_input::load_in(dir.path());
+    let records = crate::agents::spending::user_input::load_in(dir.path());
     assert_eq!(records.len(), 5);
     assert!(
         records
@@ -675,16 +663,16 @@ fn turn_started_records_only_unsupervised_user_inputs() {
 
 #[test]
 fn a_textless_turn_start_after_a_swap_leaves_the_replaced_sessions_prompt_to_retry() {
-    use rimz::store::message::{DeliveryGate, MessageRecord, MessageStatus};
+    use crate::store::message::{DeliveryGate, MessageRecord, MessageStatus};
 
     let dir = tempfile::tempdir().unwrap();
-    let paths = rimz::disk::paths::StatePaths::under(workspace_id(), dir.path()).unwrap();
-    let runtime = rimz::disk::paths::RuntimePaths::under(workspace_id(), dir.path()).unwrap();
+    let paths = crate::disk::paths::StatePaths::under(workspace_id(), dir.path()).unwrap();
+    let runtime = crate::disk::paths::RuntimePaths::under(workspace_id(), dir.path()).unwrap();
     let store = Store::open(paths, runtime).unwrap();
     let workspace = workspace();
-    let agent = rimz::agents::definition_by_kind("claude").unwrap();
+    let agent = crate::agents::definition_by_kind("claude").unwrap();
     let sent_at = jiff::Timestamp::now() - std::time::Duration::from_secs(3600);
-    let mut old = rimz::testkit::agent_state("claude", "sess-old", sent_at);
+    let mut old = crate::testkit::agent_state("claude", "sess-old", sent_at);
     old.name = Some("coder".to_owned());
     old.launch_id = Some("launch_coder".into());
     let sent = |text: &str, sent_epoch: Option<u32>| {
@@ -752,15 +740,15 @@ fn a_textless_turn_start_after_a_swap_leaves_the_replaced_sessions_prompt_to_ret
 
 #[test]
 fn a_molt_to_another_kind_confirms_and_wakes_the_records_queued_for_the_agent() {
-    use rimz::store::message::{DeliveryGate, MessageRecord, MessageStatus};
+    use crate::store::message::{DeliveryGate, MessageRecord, MessageStatus};
 
     let dir = tempfile::tempdir().unwrap();
-    let paths = rimz::disk::paths::StatePaths::under(workspace_id(), dir.path()).unwrap();
-    let runtime = rimz::disk::paths::RuntimePaths::under(workspace_id(), dir.path()).unwrap();
+    let paths = crate::disk::paths::StatePaths::under(workspace_id(), dir.path()).unwrap();
+    let runtime = crate::disk::paths::RuntimePaths::under(workspace_id(), dir.path()).unwrap();
     let store = Store::open(paths, runtime).unwrap();
     let workspace = workspace();
-    let codex = rimz::agents::definition_by_kind("codex").unwrap();
-    let mut old = rimz::testkit::agent_state("claude", "sess-old", jiff::Timestamp::now());
+    let codex = crate::agents::definition_by_kind("codex").unwrap();
+    let mut old = crate::testkit::agent_state("claude", "sess-old", jiff::Timestamp::now());
     old.name = Some("coder".to_owned());
     old.launch_id = Some("launch_coder".into());
     let mut sent = MessageRecord::new(
@@ -811,7 +799,7 @@ fn a_molt_to_another_kind_confirms_and_wakes_the_records_queued_for_the_agent() 
         AgentLifecycleObservation::new(Some("sess-new".into()), LifecycleSignal::Registered);
     registered.launch_id = Some("launch_coder".into());
     let receipt = store
-        .append_agent_lifecycle(rimz::store::writer::AgentLifecycleIntent {
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
             session_name: &workspace.session_name,
             agent_kind: codex.spec().kind_id(),
             event_name: "SessionStart",
@@ -832,7 +820,7 @@ fn a_molt_to_another_kind_confirms_and_wakes_the_records_queued_for_the_agent() 
 
 #[test]
 fn triggered_compaction_end_acknowledges_sent_command_and_echo_or_failure_does_not() {
-    use rimz::store::message::{DeliveryGate, MessageBody, MessageRecord, MessageStatus};
+    use crate::store::message::{DeliveryGate, MessageBody, MessageRecord, MessageStatus};
 
     let cases = [
         ("auto true", Some(true), false, false, true),
@@ -841,14 +829,14 @@ fn triggered_compaction_end_acknowledges_sent_command_and_echo_or_failure_does_n
         ("flagged echo", Some(true), false, true, false),
         ("failed close", Some(true), true, false, false),
     ];
-    let agent = rimz::agents::definition_by_kind("antigravity").unwrap();
+    let agent = crate::agents::definition_by_kind("antigravity").unwrap();
     let workspace = workspace();
     for (label, auto, failed, echo, should_confirm) in cases {
         let dir = tempfile::tempdir().unwrap();
-        let paths = rimz::disk::paths::StatePaths::under(workspace_id(), dir.path()).unwrap();
-        let runtime = rimz::disk::paths::RuntimePaths::under(workspace_id(), dir.path()).unwrap();
+        let paths = crate::disk::paths::StatePaths::under(workspace_id(), dir.path()).unwrap();
+        let runtime = crate::disk::paths::RuntimePaths::under(workspace_id(), dir.path()).unwrap();
         let store = Store::open(paths, runtime).unwrap();
-        let state = rimz::testkit::agent_state("antigravity", "sess-1", jiff::Timestamp::now());
+        let state = crate::testkit::agent_state("antigravity", "sess-1", jiff::Timestamp::now());
         let mut command = MessageRecord::new(
             workspace_id(),
             &state,
@@ -889,23 +877,23 @@ fn triggered_compaction_end_acknowledges_sent_command_and_echo_or_failure_does_n
 #[test]
 fn in_turn_compaction_close_with_prompt_delivers_tail_acknowledges_command_and_writes_harness_transcript()
  {
-    use rimz::harness::hook_drain::{FrameAttempt, with_frame_env};
-    use rimz::store::message::{
+    use crate::hook_drain::{FrameAttempt, with_frame_env};
+    use crate::store::message::{
         DeliveryGate, MessageBody, MessageRecord, MessageSender, MessageStatus, SoftCompactStep,
     };
 
-    let agent = rimz::agents::definition_by_kind("antigravity").unwrap();
+    let agent = crate::agents::definition_by_kind("antigravity").unwrap();
     let workspace = workspace();
 
     for requeued_tail in [false, true] {
         let dir = tempfile::tempdir().unwrap();
-        let paths = rimz::disk::paths::StatePaths::under(workspace_id(), dir.path()).unwrap();
-        let runtime = rimz::disk::paths::RuntimePaths::under(workspace_id(), dir.path()).unwrap();
+        let paths = crate::disk::paths::StatePaths::under(workspace_id(), dir.path()).unwrap();
+        let runtime = crate::disk::paths::RuntimePaths::under(workspace_id(), dir.path()).unwrap();
         let store = Store::open(paths, runtime).unwrap();
         let session_id = "55e06aa1-53b9-4aac-ae73-3d46b4948532";
-        let state = rimz::testkit::agent_state("antigravity", session_id, jiff::Timestamp::now());
+        let state = crate::testkit::agent_state("antigravity", session_id, jiff::Timestamp::now());
         store
-            .append_agent_lifecycle(rimz::store::writer::AgentLifecycleIntent {
+            .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
                 session_name: &workspace.session_name,
                 agent_kind: state.kind.clone(),
                 event_name: "PreInvocation",
@@ -1014,11 +1002,11 @@ fn in_turn_compaction_close_with_prompt_delivers_tail_acknowledges_command_and_w
             .decode_hook("PostInvocation", &payload, &login_env)
             .unwrap();
 
-        let frame = rimz::store::ingress::HookIngress {
+        let frame = crate::store::ingress::HookIngress {
             soft_compact_claim: None,
             boot_id: None,
             schema_version: "1".into(),
-            event_id: rimz::ids::EventId::new(),
+            event_id: crate::ids::EventId::new(),
             ts: jiff::Timestamp::now(),
             source: state.kind.clone(),
             event: Some("PostInvocation".into()),
@@ -1036,14 +1024,8 @@ fn in_turn_compaction_close_with_prompt_delivers_tail_acknowledges_command_and_w
                 agent,
                 &mut decoded,
                 &payload,
-                rimz::agents::HookIngressOwner::agent(Some(std::process::id())),
-                &crate::cli::GlobalFlags {
-                    root: None,
-                    mux: None,
-                    zellij: false,
-                    tmux: false,
-                    color: crate::cli::ColorWhen::Never,
-                },
+                crate::agents::HookIngressOwner::agent(Some(std::process::id())),
+                None,
                 &recovered,
             )
             .unwrap();
@@ -1074,7 +1056,7 @@ fn in_turn_compaction_close_with_prompt_delivers_tail_acknowledges_command_and_w
             tail_done.last_error
         );
 
-        let entries = rimz::transcript::read_since(store.paths(), jiff::Timestamp::UNIX_EPOCH)
+        let entries = crate::transcript::read_since(store.paths(), jiff::Timestamp::UNIX_EPOCH)
             .unwrap()
             .entries;
         let prompt_entries: Vec<_> = entries
@@ -1088,7 +1070,7 @@ fn in_turn_compaction_close_with_prompt_delivers_tail_acknowledges_command_and_w
         );
         assert_eq!(
             prompt_entries[0].origin(),
-            rimz::transcript::EntryOrigin::Harness,
+            crate::transcript::EntryOrigin::Harness,
             "requeued_tail={requeued_tail}"
         );
         assert_eq!(
@@ -1107,621 +1089,18 @@ fn in_turn_compaction_close_with_prompt_delivers_tail_acknowledges_command_and_w
 }
 
 #[test]
-fn mid_turn_harness_prompt_preserves_open_turn_and_shows_final_reply_in_all_text_views() {
-    use rimz::harness::hook_drain::{FrameAttempt, with_frame_env};
-    use rimz::store::message::{
-        DeliveryGate, MessageBody, MessageRecord, MessageSender, MessageStatus, SoftCompactStep,
-    };
-
-    let agent = rimz::agents::definition_by_kind("antigravity").unwrap();
-    let workspace = workspace();
-    let globals = crate::cli::GlobalFlags {
-        root: None,
-        mux: None,
-        zellij: false,
-        tmux: false,
-        color: crate::cli::ColorWhen::Never,
-    };
-    let apply = |store: &Store, event_name: &str, payload: &serde_json::Value, mut decoded| {
-        let frame = rimz::store::ingress::HookIngress {
-            soft_compact_claim: None,
-            boot_id: None,
-            schema_version: "1".into(),
-            event_id: rimz::ids::EventId::new(),
-            ts: jiff::Timestamp::now(),
-            source: rimz::ids::AgentKind::new_unchecked("antigravity"),
-            event: Some(event_name.into()),
-            payload: payload.to_string(),
-            cwd: workspace.project_root.clone(),
-            hook_pid: std::process::id(),
-            env: Default::default(),
-        };
-        let recovered = store.read_events().unwrap();
-        with_frame_env(&frame, FrameAttempt::First, || {
-            super::super::handle_lifecycle_frame(
-                &workspace,
-                &frame.cwd,
-                store,
-                agent,
-                &mut decoded,
-                payload,
-                rimz::agents::HookIngressOwner::agent(Some(std::process::id())),
-                &globals,
-                &recovered,
-            )
-            .unwrap();
-        });
-    };
-
-    #[derive(Clone, Copy)]
-    enum MidTurnCase {
-        CompactionContinue,
-        ReminderSnapshot,
-    }
-
-    for recorded_opener in [false, true] {
-        for case in [
-            MidTurnCase::CompactionContinue,
-            MidTurnCase::ReminderSnapshot,
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            let paths = rimz::disk::paths::StatePaths::under(workspace_id(), dir.path()).unwrap();
-            let runtime =
-                rimz::disk::paths::RuntimePaths::under(workspace_id(), dir.path()).unwrap();
-            let store = Store::open(paths, runtime).unwrap();
-            let session_id = "20f06582-0fde-4cc2-9245-18a4bfd509f0";
-            let state =
-                rimz::testkit::agent_state("antigravity", session_id, jiff::Timestamp::now());
-            let opener_text = "Run all steps and reply ALL_STEPS_DONE.";
-            let opener_msg = recorded_opener.then(|| {
-                let mut msg = MessageRecord::new(
-                    workspace_id(),
-                    &state,
-                    opener_text.to_owned(),
-                    DeliveryGate::Done,
-                )
-                .with_sender(MessageSender::Human);
-                store.queue_message(&msg, &workspace.session_name).unwrap();
-                msg.status = MessageStatus::Sent;
-                msg.last_sent_at = Some(jiff::Timestamp::now());
-                store
-                    .record_sent_batch(std::slice::from_ref(&msg), &workspace.session_name)
-                    .unwrap();
-                msg
-            });
-
-            let agy_home = dir.path().join("agy-home");
-            let transcript_dir = agy_home
-                .join("brain")
-                .join(session_id)
-                .join(".system_generated")
-                .join("logs");
-            std::fs::create_dir_all(&transcript_dir).unwrap();
-            let transcript_path = transcript_dir.join("transcript_full.jsonl");
-            let login_env = std::collections::BTreeMap::from([(
-                "RIMZ_ANTIGRAVITY_HOME".to_owned(),
-                agy_home.to_string_lossy().into_owned(),
-            )]);
-
-            // Step 1: Turn opens via PreInvocation(inv=0) with either typed or recorded opener.
-            let open_transcript = serde_json::json!({
-                "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT",
-                "status": "DONE", "created_at": "2026-11-25T09:30:01Z",
-                "content": format!("<USER_REQUEST>\n{opener_text}\n</USER_REQUEST>")
-            })
-            .to_string();
-            std::fs::write(&transcript_path, &open_transcript).unwrap();
-            let pre_payload = serde_json::json!({
-                "conversationId": session_id,
-                "workspacePaths": [workspace.project_root],
-                "transcriptPath": transcript_path,
-                "invocationNum": 0,
-                "initialNumSteps": 1,
-                "lastUserInput": opener_text
-            });
-            let pre_decoded = agent
-                .decode_hook("PreInvocation", &pre_payload, &login_env)
-                .unwrap();
-            apply(&store, "PreInvocation", &pre_payload, pre_decoded);
-
-            let expected_opener: Vec<_> = opener_msg
-                .as_ref()
-                .map(|msg| msg.message_id.clone())
-                .into_iter()
-                .collect();
-            assert_eq!(
-                rimz::store::agent_context::read_one(
-                    store.runtime_paths(),
-                    "antigravity",
-                    session_id
-                )
-                .map(|record| record.context.turn_opened_by)
-                .unwrap_or_default(),
-                expected_opener
-            );
-
-            // Step 2: Mid-turn harness text arrives (either CompactionEnded continue or reminder
-            // snapshot).
-            let (mid_text, mid_id) = match case {
-                MidTurnCase::CompactionContinue => {
-                    let mut command = MessageRecord::new(
-                        workspace_id(),
-                        &state,
-                        "/compact".to_owned(),
-                        DeliveryGate::Done,
-                    )
-                    .with_body(MessageBody::Command)
-                    .with_sender(MessageSender::System)
-                    .with_automated(true);
-                    let mut tail = MessageRecord::new(
-                        workspace_id(),
-                        &state,
-                        "continue".to_owned(),
-                        DeliveryGate::Done,
-                    )
-                    .with_sender(MessageSender::System)
-                    .with_automated(true);
-                    tail.follows_command = Some(command.message_id.clone());
-                    tail.soft_compact = Some(SoftCompactStep::Continue);
-                    let mut tail = store
-                        .queue_message_with_tail(&command, &tail, &workspace.session_name)
-                        .unwrap();
-                    command.status = MessageStatus::Sent;
-                    command.last_sent_at = Some(jiff::Timestamp::now());
-                    tail.status = MessageStatus::Sent;
-                    tail.last_sent_at = Some(jiff::Timestamp::now());
-                    store
-                        .record_sent_batch(&[command, tail.clone()], &workspace.session_name)
-                        .unwrap();
-                    let mid_transcript = [
-                        open_transcript.clone(),
-                        serde_json::json!({
-                            "step_index": 1, "source": "USER_EXPLICIT", "type": "USER_INPUT",
-                            "status": "DONE", "created_at": "2026-11-25T09:30:13Z",
-                            "content": "<USER_REQUEST>\n/compact continue\n</USER_REQUEST>"
-                        })
-                        .to_string(),
-                        serde_json::json!({
-                            "step_index": 2, "source": "SYSTEM", "type": "CHECKPOINT",
-                            "status": "DONE", "created_at": "2026-11-25T09:30:20Z",
-                            "content": "# Resuming from a compaction"
-                        })
-                        .to_string(),
-                        serde_json::json!({
-                            "step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE",
-                            "status": "DONE", "created_at": "2026-11-25T09:30:25Z",
-                            "content": "ALL_STEPS_DONE"
-                        })
-                        .to_string(),
-                    ]
-                    .join("\n");
-                    std::fs::write(&transcript_path, &mid_transcript).unwrap();
-                    let post_payload = serde_json::json!({
-                        "conversationId": session_id,
-                        "workspacePaths": [workspace.project_root],
-                        "transcriptPath": transcript_path,
-                        "invocationNum": 1,
-                        "initialNumSteps": 1,
-                        "lastUserInput": "/compact continue"
-                    });
-                    let post_decoded = agent
-                        .decode_hook("PostInvocation", &post_payload, &login_env)
-                        .unwrap();
-                    apply(&store, "PostInvocation", &post_payload, post_decoded);
-                    ("continue", tail.message_id)
-                }
-                MidTurnCase::ReminderSnapshot => {
-                    let reminder_text = "Your context is getting high. Wrap up and compact.";
-                    let mut reminder = MessageRecord::new(
-                        workspace_id(),
-                        &state,
-                        reminder_text.to_owned(),
-                        DeliveryGate::Any,
-                    )
-                    .with_sender(MessageSender::System)
-                    .with_automated(true);
-                    reminder.soft_compact = Some(SoftCompactStep::WrapUp);
-                    store
-                        .queue_message(&reminder, &workspace.session_name)
-                        .unwrap();
-                    reminder.status = MessageStatus::Sent;
-                    reminder.last_sent_at = Some(jiff::Timestamp::now());
-                    store
-                        .record_sent_batch(std::slice::from_ref(&reminder), &workspace.session_name)
-                        .unwrap();
-                    let mid_transcript = [
-                        open_transcript.clone(),
-                        serde_json::json!({
-                            "step_index": 1, "source": "USER_EXPLICIT", "type": "USER_INPUT",
-                            "status": "DONE", "created_at": "2026-11-25T09:30:13Z",
-                            "content": format!("<USER_REQUEST>\n{reminder_text}\n</USER_REQUEST>")
-                        })
-                        .to_string(),
-                        serde_json::json!({
-                            "step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE",
-                            "status": "DONE", "created_at": "2026-11-25T09:30:20Z",
-                            "content": "ALL_STEPS_DONE"
-                        })
-                        .to_string(),
-                    ]
-                    .join("\n");
-                    std::fs::write(&transcript_path, &mid_transcript).unwrap();
-                    let post_payload = serde_json::json!({
-                        "conversationId": session_id,
-                        "workspacePaths": [workspace.project_root],
-                        "transcriptPath": transcript_path,
-                        "invocationNum": 1,
-                        "initialNumSteps": 1,
-                        "lastUserInput": reminder_text
-                    });
-                    let post_decoded = agent
-                        .decode_hook("PostInvocation", &post_payload, &login_env)
-                        .unwrap();
-                    apply(&store, "PostInvocation", &post_payload, post_decoded);
-                    (reminder_text, reminder.message_id)
-                }
-            };
-
-            // Harness mid-turn text must NOT overwrite turn_opened_by.
-            assert_eq!(
-                rimz::store::agent_context::read_one(
-                    store.runtime_paths(),
-                    "antigravity",
-                    session_id
-                )
-                .map(|record| record.context.turn_opened_by)
-                .unwrap_or_default(),
-                expected_opener,
-                "recorded_opener={recorded_opener}: mid-turn harness text must keep open turn opener"
-            );
-
-            // Step 3: Turn finishes with final reply ALL_STEPS_DONE.
-            let stop_payload = serde_json::json!({
-                "conversationId": session_id,
-                "workspacePaths": [workspace.project_root],
-                "transcriptPath": transcript_path,
-                "fullyIdle": true,
-                "terminationReason": "NO_TOOL_CALL"
-            });
-            let stop_decoded = agent
-                .decode_hook("Stop", &stop_payload, &login_env)
-                .unwrap();
-            apply(&store, "Stop", &stop_payload, stop_decoded);
-
-            // Verify raw log keeps both the harness entry (with its id) and ALL_STEPS_DONE with
-            // original reply_to.
-            let raw = rimz::transcript::read_all(store.paths()).unwrap();
-            let reply = raw
-                .iter()
-                .find(|entry| entry.text == "ALL_STEPS_DONE")
-                .expect("ALL_STEPS_DONE recorded");
-            assert_eq!(reply.reply_to, expected_opener);
-            assert!(
-                raw.iter().any(|entry| entry.text == mid_text
-                    && entry.message_id.as_ref() == Some(&mid_id)
-                    && entry.origin() == rimz::transcript::EntryOrigin::Harness),
-                "mid-turn harness entry must remain recorded in log for --json"
-            );
-
-            // Verify all three human text views show ALL_STEPS_DONE and hide the harness text.
-            for (label, flat, last) in [
-                ("transcript", false, None),
-                ("transcript --flat", true, None),
-                ("transcript -n 6", false, Some(6)),
-            ] {
-                let rendered = crate::cli::transcript::render_text_view_in_paths(
-                    &workspace,
-                    store.paths(),
-                    Some("@all"),
-                    last,
-                    flat,
-                    crate::cli::transcript::Hidden::Skip,
-                )
-                .unwrap();
-                assert!(
-                    rendered.contains("ALL_STEPS_DONE"),
-                    "recorded_opener={recorded_opener} view={label}: reply missing:\n{rendered}"
-                );
-                assert!(
-                    rendered.contains(opener_text),
-                    "recorded_opener={recorded_opener} view={label}: opener missing:\n{rendered}"
-                );
-                assert!(
-                    !rendered.contains(mid_text),
-                    "recorded_opener={recorded_opener} view={label}: harness text leaked:\n{rendered}"
-                );
-            }
-        }
-    }
-
-    // Also verify a person's steer and a mixed [harness, person] mid-turn report keep replacing
-    // turn_opened_by with the person's id only, and a turn-end continue still owns its own
-    // turn.
-    {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = rimz::disk::paths::StatePaths::under(workspace_id(), dir.path()).unwrap();
-        let runtime = rimz::disk::paths::RuntimePaths::under(workspace_id(), dir.path()).unwrap();
-        let store = Store::open(paths, runtime).unwrap();
-        let session_id = "0f251024-d1db-4c68-8a51-3ea03faa87d7";
-        let state = rimz::testkit::agent_state("antigravity", session_id, jiff::Timestamp::now());
-        let agy_home = dir.path().join("agy-home");
-        let transcript_dir = agy_home
-            .join("brain")
-            .join(session_id)
-            .join(".system_generated")
-            .join("logs");
-        std::fs::create_dir_all(&transcript_dir).unwrap();
-        let transcript_path = transcript_dir.join("transcript_full.jsonl");
-        let login_env = std::collections::BTreeMap::from([(
-            "RIMZ_ANTIGRAVITY_HOME".to_owned(),
-            agy_home.to_string_lossy().into_owned(),
-        )]);
-
-        let mut opener_msg = MessageRecord::new(
-            workspace_id(),
-            &state,
-            "initial task".to_owned(),
-            DeliveryGate::Done,
-        )
-        .with_sender(MessageSender::Human);
-        store
-            .queue_message(&opener_msg, &workspace.session_name)
-            .unwrap();
-        opener_msg.status = MessageStatus::Sent;
-        opener_msg.last_sent_at = Some(jiff::Timestamp::now());
-        store
-            .record_sent_batch(std::slice::from_ref(&opener_msg), &workspace.session_name)
-            .unwrap();
-
-        let open_row = serde_json::json!({
-            "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT",
-            "status": "DONE", "created_at": "2026-11-25T09:42:00Z",
-            "content": "<USER_REQUEST>\ninitial task\n</USER_REQUEST>"
-        })
-        .to_string();
-        std::fs::write(&transcript_path, &open_row).unwrap();
-        let pre_payload = serde_json::json!({
-            "conversationId": session_id,
-            "workspacePaths": [workspace.project_root],
-            "transcriptPath": transcript_path,
-            "invocationNum": 0,
-            "initialNumSteps": 1,
-            "lastUserInput": "initial task"
-        });
-        let pre_decoded = agent
-            .decode_hook("PreInvocation", &pre_payload, &login_env)
-            .unwrap();
-        apply(&store, "PreInvocation", &pre_payload, pre_decoded);
-
-        // Mixed mid-turn report: harness reminder + human steer in one invocation.
-        let mut reminder = MessageRecord::new(
-            workspace_id(),
-            &state,
-            "wrap up soon".to_owned(),
-            DeliveryGate::Any,
-        )
-        .with_sender(MessageSender::System)
-        .with_automated(true);
-        store
-            .queue_message(&reminder, &workspace.session_name)
-            .unwrap();
-        reminder.status = MessageStatus::Sent;
-        reminder.last_sent_at = Some(jiff::Timestamp::now());
-        store
-            .record_sent_batch(std::slice::from_ref(&reminder), &workspace.session_name)
-            .unwrap();
-
-        let mut human_steer = MessageRecord::new(
-            workspace_id(),
-            &state,
-            "also check tests".to_owned(),
-            DeliveryGate::Any,
-        )
-        .with_sender(MessageSender::Human);
-        store
-            .queue_message(&human_steer, &workspace.session_name)
-            .unwrap();
-        human_steer.status = MessageStatus::Sent;
-        human_steer.last_sent_at = Some(jiff::Timestamp::now());
-        store
-            .record_sent_batch(std::slice::from_ref(&human_steer), &workspace.session_name)
-            .unwrap();
-
-        let mixed_transcript = [
-            open_row,
-            serde_json::json!({
-                "step_index": 1, "source": "USER_EXPLICIT", "type": "USER_INPUT",
-                "status": "DONE", "created_at": "2026-11-25T09:42:10Z",
-                "content": "<USER_REQUEST>\nwrap up soon\n</USER_REQUEST>"
-            })
-            .to_string(),
-            serde_json::json!({
-                "step_index": 2, "source": "USER_EXPLICIT", "type": "USER_INPUT",
-                "status": "DONE", "created_at": "2026-11-25T09:42:11Z",
-                "content": "<USER_REQUEST>\nalso check tests\n</USER_REQUEST>"
-            })
-            .to_string(),
-            serde_json::json!({
-                "step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE",
-                "status": "DONE", "created_at": "2026-11-25T09:42:15Z",
-                "content": ""
-            })
-            .to_string(),
-        ]
-        .join("\n");
-        std::fs::write(&transcript_path, &mixed_transcript).unwrap();
-        let mixed_payload = serde_json::json!({
-            "conversationId": session_id,
-            "workspacePaths": [workspace.project_root],
-            "transcriptPath": transcript_path,
-            "invocationNum": 1,
-            "initialNumSteps": 1,
-            "lastUserInput": "also check tests"
-        });
-        let mixed_decoded = agent
-            .decode_hook("PostInvocation", &mixed_payload, &login_env)
-            .unwrap();
-        apply(&store, "PostInvocation", &mixed_payload, mixed_decoded);
-
-        assert_eq!(
-            rimz::store::agent_context::read_one(store.runtime_paths(), "antigravity", session_id)
-                .map(|record| record.context.turn_opened_by)
-                .unwrap_or_default(),
-            vec![human_steer.message_id.clone()],
-            "mixed mid-turn report must replace turn_opened_by with non-harness section ids only"
-        );
-
-        // A standalone person's steer in mid-turn replaces turn_opened_by unchanged.
-        let mut solo_steer = MessageRecord::new(
-            workspace_id(),
-            &state,
-            "focus on unit tests".to_owned(),
-            DeliveryGate::Any,
-        )
-        .with_sender(MessageSender::Human);
-        store
-            .queue_message(&solo_steer, &workspace.session_name)
-            .unwrap();
-        solo_steer.status = MessageStatus::Sent;
-        solo_steer.last_sent_at = Some(jiff::Timestamp::now());
-        store
-            .record_sent_batch(std::slice::from_ref(&solo_steer), &workspace.session_name)
-            .unwrap();
-        let solo_transcript = [
-            mixed_transcript,
-            serde_json::json!({
-                "step_index": 4, "source": "USER_EXPLICIT", "type": "USER_INPUT",
-                "status": "DONE", "created_at": "2026-11-25T09:42:20Z",
-                "content": "<USER_REQUEST>\nfocus on unit tests\n</USER_REQUEST>"
-            })
-            .to_string(),
-            serde_json::json!({
-                "step_index": 5, "source": "MODEL", "type": "PLANNER_RESPONSE",
-                "status": "DONE", "created_at": "2026-11-25T09:42:25Z",
-                "content": ""
-            })
-            .to_string(),
-        ]
-        .join("\n");
-        std::fs::write(&transcript_path, &solo_transcript).unwrap();
-        let solo_payload = serde_json::json!({
-            "conversationId": session_id,
-            "workspacePaths": [workspace.project_root],
-            "transcriptPath": transcript_path,
-            "invocationNum": 2,
-            "initialNumSteps": 4,
-            "lastUserInput": "focus on unit tests"
-        });
-        let solo_decoded = agent
-            .decode_hook("PostInvocation", &solo_payload, &login_env)
-            .unwrap();
-        apply(&store, "PostInvocation", &solo_payload, solo_decoded);
-        assert_eq!(
-            rimz::store::agent_context::read_one(store.runtime_paths(), "antigravity", session_id)
-                .map(|record| record.context.turn_opened_by)
-                .unwrap_or_default(),
-            vec![solo_steer.message_id],
-            "a person's steer keeps replacing turn_opened_by"
-        );
-
-        // Turn-end continue opening its own turn still records its id on turn_opened_by and hides
-        // its reply.
-        let mut turn_end_continue = MessageRecord::new(
-            workspace_id(),
-            &state,
-            "continue".to_owned(),
-            DeliveryGate::Done,
-        )
-        .with_sender(MessageSender::System)
-        .with_automated(true);
-        turn_end_continue.soft_compact = Some(SoftCompactStep::Continue);
-        store
-            .queue_message(&turn_end_continue, &workspace.session_name)
-            .unwrap();
-        turn_end_continue.status = MessageStatus::Sent;
-        turn_end_continue.last_sent_at = Some(jiff::Timestamp::now());
-        store
-            .record_sent_batch(
-                std::slice::from_ref(&turn_end_continue),
-                &workspace.session_name,
-            )
-            .unwrap();
-        let turn_end_transcript = [
-            solo_transcript,
-            serde_json::json!({
-                "step_index": 6, "source": "USER_EXPLICIT", "type": "USER_INPUT",
-                "status": "DONE", "created_at": "2026-11-25T09:42:40Z",
-                "content": "<USER_REQUEST>\n/compact continue\n</USER_REQUEST>"
-            })
-            .to_string(),
-            serde_json::json!({
-                "step_index": 7, "source": "MODEL", "type": "PLANNER_RESPONSE",
-                "status": "DONE", "created_at": "2026-11-25T09:42:45Z",
-                "content": "READY_FOR_NEXT_TASK"
-            })
-            .to_string(),
-        ]
-        .join("\n");
-        std::fs::write(&transcript_path, &turn_end_transcript).unwrap();
-        let continue_pre = serde_json::json!({
-            "conversationId": session_id,
-            "workspacePaths": [workspace.project_root],
-            "transcriptPath": transcript_path,
-            "invocationNum": 0,
-            "initialNumSteps": 7,
-            "lastUserInput": "/compact continue"
-        });
-        let continue_decoded = agent
-            .decode_hook("PreInvocation", &continue_pre, &login_env)
-            .unwrap();
-        apply(&store, "PreInvocation", &continue_pre, continue_decoded);
-        assert_eq!(
-            rimz::store::agent_context::read_one(store.runtime_paths(), "antigravity", session_id)
-                .map(|record| record.context.turn_opened_by)
-                .unwrap_or_default(),
-            vec![turn_end_continue.message_id],
-            "a continue opening its own turn still replaces turn_opened_by"
-        );
-        let continue_stop = serde_json::json!({
-            "conversationId": session_id,
-            "workspacePaths": [workspace.project_root],
-            "transcriptPath": transcript_path,
-            "fullyIdle": true,
-            "terminationReason": "NO_TOOL_CALL"
-        });
-        let continue_stop_decoded = agent
-            .decode_hook("Stop", &continue_stop, &login_env)
-            .unwrap();
-        apply(&store, "Stop", &continue_stop, continue_stop_decoded);
-        let rendered = crate::cli::transcript::render_text_view_in_paths(
-            &workspace,
-            store.paths(),
-            Some("@all"),
-            None,
-            false,
-            crate::cli::transcript::Hidden::Skip,
-        )
-        .unwrap();
-        assert!(
-            !rendered.contains("READY_FOR_NEXT_TASK"),
-            "turn-end continue's own reply must stay hidden:\n{rendered}"
-        );
-    }
-}
-
-#[test]
 fn turn_started_edge_classifies_each_in_flight_record_at_most_once() {
-    use rimz::harness::hook_drain::{FrameAttempt, with_frame_env};
-    use rimz::store::idle_stop::{self, IdleStopRequest};
-    use rimz::store::message::{
+    use crate::hook_drain::{FrameAttempt, with_frame_env};
+    use crate::store::idle_stop::{self, IdleStopRequest};
+    use crate::store::message::{
         DeliveryGate, MessageBody, MessageRecord, MessageSender, MessageStatus,
     };
-    use rimz::transcript::SectionOrigin;
+    use crate::transcript::SectionOrigin;
 
-    let agent = rimz::agents::definition_by_kind("claude").unwrap();
+    let agent = crate::agents::definition_by_kind("claude").unwrap();
     let workspace = workspace();
     let agent_sender = || MessageSender::Agent {
-        kind: rimz::ids::AgentKind::new_unchecked("codex"),
+        kind: crate::ids::AgentKind::new_unchecked("codex"),
         agent_id: None,
         name: Some("wire".to_owned()),
         profile: None,
@@ -1730,24 +1109,25 @@ fn turn_started_edge_classifies_each_in_flight_record_at_most_once() {
     };
     let setup = |id: &str| {
         let dir = tempfile::tempdir().unwrap();
-        let paths = rimz::disk::paths::StatePaths::under(workspace_id(), dir.path()).unwrap();
-        let runtime = rimz::disk::paths::RuntimePaths::under(workspace_id(), dir.path()).unwrap();
+        let paths = crate::disk::paths::StatePaths::under(workspace_id(), dir.path()).unwrap();
+        let runtime = crate::disk::paths::RuntimePaths::under(workspace_id(), dir.path()).unwrap();
         let store = Store::open(paths, runtime).unwrap();
-        let state = rimz::testkit::agent_state("claude", id, jiff::Timestamp::UNIX_EPOCH);
+        let state = crate::testkit::agent_state("claude", id, jiff::Timestamp::UNIX_EPOCH);
         (dir, store, state)
     };
-    let queue_sent = |store: &Store, state: &rimz::agents::AgentState, text: &str, sender, body| {
-        let mut record =
-            MessageRecord::new(workspace_id(), state, text.to_owned(), DeliveryGate::Done)
-                .with_sender(sender)
-                .with_body(body);
-        record.status = MessageStatus::Sent;
-        record.last_sent_at = Some(jiff::Timestamp::now());
-        store
-            .queue_message(&record, &workspace.session_name)
-            .unwrap();
-        record
-    };
+    let queue_sent =
+        |store: &Store, state: &crate::agents::AgentState, text: &str, sender, body| {
+            let mut record =
+                MessageRecord::new(workspace_id(), state, text.to_owned(), DeliveryGate::Done)
+                    .with_sender(sender)
+                    .with_body(body);
+            record.status = MessageStatus::Sent;
+            record.last_sent_at = Some(jiff::Timestamp::now());
+            store
+                .queue_message(&record, &workspace.session_name)
+                .unwrap();
+            record
+        };
 
     // 1. Input of store::message::tests::identical_in_flight_records_are_each_matched_once at the
     //    hook seam: two Sent System "/compact" records plus an Agent batch. The confirm loop
@@ -1779,7 +1159,7 @@ fn turn_started_edge_classifies_each_in_flight_record_at_most_once() {
         let prompt = "/compact\nType: AGENT_MESSAGE\nFrom: @wire\nContent:\nqueued/compact";
         let mut started = turn_started();
         started.observation.agent_id = Some(state.agent_id.clone());
-        started.observation.prompt = rimz::agents::SanitizedPrompt::new(Some(prompt));
+        started.observation.prompt = crate::agents::SanitizedPrompt::new(Some(prompt));
         let in_flight = in_flight_messages_for_lifecycle(&store, agent, &started);
         let confirmed = confirm_sent_message_for_lifecycle(&store, agent, &started, &workspace);
         let in_flight_refs = in_flight.iter().collect::<Vec<_>>();
@@ -1836,7 +1216,7 @@ fn turn_started_edge_classifies_each_in_flight_record_at_most_once() {
         let prompt = "ping\nType: AGENT_MESSAGE\nFrom: @wire\nContent:\nqueuedping";
         let mut started = turn_started();
         started.observation.agent_id = Some(state.agent_id.clone());
-        started.observation.prompt = rimz::agents::SanitizedPrompt::new(Some(prompt));
+        started.observation.prompt = crate::agents::SanitizedPrompt::new(Some(prompt));
         let in_flight = in_flight_messages_for_lifecycle(&store, agent, &started);
         let confirmed = confirm_sent_message_for_lifecycle(&store, agent, &started, &workspace);
         let in_flight_refs = in_flight.iter().collect::<Vec<_>>();
@@ -1887,7 +1267,7 @@ fn turn_started_edge_classifies_each_in_flight_record_at_most_once() {
             IdleStopRequest {
                 kind: state.kind.clone(),
                 agent_id: state.agent_id.clone(),
-                stop: rimz::agents::state::IdleStop {
+                stop: crate::agents::state::IdleStop {
                     after_secs: 300,
                     requested_at: jiff::Timestamp::from_second(1_000).unwrap(),
                     requested_by: Some("@lead".into()),
@@ -1896,11 +1276,11 @@ fn turn_started_edge_classifies_each_in_flight_record_at_most_once() {
         )
         .unwrap();
         let payload = serde_json::json!({"session_id": state.agent_id, "prompt": prompt});
-        let frame = rimz::store::ingress::HookIngress {
+        let frame = crate::store::ingress::HookIngress {
             soft_compact_claim: None,
             boot_id: None,
             schema_version: "1".into(),
-            event_id: rimz::ids::EventId::new(),
+            event_id: crate::ids::EventId::new(),
             ts: jiff::Timestamp::from_second(1_001).unwrap(),
             source: state.kind.clone(),
             event: Some("UserPromptSubmit".into()),
@@ -1921,14 +1301,8 @@ fn turn_started_edge_classifies_each_in_flight_record_at_most_once() {
                 agent,
                 &mut decoded,
                 &payload,
-                rimz::agents::HookIngressOwner::agent(Some(std::process::id())),
-                &crate::cli::GlobalFlags {
-                    root: None,
-                    mux: None,
-                    zellij: false,
-                    tmux: false,
-                    color: crate::cli::ColorWhen::Never,
-                },
+                crate::agents::HookIngressOwner::agent(Some(std::process::id())),
+                None,
                 &recovered,
             )
         })
@@ -1938,7 +1312,7 @@ fn turn_started_edge_classifies_each_in_flight_record_at_most_once() {
             "human-typed `ping` must keep human_opened_turn true and withdraw idle-stop"
         );
         assert!(
-            !rimz::agents::spending::user_input::load_in(user_input_state_root(&store).unwrap())
+            !crate::agents::spending::user_input::load_in(user_input_state_root(&store).unwrap())
                 .is_empty(),
             "human-typed `ping` must record user input"
         );
@@ -1965,7 +1339,7 @@ fn turn_started_edge_classifies_each_in_flight_record_at_most_once() {
         let prompt = "/compact\nType: AGENT_MESSAGE\nFrom: @wire\nContent:\nqueued/compact";
         let mut started = turn_started();
         started.observation.agent_id = Some(state.agent_id.clone());
-        started.observation.prompt = rimz::agents::SanitizedPrompt::new(Some(prompt));
+        started.observation.prompt = crate::agents::SanitizedPrompt::new(Some(prompt));
         let in_flight = in_flight_messages_for_lifecycle(&store, agent, &started);
         let confirmed = confirm_sent_message_for_lifecycle(&store, agent, &started, &workspace);
         let in_flight_refs = in_flight.iter().collect::<Vec<_>>();

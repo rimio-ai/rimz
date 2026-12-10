@@ -34,6 +34,7 @@ pub mod disk;
 pub mod forge;
 mod fs_watch;
 pub mod harness;
+pub mod hook_drain;
 pub mod ids;
 pub mod lane;
 pub mod launch_history;
