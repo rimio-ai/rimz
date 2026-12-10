@@ -342,6 +342,28 @@ pub trait Interaction {
     fn notice(&mut self, notice: Notice<'_>) -> anyhow::Result<()>;
 }
 
+/// Unattended launch refusal that needs a person to confirm in a terminal.
+#[derive(Debug, thiserror::Error)]
+pub enum UnattendedRefusal {
+    #[error(
+        "room root {} differs from current Git root {}; pass --root {} (or run from the room's checkout) for a non-interactive launch",
+        room_root.display(),
+        git_root.display(),
+        git_root.display()
+    )]
+    CrossRepo {
+        room_root: PathBuf,
+        git_root: PathBuf,
+    },
+    #[error("worktree `{name}` is not RimZ-managed; rerun in a terminal to confirm entering it")]
+    UnmanagedCheckout { name: String },
+}
+
+impl UnattendedRefusal {
+    /// Process exit code when an unattended launch refuses because a person must confirm.
+    pub const EXIT_CODE: u8 = 3;
+}
+
 /// Answers launch decisions with no terminal to ask: a cross-repo launch and an unmanaged
 /// checkout refuse, and every notice is dropped. A caller whose notices must reach someone
 /// passes its own `Interaction`.
@@ -356,17 +378,17 @@ impl Interaction for Unattended {
         else {
             return Ok(true);
         };
-        anyhow::bail!(
-            "room root {} differs from current Git root {}; pass --root {} (or run from the room's checkout) for a non-interactive launch",
-            workspace.project_root.display(),
-            root.display(),
-            root.display()
-        );
+        Err(UnattendedRefusal::CrossRepo {
+            room_root: workspace.project_root.clone(),
+            git_root: root.to_path_buf(),
+        }
+        .into())
     }
     fn unmanaged_checkout(&mut self, name: &str, _cwd: &std::path::Path) -> anyhow::Result<bool> {
-        anyhow::bail!(
-            "worktree `{name}` is not RimZ-managed; rerun in a terminal to confirm entering it"
-        )
+        Err(UnattendedRefusal::UnmanagedCheckout {
+            name: name.to_owned(),
+        }
+        .into())
     }
     fn notice(&mut self, _notice: Notice<'_>) -> anyhow::Result<()> {
         Ok(())

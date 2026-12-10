@@ -378,6 +378,10 @@ fn cross_repo_worktree_refuses_non_terminal_input_with_root_hint() {
     assert!(error.contains("/repos/room"));
     assert!(error.contains("/repos/current"));
     assert!(error.contains("--root /repos/current"));
+    assert!(matches!(
+        err.downcast_ref::<rimz::launcher::UnattendedRefusal>(),
+        Some(rimz::launcher::UnattendedRefusal::CrossRepo { .. })
+    ));
     assert!(output.join("\n").contains("current Git root"));
 }
 

@@ -2860,3 +2860,47 @@ fn apply_picker_harness_refuses_cross_kind_and_switches_same_kind_variant() {
         Some("opencode")
     );
 }
+
+#[test]
+fn unattended_refusals_raise_typed_error_with_exact_messages() {
+    assert_eq!(UnattendedRefusal::EXIT_CODE, 3);
+
+    let room_root = PathBuf::from("/repos/room");
+    let git_root = PathBuf::from("/repos/current");
+    let workspace = crate::ResolvedWorkspace {
+        workspace_id: crate::WorkspaceId::from_project_root(&room_root),
+        session_name: "rimz-room".to_owned(),
+        project_root: room_root.clone(),
+        cwd_project_root: Some(git_root.clone()),
+        root_class: crate::workspace::RootClass::Repo,
+        worktree_root: room_root.clone(),
+        worktree_branch: Some("main".to_owned()),
+        mux_hint: None,
+    };
+    let cross_repo = Unattended
+        .cross_repo(&workspace)
+        .expect_err("different roots must refuse");
+    assert_eq!(
+        cross_repo.to_string(),
+        "room root /repos/room differs from current Git root /repos/current; pass --root /repos/current (or run from the room's checkout) for a non-interactive launch"
+    );
+    assert!(matches!(
+        cross_repo.downcast_ref::<UnattendedRefusal>(),
+        Some(UnattendedRefusal::CrossRepo {
+            room_root: r,
+            git_root: g,
+        }) if r == &room_root && g == &git_root
+    ));
+
+    let unmanaged = Unattended
+        .unmanaged_checkout("review", Path::new("/repos/review"))
+        .expect_err("unmanaged checkout must refuse");
+    assert_eq!(
+        unmanaged.to_string(),
+        "worktree `review` is not RimZ-managed; rerun in a terminal to confirm entering it"
+    );
+    assert!(matches!(
+        unmanaged.downcast_ref::<UnattendedRefusal>(),
+        Some(UnattendedRefusal::UnmanagedCheckout { name }) if name == "review"
+    ));
+}
