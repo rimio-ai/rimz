@@ -113,7 +113,7 @@ pub(crate) fn parse_client_view(stdout: &[u8]) -> ClientView {
         human_clients += 1;
         let pane = PaneId::from_parts(MuxName::Tmux, raw_pane);
         let client_id = MuxClientId::Tmux(raw_client.to_owned());
-        if !flags.split(',').any(|flag| flag.trim() == "focused") {
+        if !flagged("focused") {
             unfocused_clients.insert(client_id.clone());
         }
         clients.push(ClientPaneView {
