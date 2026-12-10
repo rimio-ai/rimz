@@ -6468,3 +6468,193 @@ fn root_lane_cards_and_reserved_root_name_follow_trunk_rename() {
         )
     );
 }
+
+#[test]
+fn exact_profile_filter_ranks_above_fuzzy_recent_and_renders_in_order() {
+    use rimz::config::{CombinationFields, CombinationKey};
+    use rimz::launch_history::{CombinationStats, OriginCounts};
+
+    let now = fixtures::fixture_now();
+    let stats = |count: u64| CombinationStats {
+        count,
+        by_origin: OriginCounts {
+            palette: count,
+            shell: 0,
+        },
+        first_used: now,
+        last_used: now,
+        current_score: count as f64,
+    };
+    let slim_key = CombinationKey::new(CombinationFields {
+        profile: "coder-slim".to_owned(),
+        model: Some("opus".to_owned()),
+        effort: Some("high".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let make_setup = |history: FoldedHistory| LaunchSetup {
+        profiles: vec![
+            Profile {
+                name: "coder".to_owned(),
+                kind: "claude".to_owned(),
+                brand_kind: Some("claude".to_owned()),
+                model: "opus".to_owned(),
+                tier: None,
+                effort: "high".to_owned(),
+                fast: false,
+                description: "Coder profile.".to_owned(),
+            },
+            Profile {
+                name: "coder-slim".to_owned(),
+                kind: "claude".to_owned(),
+                brand_kind: Some("claude".to_owned()),
+                model: "sonnet".to_owned(),
+                tier: None,
+                effort: "medium".to_owned(),
+                fast: false,
+                description: "Slim coder profile.".to_owned(),
+            },
+        ],
+        root: PathBuf::from("/workspace/main"),
+        trees: Some(Vec::new()),
+        catalog: fixtures::fixture_catalog(),
+        history,
+        now,
+    };
+
+    let history = FoldedHistory {
+        pins: Vec::new(),
+        recents: vec![RecentRow {
+            key: slim_key.clone(),
+            member_keys: vec![slim_key.clone()],
+            pinned: false,
+            stats: Some(stats(3)),
+        }],
+        config_path: "~/.config/rimz/config.toml".to_owned(),
+        load_notice: None,
+    };
+
+    let mut state = launch_state(make_setup(history), Some("/workspace/main"));
+    press_text(&mut state, "coder");
+
+    let entries = state.entries();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0].id, "profile:coder");
+    assert_eq!(
+        state.selected_action().map(|action| action.args),
+        Some(vec![
+            "agents".to_owned(),
+            "launch".to_owned(),
+            "coder".to_owned(),
+        ])
+    );
+
+    let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    let coder_row = rendered
+        .lines()
+        .position(|line| line.contains("▶  coder "))
+        .expect("exact coder profile row must be selected");
+    let slim_recent_row = rendered
+        .lines()
+        .position(|line| line.contains("coder-slim · opus"))
+        .expect("fuzzy coder-slim recent row must appear");
+    let slim_profile_row = rendered
+        .lines()
+        .position(|line| line.contains("   coder-slim      claude"))
+        .expect("fuzzy coder-slim profile row must appear");
+    assert!(
+        coder_row < slim_recent_row && slim_recent_row < slim_profile_row,
+        "exact profile must render above fuzzy recent and fuzzy profile:\n{rendered}"
+    );
+
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.selected_action().map(|action| action.args),
+        Some(vec![
+            "agents".to_owned(),
+            "launch".to_owned(),
+            "coder-slim".to_owned(),
+            "--model".to_owned(),
+            "opus".to_owned(),
+            "--effort".to_owned(),
+            "high".to_owned(),
+        ])
+    );
+
+    let coder_pin = CombinationKey::new(CombinationFields {
+        profile: "coder".to_owned(),
+        model: Some("neon".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let coder_recent = CombinationKey::new(CombinationFields {
+        profile: "coder".to_owned(),
+        model: Some("sonnet".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let both_history = FoldedHistory {
+        pins: vec![RecentRow {
+            key: coder_pin.clone(),
+            member_keys: vec![coder_pin],
+            pinned: true,
+            stats: None,
+        }],
+        recents: vec![
+            RecentRow {
+                key: slim_key.clone(),
+                member_keys: vec![slim_key.clone()],
+                pinned: false,
+                stats: Some(stats(9)),
+            },
+            RecentRow {
+                key: coder_recent.clone(),
+                member_keys: vec![coder_recent],
+                pinned: false,
+                stats: Some(stats(2)),
+            },
+        ],
+        config_path: "~/.config/rimz/config.toml".to_owned(),
+        load_notice: None,
+    };
+
+    let mut both = launch_state(make_setup(both_history), Some("/workspace/main"));
+    press_text(&mut both, "coder");
+    let both_labels: Vec<String> = both.entries().into_iter().map(|e| e.label).collect();
+    assert_eq!(both_labels.len(), 5);
+    assert!(
+        both_labels[0].starts_with("coder · neon"),
+        "{both_labels:?}"
+    );
+    assert!(
+        both_labels[1].starts_with("coder · sonnet"),
+        "{both_labels:?}"
+    );
+    assert_eq!(both_labels[2], "coder");
+    assert!(
+        both_labels[3].starts_with("coder-slim · opus"),
+        "{both_labels:?}"
+    );
+    assert_eq!(both_labels[4], "coder-slim");
+
+    let mut fuzzy = launch_state(
+        make_setup(FoldedHistory {
+            pins: Vec::new(),
+            recents: vec![RecentRow {
+                key: slim_key.clone(),
+                member_keys: vec![slim_key],
+                pinned: false,
+                stats: Some(stats(3)),
+            }],
+            config_path: "~/.config/rimz/config.toml".to_owned(),
+            load_notice: None,
+        }),
+        Some("/workspace/main"),
+    );
+    press_text(&mut fuzzy, "cod");
+    assert!(
+        fuzzy.entries()[0].label.starts_with("coder-slim · opus"),
+        "non-exact filter must keep recent first: {:?}",
+        fuzzy.entries().iter().map(|e| &e.label).collect::<Vec<_>>()
+    );
+}

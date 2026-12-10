@@ -276,75 +276,115 @@ fn build_new_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<List
     let Some(setup) = state.launch_setup() else {
         return Vec::new();
     };
-    let mut recent_items: Vec<(
-        usize,
-        &'a RecentRow,
-        &'a Profile,
-        &'a RecentDisplay,
-        Option<&'a MatchHighlight>,
-    )> = Vec::new();
-    let mut profile_items: Vec<(usize, &'a Profile, Option<&'a MatchHighlight>)> = Vec::new();
+    let has_any_stats = entries.iter().any(|entry| match entry.new_row {
+        Some(NewRowRef::Pin(idx)) => setup
+            .history
+            .pins
+            .get(idx)
+            .is_some_and(|row| row.stats.is_some()),
+        Some(NewRowRef::Recent(idx)) => setup
+            .history
+            .recents
+            .get(idx)
+            .is_some_and(|row| row.stats.is_some()),
+        _ => false,
+    });
+
+    enum Section {
+        Recent,
+        Profiles,
+    }
+    let mut rows = Vec::with_capacity(entries.len() + 2);
+    let mut active_section: Option<(Section, usize)> = None;
     for (entry_idx, entry) in entries.iter().enumerate() {
-        match entry.new_row {
+        let (section, row) = match entry.new_row {
             Some(NewRowRef::Pin(idx)) => {
-                if let Some(row) = setup.history.pins.get(idx)
-                    && let Some(profile) = setup.profile(row.key.profile())
-                    && let Some(display) = entry.recent_display.as_ref()
-                {
-                    recent_items.push((entry_idx, row, profile, display, entry.highlight.as_ref()));
-                }
+                let Some(row) = setup.history.pins.get(idx) else {
+                    continue;
+                };
+                let Some(profile) = setup.profile(row.key.profile()) else {
+                    continue;
+                };
+                let Some(display) = entry.recent_display.as_ref() else {
+                    continue;
+                };
+                (
+                    Section::Recent,
+                    ListRow::Recent {
+                        entry_idx,
+                        row,
+                        profile,
+                        display,
+                        now: setup.now,
+                        has_any_stats,
+                        highlight: entry.highlight.as_ref(),
+                    },
+                )
             }
             Some(NewRowRef::Recent(idx)) => {
-                if let Some(row) = setup.history.recents.get(idx)
-                    && let Some(profile) = setup.profile(row.key.profile())
-                    && let Some(display) = entry.recent_display.as_ref()
-                {
-                    recent_items.push((entry_idx, row, profile, display, entry.highlight.as_ref()));
-                }
+                let Some(row) = setup.history.recents.get(idx) else {
+                    continue;
+                };
+                let Some(profile) = setup.profile(row.key.profile()) else {
+                    continue;
+                };
+                let Some(display) = entry.recent_display.as_ref() else {
+                    continue;
+                };
+                (
+                    Section::Recent,
+                    ListRow::Recent {
+                        entry_idx,
+                        row,
+                        profile,
+                        display,
+                        now: setup.now,
+                        has_any_stats,
+                        highlight: entry.highlight.as_ref(),
+                    },
+                )
             }
             Some(NewRowRef::Profile(idx)) => {
-                if let Some(profile) = setup.profiles.get(idx) {
-                    profile_items.push((entry_idx, profile, entry.highlight.as_ref()));
-                }
+                let Some(profile) = setup.profiles.get(idx) else {
+                    continue;
+                };
+                (
+                    Section::Profiles,
+                    ListRow::Profile {
+                        entry_idx,
+                        profile,
+                        catalog: &setup.catalog,
+                        highlight: entry.highlight.as_ref(),
+                    },
+                )
             }
-            None => {}
-        }
-    }
-
-    let has_any_stats = recent_items
-        .iter()
-        .any(|(_, row, _, _, _)| row.stats.is_some());
-    let mut rows = Vec::with_capacity(entries.len() + 2);
-    if !recent_items.is_empty() {
-        rows.push(ListRow::Header {
-            label: "RECENT".to_owned(),
-            count: Some(recent_items.len()),
-        });
-        for (entry_idx, row, profile, display, highlight) in recent_items {
-            rows.push(ListRow::Recent {
-                entry_idx,
-                row,
-                profile,
-                display,
-                now: setup.now,
-                has_any_stats,
-                highlight,
+            None => continue,
+        };
+        let same_section = matches!(
+            (&active_section, &section),
+            (Some((Section::Recent, _)), Section::Recent)
+                | (Some((Section::Profiles, _)), Section::Profiles)
+        );
+        if !same_section {
+            let header_idx = rows.len();
+            let label = match section {
+                Section::Recent => "RECENT",
+                Section::Profiles => "PROFILES",
+            };
+            rows.push(ListRow::Header {
+                label: label.to_owned(),
+                count: Some(0),
             });
+            active_section = Some((section, header_idx));
         }
-    }
-    if !profile_items.is_empty() {
-        rows.push(ListRow::Header {
-            label: "PROFILES".to_owned(),
-            count: Some(profile_items.len()),
-        });
-        for (entry_idx, profile, highlight) in profile_items {
-            rows.push(ListRow::Profile {
-                entry_idx,
-                profile,
-                catalog: &setup.catalog,
-                highlight,
-            });
+        if let Some((_, header_idx)) = active_section
+            && let Some(ListRow::Header {
+                count: Some(count), ..
+            }) = rows.get_mut(header_idx)
+        {
+            *count += 1;
         }
+        rows.push(row);
     }
     rows
 }
