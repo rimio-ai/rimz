@@ -35,7 +35,7 @@ expression: strip_sgr(&ansi)
    󰕰 ━━━━━━━━━━━━━━━━━━━━━╺────────────── 61.4% 󰪟 18m
    󰿦 158k · 󱥸 151k  6k  19k
 
-  main                     ⇡3 ⇣1  +1840 -620   main
+  root · main              ⇡3 ⇣1  +1840 -620   main
  ⣾ cargo nextest               37%   402M     8M/s
    integration::backend
  ⢄ claude · Opus 4.8 · xhigh · 1M               $8.64

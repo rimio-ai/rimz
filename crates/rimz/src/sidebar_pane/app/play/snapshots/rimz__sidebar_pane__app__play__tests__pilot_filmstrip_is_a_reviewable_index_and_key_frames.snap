@@ -2,23 +2,23 @@
 source: crates/rimz/src/sidebar_pane/app/play/tests.rs
 expression: review
 ---
-{"frame":0,"t_ms":0,"beat":1,"label":"0s @coder idle","changed":["","#main","@coder#main","@planner#main","chrome","cockpit"],"key":true,"text":"0000.txt","ansi":"0000.ansi"}
-{"frame":1,"t_ms":1000,"beat":2,"label":"1s @coder runs \"implement the sidebar story\"","changed":["","@coder#main","cockpit"],"key":true,"text":"0001.txt","ansi":"0001.ansi"}
-{"frame":2,"t_ms":3000,"beat":3,"label":"3s @coder spawns @otter codex \"check the model\"","changed":["","@coder#main"],"key":true,"text":"0002.txt","ansi":"0002.ansi"}
-{"frame":3,"t_ms":4000,"beat":4,"label":"4s @coder spawns @fox claude \"review the renderer\"","changed":["@coder#main"],"key":true,"text":"0003.txt","ansi":"0003.ansi"}
-{"frame":4,"t_ms":5000,"beat":5,"label":"show the nested reviewers","changed":["","#main","@coder#main","@planner#main"],"key":true,"text":"0004.txt","ansi":"0004.ansi"}
-{"frame":5,"t_ms":6000,"beat":6,"label":"6s @fox done \"renderer reviewed\"","changed":["","@coder#main"],"key":true,"text":"0005.txt","ansi":"0005.ansi"}
-{"frame":6,"t_ms":7000,"beat":7,"label":"7s @coder waits 5s \"child reviews\"","changed":["","@coder#main","cockpit"],"key":true,"text":"0006.txt","ansi":"0006.ansi"}
-{"frame":7,"t_ms":10000,"beat":8,"label":"10s @otter done \"model checked\"","changed":["","@coder#main"],"key":true,"text":"0007.txt","ansi":"0007.ansi"}
-{"frame":8,"t_ms":12000,"beat":9,"label":"hold the current layout","changed":["","@coder#main","@planner#main"],"key":true,"text":"0008.txt","ansi":"0008.ansi"}
-{"frame":9,"t_ms":12500,"beat":10,"label":"ask during the layout freeze","changed":["","@coder#main","cockpit"],"key":true,"text":"0009.txt","ansi":"0009.ansi"}
-{"frame":10,"t_ms":17060,"beat":10,"label":"ask during the layout freeze","changed":["","@coder#main","@planner#main"],"key":true,"text":"0010.txt","ansi":"0010.ansi"}
-{"frame":11,"t_ms":17500,"beat":11,"label":"17.5s ui expand @coder","changed":["","@coder#main","@planner#main"],"key":true,"text":"0011.txt","ansi":"0011.ansi"}
-{"frame":12,"t_ms":19100,"beat":12,"label":"19s @coder answered","changed":["@coder#main","cockpit"],"key":true,"text":"0012.txt","ansi":"0012.ansi"}
-{"frame":13,"t_ms":21000,"beat":13,"label":"21s @coder done \"sidebar story shipped\"","changed":["@coder#main","cockpit"],"key":true,"text":"0013.txt","ansi":"0013.ansi"}
-{"frame":14,"t_ms":22600,"beat":13,"label":"21s @coder done \"sidebar story shipped\"","changed":["","@planner#main"],"key":true,"text":"0014.txt","ansi":"0014.ansi"}
-{"frame":15,"t_ms":23000,"beat":15,"label":"23s @fox leaves","changed":["","@coder#main","@planner#main"],"key":true,"text":"0015.txt","ansi":"0015.ansi"}
-{"frame":16,"t_ms":24000,"beat":16,"label":"24s @coder idle","changed":["","@coder#main","@planner#main","cockpit"],"key":true,"text":"0016.txt","ansi":"0016.ansi"}
+{"frame":0,"t_ms":0,"beat":1,"label":"0s @coder idle","changed":["","#root","@coder#root","@planner#root","chrome","cockpit"],"key":true,"text":"0000.txt","ansi":"0000.ansi"}
+{"frame":1,"t_ms":1000,"beat":2,"label":"1s @coder runs \"implement the sidebar story\"","changed":["","@coder#root","cockpit"],"key":true,"text":"0001.txt","ansi":"0001.ansi"}
+{"frame":2,"t_ms":3000,"beat":3,"label":"3s @coder spawns @otter codex \"check the model\"","changed":["","@coder#root"],"key":true,"text":"0002.txt","ansi":"0002.ansi"}
+{"frame":3,"t_ms":4000,"beat":4,"label":"4s @coder spawns @fox claude \"review the renderer\"","changed":["@coder#root"],"key":true,"text":"0003.txt","ansi":"0003.ansi"}
+{"frame":4,"t_ms":5000,"beat":5,"label":"show the nested reviewers","changed":["","#root","@coder#root","@planner#root"],"key":true,"text":"0004.txt","ansi":"0004.ansi"}
+{"frame":5,"t_ms":6000,"beat":6,"label":"6s @fox done \"renderer reviewed\"","changed":["","@coder#root"],"key":true,"text":"0005.txt","ansi":"0005.ansi"}
+{"frame":6,"t_ms":7000,"beat":7,"label":"7s @coder waits 5s \"child reviews\"","changed":["","@coder#root","cockpit"],"key":true,"text":"0006.txt","ansi":"0006.ansi"}
+{"frame":7,"t_ms":10000,"beat":8,"label":"10s @otter done \"model checked\"","changed":["","@coder#root"],"key":true,"text":"0007.txt","ansi":"0007.ansi"}
+{"frame":8,"t_ms":12000,"beat":9,"label":"hold the current layout","changed":["","@coder#root","@planner#root"],"key":true,"text":"0008.txt","ansi":"0008.ansi"}
+{"frame":9,"t_ms":12500,"beat":10,"label":"ask during the layout freeze","changed":["","@coder#root","cockpit"],"key":true,"text":"0009.txt","ansi":"0009.ansi"}
+{"frame":10,"t_ms":17060,"beat":10,"label":"ask during the layout freeze","changed":["","@coder#root","@planner#root"],"key":true,"text":"0010.txt","ansi":"0010.ansi"}
+{"frame":11,"t_ms":17500,"beat":11,"label":"17.5s ui expand @coder","changed":["","@coder#root","@planner#root"],"key":true,"text":"0011.txt","ansi":"0011.ansi"}
+{"frame":12,"t_ms":19100,"beat":12,"label":"19s @coder answered","changed":["@coder#root","cockpit"],"key":true,"text":"0012.txt","ansi":"0012.ansi"}
+{"frame":13,"t_ms":21000,"beat":13,"label":"21s @coder done \"sidebar story shipped\"","changed":["@coder#root","cockpit"],"key":true,"text":"0013.txt","ansi":"0013.ansi"}
+{"frame":14,"t_ms":22600,"beat":13,"label":"21s @coder done \"sidebar story shipped\"","changed":["","@planner#root"],"key":true,"text":"0014.txt","ansi":"0014.ansi"}
+{"frame":15,"t_ms":23000,"beat":15,"label":"23s @fox leaves","changed":["","@coder#root","@planner#root"],"key":true,"text":"0015.txt","ansi":"0015.ansi"}
+{"frame":16,"t_ms":24000,"beat":16,"label":"24s @coder idle","changed":["","@coder#root","@planner#root","cockpit"],"key":true,"text":"0016.txt","ansi":"0016.ansi"}
 
 == 0ms: 0s @coder idle ==
 cockpit       │  ⌘ query-engine                /srv/code/query-engine
@@ -28,11 +28,11 @@ cockpit       │  ¤ 2                                            $0.00
 cockpit       │  ────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                ⢿ 0   ☾ 0   ○ 1
 cockpit       │
-#main         │  ⑂ main
-@planner#main │  ✓ planner
-@planner#main │    plan approved
-@planner#main │    ▢ ────────────────────────────────────  0.0%
-@coder#main   │  ○ coder
+#root         │  ⑂ root · main
+@planner#root │  ✓ planner
+@planner#root │    plan approved
+@planner#root │    ▢ ────────────────────────────────────  0.0%
+@coder#root   │  ○ coder
               │
               │
               │
@@ -64,13 +64,13 @@ cockpit       │  ¤ 2                                            $0.00
 cockpit       │  ────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                ⢿ 1   ☾ 0   ○ 0
 cockpit       │
-#main         │  ⑂ main
-@planner#main │  ✓ planner
-@planner#main │    plan approved
-@planner#main │    ▢ ────────────────────────────────────  0.0%
-@coder#main   │  ⠁ coder
-@coder#main   │    implement the sidebar story
-@coder#main   │    ▢ ────────────────────────────────────  0.0%
+#root         │  ⑂ root · main
+@planner#root │  ✓ planner
+@planner#root │    plan approved
+@planner#root │    ▢ ────────────────────────────────────  0.0%
+@coder#root   │  ⠁ coder
+@coder#root   │    implement the sidebar story
+@coder#root   │    ▢ ────────────────────────────────────  0.0%
               │
               │
               │
@@ -100,14 +100,14 @@ cockpit       │  ¤ 2                                            $0.00
 cockpit       │  ────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                ⢿ 1   ☾ 0   ○ 0
 cockpit       │
-#main         │  ⑂ main
-@planner#main │  ✓ planner
-@planner#main │    plan approved
-@planner#main │    ▢ ────────────────────────────────────  0.0%
-@coder#main   │  ⢄ coder
-@coder#main   │    implement the sidebar story
-@coder#main   │    ▢ ────────────────────────────────────  0.0%
-@coder#main   │    ⧉ subagents (1)
+#root         │  ⑂ root · main
+@planner#root │  ✓ planner
+@planner#root │    plan approved
+@planner#root │    ▢ ────────────────────────────────────  0.0%
+@coder#root   │  ⢄ coder
+@coder#root   │    implement the sidebar story
+@coder#root   │    ▢ ────────────────────────────────────  0.0%
+@coder#root   │    ⧉ subagents (1)
               │
               │
               │
@@ -136,14 +136,14 @@ cockpit       │  ¤ 2                                            $0.00
 cockpit       │  ────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                ⢿ 1   ☾ 0   ○ 0
 cockpit       │
-#main         │  ⑂ main
-@planner#main │  ✓ planner
-@planner#main │    plan approved
-@planner#main │    ▢ ────────────────────────────────────  0.0%
-@coder#main   │  ⢄ coder
-@coder#main   │    implement the sidebar story
-@coder#main   │    ▢ ────────────────────────────────────  0.0%
-@coder#main   │    ⧉ subagents (2)
+#root         │  ⑂ root · main
+@planner#root │  ✓ planner
+@planner#root │    plan approved
+@planner#root │    ▢ ────────────────────────────────────  0.0%
+@coder#root   │  ⢄ coder
+@coder#root   │    implement the sidebar story
+@coder#root   │    ▢ ────────────────────────────────────  0.0%
+@coder#root   │    ⧉ subagents (2)
               │
               │
               │
@@ -172,19 +172,19 @@ cockpit       │  ¤ 2                                            $0.00
 cockpit       │  ────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                ⢿ 1   ☾ 0   ○ 0
 cockpit       │
-#main         │ ▎⑂ main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@planner#main │ ▎✓ planner                                           🮇
-@planner#main │ ▎  plan approved                                     🮇
-@planner#main │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
-@coder#main   │ ▌⢄ coder                                             ▐
-@coder#main   │ ▌  implement the sidebar story                       ▐
-@coder#main   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
-@coder#main   │ ▌  ▤ 0                                               ▐
-@coder#main   │ ▌  ⧉ subagents (2)                                   ▐
-@coder#main   │ ▌    ⠁ codex · check the model                       ▐
-@coder#main   │ ▌      xhigh                                      <1m▐
-@coder#main   │ ▌    ⠁ claude · review the renderer                  ▐
-@coder#main   │ ▌      xhigh                                      <1m▐
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@planner#root │ ▎✓ planner                                           🮇
+@planner#root │ ▎  plan approved                                     🮇
+@planner#root │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
+@coder#root   │ ▌⢄ coder                                             ▐
+@coder#root   │ ▌  implement the sidebar story                       ▐
+@coder#root   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▤ 0                                               ▐
+@coder#root   │ ▌  ⧉ subagents (2)                                   ▐
+@coder#root   │ ▌    ⠁ codex · check the model                       ▐
+@coder#root   │ ▌      xhigh                                      <1m▐
+@coder#root   │ ▌    ⠁ claude · review the renderer                  ▐
+@coder#root   │ ▌      xhigh                                      <1m▐
               │
               │
               │
@@ -208,18 +208,18 @@ cockpit       │  ¤ 2                                            $0.00
 cockpit       │  ────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                ⢿ 1   ☾ 0   ○ 0
 cockpit       │
-#main         │ ▎⑂ main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@planner#main │ ▎✓ planner                                           🮇
-@planner#main │ ▎  plan approved                                     🮇
-@planner#main │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
-@coder#main   │ ▌⢄ coder                                             ▐
-@coder#main   │ ▌  implement the sidebar story                       ▐
-@coder#main   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
-@coder#main   │ ▌  ▤ 0                                               ▐
-@coder#main   │ ▌  ⧉ subagents (2)                         ✓ done (1)▐
-@coder#main   │ ▌    ⠁ codex · check the model                       ▐
-@coder#main   │ ▌      xhigh                                      <1m▐
-@coder#main   │ ▌    ✓ claude · renderer reviewed                    ▐
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@planner#root │ ▎✓ planner                                           🮇
+@planner#root │ ▎  plan approved                                     🮇
+@planner#root │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
+@coder#root   │ ▌⢄ coder                                             ▐
+@coder#root   │ ▌  implement the sidebar story                       ▐
+@coder#root   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▤ 0                                               ▐
+@coder#root   │ ▌  ⧉ subagents (2)                         ✓ done (1)▐
+@coder#root   │ ▌    ⠁ codex · check the model                       ▐
+@coder#root   │ ▌      xhigh                                      <1m▐
+@coder#root   │ ▌    ✓ claude · renderer reviewed                    ▐
               │
               │
               │
@@ -244,19 +244,19 @@ cockpit       │  ¤ 2                                            $0.00
 cockpit       │  ────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                ⢿ 0   ☾ 1   ○ 0
 cockpit       │
-#main         │ ▎⑂ main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@planner#main │ ▎✓ planner                                           🮇
-@planner#main │ ▎  plan approved                                     🮇
-@planner#main │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
-@coder#main   │ ▌☾ coder                                             ▐
-@coder#main   │ ▌  wakes in 1m                                       ▐
-@coder#main   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
-@coder#main   │ ▌  ▤ 0                                               ▐
-@coder#main   │ ▌  ⧉ subagents (2) · ⧖ waits (1)           ✓ done (1)▐
-@coder#main   │ ▌    ⠁ codex · check the model                       ▐
-@coder#main   │ ▌      xhigh                                      <1m▐
-@coder#main   │ ▌    ◷ timer · in 1m                            ◔ <1m▐
-@coder#main   │ ▌    ✓ claude · renderer reviewed                    ▐
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@planner#root │ ▎✓ planner                                           🮇
+@planner#root │ ▎  plan approved                                     🮇
+@planner#root │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
+@coder#root   │ ▌☾ coder                                             ▐
+@coder#root   │ ▌  wakes in 1m                                       ▐
+@coder#root   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▤ 0                                               ▐
+@coder#root   │ ▌  ⧉ subagents (2) · ⧖ waits (1)           ✓ done (1)▐
+@coder#root   │ ▌    ⠁ codex · check the model                       ▐
+@coder#root   │ ▌      xhigh                                      <1m▐
+@coder#root   │ ▌    ◷ timer · in 1m                            ◔ <1m▐
+@coder#root   │ ▌    ✓ claude · renderer reviewed                    ▐
               │
               │
               │
@@ -280,18 +280,18 @@ cockpit       │  ¤ 2                                            $0.00
 cockpit       │  ────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                ⢿ 0   ☾ 1   ○ 0
 cockpit       │
-#main         │ ▎⑂ main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@planner#main │ ▎✓ planner                                           🮇
-@planner#main │ ▎  plan approved                                     🮇
-@planner#main │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
-@coder#main   │ ▌☾ coder                                             ▐
-@coder#main   │ ▌  wakes in 1m                                       ▐
-@coder#main   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
-@coder#main   │ ▌  ▤ 0                                               ▐
-@coder#main   │ ▌  ⧉ subagents (2) · ⧖ waits (1)           ✓ done (2)▐
-@coder#main   │ ▌    ◷ timer · in 1m                            ◔ <1m▐
-@coder#main   │ ▌    ✓ codex · model checked                         ▐
-@coder#main   │ ▌    ✓ claude · renderer reviewed                    ▐
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@planner#root │ ▎✓ planner                                           🮇
+@planner#root │ ▎  plan approved                                     🮇
+@planner#root │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
+@coder#root   │ ▌☾ coder                                             ▐
+@coder#root   │ ▌  wakes in 1m                                       ▐
+@coder#root   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▤ 0                                               ▐
+@coder#root   │ ▌  ⧉ subagents (2) · ⧖ waits (1)           ✓ done (2)▐
+@coder#root   │ ▌    ◷ timer · in 1m                            ◔ <1m▐
+@coder#root   │ ▌    ✓ codex · model checked                         ▐
+@coder#root   │ ▌    ✓ claude · renderer reviewed                    ▐
               │
               │
               │
@@ -316,19 +316,19 @@ cockpit       │  ¤ 2                                            $0.00
 cockpit       │  ────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                ⢿ 0   ☾ 1   ○ 0
 cockpit       │
-#main         │ ▎⑂ main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@planner#main │ ▌✓ planner                                           ▐
-@planner#main │ ▌  plan approved                                     ▐
-@planner#main │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
-@planner#main │ ▌  ▤ 0                                               ▐
-@coder#main   │ ▎☾ coder                                             🮇
-@coder#main   │ ▎  wakes now                                         🮇
-@coder#main   │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
-@coder#main   │ ▎  ▤ 0                                               🮇
-@coder#main   │ ▎  ⧉ subagents (2) · ⧖ waits (1)           ✓ done (2)🮇
-@coder#main   │ ▎    ◷ timer · due                              ◔ <1m🮇
-@coder#main   │ ▎    ✓ codex · model checked                         🮇
-@coder#main   │ ▎    ✓ claude · renderer reviewed                    🮇
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@planner#root │ ▌✓ planner                                           ▐
+@planner#root │ ▌  plan approved                                     ▐
+@planner#root │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
+@planner#root │ ▌  ▤ 0                                               ▐
+@coder#root   │ ▎☾ coder                                             🮇
+@coder#root   │ ▎  wakes now                                         🮇
+@coder#root   │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
+@coder#root   │ ▎  ▤ 0                                               🮇
+@coder#root   │ ▎  ⧉ subagents (2) · ⧖ waits (1)           ✓ done (2)🮇
+@coder#root   │ ▎    ◷ timer · due                              ◔ <1m🮇
+@coder#root   │ ▎    ✓ codex · model checked                         🮇
+@coder#root   │ ▎    ✓ claude · renderer reviewed                    🮇
               │
               │
               │
@@ -352,18 +352,18 @@ cockpit       │  ¤ 2                                            $0.00
 cockpit       │  ────────────────────────────────────────────────────
 cockpit       │  ? 1   ! 0   ⏸︎ 0   ✓ 1                ⢿ 0   ☾ 0   ○ 0
 cockpit       │
-#main         │ ▎⑂ main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@planner#main │ ▌✓ planner                                           ▐
-@planner#main │ ▌  plan approved                                     ▐
-@planner#main │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
-@planner#main │ ▌  ▤ 0                                               ▐
-@coder#main   │ ▎? coder                                             🮇
-@coder#main   │ ▎  Ship the sidebar story?                           🮇
-@coder#main   │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
-@coder#main   │ ▎  ▤ 0                                               🮇
-@coder#main   │ ▎  ⧉ subagents (2)                         ✓ done (2)🮇
-@coder#main   │ ▎    ✓ codex · model checked                         🮇
-@coder#main   │ ▎    ✓ claude · renderer reviewed                    🮇
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@planner#root │ ▌✓ planner                                           ▐
+@planner#root │ ▌  plan approved                                     ▐
+@planner#root │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
+@planner#root │ ▌  ▤ 0                                               ▐
+@coder#root   │ ▎? coder                                             🮇
+@coder#root   │ ▎  Ship the sidebar story?                           🮇
+@coder#root   │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
+@coder#root   │ ▎  ▤ 0                                               🮇
+@coder#root   │ ▎  ⧉ subagents (2)                         ✓ done (2)🮇
+@coder#root   │ ▎    ✓ codex · model checked                         🮇
+@coder#root   │ ▎    ✓ claude · renderer reviewed                    🮇
               │
               │
               │
@@ -388,15 +388,15 @@ cockpit       │  ¤ 2                                            $0.00
 cockpit       │  ────────────────────────────────────────────────────
 cockpit       │  ? 1   ! 0   ⏸︎ 0   ✓ 1                ⢿ 0   ☾ 0   ○ 0
 cockpit       │
-#main         │ ▎⑂ main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@coder#main   │ ▎? coder                                             🮇
-@coder#main   │ ▎  Ship the sidebar story?                           🮇
-@coder#main   │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
-@coder#main   │ ▎  ⧉ subagents (2)                         ✓ done (2)🮇
-@planner#main │ ▌✓ planner                                           ▐
-@planner#main │ ▌  plan approved                                     ▐
-@planner#main │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
-@planner#main │ ▌  ▤ 0                                               ▐
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@coder#root   │ ▎? coder                                             🮇
+@coder#root   │ ▎  Ship the sidebar story?                           🮇
+@coder#root   │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
+@coder#root   │ ▎  ⧉ subagents (2)                         ✓ done (2)🮇
+@planner#root │ ▌✓ planner                                           ▐
+@planner#root │ ▌  plan approved                                     ▐
+@planner#root │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
+@planner#root │ ▌  ▤ 0                                               ▐
               │
               │
               │
@@ -424,18 +424,18 @@ cockpit       │  ¤ 2                                            $0.00
 cockpit       │  ────────────────────────────────────────────────────
 cockpit       │  ? 1   ! 0   ⏸︎ 0   ✓ 1                ⢿ 0   ☾ 0   ○ 0
 cockpit       │
-#main         │ ▎⑂ main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@coder#main   │ ▌? coder                                             ▐
-@coder#main   │ ▌  Ship the sidebar story?                           ▐
-@coder#main   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
-@coder#main   │ ▌  ▤ 0                                               ▐
-@coder#main   │ ▌  ⧉ subagents (2)                         ✓ done (2)▐
-@coder#main   │ ▌    ✓ codex · model checked                         ▐
-@coder#main   │ ▌    ✓ claude · renderer reviewed                    ▐
-@planner#main │ ▎✓ planner                                           🮇
-@planner#main │ ▎  plan approved                                     🮇
-@planner#main │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
-@planner#main │ ▎  ▤ 0                                               🮇
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@coder#root   │ ▌? coder                                             ▐
+@coder#root   │ ▌  Ship the sidebar story?                           ▐
+@coder#root   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▤ 0                                               ▐
+@coder#root   │ ▌  ⧉ subagents (2)                         ✓ done (2)▐
+@coder#root   │ ▌    ✓ codex · model checked                         ▐
+@coder#root   │ ▌    ✓ claude · renderer reviewed                    ▐
+@planner#root │ ▎✓ planner                                           🮇
+@planner#root │ ▎  plan approved                                     🮇
+@planner#root │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
+@planner#root │ ▎  ▤ 0                                               🮇
               │
               │
               │
@@ -460,18 +460,18 @@ cockpit       │  ¤ 2                                            $0.00
 cockpit       │  ────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                ⢿ 1   ☾ 0   ○ 0
 cockpit       │
-#main         │ ▎⑂ main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@coder#main   │ ▌⠁ coder                                             ▐
-@coder#main   │ ▌  implement the sidebar story                       ▐
-@coder#main   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
-@coder#main   │ ▌  ▤ 0                                               ▐
-@coder#main   │ ▌  ⧉ subagents (2)                         ✓ done (2)▐
-@coder#main   │ ▌    ✓ codex · model checked                         ▐
-@coder#main   │ ▌    ✓ claude · renderer reviewed                    ▐
-@planner#main │ ▎✓ planner                                           🮇
-@planner#main │ ▎  plan approved                                     🮇
-@planner#main │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
-@planner#main │ ▎  ▤ 0                                               🮇
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@coder#root   │ ▌⠁ coder                                             ▐
+@coder#root   │ ▌  implement the sidebar story                       ▐
+@coder#root   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▤ 0                                               ▐
+@coder#root   │ ▌  ⧉ subagents (2)                         ✓ done (2)▐
+@coder#root   │ ▌    ✓ codex · model checked                         ▐
+@coder#root   │ ▌    ✓ claude · renderer reviewed                    ▐
+@planner#root │ ▎✓ planner                                           🮇
+@planner#root │ ▎  plan approved                                     🮇
+@planner#root │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
+@planner#root │ ▎  ▤ 0                                               🮇
               │
               │
               │
@@ -496,18 +496,18 @@ cockpit       │  ¤ 2                                            $0.00
 cockpit       │  ────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 2                ⢿ 0   ☾ 0   ○ 0
 cockpit       │
-#main         │ ▎⑂ main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@coder#main   │ ▌✓ coder                                             ▐
-@coder#main   │ ▌  sidebar story shipped                             ▐
-@coder#main   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
-@coder#main   │ ▌  ▤ 0                                               ▐
-@coder#main   │ ▌  ⧉ subagents (2)                         ✓ done (2)▐
-@coder#main   │ ▌    ✓ codex · model checked                         ▐
-@coder#main   │ ▌    ✓ claude · renderer reviewed                    ▐
-@planner#main │ ▎✓ planner                                           🮇
-@planner#main │ ▎  plan approved                                     🮇
-@planner#main │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
-@planner#main │ ▎  ▤ 0                                               🮇
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@coder#root   │ ▌✓ coder                                             ▐
+@coder#root   │ ▌  sidebar story shipped                             ▐
+@coder#root   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▤ 0                                               ▐
+@coder#root   │ ▌  ⧉ subagents (2)                         ✓ done (2)▐
+@coder#root   │ ▌    ✓ codex · model checked                         ▐
+@coder#root   │ ▌    ✓ claude · renderer reviewed                    ▐
+@planner#root │ ▎✓ planner                                           🮇
+@planner#root │ ▎  plan approved                                     🮇
+@planner#root │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
+@planner#root │ ▎  ▤ 0                                               🮇
               │
               │
               │
@@ -532,17 +532,17 @@ cockpit       │  ¤ 2                                            $0.00
 cockpit       │  ────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 2                ⢿ 0   ☾ 0   ○ 0
 cockpit       │
-#main         │ ▎⑂ main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@coder#main   │ ▌✓ coder                                             ▐
-@coder#main   │ ▌  sidebar story shipped                             ▐
-@coder#main   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
-@coder#main   │ ▌  ▤ 0                                               ▐
-@coder#main   │ ▌  ⧉ subagents (2)                         ✓ done (2)▐
-@coder#main   │ ▌    ✓ codex · model checked                         ▐
-@coder#main   │ ▌    ✓ claude · renderer reviewed                    ▐
-@planner#main │ ▎✓ planner                                           🮇
-@planner#main │ ▎  plan approved                                     🮇
-@planner#main │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@coder#root   │ ▌✓ coder                                             ▐
+@coder#root   │ ▌  sidebar story shipped                             ▐
+@coder#root   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▤ 0                                               ▐
+@coder#root   │ ▌  ⧉ subagents (2)                         ✓ done (2)▐
+@coder#root   │ ▌    ✓ codex · model checked                         ▐
+@coder#root   │ ▌    ✓ claude · renderer reviewed                    ▐
+@planner#root │ ▎✓ planner                                           🮇
+@planner#root │ ▎  plan approved                                     🮇
+@planner#root │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
               │
               │
               │
@@ -568,14 +568,14 @@ cockpit       │  ¤ 2                                            $0.00
 cockpit       │  ────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 2                ⢿ 0   ☾ 0   ○ 0
 cockpit       │
-#main         │ ▎⑂ main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@coder#main   │ ▌✓ coder                                             ▐
-@coder#main   │ ▌  sidebar story shipped                             ▐
-@coder#main   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
-@coder#main   │ ▌  ▤ 0                                               ▐
-@planner#main │ ▎✓ planner                                           🮇
-@planner#main │ ▎  plan approved                                     🮇
-@planner#main │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@coder#root   │ ▌✓ coder                                             ▐
+@coder#root   │ ▌  sidebar story shipped                             ▐
+@coder#root   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▤ 0                                               ▐
+@planner#root │ ▎✓ planner                                           🮇
+@planner#root │ ▎  plan approved                                     🮇
+@planner#root │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
               │
               │
               │
@@ -604,11 +604,11 @@ cockpit       │  ¤ 2                                            $0.00
 cockpit       │  ────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                ⢿ 0   ☾ 0   ○ 1
 cockpit       │
-#main         │ ▎⑂ main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@coder#main   │ ▌○ coder                                             ▐
-@planner#main │ ▎✓ planner                                           🮇
-@planner#main │ ▎  plan approved                                     🮇
-@planner#main │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@coder#root   │ ▌○ coder                                             ▐
+@planner#root │ ▎✓ planner                                           🮇
+@planner#root │ ▎  plan approved                                     🮇
+@planner#root │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
               │
               │
               │

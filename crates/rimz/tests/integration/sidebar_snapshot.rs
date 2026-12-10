@@ -237,7 +237,7 @@ fn play_exports_repeatable_frames_and_seeks_through_the_same_loop() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|label| label == "@coder#main")
+            .any(|label| label == "@coder#root")
     }));
     for entry in std::fs::read_dir(&first).unwrap() {
         let entry = entry.unwrap();
@@ -277,7 +277,7 @@ fn play_exports_repeatable_frames_and_seeks_through_the_same_loop() {
         .rimz()
         .args(["sidebar", "play"])
         .arg(&pilot)
-        .args(["--at", &at, "--section", "@coder#main", "--height", "50"])
+        .args(["--at", &at, "--section", "@coder#root", "--height", "50"])
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -285,7 +285,7 @@ fn play_exports_repeatable_frames_and_seeks_through_the_same_loop() {
     assert!(
         text.lines()
             .skip(1)
-            .all(|line| line.starts_with("@coder#main"))
+            .all(|line| line.starts_with("@coder#root"))
     );
     assert!(text.lines().count() > 1);
     let output = env

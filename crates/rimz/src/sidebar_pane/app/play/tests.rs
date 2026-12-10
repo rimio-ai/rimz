@@ -62,7 +62,7 @@ fn unread_ui_beat_is_painted_before_at_and_key_capture() {
     let scenario = Scenario::parse("unread", "scenario unread length 3s\nagent @a claude\nagent @b codex\n0s @a done\n0s @b done\n0s ui select @a\n0s ui key f\n0s ui key u\n1s ui key m").unwrap();
     let mut column = Column::new(&scenario, None, None).unwrap();
     let opening = text_at(&mut column, &scenario, 0);
-    assert!(opening.contains("@a#main") && opening.contains("@b#main"));
+    assert!(opening.contains("@a#root") && opening.contains("@b#root"));
     let mut keys = Vec::new();
     column
         .run_until(&scenario, Duration::from_secs(1), |frame| {
@@ -78,7 +78,7 @@ fn unread_ui_beat_is_painted_before_at_and_key_capture() {
         "--at the UI beat must include its unread toggle"
     );
     assert!(
-        !at.contains("@a#main") && at.contains("@b#main"),
+        !at.contains("@a#root") && at.contains("@b#root"),
         "the read card leaves the unread filter: {at}"
     );
     column
@@ -91,7 +91,7 @@ fn unread_ui_beat_is_painted_before_at_and_key_capture() {
         .unwrap();
     assert_eq!(keys.len(), 1);
     assert!(
-        !keys[0].contains("@a#main") && keys[0].contains("@b#main"),
+        !keys[0].contains("@a#root") && keys[0].contains("@b#root"),
         "the settled key includes the unread toggle: {}",
         keys[0]
     );
@@ -161,7 +161,7 @@ fn pilot_holds_then_reorders_at_the_loop_freeze_deadline() {
     let scenario = pilot();
     let mut column = Column::new(&scenario, None, None).unwrap();
     let before_ask = text_at(&mut column, &scenario, 12_000);
-    assert!(before(&before_ask, "@planner#main", "@coder#main"));
+    assert!(before(&before_ask, "@planner#root", "@coder#root"));
     let deadline = (column.state.inspect_view(|ui, _| {
         ui.freeze
             .as_ref()
@@ -173,9 +173,9 @@ fn pilot_holds_then_reorders_at_the_loop_freeze_deadline() {
         "deadline {deadline}"
     );
     let during = text_at(&mut column, &scenario, deadline - 1);
-    assert!(before(&during, "@planner#main", "@coder#main"));
+    assert!(before(&during, "@planner#root", "@coder#root"));
     let after = text_at(&mut column, &scenario, deadline + 100);
-    assert!(before(&after, "@coder#main", "@planner#main"));
+    assert!(before(&after, "@coder#root", "@planner#root"));
 }
 
 #[test]
