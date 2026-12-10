@@ -371,6 +371,7 @@ fn build_request<'a>(
             },
             _ => Err(menu_err()),
         },
+        AskKind::DiffReview => Err(menu_err()),
         AskKind::Question => QuestionAnswers::new(&detail.questions, replies)
             .map(AnswerRequest::Question)
             .map_err(|err| format!("{err}; in the pane: {}", commands.focus())),

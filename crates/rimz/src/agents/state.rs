@@ -32,6 +32,7 @@ use super::observation::{AgentLifecycleObservation, AgentUsageSummary};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenAsk {
     pub id: AskId,
+    #[serde(flatten, with = "crate::agents::lifecycle::durable_ask_kind")]
     pub kind: AskKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,

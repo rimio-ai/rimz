@@ -1093,10 +1093,8 @@ fn notification_ask(payload: &payloads::HookPayload) -> Option<AskKind> {
         payload.notification_type.as_deref(),
         payloads::notification_label(payload),
     ) {
-        (
-            Some("permission_prompt"),
-            Some("Tool permission requested" | "Diff review requested"),
-        ) => Some(AskKind::Permission),
+        (Some("permission_prompt"), Some("Tool permission requested")) => Some(AskKind::Permission),
+        (Some("permission_prompt"), Some("Diff review requested")) => Some(AskKind::DiffReview),
         (Some("permission_prompt"), Some("Plan approval requested")) => Some(AskKind::PlanApproval),
         (Some("elicitation_dialog"), Some("User question requested")) => Some(AskKind::Question),
         _ => None,
@@ -1153,14 +1151,19 @@ fn lifecycle_signal(
             native_key: payload.tool_use_id.clone(),
             turn_id: None,
         },
-        "Notification" => LifecycleSignal::AwaitingInput {
-            extra_questions: 0,
-            kind: notification_ask(payload)?,
-            ask_id: None,
-            detail: payloads::notification_label(payload).map(ToOwned::to_owned),
-            native_key: payload.prompt_id.clone(),
-            granted_mode: None,
-        },
+        "Notification" => {
+            let kind = notification_ask(payload)?;
+            LifecycleSignal::AwaitingInput {
+                extra_questions: 0,
+                kind,
+                ask_id: None,
+                detail: payloads::notification_label(payload).map(ToOwned::to_owned),
+                native_key: payload.prompt_id.clone(),
+                granted_mode: (kind == AskKind::Permission)
+                    .then(|| payload.granted_mode())
+                    .flatten(),
+            }
+        }
         "Stop" => match payload.reason.as_deref() {
             Some("end_turn") => LifecycleSignal::TurnEnded {
                 errored: false,

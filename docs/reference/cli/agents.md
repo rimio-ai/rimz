@@ -752,7 +752,7 @@ Under each row, the sidebar's description rule chooses the error reason, first w
 | Status | Meaning |
 | --- | --- |
 | `running` | A turn, in-flight wait (a `rimz shell` command, an unfinished team, or a working child), or listed background shell or script is in progress. |
-| `waiting` | The agent is waiting on you: its own question, permission prompt, or plan approval, or one of its current subagents is waiting on you. |
+| `waiting` | The agent is waiting on you: its own question, permission prompt, diff review, or plan approval, or one of its current subagents is waiting on you. |
 | `idle` | At rest, including after an interrupted turn. |
 | `success` | The last turn completed. |
 | `failed` | The last turn failed, a live launched child's provider park can no longer resume, or the agent rests on a model its provider refuses on its account. |

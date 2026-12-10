@@ -2377,6 +2377,78 @@ fn agent_state_auto_approve_wire_stays_readable_by_four_mode_binaries() {
 }
 
 #[test]
+fn agent_state_diff_review_wire_stays_readable_by_three_kind_binaries() {
+    #[derive(serde::Deserialize, Debug, PartialEq, Eq)]
+    #[serde(rename_all = "snake_case")]
+    enum LegacyAskKind {
+        Permission,
+        PlanApproval,
+        Question,
+    }
+    #[derive(serde::Deserialize)]
+    struct LegacyOpenAsk {
+        kind: LegacyAskKind,
+    }
+    #[derive(serde::Deserialize)]
+    struct LegacyAgentState {
+        #[serde(default)]
+        open_ask: Option<LegacyOpenAsk>,
+    }
+
+    let since = Timestamp::from_second(1_000).unwrap();
+    let mut row = crate::testkit::agent_state("grok", "diff-row", since);
+    row.status = AgentStatus::Waiting;
+    row.waiting_since = Some(since);
+    row.open_ask = Some(OpenAsk {
+        id: AskId::new(),
+        kind: AskKind::DiffReview,
+        detail: Some("Diff review requested".to_owned()),
+        extra_questions: 0,
+        native_key: Some("prompt-1".to_owned()),
+        since,
+        granted_mode: None,
+    });
+    let value = serde_json::to_value(&row).unwrap();
+    assert_eq!(value["open_ask"]["kind"], serde_json::json!("permission"));
+    assert_eq!(value["open_ask"]["diff_review"], serde_json::json!(true));
+    let decoded: AgentState = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(
+        decoded.open_ask.as_ref().map(|ask| ask.kind),
+        Some(AskKind::DiffReview)
+    );
+    let legacy: LegacyAgentState = serde_json::from_value(value).unwrap();
+    assert_eq!(
+        legacy.open_ask.map(|ask| ask.kind),
+        Some(LegacyAskKind::Permission)
+    );
+
+    // Direct spelling still decodes cleanly.
+    let mut direct = serde_json::to_value(&row).unwrap();
+    direct["open_ask"]["kind"] = serde_json::json!("diff_review");
+    direct["open_ask"]
+        .as_object_mut()
+        .unwrap()
+        .remove("diff_review");
+    let decoded: AgentState = serde_json::from_value(direct).unwrap();
+    assert_eq!(
+        decoded.open_ask.as_ref().map(|ask| ask.kind),
+        Some(AskKind::DiffReview)
+    );
+
+    // Other ask kinds omit the additive `diff_review` key.
+    for (kind, wire) in [
+        (AskKind::Permission, "permission"),
+        (AskKind::PlanApproval, "plan_approval"),
+        (AskKind::Question, "question"),
+    ] {
+        row.open_ask.as_mut().unwrap().kind = kind;
+        let other = serde_json::to_value(&row).unwrap();
+        assert_eq!(other["open_ask"]["kind"], serde_json::json!(wire));
+        assert!(other["open_ask"].get("diff_review").is_none());
+    }
+}
+
+#[test]
 fn turn_ending_failure_releases_permission_and_displays_failed() {
     let agent = ended_permission_turn(TurnErrorClass::Failed, 1_010);
     let now = Timestamp::from_second(1_061).unwrap();
@@ -2538,6 +2610,16 @@ fn codex_auto_permission_waits_for_review_before_attention() {
             "codex",
             Some(crate::agents::PermissionMode::AutoApprove),
             AskKind::Question,
+        ),
+        (
+            "codex",
+            Some(crate::agents::PermissionMode::Auto),
+            AskKind::DiffReview,
+        ),
+        (
+            "codex",
+            Some(crate::agents::PermissionMode::AutoApprove),
+            AskKind::DiffReview,
         ),
         (
             "codex",

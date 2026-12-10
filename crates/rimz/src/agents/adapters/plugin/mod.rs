@@ -122,6 +122,7 @@ impl crate::agents::capabilities::CoreCapability for PluginAdapter {
             if event == "awaiting_input" {
                 for (ask, kind) in [
                     ("permission", AskKind::Permission),
+                    ("diff_review", AskKind::DiffReview),
                     ("plan_approval", AskKind::PlanApproval),
                     ("question", AskKind::Question),
                 ] {

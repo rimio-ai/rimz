@@ -97,7 +97,7 @@ pub fn read_open_ask(
                 })
                 .unwrap_or_else(|| (synthetic_questions(&open, adapter), None))
         }
-        AskKind::Permission => (synthetic_questions(&open, adapter), None),
+        AskKind::Permission | AskKind::DiffReview => (synthetic_questions(&open, adapter), None),
     };
     let (route, pane_actions) = if delivery == AskDelivery::Async {
         (AskRoute::AsyncPane, None)
@@ -259,6 +259,31 @@ mod tests {
             detail("codex", AskKind::Permission, false).route,
             AskRoute::Pane
         );
+    }
+
+    #[test]
+    fn grok_diff_review_routes_to_pane_with_synthetic_label() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = crate::ids::WorkspaceId::from_project_root(root.path());
+        let paths = StatePaths::under(workspace, root.path()).unwrap();
+        let mut agent = AgentState::stub("grok", "session", crate::agents::AgentStatus::Waiting);
+        agent.waiting_since = Some(agent.last_activity);
+        agent.open_ask = Some(OpenAsk {
+            extra_questions: 0,
+            id: crate::ids::AskId::parse("ask_0123456789abcdef").unwrap(),
+            kind: AskKind::DiffReview,
+            detail: Some("Diff review requested".to_owned()),
+            native_key: Some("prompt-1".to_owned()),
+            since: agent.last_activity,
+            granted_mode: None,
+        });
+        let ask = read_open_ask(&paths, &agent, None).unwrap().unwrap();
+        assert_eq!(ask.route, AskRoute::Pane);
+        assert_eq!(ask.pane_actions, None);
+        assert_eq!(ask.open.kind, AskKind::DiffReview);
+        assert_eq!(ask.questions.len(), 1);
+        assert_eq!(ask.questions[0].question, "Diff review requested");
+        assert!(ask.questions[0].options.is_empty());
     }
 
     #[test]

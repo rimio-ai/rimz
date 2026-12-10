@@ -1629,9 +1629,10 @@ fn capability_honesty() {
 
         if !capabilities.native_ask_ui {
             assert!(
-                !ask_kinds
-                    .iter()
-                    .any(|kind| matches!(kind, AskKind::PlanApproval | AskKind::Question)),
+                !ask_kinds.iter().any(|kind| matches!(
+                    kind,
+                    AskKind::DiffReview | AskKind::PlanApproval | AskKind::Question
+                )),
                 "{kind} declares no native ask UI but classifies native ask kinds"
             );
         }
@@ -2973,9 +2974,10 @@ fn action_report_matches_typed_planners_and_facts_for_every_builtin() {
         CompactRequest::Guided => ActionVariant::CompactGuided,
     };
     let answer_variant = |kind: AskKind| match kind {
-        AskKind::Permission => ActionVariant::AnswerPermission,
-        AskKind::PlanApproval => ActionVariant::AnswerPlanApproval,
-        AskKind::Question => ActionVariant::AnswerQuestion,
+        AskKind::Permission => Some(ActionVariant::AnswerPermission),
+        AskKind::PlanApproval => Some(ActionVariant::AnswerPlanApproval),
+        AskKind::Question => Some(ActionVariant::AnswerQuestion),
+        AskKind::DiffReview => None,
     };
     let preset_variant = |field: PresetField| match field {
         PresetField::Model => ActionVariant::LaunchModel,
@@ -3125,8 +3127,17 @@ fn action_report_matches_typed_planners_and_facts_for_every_builtin() {
                 adapter.answer_actions().supports(ask_kind),
                 "{kind} {ask_kind:?}: plan_answer disagrees with AnswerActions::supports"
             );
-            expected.insert(answer_variant(ask_kind).id(), planned);
+            expected.insert(
+                answer_variant(ask_kind)
+                    .expect("shell-answerable ask kind has an ActionVariant")
+                    .id(),
+                planned,
+            );
         }
+        assert!(
+            !adapter.answer_actions().supports(AskKind::DiffReview),
+            "{kind}: diff review must stay pane-only with no shell answer offer"
+        );
 
         for variant in [
             ActionVariant::NativeChildOpen,
