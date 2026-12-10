@@ -1,6 +1,6 @@
 //! Machine-local lifecycle commands, captured and bounded before returning to the caller.
 
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use crate::config::WorktreeHooks;
@@ -53,7 +53,7 @@ pub(super) fn run_hook(
     let Some(command) = command else {
         return Ok(());
     };
-    let mut child = Command::new("sh");
+    let mut child = crate::child_process::command("sh");
     child
         .args(["-c", command])
         .current_dir(cwd)

@@ -10,7 +10,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{ExitCode, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
@@ -379,7 +379,7 @@ fn restore(
 }
 
 fn run_repair(helper: &Path, view: u32, paths: &[PathBuf]) -> Result<(), String> {
-    let child = Command::new(helper)
+    let child = crate::child_process::command(helper)
         .arg(HELPER_ARG)
         .arg(view.to_string())
         .args(paths)

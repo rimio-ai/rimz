@@ -340,7 +340,7 @@ pub(crate) struct FramedTransport {
 }
 
 fn app_server_command(bin: &Path, login_env: &BTreeMap<String, String>) -> Command {
-    let mut command = Command::new(bin);
+    let mut command = crate::child_process::command(bin);
     command.arg("app-server");
     crate::agents::adapters::codex::forward_login_env(&mut command, login_env);
     command

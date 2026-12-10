@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::config::LaunchPlacement;
 use crate::harness::ancestry::LaunchFocus;
@@ -288,7 +287,7 @@ fn exec_wrapper_in_place(
     let Some((program, rest)) = argv.split_first() else {
         return anyhow::anyhow!("in-place launch produced no command");
     };
-    let mut command = Command::new(program);
+    let mut command = crate::child_process::command(program);
     command.args(rest).envs(&env).current_dir(cwd);
     command.exec().into()
 }

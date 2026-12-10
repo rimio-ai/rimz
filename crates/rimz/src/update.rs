@@ -2,7 +2,6 @@ use crate::utils::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use flate2::read::GzDecoder;
@@ -238,7 +237,7 @@ pub fn download_release(tag: &str, archive: &'static str) -> Result<DownloadedRe
 }
 
 pub fn smoke_test(path: &Path) -> Result<String> {
-    let output = Command::new(path)
+    let output = crate::child_process::command(path)
         .arg("--version")
         .output()
         .map_err(|source| UpdateError::SmokeStart {

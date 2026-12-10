@@ -199,7 +199,7 @@ surface-budget = 6
 
 [[module]]
 path = "crates/rimz/src/child_process.rs"
-surface-budget = 33
+surface-budget = 34
 
 [[module]]
 path = "crates/rimz/src/cli"
@@ -418,6 +418,8 @@ surface-budget = 42
 
 [[module]]
 path = "crates/rimz/src/tui.rs"
+# Probes terminfo via the frame-aware library command constructor.
+upward-dependencies = ["child_process"]
 surface-budget = 17
 
 [[module]]
@@ -426,6 +428,8 @@ surface-budget = 6
 
 [[module]]
 path = "crates/rimz/src/update.rs"
+# Runs the staged binary smoke test through the frame-aware library command constructor.
+upward-dependencies = ["child_process"]
 surface-budget = 18
 
 [[module]]
@@ -969,6 +973,8 @@ path = "crates/rimz/src/harness/check_run"
 # it does not reach `harness::schedule`.
 allowed-dependencies = [
     "(crate)",
+    # Builds check subprocesses through the frame-aware library command constructor.
+    "child_process",
     "config",
     "harness::launch",
     "harness::loop_task",

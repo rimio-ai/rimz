@@ -14,6 +14,16 @@ pub(crate) struct FrameScope {
     cwd: PathBuf,
 }
 
+impl FrameScope {
+    pub(crate) fn env(&self) -> &BTreeMap<String, String> {
+        &self.env
+    }
+
+    pub(crate) fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+}
+
 thread_local! {
     static FRAME: RefCell<Option<Arc<FrameScope>>> = const { RefCell::new(None) };
 }

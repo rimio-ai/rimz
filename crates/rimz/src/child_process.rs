@@ -27,6 +27,23 @@ const WAIT_STEP: Duration = Duration::from_millis(25);
 
 const TAIL_BYTES: usize = 8 * 1024;
 
+pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
+    let mut cmd = Command::new(program);
+    if let Some(frame) = crate::utils::env::current_frame() {
+        clear_env_preserving_coverage(&mut cmd);
+        cmd.envs(frame.env());
+        if frame.cwd().is_dir() {
+            cmd.current_dir(frame.cwd());
+        }
+        if !crate::config::Isolation::process_in_mount_view()
+            && let Some(ns) = crate::config::Isolation::current_mount_namespace()
+        {
+            cmd.env(crate::config::Isolation::HOST_MNT_NS_ENV, ns);
+        }
+    }
+    cmd
+}
+
 /// Clear inherited environment while preserving this process's LLVM profile path.
 pub fn clear_env_preserving_coverage(command: &mut Command) {
     command.env_clear();
@@ -574,7 +591,7 @@ fn apply_user_temp_env(cmd: &mut Command, saved: Option<&str>, temp_root_keys: O
 /// Build a detached `rimz` command with fresh null stdio, anchored to RimZ-owned
 /// shared disk usage so a deleted launch CWD cannot ENOENT the spawn.
 pub(crate) fn detached_rimz_command(exe: PathBuf, runtime: &RuntimePaths) -> Command {
-    let mut cmd = Command::new(exe);
+    let mut cmd = command(exe);
     anchor_detached_command(&mut cmd, runtime)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -734,11 +751,11 @@ fn spawn_detached_with(
 ) -> io::Result<u32> {
     let mut command = match prefix.and_then(|argv| argv.split_first()) {
         Some((wrapper, args)) => {
-            let mut command = Command::new(wrapper);
+            let mut command = command(wrapper);
             command.args(args).arg(program);
             command
         }
-        None => Command::new(program),
+        None => command(program),
     };
     command
         .stdin(Stdio::null())
@@ -999,3 +1016,190 @@ fn log_wait_result(result: io::Result<std::process::ExitStatus>, label: &'static
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+
+#[cfg(all(test, unix))]
+mod command_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn make_script(path: &std::path::Path, body: &str) {
+        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let mut perms = std::fs::metadata(path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(path, perms).unwrap();
+    }
+
+    #[test]
+    fn outside_frame_inherits_process_env_and_cwd() {
+        let (process_key, process_val) = std::env::vars()
+            .find(|(key, val)| {
+                !val.is_empty()
+                    && !val.contains('\n')
+                    && key
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                    && !matches!(key.as_str(), "PWD" | "OLDPWD" | "SHLVL" | "_")
+            })
+            .expect("test process has an ASCII environment variable");
+        let output = command("/bin/sh")
+            .args([
+                "-c",
+                &format!("printf '%s\\n%s\\n' \"$(pwd -P)\" \"${{{process_key}-}}\""),
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let mut lines = stdout.lines();
+        let observed_cwd = std::path::PathBuf::from(lines.next().unwrap());
+        let observed_val = lines.next().unwrap_or("");
+        assert_eq!(
+            observed_cwd,
+            std::env::current_dir().unwrap().canonicalize().unwrap()
+        );
+        assert_eq!(observed_val, process_val);
+    }
+
+    #[test]
+    fn inside_frame_receives_frame_env_and_cwd_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let frame_cwd = dir.path().join("work");
+        let frame_bin = dir.path().join("bin");
+        std::fs::create_dir_all(&frame_cwd).unwrap();
+        std::fs::create_dir_all(&frame_bin).unwrap();
+        let frame_cwd = frame_cwd.canonicalize().unwrap();
+
+        let (process_key, _) = std::env::vars()
+            .find(|(key, val)| {
+                !val.is_empty()
+                    && key
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                    && !matches!(
+                        key.as_str(),
+                        "PATH"
+                            | "FRAME_ONLY"
+                            | "PWD"
+                            | "OLDPWD"
+                            | "SHLVL"
+                            | "_"
+                            | "LLVM_PROFILE_FILE"
+                            | "RIMZ_HOST_MNT_NS"
+                    )
+            })
+            .expect("test process has an env var absent from the frame");
+
+        make_script(
+            &frame_bin.join("frame-probe"),
+            &format!(
+                "printf 'cwd=%s\\nframe=%s\\nproc=%s\\nmnt=%s\\n' \
+                 \"$(/bin/pwd -P)\" \"${{FRAME_ONLY-}}\" \"${{{process_key}-}}\" \"${{RIMZ_HOST_MNT_NS-}}\""
+            ),
+        );
+
+        let frame_env = BTreeMap::from([
+            ("PATH".to_owned(), frame_bin.display().to_string()),
+            ("FRAME_ONLY".to_owned(), "from-frame".to_owned()),
+        ]);
+
+        let output = crate::utils::env::with_frame(frame_env, frame_cwd.clone(), || {
+            command("frame-probe").output()
+        })
+        .unwrap();
+        assert!(output.status.success());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let mut fields = BTreeMap::new();
+        for line in stdout.lines() {
+            let (k, v) = line.split_once('=').unwrap();
+            fields.insert(k.to_owned(), v.to_owned());
+        }
+        assert_eq!(std::path::PathBuf::from(&fields["cwd"]), frame_cwd);
+        assert_eq!(fields["frame"], "from-frame");
+        assert_eq!(fields["proc"], "");
+        if !crate::config::Isolation::process_in_mount_view()
+            && let Some(expected_ns) = crate::config::Isolation::current_mount_namespace()
+        {
+            assert_eq!(fields["mnt"], expected_ns);
+        }
+    }
+
+    #[test]
+    fn inside_frame_per_site_edits_and_temp_restore_override_frame_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let frame_cwd = dir.path().join("frame-cwd");
+        let override_cwd = dir.path().join("override-cwd");
+        std::fs::create_dir_all(&frame_cwd).unwrap();
+        std::fs::create_dir_all(&override_cwd).unwrap();
+        let override_cwd = override_cwd.canonicalize().unwrap();
+
+        let frame_env = BTreeMap::from([
+            ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+            ("FRAME_KEPT".to_owned(), "kept".to_owned()),
+            ("FRAME_ONLY".to_owned(), "from-frame".to_owned()),
+            ("DROP_ME".to_owned(), "present".to_owned()),
+            ("TMPDIR".to_owned(), "/agent/unit/tmp".to_owned()),
+            (
+                "CLAUDE_CODE_TMPDIR".to_owned(),
+                "/agent/unit/tmp".to_owned(),
+            ),
+            (USER_TMPDIR_ENV.to_owned(), "/user/tmp".to_owned()),
+            (
+                TEMP_ROOT_KEYS_ENV.to_owned(),
+                "CLAUDE_CODE_TMPDIR".to_owned(),
+            ),
+        ]);
+
+        let output = crate::utils::env::with_frame(frame_env, frame_cwd, || {
+            let mut cmd = command("/bin/sh");
+            cmd.current_dir(&override_cwd)
+                .env("FRAME_ONLY", "from-site")
+                .env_remove("DROP_ME")
+                .args([
+                    "-c",
+                    "printf 'cwd=%s\\nkept=%s\\nframe=%s\\ndrop=%s\\ntmp=%s\\nclaude_tmp=%s\\nsaved=%s\\nkeys=%s\\n' \
+                     \"$(/bin/pwd -P)\" \"${FRAME_KEPT-}\" \"${FRAME_ONLY-}\" \"${DROP_ME-}\" \"${TMPDIR-}\" \
+                     \"${CLAUDE_CODE_TMPDIR-}\" \"${RIMZ_USER_TMPDIR-}\" \"${RIMZ_TEMP_ROOT_KEYS-}\"",
+                ]);
+            restore_user_temp_env(&mut cmd);
+            cmd.output()
+        })
+        .unwrap();
+        assert!(output.status.success());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let mut fields = BTreeMap::new();
+        for line in stdout.lines() {
+            let (k, v) = line.split_once('=').unwrap();
+            fields.insert(k.to_owned(), v.to_owned());
+        }
+        assert_eq!(std::path::PathBuf::from(&fields["cwd"]), override_cwd);
+        assert_eq!(fields["kept"], "kept");
+        assert_eq!(fields["frame"], "from-site");
+        assert_eq!(fields["drop"], "");
+        assert_eq!(fields["tmp"], "/user/tmp");
+        assert_eq!(fields["claude_tmp"], "");
+        assert_eq!(fields["saved"], "");
+        assert_eq!(fields["keys"], "");
+    }
+
+    #[test]
+    fn inside_frame_with_missing_cwd_inherits_process_cwd() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing_cwd = dir.path().join("removed-cwd");
+        let frame_env = BTreeMap::from([("PATH".to_owned(), "/usr/bin:/bin".to_owned())]);
+
+        let output = crate::utils::env::with_frame(frame_env, missing_cwd, || {
+            command("/bin/sh").args(["-c", "/bin/pwd -P"]).output()
+        })
+        .unwrap_or_else(|err| {
+            panic!("helper spawn should inherit process cwd when frame cwd is missing: {err}")
+        });
+        assert!(output.status.success(), "status: {}", output.status);
+        let observed_cwd =
+            std::path::PathBuf::from(String::from_utf8(output.stdout).unwrap().trim());
+        assert_eq!(
+            observed_cwd,
+            std::env::current_dir().unwrap().canonicalize().unwrap()
+        );
+    }
+}

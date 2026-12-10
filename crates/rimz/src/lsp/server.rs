@@ -5,7 +5,7 @@ use std::io::{self, PipeReader, Read};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -28,7 +28,7 @@ pub(crate) struct Server {
 }
 
 pub(crate) fn spawn(root: &Path, config: &crate::config::LspServerConfig) -> Result<Server> {
-    let mut child = Command::new(&config.command[0])
+    let mut child = crate::child_process::command(&config.command[0])
         .args(&config.command[1..])
         .current_dir(root)
         .stdin(Stdio::piped())

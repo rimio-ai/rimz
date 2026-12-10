@@ -142,7 +142,7 @@ fn run_probe(
 }
 
 fn command(binary: PathBuf, login_env: &BTreeMap<String, String>) -> Command {
-    let mut command = Command::new(binary);
+    let mut command = crate::child_process::command(binary);
     for key in STRIPPED_AMBIENT_ENV {
         command.env_remove(key);
     }

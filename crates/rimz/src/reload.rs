@@ -211,7 +211,7 @@ impl RoomBuildFollower {
 pub fn exec_current_args(target: &Path) -> io::Error {
     use std::os::unix::process::CommandExt;
 
-    std::process::Command::new(target)
+    crate::child_process::command(target)
         .args(crate::utils::env::process::args_os().skip(1))
         .exec()
 }

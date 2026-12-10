@@ -4,7 +4,6 @@
 //! CLI head resolution and fork remote configuration stay here with the PR-specific git plumbing.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -564,7 +563,7 @@ fn pr_command_stdout(
     program: &str,
     args: &[&str],
 ) -> std::result::Result<String, String> {
-    let mut command = Command::new(program);
+    let mut command = crate::child_process::command(program);
     command.current_dir(cwd).args(args).env("LC_ALL", "C");
     let output = crate::proc::run_bounded_output(&mut command, PR_HEAD_COMMAND_TIMEOUT)
         .map_err(|err| format!("could not run {program}: {err}"))?;

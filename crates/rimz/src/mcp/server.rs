@@ -513,7 +513,7 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let handed = self.hand_over(&out);
         let err = match handed {
-            Ok(()) => std::process::Command::new(target)
+            Ok(()) => crate::child_process::command(target)
                 .args(crate::utils::env::process::args_os().skip(1))
                 .env(FOLLOWED_ENV, std::process::id().to_string())
                 .exec(),

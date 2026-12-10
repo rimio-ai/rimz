@@ -10,7 +10,7 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Child, ExitStatus};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
@@ -114,7 +114,7 @@ pub fn run_host(workspace_id: &WorkspaceId, argv: &[OsString]) -> io::Result<Exi
     };
     let wake = signal_wake_channel()?;
     let mut follower = RoomBuildFollower::new(workspace_id);
-    let mut command = Command::new(program);
+    let mut command = crate::child_process::command(program);
     command.args(args);
     let child = command.spawn()?;
     let mut child = DaemonChild::adopt(child, wake.tx.clone());
@@ -319,7 +319,7 @@ fn spawn_stats(argv: &[String]) -> io::Result<Child> {
             "daemon content pane resolved to an empty argv",
         ));
     };
-    Command::new(program).args(rest).spawn()
+    crate::child_process::command(program).args(rest).spawn()
 }
 
 fn reset_signal_flags() {

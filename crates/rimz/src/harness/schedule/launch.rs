@@ -7,7 +7,7 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
@@ -75,7 +75,7 @@ pub(super) fn spawn(request: &Request<'_>) -> Result<Spawned> {
     let log = dir.join(format!("{}.log", request.fire));
     let out = File::create(&log).with_context(|| format!("creating {}", log.display()))?;
     let err = out.try_clone()?;
-    let mut command = Command::new(crate::proc::rimz_exe());
+    let mut command = crate::child_process::command(crate::proc::rimz_exe());
     command
         .args(request.launch.argv())
         .current_dir(request.checkout)

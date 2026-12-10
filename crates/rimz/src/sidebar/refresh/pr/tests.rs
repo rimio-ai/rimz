@@ -1,3 +1,5 @@
+use std::process::Command;
+
 use super::*;
 use crate::sidebar::refresh::git_stats::{DiffStatsCache, DiffStatsCacheEntry};
 
