@@ -121,7 +121,24 @@
         "cache_read_input_tokens": 5000
       },
       "session_cache_hit_pct": 25,
-      "cost_usd_micros": 29375
+      "history_effort": {
+        "input": 15000,
+        "output": 1000,
+        "cache_write": 0,
+        "cache_read": 5000,
+        "display_total": 21000,
+        "cost_usd_micros": 29375
+      },
+      "history_transcript_path": "sessions/2026/10/15/rollout-2026-10-15T12-00-00-019a0000-0000-7000-8000-000000000005.jsonl",
+      "history_stats": {
+        "sessions": 1,
+        "input": 15000,
+        "output": 1000,
+        "cache_write": 0,
+        "cache_read": 5000,
+        "cache_hit_pct": 25,
+        "usd_micros": 29375
+      }
     }
   ]
 }

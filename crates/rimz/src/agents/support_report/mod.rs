@@ -7,6 +7,8 @@
 mod account_tests;
 mod collector;
 #[cfg(test)]
+mod history_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,7 +28,7 @@ use super::support_catalog::{
 use super::support_levels::{
     AdapterSupport, MissingElement, MissingOutcome, ProgressByArea, SupportLevel,
 };
-use collector::{ReplayedSample, UnmetCheckpoint, replay_sample};
+use collector::{ReplayedSample, UnmetCheckpoint, replay_sample, replay_sample_with_prices_json};
 
 const REPORT_SCHEMA_VERSION: u32 = 3;
 
@@ -133,13 +135,29 @@ fn build_report(loaded: &[LoadedSample]) -> Result<SupportReport, String> {
     build_report_with_elements(loaded, OBSERVATION_ELEMENTS)
 }
 
+#[cfg(test)]
+fn build_report_with_prices(
+    loaded: &[LoadedSample],
+    prices_json: &str,
+) -> Result<SupportReport, String> {
+    build_report_inner(loaded, OBSERVATION_ELEMENTS, Some(prices_json))
+}
+
 fn build_report_with_elements(
     loaded: &[LoadedSample],
     observation_elements: &[ObservationElement],
 ) -> Result<SupportReport, String> {
+    build_report_inner(loaded, observation_elements, None)
+}
+
+fn build_report_inner(
+    loaded: &[LoadedSample],
+    observation_elements: &[ObservationElement],
+    prices_json: Option<&str>,
+) -> Result<SupportReport, String> {
     let mut grouped: BTreeMap<&str, Vec<ReplayedVersion<'_>>> = BTreeMap::new();
     for entry in loaded {
-        let replayed = replay_sample(&entry.sample)?;
+        let replayed = replay_sample_with_prices_json(&entry.sample, prices_json)?;
         let versions = grouped.entry(entry.sample.adapter.as_str()).or_default();
         if let Some(version_group) = versions
             .iter_mut()

@@ -926,3 +926,110 @@ fn checked_in_corpus_payloads_contain_no_unsanitized_paths_emails_or_tokens() {
         }
     }
 }
+
+#[test]
+fn rejects_invalid_history_checkpoint_fields() {
+    for (label, checkpoint, expected_fragment) in [
+        (
+            "empty history_transcript_path",
+            json!({ "kind": "checkpoint", "history_transcript_path": "" }),
+            "history_transcript_path",
+        ),
+        (
+            "absolute history_transcript_path",
+            json!({ "kind": "checkpoint", "history_transcript_path": "/tmp/session.jsonl" }),
+            "history_transcript_path",
+        ),
+        (
+            "escaping history_transcript_path",
+            json!({ "kind": "checkpoint", "history_transcript_path": "../session.jsonl" }),
+            "history_transcript_path",
+        ),
+        (
+            "history_stats.cache_hit_pct over 100",
+            json!({
+                "kind": "checkpoint",
+                "history_stats": {
+                    "sessions": 1,
+                    "input": 100,
+                    "output": 50,
+                    "cache_write": 0,
+                    "cache_read": 50,
+                    "cache_hit_pct": 101,
+                    "usd_micros": 0
+                }
+            }),
+            "history_stats.cache_hit_pct",
+        ),
+        (
+            "history_workspace_stats empty tool name",
+            json!({
+                "kind": "checkpoint",
+                "history_workspace_stats": {
+                    "sessions": 1,
+                    "input": 100,
+                    "output": 50,
+                    "cache_write": 0,
+                    "cache_read": 0,
+                    "usd_micros": 0,
+                    "tool_calls": 1,
+                    "tools": { "   ": 1 }
+                }
+            }),
+            "history_workspace_stats.tools",
+        ),
+        (
+            "history_models empty tool name",
+            json!({
+                "kind": "checkpoint",
+                "history_models": {
+                    "claude-sonnet-4-6": {
+                        "tokens": 1200,
+                        "usd_micros": 6000,
+                        "tool_calls": 1,
+                        "tools": { " ": 1 }
+                    }
+                }
+            }),
+            "history_models[claude-sonnet-4-6].tools",
+        ),
+        (
+            "history_providers empty provider kind",
+            json!({
+                "kind": "checkpoint",
+                "history_providers": {
+                    "   ": {
+                        "sessions": 1,
+                        "tokens": 1200,
+                        "usd_micros": 6000
+                    }
+                }
+            }),
+            "history_providers",
+        ),
+        (
+            "history_providers empty tool name",
+            json!({
+                "kind": "checkpoint",
+                "history_providers": {
+                    "claude": {
+                        "sessions": 1,
+                        "tokens": 1200,
+                        "usd_micros": 6000,
+                        "tool_calls": 1,
+                        "tools": { "": 1 }
+                    }
+                }
+            }),
+            "history_providers[claude].tools",
+        ),
+    ] {
+        let mut doc = valid_sample_json();
+        doc["steps"][1] = checkpoint;
+        let err = parse_value(&doc).expect_err(&format!("{label} must fail sample validation"));
+        assert!(
+            err.contains(expected_fragment),
+            "{label}: expected `{expected_fragment}` in error, got: {err}"
+        );
+    }
+}

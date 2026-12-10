@@ -12,6 +12,7 @@ use super::definition::{AgentSpec, RequestStartRecord};
 use super::lifecycle::TurnPhase;
 use super::samples::Checkpoint;
 use super::state::AgentStatus;
+use super::transcript::TranscriptRole;
 
 /// Functional area grouping catalog elements, in serialized report order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -180,6 +181,49 @@ pub(super) enum CheckWitness {
     /// A checkpoint in the scenario asserts `account_capacity` with non-empty `key` and `unit`
     /// and positive `units`.
     AccountCapacity,
+    /// A checkpoint in the scenario asserts `history_effort` with nonzero `display_total`.
+    HistoryEffortTokens,
+    /// A checkpoint in the scenario asserts a non-empty relative `history_transcript_path`.
+    HistoryTranscriptPath,
+    /// A checkpoint in the scenario asserts `history_messages` containing at least one readable
+    /// user message and at least one readable assistant message.
+    HistoryReadableMessages,
+    /// One checkpoint in the scenario asserts `history_outside_rimz == true` paired with nonzero
+    /// `history_stats` spend and sessions.
+    HistoryOutsideRimzSpend,
+    /// One checkpoint in the scenario asserts nonzero `history_workspace_stats` paired with
+    /// strictly larger fleet `history_stats`, proving origin scoping separated in-scope from
+    /// out-of-scope sessions.
+    HistoryWorkspaceSpend,
+    /// A checkpoint in the scenario asserts `history_stats` with nonzero fresh input
+    /// (`input > cache_write`) and nonzero `output`.
+    HistoryInputOutput,
+    /// A checkpoint in the scenario asserts `history_stats` with nonzero `cache_read` and a
+    /// positive `cache_hit_pct` (`1..=100`).
+    HistoryCacheReads,
+    /// One checkpoint in the scenario asserts nonzero `cache_write` and positive priced
+    /// `cache_write_usd_micros` in both `history_stats` and `history_effort`.
+    HistoryCacheWrites,
+    /// A checkpoint in the scenario asserts `history_models` containing a non-empty model id with
+    /// positive `usd_micros`.
+    HistoryModelSpendDollars,
+    /// A checkpoint in the scenario asserts `history_fast_pricing` with both fast and standard
+    /// entries where fast billed dollars strictly exceed standard pricing of the same tokens.
+    HistoryFastModePricing,
+    /// A checkpoint in the scenario asserts `history_spend_dedup` where counted entries and tokens
+    /// are positive and strictly below raw parsed entries and tokens.
+    HistorySpendDedup,
+    /// A checkpoint in the scenario asserts `history_subagent_spend` with nonzero counted subagent
+    /// entries/tokens in `walk_local` paired with nonzero subagent effort in
+    /// `slot_effort_breakdown`.
+    HistorySubagentSpend,
+    /// One checkpoint in the scenario asserts nonzero `tool_calls` and named tool counts summing
+    /// to `tool_calls` across `history_stats`, a named `history_models` row, and a named
+    /// `history_providers` row.
+    HistoryStatsToolCounts,
+    /// One checkpoint in the scenario asserts positive `tokens_per_sec` on both a named
+    /// `history_models` row and a named `history_providers` row.
+    HistoryModelTokensPerSec,
 }
 
 impl CheckWitness {
@@ -306,8 +350,143 @@ impl CheckWitness {
             Self::AccountCapacity => checkpoint.account_capacity.as_ref().is_some_and(|cap| {
                 !cap.key.trim().is_empty() && cap.units > 0 && !cap.unit.trim().is_empty()
             }),
+            Self::HistoryEffortTokens => checkpoint.history_effort.is_some_and(|effort| {
+                effort.display_total > 0
+                    && effort.display_total
+                        == effort
+                            .input
+                            .saturating_add(effort.output)
+                            .saturating_add(effort.cache_write)
+                            .saturating_add(effort.cache_read)
+            }),
+            Self::HistoryTranscriptPath => checkpoint
+                .history_transcript_path
+                .as_deref()
+                .is_some_and(|path| !path.trim().is_empty()),
+            Self::HistoryReadableMessages => {
+                checkpoint
+                    .history_messages
+                    .as_deref()
+                    .is_some_and(|messages| {
+                        messages.iter().any(|msg| {
+                            msg.role == TranscriptRole::User && !msg.text.trim().is_empty()
+                        }) && messages.iter().any(|msg| {
+                            msg.role == TranscriptRole::Assistant && !msg.text.trim().is_empty()
+                        })
+                    })
+            }
+            Self::HistoryOutsideRimzSpend => {
+                checkpoint.history_outside_rimz == Some(true)
+                    && checkpoint
+                        .history_stats
+                        .as_ref()
+                        .is_some_and(|stats| stats.sessions > 0 && stats.has_spend())
+            }
+            Self::HistoryWorkspaceSpend => checkpoint
+                .history_workspace_stats
+                .as_ref()
+                .zip(checkpoint.history_stats.as_ref())
+                .is_some_and(|(workspace, fleet)| {
+                    workspace.sessions > 0
+                        && workspace.has_spend()
+                        && fleet.sessions > workspace.sessions
+                        && (fleet.display_tokens() > workspace.display_tokens()
+                            || fleet.usd_micros > workspace.usd_micros)
+                }),
+            Self::HistoryInputOutput => checkpoint
+                .history_stats
+                .as_ref()
+                .is_some_and(|stats| stats.input > stats.cache_write && stats.output > 0),
+            Self::HistoryCacheReads => checkpoint.history_stats.as_ref().is_some_and(|stats| {
+                stats.cache_read > 0
+                    && stats
+                        .cache_hit_pct
+                        .is_some_and(|pct| (1..=100).contains(&pct))
+            }),
+            Self::HistoryCacheWrites => {
+                checkpoint
+                    .history_stats
+                    .as_ref()
+                    .is_some_and(|stats| stats.cache_write > 0 && stats.cache_write_usd_micros > 0)
+                    && checkpoint.history_effort.is_some_and(|effort| {
+                        effort.cache_write > 0 && effort.cache_write_usd_micros > 0
+                    })
+            }
+            Self::HistoryModelSpendDollars => {
+                checkpoint.history_models.as_ref().is_some_and(|models| {
+                    models
+                        .iter()
+                        .any(|(id, row)| !id.trim().is_empty() && row.usd_micros > 0)
+                })
+            }
+            Self::HistoryFastModePricing => checkpoint.history_fast_pricing.is_some_and(|fast| {
+                fast.fast_entries > 0
+                    && fast.standard_entries > 0
+                    && fast.fast_as_standard_usd_micros > 0
+                    && fast.fast_usd_micros > fast.fast_as_standard_usd_micros
+                    && fast.standard_usd_micros > 0
+            }),
+            Self::HistorySpendDedup => checkpoint.history_spend_dedup.is_some_and(|dedup| {
+                dedup.counted_entries > 0
+                    && dedup.raw_entries > dedup.counted_entries
+                    && dedup.counted_tokens > 0
+                    && dedup.raw_tokens > dedup.counted_tokens
+            }),
+            Self::HistorySubagentSpend => {
+                checkpoint.history_subagent_spend.is_some_and(|subagent| {
+                    subagent.stats_entries > 0
+                        && subagent.stats_tokens > 0
+                        && subagent.effort_subagents > 0
+                        && subagent.effort_tokens > 0
+                })
+            }
+            Self::HistoryStatsToolCounts => {
+                checkpoint
+                    .history_stats
+                    .as_ref()
+                    .is_some_and(|stats| has_valid_tool_counts(stats.tool_calls, &stats.tools))
+                    && checkpoint.history_models.as_ref().is_some_and(|models| {
+                        models.iter().any(|(id, row)| {
+                            !id.trim().is_empty()
+                                && has_valid_tool_counts(row.tool_calls, &row.tools)
+                        })
+                    })
+                    && checkpoint
+                        .history_providers
+                        .as_ref()
+                        .is_some_and(|providers| {
+                            providers.iter().any(|(kind, row)| {
+                                !kind.trim().is_empty()
+                                    && has_valid_tool_counts(row.tool_calls, &row.tools)
+                            })
+                        })
+            }
+            Self::HistoryModelTokensPerSec => {
+                checkpoint.history_models.as_ref().is_some_and(|models| {
+                    models.iter().any(|(id, row)| {
+                        !id.trim().is_empty() && row.tokens_per_sec.is_some_and(|rate| rate > 0)
+                    })
+                }) && checkpoint
+                    .history_providers
+                    .as_ref()
+                    .is_some_and(|providers| {
+                        providers.iter().any(|(kind, row)| {
+                            !kind.trim().is_empty()
+                                && row.tokens_per_sec.is_some_and(|rate| rate > 0)
+                        })
+                    })
+            }
         }
     }
+}
+
+fn has_valid_tool_counts(tool_calls: u64, tools: &std::collections::BTreeMap<String, u64>) -> bool {
+    tool_calls > 0
+        && !tools.is_empty()
+        && tools
+            .iter()
+            .all(|(name, &count)| !name.trim().is_empty() && count > 0)
+        && tools.values().copied().sum::<u64>() == tool_calls
 }
 
 impl Serialize for CheckWitness {
@@ -367,6 +546,32 @@ impl Serialize for CheckWitness {
             }
             Self::AccountWeeklyWindow => map.serialize_entry("account_weekly_window", &true)?,
             Self::AccountCapacity => map.serialize_entry("account_capacity", &true)?,
+            Self::HistoryEffortTokens => map.serialize_entry("history_effort_tokens", &true)?,
+            Self::HistoryTranscriptPath => map.serialize_entry("history_transcript_path", &true)?,
+            Self::HistoryReadableMessages => {
+                map.serialize_entry("history_readable_messages", &true)?
+            }
+            Self::HistoryOutsideRimzSpend => {
+                map.serialize_entry("history_outside_rimz_spend", &true)?
+            }
+            Self::HistoryWorkspaceSpend => map.serialize_entry("history_workspace_spend", &true)?,
+            Self::HistoryInputOutput => map.serialize_entry("history_input_output", &true)?,
+            Self::HistoryCacheReads => map.serialize_entry("history_cache_reads", &true)?,
+            Self::HistoryCacheWrites => map.serialize_entry("history_cache_writes", &true)?,
+            Self::HistoryModelSpendDollars => {
+                map.serialize_entry("history_model_spend_dollars", &true)?
+            }
+            Self::HistoryFastModePricing => {
+                map.serialize_entry("history_fast_mode_pricing", &true)?
+            }
+            Self::HistorySpendDedup => map.serialize_entry("history_spend_dedup", &true)?,
+            Self::HistorySubagentSpend => map.serialize_entry("history_subagent_spend", &true)?,
+            Self::HistoryStatsToolCounts => {
+                map.serialize_entry("history_stats_tool_counts", &true)?
+            }
+            Self::HistoryModelTokensPerSec => {
+                map.serialize_entry("history_model_tokens_per_sec", &true)?
+            }
         }
         map.end()
     }
@@ -1175,98 +1380,98 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::History,
         "Agent details (rimz agents show AgentReportEntry::stats) populate token totals from transcript EffortTokens without live session counters.",
     )
-    .with_scenario("context_fill"),
+    .with_check("context_fill", &[CheckWitness::HistoryEffortTokens]),
     ObservationElement::new(
         "history.replay_finds_transcript",
         "F26",
         Area::History,
         "Replay (rimz agents history and SpendingCapability::session_transcript) resolves a previous conversation's transcript file on disk.",
     )
-    .with_scenario("context_fill"),
+    .with_check("context_fill", &[CheckWitness::HistoryTranscriptPath]),
     ObservationElement::new(
         "history.replay_readable_messages",
         "F27",
         Area::History,
         "Replay (rimz agents history via read_transcript_messages) emits readable TranscriptMessage turns rather than raw tool records.",
     )
-    .with_scenario("tool_progress"),
+    .with_check("tool_progress", &[CheckWitness::HistoryReadableMessages]),
     ObservationElement::new(
         "history.stats_outside_rimz",
         "F29",
         Area::History,
         "rimz stats totals include sessions discovered directly from SpendingCapability::spending_sources outside RimZ.",
     )
-    .with_scenario("outside_rimz_spend"),
+    .with_check("outside_rimz_spend", &[CheckWitness::HistoryOutsideRimzSpend]),
     ObservationElement::new(
         "history.spend_project_origin",
         "F31",
         Area::History,
         "Workspace spend reports (WorkspaceSpendingCache via SpendParse::origin) attribute parsed session spend to its project or worktree.",
     )
-    .with_scenario("spend_project_origin"),
+    .with_check("spend_project_origin", &[CheckWitness::HistoryWorkspaceSpend]),
     ObservationElement::new(
         "history.historical_input_output",
         "F32",
         Area::History,
         "rimz stats historical windows (SpendWindow and stats JSON input/output fields) aggregate CachedEntry::{input, output}.",
     )
-    .with_scenario("context_fill"),
+    .with_check("context_fill", &[CheckWitness::HistoryInputOutput]),
     ObservationElement::new(
         "history.historical_cache_reads",
         "F33",
         Area::History,
         "rimz stats historical totals and cache-hit share (SpendWindow::cache_read and cache_hit_percent) include CachedEntry::cache_read.",
     )
-    .with_scenario("context_fill"),
+    .with_check("context_fill", &[CheckWitness::HistoryCacheReads]),
     ObservationElement::new(
         "history.historical_cache_writes",
         "F34",
         Area::History,
         "rimz stats spend windows and rimz agents show (EffortTokens::cache_write) count CachedEntry::cache_write tokens and their priced cost.",
     )
-    .with_scenario("context_fill"),
+    .with_check("context_fill", &[CheckWitness::HistoryCacheWrites]),
     ObservationElement::new(
         "history.model_spend_dollars",
         "F36",
         Area::History,
         "rimz stats model breakdown (ModelJson::{model, usd} and the Models panel) shows estimated historical dollars by model.",
     )
-    .with_scenario("context_fill"),
+    .with_check("context_fill", &[CheckWitness::HistoryModelSpendDollars]),
     ObservationElement::new(
         "history.fast_mode_pricing",
         "F37",
         Area::History,
         "rimz stats historical spend (CachedEntry::cost_usd priced from fast/has_speed) reflects fast-tier pricing separately from standard requests.",
     )
-    .with_scenario("fast_mode_toggle"),
+    .with_check("fast_mode_toggle", &[CheckWitness::HistoryFastModePricing]),
     ObservationElement::new(
         "history.spend_dedup",
         "F41",
         Area::History,
         "rimz stats totals deduplicate resumed, forked, or archived transcripts via CachedEntry::{message_id, request_id, dedup_key} without double-charging.",
     )
-    .with_scenario("same_pane_fork"),
+    .with_check("same_pane_fork", &[CheckWitness::HistorySpendDedup]),
     ObservationElement::new(
         "history.subagent_historical_spend",
         "F42",
         Area::History,
         "rimz stats totals and rimz agents show effort include subagent transcripts discovered through SpendingCapability::spending_sources.",
     )
-    .with_scenario("native_subagent"),
+    .with_check("native_subagent", &[CheckWitness::HistorySubagentSpend]),
     ObservationElement::new(
         "history.stats_tool_counts",
         "F43",
         Area::History,
         "rimz stats JSON (SpendWindow::{tool_calls, tools} on windows, models, and providers) reports historical named tool counts from CachedEntry::tool_calls.",
     )
-    .with_scenario("tool_progress"),
+    .with_check("tool_progress", &[CheckWitness::HistoryStatsToolCounts]),
     ObservationElement::new(
         "history.model_tokens_per_sec",
         "F44",
         Area::History,
         "rimz stats model and provider breakdowns (SpendWindow::tokens_per_sec and ModelJson::tokens_per_sec) show retrospective output tokens per second from CachedEntry::timing.",
     )
-    .with_scenario("context_fill"),
+    .with_check("context_fill", &[CheckWitness::HistoryModelTokensPerSec]),
     // Account (13)
     ObservationElement::new(
         "account.provider_login_id",

@@ -1017,7 +1017,11 @@
       "predicate": "Agent details (rimz agents show AgentReportEntry::stats) populate token totals from transcript EffortTokens without live session counters.",
       "check": {
         "scenario": "context_fill",
-        "witnesses": []
+        "witnesses": [
+          {
+            "history_effort_tokens": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1030,7 +1034,11 @@
       "predicate": "Replay (rimz agents history and SpendingCapability::session_transcript) resolves a previous conversation's transcript file on disk.",
       "check": {
         "scenario": "context_fill",
-        "witnesses": []
+        "witnesses": [
+          {
+            "history_transcript_path": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1043,7 +1051,11 @@
       "predicate": "Replay (rimz agents history via read_transcript_messages) emits readable TranscriptMessage turns rather than raw tool records.",
       "check": {
         "scenario": "tool_progress",
-        "witnesses": []
+        "witnesses": [
+          {
+            "history_readable_messages": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1056,7 +1068,11 @@
       "predicate": "rimz stats totals include sessions discovered directly from SpendingCapability::spending_sources outside RimZ.",
       "check": {
         "scenario": "outside_rimz_spend",
-        "witnesses": []
+        "witnesses": [
+          {
+            "history_outside_rimz_spend": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1069,7 +1085,11 @@
       "predicate": "Workspace spend reports (WorkspaceSpendingCache via SpendParse::origin) attribute parsed session spend to its project or worktree.",
       "check": {
         "scenario": "spend_project_origin",
-        "witnesses": []
+        "witnesses": [
+          {
+            "history_workspace_spend": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1082,7 +1102,11 @@
       "predicate": "rimz stats historical windows (SpendWindow and stats JSON input/output fields) aggregate CachedEntry::{input, output}.",
       "check": {
         "scenario": "context_fill",
-        "witnesses": []
+        "witnesses": [
+          {
+            "history_input_output": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1095,7 +1119,11 @@
       "predicate": "rimz stats historical totals and cache-hit share (SpendWindow::cache_read and cache_hit_percent) include CachedEntry::cache_read.",
       "check": {
         "scenario": "context_fill",
-        "witnesses": []
+        "witnesses": [
+          {
+            "history_cache_reads": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1108,7 +1136,11 @@
       "predicate": "rimz stats spend windows and rimz agents show (EffortTokens::cache_write) count CachedEntry::cache_write tokens and their priced cost.",
       "check": {
         "scenario": "context_fill",
-        "witnesses": []
+        "witnesses": [
+          {
+            "history_cache_writes": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1121,7 +1153,11 @@
       "predicate": "rimz stats model breakdown (ModelJson::{model, usd} and the Models panel) shows estimated historical dollars by model.",
       "check": {
         "scenario": "context_fill",
-        "witnesses": []
+        "witnesses": [
+          {
+            "history_model_spend_dollars": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1134,7 +1170,11 @@
       "predicate": "rimz stats historical spend (CachedEntry::cost_usd priced from fast/has_speed) reflects fast-tier pricing separately from standard requests.",
       "check": {
         "scenario": "fast_mode_toggle",
-        "witnesses": []
+        "witnesses": [
+          {
+            "history_fast_mode_pricing": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1147,7 +1187,11 @@
       "predicate": "rimz stats totals deduplicate resumed, forked, or archived transcripts via CachedEntry::{message_id, request_id, dedup_key} without double-charging.",
       "check": {
         "scenario": "same_pane_fork",
-        "witnesses": []
+        "witnesses": [
+          {
+            "history_spend_dedup": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1160,7 +1204,11 @@
       "predicate": "rimz stats totals and rimz agents show effort include subagent transcripts discovered through SpendingCapability::spending_sources.",
       "check": {
         "scenario": "native_subagent",
-        "witnesses": []
+        "witnesses": [
+          {
+            "history_subagent_spend": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1173,7 +1221,11 @@
       "predicate": "rimz stats JSON (SpendWindow::{tool_calls, tools} on windows, models, and providers) reports historical named tool counts from CachedEntry::tool_calls.",
       "check": {
         "scenario": "tool_progress",
-        "witnesses": []
+        "witnesses": [
+          {
+            "history_stats_tool_counts": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1186,7 +1238,11 @@
       "predicate": "rimz stats model and provider breakdowns (SpendWindow::tokens_per_sec and ModelJson::tokens_per_sec) show retrospective output tokens per second from CachedEntry::timing.",
       "check": {
         "scenario": "context_fill",
-        "witnesses": []
+        "witnesses": [
+          {
+            "history_model_tokens_per_sec": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -2891,11 +2947,11 @@
           "applicable": 39
         },
         "live_figures": {
-          "supplied": 9,
+          "supplied": 8,
           "applicable": 15
         },
         "history": {
-          "supplied": 0,
+          "supplied": 4,
           "applicable": 14
         },
         "account": {
@@ -3294,19 +3350,21 @@
               "state": "untested"
             },
             "live_figures.live_session_cost": {
-              "state": "observed",
-              "scenario": "context_fill",
-              "provenance": "source-derived"
+              "state": "untested"
             },
             "live_figures.default_window_fill": {
               "state": "unsupported",
               "reason": "no_default_context_window"
             },
             "history.details_effort_tokens": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "source-derived"
             },
             "history.replay_finds_transcript": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "source-derived"
             },
             "history.replay_readable_messages": {
               "state": "untested"
@@ -3318,10 +3376,14 @@
               "state": "untested"
             },
             "history.historical_input_output": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "source-derived"
             },
             "history.historical_cache_reads": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "source-derived"
             },
             "history.historical_cache_writes": {
               "state": "untested"
@@ -4813,7 +4875,7 @@
           "applicable": 15
         },
         "history": {
-          "supplied": 0,
+          "supplied": 4,
           "applicable": 14
         },
         "account": {
@@ -5225,10 +5287,14 @@
               "reason": "no_default_context_window"
             },
             "history.details_effort_tokens": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "captured"
             },
             "history.replay_finds_transcript": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "captured"
             },
             "history.replay_readable_messages": {
               "state": "untested"
@@ -5240,10 +5306,14 @@
               "state": "untested"
             },
             "history.historical_input_output": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "captured"
             },
             "history.historical_cache_reads": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "captured"
             },
             "history.historical_cache_writes": {
               "state": "untested"

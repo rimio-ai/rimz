@@ -556,7 +556,24 @@
         "cache_creation_input_tokens": 0,
         "cache_read_input_tokens": 16153
       },
-      "session_cache_hit_pct": 79
+      "session_cache_hit_pct": 79,
+      "history_effort": {
+        "input": 4194,
+        "output": 28,
+        "cache_write": 0,
+        "cache_read": 16153,
+        "display_total": 20375
+      },
+      "history_transcript_path": "brain/00000000-0000-4000-8000-000000000004/.system_generated/logs/transcript_full.jsonl",
+      "history_stats": {
+        "sessions": 1,
+        "input": 4194,
+        "output": 28,
+        "cache_write": 0,
+        "cache_read": 16153,
+        "cache_hit_pct": 79,
+        "usd_micros": 0
+      }
     }
   ]
 }

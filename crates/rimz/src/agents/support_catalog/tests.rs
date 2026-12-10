@@ -62,9 +62,10 @@ fn validate_element_classification(
                 check.scenario
             ));
         }
-        if obs.area == Area::State && check.witnesses.is_empty() {
+        if matches!(obs.area, Area::State | Area::History) && check.witnesses.is_empty() {
             return Err(format!(
-                "State observation `{id}` cannot use empty witnesses"
+                "{:?} observation `{id}` cannot use empty witnesses",
+                obs.area
             ));
         }
         for witness in check.witnesses {
@@ -576,6 +577,7 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
             units: 100,
             unit: "chatgpt_plus_week_percent".to_owned(),
         }),
+        ..Checkpoint::default()
     };
     let matching_witnesses = [
         CheckWitness::Status(AgentStatus::Running),
@@ -1260,6 +1262,532 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
         (
             CheckWitness::AccountCapacity,
             json!({ "account_capacity": true }),
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(witness).unwrap(), expected_json);
+    }
+}
+
+#[test]
+fn history_witnesses_match_and_serialize() {
+    use crate::agents::transcript::TranscriptRole;
+    use std::collections::BTreeMap;
+
+    let full_spend = samples::CheckpointHistorySpend {
+        sessions: 2,
+        input: 3_000,
+        output: 400,
+        cache_write: 1_000,
+        cache_read: 3_000,
+        cache_hit_pct: Some(50),
+        usd_micros: 16_650,
+        cache_write_usd_micros: 3_750,
+        tool_calls: 2,
+        tools: BTreeMap::from([("Edit".to_owned(), 1), ("Read".to_owned(), 1)]),
+    };
+    let workspace_spend = samples::CheckpointHistorySpend {
+        sessions: 1,
+        input: 1_000,
+        output: 200,
+        cache_write: 0,
+        cache_read: 0,
+        cache_hit_pct: Some(0),
+        usd_micros: 6_000,
+        cache_write_usd_micros: 0,
+        tool_calls: 0,
+        tools: BTreeMap::new(),
+    };
+    let full_effort = samples::CheckpointHistoryEffort {
+        input: 2_000,
+        output: 400,
+        cache_write: 1_000,
+        cache_read: 3_000,
+        display_total: 6_400,
+        cost_usd_micros: Some(16_650),
+        cache_write_usd_micros: 3_750,
+    };
+    let full_models = BTreeMap::from([(
+        "claude-sonnet-4-6".to_owned(),
+        samples::CheckpointHistoryModel {
+            tokens: 6_400,
+            usd_micros: 16_650,
+            tokens_per_sec: Some(200),
+            tool_calls: 2,
+            tools: BTreeMap::from([("Edit".to_owned(), 1), ("Read".to_owned(), 1)]),
+        },
+    )]);
+    let full_providers = BTreeMap::from([(
+        "claude".to_owned(),
+        samples::CheckpointHistoryProvider {
+            sessions: 2,
+            tokens: 6_400,
+            usd_micros: 16_650,
+            tokens_per_sec: Some(200),
+            tool_calls: 2,
+            tools: BTreeMap::from([("Edit".to_owned(), 1), ("Read".to_owned(), 1)]),
+        },
+    )]);
+
+    let positives = [
+        (
+            CheckWitness::HistoryEffortTokens,
+            Checkpoint {
+                history_effort: Some(full_effort),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryTranscriptPath,
+            Checkpoint {
+                history_transcript_path: Some("projects/sample/session.jsonl".to_owned()),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryReadableMessages,
+            Checkpoint {
+                history_messages: Some(vec![
+                    samples::CheckpointHistoryMessage {
+                        role: TranscriptRole::User,
+                        text: "Inspect file.".to_owned(),
+                    },
+                    samples::CheckpointHistoryMessage {
+                        role: TranscriptRole::Assistant,
+                        text: "Done.".to_owned(),
+                    },
+                ]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryOutsideRimzSpend,
+            Checkpoint {
+                history_outside_rimz: Some(true),
+                history_stats: Some(workspace_spend.clone()),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryWorkspaceSpend,
+            Checkpoint {
+                history_stats: Some(full_spend.clone()),
+                history_workspace_stats: Some(workspace_spend.clone()),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryInputOutput,
+            Checkpoint {
+                history_stats: Some(full_spend.clone()),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryCacheReads,
+            Checkpoint {
+                history_stats: Some(full_spend.clone()),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryCacheWrites,
+            Checkpoint {
+                history_stats: Some(full_spend.clone()),
+                history_effort: Some(full_effort),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryModelSpendDollars,
+            Checkpoint {
+                history_models: Some(full_models.clone()),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryFastModePricing,
+            Checkpoint {
+                history_fast_pricing: Some(samples::CheckpointHistoryFastPricing {
+                    fast_entries: 1,
+                    standard_entries: 1,
+                    fast_usd_micros: 60_000,
+                    fast_as_standard_usd_micros: 10_000,
+                    standard_usd_micros: 10_000,
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistorySpendDedup,
+            Checkpoint {
+                history_spend_dedup: Some(samples::CheckpointHistorySpendDedup {
+                    raw_entries: 3,
+                    counted_entries: 2,
+                    raw_tokens: 3_600,
+                    counted_tokens: 2_400,
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistorySubagentSpend,
+            Checkpoint {
+                history_subagent_spend: Some(samples::CheckpointHistorySubagentSpend {
+                    stats_entries: 1,
+                    stats_tokens: 600,
+                    stats_usd_micros: 3_000,
+                    effort_subagents: 1,
+                    effort_tokens: 600,
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryStatsToolCounts,
+            Checkpoint {
+                history_stats: Some(full_spend.clone()),
+                history_models: Some(full_models.clone()),
+                history_providers: Some(full_providers.clone()),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryModelTokensPerSec,
+            Checkpoint {
+                history_models: Some(full_models.clone()),
+                history_providers: Some(full_providers.clone()),
+                ..Checkpoint::default()
+            },
+        ),
+    ];
+    for (witness, checkpoint) in positives {
+        assert!(
+            witness.matches(&checkpoint, Some(0)),
+            "proving checkpoint {checkpoint:?} must match {witness:?}"
+        );
+        assert!(
+            !witness.matches(&Checkpoint::default(), Some(0)),
+            "empty checkpoint must not match {witness:?}"
+        );
+    }
+
+    let negatives = [
+        (
+            CheckWitness::HistoryEffortTokens,
+            Checkpoint {
+                history_effort: Some(samples::CheckpointHistoryEffort {
+                    input: 0,
+                    output: 0,
+                    cache_write: 0,
+                    cache_read: 0,
+                    display_total: 0,
+                    cost_usd_micros: None,
+                    cache_write_usd_micros: 0,
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryTranscriptPath,
+            Checkpoint {
+                history_transcript_path: Some("   ".to_owned()),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryReadableMessages,
+            Checkpoint {
+                history_messages: Some(vec![samples::CheckpointHistoryMessage {
+                    role: TranscriptRole::User,
+                    text: "Only user turn.".to_owned(),
+                }]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryReadableMessages,
+            Checkpoint {
+                history_messages: Some(vec![
+                    samples::CheckpointHistoryMessage {
+                        role: TranscriptRole::User,
+                        text: "Ask.".to_owned(),
+                    },
+                    samples::CheckpointHistoryMessage {
+                        role: TranscriptRole::Assistant,
+                        text: "   ".to_owned(),
+                    },
+                ]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryOutsideRimzSpend,
+            Checkpoint {
+                history_outside_rimz: Some(false),
+                history_stats: Some(workspace_spend.clone()),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryOutsideRimzSpend,
+            Checkpoint {
+                history_outside_rimz: Some(true),
+                history_stats: Some(samples::CheckpointHistorySpend::default()),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryWorkspaceSpend,
+            Checkpoint {
+                history_stats: Some(workspace_spend.clone()),
+                history_workspace_stats: Some(workspace_spend.clone()),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryWorkspaceSpend,
+            Checkpoint {
+                history_stats: Some(full_spend.clone()),
+                history_workspace_stats: Some(samples::CheckpointHistorySpend::default()),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryInputOutput,
+            Checkpoint {
+                history_stats: Some(samples::CheckpointHistorySpend {
+                    sessions: 1,
+                    input: 1_000,
+                    output: 200,
+                    cache_write: 1_000,
+                    ..samples::CheckpointHistorySpend::default()
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryCacheReads,
+            Checkpoint {
+                history_stats: Some(samples::CheckpointHistorySpend {
+                    sessions: 1,
+                    input: 1_000,
+                    output: 200,
+                    cache_read: 0,
+                    cache_hit_pct: Some(0),
+                    ..samples::CheckpointHistorySpend::default()
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryCacheWrites,
+            Checkpoint {
+                history_stats: Some(samples::CheckpointHistorySpend {
+                    cache_write_usd_micros: 0,
+                    ..full_spend.clone()
+                }),
+                history_effort: Some(samples::CheckpointHistoryEffort {
+                    cache_write_usd_micros: 0,
+                    ..full_effort
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryCacheWrites,
+            Checkpoint {
+                history_stats: Some(full_spend.clone()),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryModelSpendDollars,
+            Checkpoint {
+                history_models: Some(BTreeMap::from([(
+                    "gemini-4-neon".to_owned(),
+                    samples::CheckpointHistoryModel {
+                        tokens: 4_222,
+                        usd_micros: 0,
+                        ..samples::CheckpointHistoryModel::default()
+                    },
+                )])),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryModelSpendDollars,
+            Checkpoint {
+                history_models: Some(BTreeMap::from([(
+                    String::new(),
+                    samples::CheckpointHistoryModel {
+                        tokens: 4_222,
+                        usd_micros: 1_000,
+                        ..samples::CheckpointHistoryModel::default()
+                    },
+                )])),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryFastModePricing,
+            Checkpoint {
+                history_fast_pricing: Some(samples::CheckpointHistoryFastPricing {
+                    fast_entries: 1,
+                    standard_entries: 1,
+                    fast_usd_micros: 10_000,
+                    fast_as_standard_usd_micros: 10_000,
+                    standard_usd_micros: 10_000,
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryFastModePricing,
+            Checkpoint {
+                history_fast_pricing: Some(samples::CheckpointHistoryFastPricing {
+                    fast_entries: 1,
+                    standard_entries: 0,
+                    fast_usd_micros: 60_000,
+                    fast_as_standard_usd_micros: 10_000,
+                    standard_usd_micros: 0,
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistorySpendDedup,
+            Checkpoint {
+                history_spend_dedup: Some(samples::CheckpointHistorySpendDedup {
+                    raw_entries: 2,
+                    counted_entries: 2,
+                    raw_tokens: 2_400,
+                    counted_tokens: 2_400,
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistorySubagentSpend,
+            Checkpoint {
+                history_subagent_spend: Some(samples::CheckpointHistorySubagentSpend {
+                    stats_entries: 1,
+                    stats_tokens: 600,
+                    stats_usd_micros: 3_000,
+                    effort_subagents: 0,
+                    effort_tokens: 0,
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryStatsToolCounts,
+            Checkpoint {
+                history_stats: Some(workspace_spend),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryStatsToolCounts,
+            Checkpoint {
+                history_stats: Some(full_spend.clone()),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryStatsToolCounts,
+            Checkpoint {
+                history_stats: Some(full_spend.clone()),
+                history_models: Some(full_models.clone()),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryModelTokensPerSec,
+            Checkpoint {
+                history_models: Some(full_models),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::HistoryModelTokensPerSec,
+            Checkpoint {
+                history_models: Some(BTreeMap::from([(
+                    "claude-sonnet-4-6".to_owned(),
+                    samples::CheckpointHistoryModel {
+                        tokens: 6_400,
+                        usd_micros: 16_650,
+                        tokens_per_sec: Some(0),
+                        ..samples::CheckpointHistoryModel::default()
+                    },
+                )])),
+                history_providers: Some(full_providers),
+                ..Checkpoint::default()
+            },
+        ),
+    ];
+    for (witness, checkpoint) in negatives {
+        assert!(
+            !witness.matches(&checkpoint, Some(0)),
+            "non-proving checkpoint {checkpoint:?} must not match {witness:?}"
+        );
+    }
+
+    for (witness, expected_json) in [
+        (
+            CheckWitness::HistoryEffortTokens,
+            json!({ "history_effort_tokens": true }),
+        ),
+        (
+            CheckWitness::HistoryTranscriptPath,
+            json!({ "history_transcript_path": true }),
+        ),
+        (
+            CheckWitness::HistoryReadableMessages,
+            json!({ "history_readable_messages": true }),
+        ),
+        (
+            CheckWitness::HistoryOutsideRimzSpend,
+            json!({ "history_outside_rimz_spend": true }),
+        ),
+        (
+            CheckWitness::HistoryWorkspaceSpend,
+            json!({ "history_workspace_spend": true }),
+        ),
+        (
+            CheckWitness::HistoryInputOutput,
+            json!({ "history_input_output": true }),
+        ),
+        (
+            CheckWitness::HistoryCacheReads,
+            json!({ "history_cache_reads": true }),
+        ),
+        (
+            CheckWitness::HistoryCacheWrites,
+            json!({ "history_cache_writes": true }),
+        ),
+        (
+            CheckWitness::HistoryModelSpendDollars,
+            json!({ "history_model_spend_dollars": true }),
+        ),
+        (
+            CheckWitness::HistoryFastModePricing,
+            json!({ "history_fast_mode_pricing": true }),
+        ),
+        (
+            CheckWitness::HistorySpendDedup,
+            json!({ "history_spend_dedup": true }),
+        ),
+        (
+            CheckWitness::HistorySubagentSpend,
+            json!({ "history_subagent_spend": true }),
+        ),
+        (
+            CheckWitness::HistoryStatsToolCounts,
+            json!({ "history_stats_tool_counts": true }),
+        ),
+        (
+            CheckWitness::HistoryModelTokensPerSec,
+            json!({ "history_model_tokens_per_sec": true }),
         ),
     ] {
         assert_eq!(serde_json::to_value(witness).unwrap(), expected_json);
