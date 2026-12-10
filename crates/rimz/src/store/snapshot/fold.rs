@@ -465,11 +465,13 @@ pub(crate) struct RollupCache {
 
 fn read_rollup_cache(path: &Path) -> Option<Arc<RollupCache>> {
     let meta = fs::metadata(path).ok()?;
-    let mtime = meta.modified().ok()?;
-    let len = meta.len();
+    let stamped = StampedPath {
+        path: path.to_path_buf(),
+        stamp: FileStamp::from_metadata(&meta),
+    };
     // Only the parse is cached; callers revalidate the generation, log file
     // identity and extent against the live log before resuming from it.
-    if let Some(cache) = ROLLUP_PARSE_CACHE.with(|cache| cache.get(path, mtime, len)) {
+    if let Some(cache) = ROLLUP_PARSE_CACHE.with(|cache| cache.get_stamped(&stamped)) {
         return Some(cache);
     }
     let bytes = fs::read(path).ok()?;
@@ -480,7 +482,7 @@ fn read_rollup_cache(path: &Path) -> Option<Arc<RollupCache>> {
     let cache: RollupCache = serde_json::from_slice(&bytes).ok()?;
     let cache = (cache.version == ROLLUP_CACHE_VERSION).then_some(cache)?;
     let cache = Arc::new(cache);
-    ROLLUP_PARSE_CACHE.with(|slot| slot.store(path, mtime, len, Arc::clone(&cache)));
+    ROLLUP_PARSE_CACHE.with(|slot| slot.store_stamped(&stamped, Arc::clone(&cache)));
     Some(cache)
 }
 
