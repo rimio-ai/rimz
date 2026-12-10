@@ -222,35 +222,81 @@ pub(super) fn working_tree_rust_sources_under(
     root: &Path,
     directory: &Path,
 ) -> Result<Vec<Source>> {
+    working_tree_rust_sources_under_with_target(root, directory, &crate::files::target_dir(root))
+}
+
+fn working_tree_rust_sources_under_with_target(
+    root: &Path,
+    directory: &Path,
+    target_dir: &Path,
+) -> Result<Vec<Source>> {
+    let skipped = skipped_target_dirs(root, target_dir);
     let mut sources = Vec::new();
-    walk(root, directory, &mut sources)?;
+    walk(root, directory, &skipped, &mut |relative, path| {
+        if path.extension().is_some_and(|extension| extension == "rs") {
+            let text =
+                fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+            sources.push(Source {
+                path: relative,
+                text,
+                kind: SourceKind::Production,
+            });
+        }
+        Ok(())
+    })?;
     classify_sources(&mut sources);
     Ok(sources)
 }
 
-fn walk(root: &Path, directory: &Path, sources: &mut Vec<Source>) -> Result<()> {
+/// Keeps literal `root/target` beside `CARGO_TARGET_DIR`: when the configured
+/// target directory moves elsewhere, a stale `root/target` can still hold
+/// materialized `atlas/checkout-*` trees and generated `out/*.rs` files.
+fn skipped_target_dirs(root: &Path, configured_target: &Path) -> Vec<PathBuf> {
+    let mut skipped = vec![root.join("target")];
+    if !skipped.iter().any(|path| path == configured_target) {
+        skipped.push(configured_target.to_path_buf());
+    }
+    if let (Ok(canon_root), Ok(canon_target)) =
+        (fs::canonicalize(root), fs::canonicalize(configured_target))
+        && let Ok(relative) = canon_target.strip_prefix(&canon_root)
+        && !relative.as_os_str().is_empty()
+    {
+        let rooted = root.join(relative);
+        if !skipped.iter().any(|path| path == &rooted) {
+            skipped.push(rooted);
+        }
+    }
+    skipped
+}
+
+fn walk(
+    root: &Path,
+    directory: &Path,
+    skipped_dirs: &[PathBuf],
+    on_file: &mut dyn FnMut(PathBuf, &Path) -> Result<()>,
+) -> Result<()> {
     let mut entries = fs::read_dir(directory)
         .with_context(|| format!("reading {}", directory.display()))?
         .collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_by_key(|entry| entry.path());
     for entry in entries {
         let path = entry.path();
-        if path.is_dir() {
-            if path == root.join(".git") || path == root.join("target") {
+        let file_type = entry
+            .file_type()
+            .with_context(|| format!("reading file type of {}", path.display()))?;
+        if file_type.is_dir() {
+            if entry.file_name().as_encoded_bytes().starts_with(b".")
+                || skipped_dirs.iter().any(|skipped| skipped == &path)
+            {
                 continue;
             }
-            walk(root, &path, sources)?;
-        } else if path.extension().is_some_and(|extension| extension == "rs") {
-            let text =
-                fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-            sources.push(Source {
-                path: path
-                    .strip_prefix(root)
-                    .with_context(|| format!("making {} root-relative", path.display()))?
-                    .to_path_buf(),
-                text,
-                kind: SourceKind::Production,
-            });
+            walk(root, &path, skipped_dirs, on_file)?;
+        } else if file_type.is_file() {
+            let relative = path
+                .strip_prefix(root)
+                .with_context(|| format!("making {} root-relative", path.display()))?
+                .to_path_buf();
+            on_file(relative, &path)?;
         }
     }
     Ok(())
@@ -535,5 +581,109 @@ mod tests {
         );
         assert_eq!(cfg_source_kind(&stacked.attrs), Some(SourceKind::Test));
         assert_eq!(cfg_source_kind(&production_alternative.attrs), None);
+    }
+
+    #[test]
+    fn working_tree_walk_skips_dot_directories_and_configured_target_dirs() {
+        let root = tempfile::tempdir().unwrap();
+        for (relative, body) in [
+            ("src/lib.rs", "pub fn kept() {}\n"),
+            ("src/harness/target/mod.rs", "pub struct Kept;\n"),
+            (".hidden/secret.rs", "pub fn dot_root() {}\n"),
+            ("src/.cache/nested.rs", "pub fn dot_nested() {}\n"),
+            (
+                "target/atlas/checkout-1/src/stale.rs",
+                "pub fn stale() {}\n",
+            ),
+            (
+                "custom-target/debug/build/out.rs",
+                "pub fn generated() {}\n",
+            ),
+            ("crates/demo/src/lib.rs", "pub fn demo() {}\n"),
+            (
+                "crates/demo/src/nested-target/out.rs",
+                "pub fn nested() {}\n",
+            ),
+        ] {
+            let path = root.path().join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+        }
+
+        let paths = working_tree_rust_sources_under_with_target(
+            root.path(),
+            root.path(),
+            &root.path().join("custom-target"),
+        )
+        .unwrap()
+        .into_iter()
+        .map(|source| source.path)
+        .collect::<Vec<_>>();
+        assert_eq!(
+            paths,
+            [
+                PathBuf::from("crates/demo/src/lib.rs"),
+                PathBuf::from("crates/demo/src/nested-target/out.rs"),
+                PathBuf::from("src/harness/target/mod.rs"),
+                PathBuf::from("src/lib.rs"),
+            ]
+        );
+
+        let scoped_paths = working_tree_rust_sources_under_with_target(
+            root.path(),
+            &root.path().join("crates/demo/src"),
+            &root.path().join("crates/demo/src/nested-target"),
+        )
+        .unwrap()
+        .into_iter()
+        .map(|source| source.path)
+        .collect::<Vec<_>>();
+        assert_eq!(scoped_paths, [PathBuf::from("crates/demo/src/lib.rs")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn working_tree_walk_never_follows_file_or_directory_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir_all(outside.path().join("outside_dir")).unwrap();
+        fs::write(
+            outside.path().join("outside_dir/leaked.rs"),
+            "pub fn dir_leak() {}\n",
+        )
+        .unwrap();
+        fs::write(
+            outside.path().join("outside_file.rs"),
+            "pub fn file_leak() {}\n",
+        )
+        .unwrap();
+
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("src")).unwrap();
+        fs::write(root.path().join("src/lib.rs"), "pub fn kept() {}\n").unwrap();
+        symlink(
+            outside.path().join("outside_file.rs"),
+            root.path().join("src/linked_file.rs"),
+        )
+        .unwrap();
+        symlink(
+            outside.path().join("outside_dir"),
+            root.path().join("src/linked_dir"),
+        )
+        .unwrap();
+        symlink(
+            outside.path().join("missing.rs"),
+            root.path().join("src/broken.rs"),
+        )
+        .unwrap();
+        symlink(root.path(), root.path().join("src/cycle")).unwrap();
+
+        let paths = working_tree_rust_sources(root.path())
+            .unwrap()
+            .into_iter()
+            .map(|source| source.path)
+            .collect::<Vec<_>>();
+        assert_eq!(paths, [PathBuf::from("src/lib.rs")]);
     }
 }
