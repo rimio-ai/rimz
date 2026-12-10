@@ -164,10 +164,12 @@ impl DataPlane {
     }
 
     /// Draw `panes` as gone in every view, wake every pane, and, when a client views their tab,
-    /// wait until the mirror source has composed a frame without them and each hidden sidebar
-    /// that can mirror has painted it, at most `wait`. A depart that removes nothing a view drew,
-    /// or of a tab no client views, returns at once: only a client viewing the closing tab lands
-    /// on another one.
+    /// wait until the mirror source has composed a frame without them and each awaited hidden
+    /// sidebar (the departing tab's left neighbour wrapping to last when first, right neighbour,
+    /// most recent still-present tab in visit history, and first-position tab; or every eligible
+    /// hidden sidebar when the departing tab or its position is unknown) has painted it, at most
+    /// `wait`. A depart that removes nothing a view drew, or of a tab no client views, returns at
+    /// once: only a client viewing the closing tab lands on another one.
     pub(in crate::sidebar_pane) fn depart(
         &self,
         panes: &[crate::ids::PaneId],
@@ -182,11 +184,15 @@ impl DataPlane {
             let viewed = views.closing_tab_viewed(panes).unwrap_or(true);
             viewed.then_some(views.revision)
         };
+        // Armed before the wake, so the driver offers the landing tabs' sidebars first.
+        let awaited = awaited.map(|revision| (revision, self.views.mirrors.arm_depart(panes)));
         for subscriber in lock(&self.subscribers).values() {
             let _ = subscriber.wake.try_send(Wakeup::Snapshot);
         }
-        if let Some(revision) = awaited {
-            self.views.mirrors.wait_mirrored(revision, now + wait);
+        if let Some((revision, landing)) = awaited {
+            self.views
+                .mirrors
+                .wait_mirrored(revision, landing, now + wait);
         }
     }
 
@@ -379,6 +385,28 @@ impl DataPlane {
     #[cfg(test)]
     pub(in crate::sidebar_pane) fn start_mirrors_for_test(&self) {
         self.views.start_mirrors();
+    }
+
+    /// Register a hidden sidebar subscriber whose wake channel is never drained, so its pane
+    /// stays pending/offered in `MirrorQueue` for depart-wait tests.
+    #[cfg(test)]
+    pub(in crate::sidebar_pane) fn add_stalled_subscriber_for_test(
+        &self,
+        own_pane: crate::ids::PaneId,
+    ) -> std::sync::mpsc::Receiver<Wakeup> {
+        let (wake, rx) = std::sync::mpsc::sync_channel(1);
+        let instance_id = SidebarInstanceId::new();
+        let subscriber = Subscriber {
+            mirror_offer: Arc::default(),
+            instance_id: instance_id.clone(),
+            own_pane: own_pane.clone(),
+            tick_seconds: 1,
+            completion: Arc::default(),
+            wake,
+        };
+        lock(&self.subscribers).insert(instance_id.as_str().to_owned(), subscriber);
+        let _ = self.views.mirrors.flag(&own_pane);
+        rx
     }
 
     #[cfg(test)]

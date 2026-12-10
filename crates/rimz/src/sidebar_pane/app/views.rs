@@ -193,6 +193,11 @@ impl ViewsRecord {
     pub(super) fn observed(&self, pane: &PaneId) -> Option<bool> {
         observed(self.fold.as_deref(), pane)
     }
+
+    #[cfg(test)]
+    pub(super) fn set_mapped_for_test(&mut self, panes: impl IntoIterator<Item = PaneId>) {
+        self.mapped_panes = panes.into_iter().collect();
+    }
 }
 
 /// The pane `q` returns to from `sidebar`: the CLI's rule
@@ -349,6 +354,11 @@ impl Latest {
 
     pub(super) fn departed(&self) -> &[PaneId] {
         &self.departed
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_departed_for_test(&mut self, panes: Vec<PaneId>) {
+        self.departed = panes;
     }
 
     /// The newest success, the one a caught-up view last replayed.

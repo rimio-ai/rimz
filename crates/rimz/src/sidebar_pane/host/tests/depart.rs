@@ -296,3 +296,204 @@ fn a_depart_whose_mirror_never_paints_is_answered_at_the_bound() {
         "the reply waits for the bound and no longer: {elapsed:?}"
     );
 }
+
+struct PositionedRoom {
+    room: Room,
+    hidden_screens: Vec<(Pty, vt100::Parser)>,
+    _visible: Pty,
+    _panes: Vec<Pane>,
+    _stalled: Vec<std::sync::mpsc::Receiver<Wakeup>>,
+}
+
+/// Build a room whose viewed tab (`tab_0`) holds `LEAVING` on `terminal_8` beside `claude`, with
+/// each `(tab_name, sidebar_raw, position, stalled)` entry adding a hidden tab.
+fn positioned_departing(
+    departing_position: Option<u32>,
+    hidden_tabs: &[(&str, &str, Option<u32>, bool)],
+    depart_wait: Duration,
+) -> PositionedRoom {
+    let mux = MuxName::Zellij;
+    let timing = Timing {
+        depart_wait,
+        ..Timing::default()
+    };
+    let room = Room::with_mux_timing(mux, timing);
+    room.host.plane.start_mirrors_for_test();
+    let visible_id = PaneId::from_parts(mux, "terminal_1");
+    let mut visible = Pty::open(40, 20);
+    let attach = |pty: &Pty, pane_id: PaneId, refresh_ms: u16| {
+        let mut request = hello(&SidebarInstanceId::new());
+        request.pane_id = pane_id;
+        request.refresh_ms = Some(refresh_ms);
+        room.attach_hello(pty, request, room.connect())
+    };
+    let mut panes = vec![attach(&visible, visible_id.clone(), SOURCE_REFRESH_MS)];
+    painted(&mut visible);
+
+    let mut hidden_ptys = Vec::new();
+    for &(_, raw, _, stalled) in hidden_tabs {
+        if stalled {
+            continue;
+        }
+        let mut pty = Pty::open(40, 20);
+        let id = PaneId::from_parts(mux, raw);
+        panes.push(attach(&pty, id, 100));
+        painted(&mut pty);
+        hidden_ptys.push((
+            pty,
+            vt100::Parser::new(20.try_into().unwrap(), 40.try_into().unwrap(), 0),
+        ));
+    }
+
+    let mut snapshot = agent_snapshot(&workspace());
+    snapshot.theme.display.refresh_ms = 100;
+    snapshot.own_view = Some(crate::store::snapshot::SidebarOwnView {
+        sibling_count: 1,
+        working_pane_ids: Vec::new(),
+        own_view_is_daemon: false,
+    });
+    snapshot.presence = Some(crate::store::snapshot::SidebarPresence::Active);
+    snapshot.viewed_panes = vec![visible_id.clone()];
+    let rows = std::sync::Arc::make_mut(
+        &mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0].rows,
+    );
+    let mut leaving = rows[0].clone();
+    leaving.id = LEAVING.into();
+    leaving.name = LEAVING.into();
+    leaving.pane = Some(pane("terminal_8", "tab_0"));
+    rows.push(leaving);
+
+    let mut frame_panes: Vec<_> = snapshot.rows().filter_map(|row| row.pane.clone()).collect();
+    for raw in [
+        visible_id.raw().to_owned(),
+        format!("{}_peer", visible_id.raw()),
+    ] {
+        let mut sidebar = pane(&raw, "tab_0");
+        sidebar.command = Some("rimz-sidebar".into());
+        frame_panes.push(sidebar);
+    }
+    for &(tab_name, raw, _, _) in hidden_tabs {
+        for name in [raw.to_owned(), format!("{raw}_peer")] {
+            let mut sidebar = pane(&name, tab_name);
+            sidebar.command = Some("rimz-sidebar".into());
+            frame_panes.push(sidebar);
+        }
+    }
+    let mut frame = crate::sidebar::frame::assemble_frame(frame_panes, 1, "rimz-test");
+    for tab in &mut frame.tabs {
+        if tab.view_id.as_str() == "tab_0" {
+            tab.position = departing_position;
+        } else if let Some(&(_, _, pos, _)) = hidden_tabs
+            .iter()
+            .find(|&&(name, _, _, _)| tab.view_id.as_str() == name)
+        {
+            tab.position = pos;
+        }
+    }
+    frame.presence = Some(crate::store::snapshot::PresenceSample {
+        human_clients: 1,
+        last_input_ms: None,
+        client_input_ms: Default::default(),
+        client_views: Vec::new(),
+        sampled_at_ms: 1,
+    });
+    publish_fold(&room.host.plane, snapshot, frame);
+
+    let mut visible_screen = vt100::Parser::new(20.try_into().unwrap(), 40.try_into().unwrap(), 0);
+    eventually("the viewed pane draws the leaving card", || {
+        visible_screen.process(&visible.drain());
+        visible_screen.screen().contents().contains(LEAVING)
+    });
+    for (pty, screen) in &mut hidden_ptys {
+        eventually("the hidden pane mirrors the leaving card", || {
+            screen.process(&pty.drain());
+            screen.screen().contents().contains(LEAVING)
+        });
+    }
+    let mut stalled_rxs = Vec::new();
+    for &(_, raw, _, stalled) in hidden_tabs {
+        if stalled {
+            stalled_rxs.push(
+                room.host
+                    .plane
+                    .add_stalled_subscriber_for_test(PaneId::from_parts(mux, raw)),
+            );
+        }
+    }
+    PositionedRoom {
+        room,
+        hidden_screens: hidden_ptys,
+        _visible: visible,
+        _panes: panes,
+        _stalled: stalled_rxs,
+    }
+}
+
+#[test]
+fn a_depart_answers_once_awaited_tabs_mirrored_while_distant_stays_pending() {
+    // Wait bound stays under MirrorQueue's 4s offer lease so stalled distant tabs stay offered
+    // rather than expiring, while staying far above real mirror paint time.
+    let wait_bound = Duration::from_secs(2);
+    let mut room = positioned_departing(
+        Some(0),
+        &[
+            ("tab_1", "terminal_2", Some(1), false),
+            ("tab_2", "terminal_12", Some(2), true),
+            ("tab_3", "terminal_13", Some(3), true),
+            ("tab_4", "terminal_14", Some(4), true),
+            ("tab_5", "terminal_15", Some(5), true),
+            ("tab_6", "terminal_6", Some(6), false),
+        ],
+        wait_bound,
+    );
+    let elapsed = depart(&room.room, "terminal_8");
+    for (pty, screen) in &mut room.hidden_screens {
+        screen.process(&pty.drain());
+        let contents = screen.screen().contents();
+        assert!(
+            !contents.contains(LEAVING),
+            "awaited hidden pane must have drawn the card gone: {contents}"
+        );
+        assert!(
+            contents.contains("claude"),
+            "awaited hidden pane keeps the other card: {contents}"
+        );
+    }
+    assert!(
+        elapsed < wait_bound,
+        "depart must not wait on stalled distant tabs: {elapsed:?}"
+    );
+}
+
+#[test]
+fn a_depart_of_first_tab_waits_for_last_tab_and_unknown_position_falls_back_to_full_wait() {
+    let first_closing = positioned_departing(
+        Some(0),
+        &[
+            ("tab_1", "terminal_2", Some(1), false),
+            ("tab_2", "terminal_12", Some(2), false),
+            ("tab_3", "terminal_13", Some(3), true),
+        ],
+        PAINT_WAIT,
+    );
+    let elapsed = depart(&first_closing.room, "terminal_8");
+    assert!(
+        elapsed >= PAINT_WAIT && elapsed < PAINT_WAIT + SLACK,
+        "first tab close must wait for stalled wrapped-left last tab: {elapsed:?}"
+    );
+
+    let unknown_pos = positioned_departing(
+        None,
+        &[
+            ("tab_1", "terminal_2", Some(1), false),
+            ("tab_2", "terminal_12", Some(2), true),
+            ("tab_3", "terminal_6", Some(3), false),
+        ],
+        PAINT_WAIT,
+    );
+    let elapsed = depart(&unknown_pos.room, "terminal_8");
+    assert!(
+        elapsed >= PAINT_WAIT && elapsed < PAINT_WAIT + SLACK,
+        "unknown departing tab position must fall back to full wait: {elapsed:?}"
+    );
+}

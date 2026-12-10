@@ -1,5 +1,5 @@
 //! Ranked hidden paints share four slots and one host-wide input pause. Its condvar wakes
-//! the driver and any tab close waiting for the hidden panes to mirror.
+//! the driver and any tab close waiting for its candidate landing tabs' hidden sidebars to mirror.
 //!
 //! A change here also runs the live test
 //! `backend::tmux::sidebar::hidden_sidebar_mirrors_a_new_card_before_native_switch` and its twin
@@ -17,6 +17,9 @@ use super::timing::MIRROR_QUIET;
 use super::views::ViewsRecord;
 
 const MIRROR_POOL: usize = 4;
+
+/// Maximum number of visited tabs kept in `Queue::history`.
+const VISIT_HISTORY_CAP: usize = 16;
 
 /// Views and panes the painted tab frame cannot place rank after every known tab.
 const UNKNOWN_RANK: (u8, usize, bool) = (4, 0, false);
@@ -43,8 +46,12 @@ struct Queue {
     offers: HashMap<PaneId, Instant>,
     grants: HashSet<PaneId>,
     quiet_until: Option<Instant>,
-    current: Option<ViewId>,
-    previous: Option<ViewId>,
+    // Bounded visit history keyed by stable sidebar pane id (back = most recent), pruned to
+    // panes present in the current frame so Zellij's `tab_{position}` renumbering after a close
+    // still resolves each entry to the tab it lives in.
+    history: Vec<PaneId>,
+    depart_priority: Vec<(u64, HashSet<PaneId>)>,
+    next_depart_id: u64,
     epoch: u64,
 }
 
@@ -57,6 +64,21 @@ pub(super) struct Driver {
 pub(super) struct Grant {
     queue: Arc<MirrorQueue>,
     pane: PaneId,
+}
+
+pub(super) struct DepartWait {
+    queue: Arc<MirrorQueue>,
+    id: Option<u64>,
+    awaited: Option<HashSet<PaneId>>,
+}
+
+impl Drop for DepartWait {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            let mut state = self.queue.lock();
+            state.depart_priority.retain(|(entry, _)| *entry != id);
+        }
+    }
 }
 
 impl MirrorQueue {
@@ -126,20 +148,23 @@ impl MirrorQueue {
     pub(super) fn observe(&self, record: Arc<ViewsRecord>) {
         let mut state = self.lock();
         state.target_changed |= record.mirror_target != state.record.mirror_target;
-        let current = record.mirror_pane.as_ref().and_then(|pane| {
-            record
-                .fold
-                .as_ref()?
-                .frame
-                .as_ref()?
-                .tabs
-                .iter()
-                .find(|tab| tab.panes.iter().any(|candidate| candidate.pane_id == *pane))
-                .map(|tab| tab.view_id.clone())
-        });
-        if current.is_some() && current != state.current {
-            state.previous = state.current.take();
-            state.current = current;
+        if let Some(frame) = record.fold.as_ref().and_then(|fold| fold.frame.as_ref()) {
+            state
+                .history
+                .retain(|pane| frame_tab_of_pane(frame, pane).is_some());
+            if let Some(pane) = record.mirror_pane.as_ref()
+                && let Some(tab) = frame_tab_of_pane(frame, pane)
+            {
+                let view = &tab.view_id;
+                state.history.retain(|entry| {
+                    frame_tab_of_pane(frame, entry).is_some_and(|tab| &tab.view_id != view)
+                });
+                state.history.push(pane.clone());
+                if state.history.len() > VISIT_HISTORY_CAP {
+                    let excess = state.history.len() - VISIT_HISTORY_CAP;
+                    state.history.drain(..excess);
+                }
+            }
         }
         state.record = record;
         state.epoch += 1;
@@ -190,13 +215,39 @@ impl MirrorQueue {
         None
     }
 
-    /// Wait until the mirror source has composed a frame from `revision` or a later one and no
-    /// hidden pane awaits, holds an offer of, or paints its layout, or until `deadline`. A
-    /// composition that moves no layout leaves the hidden panes nothing to paint. A room with
-    /// no painted view or no pane that can mirror waits for nothing.
-    pub(super) fn wait_mirrored(&self, revision: u64, deadline: Instant) {
+    /// Record the candidate landing tabs for a depart of `departing` before waking panes, so the
+    /// mirror dispatcher offers those hidden sidebars first on the depart's step and
+    /// [`MirrorQueue::wait_mirrored`] awaits only them (falling back to every eligible hidden
+    /// sidebar when the departing tab or its position is unknown).
+    pub(super) fn arm_depart(self: &Arc<Self>, departing: &[PaneId]) -> DepartWait {
         let mut state = self.lock();
-        while !state.mirrored_past(revision) {
+        let awaited = state.awaited_depart_panes(departing);
+        let id = awaited
+            .as_ref()
+            .filter(|panes| !panes.is_empty())
+            .map(|panes| {
+                let id = state.next_depart_id;
+                state.next_depart_id = state.next_depart_id.wrapping_add(1);
+                state.depart_priority.push((id, panes.clone()));
+                state.epoch += 1;
+                self.changed.notify_all();
+                id
+            });
+        DepartWait {
+            queue: self.clone(),
+            id,
+            awaited,
+        }
+    }
+
+    /// Wait until the mirror source has composed a frame from `revision` or a later one and none
+    /// of the hidden sidebars awaited by `wait` still awaits, holds an offer of, or paints its
+    /// layout, or until `deadline`. A composition that moves no layout leaves the hidden panes
+    /// nothing to paint. A room with no painted view or no hidden pane that can mirror waits for
+    /// nothing.
+    pub(super) fn wait_mirrored(&self, revision: u64, wait: DepartWait, deadline: Instant) {
+        let mut state = self.lock();
+        while !state.mirrored_past(revision, wait.awaited.as_ref()) {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return;
@@ -334,23 +385,42 @@ impl Drop for Driver {
 }
 
 impl Queue {
+    fn pane_in_departed_tab(&self, pane: &PaneId) -> bool {
+        let departed = self.record.latest.departed();
+        if departed.is_empty() {
+            return false;
+        }
+        self.record
+            .fold
+            .as_ref()
+            .and_then(|fold| fold.frame.as_ref())
+            .and_then(|frame| frame_tab_of_pane(frame, pane))
+            .is_some_and(|tab| tab_departed(tab, departed))
+    }
+
     fn eligible(&self, pane: &PaneId) -> bool {
-        !self.record.mapped(pane) && !self.record.resolved(pane)
+        !self.record.mapped(pane) && !self.record.resolved(pane) && !self.pane_in_departed_tab(pane)
     }
 
     // The record publishes `mirror_composed` with the `mirror_target` that composition laid
     // out, and `observe` raises `target_changed` with that record, so a composed revision is
     // never read before the layout its hidden panes still have to paint.
-    fn mirrored_past(&self, revision: u64) -> bool {
-        if self.record.mirror_target.is_none() {
+    fn mirrored_past(&self, revision: u64, awaited: Option<&HashSet<PaneId>>) -> bool {
+        if self.record.mirror_target.is_none()
+            || !self.subscribers.iter().any(|pane| self.eligible(pane))
+        {
             return true;
         }
-        !self.subscribers.iter().any(|pane| self.eligible(pane))
-            || (self.record.mirror_composed >= revision
-                && !self.target_changed
-                && self.pending.is_empty()
-                && self.offers.is_empty()
-                && self.grants.is_empty())
+        self.record.mirror_composed >= revision
+            && !self.target_changed
+            && match awaited {
+                Some(panes) => !panes.iter().any(|pane| {
+                    self.pending.contains(pane)
+                        || self.offers.contains_key(pane)
+                        || self.grants.contains(pane)
+                }),
+                None => self.pending.is_empty() && self.offers.is_empty() && self.grants.is_empty(),
+            }
     }
 
     fn clear_offer(&mut self, pane: &PaneId) {
@@ -433,29 +503,131 @@ impl Queue {
         (wakes, deadline)
     }
 
+    fn most_recent_other_tab<'a>(
+        &self,
+        frame: &'a crate::sidebar::frame::PaneFrame,
+        exclude: &ViewId,
+    ) -> Option<&'a crate::sidebar::frame::TabFrame> {
+        let departed = self.record.latest.departed();
+        self.history
+            .iter()
+            .rev()
+            .filter_map(|pane| frame_tab_of_pane(frame, pane))
+            .find(|tab| tab.view_id != *exclude && !tab_departed(tab, departed))
+    }
+
+    /// Panes belonging to the candidate landing tabs when `departing` closes: left neighbour
+    /// (wrapping to the last position when first), right neighbour, most recent still-present tab
+    /// in the visit history, and first-position tab. Skips tabs whose listed working panes have
+    /// already departed. Returns `None` when the frame, departing tab, or its position is unknown
+    /// so the caller falls back to waiting for every eligible hidden sidebar.
+    fn awaited_depart_panes(&self, departing: &[PaneId]) -> Option<HashSet<PaneId>> {
+        let frame = self
+            .record
+            .fold
+            .as_ref()
+            .and_then(|fold| fold.frame.as_ref())?;
+        let departing_tab = frame.tabs.iter().find(|tab| {
+            tab.panes
+                .iter()
+                .any(|pane| departing.contains(&pane.pane_id))
+        })?;
+        let departing_pos = departing_tab.position?;
+        let departed = self.record.latest.departed();
+        let mut positions = frame
+            .tabs
+            .iter()
+            .filter(|tab| tab.view_id == departing_tab.view_id || !tab_departed(tab, departed))
+            .filter_map(|tab| tab.position)
+            .collect::<Vec<_>>();
+        positions.sort_unstable();
+        positions.dedup();
+        let ordinal = positions.binary_search(&departing_pos).ok()?;
+
+        let mut target_positions = Vec::with_capacity(3);
+        if positions.len() > 1 {
+            let left = if ordinal == 0 {
+                positions.len() - 1
+            } else {
+                ordinal - 1
+            };
+            target_positions.push(positions[left]);
+        }
+        if ordinal + 1 < positions.len() {
+            target_positions.push(positions[ordinal + 1]);
+        }
+        if let Some(&first) = positions.first() {
+            target_positions.push(first);
+        }
+        let recent_view = self
+            .most_recent_other_tab(frame, &departing_tab.view_id)
+            .map(|tab| &tab.view_id);
+
+        let mut panes = HashSet::new();
+        for tab in &frame.tabs {
+            if tab.view_id == departing_tab.view_id || tab_departed(tab, departed) {
+                continue;
+            }
+            let by_position = tab
+                .position
+                .is_some_and(|pos| target_positions.contains(&pos));
+            let by_history = recent_view.is_some_and(|view| *view == tab.view_id);
+            if by_position || by_history {
+                panes.extend(tab.panes.iter().map(|pane| pane.pane_id.clone()));
+            }
+        }
+        Some(panes)
+    }
+
+    fn is_depart_priority(&self, pane: &PaneId) -> bool {
+        self.depart_priority
+            .iter()
+            .any(|(_, panes)| panes.contains(pane))
+    }
+
     fn view_ranks(&self) -> HashMap<&ViewId, (u8, usize, bool)> {
         let frame = self
             .record
             .fold
             .as_ref()
             .and_then(|fold| fold.frame.as_ref());
+        let departed = self.record.latest.departed();
+        let current_tab = frame.and_then(|frame| {
+            self.history
+                .last()
+                .and_then(|pane| frame_tab_of_pane(frame, pane))
+        });
         let mut positions = frame
             .into_iter()
-            .flat_map(|frame| frame.tabs.iter().filter_map(|tab| tab.position))
+            .flat_map(|frame| {
+                frame
+                    .tabs
+                    .iter()
+                    .filter(|tab| {
+                        current_tab.is_some_and(|current| current.view_id == tab.view_id)
+                            || !tab_departed(tab, departed)
+                    })
+                    .filter_map(|tab| tab.position)
+            })
             .collect::<Vec<_>>();
         positions.sort_unstable();
         positions.dedup();
-        let current = frame.and_then(|frame| {
-            frame
-                .tabs
-                .iter()
-                .find(|tab| Some(&tab.view_id) == self.current.as_ref())?
-                .position
+        let current = current_tab.and_then(|tab| {
+            tab.position
                 .and_then(|position| positions.binary_search(&position).ok())
+        });
+        let previous = frame.and_then(|frame| {
+            current_tab.and_then(|tab| {
+                self.most_recent_other_tab(frame, &tab.view_id)
+                    .map(|other| &other.view_id)
+            })
         });
         let mut ranks = HashMap::new();
         if let (Some(frame), Some(current)) = (frame, current) {
             for tab in &frame.tabs {
+                if tab_departed(tab, departed) {
+                    continue;
+                }
                 let rank = tab
                     .position
                     .and_then(|position| positions.binary_search(&position).ok())
@@ -466,7 +638,7 @@ impl Queue {
                         if current.checked_add(1) == Some(ordinal) {
                             return (1, 0, false);
                         }
-                        if Some(&tab.view_id) == self.previous.as_ref() {
+                        if previous.is_some_and(|view| *view == tab.view_id) {
                             return (2, 0, false);
                         }
                         (3, ordinal.abs_diff(current), ordinal > current)
@@ -507,7 +679,11 @@ impl Queue {
             })
             .map(|(index, pane)| {
                 (
-                    (ranks.get(pane).copied().unwrap_or(UNKNOWN_RANK), index),
+                    (
+                        !self.is_depart_priority(pane),
+                        ranks.get(pane).copied().unwrap_or(UNKNOWN_RANK),
+                        index,
+                    ),
                     pane.clone(),
                 )
             })
@@ -515,6 +691,37 @@ impl Queue {
         pending.sort_by_key(|(rank, _)| *rank);
         pending.into_iter().map(|(_, pane)| pane).collect()
     }
+}
+
+fn is_working_pane(pane: &crate::sidebar::frame::PaneState) -> bool {
+    !pane.is_floating
+        && !pane
+            .current
+            .command
+            .as_deref()
+            .is_some_and(crate::pane::command_is_sidebar_chrome)
+}
+
+fn tab_departed(tab: &crate::sidebar::frame::TabFrame, departed: &[PaneId]) -> bool {
+    if departed.is_empty() {
+        return false;
+    }
+    let mut working = tab
+        .panes
+        .iter()
+        .filter(|pane| is_working_pane(pane))
+        .peekable();
+    working.peek().is_some() && working.all(|pane| departed.contains(&pane.pane_id))
+}
+
+fn frame_tab_of_pane<'a>(
+    frame: &'a crate::sidebar::frame::PaneFrame,
+    pane: &PaneId,
+) -> Option<&'a crate::sidebar::frame::TabFrame> {
+    frame
+        .tabs
+        .iter()
+        .find(|tab| tab.panes.iter().any(|candidate| candidate.pane_id == *pane))
 }
 
 #[cfg(test)]

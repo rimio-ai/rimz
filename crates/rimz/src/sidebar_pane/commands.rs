@@ -67,8 +67,9 @@ pub enum CardReply {
 }
 
 /// The panes a tab close is about to remove, as one line on the card requests' socket. The
-/// host answers it once its hidden sidebars show them gone, within `PAINT_WAIT`, or at once
-/// when no client views their tab.
+/// host answers it once the candidate landing tabs' hidden sidebars (or all eligible hidden
+/// sidebars when the departing tab or its position is unknown) show them gone, within
+/// `PAINT_WAIT`, or at once when no client views their tab.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Depart {
@@ -84,10 +85,12 @@ pub fn request_card(mux: MuxName, session: &str, request: CardRequest) -> io::Re
 }
 
 /// Before a close of `anchor`'s tab, tell the session's sidebar host that the tab's tiled
-/// panes in `read` depart (a floating pane draws no card), and wait until its hidden sidebars
-/// draw them gone or the host's bound passes (no wait when no client views the tab), so the tab
-/// the user lands on already shows their cards gone. Best effort: a request that fails (no
-/// host, a host of an earlier build, a timeout) is logged and the tab closes.
+/// panes in `read` depart (a floating pane draws no card), and wait until the candidate
+/// landing tabs' hidden sidebars (or every eligible hidden sidebar when the departing tab or
+/// its position is unknown) draw them gone or the host's bound passes (no wait when no client
+/// views the tab), so the tab the user lands on already shows their cards gone. Best effort: a
+/// request that fails (no host, a host of an earlier build, a timeout) is logged and the tab
+/// closes.
 pub fn depart_tab(session: &str, read: &HostingRead, anchor: &PaneId) {
     let panes = read
         .tab_panes(anchor)
