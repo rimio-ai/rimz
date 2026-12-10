@@ -1,5 +1,21 @@
-use super::*;
-use rimz::store::snapshot::find_agent;
+use std::path::Path;
+
+use anyhow::Result;
+use serde_json::Value;
+use tracing::{debug, warn};
+
+use crate::Store;
+#[cfg(test)]
+use crate::agents::AgentState;
+use crate::agents::lifecycle::LifecycleSignal;
+use crate::agents::{AgentDefinition, AgentLifecycleObservation, HookOutput};
+use crate::ids::MuxName;
+use crate::store::snapshot::find_agent;
+use crate::store::writer::AgentLifecycleIntent;
+use crate::workspace::ResolvedWorkspace;
+
+use super::binding::{enrich_pane_stamp_from_cache, recover_focused_pane_binding};
+use super::owner::{attach_agent_owner, attach_agent_pane};
 
 /// Whether a hook's lifecycle signal ends the turn, so its cost is due.
 fn ends_turn(signal: Option<&LifecycleSignal>) -> bool {
@@ -15,11 +31,8 @@ fn is_superseded_turn_report(recorded: &RecordedLifecycle) -> bool {
     recorded
         .receipt
         .transition
-        .is_some_and(rimz::agents::lifecycle::Transition::is_superseded_turn_report)
+        .is_some_and(crate::agents::lifecycle::Transition::is_superseded_turn_report)
 }
-
-#[cfg(test)]
-use rimz::agents::AgentState;
 
 mod active_time;
 mod context;
@@ -53,9 +66,9 @@ pub(super) fn handle_lifecycle_hook(
     agent: &AgentDefinition,
     decoded: &mut HookOutput,
     payload: &Value,
-    ingress_owner: rimz::agents::HookIngressOwner,
-    globals: &GlobalFlags,
-) -> Result<rimz::agents::HookReply> {
+    ingress_owner: crate::agents::HookIngressOwner,
+    mux_hint: Option<MuxName>,
+) -> Result<crate::agents::HookReply> {
     handle_lifecycle_frame(
         workspace,
         &workspace.worktree_root,
@@ -64,7 +77,7 @@ pub(super) fn handle_lifecycle_hook(
         decoded,
         payload,
         ingress_owner,
-        globals,
+        mux_hint,
         &[],
     )
 }
@@ -77,12 +90,12 @@ pub(super) fn handle_lifecycle_frame(
     agent: &AgentDefinition,
     decoded: &mut HookOutput,
     payload: &Value,
-    ingress_owner: rimz::agents::HookIngressOwner,
-    globals: &GlobalFlags,
-    recovered: &[rimz::store::event::EventEnvelope],
-) -> Result<rimz::agents::HookReply> {
+    ingress_owner: crate::agents::HookIngressOwner,
+    mux_hint: Option<MuxName>,
+    recovered: &[crate::store::event::EventEnvelope],
+) -> Result<crate::agents::HookReply> {
     let workflow_edge = is_workflow_edge(decoded);
-    let replay = rimz::harness::hook_drain::is_replay();
+    let replay = crate::hook_drain::is_replay();
     let agent_id = decoded.event_agent_id().cloned();
     let (released, recorded, derived) = if replay {
         let event_name = decoded.event_name().to_owned();
@@ -90,7 +103,7 @@ pub(super) fn handle_lifecycle_frame(
         let mut primary = None;
         let mut others = Vec::new();
         for envelope in recovered {
-            let rimz::store::event::EventKind::AgentLifecycle(payload) = envelope.kind() else {
+            let crate::store::event::EventKind::AgentLifecycle(payload) = envelope.kind() else {
                 continue;
             };
             let Some(receipt) = store.recover_hook_lifecycle(envelope)? else {
@@ -119,10 +132,10 @@ pub(super) fn handle_lifecycle_frame(
                 decoded,
                 payload,
                 ingress_owner,
-                globals,
+                mux_hint,
             )?;
             let recorded = if decoded.reports_provider_rest() {
-                record_provider_rest(workspace, store, agent, decoded, ingress_owner, globals)?
+                record_provider_rest(workspace, store, agent, decoded, ingress_owner, mux_hint)?
             } else {
                 record_lifecycle_observation(
                     workspace,
@@ -130,7 +143,7 @@ pub(super) fn handle_lifecycle_frame(
                     agent,
                     decoded,
                     ingress_owner,
-                    globals,
+                    mux_hint,
                 )?
             };
             let derived = if let Some(recorded) = recorded.as_ref().filter(|recorded| {
@@ -148,7 +161,7 @@ pub(super) fn handle_lifecycle_frame(
                     agent,
                     &recorded.observation,
                     ingress_owner,
-                    globals,
+                    mux_hint,
                 )?
             } else {
                 Vec::new()
@@ -220,7 +233,7 @@ pub(super) fn handle_lifecycle_frame(
                 && (record.receipt.prior_status.is_none()
                     || matches!(
                         record.observation.signal,
-                        rimz::agents::LifecycleSignal::Registered
+                        crate::agents::LifecycleSignal::Registered
                     ))
         })
         .filter_map(|record| record.observation.agent_id.as_ref())
@@ -230,18 +243,18 @@ pub(super) fn handle_lifecycle_frame(
     }
     for record in released.iter().chain(recorded.iter()).chain(&derived) {
         if replay {
-            rimz::harness::team_stage::replay_lifecycle(
+            crate::harness::team_stage::replay_lifecycle(
                 workspace,
                 store,
                 &record.receipt,
-                globals.mux,
+                mux_hint,
             );
         } else {
-            rimz::harness::team_stage::react_to_lifecycle(
+            crate::harness::team_stage::react_to_lifecycle(
                 workspace,
                 store,
                 &record.receipt,
-                globals.mux,
+                mux_hint,
             );
         }
     }
@@ -255,7 +268,7 @@ pub(super) fn handle_lifecycle_frame(
                 agent,
                 decoded.event_name(),
                 host.as_str(),
-                rimz::agent_activity::ToolRun::Reset,
+                crate::agent_activity::ToolRun::Reset,
                 false,
             );
             active_time::record_side_conversation(
@@ -310,8 +323,8 @@ pub(super) fn handle_lifecycle_frame(
     let tool_call = agent.tool_call_signature(&event_name, payload, signal);
     let tool_run = tool_call
         .as_ref()
-        .map_or(rimz::agent_activity::ToolRun::Reset, |(tool, digest)| {
-            rimz::agent_activity::ToolRun::Call { tool, digest }
+        .map_or(crate::agent_activity::ToolRun::Reset, |(tool, digest)| {
+            crate::agent_activity::ToolRun::Call { tool, digest }
         });
     let context_agent_id = observed_agent_id
         .or_else(|| decoded.context_agent_id().cloned())
@@ -373,7 +386,7 @@ pub(super) fn handle_lifecycle_frame(
             if run_completion.is_none()
                 && turn_ended
                 && let Some(run_id) = run_id.as_ref()
-                && let Err(error) = rimz::harness::run::result_file::queue_reminder(
+                && let Err(error) = crate::harness::run::result_file::queue_reminder(
                     store,
                     &workspace.session_name,
                     run_id,
@@ -384,8 +397,11 @@ pub(super) fn handle_lifecycle_frame(
             if run_completion.is_none()
                 && turn_ended
                 && let Some(run_id) = run_id.as_ref()
-                && let Err(error) =
-                    rimz::harness::call::queue_answer_notice(store, &workspace.session_name, run_id)
+                && let Err(error) = crate::harness::call::queue_answer_notice(
+                    store,
+                    &workspace.session_name,
+                    run_id,
+                )
             {
                 warn!(%run_id, %error, "lifecycle: could not queue an owed-answer notice");
             }
@@ -435,7 +451,7 @@ pub(super) fn handle_lifecycle_frame(
         } else {
             confirmed.classify(&in_flight.iter().collect::<Vec<_>>())
         };
-        let opened_by_human = rimz::store::message::human_opened_turn(
+        let opened_by_human = crate::store::message::human_opened_turn(
             &recorded.observation,
             payload,
             &sections,
@@ -531,10 +547,10 @@ pub(super) fn handle_lifecycle_frame(
         && run_completion
             .as_ref()
             .is_none_or(|run| !run.status.is_terminal())
-        && let Some(raw) = rimz::harness::hook_drain::env_value("RIMZ_WORKFLOW_RUN")
+        && let Some(raw) = crate::hook_drain::env_value("RIMZ_WORKFLOW_RUN")
     {
-        match raw.parse::<rimz::ids::WorkflowRunId>() {
-            Ok(id) => rimz::launcher::workflow_start::wake(store.paths(), &id),
+        match raw.parse::<crate::ids::WorkflowRunId>() {
+            Ok(id) => crate::launcher::workflow_start::wake(store.paths(), &id),
             Err(error) => warn!(%raw, %error, "lifecycle: ignoring invalid workflow run id"),
         }
     }
@@ -546,8 +562,8 @@ pub(super) fn handle_lifecycle_frame(
 /// into the shared reaper, so it returns before the helper runs and never adds
 /// latency to the agent's turn. Best-effort: a spawn failure is logged and
 /// ignored; durable queue work remains pending for a later transition.
-fn spawn_refresh_detached(spawn: &rimz::agents::RefreshSpawn) {
-    let result = rimz::harness::hook_drain::spawn_refresh_detached(spawn, "adapter-refresh");
+fn spawn_refresh_detached(spawn: &crate::agents::RefreshSpawn) {
+    let result = crate::hook_drain::spawn_refresh_detached(spawn, "adapter-refresh");
     if let Err(err) = result {
         warn!(error = %err, "lifecycle: failed to spawn the adapter refresh helper");
     }
@@ -578,11 +594,8 @@ fn rest_turn_end_assistant_message(
         return None;
     }
     let agent_id = recorded.observation.agent_id.as_ref()?;
-    let path = agent.session_transcript(
-        agent_id.as_str(),
-        None,
-        &rimz::harness::hook_drain::login_env(),
-    )?;
+    let path =
+        agent.session_transcript(agent_id.as_str(), None, &crate::hook_drain::login_env())?;
     let messages = match agent.read_transcript_messages(&path, Some(agent_id)) {
         Ok(messages) => messages,
         Err(error) => {
@@ -598,9 +611,9 @@ fn rest_turn_end_assistant_message(
     messages
         .into_iter()
         .rev()
-        .take_while(|message| message.role != rimz::agents::transcript::TranscriptRole::User)
+        .take_while(|message| message.role != crate::agents::transcript::TranscriptRole::User)
         .find(|message| {
-            message.role == rimz::agents::transcript::TranscriptRole::Assistant
+            message.role == crate::agents::transcript::TranscriptRole::Assistant
                 && !message.text.trim().is_empty()
         })
         .map(|message| message.text)
@@ -628,22 +641,22 @@ fn assistant_message_for_lifecycle(
 /// proves nothing, so the turn reads as RimZ's.
 fn typed_into_supervised_turn(
     store: &Store,
-    run_id: Option<&rimz::RunId>,
-    observation: &rimz::agents::AgentLifecycleObservation,
+    run_id: Option<&crate::RunId>,
+    observation: &crate::agents::AgentLifecycleObservation,
     payload: &serde_json::Value,
-    sections: &[rimz::store::message::PromptSection<'_>],
-    delivered: &[rimz::store::message::MessageRecord],
+    sections: &[crate::store::message::PromptSection<'_>],
+    delivered: &[crate::store::message::MessageRecord],
 ) -> bool {
-    let Some(run) = run_id.and_then(|id| rimz::harness::run::load(store.paths(), id).ok()) else {
+    let Some(run) = run_id.and_then(|id| crate::harness::run::load(store.paths(), id).ok()) else {
         return false;
     };
-    let rimz_prompt = run.prompt_origin() != rimz::store::run::RunPromptOrigin::Human;
-    rimz::store::message::human_opened_turn(observation, payload, sections, delivered, false)
+    let rimz_prompt = run.prompt_origin() != crate::store::run::RunPromptOrigin::Human;
+    crate::store::message::human_opened_turn(observation, payload, sections, delivered, false)
         && sections.iter().any(|section| {
-            section.origin == rimz::transcript::SectionOrigin::Human
+            section.origin == crate::transcript::SectionOrigin::Human
                 && section
                     .record
-                    .is_none_or(rimz::store::message::MessageRecord::is_user_input)
+                    .is_none_or(crate::store::message::MessageRecord::is_user_input)
                 && !(rimz_prompt && section.record.is_none() && is_run_prompt(&run, &section.text))
         })
 }
@@ -657,12 +670,12 @@ fn record_raised_attention(
     reply: Option<&str>,
 ) {
     let kind = agent.spec().kind_id();
-    let result = rimz::store::raised::observe(
+    let result = crate::store::raised::observe(
         store.paths(),
         &kind,
         &recorded.observation,
         recorded.receipt.transition,
-        rimz::harness::hook_drain::frame_timestamp(),
+        crate::hook_drain::frame_timestamp(),
         human,
         reply,
     );
@@ -678,7 +691,7 @@ fn record_raised_attention(
         return;
     };
     let params = serde_json::json!({"ask_id": ask.ask_id, "cause": cause.as_str()});
-    if let Err(error) = rimz::store::raised::audit(
+    if let Err(error) = crate::store::raised::audit(
         store,
         &workspace.session_name,
         "ask.closed",
@@ -695,17 +708,17 @@ fn derive_subagent_lifecycle(
     store: &Store,
     agent: &AgentDefinition,
     parent: &AgentLifecycleObservation,
-    ingress_owner: rimz::agents::HookIngressOwner,
-    globals: &GlobalFlags,
+    ingress_owner: crate::agents::HookIngressOwner,
+    mux_hint: Option<MuxName>,
 ) -> Result<Vec<RecordedLifecycle>> {
     let Some(parent_agent_id) = parent.agent_id.as_ref() else {
         return Ok(Vec::new());
     };
-    let observations = agent.derive_subagent_observations(rimz::agents::SubagentSpawnInput {
+    let observations = agent.derive_subagent_observations(crate::agents::SubagentSpawnInput {
         parent_agent_id,
         parent_transcript_path: parent.transcript_path.as_deref().map(std::path::Path::new),
         parent_workspace: Some(&workspace.worktree_root),
-        login_env: &rimz::harness::hook_drain::login_env(),
+        login_env: &crate::hook_drain::login_env(),
     });
     if observations.is_empty() {
         return Ok(Vec::new());
@@ -740,7 +753,7 @@ fn derive_subagent_lifecycle(
                 if !prior.is_some_and(|state| {
                     matches!(
                         state.status,
-                        rimz::agents::AgentStatus::Success | rimz::agents::AgentStatus::Failed
+                        crate::agents::AgentStatus::Success | crate::agents::AgentStatus::Failed
                     )
                 }) =>
             {
@@ -755,26 +768,33 @@ fn derive_subagent_lifecycle(
             event_name,
             observation,
             ingress_owner,
-            globals,
+            mux_hint,
         )?;
         events.push(recorded);
     }
     Ok(events)
 }
 
-fn user_input_state_root(_store: &Store) -> Option<&std::path::Path> {
-    #[cfg(test)]
-    {
-        _store.paths().root.ancestors().nth(2)
+/// The fixture root a test's user-input records go under, or `None` for the machine log. This
+/// crate's tests get it by `cfg(test)`; the binary's unit tests link this library without that
+/// flag, so they get it by entering through `testkit`.
+fn user_input_state_root(store: &Store) -> Option<&std::path::Path> {
+    #[cfg(feature = "testkit")]
+    let testkit_scoped = crate::hook_drain::testkit::fixture_user_input_root_active();
+    #[cfg(not(feature = "testkit"))]
+    let testkit_scoped = false;
+
+    if cfg!(test) || testkit_scoped {
+        store.paths().root.ancestors().nth(2)
+    } else {
+        None
     }
-    #[cfg(not(test))]
-    None
 }
 
 struct RecordedLifecycle {
     model_hint: Option<String>,
     observation: AgentLifecycleObservation,
-    receipt: rimz::store::writer::AgentLifecycleReceipt,
+    receipt: crate::store::writer::AgentLifecycleReceipt,
 }
 
 /// Index each session's role for spend attribution: a subagent iff this hook runs
@@ -782,21 +802,21 @@ struct RecordedLifecycle {
 fn record_session_roles(
     store: &Store,
     agent: &AgentDefinition,
-    sessions: &[&rimz::ids::AgentSessionId],
+    sessions: &[&crate::ids::AgentSessionId],
 ) {
-    use rimz::agents::spending::session_roles::{self, AgentSeat, SessionRole, SessionRoleRecord};
+    use crate::agents::spending::session_roles::{self, AgentSeat, SessionRole, SessionRoleRecord};
     let subagent = env_run_id()
-        .and_then(|run_id| rimz::harness::run::load(store.paths(), &run_id).ok())
+        .and_then(|run_id| crate::harness::run::load(store.paths(), &run_id).ok())
         .is_some_and(|run| run.subagent);
     let profile = agent_identity_env(
         None,
-        rimz::harness::launch::ENV_AGENT_PROFILE,
+        crate::harness::launch::ENV_AGENT_PROFILE,
         validate_non_empty_identity_env,
     );
     let role = if subagent {
         let owner = agent_identity_env(
             None,
-            rimz::harness::launch::ENV_AGENT_ID,
+            crate::harness::launch::ENV_AGENT_ID,
             validate_non_empty_identity_env,
         )
         .and_then(
@@ -815,7 +835,7 @@ fn record_session_roles(
     } else {
         let team = agent_identity_env(
             None,
-            rimz::harness::launch::ENV_TEAM,
+            crate::harness::launch::ENV_TEAM,
             validate_non_empty_identity_env,
         );
         let seat = AgentSeat::from_identity(
@@ -823,7 +843,7 @@ fn record_session_roles(
             team.as_deref(),
             agent_identity_env(
                 None,
-                rimz::harness::launch::ENV_AGENT_ROLE,
+                crate::harness::launch::ENV_AGENT_ROLE,
                 validate_non_empty_identity_env,
             )
             .as_deref(),
@@ -848,7 +868,7 @@ fn record_session_roles(
 }
 
 fn spawn_auto_rotation(workspace: &ResolvedWorkspace) {
-    spawn_refresh_detached(&rimz::agents::RefreshSpawn {
+    spawn_refresh_detached(&crate::agents::RefreshSpawn {
         args: vec![
             "--root".to_owned(),
             workspace.project_root.display().to_string(),
@@ -874,7 +894,7 @@ struct LifecycleEventContext<'a> {
     model_hint: Option<&'a str>,
     transcript_path: Option<&'a str>,
     turn_ended: bool,
-    tool_run: rimz::agent_activity::ToolRun<'a>,
+    tool_run: crate::agent_activity::ToolRun<'a>,
     tool_used: bool,
     ping_edge: bool,
 }
@@ -897,11 +917,11 @@ fn record_run_lifecycle(
     event_name: &str,
     recorded: &RecordedLifecycle,
     assistant_message: Option<&str>,
-    turn_error: Option<&rimz::agents::AgentTurnError>,
-    run_id: Option<&rimz::RunId>,
-) -> Option<rimz::store::run::RunRecord> {
+    turn_error: Option<&crate::agents::AgentTurnError>,
+    run_id: Option<&crate::RunId>,
+) -> Option<crate::store::run::RunRecord> {
     let run_id = run_id?;
-    match rimz::harness::run::settle_lifecycle(
+    match crate::harness::run::settle_lifecycle(
         store,
         run_id,
         agent,
@@ -910,10 +930,10 @@ fn record_run_lifecycle(
         turn_error,
     ) {
         Ok(record) => record.or_else(|| {
-            if !rimz::harness::hook_drain::is_replay() {
+            if !crate::hook_drain::is_replay() {
                 return None;
             }
-            rimz::harness::run::load(store.paths(), run_id)
+            crate::harness::run::load(store.paths(), run_id)
                 .ok()
                 .filter(|record| record.status.is_terminal())
         }),
@@ -933,18 +953,16 @@ fn record_run_lifecycle(
 /// A rest stay's first turn end books its close. Best effort after the hook transaction: a
 /// failure warns, and the agent stays. It reads the rows without attaching their sidecars, the
 /// cost that grows with the fleet.
-fn book_rest_close(store: &Store, agent: &AgentDefinition, agent_id: &rimz::ids::AgentSessionId) {
+fn book_rest_close(store: &Store, agent: &AgentDefinition, agent_id: &crate::ids::AgentSessionId) {
     let Ok(snapshot) = store.snapshot_with_context(|_, _| false) else {
         return;
     };
     let Some(row) = find_agent(&snapshot.agents, agent.spec().kind, agent_id) else {
         return;
     };
-    if let Err(error) = rimz::harness::call::book_rest(
-        store.paths(),
-        row,
-        rimz::harness::hook_drain::frame_timestamp(),
-    ) {
+    if let Err(error) =
+        crate::harness::call::book_rest(store.paths(), row, crate::hook_drain::frame_timestamp())
+    {
         warn!(%agent_id, %error, "lifecycle: could not book a rest stay's close, so it stays");
     }
 }
@@ -955,13 +973,13 @@ fn book_rest_close(store: &Store, agent: &AgentDefinition, agent_id: &rimz::ids:
 fn withdraw_idle_stop(
     store: &Store,
     agent: &AgentDefinition,
-    agent_id: &rimz::ids::AgentSessionId,
+    agent_id: &crate::ids::AgentSessionId,
 ) {
-    let stop = match rimz::store::idle_stop::withdraw_before(
+    let stop = match crate::store::idle_stop::withdraw_before(
         store.paths(),
         &agent.spec().kind_id(),
         agent_id,
-        rimz::harness::hook_drain::frame_timestamp(),
+        crate::hook_drain::frame_timestamp(),
     ) {
         Ok(Some(stop)) => stop,
         Ok(None) => return,
@@ -972,12 +990,12 @@ fn withdraw_idle_stop(
     };
     let label = store.snapshot_cached().ok().and_then(|snapshot| {
         find_agent(&snapshot.agents, agent.spec().kind, agent_id).map(|peer| {
-            rimz::address::agent_handle(peer, &rimz::address::addressable_agents(&snapshot), true)
+            crate::address::agent_handle(peer, &crate::address::addressable_agents(&snapshot), true)
         })
     });
-    rimz::harness::assist_log::append(&rimz::harness::assist_log::AssistRecord {
+    crate::harness::assist_log::append(&crate::harness::assist_log::AssistRecord {
         at: jiff::Timestamp::now(),
-        assist: rimz::harness::assist_log::Assist::IdleStopWithdrawn {
+        assist: crate::harness::assist_log::Assist::IdleStopWithdrawn {
             kind: agent.spec().kind_id(),
             agent_id: agent_id.clone(),
             label,
@@ -1024,8 +1042,8 @@ fn record_prompt_taken_in(
 fn session_run_id(
     store: &Store,
     agent: &AgentDefinition,
-    agent_id: Option<&rimz::ids::AgentSessionId>,
-) -> Option<rimz::RunId> {
+    agent_id: Option<&crate::ids::AgentSessionId>,
+) -> Option<crate::RunId> {
     if let Some(run_id) = env_run_id() {
         return Some(run_id);
     }
@@ -1033,15 +1051,19 @@ fn session_run_id(
     // SessionEnd has already removed the peer from the live snapshot.
     let peer = agent_state(store, agent, agent_id).or_else(|| {
         store
-            .agent_with_context(&agent.spec().kind_id(), agent_id, rimz::RuntimeScope::Audit)
+            .agent_with_context(
+                &agent.spec().kind_id(),
+                agent_id,
+                crate::RuntimeScope::Audit,
+            )
             .inspect_err(|error| warn!(%error, "lifecycle: failed to read peer identity"))
             .ok()
             .flatten()
     })?;
     let open = if peer.is_team_seat() {
-        rimz::harness::run::open_team_run(store.paths(), &peer)
+        crate::harness::run::open_team_run(store.paths(), &peer)
     } else {
-        rimz::harness::run::open_peer_run(store.paths(), &peer)
+        crate::harness::run::open_peer_run(store.paths(), &peer)
     };
     match open {
         Ok(record) => record.map(|record| record.run_id),
@@ -1060,9 +1082,10 @@ mod tests {
     fn test_store() -> (tempfile::TempDir, Store) {
         let dir = tempfile::TempDir::new().unwrap();
         let workspace_id =
-            rimz::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/hooks-test"));
-        let paths = rimz::disk::paths::StatePaths::under(workspace_id.clone(), dir.path()).unwrap();
-        let runtime = rimz::disk::paths::RuntimePaths::under(workspace_id, dir.path()).unwrap();
+            crate::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/hooks-test"));
+        let paths =
+            crate::disk::paths::StatePaths::under(workspace_id.clone(), dir.path()).unwrap();
+        let runtime = crate::disk::paths::RuntimePaths::under(workspace_id, dir.path()).unwrap();
         let store = Store::open(paths, runtime).unwrap();
         (dir, store)
     }
@@ -1070,7 +1093,7 @@ mod tests {
     #[test]
     fn native_child_session_end_keeps_root_context_cleanup_identity() {
         let (_dir, store) = test_store();
-        let mut decoded = rimz::agents::definition_by_kind("claude")
+        let mut decoded = crate::agents::definition_by_kind("claude")
             .unwrap()
             .decode_hook(
                 "SessionEnd",
@@ -1090,15 +1113,15 @@ mod tests {
         assert_eq!(
             decoded
                 .context_agent_id()
-                .map(rimz::ids::AgentSessionId::as_str),
+                .map(crate::ids::AgentSessionId::as_str),
             Some("root-session")
         );
         let event_name = decoded.event_name().to_owned();
         let agent_id = decoded.context_agent_id().unwrap().to_string();
 
-        let mut context = rimz::agents::AgentContext::new("claude", jiff::Timestamp::now());
+        let mut context = crate::agents::AgentContext::new("claude", jiff::Timestamp::now());
         context.model_id = Some("claude-sonnet".to_owned());
-        rimz::store::agent_context::merge_observed(
+        crate::store::agent_context::merge_observed(
             store.runtime_paths(),
             "claude",
             "root-session",
@@ -1108,7 +1131,7 @@ mod tests {
         manage_agent_context(AgentContextHook {
             workspace: &test_workspace(),
             store: &store,
-            agent: rimz::agents::definition_by_kind("claude").unwrap(),
+            agent: crate::agents::definition_by_kind("claude").unwrap(),
             context: LifecycleEventContext {
                 event_name: &event_name,
                 decoded: &mut decoded,
@@ -1118,26 +1141,26 @@ mod tests {
                 model_hint: None,
                 transcript_path: None,
                 turn_ended: false,
-                tool_run: rimz::agent_activity::ToolRun::Reset,
+                tool_run: crate::agent_activity::ToolRun::Reset,
                 tool_used: false,
                 ping_edge: false,
             },
         });
         assert!(
-            rimz::store::agent_context::read_one(store.runtime_paths(), "claude", "root-session")
+            crate::store::agent_context::read_one(store.runtime_paths(), "claude", "root-session")
                 .is_none()
         );
     }
 
     fn transcript_entry(
-        entry: rimz::transcript::TranscriptKind,
+        entry: crate::transcript::TranscriptKind,
         text: &str,
         seconds_after_now: i64,
-    ) -> rimz::transcript::TranscriptEntry {
-        rimz::transcript::TranscriptEntry::new(
+    ) -> crate::transcript::TranscriptEntry {
+        crate::transcript::TranscriptEntry::new(
             jiff::Timestamp::now() + jiff::SignedDuration::from_secs(seconds_after_now),
-            rimz::ids::AgentKind::new_unchecked("claude"),
-            rimz::ids::AgentSessionId::from("sess-1"),
+            crate::ids::AgentKind::new_unchecked("claude"),
+            crate::ids::AgentSessionId::from("sess-1"),
             entry,
             text.to_owned(),
         )
@@ -1146,8 +1169,8 @@ mod tests {
     #[test]
     fn native_ask_log_detects_open_ask() {
         let (_dir, store) = test_store();
-        let ask = transcript_entry(rimz::transcript::TranscriptKind::Ask, "approve?", 0);
-        rimz::transcript::append(store.paths(), &ask).expect("append ask");
+        let ask = transcript_entry(crate::transcript::TranscriptKind::Ask, "approve?", 0);
+        crate::transcript::append(store.paths(), &ask).expect("append ask");
 
         assert!(has_open_native_ask(&store, "claude", "sess-1"));
     }
@@ -1155,18 +1178,18 @@ mod tests {
     #[test]
     fn native_ask_log_detects_answered_ask() {
         let (_dir, store) = test_store();
-        let mut ask = transcript_entry(rimz::transcript::TranscriptKind::Ask, "approve?", 0);
-        ask.id = Some(rimz::ids::AskId::parse("ask_0123456789abcdef").unwrap());
-        let mut answer = transcript_entry(rimz::transcript::TranscriptKind::Answer, "yes", 1);
+        let mut ask = transcript_entry(crate::transcript::TranscriptKind::Ask, "approve?", 0);
+        ask.id = Some(crate::ids::AskId::parse("ask_0123456789abcdef").unwrap());
+        let mut answer = transcript_entry(crate::transcript::TranscriptKind::Answer, "yes", 1);
         answer.id = ask.id.clone();
-        rimz::transcript::append(store.paths(), &ask).expect("append ask");
-        rimz::transcript::append(store.paths(), &answer).expect("append answer");
+        crate::transcript::append(store.paths(), &ask).expect("append ask");
+        crate::transcript::append(store.paths(), &answer).expect("append answer");
 
         assert!(!has_open_native_ask(&store, "claude", "sess-1"));
         assert_eq!(
             latest_native_ask_id(&store, "claude", "sess-1")
                 .as_ref()
-                .map(rimz::ids::AskId::as_str),
+                .map(crate::ids::AskId::as_str),
             Some("ask_0123456789abcdef")
         );
     }
@@ -1178,8 +1201,8 @@ mod tests {
         assert!(!has_open_native_ask(&store, "claude", "sess-1"));
     }
 
-    fn workspace_id() -> rimz::ids::WorkspaceId {
-        rimz::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/hooks-test"))
+    fn workspace_id() -> crate::ids::WorkspaceId {
+        crate::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/hooks-test"))
     }
 
     fn test_workspace() -> ResolvedWorkspace {
@@ -1187,7 +1210,7 @@ mod tests {
             workspace_id: workspace_id(),
             project_root: std::path::PathBuf::from("/tmp/hooks-test"),
             cwd_project_root: None,
-            root_class: rimz::workspace::RootClass::Directory,
+            root_class: crate::workspace::RootClass::Directory,
             worktree_root: std::path::PathBuf::from("/tmp/hooks-test"),
             worktree_branch: None,
             session_name: "hooks-test".to_owned(),
@@ -1199,18 +1222,18 @@ mod tests {
     fn lifecycle_confirms_matching_message_body() {
         let (_dir, store) = test_store();
         let agent = test_agent();
-        let command = rimz::store::message::MessageRecord::new(
+        let command = crate::store::message::MessageRecord::new(
             workspace_id(),
             &agent,
             "/compact".to_owned(),
-            rimz::store::message::DeliveryGate::Done,
+            crate::store::message::DeliveryGate::Done,
         )
-        .with_body(rimz::store::message::MessageBody::Command);
-        let prompt = rimz::store::message::MessageRecord::new(
+        .with_body(crate::store::message::MessageBody::Command);
+        let prompt = crate::store::message::MessageRecord::new(
             workspace_id(),
             &agent,
             "real prompt".to_owned(),
-            rimz::store::message::DeliveryGate::Done,
+            crate::store::message::DeliveryGate::Done,
         );
         store.queue_message(&command, "session").unwrap();
         store.queue_message(&prompt, "session").unwrap();
@@ -1231,7 +1254,7 @@ mod tests {
         );
         confirm_sent_message_for_lifecycle(
             &store,
-            rimz::agents::definition_by_kind("claude").unwrap(),
+            crate::agents::definition_by_kind("claude").unwrap(),
             &RecordedLifecycle {
                 model_hint: None,
                 observation: compact_observation,
@@ -1252,7 +1275,7 @@ mod tests {
                 .find(|message| message.message_id == prompt.message_id)
                 .unwrap()
                 .status,
-            rimz::store::message::MessageStatus::Sent,
+            crate::store::message::MessageStatus::Sent,
             "compaction cannot confirm the prompt behind it"
         );
 
@@ -1260,10 +1283,10 @@ mod tests {
             Some(agent.agent_id.clone()),
             LifecycleSignal::TurnStarted { turn_id: None },
         );
-        real_observation.prompt = rimz::agents::SanitizedPrompt::new(Some("real prompt"));
+        real_observation.prompt = crate::agents::SanitizedPrompt::new(Some("real prompt"));
         confirm_sent_message_for_lifecycle(
             &store,
-            rimz::agents::definition_by_kind("claude").unwrap(),
+            crate::agents::definition_by_kind("claude").unwrap(),
             &RecordedLifecycle {
                 model_hint: None,
                 observation: real_observation,
@@ -1301,20 +1324,20 @@ mod tests {
         .unwrap();
 
         let observed_at = jiff::Timestamp::from_second(1_780_394_400).unwrap();
-        let mut prior = rimz::agents::context::record::AgentContextRecord::new(
+        let mut prior = crate::agents::context::record::AgentContextRecord::new(
             "claude",
             "sess-1",
-            rimz::agents::AgentContext::new("claude", observed_at),
+            crate::agents::AgentContext::new("claude", observed_at),
         );
         prior.transcript_path = Some(transcript.to_string_lossy().into_owned());
-        prior.context.cost = Some(rimz::agents::AgentCost {
+        prior.context.cost = Some(crate::agents::AgentCost {
             total_cost_usd: Some(0.0),
-            ..rimz::agents::AgentCost::default()
+            ..crate::agents::AgentCost::default()
         });
 
         let mut skipped = None;
         supplement_realtime_cost(
-            rimz::agents::definition_by_kind("claude").unwrap(),
+            crate::agents::definition_by_kind("claude").unwrap(),
             "sess-1",
             &pricing_cache_path,
             false,
@@ -1325,7 +1348,7 @@ mod tests {
 
         let mut refresh = None;
         supplement_realtime_cost(
-            rimz::agents::definition_by_kind("claude").unwrap(),
+            crate::agents::definition_by_kind("claude").unwrap(),
             "sess-1",
             &pricing_cache_path,
             true,
@@ -1347,13 +1370,13 @@ mod tests {
         );
         assert!(refresh.transcript_stat.is_some());
 
-        prior.context.cost = Some(rimz::agents::AgentCost {
+        prior.context.cost = Some(crate::agents::AgentCost {
             total_cost_usd: Some(99.0),
-            ..rimz::agents::AgentCost::default()
+            ..crate::agents::AgentCost::default()
         });
         let mut no_downgrade = None;
         supplement_realtime_cost(
-            rimz::agents::definition_by_kind("claude").unwrap(),
+            crate::agents::definition_by_kind("claude").unwrap(),
             "sess-1",
             &pricing_cache_path,
             true,
@@ -1368,27 +1391,27 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let transcript = dir.path().join("opencode.db");
         let pricing_cache_path = dir.path().join("pricing.v1.sqlite");
-        let connection = rimz::testkit::opencode::OpenCodeDb::new(&transcript, true, false);
+        let connection = crate::testkit::opencode::OpenCodeDb::new(&transcript, true, false);
         let initial = r#"{"cost":1.25,"model":{"id":"gpt","providerID":"openai"},"time":{"created":1750000000000},"tokens":{"input":10,"output":5}}"#;
         let updated = r#"{"cost":9.75,"model":{"id":"gpt","providerID":"openai"},"time":{"created":1750000000000},"tokens":{"input":10,"output":5}}"#;
         assert_eq!(initial.len(), updated.len());
         connection.message("msg", "sess-1", "assistant", 1_750_000_000_000, initial);
 
-        let adapter = rimz::agents::definition_by_kind("opencode").unwrap();
+        let adapter = crate::agents::definition_by_kind("opencode").unwrap();
         let initial_stat = adapter.transcript_stat(&transcript).unwrap();
         assert!(initial_stat.companion.is_some());
-        let main_before = rimz::agents::TranscriptStat::from_path(&transcript).unwrap();
+        let main_before = crate::agents::TranscriptStat::from_path(&transcript).unwrap();
         let observed_at = jiff::Timestamp::from_second(1_750_000_000).unwrap();
-        let mut prior = rimz::agents::context::record::AgentContextRecord::new(
+        let mut prior = crate::agents::context::record::AgentContextRecord::new(
             "opencode",
             "sess-1",
-            rimz::agents::AgentContext::new("opencode", observed_at),
+            crate::agents::AgentContext::new("opencode", observed_at),
         );
         prior.transcript_path = Some(transcript.to_string_lossy().into_owned());
         prior.transcript_stat = Some(initial_stat);
-        prior.context.cost = Some(rimz::agents::AgentCost {
+        prior.context.cost = Some(crate::agents::AgentCost {
             total_cost_usd: Some(1.25),
-            ..rimz::agents::AgentCost::default()
+            ..crate::agents::AgentCost::default()
         });
 
         let mut unchanged = None;
@@ -1403,7 +1426,7 @@ mod tests {
         assert!(unchanged.is_none(), "an exact logical stat is a fast hit");
 
         connection.update_message("msg", 1_750_000_000_000, updated);
-        let main_after = rimz::agents::TranscriptStat::from_path(&transcript).unwrap();
+        let main_after = crate::agents::TranscriptStat::from_path(&transcript).unwrap();
         let updated_stat = adapter.transcript_stat(&transcript).unwrap();
         assert_eq!(main_after, main_before, "the commit stayed in the held WAL");
         assert_ne!(updated_stat.companion, initial_stat.companion);
@@ -1432,17 +1455,17 @@ mod tests {
 
     #[test]
     fn a_provider_rest_report_is_a_workflow_edge() {
-        let adapter = rimz::agents::definition_by_kind("antigravity").unwrap();
+        let adapter = crate::agents::definition_by_kind("antigravity").unwrap();
         let complete = adapter
             .decode_hook(
-                rimz::agents::PROVIDER_REST_EVENT,
+                crate::agents::PROVIDER_REST_EVENT,
                 &serde_json::json!({"conversation_id": "sess-1", "agent_state": "idle"}),
                 &std::collections::BTreeMap::new(),
             )
             .unwrap();
         let foreground = adapter
             .decode_hook(
-                rimz::agents::PROVIDER_REST_EVENT,
+                crate::agents::PROVIDER_REST_EVENT,
                 &serde_json::json!({
                     "conversation_id": "sess-1",
                     "agent_state": "idle",
@@ -1465,6 +1488,6 @@ mod tests {
 
     fn test_agent() -> AgentState {
         let now = jiff::Timestamp::now();
-        rimz::testkit::agent_state("claude", "sess-1", now)
+        crate::testkit::agent_state("claude", "sess-1", now)
     }
 }

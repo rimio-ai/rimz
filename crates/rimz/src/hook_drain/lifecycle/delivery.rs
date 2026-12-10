@@ -9,7 +9,7 @@ pub(super) fn in_flight_messages_for_lifecycle(
     store: &Store,
     agent: &AgentDefinition,
     recorded: &RecordedLifecycle,
-) -> Vec<rimz::store::message::MessageRecord> {
+) -> Vec<crate::store::message::MessageRecord> {
     if !matches!(
         recorded.observation.signal,
         LifecycleSignal::TurnStarted { .. }
@@ -29,7 +29,7 @@ pub(super) fn in_flight_messages_for_lifecycle(
         return Vec::new();
     };
     let kind = agent.spec().kind_id();
-    let card = rimz::agents::AgentCardRef::new(
+    let card = crate::agents::AgentCardRef::new(
         &kind,
         agent_id,
         recorded.observation.agent_name.as_deref(),
@@ -48,7 +48,7 @@ pub(super) fn in_flight_messages_for_lifecycle(
 }
 
 pub(super) struct ConfirmedPromptBatches<'a> {
-    pub(super) delivered: Vec<rimz::store::message::MessageRecord>,
+    pub(super) delivered: Vec<crate::store::message::MessageRecord>,
     batches: Vec<(&'a str, std::ops::Range<usize>)>,
     rest: &'a str,
 }
@@ -62,7 +62,7 @@ impl<'a> ConfirmedPromptBatches<'a> {
         }
     }
 
-    fn single(prompt: &'a str, delivered: Vec<rimz::store::message::MessageRecord>) -> Self {
+    fn single(prompt: &'a str, delivered: Vec<crate::store::message::MessageRecord>) -> Self {
         let batches = (!prompt.is_empty())
             .then_some((prompt, 0..delivered.len()))
             .into_iter()
@@ -76,8 +76,8 @@ impl<'a> ConfirmedPromptBatches<'a> {
 
     pub(super) fn classify<'b>(
         &'b self,
-        in_flight: &[&'b rimz::store::message::MessageRecord],
-    ) -> Vec<rimz::store::message::PromptSection<'b>> {
+        in_flight: &[&'b crate::store::message::MessageRecord],
+    ) -> Vec<crate::store::message::PromptSection<'b>> {
         // Share one in-flight pool across every batch and `rest`, excluding every record already
         // confirmed in `delivered`, so one record can answer for at most one section across a
         // multi-batch report.
@@ -94,14 +94,14 @@ impl<'a> ConfirmedPromptBatches<'a> {
         let mut sections = Vec::new();
         for (text, range) in &self.batches {
             let batch = self.delivered[range.clone()].iter().collect::<Vec<_>>();
-            sections.extend(rimz::store::message::classify_submitted_prompt_with_pool(
+            sections.extend(crate::store::message::classify_submitted_prompt_with_pool(
                 text,
                 &batch,
                 &mut unmatched,
             ));
         }
         if !self.rest.is_empty() {
-            sections.extend(rimz::store::message::classify_submitted_prompt_with_pool(
+            sections.extend(crate::store::message::classify_submitted_prompt_with_pool(
                 self.rest,
                 &[],
                 &mut unmatched,
@@ -124,7 +124,7 @@ pub(super) fn confirm_prompt_batches<'a>(
     if prompt.trim().is_empty() {
         return ConfirmedPromptBatches::unconfirmed("");
     }
-    let ack = rimz::store::writer::DeliveryAck::TurnStarted {
+    let ack = crate::store::writer::DeliveryAck::TurnStarted {
         prompt: Some(prompt),
     };
     let confirmed = confirm_sent_batches_with_ack(store, agent, recorded, workspace, ack);
@@ -159,14 +159,14 @@ pub(super) fn confirm_sent_message_for_lifecycle<'a>(
             if !prompt.trim().is_empty() {
                 return confirm_prompt_batches(store, agent, recorded, workspace, prompt);
             }
-            rimz::store::writer::DeliveryAck::TurnStarted { prompt: None }
+            crate::store::writer::DeliveryAck::TurnStarted { prompt: None }
         }
         LifecycleSignal::Compacting
         | LifecycleSignal::CompactionEnded {
             auto: Some(_),
             failed: false,
             echo: false,
-        } => rimz::store::writer::DeliveryAck::Compaction,
+        } => crate::store::writer::DeliveryAck::Compaction,
         _ => return ConfirmedPromptBatches::unconfirmed(prompt),
     };
     let delivered = confirm_sent_batches_with_ack(store, agent, recorded, workspace, ack)
@@ -181,15 +181,15 @@ fn confirm_sent_batches_with_ack(
     agent: &AgentDefinition,
     recorded: &RecordedLifecycle,
     workspace: &ResolvedWorkspace,
-    ack: rimz::store::writer::DeliveryAck<'_>,
-) -> Vec<rimz::store::writer::ConfirmedBatch> {
+    ack: crate::store::writer::DeliveryAck<'_>,
+) -> Vec<crate::store::writer::ConfirmedBatch> {
     let Some(agent_id) = recorded.observation.agent_id.as_ref() else {
         return Vec::new();
     };
     let kind = agent.spec().kind_id();
     let peer = agent_state(store, agent, agent_id);
     match store.confirm_delivered_for_card_with(
-        rimz::agents::AgentCardRef::new(
+        crate::agents::AgentCardRef::new(
             &kind,
             agent_id,
             recorded.observation.agent_name.as_deref(),
@@ -201,7 +201,7 @@ fn confirm_sent_batches_with_ack(
         &workspace.session_name,
         |records, selection| {
             if let Some(peer) = peer.as_ref()
-                && let Err(error) = rimz::harness::run::record_run_delivery(
+                && let Err(error) = crate::harness::run::record_run_delivery(
                     store.paths(),
                     peer,
                     agent,
@@ -238,7 +238,7 @@ pub(super) fn record_user_input_for_lifecycle(
     if !opened_by_human {
         return;
     }
-    let record = rimz::agents::spending::user_input::UserInputRecord {
+    let record = crate::agents::spending::user_input::UserInputRecord {
         at: jiff::Timestamp::now(),
         kind: agent.spec().kind_id(),
         origin: Some(
@@ -251,9 +251,9 @@ pub(super) fn record_user_input_for_lifecycle(
         ),
     };
     if let Some(state_root) = state_root {
-        rimz::agents::spending::user_input::append_in(state_root, &record);
+        crate::agents::spending::user_input::append_in(state_root, &record);
     } else {
-        rimz::agents::spending::user_input::append(&record);
+        crate::agents::spending::user_input::append(&record);
     }
 }
 
@@ -261,8 +261,8 @@ pub(super) fn record_user_input_for_lifecycle(
 pub(super) fn spawn_queue_delivery_if_checkpoint(
     workspace: &ResolvedWorkspace,
     store: &Store,
-    event: &rimz::agents::LifecycleEvent,
-    launch: Option<&rimz::ids::AgentSessionId>,
+    event: &crate::agents::LifecycleEvent,
+    launch: Option<&crate::ids::AgentSessionId>,
 ) {
     spawn_queue_delivery_with(workspace, store, event, launch, spawn_refresh_detached);
 }
@@ -270,12 +270,12 @@ pub(super) fn spawn_queue_delivery_if_checkpoint(
 fn spawn_queue_delivery_with(
     workspace: &ResolvedWorkspace,
     store: &Store,
-    event: &rimz::agents::LifecycleEvent,
-    launch: Option<&rimz::ids::AgentSessionId>,
-    mut spawn: impl FnMut(&rimz::agents::RefreshSpawn),
+    event: &crate::agents::LifecycleEvent,
+    launch: Option<&crate::ids::AgentSessionId>,
+    mut spawn: impl FnMut(&crate::agents::RefreshSpawn),
 ) {
-    let delivery_checkpoint = rimz::agents::DELIVERY_CHECKPOINT.contains(&event.signal);
-    let condition_checkpoint = rimz::agents::CONDITION_CHECKPOINT.contains(&event.signal);
+    let delivery_checkpoint = crate::agents::DELIVERY_CHECKPOINT.contains(&event.signal);
+    let condition_checkpoint = crate::agents::CONDITION_CHECKPOINT.contains(&event.signal);
     if !delivery_checkpoint && !condition_checkpoint {
         return;
     }
@@ -294,21 +294,21 @@ fn spawn_queue_delivery_with(
     };
     let kind = &event.kind;
     let agent_name = event.agent_name.as_deref();
-    let card = rimz::agents::AgentCardRef::new(kind, agent_id, agent_name).with_launch(launch);
+    let card = crate::agents::AgentCardRef::new(kind, agent_id, agent_name).with_launch(launch);
     if pending.iter().any(|message| {
-        message.status == rimz::store::message::MessageStatus::Queued
+        message.status == crate::store::message::MessageStatus::Queued
             && delivery_checkpoint
             && message
                 .after
                 .iter()
                 .any(|condition| condition.met_at.is_none() && condition.card_ref().matches(card))
-            || message.status == rimz::store::message::MessageStatus::Queued
+            || message.status == crate::store::message::MessageStatus::Queued
                 && condition_checkpoint
                 && message.when.iter().any(|condition| {
                     condition.met_at.is_none() && condition.card_ref().matches(card)
                 })
     }) {
-        spawn(&rimz::agents::RefreshSpawn {
+        spawn(&crate::agents::RefreshSpawn {
             args: vec![
                 "--root".to_owned(),
                 workspace.project_root.display().to_string(),
@@ -320,5 +320,5 @@ fn spawn_queue_delivery_with(
     if !delivery_checkpoint {
         return;
     }
-    rimz::message::spawn_queued_head(workspace, &pending, card, spawn);
+    crate::message::spawn_queued_head(workspace, &pending, card, spawn);
 }

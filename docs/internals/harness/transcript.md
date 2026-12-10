@@ -6,7 +6,7 @@
 | --- | --- |
 | [`transcript.rs`](../../../crates/rimz/src/transcript.rs) | The log: `TranscriptEntry`, the read-side `EntryOrigin` projection, the write-side `SectionOrigin` mapping, bucket I/O, read windows, the legacy filter |
 | [`store/message.rs`](../../../crates/rimz/src/store/message.rs) | `classify_submitted_prompt`, which splits a submitted prompt into authored sections |
-| [`cli/hooks/lifecycle/transcript.rs`](../../../crates/rimz/src/cli/hooks/lifecycle/transcript.rs) | The hook writers: conversation entries, native answers, turn errors |
+| [`hook_drain/lifecycle/transcript.rs`](../../../crates/rimz/src/hook_drain/lifecycle/transcript.rs) | The hook writers: conversation entries, native answers, turn errors |
 | [`cli/transcript/`](../../../crates/rimz/src/cli/transcript) | The reader: scope (`scope.rs`), harness-turn hiding and thread assembly (`thread.rs`), rendering (`chat.rs`, `ask_card.rs`), follow mode (`follow.rs`) |
 | [`agents/open_ask.rs`](../../../crates/rimz/src/agents/open_ask.rs) | Ask materialization: questions, ask-time context, and the answer route |
 | [`cli/asks.rs`](../../../crates/rimz/src/cli/asks.rs), [`cli/answer.rs`](../../../crates/rimz/src/cli/answer.rs) | `rimz asks` and `rimz answer` |

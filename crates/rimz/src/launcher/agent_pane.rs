@@ -177,12 +177,8 @@ pub fn wait_for_resumed_provider(
     let started = jiff::Timestamp::now();
     let mut woke_unloaded = false;
     loop {
-        let _ = crate::harness::hook_drain::drain_through(
-            store,
-            0,
-            None,
-            std::time::Duration::from_millis(200),
-        );
+        let _ =
+            crate::hook_drain::drain_through(store, 0, None, std::time::Duration::from_millis(200));
         let entries = crate::store::hibernate::read(store.paths());
         let pending =
             crate::harness::hibernate::read_unload_wake_pending(store.runtime_paths(), pane);

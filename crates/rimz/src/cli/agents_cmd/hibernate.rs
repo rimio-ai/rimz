@@ -116,12 +116,8 @@ pub(super) fn dispatch(args: HibernateArgs, globals: &GlobalFlags) -> Result<()>
         replay_refusal: refusal.as_deref(),
     };
     let outcome = hibernate::hibernate_agent(&ctx.store, &target, &config, stage, false, || {
-        let _ = rimz::harness::hook_drain::drain_through(
-            &ctx.store,
-            0,
-            None,
-            std::time::Duration::from_secs(5),
-        );
+        let _ =
+            rimz::hook_drain::drain_through(&ctx.store, 0, None, std::time::Duration::from_secs(5));
         let fresh = ctx.store.runtime_projection(rimz::RuntimeScope::Audit)?;
         let Some(fresh_agent) =
             rimz::store::snapshot::find_agent(&fresh.agents, agent.kind.as_str(), &agent.agent_id)

@@ -192,7 +192,7 @@ fn persist_context(source: &str, stdin: &[u8], globals: &GlobalFlags) -> Result<
     };
     let workspace = WorkspaceResolver::resolve_participant(".", globals.root.clone())?;
     let store = store_for_root(&workspace.project_root)?;
-    let mut env = rimz::harness::hook_drain::capture_env();
+    let mut env = rimz::hook_drain::capture_env();
     env.extend(rimz::workspace::pin_env(
         &store.paths().workspace_id,
         &workspace.project_root,
@@ -248,7 +248,7 @@ fn append_rest_report(
     env: &BTreeMap<String, String>,
 ) -> Result<()> {
     use rimz::config::Isolation;
-    use rimz::harness::hook_drain;
+    use rimz::hook_drain;
     let host_drainer = if Isolation::in_mount_view(env) {
         Some(hook_drain::Connection::connect(store).context("reaching the host drainer")?)
     } else {

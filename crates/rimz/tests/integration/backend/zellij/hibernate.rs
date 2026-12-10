@@ -129,8 +129,12 @@ fn manual_hibernate_finds_the_wrapper_by_the_plugins_root_pid() {
         }
         let deadline = Instant::now() + SPAWN_TIMEOUT;
         loop {
-            let _ =
-                rimz::harness::hook_drain::drain_through(&store, 0, None, Duration::from_secs(5));
+            let _ = env
+                .rimz_in_zellij(room.namespace())
+                .args(["hooks", "drain", "--project-root"])
+                .arg(&env.project_root)
+                .arg("--once")
+                .bounded_output();
             let rested = store
                 .runtime_projection(rimz::RuntimeScope::Audit)
                 .expect("audit projection")

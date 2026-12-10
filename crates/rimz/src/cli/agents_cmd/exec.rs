@@ -706,10 +706,9 @@ fn launch_and_supervise(
                         resume_launch.as_ref(),
                     ),
                     |spawn| {
-                        if let Err(error) = rimz::harness::hook_drain::spawn_refresh_detached(
-                            spawn,
-                            "resume-delivery",
-                        ) {
+                        if let Err(error) =
+                            rimz::hook_drain::spawn_refresh_detached(spawn, "resume-delivery")
+                        {
                             tracing::debug!(
                                 %error,
                                 "could not spawn resumed card's queued delivery"
@@ -957,8 +956,7 @@ fn settle_after_exit(
         // Picks skip startup retry evidence; consume any queued registration
         // before deciding whether the picker ever bound a provider session.
         if let Ok(store) = invocation.store()
-            && let Err(error) =
-                rimz::harness::hook_drain::drain_through(&store, 0, None, HOOK_DRAIN_WAIT)
+            && let Err(error) = rimz::hook_drain::drain_through(&store, 0, None, HOOK_DRAIN_WAIT)
         {
             tracing::debug!(%error, "could not drain hooks before picker exit");
         }
@@ -2714,9 +2712,7 @@ fn fail_run_if_child_exited_first(
     child_exit_code: Option<i32>,
 ) {
     let step_refused = child_exit_code == Some(rimz::agents::capabilities::SESSION_STEP_REFUSED);
-    if let Err(error) =
-        rimz::harness::hook_drain::drain_through(&context.store, 0, None, HOOK_DRAIN_WAIT)
-    {
+    if let Err(error) = rimz::hook_drain::drain_through(&context.store, 0, None, HOOK_DRAIN_WAIT) {
         tracing::debug!(%error, "could not drain terminal hooks before child-exit settlement");
     }
     if superseded(context, own_pane) {
@@ -3457,7 +3453,7 @@ fn return_to_hold_if_resume_failed(
     let Ok(store) = invocation.store() else {
         return;
     };
-    let _ = rimz::harness::hook_drain::drain_through(&store, 0, None, HOOK_DRAIN_WAIT);
+    let _ = rimz::hook_drain::drain_through(&store, 0, None, HOOK_DRAIN_WAIT);
     let Ok(audit) = store.runtime_projection(rimz::RuntimeScope::Audit) else {
         return;
     };

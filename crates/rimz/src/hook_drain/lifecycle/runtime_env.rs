@@ -8,8 +8,8 @@
 //! `scratch::nearest_team_checkout` from the hook frame's working directory.
 
 use super::*;
-use rimz::harness::runtime_env::sample;
-use rimz::store::message::{HarnessNotice, MessageSender, PromptSection};
+use crate::harness::runtime_env::sample;
+use crate::store::message::{HarnessNotice, MessageSender, PromptSection};
 
 /// Attach the sampled Environment block to a root agent's stage-notice prompt-submit reply.
 /// Enrichment: every miss leaves the reply as it was.
@@ -22,13 +22,13 @@ pub(super) fn attach_runtime_env(
     decoded: &mut HookOutput,
     recorded: &RecordedLifecycle,
     sections: &[PromptSection<'_>],
-    ingress_owner: rimz::agents::HookIngressOwner,
+    ingress_owner: crate::agents::HookIngressOwner,
 ) {
     let observation = &recorded.observation;
     if !carries_stage_notice(sections)
         || !matches!(observation.signal, LifecycleSignal::TurnStarted { .. })
         || observation.parent_agent_id.is_some()
-        || ingress_owner.kind == rimz::pane::RuntimeOwnerKind::Daemon
+        || ingress_owner.kind == crate::pane::RuntimeOwnerKind::Daemon
     {
         return;
     }
@@ -37,13 +37,13 @@ pub(super) fn attach_runtime_env(
     };
     let switch = agent_identity_env(
         observation.agent_pid,
-        rimz::harness::launch::ENV_RUNTIME_ENV,
+        crate::harness::launch::ENV_RUNTIME_ENV,
         validate_non_empty_identity_env,
     );
     if switch.as_deref() != Some("1") {
         return;
     }
-    let seat = agent_state(store, agent, session).filter(rimz::agents::AgentState::is_team_seat);
+    let seat = agent_state(store, agent, session).filter(crate::agents::AgentState::is_team_seat);
     let team = seat.as_ref().and_then(|state| state.team.as_deref());
     let role = seat.as_ref().and_then(|state| state.role.as_deref());
     if let Some(block) = sample(workspace, hook_cwd, team, role) {
@@ -67,19 +67,19 @@ fn carries_stage_notice(sections: &[PromptSection<'_>]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rimz::store::message::MessageRecord;
-    use rimz::transcript::SectionOrigin;
+    use crate::store::message::MessageRecord;
+    use crate::transcript::SectionOrigin;
 
     #[test]
     fn only_a_delivered_stage_notice_counts() {
         let state =
-            rimz::agents::AgentState::stub("claude", "sess", rimz::agents::AgentStatus::Idle);
+            crate::agents::AgentState::stub("claude", "sess", crate::agents::AgentStatus::Idle);
         let record = |sender| {
             MessageRecord::new(
-                rimz::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/p")),
+                crate::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/p")),
                 &state,
                 "The team moved to Review.".to_owned(),
-                rimz::store::message::DeliveryGate::Done,
+                crate::store::message::DeliveryGate::Done,
             )
             .with_sender(sender)
         };

@@ -367,7 +367,6 @@ fn is_passthrough_launch(cmd: &clap::Command) -> bool {
 
 /// Entry point used by `main.rs`.
 pub(super) fn dispatch(preparsed: Option<Cli>) -> Result<()> {
-    hooks::register_drainer();
     loop_cmd::register_loop_notices();
     reject_removed_top_level_tokens()?;
     let preparsed = preparsed

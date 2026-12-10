@@ -91,7 +91,7 @@ Every file below is under `harness/` except the library `launcher/`, the top-lev
 | [`launch_reminders.rs`](../../../crates/rimz/src/harness/launch_reminders.rs) | The one `<system_reminder>` tag: paragraph order, the model fragment, and the caller's explicit Loop, Workflow, or Answer reminder section. |
 | [`launch_context.rs`](../../../crates/rimz/src/harness/launch_context.rs) | A team member's identity sentence, launch-time run state, and channel rule. |
 | [`runtime_env.rs`](../../../crates/rimz/src/harness/runtime_env.rs) | The Environment block sampled at prompt submit. |
-| [`hook_drain.rs`](../../../crates/rimz/src/harness/hook_drain.rs) | The elected hook drainer and the socket leases sandboxed wrappers hold. See [adapter.md § The feed](../agents/adapter.md#the-feed). |
+| [`hook_drain.rs`](../../../crates/rimz/src/hook_drain.rs) | The elected hook drainer and the socket leases sandboxed wrappers hold. See [adapter.md § The feed](../agents/adapter.md#the-feed). |
 | [`drainer_outage.rs`](../../../crates/rimz/src/harness/drainer_outage.rs) | A parked wrapper's hook-drainer gaps: the diagnostics and the sidebar-readable outage lease ([Resident wrapper](#resident-wrapper)). |
 | [`worktree_entry.rs`](../../../crates/rimz/src/harness/worktree_entry.rs) | Facts about a managed checkout before a launch enters it: landed memo, Git inspection, audit activity, and occupancy ([Cohort relaunch reconciliation](#cohort-relaunch-reconciliation)). |
 | [`scratch.rs`](../../../crates/rimz/src/harness/scratch.rs), [`board.rs`](../../../crates/rimz/src/harness/board.rs) | Team memory-file scan, the advisory `.rimz/team/blackboard.md` stage parser, and locked board writes. See [teams.md](./teams.md). |

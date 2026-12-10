@@ -2,7 +2,7 @@
 
 use tracing::warn;
 
-use rimz::agents::spending::session_effort::{self, SessionEffortEvent, SessionEffortRecord};
+use crate::agents::spending::session_effort::{self, SessionEffortEvent, SessionEffortRecord};
 
 use super::{AgentDefinition, HookOutput, LifecycleSignal, RecordedLifecycle, Store};
 
@@ -39,7 +39,7 @@ pub(super) fn record(
     let Some(agent_id) = agent_id else { return };
     let at = active_time_at(
         op,
-        rimz::harness::hook_drain::frame_timestamp(),
+        crate::hook_drain::frame_timestamp(),
         decoded.turn_error(),
     );
     apply(store, agent, op, agent_id, at, event_name);
@@ -55,7 +55,7 @@ pub(super) fn record_side_conversation(
     event_name: &str,
 ) {
     let op = side_conversation_op(signal, host_running);
-    let at = active_time_at(op, rimz::harness::hook_drain::frame_timestamp(), None);
+    let at = active_time_at(op, crate::hook_drain::frame_timestamp(), None);
     apply(store, agent, op, host_agent_id, at, event_name);
 }
 
@@ -67,18 +67,18 @@ fn apply(
     at: jiff::Timestamp,
     event_name: &str,
 ) {
-    let grace_secs = rimz::config::AttentionConfig::load_lenient()
+    let grace_secs = crate::config::AttentionConfig::load_lenient()
         .active_grace_secs
         .get();
     let result = match op {
-        ActiveTimeOp::Progress => rimz::store::active_time::record_progress(
+        ActiveTimeOp::Progress => crate::store::active_time::record_progress(
             store.runtime_paths(),
             agent.spec().kind,
             agent_id,
             at,
             grace_secs,
         ),
-        ActiveTimeOp::Pulse => rimz::store::active_time::record_pulse(
+        ActiveTimeOp::Pulse => crate::store::active_time::record_pulse(
             store.runtime_paths(),
             agent.spec().kind,
             agent_id,
@@ -86,7 +86,7 @@ fn apply(
             grace_secs,
         )
         .map(|(_, released)| released),
-        ActiveTimeOp::Stop => rimz::store::active_time::record_stop(
+        ActiveTimeOp::Stop => crate::store::active_time::record_stop(
             store.runtime_paths(),
             agent.spec().kind,
             agent_id,
@@ -183,7 +183,7 @@ fn side_conversation_op(signal: &LifecycleSignal, host_running: bool) -> ActiveT
 fn active_time_at(
     op: ActiveTimeOp,
     now: jiff::Timestamp,
-    turn_error: Option<&rimz::agents::AgentTurnError>,
+    turn_error: Option<&crate::agents::AgentTurnError>,
 ) -> jiff::Timestamp {
     match op {
         ActiveTimeOp::Progress | ActiveTimeOp::Pulse => now,
@@ -194,19 +194,19 @@ fn active_time_at(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rimz::agents::AskKind;
-    use rimz::agents::ToolEffect;
+    use crate::agents::AskKind;
+    use crate::agents::ToolEffect;
 
     #[test]
     fn released_effort_is_appended_once_at_the_operation_timestamp() {
         let dir = tempfile::tempdir().unwrap();
-        let id = rimz::ids::WorkspaceId::from_project_root(dir.path());
+        let id = crate::ids::WorkspaceId::from_project_root(dir.path());
         let store = Store::open(
-            rimz::StatePaths::under(id.clone(), dir.path()).unwrap(),
-            rimz::RuntimePaths::under(id, dir.path()).unwrap(),
+            crate::StatePaths::under(id.clone(), dir.path()).unwrap(),
+            crate::RuntimePaths::under(id, dir.path()).unwrap(),
         )
         .unwrap();
-        let agent = rimz::agents::definition_by_kind("claude").unwrap();
+        let agent = crate::agents::definition_by_kind("claude").unwrap();
         for (op, second) in [
             (ActiveTimeOp::Progress, 0),
             (ActiveTimeOp::Progress, 10),
@@ -233,13 +233,13 @@ mod tests {
     #[test]
     fn side_conversation_effort_is_released_to_the_host() {
         let dir = tempfile::tempdir().unwrap();
-        let id = rimz::ids::WorkspaceId::from_project_root(dir.path());
+        let id = crate::ids::WorkspaceId::from_project_root(dir.path());
         let store = Store::open(
-            rimz::StatePaths::under(id.clone(), dir.path()).unwrap(),
-            rimz::RuntimePaths::under(id, dir.path()).unwrap(),
+            crate::StatePaths::under(id.clone(), dir.path()).unwrap(),
+            crate::RuntimePaths::under(id, dir.path()).unwrap(),
         )
         .unwrap();
-        let agent = rimz::agents::definition_by_kind("claude").unwrap();
+        let agent = crate::agents::definition_by_kind("claude").unwrap();
         for (signal, second) in [
             (LifecycleSignal::TurnStarted { turn_id: None }, 0),
             (
@@ -251,11 +251,11 @@ mod tests {
                 20,
             ),
         ] {
-            let frame = rimz::store::ingress::HookIngress {
+            let frame = crate::store::ingress::HookIngress {
                 soft_compact_claim: None,
                 boot_id: None,
                 schema_version: "1".into(),
-                event_id: rimz::ids::EventId::new(),
+                event_id: crate::ids::EventId::new(),
                 ts: jiff::Timestamp::from_second(second).unwrap(),
                 source: agent.spec().kind_id(),
                 event: None,
@@ -264,9 +264,9 @@ mod tests {
                 hook_pid: std::process::id(),
                 env: Default::default(),
             };
-            rimz::harness::hook_drain::with_frame_env(
+            crate::hook_drain::with_frame_env(
                 &frame,
-                rimz::harness::hook_drain::FrameAttempt::First,
+                crate::hook_drain::FrameAttempt::First,
                 || {
                     record_side_conversation(&store, agent, &signal, "host", false, "test");
                 },
@@ -427,7 +427,7 @@ mod tests {
     fn stop_uses_the_provider_error_boundary() {
         let now = jiff::Timestamp::from_second(1_000).unwrap();
         let error_at = jiff::Timestamp::from_second(900).unwrap();
-        let error = rimz::agents::AgentTurnError {
+        let error = crate::agents::AgentTurnError {
             at: error_at,
             ..Default::default()
         };

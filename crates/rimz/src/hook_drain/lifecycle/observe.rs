@@ -1,8 +1,8 @@
 //! Lifecycle observation ingestion and transition checks.
 
 use super::*;
-use rimz::agents::ToolEffect;
-use rimz::agents::{HookIngressOwner, SubagentCorrelationInput, SubagentSpawnInput};
+use crate::agents::ToolEffect;
+use crate::agents::{HookIngressOwner, SubagentCorrelationInput, SubagentSpawnInput};
 
 const MAX_SUBAGENT_PARENT_CANDIDATES: usize = 64;
 
@@ -12,13 +12,13 @@ pub(super) fn record_lifecycle_observation(
     agent: &AgentDefinition,
     decoded: &mut HookOutput,
     ingress_owner: HookIngressOwner,
-    globals: &GlobalFlags,
+    mux_hint: Option<MuxName>,
 ) -> Result<Option<RecordedLifecycle>> {
     let Some(mut observation) = decoded.take_lifecycle() else {
         return Ok(None);
     };
     if let LifecycleSignal::AwaitingInput { ask_id, .. } = &mut observation.signal {
-        ask_id.get_or_insert_with(rimz::ids::AskId::new);
+        ask_id.get_or_insert_with(crate::ids::AskId::new);
     }
     if let Some(edit) = &mut observation.ask_queue {
         let prior = observation
@@ -35,7 +35,7 @@ pub(super) fn record_lifecycle_observation(
         };
         for question in &mut edit.queued {
             question.ask_id =
-                Some(find_id(&question.native_key).unwrap_or_else(rimz::ids::AskId::new));
+                Some(find_id(&question.native_key).unwrap_or_else(crate::ids::AskId::new));
         }
         for answer in &mut edit.answered {
             answer.ask_id = find_id(&answer.native_key);
@@ -49,7 +49,7 @@ pub(super) fn record_lifecycle_observation(
                 .ok()
                 .map(|snapshot| snapshot.agents)
         },
-        || rimz::agents::pricing::cached_book(&store.runtime_paths().shared_pricing_table_path()),
+        || crate::agents::pricing::cached_book(&store.runtime_paths().shared_pricing_table_path()),
     );
     attach_agent_owner(ingress_owner, &mut observation);
     attach_agent_pane(&mut observation);
@@ -66,7 +66,7 @@ pub(super) fn record_lifecycle_observation(
         agent,
         decoded.event_name(),
         observation,
-        globals,
+        mux_hint,
     )
     .map(Some)
 }
@@ -89,7 +89,7 @@ pub(super) fn release_resolved_keyed_ask(
     decoded: &HookOutput,
     payload: &Value,
     ingress_owner: HookIngressOwner,
-    globals: &GlobalFlags,
+    mux_hint: Option<MuxName>,
 ) -> Result<Option<RecordedLifecycle>> {
     let Some(observation) = decoded.lifecycle() else {
         return Ok(None);
@@ -115,7 +115,7 @@ pub(super) fn release_resolved_keyed_ask(
         return Ok(None);
     };
     let Some(open_key) = agent_state(store, agent, agent_id)
-        .filter(|state| state.status == rimz::agents::AgentStatus::Waiting)
+        .filter(|state| state.status == crate::agents::AgentStatus::Waiting)
         .and_then(|state| state.open_ask?.native_key)
     else {
         return Ok(None);
@@ -138,14 +138,14 @@ pub(super) fn release_resolved_keyed_ask(
             },
         ),
         ingress_owner,
-        globals,
+        mux_hint,
     )
     .map(Some)
 }
 
 /// Record what a provider's report that it rests stands for
 /// (`HookOutput::reports_provider_rest`), decided in log order on one audit read through
-/// [`rimz::agents::AgentState::provider_rest_observation`]. The audit scope leaves out the
+/// [`crate::agents::AgentState::provider_rest_observation`]. The audit scope leaves out the
 /// transcript overlay, which can open a turn before its hook.
 pub(super) fn record_provider_rest(
     workspace: &ResolvedWorkspace,
@@ -153,18 +153,21 @@ pub(super) fn record_provider_rest(
     agent: &AgentDefinition,
     decoded: &HookOutput,
     ingress_owner: HookIngressOwner,
-    globals: &GlobalFlags,
+    mux_hint: Option<MuxName>,
 ) -> Result<Option<RecordedLifecycle>> {
     let Some(agent_id) = decoded.event_agent_id() else {
         return Ok(None);
     };
-    let Some(row) =
-        store.agent_with_context(&agent.spec().kind_id(), agent_id, rimz::RuntimeScope::Audit)?
+    let Some(row) = store.agent_with_context(
+        &agent.spec().kind_id(),
+        agent_id,
+        crate::RuntimeScope::Audit,
+    )?
     else {
         return Ok(None);
     };
     let Some(observation) =
-        row.provider_rest_observation(decoded, rimz::harness::hook_drain::frame_timestamp())
+        row.provider_rest_observation(decoded, crate::hook_drain::frame_timestamp())
     else {
         return Ok(None);
     };
@@ -175,7 +178,7 @@ pub(super) fn record_provider_rest(
         decoded.event_name(),
         observation,
         ingress_owner,
-        globals,
+        mux_hint,
     )
     .map(Some)
 }
@@ -184,7 +187,7 @@ pub(super) fn record_provider_rest(
 /// model and effort may still be seeded, and the model the row already shows.
 /// Without a session id or a readable snapshot nothing is seeded, as with
 /// [`AgentDefinition::attach_model_context_window`].
-pub(in crate::cli::hooks) fn root_identity_rollup(
+pub(in crate::hook_drain) fn root_identity_rollup(
     store: &Store,
     kind: &str,
     observation: &AgentLifecycleObservation,
@@ -210,11 +213,11 @@ pub(super) fn record_derived_lifecycle_observation(
     event_name: &str,
     mut observation: AgentLifecycleObservation,
     ingress_owner: HookIngressOwner,
-    globals: &GlobalFlags,
+    mux_hint: Option<MuxName>,
 ) -> Result<RecordedLifecycle> {
     attach_agent_owner(ingress_owner, &mut observation);
     attach_agent_pane(&mut observation);
-    record_mapped_lifecycle_observation(workspace, store, agent, event_name, observation, globals)
+    record_mapped_lifecycle_observation(workspace, store, agent, event_name, observation, mux_hint)
 }
 
 fn record_mapped_lifecycle_observation(
@@ -223,7 +226,7 @@ fn record_mapped_lifecycle_observation(
     agent: &AgentDefinition,
     event_name: &str,
     mut observation: AgentLifecycleObservation,
-    globals: &GlobalFlags,
+    mux_hint: Option<MuxName>,
 ) -> Result<RecordedLifecycle> {
     // Launch identity belongs to the pane's root session. A child stop can
     // omit its optional label fields; filling those from the parent
@@ -231,7 +234,7 @@ fn record_mapped_lifecycle_observation(
     if observation.parent_agent_id.is_none() && observation.agent_name.is_none() {
         observation.agent_name = agent_identity_env(
             observation.agent_pid,
-            rimz::harness::launch::ENV_AGENT_NAME,
+            crate::harness::launch::ENV_AGENT_NAME,
             validate_agent_name_env,
         );
     }
@@ -245,7 +248,7 @@ fn record_mapped_lifecycle_observation(
         let (seed, model) = root_identity_rollup(store, agent.spec().kind, &observation);
         rollup_model = model;
         let configured_identity = if seed.0 || seed.1 {
-            agent.configured_identity(&rimz::harness::hook_drain::login_env())
+            agent.configured_identity(&crate::hook_drain::login_env())
         } else {
             (None, None)
         };
@@ -266,7 +269,7 @@ fn record_mapped_lifecycle_observation(
         && observation.launch.lane.is_none()
         && let Some(path) = observation.worktree_path.as_deref()
     {
-        observation.launch.lane = Some(rimz::worktree::own_lane(
+        observation.launch.lane = Some(crate::worktree::own_lane(
             &workspace.project_root,
             std::path::Path::new(path),
         ));
@@ -275,7 +278,7 @@ fn record_mapped_lifecycle_observation(
     recover_focused_pane_binding(
         agent.spec().kind,
         agent.spec().capabilities.registers_lazily,
-        globals.mux,
+        mux_hint,
         workspace,
         store,
         &mut observation,
@@ -288,7 +291,7 @@ fn record_mapped_lifecycle_observation(
             .agent_id
             .as_ref()
             .and_then(|id| super::transcript::agent_state(store, agent, id))
-            .is_some_and(|row| row.ends_turn_for_rimz(rimz::harness::hook_drain::frame_timestamp()))
+            .is_some_and(|row| row.ends_turn_for_rimz(crate::hook_drain::frame_timestamp()))
     {
         observation.signal = LifecycleSignal::TurnEnded {
             errored: false,
@@ -310,7 +313,7 @@ fn record_mapped_lifecycle_observation(
                     parent_agent_id: parent_id,
                     parent_transcript_path: observation.transcript_path.as_deref().map(Path::new),
                     parent_workspace: observation.worktree_path.as_deref().map(Path::new),
-                    login_env: &rimz::harness::hook_drain::login_env(),
+                    login_env: &crate::hook_drain::login_env(),
                 })
             })
     } else {
@@ -417,7 +420,7 @@ fn correlate_subagent_observation(
         })
         .collect::<Vec<_>>();
     candidates.sort_by_key(|state| std::cmp::Reverse(state.last_activity));
-    let parent_workspace = |candidate: &rimz::agents::AgentState| {
+    let parent_workspace = |candidate: &crate::agents::AgentState| {
         candidate
             .worktree_path
             .as_deref()
@@ -449,7 +452,7 @@ fn correlate_subagent_observation(
         candidates.clear();
     }
 
-    let login_env = rimz::harness::hook_drain::login_env();
+    let login_env = crate::hook_drain::login_env();
     let mut matched = candidates.into_iter().filter_map(|candidate| {
         let correlation = agent.correlate_subagent(SubagentCorrelationInput {
             child_agent_id: child_id,
@@ -493,7 +496,7 @@ fn correlate_subagent_observation(
     observation.agent_name = correlation.agent_name;
     observation.launch.role = correlation.role;
     observation.task = correlation.task;
-    observation.prompt = rimz::agents::SanitizedPrompt::new(correlation.prompt.as_deref());
+    observation.prompt = crate::agents::SanitizedPrompt::new(correlation.prompt.as_deref());
     observation.launch.model = correlation.model;
     normalize_correlated_subagent_signal(observation);
 }
@@ -522,7 +525,7 @@ fn normalize_correlated_subagent_signal(observation: &mut AgentLifecycleObservat
 fn log_lifecycle_receipt(
     kind: &str,
     observation: &AgentLifecycleObservation,
-    receipt: &rimz::store::writer::AgentLifecycleReceipt,
+    receipt: &crate::store::writer::AgentLifecycleReceipt,
 ) {
     let Some(agent_id) = observation.agent_id.as_deref() else {
         warn!(
@@ -585,11 +588,11 @@ fn log_transition(
     agent_id: &str,
     parent_agent_id: Option<&str>,
     signal: &LifecycleSignal,
-    to: rimz::agents::AgentStatus,
-    transition: &rimz::agents::LifecycleTransition,
+    to: crate::agents::AgentStatus,
+    transition: &crate::agents::LifecycleTransition,
 ) {
     match transition {
-        rimz::agents::LifecycleTransition::Reconciled { from, reason } => warn!(
+        crate::agents::LifecycleTransition::Reconciled { from, reason } => warn!(
             target: "rimz::agent::lifecycle",
             kind,
             agent_id,
@@ -600,7 +603,7 @@ fn log_transition(
             reason,
             "reconciled lifecycle transition",
         ),
-        rimz::agents::LifecycleTransition::Ignored { reason } => debug!(
+        crate::agents::LifecycleTransition::Ignored { reason } => debug!(
             target: "rimz::agent::lifecycle",
             kind,
             agent_id,
@@ -608,6 +611,6 @@ fn log_transition(
             reason,
             "ignored lifecycle signal",
         ),
-        rimz::agents::LifecycleTransition::Normal => {}
+        crate::agents::LifecycleTransition::Normal => {}
     }
 }

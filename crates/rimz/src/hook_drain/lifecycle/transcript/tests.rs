@@ -7,15 +7,15 @@ fn recent_at() -> jiff::Timestamp {
 #[test]
 fn newest_ask_never_opens_expired_buckets() {
     let (_dir, store) = store();
-    let mut ask = rimz::transcript::TranscriptEntry::new(
+    let mut ask = crate::transcript::TranscriptEntry::new(
         jiff::Timestamp::now(),
-        rimz::ids::AgentKind::new_unchecked("claude"),
-        rimz::ids::AgentSessionId::from("sess-1"),
-        rimz::transcript::TranscriptKind::Ask,
+        crate::ids::AgentKind::new_unchecked("claude"),
+        crate::ids::AgentSessionId::from("sess-1"),
+        crate::transcript::TranscriptKind::Ask,
         "approve?".to_owned(),
     );
-    ask.id = Some(rimz::ids::AskId::parse("ask_0123456789abcdef").unwrap());
-    rimz::transcript::append(store.paths(), &ask).unwrap();
+    ask.id = Some(crate::ids::AskId::parse("ask_0123456789abcdef").unwrap());
+    crate::transcript::append(store.paths(), &ask).unwrap();
     std::fs::create_dir(store.paths().transcript_dir.join("1970-01-01.jsonl")).unwrap();
     assert_eq!(latest_native_ask_id(&store, "claude", "sess-1"), ask.id);
 }
@@ -27,39 +27,36 @@ fn replay_dedupe_never_opens_buckets_before_frame() {
     let frame = conversation_frame(&workspace);
     std::fs::create_dir_all(store.paths().transcript_dir.join("1970-01-01.jsonl")).unwrap();
     let observation = recorded(LifecycleSignal::TurnStarted { turn_id: None });
-    let result = rimz::harness::hook_drain::with_frame_env(
-        &frame,
-        rimz::harness::hook_drain::FrameAttempt::Replay,
-        || {
+    let result =
+        crate::hook_drain::with_frame_env(&frame, crate::hook_drain::FrameAttempt::Replay, || {
             record_conversation(
                 &workspace,
                 &store,
-                rimz::agents::definition_by_kind("claude").unwrap(),
+                crate::agents::definition_by_kind("claude").unwrap(),
                 &observation,
                 conversation_input(None, &[], &[]),
             )
-        },
-    );
+        });
     assert!(result.is_ok());
 }
 
 fn store() -> (tempfile::TempDir, Store) {
     let dir = tempfile::TempDir::new().unwrap();
     let workspace_id =
-        rimz::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/hooks-test"));
-    let paths = rimz::disk::paths::StatePaths::under(workspace_id.clone(), dir.path()).unwrap();
-    let runtime = rimz::disk::paths::RuntimePaths::under(workspace_id, dir.path()).unwrap();
+        crate::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/hooks-test"));
+    let paths = crate::disk::paths::StatePaths::under(workspace_id.clone(), dir.path()).unwrap();
+    let runtime = crate::disk::paths::RuntimePaths::under(workspace_id, dir.path()).unwrap();
     (dir, Store::open(paths, runtime).unwrap())
 }
 
 fn workspace() -> ResolvedWorkspace {
     ResolvedWorkspace {
-        workspace_id: rimz::ids::WorkspaceId::from_project_root(std::path::Path::new(
+        workspace_id: crate::ids::WorkspaceId::from_project_root(std::path::Path::new(
             "/tmp/hooks-test",
         )),
         project_root: std::path::PathBuf::from("/tmp/hooks-test"),
         cwd_project_root: None,
-        root_class: rimz::workspace::RootClass::Directory,
+        root_class: crate::workspace::RootClass::Directory,
         worktree_root: std::path::PathBuf::from("/tmp/hooks-test/chat"),
         worktree_branch: None,
         session_name: "session".to_owned(),
@@ -67,14 +64,14 @@ fn workspace() -> ResolvedWorkspace {
     }
 }
 
-fn conversation_frame(workspace: &ResolvedWorkspace) -> rimz::store::ingress::HookIngress {
-    rimz::store::ingress::HookIngress {
+fn conversation_frame(workspace: &ResolvedWorkspace) -> crate::store::ingress::HookIngress {
+    crate::store::ingress::HookIngress {
         soft_compact_claim: None,
         boot_id: None,
         schema_version: "1".into(),
-        event_id: rimz::ids::EventId::new(),
+        event_id: crate::ids::EventId::new(),
         ts: jiff::Timestamp::now(),
-        source: rimz::ids::AgentKind::new_unchecked("claude"),
+        source: crate::ids::AgentKind::new_unchecked("claude"),
         event: Some("UserPromptSubmit".into()),
         payload: String::new(),
         cwd: workspace.project_root.clone(),
@@ -87,7 +84,7 @@ fn recorded(signal: LifecycleSignal) -> RecordedLifecycle {
     RecordedLifecycle {
         model_hint: None,
         observation: AgentLifecycleObservation::new(
-            Some(rimz::ids::AgentSessionId::from("sess-1")),
+            Some(crate::ids::AgentSessionId::from("sess-1")),
             signal,
         ),
         receipt: Default::default(),
@@ -96,9 +93,9 @@ fn recorded(signal: LifecycleSignal) -> RecordedLifecycle {
 
 struct TestConversationInput<'a> {
     assistant_message: Option<&'a str>,
-    questions: &'a [rimz::transcript::AskQuestion],
-    delivered: &'a [rimz::store::message::MessageRecord],
-    run_id: Option<&'a rimz::RunId>,
+    questions: &'a [crate::transcript::AskQuestion],
+    delivered: &'a [crate::store::message::MessageRecord],
+    run_id: Option<&'a crate::RunId>,
 }
 
 fn record_conversation(
@@ -107,8 +104,8 @@ fn record_conversation(
     agent: &AgentDefinition,
     recorded: &RecordedLifecycle,
     input: TestConversationInput<'_>,
-) -> rimz::transcript::Result<()> {
-    let sections = rimz::store::message::classify_submitted_prompt(
+) -> crate::transcript::Result<()> {
+    let sections = crate::store::message::classify_submitted_prompt(
         recorded.observation.prompt.as_deref().unwrap_or_default(),
         &input.delivered.iter().collect::<Vec<_>>(),
         &[],
@@ -130,8 +127,8 @@ fn record_conversation(
 
 fn conversation_input<'a>(
     assistant_message: Option<&'a str>,
-    questions: &'a [rimz::transcript::AskQuestion],
-    delivered: &'a [rimz::store::message::MessageRecord],
+    questions: &'a [crate::transcript::AskQuestion],
+    delivered: &'a [crate::store::message::MessageRecord],
 ) -> TestConversationInput<'a> {
     TestConversationInput {
         assistant_message,
@@ -158,22 +155,22 @@ fn append_launched_agent(
     agent_id: &str,
     launch_id: Option<&str>,
     name: &str,
-    launch: rimz::agents::LaunchParams,
+    launch: crate::agents::LaunchParams,
 ) {
-    let kind = rimz::ids::AgentKind::new_unchecked(kind);
+    let kind = crate::ids::AgentKind::new_unchecked(kind);
     store
-        .append_event(&rimz::store::event::EventEnvelope::agent_launched(
+        .append_event(&crate::store::event::EventEnvelope::agent_launched(
             store.paths().workspace_id.clone(),
             "session",
             &kind,
-            rimz::store::event::AgentLaunchPayload {
+            crate::store::event::AgentLaunchPayload {
                 system_prompt_digest: None,
-                agent_id: rimz::ids::AgentSessionId::from(agent_id),
-                launch_id: launch_id.map(rimz::ids::AgentSessionId::from),
+                agent_id: crate::ids::AgentSessionId::from(agent_id),
+                launch_id: launch_id.map(crate::ids::AgentSessionId::from),
                 agent_name: name.to_owned(),
                 agent_name_explicit: true,
                 launch,
-                state: rimz::store::event::AgentLaunchState::Bound,
+                state: crate::store::event::AgentLaunchState::Bound,
                 run_id: None,
                 pane_id: None,
                 runtime_owner: None,
@@ -188,13 +185,13 @@ fn append_launched_agent(
 
 #[test]
 fn claude_wrapped_stage_records_only_the_delivered_notice() {
-    use rimz::store::message::{DeliveryGate, HarnessNotice, MessageRecord, MessageSender};
-    use rimz::transcript::TranscriptKind;
+    use crate::store::message::{DeliveryGate, HarnessNotice, MessageRecord, MessageSender};
+    use crate::transcript::TranscriptKind;
 
     let (_dir, store) = store();
     let workspace = workspace();
-    let agent = rimz::agents::definition_by_kind("claude").unwrap();
-    let state = rimz::testkit::agent_state("claude", "sess-1", recent_at());
+    let agent = crate::agents::definition_by_kind("claude").unwrap();
+    let state = crate::testkit::agent_state("claude", "sess-1", recent_at());
     let message = MessageRecord::new(
         workspace.workspace_id.clone(),
         &state,
@@ -223,7 +220,7 @@ fn claude_wrapped_stage_records_only_the_delivered_notice() {
     )
     .unwrap();
 
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].entry, TranscriptKind::Wait);
     assert_eq!(entries[0].from.as_deref(), Some("@rimz"));
@@ -239,7 +236,7 @@ fn claude_wrapped_stage_records_only_the_delivered_notice() {
 fn claude_human_paste_keeps_typed_and_pasted_text_in_one_prompt() {
     let (_dir, store) = store();
     let workspace = workspace();
-    let agent = rimz::agents::definition_by_kind("claude").unwrap();
+    let agent = crate::agents::definition_by_kind("claude").unwrap();
     let payload = serde_json::json!({
         "session_id": "sess-1",
         "prompt": "look at this\n\n<pasted_content id=\"a\">\npanic at foo.rs:1\n</pasted_content id=\"a\">\n\nwhat now?",
@@ -259,9 +256,9 @@ fn claude_human_paste_keeps_typed_and_pasted_text_in_one_prompt() {
     )
     .unwrap();
 
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].entry, rimz::transcript::TranscriptKind::Prompt);
+    assert_eq!(entries[0].entry, crate::transcript::TranscriptKind::Prompt);
     assert_eq!(
         entries[0].text,
         "look at this\n\npanic at foo.rs:1\n\nwhat now?"
@@ -290,39 +287,39 @@ fn one_terminal_extraction_is_shared_when_run_and_conversation_both_need_it() {
 fn conversation_entries_follow_confirmed_message_turn_causality() {
     let (_dir, store) = store();
     let workspace = workspace();
-    let agent = rimz::testkit::agent_state("claude", "sess-1", recent_at());
-    let parent = rimz::ids::MessageId::parse("msg_0123456789abcdef").unwrap();
-    let mut first = rimz::store::message::MessageRecord::new(
+    let agent = crate::testkit::agent_state("claude", "sess-1", recent_at());
+    let parent = crate::ids::MessageId::parse("msg_0123456789abcdef").unwrap();
+    let mut first = crate::store::message::MessageRecord::new(
         workspace.workspace_id.clone(),
         &agent,
         "first".to_owned(),
-        rimz::store::message::DeliveryGate::Done,
+        crate::store::message::DeliveryGate::Done,
     )
     .with_in_reply_to(vec![parent.clone()]);
     first.enqueued_at = jiff::Timestamp::now()
         .checked_sub(jiff::SignedDuration::from_secs(120))
         .unwrap();
-    let second = rimz::store::message::MessageRecord::new(
+    let second = crate::store::message::MessageRecord::new(
         workspace.workspace_id.clone(),
         &agent,
         "second".to_owned(),
-        rimz::store::message::DeliveryGate::Done,
+        crate::store::message::DeliveryGate::Done,
     );
     let mut started = recorded(LifecycleSignal::TurnStarted { turn_id: None });
-    started.observation.prompt = rimz::agents::SanitizedPrompt::new(Some(
+    started.observation.prompt = crate::agents::SanitizedPrompt::new(Some(
         "Type: AGENT_MESSAGE\nFrom: @calm-fox (planner)\nContent:\nfirst\n\nType: AGENT_MESSAGE\nFrom: @reviewer\nContent:\nsecond",
     ));
 
     record_conversation(
         &workspace,
         &store,
-        rimz::agents::definition_by_kind("claude").unwrap(),
+        crate::agents::definition_by_kind("claude").unwrap(),
         &started,
         conversation_input(None, &[], &[first.clone(), second.clone()]),
     )
     .unwrap();
 
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].from.as_deref(), Some("@calm-fox"));
     assert_eq!(entries[0].message_id.as_ref(), Some(&first.message_id));
@@ -332,7 +329,7 @@ fn conversation_entries_follow_confirmed_message_turn_causality() {
     assert_eq!(entries[1].message_id.as_ref(), Some(&second.message_id));
     assert_eq!(entries[1].enqueued_at, Some(second.enqueued_at));
     assert_eq!(
-        rimz::store::agent_context::read_one(store.runtime_paths(), "claude", "sess-1")
+        crate::store::agent_context::read_one(store.runtime_paths(), "claude", "sess-1")
             .unwrap()
             .context
             .turn_opened_by,
@@ -342,7 +339,7 @@ fn conversation_entries_follow_confirmed_message_turn_causality() {
     record_conversation(
         &workspace,
         &store,
-        rimz::agents::definition_by_kind("claude").unwrap(),
+        crate::agents::definition_by_kind("claude").unwrap(),
         &recorded(LifecycleSignal::TurnEnded {
             errored: false,
             parked_on_background: false,
@@ -352,7 +349,7 @@ fn conversation_entries_follow_confirmed_message_turn_causality() {
     )
     .unwrap();
     assert_eq!(
-        rimz::transcript::read_all(store.paths())
+        crate::transcript::read_all(store.paths())
             .unwrap()
             .last()
             .unwrap()
@@ -363,18 +360,18 @@ fn conversation_entries_follow_confirmed_message_turn_causality() {
     record_conversation(
         &workspace,
         &store,
-        rimz::agents::definition_by_kind("claude").unwrap(),
+        crate::agents::definition_by_kind("claude").unwrap(),
         &recorded(LifecycleSignal::AwaitingInput {
             extra_questions: 0,
-            kind: rimz::agents::AskKind::Question,
-            ask_id: Some(rimz::ids::AskId::parse("ask_0123456789abcdef").unwrap()),
+            kind: crate::agents::AskKind::Question,
+            ask_id: Some(crate::ids::AskId::parse("ask_0123456789abcdef").unwrap()),
             detail: None,
             native_key: None,
             granted_mode: None,
         }),
         conversation_input(
             Some(" \n "),
-            &[rimz::transcript::AskQuestion {
+            &[crate::transcript::AskQuestion {
                 question: "Ship?".to_owned(),
                 options: Vec::new(),
                 multi_select: false,
@@ -385,7 +382,7 @@ fn conversation_entries_follow_confirmed_message_turn_causality() {
     )
     .unwrap();
     assert_eq!(
-        rimz::transcript::read_all(store.paths())
+        crate::transcript::read_all(store.paths())
             .unwrap()
             .last()
             .unwrap()
@@ -393,7 +390,7 @@ fn conversation_entries_follow_confirmed_message_turn_causality() {
         vec![first.message_id.clone(), second.message_id.clone()]
     );
 
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     assert_eq!(entries[2].text, "done");
     assert_eq!(entries[3].text, "");
     assert_eq!(entries[3].questions[0].question, "Ship?");
@@ -424,7 +421,7 @@ fn conversation_entries_follow_confirmed_message_turn_causality() {
         (
             LifecycleSignal::AwaitingInput {
                 extra_questions: 0,
-                kind: rimz::agents::AskKind::Question,
+                kind: crate::agents::AskKind::Question,
                 ask_id: None,
                 detail: None,
                 native_key: None,
@@ -440,47 +437,47 @@ fn conversation_entries_follow_confirmed_message_turn_causality() {
         record_conversation(
             &workspace,
             &store,
-            rimz::agents::definition_by_kind("claude").unwrap(),
+            crate::agents::definition_by_kind("claude").unwrap(),
             &recorded(signal),
             conversation_input(text, &[], &[]),
         )
         .unwrap();
         assert_eq!(
-            rimz::transcript::read_all(store.paths()).unwrap().len(),
+            crate::transcript::read_all(store.paths()).unwrap().len(),
             entries.len()
         );
     }
 
     let mut hand_typed = recorded(LifecycleSignal::TurnStarted { turn_id: None });
     hand_typed.receipt.waiting_cleared = true;
-    hand_typed.observation.prompt = rimz::agents::SanitizedPrompt::new(Some("typed directly"));
+    hand_typed.observation.prompt = crate::agents::SanitizedPrompt::new(Some("typed directly"));
     record_conversation(
         &workspace,
         &store,
-        rimz::agents::definition_by_kind("claude").unwrap(),
+        crate::agents::definition_by_kind("claude").unwrap(),
         &hand_typed,
         conversation_input(None, &[], &[]),
     )
     .unwrap();
     assert!(
-        rimz::store::agent_context::read_one(store.runtime_paths(), "claude", "sess-1")
+        crate::store::agent_context::read_one(store.runtime_paths(), "claude", "sess-1")
             .unwrap()
             .context
             .turn_opened_by
             .is_empty()
     );
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     let answer = entries.last().unwrap();
-    assert_eq!(answer.entry, rimz::transcript::TranscriptKind::Answer);
+    assert_eq!(answer.entry, crate::transcript::TranscriptKind::Answer);
     assert_eq!(
-        answer.id.as_ref().map(rimz::ids::AskId::as_str),
+        answer.id.as_ref().map(crate::ids::AskId::as_str),
         Some("ask_0123456789abcdef")
     );
     assert_eq!(answer.from.as_deref(), Some("user"));
     assert_eq!(answer.text, "typed directly");
     assert_eq!(
         answer.answers,
-        vec![rimz::transcript::AskAnswer {
+        vec![crate::transcript::AskAnswer {
             question: None,
             chosen: vec!["typed directly".to_owned()],
             note: None,
@@ -492,13 +489,13 @@ fn conversation_entries_follow_confirmed_message_turn_causality() {
 
 #[test]
 fn harness_notices_retain_delivery_attribution_in_transcripts() {
-    use rimz::store::message::{HarnessNotice, MessageSender};
-    use rimz::transcript::TranscriptKind;
+    use crate::store::message::{HarnessNotice, MessageSender};
+    use crate::transcript::TranscriptKind;
 
     for (sender, header, kind) in [
         (
             MessageSender::Subagent {
-                kind: rimz::ids::AgentKind::new_unchecked("codex"),
+                kind: crate::ids::AgentKind::new_unchecked("codex"),
                 name: "lucid-atlas".to_owned(),
             },
             "SUBAGENT_REPORT",
@@ -514,29 +511,29 @@ fn harness_notices_retain_delivery_attribution_in_transcripts() {
     ] {
         let (_dir, store) = store();
         let workspace = workspace();
-        let agent = rimz::testkit::agent_state("claude", "sess-1", recent_at());
-        let message = rimz::store::message::MessageRecord::new(
+        let agent = crate::testkit::agent_state("claude", "sess-1", recent_at());
+        let message = crate::store::message::MessageRecord::new(
             workspace.workspace_id.clone(),
             &agent,
             "child result".to_owned(),
-            rimz::store::message::DeliveryGate::Done,
+            crate::store::message::DeliveryGate::Done,
         )
         .with_sender(sender);
         let mut started = recorded(LifecycleSignal::TurnStarted { turn_id: None });
-        started.observation.prompt = rimz::agents::SanitizedPrompt::new(Some(&format!(
+        started.observation.prompt = crate::agents::SanitizedPrompt::new(Some(&format!(
             "Type: {header}\nFrom: @rimz\nContent:\nchild result"
         )));
 
         record_conversation(
             &workspace,
             &store,
-            rimz::agents::definition_by_kind("claude").unwrap(),
+            crate::agents::definition_by_kind("claude").unwrap(),
             &started,
             conversation_input(None, &[], std::slice::from_ref(&message)),
         )
         .unwrap();
 
-        let entries = rimz::transcript::read_all(store.paths()).unwrap();
+        let entries = crate::transcript::read_all(store.paths()).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].entry, kind);
         assert_eq!(entries[0].from.as_deref(), Some("@rimz"));
@@ -549,40 +546,40 @@ fn harness_notices_retain_delivery_attribution_in_transcripts() {
 fn mixed_submit_records_stray_text_as_direct_input() {
     let (_dir, store) = store();
     let workspace = workspace();
-    let agent = rimz::testkit::agent_state("claude", "sess-1", recent_at());
-    let message = rimz::store::message::MessageRecord::new(
+    let agent = crate::testkit::agent_state("claude", "sess-1", recent_at());
+    let message = crate::store::message::MessageRecord::new(
         workspace.workspace_id.clone(),
         &agent,
         "child result".to_owned(),
-        rimz::store::message::DeliveryGate::Done,
+        crate::store::message::DeliveryGate::Done,
     )
-    .with_sender(rimz::store::message::MessageSender::Subagent {
-        kind: rimz::ids::AgentKind::new_unchecked("codex"),
+    .with_sender(crate::store::message::MessageSender::Subagent {
+        kind: crate::ids::AgentKind::new_unchecked("codex"),
         name: "lucid-atlas".to_owned(),
     });
     let mut started = recorded(LifecycleSignal::TurnStarted { turn_id: None });
-    started.observation.prompt = rimz::agents::SanitizedPrompt::new(Some(
+    started.observation.prompt = crate::agents::SanitizedPrompt::new(Some(
         "Type: SUBAGENT_REPORT\nFrom: @lucid-atlas\nContent:\nchild resultdo you still",
     ));
 
     record_conversation(
         &workspace,
         &store,
-        rimz::agents::definition_by_kind("claude").unwrap(),
+        crate::agents::definition_by_kind("claude").unwrap(),
         &started,
         conversation_input(None, &[], std::slice::from_ref(&message)),
     )
     .unwrap();
 
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     assert_eq!(entries.len(), 2);
     assert_eq!(
         entries[0].entry,
-        rimz::transcript::TranscriptKind::SubagentReport
+        crate::transcript::TranscriptKind::SubagentReport
     );
     assert_eq!(entries[0].text, "child result");
     assert_eq!(entries[0].message_id.as_ref(), Some(&message.message_id));
-    assert_eq!(entries[1].entry, rimz::transcript::TranscriptKind::Prompt);
+    assert_eq!(entries[1].entry, crate::transcript::TranscriptKind::Prompt);
     assert_eq!(entries[1].text, "do you still");
     assert_eq!(entries[1].message_id, None);
     assert_eq!(entries[1].enqueued_at, None);
@@ -592,28 +589,28 @@ fn mixed_submit_records_stray_text_as_direct_input() {
 fn user_shell_message_records_the_users_prompt_with_its_message_id() {
     let (_dir, store) = store();
     let workspace = workspace();
-    let agent = rimz::testkit::agent_state("claude", "sess-1", recent_at());
-    let message = rimz::store::message::MessageRecord::new(
+    let agent = crate::testkit::agent_state("claude", "sess-1", recent_at());
+    let message = crate::store::message::MessageRecord::new(
         workspace.workspace_id.clone(),
         &agent,
         "from a human".to_owned(),
-        rimz::store::message::DeliveryGate::Done,
+        crate::store::message::DeliveryGate::Done,
     );
     let mut started = recorded(LifecycleSignal::TurnStarted { turn_id: None });
-    started.observation.prompt = rimz::agents::SanitizedPrompt::new(Some("from a human"));
+    started.observation.prompt = crate::agents::SanitizedPrompt::new(Some("from a human"));
 
     record_conversation(
         &workspace,
         &store,
-        rimz::agents::definition_by_kind("claude").unwrap(),
+        crate::agents::definition_by_kind("claude").unwrap(),
         &started,
         conversation_input(None, &[], std::slice::from_ref(&message)),
     )
     .unwrap();
 
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].entry, rimz::transcript::TranscriptKind::Prompt);
+    assert_eq!(entries[0].entry, crate::transcript::TranscriptKind::Prompt);
     assert_eq!(entries[0].from, None);
     assert_eq!(entries[0].text, "from a human");
     assert_eq!(entries[0].message_id.as_ref(), Some(&message.message_id));
@@ -635,7 +632,7 @@ fn launched_child_brief_is_attributed_to_parent() {
         "provider-parent-session",
         Some("parent-launch-session"),
         "steady-parent",
-        rimz::agents::LaunchParams {
+        crate::agents::LaunchParams {
             role: Some("planner".to_owned()),
             channel: Some("chat".to_owned()),
             ..Default::default()
@@ -647,37 +644,37 @@ fn launched_child_brief_is_attributed_to_parent() {
         "child-session",
         None,
         "swift-child",
-        rimz::agents::LaunchParams {
-            parent_agent_id: Some(rimz::ids::AgentSessionId::from("parent-launch-session")),
-            parent_agent_kind: Some(rimz::ids::AgentKind::new_unchecked("codex")),
+        crate::agents::LaunchParams {
+            parent_agent_id: Some(crate::ids::AgentSessionId::from("parent-launch-session")),
+            parent_agent_kind: Some(crate::ids::AgentKind::new_unchecked("codex")),
             launch_depth: Some(1),
             channel: Some("chat".to_owned()),
             ..Default::default()
         },
     );
 
-    let mut run = rimz::store::run::RunRecord::new(
+    let mut run = crate::store::run::RunRecord::new(
         workspace.workspace_id.clone(),
-        rimz::ids::AgentKind::new_unchecked("claude"),
-        rimz::agents::PermissionMode::Auto,
+        crate::ids::AgentKind::new_unchecked("claude"),
+        crate::agents::PermissionMode::Auto,
         "inspect the infra".to_owned(),
         workspace.worktree_root.clone(),
     );
     run.subagent = true;
-    rimz::harness::run::create(store.paths(), &run).unwrap();
+    crate::harness::run::create(store.paths(), &run).unwrap();
     let mut started = recorded(LifecycleSignal::TurnStarted { turn_id: None });
-    started.observation.agent_id = Some(rimz::ids::AgentSessionId::from("child-session"));
+    started.observation.agent_id = Some(crate::ids::AgentSessionId::from("child-session"));
     let submitted = format!(
         "{}\n\n{}",
         run.prompt,
-        rimz::harness::launch_reminders::subagent_reminder()
+        crate::harness::launch_reminders::subagent_reminder()
     );
-    started.observation.prompt = rimz::agents::SanitizedPrompt::new(Some(&submitted));
+    started.observation.prompt = crate::agents::SanitizedPrompt::new(Some(&submitted));
 
     record_conversation(
         &workspace,
         &store,
-        rimz::agents::definition_by_kind("claude").unwrap(),
+        crate::agents::definition_by_kind("claude").unwrap(),
         &started,
         TestConversationInput {
             run_id: Some(&run.run_id),
@@ -687,11 +684,12 @@ fn launched_child_brief_is_attributed_to_parent() {
     .unwrap();
 
     let mut later = started;
-    later.observation.prompt = rimz::agents::SanitizedPrompt::new(Some("follow-up from the human"));
+    later.observation.prompt =
+        crate::agents::SanitizedPrompt::new(Some("follow-up from the human"));
     record_conversation(
         &workspace,
         &store,
-        rimz::agents::definition_by_kind("claude").unwrap(),
+        crate::agents::definition_by_kind("claude").unwrap(),
         &later,
         TestConversationInput {
             run_id: Some(&run.run_id),
@@ -700,9 +698,9 @@ fn launched_child_brief_is_attributed_to_parent() {
     )
     .unwrap();
 
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0].entry, rimz::transcript::TranscriptKind::Message);
+    assert_eq!(entries[0].entry, crate::transcript::TranscriptKind::Message);
     assert_eq!(entries[0].from.as_deref(), Some("@planner"));
     assert_eq!(entries[0].text, "inspect the infra");
     assert_eq!(
@@ -711,9 +709,9 @@ fn launched_child_brief_is_attributed_to_parent() {
     );
     assert_eq!(
         entries[0].parent_agent_kind,
-        Some(rimz::ids::AgentKind::new_unchecked("codex"))
+        Some(crate::ids::AgentKind::new_unchecked("codex"))
     );
-    assert_eq!(entries[1].entry, rimz::transcript::TranscriptKind::Prompt);
+    assert_eq!(entries[1].entry, crate::transcript::TranscriptKind::Prompt);
     assert_eq!(entries[1].from, None);
     assert_eq!(
         entries[1].parent_agent_id.as_deref(),
@@ -728,22 +726,22 @@ fn launched_child_brief_is_attributed_to_parent() {
     assert_eq!(effort[1]["event"], "from_user");
 
     let original_run_id = run.run_id.clone();
-    run.run_id = rimz::RunId::new();
+    run.run_id = crate::RunId::new();
     run.retry_of = Some(original_run_id);
     run.loop_task = Some("review".to_owned());
     run.prompt =
         "inspect the infra\n\n<previous-attempt-failure>\ntry again\n</previous-attempt-failure>"
             .to_owned();
-    rimz::harness::run::create(store.paths(), &run).unwrap();
-    later.observation.prompt = rimz::agents::SanitizedPrompt::new(Some(&format!(
+    crate::harness::run::create(store.paths(), &run).unwrap();
+    later.observation.prompt = crate::agents::SanitizedPrompt::new(Some(&format!(
         "{}\n\n{}",
         run.prompt,
-        rimz::harness::launch_reminders::subagent_reminder()
+        crate::harness::launch_reminders::subagent_reminder()
     )));
     record_conversation(
         &workspace,
         &store,
-        rimz::agents::definition_by_kind("claude").unwrap(),
+        crate::agents::definition_by_kind("claude").unwrap(),
         &later,
         TestConversationInput {
             run_id: Some(&run.run_id),
@@ -751,14 +749,14 @@ fn launched_child_brief_is_attributed_to_parent() {
         },
     )
     .unwrap();
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     assert_eq!(entries.len(), 3);
-    assert_eq!(entries[2].entry, rimz::transcript::TranscriptKind::Message);
+    assert_eq!(entries[2].entry, crate::transcript::TranscriptKind::Message);
     assert_eq!(entries[2].from.as_deref(), Some("@planner"));
     assert_eq!(entries[2].text, "inspect the infra");
 }
 
-fn peer_hook_fixture(store: &Store) -> rimz::agents::AgentState {
+fn peer_hook_fixture(store: &Store) -> crate::agents::AgentState {
     append_launched_agent(
         store,
         "codex",
@@ -773,9 +771,9 @@ fn peer_hook_fixture(store: &Store) -> rimz::agents::AgentState {
         "peer-session",
         Some("peer-id"),
         "peer",
-        rimz::agents::LaunchParams {
-            launched_by: Some(Box::new(rimz::agents::LaunchedBy {
-                kind: rimz::ids::AgentKind::new_unchecked("codex"),
+        crate::agents::LaunchParams {
+            launched_by: Some(Box::new(crate::agents::LaunchedBy {
+                kind: crate::ids::AgentKind::new_unchecked("codex"),
                 agent_id: "launcher-id".into(),
             })),
             ..Default::default()
@@ -783,14 +781,14 @@ fn peer_hook_fixture(store: &Store) -> rimz::agents::AgentState {
     );
     agent_state(
         store,
-        rimz::agents::definition_by_kind("claude").unwrap(),
+        crate::agents::definition_by_kind("claude").unwrap(),
         &"peer-session".into(),
     )
     .unwrap()
 }
 
 fn feed_peer_hook(store: &Store, event: &str, fields: serde_json::Value) {
-    let adapter = rimz::agents::definition_by_kind("claude").unwrap();
+    let adapter = crate::agents::definition_by_kind("claude").unwrap();
     let mut payload =
         serde_json::json!({"session_id": "peer-session", "cwd": "/tmp/hooks-test/chat"});
     payload
@@ -806,14 +804,8 @@ fn feed_peer_hook(store: &Store, event: &str, fields: serde_json::Value) {
         adapter,
         &mut decoded,
         &payload,
-        rimz::agents::HookIngressOwner::agent(Some(std::process::id())),
-        &crate::cli::GlobalFlags {
-            root: None,
-            mux: None,
-            zellij: false,
-            tmux: false,
-            color: crate::cli::ColorWhen::Never,
-        },
+        crate::agents::HookIngressOwner::agent(Some(std::process::id())),
+        None,
     )
     .unwrap();
 }
@@ -822,14 +814,14 @@ fn feed_peer_hook(store: &Store, event: &str, fields: serde_json::Value) {
 fn peer_launch_hook_claims_prompt_but_later_identical_human_turn_does_not() {
     let (_dir, store) = store();
     let peer = peer_hook_fixture(&store);
-    let run = rimz::harness::run::create_peer_prompt(
+    let run = crate::harness::run::create_peer_prompt(
         store.paths(),
         &peer,
         None,
-        rimz::agents::definition_by_kind("claude").unwrap(),
+        crate::agents::definition_by_kind("claude").unwrap(),
         "inspect the infra",
         &workspace().worktree_root,
-        rimz::store::run::ReportTo::Launcher,
+        crate::store::run::ReportTo::Launcher,
     )
     .unwrap()
     .unwrap();
@@ -838,22 +830,22 @@ fn peer_launch_hook_claims_prompt_but_later_identical_human_turn_does_not() {
         "UserPromptSubmit",
         serde_json::json!({"prompt":"inspect the infra"}),
     );
-    let running = rimz::harness::run::load(store.paths(), &run.run_id).unwrap();
-    assert_eq!(running.status, rimz::store::run::RunStatus::Running);
+    let running = crate::harness::run::load(store.paths(), &run.run_id).unwrap();
+    assert_eq!(running.status, crate::store::run::RunStatus::Running);
     assert_eq!(running.agent_id, Some(peer.agent_id.clone()));
     let state_root = super::super::user_input_state_root(&store).unwrap();
-    assert!(rimz::agents::spending::user_input::load_in(state_root).is_empty());
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
-    assert_eq!(entries[0].entry, rimz::transcript::TranscriptKind::Message);
+    assert!(crate::agents::spending::user_input::load_in(state_root).is_empty());
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
+    assert_eq!(entries[0].entry, crate::transcript::TranscriptKind::Message);
     assert_eq!(entries[0].from.as_deref(), Some("@launcher"));
     feed_peer_hook(
         &store,
         "Stop",
         serde_json::json!({"last_assistant_message":"finished"}),
     );
-    let done = rimz::harness::run::load(store.paths(), &run.run_id).unwrap();
-    assert_eq!(done.status, rimz::store::run::RunStatus::Completed);
-    let response = rimz::harness::run::response_path(store.paths(), &done).unwrap();
+    let done = crate::harness::run::load(store.paths(), &run.run_id).unwrap();
+    assert_eq!(done.status, crate::store::run::RunStatus::Completed);
+    let response = crate::harness::run::response_path(store.paths(), &done).unwrap();
     let bytes = std::fs::read(&response).unwrap();
     feed_peer_hook(
         &store,
@@ -865,25 +857,28 @@ fn peer_launch_hook_claims_prompt_but_later_identical_human_turn_does_not() {
         "Stop",
         serde_json::json!({"last_assistant_message":"human answer"}),
     );
-    assert_eq!(rimz::harness::run::list(store.paths()).unwrap(), vec![done]);
+    assert_eq!(
+        crate::harness::run::list(store.paths()).unwrap(),
+        vec![done]
+    );
     assert_eq!(std::fs::read(response).unwrap(), bytes);
     assert_eq!(
-        rimz::agents::spending::user_input::load_in(state_root).len(),
+        crate::agents::spending::user_input::load_in(state_root).len(),
         1
     );
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     let human = entries
         .iter()
         .rev()
         .find(|entry| entry.text == "inspect the infra")
         .unwrap();
-    assert_eq!(human.entry, rimz::transcript::TranscriptKind::Prompt);
+    assert_eq!(human.entry, crate::transcript::TranscriptKind::Prompt);
     assert_eq!(human.from, None);
 }
 
 #[test]
 fn peer_hook_enrolls_launcher_delivery_and_fails_it_on_session_end() {
-    use rimz::store::message::{DeliveryGate, MessageRecord, MessageSender};
+    use crate::store::message::{DeliveryGate, MessageRecord, MessageSender};
     let (_dir, store) = store();
     let peer = peer_hook_fixture(&store);
     let message = MessageRecord::new(
@@ -893,7 +888,7 @@ fn peer_hook_enrolls_launcher_delivery_and_fails_it_on_session_end() {
         DeliveryGate::Done,
     )
     .with_sender(MessageSender::Agent {
-        kind: rimz::ids::AgentKind::new_unchecked("codex"),
+        kind: crate::ids::AgentKind::new_unchecked("codex"),
         agent_id: Some("launcher-id".into()),
         name: Some("launcher".into()),
         profile: None,
@@ -909,7 +904,7 @@ fn peer_hook_enrolls_launcher_delivery_and_fails_it_on_session_end() {
         "UserPromptSubmit",
         serde_json::json!({"prompt":"Type: AGENT_MESSAGE\nFrom: @launcher\nContent:\nnext task"}),
     );
-    let run = rimz::harness::run::open_peer_run(store.paths(), &peer)
+    let run = crate::harness::run::open_peer_run(store.paths(), &peer)
         .unwrap()
         .expect("launcher delivery enrolls a run");
     assert_eq!(
@@ -917,19 +912,19 @@ fn peer_hook_enrolls_launcher_delivery_and_fails_it_on_session_end() {
         vec![message.message_id]
     );
     assert_eq!(run.prompt, "next task");
-    assert_eq!(run.status, rimz::store::run::RunStatus::Running);
+    assert_eq!(run.status, crate::store::run::RunStatus::Running);
     feed_peer_hook(&store, "SessionEnd", serde_json::json!({}));
     assert_eq!(
-        rimz::harness::run::load(store.paths(), &run.run_id)
+        crate::harness::run::load(store.paths(), &run.run_id)
             .unwrap()
             .status,
-        rimz::store::run::RunStatus::Failed
+        crate::store::run::RunStatus::Failed
     );
 }
 
 fn sender_context_room(
     two_members: bool,
-    receiver_launch: rimz::agents::LaunchParams,
+    receiver_launch: crate::agents::LaunchParams,
 ) -> (tempfile::TempDir, Store) {
     let (dir, store) = store();
     append_launched_agent(
@@ -962,18 +957,20 @@ fn sender_context_room(
         let id = format!("unrelated-{index}");
         append_launched_agent(&store, "claude", &id, Some(&id), &id, Default::default());
     }
-    let audit = store.runtime_projection(rimz::RuntimeScope::Audit).unwrap();
+    let audit = store
+        .runtime_projection(crate::RuntimeScope::Audit)
+        .unwrap();
     for (index, row) in audit.agents.iter().enumerate() {
         let mut observation = AgentLifecycleObservation::new(
             Some(row.agent_id.clone()),
             LifecycleSignal::TurnStarted { turn_id: None },
         );
-        observation.pane_id = Some(rimz::ids::PaneId::from_parts(
-            rimz::ids::MuxName::Tmux,
+        observation.pane_id = Some(crate::ids::PaneId::from_parts(
+            crate::ids::MuxName::Tmux,
             format!("%{}", 4_000 + index),
         ));
         store
-            .append_event(&rimz::store::event::EventEnvelope::agent_lifecycle(
+            .append_event(&crate::store::event::EventEnvelope::agent_lifecycle(
                 store.paths().workspace_id.clone(),
                 "session",
                 row.kind.as_str(),
@@ -981,11 +978,11 @@ fn sender_context_room(
                 &observation,
             ))
             .unwrap();
-        rimz::store::agent_context::write(
+        crate::store::agent_context::write(
             store.runtime_paths(),
             row.kind.as_str(),
             row.agent_id.as_str(),
-            &rimz::agents::AgentContext::new(row.kind.as_str(), jiff::Timestamp::now()),
+            &crate::agents::AgentContext::new(row.kind.as_str(), jiff::Timestamp::now()),
             None,
             false,
         )
@@ -998,20 +995,20 @@ fn sender_context_room(
     (dir, store)
 }
 
-fn certify_sender_rest(store: &Store) -> rimz::ids::AgentSessionId {
-    let kind = rimz::ids::AgentKind::new_unchecked("codex");
+fn certify_sender_rest(store: &Store) -> crate::ids::AgentSessionId {
+    let kind = crate::ids::AgentKind::new_unchecked("codex");
     let raw = store.snapshot().unwrap();
     let winner =
-        rimz::address::launch_row(raw.agents.iter(), &kind, &"sender-launch".into()).unwrap();
+        crate::address::launch_row(raw.agents.iter(), &kind, &"sender-launch".into()).unwrap();
     let at = jiff::Timestamp::now() + std::time::Duration::from_secs(1);
-    let context = rimz::agents::AgentContext {
-        settle: Some(rimz::agents::TurnSettle::new(
+    let context = crate::agents::AgentContext {
+        settle: Some(crate::agents::TurnSettle::new(
             at,
-            rimz::agents::TurnSettleOutcome::Complete,
+            crate::agents::TurnSettleOutcome::Complete,
         )),
-        ..rimz::agents::AgentContext::new("codex", at)
+        ..crate::agents::AgentContext::new("codex", at)
     };
-    rimz::store::agent_context::write(
+    crate::store::agent_context::write(
         store.runtime_paths(),
         "codex",
         winner.agent_id.as_str(),
@@ -1022,7 +1019,7 @@ fn certify_sender_rest(store: &Store) -> rimz::ids::AgentSessionId {
     .unwrap();
     let full = store.snapshot_cached().unwrap();
     let resolved =
-        rimz::address::launch_row(full.agents.iter(), &kind, &"sender-launch".into()).unwrap();
+        crate::address::launch_row(full.agents.iter(), &kind, &"sender-launch".into()).unwrap();
     assert_ne!(
         resolved.agent_id, winner.agent_id,
         "the rest certificate must decide the occupant"
@@ -1031,7 +1028,7 @@ fn certify_sender_rest(store: &Store) -> rimz::ids::AgentSessionId {
 }
 
 fn record_agent_prompt_context(two_members: bool) {
-    use rimz::store::message::{DeliveryGate, MessageRecord, MessageSender};
+    use crate::store::message::{DeliveryGate, MessageRecord, MessageSender};
 
     let (_dir, store) = sender_context_room(two_members, Default::default());
     let expected_sender = if two_members {
@@ -1039,7 +1036,7 @@ fn record_agent_prompt_context(two_members: bool) {
     } else {
         "sender-old".into()
     };
-    let store = store.for_hook_ingress(rimz::ids::EventId::new(), jiff::Timestamp::now());
+    let store = store.for_hook_ingress(crate::ids::EventId::new(), jiff::Timestamp::now());
     let snapshot = store.snapshot_with_context(|_, _| false).unwrap();
     let receiver = snapshot
         .agents
@@ -1053,7 +1050,7 @@ fn record_agent_prompt_context(two_members: bool) {
         DeliveryGate::Done,
     )
     .with_sender(MessageSender::Agent {
-        kind: rimz::ids::AgentKind::new_unchecked("codex"),
+        kind: crate::ids::AgentKind::new_unchecked("codex"),
         agent_id: Some("sender-old".into()),
         name: Some("sender".to_owned()),
         profile: None,
@@ -1061,25 +1058,25 @@ fn record_agent_prompt_context(two_members: bool) {
         channel: None,
     });
     let mut started = recorded(LifecycleSignal::TurnStarted { turn_id: None });
-    started.observation.prompt = rimz::agents::SanitizedPrompt::new(Some(
+    started.observation.prompt = crate::agents::SanitizedPrompt::new(Some(
         "Type: AGENT_MESSAGE\nFrom: @sender\nContent:\nreview this",
     ));
-    let rows_before = rimz::testkit::rollup_rows_materialized();
-    let reads_before = rimz::testkit::sidecar_read_counts();
+    let rows_before = crate::testkit::rollup_rows_materialized();
+    let reads_before = crate::testkit::sidecar_read_counts();
     record_conversation(
         &workspace(),
         &store,
-        rimz::agents::definition_by_kind("claude").unwrap(),
+        crate::agents::definition_by_kind("claude").unwrap(),
         &started,
         conversation_input(None, &[], &[message]),
     )
     .unwrap();
-    let reads = rimz::testkit::sidecar_read_counts();
-    let rows = rimz::testkit::rollup_rows_materialized() - rows_before;
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let reads = crate::testkit::sidecar_read_counts();
+    let rows = crate::testkit::rollup_rows_materialized() - rows_before;
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].from.as_deref(), Some("@sender"));
-    assert_eq!(entries[0].origin(), rimz::transcript::EntryOrigin::Agent);
+    assert_eq!(entries[0].origin(), crate::transcript::EntryOrigin::Agent);
     let effort = effort_records(&store);
     assert_eq!(effort[0]["sender_session"], expected_sender.as_str());
     let members = if two_members { 2 } else { 1 };
@@ -1109,9 +1106,9 @@ fn agent_prompt_context_keeps_rest_certified_launch_occupant() {
 fn launcher_prompt_context_is_limited_to_parent_launch() {
     let (_dir, store) = sender_context_room(
         true,
-        rimz::agents::LaunchParams {
-            launched_by: Some(Box::new(rimz::agents::LaunchedBy {
-                kind: rimz::ids::AgentKind::new_unchecked("codex"),
+        crate::agents::LaunchParams {
+            launched_by: Some(Box::new(crate::agents::LaunchedBy {
+                kind: crate::ids::AgentKind::new_unchecked("codex"),
                 agent_id: "sender-launch".into(),
             })),
             launch_depth: Some(1),
@@ -1120,33 +1117,33 @@ fn launcher_prompt_context_is_limited_to_parent_launch() {
     );
     let expected_sender = certify_sender_rest(&store);
     let full = store.snapshot_cached().unwrap();
-    let parent = rimz::address::launch_row(
+    let parent = crate::address::launch_row(
         full.agents.iter(),
-        &rimz::ids::AgentKind::new_unchecked("codex"),
+        &crate::ids::AgentKind::new_unchecked("codex"),
         &"sender-launch".into(),
     )
     .unwrap();
     assert_eq!(parent.agent_id, expected_sender);
     let expected_from = format!("@{}", parent.name.as_deref().unwrap());
-    let store = store.for_hook_ingress(rimz::ids::EventId::new(), jiff::Timestamp::now());
+    let store = store.for_hook_ingress(crate::ids::EventId::new(), jiff::Timestamp::now());
     store.snapshot_with_context(|_, _| false).unwrap();
-    let mut run = rimz::store::run::RunRecord::new(
+    let mut run = crate::store::run::RunRecord::new(
         workspace().workspace_id,
-        rimz::ids::AgentKind::new_unchecked("claude"),
-        rimz::agents::PermissionMode::Auto,
+        crate::ids::AgentKind::new_unchecked("claude"),
+        crate::agents::PermissionMode::Auto,
         "launch work".to_owned(),
         workspace().worktree_root,
     );
     run.subagent = true;
-    rimz::harness::run::create(store.paths(), &run).unwrap();
+    crate::harness::run::create(store.paths(), &run).unwrap();
     let mut started = recorded(LifecycleSignal::TurnStarted { turn_id: None });
-    started.observation.prompt = rimz::agents::SanitizedPrompt::new(Some(&run.prompt));
-    let rows_before = rimz::testkit::rollup_rows_materialized();
-    let reads_before = rimz::testkit::sidecar_read_counts();
+    started.observation.prompt = crate::agents::SanitizedPrompt::new(Some(&run.prompt));
+    let rows_before = crate::testkit::rollup_rows_materialized();
+    let reads_before = crate::testkit::sidecar_read_counts();
     record_conversation(
         &workspace(),
         &store,
-        rimz::agents::definition_by_kind("claude").unwrap(),
+        crate::agents::definition_by_kind("claude").unwrap(),
         &started,
         TestConversationInput {
             run_id: Some(&run.run_id),
@@ -1154,12 +1151,12 @@ fn launcher_prompt_context_is_limited_to_parent_launch() {
         },
     )
     .unwrap();
-    let reads = rimz::testkit::sidecar_read_counts();
-    let rows = rimz::testkit::rollup_rows_materialized() - rows_before;
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let reads = crate::testkit::sidecar_read_counts();
+    let rows = crate::testkit::rollup_rows_materialized() - rows_before;
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].from.as_deref(), Some(expected_from.as_str()));
-    assert_eq!(entries[0].origin(), rimz::transcript::EntryOrigin::Agent);
+    assert_eq!(entries[0].origin(), crate::transcript::EntryOrigin::Agent);
     assert_eq!(
         effort_records(&store)[0]["sender_session"],
         expected_sender.as_str()
@@ -1182,22 +1179,22 @@ fn run_briefs_keep_loop_human_and_unresolved_parent_origins() {
     ] {
         let (_dir, store) = store();
         let workspace = workspace();
-        let mut run = rimz::store::run::RunRecord::new(
+        let mut run = crate::store::run::RunRecord::new(
             workspace.workspace_id.clone(),
-            rimz::ids::AgentKind::new_unchecked("claude"),
-            rimz::agents::PermissionMode::Auto,
+            crate::ids::AgentKind::new_unchecked("claude"),
+            crate::agents::PermissionMode::Auto,
             "inspect the infra".to_owned(),
             workspace.worktree_root.clone(),
         );
         run.subagent = subagent;
         run.loop_task = loop_task.map(ToOwned::to_owned);
-        rimz::harness::run::create(store.paths(), &run).unwrap();
+        crate::harness::run::create(store.paths(), &run).unwrap();
         let mut started = recorded(LifecycleSignal::TurnStarted { turn_id: None });
-        started.observation.prompt = rimz::agents::SanitizedPrompt::new(Some(&run.prompt));
+        started.observation.prompt = crate::agents::SanitizedPrompt::new(Some(&run.prompt));
         record_conversation(
             &workspace,
             &store,
-            rimz::agents::definition_by_kind("claude").unwrap(),
+            crate::agents::definition_by_kind("claude").unwrap(),
             &started,
             TestConversationInput {
                 run_id: Some(&run.run_id),
@@ -1205,26 +1202,26 @@ fn run_briefs_keep_loop_human_and_unresolved_parent_origins() {
             },
         )
         .unwrap();
-        let entries = rimz::transcript::read_all(store.paths()).unwrap();
+        let entries = crate::transcript::read_all(store.paths()).unwrap();
         assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].entry, rimz::transcript::TranscriptKind::Prompt);
+        assert_eq!(entries[0].entry, crate::transcript::TranscriptKind::Prompt);
         assert_eq!(entries[0].from.as_deref(), expected_from);
         assert_eq!(entries[0].text, run.prompt);
         if expected_from.is_some() {
-            let mut ask = rimz::transcript::TranscriptEntry::new(
+            let mut ask = crate::transcript::TranscriptEntry::new(
                 jiff::Timestamp::now(),
                 run.kind.clone(),
-                rimz::ids::AgentSessionId::from("sess-1"),
-                rimz::transcript::TranscriptKind::Ask,
+                crate::ids::AgentSessionId::from("sess-1"),
+                crate::transcript::TranscriptKind::Ask,
                 String::new(),
             );
-            ask.id = Some(rimz::ids::AskId::parse("ask_0123456789abcdef").unwrap());
-            rimz::transcript::append(store.paths(), &ask).unwrap();
+            ask.id = Some(crate::ids::AskId::parse("ask_0123456789abcdef").unwrap());
+            crate::transcript::append(store.paths(), &ask).unwrap();
             started.receipt.waiting_cleared = true;
             record_conversation(
                 &workspace,
                 &store,
-                rimz::agents::definition_by_kind("claude").unwrap(),
+                crate::agents::definition_by_kind("claude").unwrap(),
                 &started,
                 TestConversationInput {
                     run_id: Some(&run.run_id),
@@ -1232,9 +1229,9 @@ fn run_briefs_keep_loop_human_and_unresolved_parent_origins() {
                 },
             )
             .unwrap();
-            let entries = rimz::transcript::read_all(store.paths()).unwrap();
+            let entries = crate::transcript::read_all(store.paths()).unwrap();
             assert_eq!(entries.len(), 3);
-            assert_eq!(entries[2].entry, rimz::transcript::TranscriptKind::Prompt);
+            assert_eq!(entries[2].entry, crate::transcript::TranscriptKind::Prompt);
             assert_eq!(entries[2].from.as_deref(), expected_from);
             assert!(has_open_native_ask(&store, "claude", "sess-1"));
         }
@@ -1245,24 +1242,24 @@ fn run_briefs_keep_loop_human_and_unresolved_parent_origins() {
 fn agent_message_does_not_answer_open_ask() {
     let (_dir, store) = store();
     let workspace = workspace();
-    let agent = rimz::testkit::agent_state("claude", "sess-1", recent_at());
-    let mut ask = rimz::transcript::TranscriptEntry::new(
+    let agent = crate::testkit::agent_state("claude", "sess-1", recent_at());
+    let mut ask = crate::transcript::TranscriptEntry::new(
         recent_at(),
-        rimz::ids::AgentKind::new_unchecked("claude"),
-        rimz::ids::AgentSessionId::from("sess-1"),
-        rimz::transcript::TranscriptKind::Ask,
+        crate::ids::AgentKind::new_unchecked("claude"),
+        crate::ids::AgentSessionId::from("sess-1"),
+        crate::transcript::TranscriptKind::Ask,
         String::new(),
     );
-    ask.id = Some(rimz::ids::AskId::parse("ask_0123456789abcdef").unwrap());
-    rimz::transcript::append(store.paths(), &ask).unwrap();
-    let message = rimz::store::message::MessageRecord::new(
+    ask.id = Some(crate::ids::AskId::parse("ask_0123456789abcdef").unwrap());
+    crate::transcript::append(store.paths(), &ask).unwrap();
+    let message = crate::store::message::MessageRecord::new(
         workspace.workspace_id.clone(),
         &agent,
         "new context".to_owned(),
-        rimz::store::message::DeliveryGate::Done,
+        crate::store::message::DeliveryGate::Done,
     )
-    .with_sender(rimz::store::message::MessageSender::Agent {
-        kind: rimz::ids::AgentKind::new_unchecked("codex"),
+    .with_sender(crate::store::message::MessageSender::Agent {
+        kind: crate::ids::AgentKind::new_unchecked("codex"),
         agent_id: None,
         name: Some("planner".into()),
         profile: None,
@@ -1271,26 +1268,26 @@ fn agent_message_does_not_answer_open_ask() {
     });
     let mut started = recorded(LifecycleSignal::TurnStarted { turn_id: None });
     started.receipt.waiting_cleared = true;
-    started.observation.prompt = rimz::agents::SanitizedPrompt::new(Some(
+    started.observation.prompt = crate::agents::SanitizedPrompt::new(Some(
         "Type: AGENT_MESSAGE\nFrom: @planner\nContent:\nnew context",
     ));
 
     record_conversation(
         &workspace,
         &store,
-        rimz::agents::definition_by_kind("claude").unwrap(),
+        crate::agents::definition_by_kind("claude").unwrap(),
         &started,
         conversation_input(None, &[], std::slice::from_ref(&message)),
     )
     .unwrap();
 
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     assert_eq!(entries.len(), 2);
-    assert_eq!(entries[1].entry, rimz::transcript::TranscriptKind::Message);
+    assert_eq!(entries[1].entry, crate::transcript::TranscriptKind::Message);
     assert!(has_open_native_ask(&store, "claude", "sess-1"));
 
-    use rimz::store::message::PromptSection;
-    use rimz::transcript::SectionOrigin;
+    use crate::store::message::PromptSection;
+    use crate::transcript::SectionOrigin;
     let sections = [
         PromptSection {
             text: "attributed".into(),
@@ -1321,7 +1318,7 @@ fn agent_message_does_not_answer_open_ask() {
     super::record_conversation(
         &workspace,
         &store,
-        rimz::agents::definition_by_kind("claude").unwrap(),
+        crate::agents::definition_by_kind("claude").unwrap(),
         &started,
         ConversationInput {
             assistant_message: None,
@@ -1332,8 +1329,8 @@ fn agent_message_does_not_answer_open_ask() {
         },
     )
     .unwrap();
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
-    use rimz::transcript::TranscriptKind;
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
+    use crate::transcript::TranscriptKind;
     assert_eq!(
         entries[2..]
             .iter()
@@ -1357,31 +1354,31 @@ fn agent_message_does_not_answer_open_ask() {
 fn prompt_without_waiting_transition_does_not_answer_stale_ask() {
     let (_dir, store) = store();
     let workspace = workspace();
-    let mut ask = rimz::transcript::TranscriptEntry::new(
+    let mut ask = crate::transcript::TranscriptEntry::new(
         recent_at(),
-        rimz::ids::AgentKind::new_unchecked("claude"),
-        rimz::ids::AgentSessionId::from("sess-1"),
-        rimz::transcript::TranscriptKind::Ask,
+        crate::ids::AgentKind::new_unchecked("claude"),
+        crate::ids::AgentSessionId::from("sess-1"),
+        crate::transcript::TranscriptKind::Ask,
         String::new(),
     );
-    ask.id = Some(rimz::ids::AskId::parse("ask_0123456789abcdef").unwrap());
-    rimz::transcript::append(store.paths(), &ask).unwrap();
+    ask.id = Some(crate::ids::AskId::parse("ask_0123456789abcdef").unwrap());
+    crate::transcript::append(store.paths(), &ask).unwrap();
     let mut started = recorded(LifecycleSignal::TurnStarted { turn_id: None });
-    started.observation.prompt = rimz::agents::SanitizedPrompt::new(Some("new task"));
+    started.observation.prompt = crate::agents::SanitizedPrompt::new(Some("new task"));
 
     record_conversation(
         &workspace,
         &store,
-        rimz::agents::definition_by_kind("claude").unwrap(),
+        crate::agents::definition_by_kind("claude").unwrap(),
         &started,
         conversation_input(None, &[], &[]),
     )
     .unwrap();
 
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     assert_eq!(
         entries.last().unwrap().entry,
-        rimz::transcript::TranscriptKind::Prompt
+        crate::transcript::TranscriptKind::Prompt
     );
     assert!(has_open_native_ask(&store, "claude", "sess-1"));
 }
@@ -1390,31 +1387,31 @@ fn prompt_without_waiting_transition_does_not_answer_stale_ask() {
 fn idless_ask_does_not_capture_prompt() {
     let (_dir, store) = store();
     let workspace = workspace();
-    let ask = rimz::transcript::TranscriptEntry::new(
+    let ask = crate::transcript::TranscriptEntry::new(
         recent_at(),
-        rimz::ids::AgentKind::new_unchecked("claude"),
-        rimz::ids::AgentSessionId::from("sess-1"),
-        rimz::transcript::TranscriptKind::Ask,
+        crate::ids::AgentKind::new_unchecked("claude"),
+        crate::ids::AgentSessionId::from("sess-1"),
+        crate::transcript::TranscriptKind::Ask,
         String::new(),
     );
-    rimz::transcript::append(store.paths(), &ask).unwrap();
+    crate::transcript::append(store.paths(), &ask).unwrap();
     let mut started = recorded(LifecycleSignal::TurnStarted { turn_id: None });
     started.receipt.waiting_cleared = true;
-    started.observation.prompt = rimz::agents::SanitizedPrompt::new(Some("new task"));
+    started.observation.prompt = crate::agents::SanitizedPrompt::new(Some("new task"));
 
     record_conversation(
         &workspace,
         &store,
-        rimz::agents::definition_by_kind("claude").unwrap(),
+        crate::agents::definition_by_kind("claude").unwrap(),
         &started,
         conversation_input(None, &[], &[]),
     )
     .unwrap();
 
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     assert_eq!(
         entries.last().unwrap().entry,
-        rimz::transcript::TranscriptKind::Prompt
+        crate::transcript::TranscriptKind::Prompt
     );
     assert!(has_open_native_ask(&store, "claude", "sess-1"));
 }
@@ -1423,37 +1420,37 @@ fn idless_ask_does_not_capture_prompt() {
 fn prompt_after_answered_ask_starts_a_new_turn() {
     let (_dir, store) = store();
     let workspace = workspace();
-    let ask_id = rimz::ids::AskId::parse("ask_0123456789abcdef").unwrap();
-    let mut ask = rimz::transcript::TranscriptEntry::new(
+    let ask_id = crate::ids::AskId::parse("ask_0123456789abcdef").unwrap();
+    let mut ask = crate::transcript::TranscriptEntry::new(
         recent_at(),
-        rimz::ids::AgentKind::new_unchecked("claude"),
-        rimz::ids::AgentSessionId::from("sess-1"),
-        rimz::transcript::TranscriptKind::Ask,
+        crate::ids::AgentKind::new_unchecked("claude"),
+        crate::ids::AgentSessionId::from("sess-1"),
+        crate::transcript::TranscriptKind::Ask,
         String::new(),
     );
     ask.id = Some(ask_id.clone());
     let mut answer = ask.clone();
     answer.at += jiff::SignedDuration::from_secs(1);
-    answer.entry = rimz::transcript::TranscriptKind::Answer;
-    rimz::transcript::append(store.paths(), &ask).unwrap();
-    rimz::transcript::append(store.paths(), &answer).unwrap();
+    answer.entry = crate::transcript::TranscriptKind::Answer;
+    crate::transcript::append(store.paths(), &ask).unwrap();
+    crate::transcript::append(store.paths(), &answer).unwrap();
     let mut started = recorded(LifecycleSignal::TurnStarted { turn_id: None });
     started.receipt.waiting_cleared = true;
-    started.observation.prompt = rimz::agents::SanitizedPrompt::new(Some("next task"));
+    started.observation.prompt = crate::agents::SanitizedPrompt::new(Some("next task"));
 
     record_conversation(
         &workspace,
         &store,
-        rimz::agents::definition_by_kind("claude").unwrap(),
+        crate::agents::definition_by_kind("claude").unwrap(),
         &started,
         conversation_input(None, &[], &[]),
     )
     .unwrap();
 
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     assert_eq!(
         entries.last().unwrap().entry,
-        rimz::transcript::TranscriptKind::Prompt
+        crate::transcript::TranscriptKind::Prompt
     );
     assert_eq!(entries.last().unwrap().text, "next task");
 }
@@ -1461,53 +1458,53 @@ fn prompt_after_answered_ask_starts_a_new_turn() {
 #[test]
 fn duplicate_answer_race_preserves_prompt() {
     let (_dir, store) = store();
-    let ask_id = rimz::ids::AskId::parse("ask_0123456789abcdef").unwrap();
-    let prompt = rimz::transcript::TranscriptEntry::new(
+    let ask_id = crate::ids::AskId::parse("ask_0123456789abcdef").unwrap();
+    let prompt = crate::transcript::TranscriptEntry::new(
         recent_at(),
-        rimz::ids::AgentKind::new_unchecked("claude"),
-        rimz::ids::AgentSessionId::from("sess-1"),
-        rimz::transcript::TranscriptKind::Prompt,
+        crate::ids::AgentKind::new_unchecked("claude"),
+        crate::ids::AgentSessionId::from("sess-1"),
+        crate::transcript::TranscriptKind::Prompt,
         "next task".to_owned(),
     );
     let mut answer = prompt.clone();
-    answer.entry = rimz::transcript::TranscriptKind::Answer;
+    answer.entry = crate::transcript::TranscriptKind::Answer;
     answer.id = Some(ask_id);
     let mut existing_answer = answer.clone();
     existing_answer.at += jiff::SignedDuration::from_secs(1);
-    rimz::transcript::append(store.paths(), &existing_answer).unwrap();
+    crate::transcript::append(store.paths(), &existing_answer).unwrap();
 
     append_turn_entry(store.paths(), &answer, Some(&prompt)).unwrap();
 
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0].entry, rimz::transcript::TranscriptKind::Prompt);
-    assert_eq!(entries[1].entry, rimz::transcript::TranscriptKind::Answer);
+    assert_eq!(entries[0].entry, crate::transcript::TranscriptKind::Prompt);
+    assert_eq!(entries[1].entry, crate::transcript::TranscriptKind::Answer);
 }
 
 #[test]
 fn replay_keeps_a_prompt_that_answered_a_native_ask() {
     let (_dir, store) = store();
     let workspace = workspace();
-    let agent = rimz::agents::definition_by_kind("claude").unwrap();
-    let mut ask = rimz::transcript::TranscriptEntry::new(
+    let agent = crate::agents::definition_by_kind("claude").unwrap();
+    let mut ask = crate::transcript::TranscriptEntry::new(
         recent_at(),
         agent.spec().kind_id(),
         "sess-1".into(),
-        rimz::transcript::TranscriptKind::Ask,
+        crate::transcript::TranscriptKind::Ask,
         String::new(),
     );
-    ask.id = Some(rimz::ids::AskId::parse("ask_0123456789abcdef").unwrap());
-    rimz::transcript::append(store.paths(), &ask).unwrap();
+    ask.id = Some(crate::ids::AskId::parse("ask_0123456789abcdef").unwrap());
+    crate::transcript::append(store.paths(), &ask).unwrap();
     let mut started = recorded(LifecycleSignal::TurnStarted { turn_id: None });
     started.receipt.waiting_cleared = true;
-    started.observation.prompt = rimz::agents::SanitizedPrompt::new(Some("safe"));
+    started.observation.prompt = crate::agents::SanitizedPrompt::new(Some("safe"));
     let frame = conversation_frame(&workspace);
     let scoped = store.for_hook_ingress(frame.event_id.clone(), frame.ts);
     for attempt in [
-        rimz::harness::hook_drain::FrameAttempt::First,
-        rimz::harness::hook_drain::FrameAttempt::Replay,
+        crate::hook_drain::FrameAttempt::First,
+        crate::hook_drain::FrameAttempt::Replay,
     ] {
-        rimz::harness::hook_drain::with_frame_env(&frame, attempt, || {
+        crate::hook_drain::with_frame_env(&frame, attempt, || {
             record_conversation(
                 &workspace,
                 &scoped,
@@ -1518,27 +1515,27 @@ fn replay_keeps_a_prompt_that_answered_a_native_ask() {
         })
         .unwrap();
     }
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     assert_eq!(
         entries.len(),
         2,
         "replay must not turn the answer into a prompt"
     );
-    assert_eq!(entries[1].entry, rimz::transcript::TranscriptKind::Answer);
+    assert_eq!(entries[1].entry, crate::transcript::TranscriptKind::Answer);
     assert_eq!(entries[1].ingress.as_ref(), Some(&frame.event_id));
 }
 
 #[test]
 fn replay_finishes_a_partially_recorded_prompt_batch() {
-    use rimz::store::message::PromptSection;
-    use rimz::transcript::{SectionOrigin, TranscriptKind};
+    use crate::store::message::PromptSection;
+    use crate::transcript::{SectionOrigin, TranscriptKind};
 
     let (_dir, store) = store();
     let workspace = workspace();
-    let agent = rimz::agents::definition_by_kind("claude").unwrap();
+    let agent = crate::agents::definition_by_kind("claude").unwrap();
     let frame = conversation_frame(&workspace);
     let scoped = store.for_hook_ingress(frame.event_id.clone(), frame.ts);
-    let mut first = rimz::transcript::TranscriptEntry::new(
+    let mut first = crate::transcript::TranscriptEntry::new(
         frame.ts,
         agent.spec().kind_id(),
         "sess-1".into(),
@@ -1546,35 +1543,31 @@ fn replay_finishes_a_partially_recorded_prompt_batch() {
         "first".into(),
     );
     first.ingress = Some(frame.event_id.clone());
-    rimz::transcript::append(store.paths(), &first).unwrap();
+    crate::transcript::append(store.paths(), &first).unwrap();
     let sections = ["first", "second"].map(|text| PromptSection {
         text: text.into(),
         origin: SectionOrigin::Human,
         record: None,
     });
     for _ in 0..2 {
-        rimz::harness::hook_drain::with_frame_env(
-            &frame,
-            rimz::harness::hook_drain::FrameAttempt::Replay,
-            || {
-                super::record_conversation(
-                    &workspace,
-                    &scoped,
-                    agent,
-                    &recorded(LifecycleSignal::TurnStarted { turn_id: None }),
-                    ConversationInput {
-                        assistant_message: None,
-                        questions: &[],
-                        sections: &sections,
-                        run_id: None,
-                        mid_turn: false,
-                    },
-                )
-            },
-        )
+        crate::hook_drain::with_frame_env(&frame, crate::hook_drain::FrameAttempt::Replay, || {
+            super::record_conversation(
+                &workspace,
+                &scoped,
+                agent,
+                &recorded(LifecycleSignal::TurnStarted { turn_id: None }),
+                ConversationInput {
+                    assistant_message: None,
+                    questions: &[],
+                    sections: &sections,
+                    run_id: None,
+                    mid_turn: false,
+                },
+            )
+        })
         .unwrap();
     }
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     assert_eq!(
         entries.len(),
         2,
@@ -1596,13 +1589,13 @@ fn replay_finishes_a_partially_recorded_prompt_batch() {
 
 #[test]
 fn effort_counts_only_appended_human_prompts_and_agent_messages() {
-    use rimz::agents::{AgentContext, AgentStatus, AgentTurnError, TurnErrorClass};
-    use rimz::store::message::{DeliveryGate, MessageRecord, MessageSender, PromptSection};
-    use rimz::transcript::{SectionOrigin, TranscriptKind};
+    use crate::agents::{AgentContext, AgentStatus, AgentTurnError, TurnErrorClass};
+    use crate::store::message::{DeliveryGate, MessageRecord, MessageSender, PromptSection};
+    use crate::transcript::{SectionOrigin, TranscriptKind};
 
     let (_dir, store) = store();
     let workspace = workspace();
-    let agent = rimz::agents::definition_by_kind("claude").unwrap();
+    let agent = crate::agents::definition_by_kind("claude").unwrap();
     append_launched_agent(
         &store,
         "codex",
@@ -1625,12 +1618,12 @@ fn effort_counts_only_appended_human_prompts_and_agent_messages() {
     shadowed.last_activity = now - std::time::Duration::from_secs(1);
     shadowed.turn_started_at = Some(now - std::time::Duration::from_secs(1));
     rows.push(shadowed);
-    rimz::disk::atomic::write_temp_then_rename_cache(
+    crate::disk::atomic::write_temp_then_rename_cache(
         &store.paths().latest_snapshot().unwrap(),
         &snapshot,
     )
     .unwrap();
-    rimz::store::agent_context::write(
+    crate::store::agent_context::write(
         store.runtime_paths(),
         "codex",
         "a-shadowed-peer",
@@ -1649,7 +1642,7 @@ fn effort_counts_only_appended_human_prompts_and_agent_messages() {
         false,
     )
     .unwrap();
-    let receiver = rimz::testkit::agent_state("claude", "sess-1", recent_at());
+    let receiver = crate::testkit::agent_state("claude", "sess-1", recent_at());
     let message = MessageRecord::new(
         workspace.workspace_id.clone(),
         &receiver,
@@ -1658,14 +1651,14 @@ fn effort_counts_only_appended_human_prompts_and_agent_messages() {
     )
     .with_sender(MessageSender::Agent {
         agent_id: Some("sender-launch".into()),
-        kind: rimz::ids::AgentKind::new_unchecked("codex"),
+        kind: crate::ids::AgentKind::new_unchecked("codex"),
         name: Some("sender".into()),
         profile: None,
         role: None,
         channel: None,
     });
-    let ask_id = rimz::ids::AskId::parse("ask_0123456789abcdef").unwrap();
-    let mut ask = rimz::transcript::TranscriptEntry::new(
+    let ask_id = crate::ids::AskId::parse("ask_0123456789abcdef").unwrap();
+    let mut ask = crate::transcript::TranscriptEntry::new(
         recent_at(),
         agent.spec().kind_id(),
         "sess-1".into(),
@@ -1673,7 +1666,7 @@ fn effort_counts_only_appended_human_prompts_and_agent_messages() {
         String::new(),
     );
     ask.id = Some(ask_id);
-    rimz::transcript::append(store.paths(), &ask).unwrap();
+    crate::transcript::append(store.paths(), &ask).unwrap();
     let sections = [
         (SectionOrigin::Human, None),
         (SectionOrigin::Agent("@sender".into()), Some(&message)),
@@ -1715,7 +1708,7 @@ fn effort_counts_only_appended_human_prompts_and_agent_messages() {
     assert_eq!(effort[0]["event"], "from_agent");
     assert_eq!(effort[0]["sender_kind"], "codex");
     assert_eq!(effort[0]["sender_session"], "native-sender");
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     assert!(entries.iter().any(
         |entry| entry.message_id.as_ref() == Some(&message.message_id)
             && entry.from.as_deref() == Some("@sender")
@@ -1730,65 +1723,61 @@ fn effort_counts_only_appended_human_prompts_and_agent_messages() {
 fn replay_does_not_count_a_queued_answer_as_a_prompt_entry() {
     let (_dir, store) = store();
     let workspace = workspace();
-    let agent = rimz::agents::definition_by_kind("claude").unwrap();
+    let agent = crate::agents::definition_by_kind("claude").unwrap();
     let frame = conversation_frame(&workspace);
     let scoped = store.for_hook_ingress(frame.event_id.clone(), frame.ts);
     let mut started = recorded(LifecycleSignal::TurnStarted { turn_id: None });
-    started.observation.prompt = rimz::agents::SanitizedPrompt::new(Some("new task"));
-    started.observation.ask_queue = Some(rimz::agents::AskQueueEdit {
-        answered: vec![rimz::agents::AnsweredQuestion {
-            ask_id: Some(rimz::ids::AskId::parse("ask_0123456789abcdef").unwrap()),
+    started.observation.prompt = crate::agents::SanitizedPrompt::new(Some("new task"));
+    started.observation.ask_queue = Some(crate::agents::AskQueueEdit {
+        answered: vec![crate::agents::AnsweredQuestion {
+            ask_id: Some(crate::ids::AskId::parse("ask_0123456789abcdef").unwrap()),
             native_key: "queued-question".into(),
             answer: "safe".into(),
         }],
         ..Default::default()
     });
     for _ in 0..2 {
-        rimz::harness::hook_drain::with_frame_env(
-            &frame,
-            rimz::harness::hook_drain::FrameAttempt::Replay,
-            || {
-                record_conversation(
-                    &workspace,
-                    &scoped,
-                    agent,
-                    &started,
-                    conversation_input(None, &[], &[]),
-                )
-            },
-        )
+        crate::hook_drain::with_frame_env(&frame, crate::hook_drain::FrameAttempt::Replay, || {
+            record_conversation(
+                &workspace,
+                &scoped,
+                agent,
+                &started,
+                conversation_input(None, &[], &[]),
+            )
+        })
         .unwrap();
     }
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     assert_eq!(
         entries.len(),
         2,
         "the queued answer must not consume the prompt"
     );
-    assert_eq!(entries[0].entry, rimz::transcript::TranscriptKind::Answer);
-    assert_eq!(entries[1].entry, rimz::transcript::TranscriptKind::Prompt);
+    assert_eq!(entries[0].entry, crate::transcript::TranscriptKind::Answer);
+    assert_eq!(entries[1].entry, crate::transcript::TranscriptKind::Prompt);
     assert_eq!(entries[1].text, "new task");
     assert_eq!(entries[1].ingress.as_ref(), Some(&frame.event_id));
 }
 
 #[test]
 fn replay_does_not_count_a_queued_ask_as_the_blocking_ask() {
-    use rimz::transcript::{AskQuestion, TranscriptKind};
+    use crate::transcript::{AskQuestion, TranscriptKind};
 
     let (_dir, store) = store();
     let workspace = workspace();
-    let agent = rimz::agents::definition_by_kind("claude").unwrap();
+    let agent = crate::agents::definition_by_kind("claude").unwrap();
     let frame = conversation_frame(&workspace);
     let scoped = store.for_hook_ingress(frame.event_id.clone(), frame.ts);
-    let queued_id = rimz::ids::AskId::parse("ask_0123456789abcdef").unwrap();
-    let blocking_id = rimz::ids::AskId::parse("ask_fedcba9876543210").unwrap();
+    let queued_id = crate::ids::AskId::parse("ask_0123456789abcdef").unwrap();
+    let blocking_id = crate::ids::AskId::parse("ask_fedcba9876543210").unwrap();
     let question = AskQuestion {
         question: "Choose?".into(),
         options: vec![],
         multi_select: false,
         has_option_previews: false,
     };
-    let mut queued = rimz::transcript::TranscriptEntry::new(
+    let mut queued = crate::transcript::TranscriptEntry::new(
         frame.ts,
         agent.spec().kind_id(),
         "sess-1".into(),
@@ -1798,17 +1787,17 @@ fn replay_does_not_count_a_queued_ask_as_the_blocking_ask() {
     queued.id = Some(queued_id.clone());
     queued.ingress = Some(frame.event_id.clone());
     queued.questions = vec![question.clone()];
-    rimz::transcript::append(store.paths(), &queued).unwrap();
+    crate::transcript::append(store.paths(), &queued).unwrap();
     let mut waiting = recorded(LifecycleSignal::AwaitingInput {
         extra_questions: 0,
-        kind: rimz::agents::AskKind::Question,
+        kind: crate::agents::AskKind::Question,
         ask_id: Some(blocking_id.clone()),
         detail: None,
         native_key: None,
         granted_mode: None,
     });
-    waiting.observation.ask_queue = Some(rimz::agents::AskQueueEdit {
-        queued: vec![rimz::agents::QueuedQuestion {
+    waiting.observation.ask_queue = Some(crate::agents::AskQueueEdit {
+        queued: vec![crate::agents::QueuedQuestion {
             ask_id: Some(queued_id),
             native_key: "queued-question".into(),
             detail: String::new(),
@@ -1817,22 +1806,18 @@ fn replay_does_not_count_a_queued_ask_as_the_blocking_ask() {
         ..Default::default()
     });
     for _ in 0..2 {
-        rimz::harness::hook_drain::with_frame_env(
-            &frame,
-            rimz::harness::hook_drain::FrameAttempt::Replay,
-            || {
-                record_conversation(
-                    &workspace,
-                    &scoped,
-                    agent,
-                    &waiting,
-                    conversation_input(None, std::slice::from_ref(&question), &[]),
-                )
-            },
-        )
+        crate::hook_drain::with_frame_env(&frame, crate::hook_drain::FrameAttempt::Replay, || {
+            record_conversation(
+                &workspace,
+                &scoped,
+                agent,
+                &waiting,
+                conversation_input(None, std::slice::from_ref(&question), &[]),
+            )
+        })
         .unwrap();
     }
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     assert_eq!(
         entries.len(),
         2,
@@ -1847,41 +1832,41 @@ fn replay_does_not_count_a_queued_ask_as_the_blocking_ask() {
 fn unheadered_system_batch_keeps_each_confirmed_message_causal() {
     let (_dir, store) = store();
     let workspace = workspace();
-    let agent = rimz::testkit::agent_state("claude", "sess-1", recent_at());
-    let first = rimz::store::message::MessageRecord::new(
+    let agent = crate::testkit::agent_state("claude", "sess-1", recent_at());
+    let first = crate::store::message::MessageRecord::new(
         workspace.workspace_id.clone(),
         &agent,
         "\nfirst\n".to_owned(),
-        rimz::store::message::DeliveryGate::Done,
+        crate::store::message::DeliveryGate::Done,
     )
-    .with_sender(rimz::store::message::MessageSender::System);
-    let second = rimz::store::message::MessageRecord::new(
+    .with_sender(crate::store::message::MessageSender::System);
+    let second = crate::store::message::MessageRecord::new(
         workspace.workspace_id.clone(),
         &agent,
         "\nsecond\n".to_owned(),
-        rimz::store::message::DeliveryGate::Done,
+        crate::store::message::DeliveryGate::Done,
     )
-    .with_sender(rimz::store::message::MessageSender::System);
+    .with_sender(crate::store::message::MessageSender::System);
     let mut started = recorded(LifecycleSignal::TurnStarted { turn_id: None });
-    started.observation.prompt = rimz::agents::SanitizedPrompt::new(Some("first\n\n\n\nsecond"));
+    started.observation.prompt = crate::agents::SanitizedPrompt::new(Some("first\n\n\n\nsecond"));
 
     record_conversation(
         &workspace,
         &store,
-        rimz::agents::definition_by_kind("claude").unwrap(),
+        crate::agents::definition_by_kind("claude").unwrap(),
         &started,
         conversation_input(None, &[], &[first.clone(), second.clone()]),
     )
     .unwrap();
 
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].message_id.as_ref(), Some(&first.message_id));
     assert_eq!(entries[1].message_id.as_ref(), Some(&second.message_id));
     assert_eq!(entries[0].from.as_deref(), Some("rimz"));
     assert_eq!(entries[1].from.as_deref(), Some("rimz"));
     assert_eq!(
-        rimz::store::agent_context::read_one(store.runtime_paths(), "claude", "sess-1")
+        crate::store::agent_context::read_one(store.runtime_paths(), "claude", "sess-1")
             .unwrap()
             .context
             .turn_opened_by,
@@ -1891,14 +1876,14 @@ fn unheadered_system_batch_keeps_each_confirmed_message_causal() {
 
 #[test]
 fn in_flight_turn_openers_keep_origin_causality_and_spend() {
-    use rimz::store::message::{
+    use crate::store::message::{
         DeliveryGate, MessageBody, MessageRecord, MessageSender, MessageStatus,
         classify_submitted_prompt,
     };
-    use rimz::transcript::TranscriptKind;
+    use crate::transcript::TranscriptKind;
     let agent_sender = MessageSender::Agent {
         agent_id: None,
-        kind: rimz::ids::AgentKind::new_unchecked("codex"),
+        kind: crate::ids::AgentKind::new_unchecked("codex"),
         name: None,
         profile: None,
         role: Some("coder".to_owned()),
@@ -1936,8 +1921,8 @@ fn in_flight_turn_openers_keep_origin_causality_and_spend() {
     ] {
         let (dir, store) = store();
         let workspace = workspace();
-        let agent = rimz::agents::definition_by_kind("claude").unwrap();
-        let state = rimz::testkit::agent_state("claude", "sess-1", recent_at());
+        let agent = crate::agents::definition_by_kind("claude").unwrap();
+        let state = crate::testkit::agent_state("claude", "sess-1", recent_at());
         let mut message = MessageRecord::new(
             workspace.workspace_id.clone(),
             &state,
@@ -1949,7 +1934,7 @@ fn in_flight_turn_openers_keep_origin_causality_and_spend() {
         message.status = MessageStatus::Sent;
         store.queue_message(&message, "session").unwrap();
         let mut started = recorded(LifecycleSignal::TurnStarted { turn_id: None });
-        started.observation.prompt = rimz::agents::SanitizedPrompt::new(Some("/compact"));
+        started.observation.prompt = crate::agents::SanitizedPrompt::new(Some("/compact"));
         let in_flight = in_flight_messages_for_lifecycle(&store, agent, &started);
         assert_eq!(in_flight.len(), 1);
         if body == MessageBody::Command {
@@ -1979,7 +1964,7 @@ fn in_flight_turn_openers_keep_origin_causality_and_spend() {
             &workspace,
             agent,
             &started,
-            rimz::store::message::human_opened_turn(
+            crate::store::message::human_opened_turn(
                 &started.observation,
                 &Value::Null,
                 &sections,
@@ -1988,7 +1973,7 @@ fn in_flight_turn_openers_keep_origin_causality_and_spend() {
             ),
             Some(dir.path()),
         );
-        let entries = rimz::transcript::read_all(store.paths()).unwrap();
+        let entries = crate::transcript::read_all(store.paths()).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].entry, kind);
         assert_eq!(entries[0].from.as_deref(), from);
@@ -1998,14 +1983,14 @@ fn in_flight_turn_openers_keep_origin_causality_and_spend() {
             MessageStatus::Sent
         );
         assert_eq!(
-            rimz::store::agent_context::read_one(store.runtime_paths(), "claude", "sess-1")
+            crate::store::agent_context::read_one(store.runtime_paths(), "claude", "sess-1")
                 .unwrap()
                 .context
                 .turn_opened_by,
             vec![message.message_id]
         );
         assert_eq!(
-            rimz::agents::spending::user_input::load_in(dir.path()).len(),
+            crate::agents::spending::user_input::load_in(dir.path()).len(),
             user_inputs
         );
         let typed = classify_submitted_prompt("real typed prompt", &[], &[]);
@@ -2013,7 +1998,7 @@ fn in_flight_turn_openers_keep_origin_causality_and_spend() {
             &workspace,
             agent,
             &started,
-            rimz::store::message::human_opened_turn(
+            crate::store::message::human_opened_turn(
                 &started.observation,
                 &Value::Null,
                 &typed,
@@ -2023,7 +2008,7 @@ fn in_flight_turn_openers_keep_origin_causality_and_spend() {
             Some(dir.path()),
         );
         assert_eq!(
-            rimz::agents::spending::user_input::load_in(dir.path()).len(),
+            crate::agents::spending::user_input::load_in(dir.path()).len(),
             user_inputs + 1
         );
     }
@@ -2035,11 +2020,11 @@ fn an_entry_takes_the_rows_lane_and_the_checkouts_only_without_a_row() {
         worktree_root: workspace().project_root,
         ..workspace()
     };
-    let mut row = rimz::testkit::agent_state("claude", "sess-1", recent_at());
+    let mut row = crate::testkit::agent_state("claude", "sess-1", recent_at());
     row.channel = Some("design".to_owned());
     row.lane = None;
     assert_eq!(entry_lane_name(&workspace, Some(&row), None), None);
-    rimz::testkit::set_lane(&mut row, "design");
+    crate::testkit::set_lane(&mut row, "design");
     assert_eq!(
         entry_lane_name(&workspace, Some(&row), None)
             .as_ref()
@@ -2058,25 +2043,25 @@ fn an_entry_takes_the_rows_lane_and_the_checkouts_only_without_a_row() {
 fn claimed_auto_approve_ask_keeps_harness_origin_when_hook_fires_first() {
     let (_dir, store) = store();
     let workspace = workspace();
-    let agent = rimz::agents::definition_by_kind("claude").unwrap();
-    let ask_id = rimz::ids::AskId::parse("ask_0123456789abcdef").unwrap();
+    let agent = crate::agents::definition_by_kind("claude").unwrap();
+    let ask_id = crate::ids::AskId::parse("ask_0123456789abcdef").unwrap();
 
     // Open a native permission ask (which writes no TranscriptKind::Ask entry), then claim it
     // as auto-approve does immediately before pressing the key.
-    let mut ask_obs = rimz::agents::AgentLifecycleObservation::new(
+    let mut ask_obs = crate::agents::AgentLifecycleObservation::new(
         Some("sess-1".into()),
         LifecycleSignal::AwaitingInput {
             extra_questions: 0,
-            kind: rimz::agents::AskKind::Permission,
+            kind: crate::agents::AskKind::Permission,
             detail: Some("Bash: ls".to_owned()),
             ask_id: Some(ask_id.clone()),
             native_key: None,
-            granted_mode: Some(rimz::agents::PermissionMode::Auto),
+            granted_mode: Some(crate::agents::PermissionMode::Auto),
         },
     );
-    ask_obs.launch.mode = Some(rimz::agents::PermissionMode::AutoApprove);
+    ask_obs.launch.mode = Some(crate::agents::PermissionMode::AutoApprove);
     store
-        .append_agent_lifecycle(rimz::store::writer::AgentLifecycleIntent {
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
             session_name: &workspace.session_name,
             agent_kind: agent.spec().kind_id(),
             event_name: "PermissionRequest",
@@ -2085,9 +2070,9 @@ fn claimed_auto_approve_ask_keeps_harness_origin_when_hook_fires_first() {
         })
         .unwrap();
     assert!(
-        rimz::store::auto_approve::claim(
+        crate::store::auto_approve::claim(
             store.paths(),
-            rimz::store::auto_approve::AutoApproveClaim {
+            crate::store::auto_approve::AutoApproveClaim {
                 ask_id: ask_id.clone(),
                 kind: agent.spec().kind_id(),
                 agent_id: "sess-1".into(),
@@ -2098,7 +2083,7 @@ fn claimed_auto_approve_ask_keeps_harness_origin_when_hook_fires_first() {
         )
         .unwrap()
     );
-    assert!(rimz::store::auto_approve::mark_sent(store.paths(), &ask_id).unwrap());
+    assert!(crate::store::auto_approve::mark_sent(store.paths(), &ask_id).unwrap());
 
     // Decode a real Claude PostToolUse carrying native answers before the helper writes its entry.
     let payload = serde_json::json!({
@@ -2115,7 +2100,7 @@ fn claimed_auto_approve_ask_keeps_harness_origin_when_hook_fires_first() {
     assert!(decoded.native_answers().is_some());
     let tool_obs = decoded.lifecycle().cloned().expect("lifecycle");
     let receipt = store
-        .append_agent_lifecycle(rimz::store::writer::AgentLifecycleIntent {
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
             session_name: &workspace.session_name,
             agent_kind: agent.spec().kind_id(),
             event_name: "PostToolUse",
@@ -2133,39 +2118,39 @@ fn claimed_auto_approve_ask_keeps_harness_origin_when_hook_fires_first() {
 
     record_native_answer(&workspace, &store, agent, &decoded, Some(&recorded));
 
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].entry, rimz::transcript::TranscriptKind::Answer);
+    assert_eq!(entries[0].entry, crate::transcript::TranscriptKind::Answer);
     assert_eq!(entries[0].id.as_ref(), Some(&ask_id));
     assert_eq!(
         entries[0].from.as_deref(),
-        Some(rimz::transcript::HARNESS_FROM),
+        Some(crate::transcript::HARNESS_FROM),
         "sent auto-approve ask must keep RimZ origin, never human"
     );
-    assert_eq!(entries[0].origin(), rimz::transcript::EntryOrigin::Harness);
+    assert_eq!(entries[0].origin(), crate::transcript::EntryOrigin::Harness);
 }
 
 #[test]
 fn unsent_auto_approve_claim_leaves_user_answer_as_human() {
     let (_dir, store) = store();
     let workspace = workspace();
-    let agent = rimz::agents::definition_by_kind("claude").unwrap();
-    let ask_id = rimz::ids::AskId::parse("ask_0123456789abcde0").unwrap();
+    let agent = crate::agents::definition_by_kind("claude").unwrap();
+    let ask_id = crate::ids::AskId::parse("ask_0123456789abcde0").unwrap();
 
-    let mut ask_obs = rimz::agents::AgentLifecycleObservation::new(
+    let mut ask_obs = crate::agents::AgentLifecycleObservation::new(
         Some("sess-1".into()),
         LifecycleSignal::AwaitingInput {
             extra_questions: 0,
-            kind: rimz::agents::AskKind::Permission,
+            kind: crate::agents::AskKind::Permission,
             detail: Some("Bash: ls".to_owned()),
             ask_id: Some(ask_id.clone()),
             native_key: None,
-            granted_mode: Some(rimz::agents::PermissionMode::Auto),
+            granted_mode: Some(crate::agents::PermissionMode::Auto),
         },
     );
-    ask_obs.launch.mode = Some(rimz::agents::PermissionMode::AutoApprove);
+    ask_obs.launch.mode = Some(crate::agents::PermissionMode::AutoApprove);
     store
-        .append_agent_lifecycle(rimz::store::writer::AgentLifecycleIntent {
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
             session_name: &workspace.session_name,
             agent_kind: agent.spec().kind_id(),
             event_name: "PermissionRequest",
@@ -2175,9 +2160,9 @@ fn unsent_auto_approve_claim_leaves_user_answer_as_human() {
         .unwrap();
     // Claim exists without `keys_sent` (simulating a failed press that sent nothing).
     assert!(
-        rimz::store::auto_approve::claim(
+        crate::store::auto_approve::claim(
             store.paths(),
-            rimz::store::auto_approve::AutoApproveClaim {
+            crate::store::auto_approve::AutoApproveClaim {
                 ask_id: ask_id.clone(),
                 kind: agent.spec().kind_id(),
                 agent_id: "sess-1".into(),
@@ -2202,7 +2187,7 @@ fn unsent_auto_approve_claim_leaves_user_answer_as_human() {
         .unwrap();
     let tool_obs = decoded.lifecycle().cloned().expect("lifecycle");
     let receipt = store
-        .append_agent_lifecycle(rimz::store::writer::AgentLifecycleIntent {
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
             session_name: &workspace.session_name,
             agent_kind: agent.spec().kind_id(),
             event_name: "PostToolUse",
@@ -2218,38 +2203,38 @@ fn unsent_auto_approve_claim_leaves_user_answer_as_human() {
 
     record_native_answer(&workspace, &store, agent, &decoded, Some(&recorded));
 
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].id.as_ref(), Some(&ask_id));
     assert_eq!(
         entries[0].from.as_deref(),
-        Some(rimz::transcript::HUMAN_FROM),
+        Some(crate::transcript::HUMAN_FROM),
         "unsent claim must leave the user's later answer attributed to the user"
     );
-    assert_eq!(entries[0].origin(), rimz::transcript::EntryOrigin::Human);
+    assert_eq!(entries[0].origin(), crate::transcript::EntryOrigin::Human);
 }
 
 #[test]
 fn claimed_auto_approve_ask_deduplicates_without_restamping_when_helper_writes_first() {
     let (_dir, store) = store();
     let workspace = workspace();
-    let agent = rimz::agents::definition_by_kind("claude").unwrap();
-    let ask_id = rimz::ids::AskId::parse("ask_fedcba9876543210").unwrap();
+    let agent = crate::agents::definition_by_kind("claude").unwrap();
+    let ask_id = crate::ids::AskId::parse("ask_fedcba9876543210").unwrap();
 
-    let mut ask_obs = rimz::agents::AgentLifecycleObservation::new(
+    let mut ask_obs = crate::agents::AgentLifecycleObservation::new(
         Some("sess-1".into()),
         LifecycleSignal::AwaitingInput {
             extra_questions: 0,
-            kind: rimz::agents::AskKind::Permission,
+            kind: crate::agents::AskKind::Permission,
             detail: Some("Bash: ls".to_owned()),
             ask_id: Some(ask_id.clone()),
             native_key: None,
-            granted_mode: Some(rimz::agents::PermissionMode::Auto),
+            granted_mode: Some(crate::agents::PermissionMode::Auto),
         },
     );
-    ask_obs.launch.mode = Some(rimz::agents::PermissionMode::AutoApprove);
+    ask_obs.launch.mode = Some(crate::agents::PermissionMode::AutoApprove);
     store
-        .append_agent_lifecycle(rimz::store::writer::AgentLifecycleIntent {
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
             session_name: &workspace.session_name,
             agent_kind: agent.spec().kind_id(),
             event_name: "PermissionRequest",
@@ -2258,9 +2243,9 @@ fn claimed_auto_approve_ask_deduplicates_without_restamping_when_helper_writes_f
         })
         .unwrap();
     assert!(
-        rimz::store::auto_approve::claim(
+        crate::store::auto_approve::claim(
             store.paths(),
-            rimz::store::auto_approve::AutoApproveClaim {
+            crate::store::auto_approve::AutoApproveClaim {
                 ask_id: ask_id.clone(),
                 kind: agent.spec().kind_id(),
                 agent_id: "sess-1".into(),
@@ -2273,16 +2258,16 @@ fn claimed_auto_approve_ask_deduplicates_without_restamping_when_helper_writes_f
     );
 
     // Helper already wrote its RimZ-origin answer before PostToolUse reaches record_native_answer.
-    let mut helper_entry = rimz::transcript::TranscriptEntry::new(
+    let mut helper_entry = crate::transcript::TranscriptEntry::new(
         recent_at(),
         agent.spec().kind_id(),
         "sess-1".into(),
-        rimz::transcript::TranscriptKind::Answer,
+        crate::transcript::TranscriptKind::Answer,
         "allow".to_owned(),
     );
     helper_entry.id = Some(ask_id.clone());
-    helper_entry.from = Some(rimz::transcript::HARNESS_FROM.to_owned());
-    assert!(rimz::transcript::append_answer_if_missing(store.paths(), &helper_entry).unwrap());
+    helper_entry.from = Some(crate::transcript::HARNESS_FROM.to_owned());
+    assert!(crate::transcript::append_answer_if_missing(store.paths(), &helper_entry).unwrap());
 
     let payload = serde_json::json!({
         "hook_event_name": "PostToolUse",
@@ -2297,7 +2282,7 @@ fn claimed_auto_approve_ask_deduplicates_without_restamping_when_helper_writes_f
         .unwrap();
     let tool_obs = decoded.lifecycle().cloned().expect("lifecycle");
     let receipt = store
-        .append_agent_lifecycle(rimz::store::writer::AgentLifecycleIntent {
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
             session_name: &workspace.session_name,
             agent_kind: agent.spec().kind_id(),
             event_name: "PostToolUse",
@@ -2313,12 +2298,12 @@ fn claimed_auto_approve_ask_deduplicates_without_restamping_when_helper_writes_f
 
     record_native_answer(&workspace, &store, agent, &decoded, Some(&recorded));
 
-    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    let entries = crate::transcript::read_all(store.paths()).unwrap();
     assert_eq!(entries.len(), 1, "idempotent dedup must keep one answer");
     assert_eq!(entries[0].id.as_ref(), Some(&ask_id));
     assert_eq!(
         entries[0].from.as_deref(),
-        Some(rimz::transcript::HARNESS_FROM)
+        Some(crate::transcript::HARNESS_FROM)
     );
-    assert_eq!(entries[0].origin(), rimz::transcript::EntryOrigin::Harness);
+    assert_eq!(entries[0].origin(), crate::transcript::EntryOrigin::Harness);
 }

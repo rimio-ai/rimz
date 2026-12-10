@@ -28,7 +28,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::config::{MachineConfig, MultiplexerConfig};
 use crate::diag::record::DiagEvent;
 use crate::disk::paths::{RuntimePaths, StatePaths};
-use crate::harness::hook_drain::{self, RestartOutcome};
+use crate::hook_drain::{self, RestartOutcome};
 use crate::ids::{MuxName, PaneId};
 use crate::mux::LiveSessions;
 use crate::mux::recovery;

@@ -862,9 +862,10 @@ fn spend_parser_path_predicate_covers_nested_modules() {
 fn generic_process_consumers_require_normalized_adapter_decisions() {
     let root = temp_repo_root("normalized-agent-process-decisions");
     let hooks = root.join("crates/rimz/src/cli/hooks.rs");
-    let owner = root.join("crates/rimz/src/cli/hooks/owner.rs");
+    let apply = root.join("crates/rimz/src/hook_drain/apply.rs");
+    let owner = root.join("crates/rimz/src/hook_drain/owner.rs");
     let pane_probe = root.join("crates/rimz/src/proc/pane_probe.rs");
-    for path in [&hooks, &owner, &pane_probe] {
+    for path in [&hooks, &apply, &owner, &pane_probe] {
         std::fs::create_dir_all(path.parent().expect("test path has parent")).expect("mkdir");
     }
     std::fs::write(
@@ -872,6 +873,11 @@ fn generic_process_consumers_require_normalized_adapter_decisions() {
         "fn f() { rimz::agents::codex::pid_is_codex_daemon(1); }\n",
     )
     .expect("write forbidden hook decision");
+    std::fs::write(
+        &apply,
+        "fn f(definition: &AgentDefinition) { definition.hook_ingress(None); }\n",
+    )
+    .expect("write normalized apply decision");
     std::fs::write(
         &owner,
         "fn f(definition: &AgentDefinition) { definition.hook_ingress(None); }\n",
@@ -885,11 +891,17 @@ fn generic_process_consumers_require_normalized_adapter_decisions() {
 
     let err = ensure_normalized_agent_process_decisions(
         &root,
-        &[hooks.clone(), owner.clone(), pane_probe.clone()],
+        &[
+            hooks.clone(),
+            apply.clone(),
+            owner.clone(),
+            pane_probe.clone(),
+        ],
     )
     .unwrap_err();
     assert!(err.to_string().contains("normalized adapter or registry"));
     assert!(err.to_string().contains(&hooks.display().to_string()));
+    assert!(!err.to_string().contains(&apply.display().to_string()));
     assert!(!err.to_string().contains(&owner.display().to_string()));
     assert!(!err.to_string().contains(&pane_probe.display().to_string()));
 
@@ -898,7 +910,7 @@ fn generic_process_consumers_require_normalized_adapter_decisions() {
         "fn f(definition: &AgentDefinition) { definition.hook_ingress(None); }\n",
     )
     .expect("write normalized hook decision");
-    ensure_normalized_agent_process_decisions(&root, &[hooks, owner, pane_probe]).unwrap();
+    ensure_normalized_agent_process_decisions(&root, &[hooks, apply, owner, pane_probe]).unwrap();
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -936,7 +948,7 @@ fn adapter_derived_kinds_use_the_typed_descriptor_accessor() {
     let root = temp_repo_root("typed-adapter-kind");
     let supervised = root.join("crates/rimz/src/cli/supervised.rs");
     let run = root.join("crates/rimz/src/cli/supervised/run.rs");
-    let lifecycle = root.join("crates/rimz/src/cli/hooks/lifecycle/mod.rs");
+    let lifecycle = root.join("crates/rimz/src/hook_drain/lifecycle/mod.rs");
     for path in [&supervised, &run, &lifecycle] {
         std::fs::create_dir_all(path.parent().expect("test path has parent")).expect("mkdir");
     }
@@ -968,7 +980,8 @@ fn pinned_invariant_paths_fail_when_missing() {
 
     let process_pins = [
         "crates/rimz/src/cli/hooks.rs",
-        "crates/rimz/src/cli/hooks/owner.rs",
+        "crates/rimz/src/hook_drain/apply.rs",
+        "crates/rimz/src/hook_drain/owner.rs",
         "crates/rimz/src/proc/pane_probe.rs",
     ];
     let participant_pins = [
@@ -977,11 +990,13 @@ fn pinned_invariant_paths_fail_when_missing() {
         "crates/rimz/src/cli/sidebar.rs",
         "crates/rimz/src/cli/statusline.rs",
         "crates/rimz/src/cli/supervised/pane.rs",
+        "crates/rimz/src/hook_drain.rs",
+        "crates/rimz/src/hook_drain/apply.rs",
     ];
     let adapter_kind_pins = [
         "crates/rimz/src/cli/supervised.rs",
         "crates/rimz/src/cli/supervised/run.rs",
-        "crates/rimz/src/cli/hooks/lifecycle/mod.rs",
+        "crates/rimz/src/hook_drain/lifecycle/mod.rs",
     ];
 
     let write_files = |relatives: &[&str]| -> Vec<PathBuf> {
@@ -997,7 +1012,7 @@ fn pinned_invariant_paths_fail_when_missing() {
     };
 
     // Each check rejects a missing pinned file or directory prefix and names it.
-    let process_files = write_files(&process_pins[..2]);
+    let process_files = write_files(&process_pins[..3]);
     let err = ensure_normalized_agent_process_decisions(&root, &process_files)
         .expect_err("missing pane_probe pin must fail");
     assert!(
@@ -1006,21 +1021,20 @@ fn pinned_invariant_paths_fail_when_missing() {
         "{err}"
     );
 
-    let participant_files = write_files(&participant_pins[..4]);
+    let participant_files = write_files(&participant_pins[..6]);
     let err = ensure_participant_identity(&root, &participant_files)
         .expect_err("missing participant pin must fail");
     assert!(
-        err.to_string()
-            .contains("crates/rimz/src/cli/supervised/pane.rs"),
+        err.to_string().contains("crates/rimz/src/hook_drain"),
         "{err}"
     );
 
     let adapter_files = write_files(&adapter_kind_pins[..2]);
     let err = ensure_adapter_kinds_stay_typed(&root, &adapter_files)
-        .expect_err("missing hooks/lifecycle prefix pin must fail");
+        .expect_err("missing hook_drain/lifecycle prefix pin must fail");
     assert!(
         err.to_string()
-            .contains("crates/rimz/src/cli/hooks/lifecycle"),
+            .contains("crates/rimz/src/hook_drain/lifecycle"),
         "{err}"
     );
 

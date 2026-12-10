@@ -486,7 +486,7 @@ fn ensure_adapter_kinds_stay_typed(root: &Path, files: &[PathBuf]) -> Result<()>
     const PINS: &[&str] = &[
         "crates/rimz/src/cli/supervised.rs",
         "crates/rimz/src/cli/supervised/run.rs",
-        "crates/rimz/src/cli/hooks/lifecycle",
+        "crates/rimz/src/hook_drain/lifecycle",
     ];
     ensure_pinned_paths_exist(root, files, "ensure_adapter_kinds_stay_typed", PINS)?;
     let pinned: Vec<PathBuf> = PINS.iter().map(|relative| root.join(relative)).collect();
@@ -673,7 +673,8 @@ fn char_literal_end(source: &str, start: usize) -> usize {
 fn ensure_normalized_agent_process_decisions(root: &Path, files: &[PathBuf]) -> Result<()> {
     const PINS: &[&str] = &[
         "crates/rimz/src/cli/hooks.rs",
-        "crates/rimz/src/cli/hooks/owner.rs",
+        "crates/rimz/src/hook_drain/apply.rs",
+        "crates/rimz/src/hook_drain/owner.rs",
         "crates/rimz/src/proc/pane_probe.rs",
     ];
     ensure_pinned_paths_exist(
@@ -1105,13 +1106,15 @@ fn ensure_participant_identity(root: &Path, files: &[PathBuf]) -> Result<()> {
         "crates/rimz/src/cli/sidebar.rs",
         "crates/rimz/src/cli/statusline.rs",
         "crates/rimz/src/cli/supervised/pane.rs",
+        "crates/rimz/src/hook_drain.rs",
+        "crates/rimz/src/hook_drain",
     ];
     ensure_pinned_paths_exist(root, files, "ensure_participant_identity", PINS)?;
     let pinned: Vec<PathBuf> = PINS.iter().map(|relative| root.join(relative)).collect();
     ensure_no_match(
         files,
         concat!("WorkspaceResolver::", "resolve("),
-        |path| !pinned.iter().any(|pin| path.starts_with(pin)),
+        |path| is_test_source_path(root, path) || !pinned.iter().any(|pin| path.starts_with(pin)),
         "participant surfaces resolve identity through the session pin — use resolve_participant",
     )
 }

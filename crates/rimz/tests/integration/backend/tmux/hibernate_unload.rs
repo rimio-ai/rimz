@@ -429,8 +429,7 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
         }
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
-            let _ =
-                rimz::harness::hook_drain::drain_through(&store, 0, None, Duration::from_secs(5));
+            env.drain_hooks();
             let snap = store.snapshot_cached().unwrap();
             if let Some(row) = snap
                 .agents
@@ -722,7 +721,7 @@ fn unload_fences_provider_session_end_hook_and_preserves_session_state() {
         ])
         .assert_success_within_timeout("unload with SessionEnd hook on SIGTERM");
 
-    let _ = rimz::harness::hook_drain::drain_through(&store, 0, None, Duration::from_secs(5));
+    fx.env.drain_hooks();
     let row = store
         .runtime_projection(rimz::RuntimeScope::Audit)
         .unwrap()
@@ -1223,8 +1222,7 @@ fn message_to_unloaded_agent_resumes_and_delivers_once_after_provider_ready() {
         // Wait until the agent is resting before unloading.
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let _ =
-                rimz::harness::hook_drain::drain_through(&store, 0, None, Duration::from_secs(5));
+            fx.env.drain_hooks();
             let snap = store.snapshot_cached().unwrap();
             let resting = snap
                 .agents
@@ -1315,8 +1313,7 @@ fn message_to_unloaded_agent_resumes_and_delivers_once_after_provider_ready() {
         // Drain acknowledgment so the delivered message clears the live queue before the next case.
         let deadline = Instant::now() + Duration::from_secs(10);
         while !store.list_messages().unwrap().is_empty() {
-            let _ =
-                rimz::harness::hook_drain::drain_through(&store, 0, None, Duration::from_secs(5));
+            fx.env.drain_hooks();
             assert!(
                 Instant::now() < deadline,
                 "{case}: delivered message never acknowledged: {:?}",
@@ -1346,8 +1343,7 @@ fn pane_send_to_unloaded_pane_waits_for_readiness_and_refuses_on_failure_or_time
     ] {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let _ =
-                rimz::harness::hook_drain::drain_through(&store, 0, None, Duration::from_secs(5));
+            fx.env.drain_hooks();
             let snap = store.snapshot_cached().unwrap();
             let resting = snap
                 .agents
@@ -1402,8 +1398,7 @@ fn pane_send_to_unloaded_pane_waits_for_readiness_and_refuses_on_failure_or_time
         );
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let _ =
-                rimz::harness::hook_drain::drain_through(&store, 0, None, Duration::from_secs(5));
+            fx.env.drain_hooks();
             let snap = store.snapshot_cached().unwrap();
             if snap
                 .agents
@@ -1793,7 +1788,7 @@ fn unload_timeout_during_slow_drain_keeps_fence_and_finishes_unloaded() {
     // Drain any residual hooks and confirm the hook fence never dropped while
     // SessionEnd fired during the slow drain.
     let store = fx.env.store();
-    let _ = rimz::harness::hook_drain::drain_through(&store, 0, None, Duration::from_secs(5));
+    fx.env.drain_hooks();
     let snap = store.snapshot_cached().unwrap();
     let row = snap
         .agents
@@ -1857,8 +1852,7 @@ fn stop_and_restart_while_unloading_leave_no_entry_for_the_closed_wrapper() {
 
         let store = fx.env.store();
         let row = || {
-            let _ =
-                rimz::harness::hook_drain::drain_through(&store, 0, None, Duration::from_secs(5));
+            fx.env.drain_hooks();
             store
                 .runtime_projection(rimz::RuntimeScope::Audit)
                 .unwrap()
@@ -2163,7 +2157,7 @@ fn restart_while_provisional_then_unload_and_wake_resumes_provider() {
 
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        let _ = rimz::harness::hook_drain::drain_through(&store, 0, None, Duration::from_secs(5));
+        fx.env.drain_hooks();
         let old_dead =
             rimz::proc::process_liveness(fx.wrapper_pid, None) == rimz::proc::ProcessLiveness::Dead;
         let ready = store.snapshot_cached().unwrap().agents.iter().any(|a| {
@@ -2267,7 +2261,7 @@ fn restart_while_provisional_then_unload_and_wake_resumes_provider() {
     // its completed-turn clock and can be unloaded again without a new prompt.
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let _ = rimz::harness::hook_drain::drain_through(&store, 0, None, Duration::from_secs(5));
+        fx.env.drain_hooks();
         let snap = store.snapshot_cached().unwrap();
         let row = snap
             .agents

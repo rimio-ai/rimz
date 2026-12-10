@@ -27,7 +27,7 @@ pub(super) fn manage_agent_context(ctx: AgentContextHook<'_>) {
     // then repopulate the ended row with their final local context reading.
     if decoded.ends_session()
         && let Err(err) =
-            rimz::store::agent_context::remove(store.runtime_paths(), agent.spec().kind, agent_id)
+            crate::store::agent_context::remove(store.runtime_paths(), agent.spec().kind, agent_id)
     {
         warn!(
             agent = agent.spec().kind,
@@ -38,19 +38,19 @@ pub(super) fn manage_agent_context(ctx: AgentContextHook<'_>) {
     }
     // Refresh the activity heartbeat on progress-proving events so the
     // sidebar's `last_activity` advances per tool call, not just per turn.
-    if !rimz::harness::hook_drain::is_replay()
+    if !crate::hook_drain::is_replay()
         && ((decoded.records_progress() && !ping_edge) || parent_agent_id.is_some())
     {
         touch_agent_activity(
             workspace, store, agent, event_name, agent_id, tool_run, tool_used,
         );
-    } else if !rimz::harness::hook_drain::is_replay()
+    } else if !crate::hook_drain::is_replay()
         && tool_used
-        && let Err(err) = rimz::agent_activity::touch_tool_clock(
+        && let Err(err) = crate::agent_activity::touch_tool_clock(
             store.runtime_paths(),
             agent.spec().kind,
             agent_id,
-            rimz::harness::hook_drain::frame_timestamp(),
+            crate::hook_drain::frame_timestamp(),
         )
     {
         warn!(
@@ -60,7 +60,7 @@ pub(super) fn manage_agent_context(ctx: AgentContextHook<'_>) {
             "lifecycle: failed to advance the tool clock",
         );
     }
-    if !rimz::harness::hook_drain::is_replay()
+    if !crate::hook_drain::is_replay()
         && let Some(parent_agent_id) = parent_activity_id
     {
         touch_agent_activity(
@@ -69,7 +69,7 @@ pub(super) fn manage_agent_context(ctx: AgentContextHook<'_>) {
             agent,
             event_name,
             parent_agent_id,
-            rimz::agent_activity::ToolRun::Reset,
+            crate::agent_activity::ToolRun::Reset,
             false,
         );
     }
@@ -95,15 +95,16 @@ pub(super) fn manage_agent_context(ctx: AgentContextHook<'_>) {
     // An adapter can request a detached `rimz` helper after a lifecycle event.
     // Spawned with fresh stdio and never awaited, so it adds no latency to the
     // agent's turn.
-    let refresh_ctx = rimz::agents::LifecycleRefreshCtx {
+    let refresh_ctx = crate::agents::LifecycleRefreshCtx {
         agent_id,
         workspace_id: &workspace.workspace_id,
         model_hint,
         server_url: decoded.routing().server_url(),
     };
-    if let Some(spawn) =
-        agent.context_refresh_spawn(rimz::agents::RefreshTrigger::Hook(event_name), &refresh_ctx)
-    {
+    if let Some(spawn) = agent.context_refresh_spawn(
+        crate::agents::RefreshTrigger::Hook(event_name),
+        &refresh_ctx,
+    ) {
         spawn_refresh_detached(&spawn);
     }
 }
@@ -114,32 +115,32 @@ pub(super) fn touch_agent_activity(
     agent: &AgentDefinition,
     event_name: &str,
     agent_id: &str,
-    run: rimz::agent_activity::ToolRun<'_>,
+    run: crate::agent_activity::ToolRun<'_>,
     tool_used: bool,
 ) {
-    match rimz::agent_activity::touch(
+    match crate::agent_activity::touch(
         store.runtime_paths(),
         agent.spec().kind,
         agent_id,
         run,
         tool_used,
-        rimz::harness::hook_drain::frame_timestamp(),
+        crate::hook_drain::frame_timestamp(),
     ) {
         Ok(count)
             if count
-                == rimz::config::AttentionConfig::load_lenient()
+                == crate::config::AttentionConfig::load_lenient()
                     .tool_repeat_attention_after
                     .get() =>
         {
-            let rimz::agent_activity::ToolRun::Call { tool, .. } = run else {
+            let crate::agent_activity::ToolRun::Call { tool, .. } = run else {
                 return;
             };
-            rimz::diag::DiagSink::for_workspace(
+            crate::diag::DiagSink::for_workspace(
                 workspace.workspace_id.clone(),
                 workspace.session_name.clone(),
                 None,
             )
-            .emit(rimz::diag::record::DiagEvent::ToolLoopEscalated {
+            .emit(crate::diag::record::DiagEvent::ToolLoopEscalated {
                 agent_kind: agent.spec().kind_id(),
                 agent_id: agent_id.into(),
                 tool: tool.to_owned(),
@@ -167,14 +168,14 @@ pub(super) fn merge_observed_context(
         return;
     };
     let kind = agent.spec().kind;
-    match rimz::store::agent_context::merge_observed(
+    match crate::store::agent_context::merge_observed(
         store.runtime_paths(),
         kind,
         context.agent_id.as_str(),
         context.context,
     ) {
         Ok(true) => {
-            let _ = rimz::wakeup::wake_store_delta(store.runtime_paths(), None, None);
+            let _ = crate::wakeup::wake_store_delta(store.runtime_paths(), None, None);
         }
         Ok(false) => {}
         Err(err) => {
@@ -212,18 +213,18 @@ pub(super) fn merge_agent_context_sidecars(input: ContextSidecarInput<'_>) {
             marker,
         );
         if turn_error_updated
-            && marker.class == rimz::agents::TurnErrorClass::NotEntitled
-            && !rimz::harness::hook_drain::is_replay()
+            && marker.class == crate::agents::TurnErrorClass::NotEntitled
+            && !crate::hook_drain::is_replay()
         {
             if let Some(state) = agent_state(
                 store,
                 agent,
-                &rimz::ids::AgentSessionId::from(context_agent_id),
+                &crate::ids::AgentSessionId::from(context_agent_id),
             ) {
-                rimz::sidebar::refresh::usage::mark_entitlement_lapsed(
+                crate::sidebar::refresh::usage::mark_entitlement_lapsed(
                     store.runtime_paths(),
                     &state.login_key(),
-                    rimz::utils::time::unix_now_ms(),
+                    crate::utils::time::unix_now_ms(),
                 );
             } else {
                 warn!(agent = agent.spec().kind, session = %context_agent_id, "lifecycle: entitlement marker has no agent row");
@@ -231,14 +232,14 @@ pub(super) fn merge_agent_context_sidecars(input: ContextSidecarInput<'_>) {
         }
     }
     if turn_error_updated {
-        let _ = rimz::wakeup::wake_store_delta(store.runtime_paths(), None, None);
+        let _ = crate::wakeup::wake_store_delta(store.runtime_paths(), None, None);
     }
 
     merge_observed_context(store, agent, decoded);
 
     let shared_pricing_cache_path = store.runtime_paths().shared_pricing_table_path();
 
-    let prior = rimz::store::agent_context::read_one(
+    let prior = crate::store::agent_context::read_one(
         store.runtime_paths(),
         agent.spec().kind,
         context_agent_id,
@@ -262,10 +263,10 @@ pub(super) fn merge_agent_context_sidecars(input: ContextSidecarInput<'_>) {
     let prior_spend_fold = (selected_transcript_path == prior_transcript_path)
         .then(|| prior.as_ref().and_then(|record| record.spend_fold.as_ref()))
         .flatten();
-    let login_env = rimz::harness::hook_drain::capture_env();
+    let login_env = crate::hook_drain::capture_env();
     // Every hook that refreshes context is itself later activity or leaves
     // Waiting, so the open ask is left to the tick and watch passes.
-    let refresh_ctx = rimz::agents::LocalContextRefreshCtx {
+    let refresh_ctx = crate::agents::LocalContextRefreshCtx {
         open_permission_since: None,
         prior_permission_settle: None,
         login_env: &login_env,
@@ -286,8 +287,10 @@ pub(super) fn merge_agent_context_sidecars(input: ContextSidecarInput<'_>) {
             .and_then(|record| record.model_context_limits_key.as_ref()),
         shared_pricing_cache_path: &shared_pricing_cache_path,
     };
-    let mut refresh =
-        agent.local_context_refresh(rimz::agents::RefreshTrigger::Hook(event_name), &refresh_ctx);
+    let mut refresh = agent.local_context_refresh(
+        crate::agents::RefreshTrigger::Hook(event_name),
+        &refresh_ctx,
+    );
     supplement_realtime_cost(
         agent,
         context_agent_id,
@@ -299,7 +302,7 @@ pub(super) fn merge_agent_context_sidecars(input: ContextSidecarInput<'_>) {
     let Some(refresh) = refresh else {
         return;
     };
-    if let Err(err) = rimz::store::agent_context::merge_local_context(
+    if let Err(err) = crate::store::agent_context::merge_local_context(
         store.runtime_paths(),
         agent.spec(),
         context_agent_id,
@@ -313,7 +316,7 @@ pub(super) fn merge_agent_context_sidecars(input: ContextSidecarInput<'_>) {
             "lifecycle: failed to merge local context sidecar",
         );
     } else {
-        let _ = rimz::wakeup::wake_store_delta(store.runtime_paths(), None, None);
+        let _ = crate::wakeup::wake_store_delta(store.runtime_paths(), None, None);
     }
 }
 
@@ -322,17 +325,17 @@ pub(super) fn supplement_realtime_cost(
     context_agent_id: &str,
     pricing_cache_path: &Path,
     turn_ended: bool,
-    prior: Option<&rimz::agents::context::record::AgentContextRecord>,
-    refresh: &mut Option<rimz::agents::LocalContextRefresh>,
+    prior: Option<&crate::agents::context::record::AgentContextRecord>,
+    refresh: &mut Option<crate::agents::LocalContextRefresh>,
 ) {
     if !turn_ended || refresh_total_cost(refresh.as_ref()).is_some() {
         return;
     }
     let policy = realtime_cost_reconciliation(agent);
     let replace = match policy {
-        rimz::agents::definition::RealtimeCostReconciliation::None => return,
-        rimz::agents::definition::RealtimeCostReconciliation::Replace => true,
-        rimz::agents::definition::RealtimeCostReconciliation::Supplement => false,
+        crate::agents::definition::RealtimeCostReconciliation::None => return,
+        crate::agents::definition::RealtimeCostReconciliation::Replace => true,
+        crate::agents::definition::RealtimeCostReconciliation::Supplement => false,
     };
 
     let prior_path = refresh
@@ -343,7 +346,7 @@ pub(super) fn supplement_realtime_cost(
     let Some(path) = agent.session_transcript(
         context_agent_id,
         prior_path,
-        &rimz::harness::hook_drain::capture_env(),
+        &crate::hook_drain::capture_env(),
     ) else {
         return;
     };
@@ -363,9 +366,9 @@ pub(super) fn supplement_realtime_cost(
         return;
     }
 
-    let prices = rimz::agents::pricing::cached_book(pricing_cache_path);
+    let prices = crate::agents::pricing::cached_book(pricing_cache_path);
     let Some(cost) =
-        rimz::agents::spending::session_cost_usd(agent, context_agent_id, &path, &prices)
+        crate::agents::spending::session_cost_usd(agent, context_agent_id, &path, &prices)
     else {
         return;
     };
@@ -381,30 +384,30 @@ pub(super) fn supplement_realtime_cost(
     }
 
     let refresh = refresh.get_or_insert_default();
-    refresh.context.cost = rimz::agents::FieldPatch::Set(cost);
+    refresh.context.cost = crate::agents::FieldPatch::Set(cost);
     refresh.transcript_path = Some(path.to_string_lossy().into_owned());
     refresh.transcript_stat = Some(stat);
 }
 
 pub(super) fn realtime_cost_reconciliation(
     agent: &AgentDefinition,
-) -> rimz::agents::definition::RealtimeCostReconciliation {
+) -> crate::agents::definition::RealtimeCostReconciliation {
     agent.spec().capabilities.realtime_cost_reconciliation
 }
 
 pub(super) fn refresh_total_cost(
-    refresh: Option<&rimz::agents::LocalContextRefresh>,
+    refresh: Option<&crate::agents::LocalContextRefresh>,
 ) -> Option<f64> {
     refresh
         .and_then(|refresh| match &refresh.context.cost {
-            rimz::agents::FieldPatch::Set(cost) => Some(cost),
-            rimz::agents::FieldPatch::Keep | rimz::agents::FieldPatch::Clear => None,
+            crate::agents::FieldPatch::Set(cost) => Some(cost),
+            crate::agents::FieldPatch::Keep | crate::agents::FieldPatch::Clear => None,
         })
         .and_then(|cost| cost.total_cost_usd)
 }
 
 pub(super) fn prior_total_cost(
-    prior: Option<&rimz::agents::context::record::AgentContextRecord>,
+    prior: Option<&crate::agents::context::record::AgentContextRecord>,
 ) -> Option<f64> {
     prior
         .and_then(|record| record.context.cost.as_ref())
@@ -431,17 +434,17 @@ mod tests {
             "cache_read_tokens": 0, "output_tokens": 100});
         std::fs::write(logs.join("transcript_full.jsonl"), format!("{row}\n")).unwrap();
         let prices = dir.path().join("pricing.sqlite");
-        rimz::agents::pricing::testkit::seed_cache_at(
+        crate::agents::pricing::testkit::seed_cache_at(
             &prices,
             r#"{"gemini-4-neon":{"input_cost_per_token":3e-6,"output_cost_per_token":1.5e-5}}"#,
         );
-        let frame = rimz::store::ingress::HookIngress {
+        let frame = crate::store::ingress::HookIngress {
             soft_compact_claim: None,
             boot_id: None,
             schema_version: "1".into(),
-            event_id: rimz::EventId::new(),
+            event_id: crate::EventId::new(),
             ts: jiff::Timestamp::now(),
-            source: rimz::ids::AgentKind::new_unchecked("antigravity"),
+            source: crate::ids::AgentKind::new_unchecked("antigravity"),
             event: Some("Stop".into()),
             payload: "{}".into(),
             cwd: dir.path().to_path_buf(),
@@ -451,19 +454,15 @@ mod tests {
                 named_home.display().to_string(),
             )]),
         };
-        let agent = rimz::agents::definition_by_kind("antigravity").unwrap();
+        let agent = crate::agents::definition_by_kind("antigravity").unwrap();
         let stop = serde_json::json!({"conversationId": session, "fullyIdle": true});
         let decoded = agent.decode_hook("Stop", &stop, &frame.env).unwrap();
         let turn_ended =
             super::super::ends_turn(decoded.lifecycle().map(|observation| &observation.signal));
         let mut refresh = None;
-        rimz::harness::hook_drain::with_frame_env(
-            &frame,
-            rimz::harness::hook_drain::FrameAttempt::First,
-            || {
-                supplement_realtime_cost(agent, session, &prices, turn_ended, None, &mut refresh);
-            },
-        );
+        crate::hook_drain::with_frame_env(&frame, crate::hook_drain::FrameAttempt::First, || {
+            supplement_realtime_cost(agent, session, &prices, turn_ended, None, &mut refresh);
+        });
         let usd = refresh_total_cost(refresh.as_ref()).expect("the turn end is priced");
         assert!(
             (usd - (1000.0 * 3e-6 + 100.0 * 1.5e-5)).abs() < 1e-12,
@@ -473,34 +472,34 @@ mod tests {
 
     struct SessionEndRefreshAdapter;
 
-    impl rimz::agents::capabilities::CoreCapability for SessionEndRefreshAdapter {
-        fn spec(&self) -> &'static rimz::agents::AgentSpec {
-            rimz::agents::definition_by_kind("grok").unwrap().spec()
+    impl crate::agents::capabilities::CoreCapability for SessionEndRefreshAdapter {
+        fn spec(&self) -> &'static crate::agents::AgentSpec {
+            crate::agents::definition_by_kind("grok").unwrap().spec()
         }
     }
 
-    impl rimz::agents::capabilities::HookCapability for SessionEndRefreshAdapter {
+    impl crate::agents::capabilities::HookCapability for SessionEndRefreshAdapter {
         fn decode_hook(
             &self,
             event_name: &str,
             payload: &Value,
             login_env: &std::collections::BTreeMap<String, String>,
-        ) -> rimz::agents::Result<rimz::agents::HookOutput> {
-            rimz::agents::definition_by_kind("grok")
+        ) -> crate::agents::Result<crate::agents::HookOutput> {
+            crate::agents::definition_by_kind("grok")
                 .unwrap()
                 .decode_hook(event_name, payload, login_env)
         }
     }
 
-    impl rimz::agents::capabilities::ContextCapability for SessionEndRefreshAdapter {
+    impl crate::agents::capabilities::ContextCapability for SessionEndRefreshAdapter {
         fn local_context_refresh(
             &self,
-            _trigger: rimz::agents::RefreshTrigger<'_>,
-            _ctx: &rimz::agents::LocalContextRefreshCtx<'_>,
-        ) -> Option<rimz::agents::LocalContextRefresh> {
-            let mut refresh = rimz::agents::LocalContextRefresh::default();
+            _trigger: crate::agents::RefreshTrigger<'_>,
+            _ctx: &crate::agents::LocalContextRefreshCtx<'_>,
+        ) -> Option<crate::agents::LocalContextRefresh> {
+            let mut refresh = crate::agents::LocalContextRefresh::default();
             refresh.context.session_preview =
-                rimz::agents::FieldPatch::Set("final local context".to_owned());
+                crate::agents::FieldPatch::Set("final local context".to_owned());
             Some(refresh)
         }
     }
@@ -509,23 +508,24 @@ mod tests {
     fn native_session_end_repopulates_context_from_local_refresh() {
         let dir = tempfile::TempDir::new().unwrap();
         let workspace_id =
-            rimz::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/hooks-test"));
-        let paths = rimz::disk::paths::StatePaths::under(workspace_id.clone(), dir.path()).unwrap();
+            crate::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/hooks-test"));
+        let paths =
+            crate::disk::paths::StatePaths::under(workspace_id.clone(), dir.path()).unwrap();
         let runtime =
-            rimz::disk::paths::RuntimePaths::under(workspace_id.clone(), dir.path()).unwrap();
+            crate::disk::paths::RuntimePaths::under(workspace_id.clone(), dir.path()).unwrap();
         let store = Store::open(paths, runtime).unwrap();
         let workspace = ResolvedWorkspace {
             workspace_id,
             project_root: "/tmp/hooks-test".into(),
             cwd_project_root: None,
-            root_class: rimz::workspace::RootClass::Directory,
+            root_class: crate::workspace::RootClass::Directory,
             worktree_root: "/tmp/hooks-test".into(),
             worktree_branch: None,
             session_name: "hooks-test".to_owned(),
             mux_hint: None,
         };
         let adapter = Box::leak(Box::new(SessionEndRefreshAdapter));
-        let definition = rimz::agents::AgentDefinition::new(adapter);
+        let definition = crate::agents::AgentDefinition::new(adapter);
         let payload = serde_json::json!({
             "sessionId": "root-session",
             "cwd": "/tmp/hooks-test"
@@ -537,9 +537,9 @@ mod tests {
         let event_name = decoded.event_name().to_owned();
         let agent_id = decoded.context_agent_id().unwrap().to_string();
 
-        let mut context = rimz::agents::AgentContext::new("grok", jiff::Timestamp::now());
+        let mut context = crate::agents::AgentContext::new("grok", jiff::Timestamp::now());
         context.model_id = Some("stale-model".to_owned());
-        rimz::store::agent_context::merge_observed(
+        crate::store::agent_context::merge_observed(
             store.runtime_paths(),
             "grok",
             "root-session",
@@ -559,14 +559,14 @@ mod tests {
                 model_hint: None,
                 transcript_path: None,
                 turn_ended: false,
-                tool_run: rimz::agent_activity::ToolRun::Reset,
+                tool_run: crate::agent_activity::ToolRun::Reset,
                 tool_used: false,
                 ping_edge: false,
             },
         });
 
         let context =
-            rimz::store::agent_context::read_one(store.runtime_paths(), "grok", "root-session")
+            crate::store::agent_context::read_one(store.runtime_paths(), "grok", "root-session")
                 .expect("local refresh repopulates ended context")
                 .context;
         assert_eq!(context.model_id, None);
@@ -580,22 +580,23 @@ mod tests {
     fn subagent_stop_touches_child_and_parent_activity() {
         let dir = tempfile::TempDir::new().unwrap();
         let workspace_id =
-            rimz::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/hooks-test"));
-        let paths = rimz::disk::paths::StatePaths::under(workspace_id.clone(), dir.path()).unwrap();
+            crate::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/hooks-test"));
+        let paths =
+            crate::disk::paths::StatePaths::under(workspace_id.clone(), dir.path()).unwrap();
         let runtime =
-            rimz::disk::paths::RuntimePaths::under(workspace_id.clone(), dir.path()).unwrap();
+            crate::disk::paths::RuntimePaths::under(workspace_id.clone(), dir.path()).unwrap();
         let store = Store::open(paths, runtime).unwrap();
         let workspace = ResolvedWorkspace {
             workspace_id,
             project_root: "/tmp/hooks-test".into(),
             cwd_project_root: None,
-            root_class: rimz::workspace::RootClass::Directory,
+            root_class: crate::workspace::RootClass::Directory,
             worktree_root: "/tmp/hooks-test".into(),
             worktree_branch: None,
             session_name: "hooks-test".to_owned(),
             mux_hint: None,
         };
-        let definition = rimz::agents::definition_by_kind("claude").unwrap();
+        let definition = crate::agents::definition_by_kind("claude").unwrap();
         let payload = serde_json::json!({
             "session_id": "root-session",
             "agent_id": "child-session",
@@ -618,13 +619,13 @@ mod tests {
                 model_hint: None,
                 transcript_path: None,
                 turn_ended: false,
-                tool_run: rimz::agent_activity::ToolRun::Reset,
+                tool_run: crate::agent_activity::ToolRun::Reset,
                 tool_used: false,
                 ping_edge: false,
             },
         });
 
-        let mut touched = rimz::agent_activity::read_for_keys(
+        let mut touched = crate::agent_activity::read_for_keys(
             store.runtime_paths(),
             [("claude", "child-session"), ("claude", "root-session")],
         )
@@ -637,13 +638,13 @@ mod tests {
 
     #[test]
     fn realtime_cost_policy_pins_every_builtin_and_plugins() {
-        let builtins: Vec<_> = rimz::agents::all_definitions().collect();
+        let builtins: Vec<_> = crate::agents::all_definitions().collect();
         assert_eq!(builtins.len(), 18);
 
         let policy = |agent: &AgentDefinition| match realtime_cost_reconciliation(agent) {
-            rimz::agents::definition::RealtimeCostReconciliation::Supplement => "supplement",
-            rimz::agents::definition::RealtimeCostReconciliation::Replace => "replace",
-            rimz::agents::definition::RealtimeCostReconciliation::None => "skip",
+            crate::agents::definition::RealtimeCostReconciliation::Supplement => "supplement",
+            crate::agents::definition::RealtimeCostReconciliation::Replace => "replace",
+            crate::agents::definition::RealtimeCostReconciliation::None => "skip",
         };
         let mut actual: Vec<_> = builtins
             .iter()
@@ -674,13 +675,13 @@ mod tests {
             ]
         );
 
-        let _plugins = rimz::agents::registry::overlay_standard_test_plugins();
+        let _plugins = crate::agents::registry::overlay_standard_test_plugins();
         assert_eq!(
-            policy(rimz::agents::definition_by_kind("testbot").unwrap()),
+            policy(crate::agents::definition_by_kind("testbot").unwrap()),
             "supplement"
         );
         assert_eq!(
-            policy(rimz::agents::definition_by_kind("minimalbot").unwrap()),
+            policy(crate::agents::definition_by_kind("minimalbot").unwrap()),
             "skip"
         );
     }
@@ -689,7 +690,7 @@ mod tests {
     fn supplement_realtime_cost_pins_replace_supplement_and_skip_for_builtins_and_plugins() {
         let dir = tempfile::TempDir::new().unwrap();
         let prices = dir.path().join("pricing.sqlite");
-        rimz::agents::pricing::testkit::seed_cache_at(
+        crate::agents::pricing::testkit::seed_cache_at(
             &prices,
             r#"{"gpt-5":{"input_cost_per_token":1e-5,"output_cost_per_token":2e-5,"cache_creation_input_token_cost":1.25e-5,"cache_read_input_token_cost":1e-6}}"#,
         );
@@ -700,25 +701,25 @@ mod tests {
             r#"{"model":"gpt-5","tokenUsage":{"inputTokens":100,"outputTokens":20,"cacheCreationTokens":10,"cacheReadTokens":30,"thinkingTokens":5}}"#,
         )
         .unwrap();
-        let droid_stat = rimz::agents::TranscriptStat::from_path(&droid_transcript).unwrap();
+        let droid_stat = crate::agents::TranscriptStat::from_path(&droid_transcript).unwrap();
         let make_prior = |kind: &str,
                           path: &std::path::Path,
-                          stat: Option<rimz::agents::TranscriptStat>,
+                          stat: Option<crate::agents::TranscriptStat>,
                           cost: Option<f64>| {
-            let mut context = rimz::agents::AgentContext::new(kind, jiff::Timestamp::now());
-            context.cost = cost.map(|usd| rimz::agents::AgentCost {
+            let mut context = crate::agents::AgentContext::new(kind, jiff::Timestamp::now());
+            context.cost = cost.map(|usd| crate::agents::AgentCost {
                 total_cost_usd: Some(usd),
-                ..rimz::agents::AgentCost::default()
+                ..crate::agents::AgentCost::default()
             });
             let mut record =
-                rimz::agents::context::record::AgentContextRecord::new(kind, "sess-1", context);
+                crate::agents::context::record::AgentContextRecord::new(kind, "sess-1", context);
             record.transcript_path = Some(path.to_string_lossy().into_owned());
             record.transcript_stat = stat;
             record
         };
 
         // Replace (`droid`): reconciles downward even when transcript_stat is unchanged.
-        let droid = rimz::agents::definition_by_kind("droid").unwrap();
+        let droid = crate::agents::definition_by_kind("droid").unwrap();
         let droid_prior = make_prior("droid", &droid_transcript, Some(droid_stat), Some(99.0));
         let mut droid_refresh = None;
         supplement_realtime_cost(
@@ -734,7 +735,7 @@ mod tests {
         assert!(droid_usd > 0.0 && droid_usd < 1.0, "{droid_usd}");
 
         // Skip built-in (`amp`): leaves refresh untouched even on turn end with a prior file.
-        let amp = rimz::agents::definition_by_kind("amp").unwrap();
+        let amp = crate::agents::definition_by_kind("amp").unwrap();
         let amp_prior = make_prior("amp", &droid_transcript, None, None);
         let mut amp_refresh = None;
         supplement_realtime_cost(
@@ -760,14 +761,14 @@ mod tests {
         let silent_manifest = format!(
             "protocol = 1\nkind = \"silentbot\"\ndisplay-name = \"Silent Bot\"\nprocess-names = [\"silentbot\"]\nemits = [\"session_start\"]\nsetup-doc = \"README.md\"\n[probes]\nspend = [\"/bin/sh\", \"-c\", {probe_cmd}]\n"
         );
-        let _plugins = rimz::agents::registry::overlay_test_plugins(&[
+        let _plugins = crate::agents::registry::overlay_test_plugins(&[
             ("costbot", &cost_manifest),
             ("silentbot", &silent_manifest),
         ]);
         let plugin_transcript = dir.path().join("plugin.jsonl");
         std::fs::write(&plugin_transcript, "{}\n").unwrap();
 
-        let costbot = rimz::agents::definition_by_kind("costbot").unwrap();
+        let costbot = crate::agents::definition_by_kind("costbot").unwrap();
         let cost_prior_empty = make_prior("costbot", &plugin_transcript, None, None);
         let mut cost_refresh = None;
         supplement_realtime_cost(
@@ -793,7 +794,7 @@ mod tests {
         );
         assert!(higher_refresh.is_none());
 
-        let silentbot = rimz::agents::definition_by_kind("silentbot").unwrap();
+        let silentbot = crate::agents::definition_by_kind("silentbot").unwrap();
         let silent_prior = make_prior("silentbot", &plugin_transcript, None, None);
         let mut silent_refresh = None;
         supplement_realtime_cost(
@@ -808,11 +809,11 @@ mod tests {
     }
 
     // Capabilities this test double has no behavior for.
-    impl rimz::agents::capabilities::InstallationCapability for SessionEndRefreshAdapter {}
-    impl rimz::agents::capabilities::LaunchCapability for SessionEndRefreshAdapter {}
-    impl rimz::agents::capabilities::SessionCapability for SessionEndRefreshAdapter {}
-    impl rimz::agents::capabilities::TranscriptCapability for SessionEndRefreshAdapter {}
-    impl rimz::agents::capabilities::AccountCapability for SessionEndRefreshAdapter {}
-    impl rimz::agents::capabilities::SpendingCapability for SessionEndRefreshAdapter {}
-    impl rimz::agents::capabilities::RuntimeControlCapability for SessionEndRefreshAdapter {}
+    impl crate::agents::capabilities::InstallationCapability for SessionEndRefreshAdapter {}
+    impl crate::agents::capabilities::LaunchCapability for SessionEndRefreshAdapter {}
+    impl crate::agents::capabilities::SessionCapability for SessionEndRefreshAdapter {}
+    impl crate::agents::capabilities::TranscriptCapability for SessionEndRefreshAdapter {}
+    impl crate::agents::capabilities::AccountCapability for SessionEndRefreshAdapter {}
+    impl crate::agents::capabilities::SpendingCapability for SessionEndRefreshAdapter {}
+    impl crate::agents::capabilities::RuntimeControlCapability for SessionEndRefreshAdapter {}
 }

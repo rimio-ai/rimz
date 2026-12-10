@@ -220,7 +220,7 @@ fn muse_managed_hook_passthrough_covers_host_and_sandbox_launch_environment() {
         assert_eq!(plan.sandbox.is_some(), isolation.is_scoped());
         for key in composed.keys().filter(|key| {
             key.starts_with("RIMZ_")
-                || crate::harness::hook_drain::HOOK_ENV_NAMES.contains(&key.as_str())
+                || crate::agents::hook_types::HOOK_ENV_NAMES.contains(&key.as_str())
                 || key.starts_with("XDG_")
                 || key.as_str() == "HOME"
         }) {

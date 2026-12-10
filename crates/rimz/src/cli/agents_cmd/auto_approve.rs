@@ -265,9 +265,7 @@ pub(super) fn run(request: AutoApproveRequest) -> Result<()> {
         // Drain pending hook ingress outside the pane write lock: the hook
         // drainer holds `hook_drainer_lock` across team-stage reactions that
         // acquire `board_lock` -> `pane_write_lock`.
-        if let Err(error) =
-            rimz::harness::hook_drain::drain_through(&ctx.store, 0, None, drain_wait())
-        {
+        if let Err(error) = rimz::hook_drain::drain_through(&ctx.store, 0, None, drain_wait()) {
             tracing::warn!(
                 workspace = %request.workspace_id,
                 ask_id = %request.ask_id,

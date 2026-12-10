@@ -1,25 +1,29 @@
+#[cfg(test)]
+use crate::agents::lifecycle::LifecycleSignal;
+use crate::agents::{AgentLifecycleObservation, HookIngressOwner};
+use crate::ids::{MuxName, PaneId};
+use crate::pane::RuntimeOwnerKind;
+use crate::store::runtime::process_owner;
+
+use super::env_value;
 use super::proctree::walk_to_agent_ancestor;
-use super::*;
-use rimz::agents::HookIngressOwner;
-use rimz::pane::RuntimeOwnerKind;
-use rimz::store::runtime::process_owner;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum HookAgentPid {
+pub enum HookAgentPid {
     Explicit(u32),
     Ancestor(u32),
 }
 
 impl HookAgentPid {
-    pub(super) fn pid(self) -> u32 {
+    pub fn pid(self) -> u32 {
         match self {
             Self::Explicit(pid) | Self::Ancestor(pid) => pid,
         }
     }
 }
 
-pub(super) fn hook_agent_pid(source: &str) -> Option<HookAgentPid> {
-    if let Some(pid) = rimz::harness::hook_drain::env_value("RIMZ_AGENT_PID")
+pub fn hook_agent_pid(source: &str) -> Option<HookAgentPid> {
+    if let Some(pid) = env_value("RIMZ_AGENT_PID")
         .and_then(|raw| raw.parse::<u32>().ok())
         .filter(|pid| *pid > 1)
     {
@@ -34,13 +38,13 @@ pub(super) fn hook_agent_pid(source: &str) -> Option<HookAgentPid> {
 /// stamp because its environment belongs to the shared daemon.
 pub(super) fn attach_agent_pane(observation: &mut AgentLifecycleObservation) {
     attach_agent_pane_with(observation, || {
-        rimz::harness::hook_drain::env_value("ZELLIJ_PANE_ID")
+        env_value("ZELLIJ_PANE_ID")
             .filter(|raw| !raw.is_empty())
-            .map(|raw| rimz::mux::pane_from_env_value(MuxName::Zellij, &raw))
+            .map(|raw| crate::mux::pane_from_env_value(MuxName::Zellij, &raw))
             .or_else(|| {
-                rimz::harness::hook_drain::env_value("TMUX_PANE")
+                env_value("TMUX_PANE")
                     .filter(|raw| !raw.is_empty())
-                    .map(|raw| rimz::mux::pane_from_env_value(MuxName::Tmux, &raw))
+                    .map(|raw| crate::mux::pane_from_env_value(MuxName::Tmux, &raw))
             })
     });
 }
@@ -86,7 +90,7 @@ pub(super) fn attach_agent_owner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rimz::ids::AgentSessionId;
+    use crate::ids::AgentSessionId;
 
     fn observation(owner_kind: RuntimeOwnerKind) -> AgentLifecycleObservation {
         let mut observation = AgentLifecycleObservation::new(

@@ -372,7 +372,7 @@ pub(super) fn sweep_messages(
     globals: &GlobalFlags,
 ) -> Result<()> {
     let nudge = |store: &rimz::Store| {
-        if let Err(error) = rimz::harness::hook_drain::nudge(store, 0) {
+        if let Err(error) = rimz::hook_drain::nudge(store, 0) {
             tracing::warn!(%error, "could not wake hook drainer for held messages");
         }
     };
