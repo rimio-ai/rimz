@@ -5,7 +5,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::{
     CACHE_DIRECTORY, cache_key, ensure_keyed, ensure_revision_with, ensure_with,
-    is_rust_panic_exit_code, remove_old_indexes, scip_panic_guidance, stderr_excerpt, touch,
+    is_rust_panic_exit_code, remove_old_indexes, scip_panic_guidance, stderr_excerpt,
 };
 use crate::atlas::sources::{self, Manifest, Source};
 
@@ -82,8 +82,15 @@ exec sleep 3
     crate::deadline::arm_with("atlas", Some(Duration::from_millis(200)));
     let started = Instant::now();
 
-    let err = ensure_revision_with(repo.path(), target_dir.path(), "HEAD", &sources, &program)
-        .unwrap_err();
+    let err = ensure_revision_with(
+        repo.path(),
+        target_dir.path(),
+        "HEAD",
+        &sources,
+        &program,
+        &mut SystemTime::now,
+    )
+    .unwrap_err();
 
     assert!(
         started.elapsed() < Duration::from_secs(2),
@@ -158,6 +165,7 @@ printf 'complete-index' > "$out"
         Some(custom_target.clone()),
         "working tree",
         &program,
+        &mut SystemTime::now,
     )
     .unwrap();
 
@@ -211,6 +219,7 @@ exit 101
         None,
         "working tree",
         &program,
+        &mut SystemTime::now,
     )
     .unwrap_err()
     .to_string();
@@ -461,10 +470,23 @@ printf 'index' > "$out"
     );
 
     let sources = [Source::new("src/lib.rs", "pub fn entry() {}\n")];
-    let base_index =
-        ensure_revision_with(repo.path(), target_dir.path(), "HEAD", &sources, &program).unwrap();
-    let clean_current_index =
-        ensure_with(repo.path(), target_dir.path(), &sources, &program).unwrap();
+    let base_index = ensure_revision_with(
+        repo.path(),
+        target_dir.path(),
+        "HEAD",
+        &sources,
+        &program,
+        &mut SystemTime::now,
+    )
+    .unwrap();
+    let clean_current_index = ensure_with(
+        repo.path(),
+        target_dir.path(),
+        &sources,
+        &program,
+        &mut SystemTime::now,
+    )
+    .unwrap();
     assert_eq!(
         clean_current_index, base_index,
         "clean working tree must reuse the HEAD index key"
@@ -475,8 +497,14 @@ printf 'index' > "$out"
         "[package]\nname = \"probe\"\nversion = \"0.0.1\"\n",
     )
     .unwrap();
-    let edited_current_index =
-        ensure_with(repo.path(), target_dir.path(), &sources, &program).unwrap();
+    let edited_current_index = ensure_with(
+        repo.path(),
+        target_dir.path(),
+        &sources,
+        &program,
+        &mut SystemTime::now,
+    )
+    .unwrap();
     assert_ne!(
         edited_current_index, base_index,
         "editing Cargo.toml must produce a new cache key"
@@ -497,13 +525,15 @@ printf 'index' > "$out"
 }
 
 #[test]
-fn eviction_keeps_the_two_newest_indexes() {
+fn eviction_keeps_the_four_newest_indexes() {
     let directory = tempfile::tempdir().unwrap();
     let epoch = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
     for (name, age) in [
-        ("index-old.scip", 0),
-        ("index-middle.scip", 1),
-        ("index-new.scip", 2),
+        ("index-1-oldest.scip", 0),
+        ("index-2.scip", 1),
+        ("index-3.scip", 2),
+        ("index-4.scip", 3),
+        ("index-5-newest.scip", 4),
     ] {
         let path = directory.path().join(name);
         fs::write(&path, name).unwrap();
@@ -517,43 +547,164 @@ fn eviction_keeps_the_two_newest_indexes() {
 
     remove_old_indexes(directory.path()).unwrap();
 
-    assert!(!directory.path().join("index-old.scip").exists());
-    assert!(directory.path().join("index-middle.scip").exists());
-    assert!(directory.path().join("index-new.scip").exists());
+    assert!(!directory.path().join("index-1-oldest.scip").exists());
+    for kept in [
+        "index-2.scip",
+        "index-3.scip",
+        "index-4.scip",
+        "index-5-newest.scip",
+    ] {
+        assert!(directory.path().join(kept).exists(), "missing {kept}");
+    }
 }
 
+#[cfg(unix)]
 #[test]
-fn touching_the_base_before_refreshing_current_retains_both_indexes() {
-    let directory = tempfile::tempdir().unwrap();
-    let epoch = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
-    let base = directory.path().join("index-base.scip");
-    let current = directory.path().join("index-current.scip");
-    let unrelated = directory.path().join("index-unrelated.scip");
-    for (path, age) in [(&base, 0), (&current, 1), (&unrelated, 2)] {
-        fs::write(path, b"index").unwrap();
-        fs::File::options()
-            .write(true)
-            .open(path)
-            .unwrap()
-            .set_modified(epoch + Duration::from_secs(age))
-            .unwrap();
-    }
+fn pass_flow_retains_base_index_across_draft_diff_inspects_and_proving_diff() {
+    let repo = tempfile::tempdir().unwrap();
+    init_git_repo(repo.path());
+    let target_dir = tempfile::tempdir().unwrap();
+    let bin_dir = tempfile::tempdir().unwrap();
+    let scip_log = bin_dir.path().join("scip.log");
+    let program = write_fake_rust_analyzer(
+        bin_dir.path(),
+        &format!(
+            r#"
+if [ "${{1:-}}" = "--version" ]; then
+    printf 'rust-analyzer 1.97.1 (test)\n'
+    exit 0
+fi
+printf 'scip\n' >> "{scip_log}"
+out=""
+prev=""
+for arg in "$@"; do
+    if [ "$prev" = "--output" ]; then
+        out="$arg"
+        break
+    fi
+    prev="$arg"
+done
+printf 'index' > "$out"
+"#,
+            scip_log = scip_log.display(),
+        ),
+    );
 
-    touch(&base).unwrap();
-    remove_old_indexes(directory.path()).unwrap();
-    assert!(base.exists());
-    assert!(!current.exists());
+    let mut step = 0_u64;
+    let epoch = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);
+    let mut clock = || {
+        step += 1;
+        epoch + Duration::from_secs(step * 10)
+    };
+    let exports = || fs::read_to_string(&scip_log).unwrap().lines().count();
 
-    fs::write(&current, b"refreshed").unwrap();
-    fs::File::options()
-        .write(true)
-        .open(&current)
-        .unwrap()
-        .set_modified(SystemTime::now() + Duration::from_secs(1))
-        .unwrap();
-    remove_old_indexes(directory.path()).unwrap();
+    let base_sources = [Source::new("src/lib.rs", "pub fn entry() {}\n")];
+    // 1. Draft `diff` on the clean base populates the base index once.
+    let base_index = ensure_revision_with(
+        repo.path(),
+        target_dir.path(),
+        "HEAD",
+        &base_sources,
+        &program,
+        &mut clock,
+    )
+    .unwrap();
+    let draft_current = ensure_with(
+        repo.path(),
+        target_dir.path(),
+        &base_sources,
+        &program,
+        &mut clock,
+    )
+    .unwrap();
+    assert_eq!(draft_current, base_index);
+    assert_eq!(exports(), 1);
 
-    assert!(base.exists());
-    assert!(current.exists());
-    assert!(!unrelated.exists());
+    // 2. Two `inspect` runs on edited working trees populate two more entries.
+    let edit1_sources = [Source::new("src/lib.rs", "pub fn entry() { let _ = 1; }\n")];
+    let edit1_index = ensure_with(
+        repo.path(),
+        target_dir.path(),
+        &edit1_sources,
+        &program,
+        &mut clock,
+    )
+    .unwrap();
+    let edit2_sources = [Source::new("src/lib.rs", "pub fn entry() { let _ = 2; }\n")];
+    let edit2_index = ensure_with(
+        repo.path(),
+        target_dir.path(),
+        &edit2_sources,
+        &program,
+        &mut clock,
+    )
+    .unwrap();
+    assert_eq!(exports(), 3);
+    assert!(
+        base_index.is_file(),
+        "base index must survive two inspect edits"
+    );
+
+    // 3. Proving `diff` touches the cached base index before writing current.
+    let edit3_sources = [Source::new("src/lib.rs", "pub fn entry() { let _ = 3; }\n")];
+    let reused_base = ensure_revision_with(
+        repo.path(),
+        target_dir.path(),
+        "HEAD",
+        &base_sources,
+        &program,
+        &mut clock,
+    )
+    .unwrap();
+    assert_eq!(reused_base, base_index);
+    assert_eq!(exports(), 3, "proving diff must reuse cached base index");
+    let edit3_index = ensure_with(
+        repo.path(),
+        target_dir.path(),
+        &edit3_sources,
+        &program,
+        &mut clock,
+    )
+    .unwrap();
+    assert_eq!(exports(), 4);
+    assert!(
+        base_index.is_file(),
+        "base index must stay cached after proving diff"
+    );
+    assert!(edit3_index.is_file());
+
+    // 4. A follow-up proving `diff` (e.g. after a lint fix) evicts the oldest
+    // inspect index while keeping the touched base index and latest current.
+    let edit4_sources = [Source::new("src/lib.rs", "pub fn entry() { let _ = 4; }\n")];
+    let reused_base_again = ensure_revision_with(
+        repo.path(),
+        target_dir.path(),
+        "HEAD",
+        &base_sources,
+        &program,
+        &mut clock,
+    )
+    .unwrap();
+    assert_eq!(reused_base_again, base_index);
+    assert_eq!(exports(), 4, "follow-up diff must still hit cached base");
+    let edit4_index = ensure_with(
+        repo.path(),
+        target_dir.path(),
+        &edit4_sources,
+        &program,
+        &mut clock,
+    )
+    .unwrap();
+    assert_eq!(exports(), 5);
+    assert!(
+        !edit1_index.exists(),
+        "oldest inspect index should be evicted"
+    );
+    assert!(edit2_index.is_file());
+    assert!(edit3_index.is_file());
+    assert!(
+        base_index.is_file(),
+        "touched base index must survive eviction"
+    );
+    assert!(edit4_index.is_file());
 }

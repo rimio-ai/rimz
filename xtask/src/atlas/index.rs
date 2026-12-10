@@ -18,6 +18,7 @@ const CACHE_DIRECTORY: &str = "atlas";
 const CACHE_PREFIX: &str = "index-";
 const CACHE_SUFFIX: &str = ".scip";
 const KEY_LENGTH: usize = 16;
+const RETAINED_INDEXES: usize = 4;
 const RUST_PANIC_EXIT_CODE: i32 = 101;
 
 /// Returns the SCIP index for the exact working-tree snapshot in `sources`.
@@ -27,7 +28,13 @@ const RUST_PANIC_EXIT_CODE: i32 = 101;
 /// rust-analyzer's workspace model and SCIP output depend on all four.
 pub(super) fn ensure(root: &Path, sources: &[Source]) -> Result<PathBuf> {
     let target_dir = files::target_dir(root);
-    ensure_with(root, &target_dir, sources, "rust-analyzer")
+    ensure_with(
+        root,
+        &target_dir,
+        sources,
+        "rust-analyzer",
+        &mut SystemTime::now,
+    )
 }
 
 fn ensure_with(
@@ -35,6 +42,7 @@ fn ensure_with(
     target_dir: &Path,
     sources: &[Source],
     program: &str,
+    now: &mut dyn FnMut() -> SystemTime,
 ) -> Result<PathBuf> {
     let cache_dir = target_dir.join(CACHE_DIRECTORY);
     let lockfile = root.join("Cargo.lock");
@@ -43,12 +51,19 @@ fn ensure_with(
     let manifests = sources::working_tree_manifests(root, target_dir)?;
     let version = rust_analyzer_version(program, root)?;
     let key = cache_key(sources, &manifests, &lockfile_bytes, &version);
-    ensure_keyed(&cache_dir, root, &key, None, "working tree", program)
+    ensure_keyed(&cache_dir, root, &key, None, "working tree", program, now)
 }
 
 pub(super) fn ensure_revision(root: &Path, revision: &str, sources: &[Source]) -> Result<PathBuf> {
     let target_dir = files::target_dir(root);
-    ensure_revision_with(root, &target_dir, revision, sources, "rust-analyzer")
+    ensure_revision_with(
+        root,
+        &target_dir,
+        revision,
+        sources,
+        "rust-analyzer",
+        &mut SystemTime::now,
+    )
 }
 
 fn ensure_revision_with(
@@ -57,6 +72,7 @@ fn ensure_revision_with(
     revision: &str,
     sources: &[Source],
     program: &str,
+    now: &mut dyn FnMut() -> SystemTime,
 ) -> Result<PathBuf> {
     let cache_dir = target_dir.join(CACHE_DIRECTORY);
     let lockfile = sources::revision_blob(root, revision, Path::new("Cargo.lock"))?;
@@ -65,7 +81,7 @@ fn ensure_revision_with(
     let key = cache_key(sources, &manifests, &lockfile, &version);
     let destination = cache_path(&cache_dir, &key);
     if destination.is_file() {
-        return reuse_cached(&cache_dir, destination, &key);
+        return reuse_cached(&cache_dir, destination, &key, now);
     }
 
     fs::create_dir_all(&cache_dir)
@@ -85,6 +101,7 @@ fn ensure_revision_with(
             Some(target_dir.to_path_buf()),
             revision,
             program,
+            now,
         )
     });
     let cleanup = fs::remove_dir_all(&checkout)
@@ -107,18 +124,23 @@ fn cache_path(cache_dir: &Path, key: &str) -> PathBuf {
     clippy::print_stderr,
     reason = "atlas says when it reads a cached SCIP index instead of a fresh export"
 )]
-fn reuse_cached(cache_dir: &Path, destination: PathBuf, key: &str) -> Result<PathBuf> {
-    touch(&destination)?;
+fn reuse_cached(
+    cache_dir: &Path,
+    destination: PathBuf,
+    key: &str,
+    now: &mut dyn FnMut() -> SystemTime,
+) -> Result<PathBuf> {
+    touch(&destination, now())?;
     remove_old_indexes(cache_dir)?;
     eprintln!("atlas: reusing cached SCIP index {key}");
     Ok(destination)
 }
 
-fn touch(path: &Path) -> Result<()> {
+fn touch(path: &Path, modified: SystemTime) -> Result<()> {
     fs::File::options()
         .write(true)
         .open(path)
-        .and_then(|file| file.set_modified(SystemTime::now()))
+        .and_then(|file| file.set_modified(modified))
         .with_context(|| format!("touching Atlas index {}", path.display()))
 }
 
@@ -181,10 +203,11 @@ fn ensure_keyed(
     cargo_target_dir: Option<PathBuf>,
     label: &str,
     program: &str,
+    now: &mut dyn FnMut() -> SystemTime,
 ) -> Result<PathBuf> {
     let destination = cache_path(cache_dir, key);
     if destination.is_file() {
-        return reuse_cached(cache_dir, destination, key);
+        return reuse_cached(cache_dir, destination, key, now);
     }
 
     fs::create_dir_all(cache_dir)
@@ -278,7 +301,7 @@ fn ensure_keyed(
         fs::rename(&staged, &destination)
             .with_context(|| format!("installing atlas SCIP index {}", destination.display()))?;
     }
-    touch(&destination)?;
+    touch(&destination, now())?;
     remove_old_indexes(cache_dir)?;
     Ok(destination)
 }
@@ -457,7 +480,7 @@ fn remove_old_indexes(cache_dir: &Path) -> Result<()> {
         indexes.push((entry.metadata()?.modified()?, entry.path()));
     }
     indexes.sort_by(|left, right| right.cmp(left));
-    for (_, path) in indexes.into_iter().skip(2) {
+    for (_, path) in indexes.into_iter().skip(RETAINED_INDEXES) {
         fs::remove_file(&path)
             .with_context(|| format!("removing stale Atlas index {}", path.display()))?;
     }
