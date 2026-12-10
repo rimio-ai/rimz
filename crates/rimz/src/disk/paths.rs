@@ -1,26 +1,3 @@
-//! Disk, runtime, and shared-cache path resolution.
-//!
-//! Everything that outlives a boot lives under one home, [`rimz_home`]
-//! (`$RIMZ_HOME`, else `~/.rimz`): config files at the top, the agent library
-//! (`agents/ subagents/ teams/ traits/ skills/`, relocated by
-//! `$RIMZ_AGENTS_HOME`), trust grants under `trust/`, workspace state under
-//! `ws/<name>/`, provider homes and shared spending history under `accounts/`,
-//! and the machine-wide `logs/`, `loops/`, `launch-history/`, `web/`, `builds/`,
-//! and `cache/` dirs (provider caches under `cache/providers/`). Runtime paths stay on
-//! tmpfs under `$XDG_RUNTIME_DIR/rimz/ws/<name>/`, falling back to
-//! `/tmp/rimz-<uid>/rimz/ws/<name>/` at mode `0700` per
-//! `docs/internals/store.md`; shared election locks live under
-//! `$XDG_RUNTIME_DIR/rimz/shared/`.
-//!
-//! Library unit tests instead read roots from `RIMZ_UNIT_TEST_*` keys, falling
-//! back to per-process temp roots; their agent library uses the test home.
-//!
-//! A workspace dir name is a [`WorkspaceDirName`], `<basename>-<hex>`, never
-//! the [`WorkspaceId`] itself. Resolving an id scans `ws/` for names whose hex
-//! prefixes the id and lets each candidate's `workspace.json` decide; a site
-//! holding a project root mints a new name when none exists, and a site holding
-//! only an id falls back to `ws-<24hex>`. No constructor creates anything.
-
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -36,8 +13,6 @@ use crate::sock::SockBudget;
 
 const EVENTS_LOG_FILE: &str = "events.log.jsonl";
 pub(crate) const PRICING_CACHE_VERSION: i64 = 1;
-/// The per-agent directory of a launch or reader without a handle; `_` never
-/// occurs in a handle, so it cannot collide.
 const UNNAMED_DIR: &str = "_unnamed";
 const ACCOUNT_BUDGET_LEDGER_PREFIX: &str = "budget.account.";
 
@@ -106,8 +81,6 @@ pub(crate) fn require_layout(path: &Path, layout: u32) -> Result<()> {
     Ok(())
 }
 
-/// Check an existing room before reading or mutating its class directories; return whether its
-/// identity record exists.
 pub(crate) fn check_workspace_layout(root: &Path) -> Result<bool> {
     #[derive(serde::Deserialize)]
     struct Layout {
@@ -202,10 +175,8 @@ pub struct StatePaths {
     pub root: PathBuf,
     pub tmp_dir: PathBuf,
     pub agents_dir: PathBuf,
-    /// The room tier every agent reads and writes: `<state>/shared`.
     pub room_shared_dir: PathBuf,
     pub team_notes_dir: PathBuf,
-    /// RimZ-written results, one `<reader>/` directory per agent they report to.
     pub out_dir: PathBuf,
     pub skills_dir: PathBuf,
     pub ssh_config_copies_dir: PathBuf,
@@ -221,18 +192,13 @@ pub struct StatePaths {
     pub(crate) fleet_budget_record: PathBuf,
     pub transcript_dir: PathBuf,
     pub runs_dir: PathBuf,
-    /// The call records of `store::call`, one per launch.
     pub(crate) calls_dir: PathBuf,
-    /// The terminal run-record files a listing has seen, each under its file stamp.
     pub(crate) terminal_runs_cache: PathBuf,
     pub cache_dir: PathBuf,
-    /// Runtime lock reference for writers whose durable API takes only state paths.
     pub workspace_lock: PathBuf,
     pub(crate) publish_lock: PathBuf,
     pub workspace_record: PathBuf,
     pub room_bin: PathBuf,
-    /// The room's `BROWSER` helper, beside `room_bin` so a reset that clears the
-    /// runtime classes leaves every pane's `BROWSER` naming a file.
     pub browser_helper: PathBuf,
     pub(crate) boot_marker: PathBuf,
     pub live_roster: PathBuf,
@@ -262,7 +228,6 @@ impl WorkflowPaths {
     }
 }
 
-/// The home of one run of a workflow script, `owned/workflow-runs/<id>/`.
 #[derive(Clone, Debug)]
 pub struct WorkflowRunPaths {
     pub home: PathBuf,
@@ -271,33 +236,27 @@ pub struct WorkflowRunPaths {
 }
 
 impl WorkflowRunPaths {
-    /// The answer log of one generation.
     pub(crate) fn answers(&self, generation: u32) -> PathBuf {
         self.home.join(format!("answers.{generation}.jsonl"))
     }
 
-    /// The display call log of one generation (closed `workflow` calls, never read by replay).
     pub fn calls(&self, generation: u32) -> PathBuf {
         self.home.join(format!("calls.{generation}.jsonl"))
     }
 
-    /// The sealed copies of one generation, one directory per script.
     #[cfg(test)]
     pub(crate) fn files(&self, generation: u32) -> PathBuf {
         self.home.join("files").join(generation.to_string())
     }
 
-    /// The directory a command step runs with.
     pub(crate) fn step(&self, number: u64) -> PathBuf {
         self.home.join("steps").join(number.to_string())
     }
 
-    /// The run-scoped directory step commands share across steps, nested calls, and resume.
     pub(crate) fn shared(&self) -> PathBuf {
         self.home.join("shared")
     }
 
-    /// The results too large for a line of the answer log.
     pub(crate) fn results(&self) -> PathBuf {
         self.home.join("results")
     }
@@ -311,7 +270,6 @@ pub(crate) fn workflow_spec_file(dir: &Path) -> PathBuf {
     dir.join("workflow.toml")
 }
 
-/// Every room under `home` whose workspace record names its id.
 pub fn recorded_rooms_under(home: &Path) -> Result<Vec<StatePaths>> {
     let ws = workspaces_dir_under(home);
     Ok(workspace_dir_names(&ws)?
@@ -324,19 +282,16 @@ pub fn recorded_rooms_under(home: &Path) -> Result<Vec<StatePaths>> {
 }
 
 impl StatePaths {
-    /// This room's bound runtime checkpoint directory, when one is available.
     pub fn snapshots_dir(&self) -> Option<PathBuf> {
         self.checkpoint_dir.clone()
     }
 
-    /// The published view in the bound runtime domain.
     pub fn latest_snapshot(&self) -> Option<PathBuf> {
         self.checkpoint_dir
             .as_ref()
             .map(|dir| dir.join("latest.json"))
     }
 
-    /// The fold base in the bound runtime domain.
     pub fn rollup_cache(&self) -> Option<PathBuf> {
         self.checkpoint_dir
             .as_ref()
@@ -361,36 +316,28 @@ impl StatePaths {
         &self.home
     }
 
-    /// [`notes_dir`] under this home.
     pub(crate) fn notes_store(&self) -> PathBuf {
         notes_dir_under(&self.home)
     }
 
-    /// The machine-wide parent used for empty-dir folder trust.
     pub fn empty_dir_root(&self) -> PathBuf {
         self.empty_root.clone()
     }
-    /// This room's persistent empty agent directories, outside its temp units.
     pub fn empty_room_dir(&self) -> PathBuf {
         self.empty_root.join(self.dir_name.as_str())
     }
-    /// The directory named by a validated candidate handle, which may differ from the final handle.
     pub fn empty_agent_dir(&self, handle: &str) -> PathBuf {
         self.empty_room_dir().join(handle)
     }
 
-    /// A run's home in the live directory, where every run is created and runs.
     pub fn workflow(&self, id: &crate::ids::WorkflowRunId) -> WorkflowPaths {
         WorkflowPaths::at(self.live_workflows_dir().join(id.as_str()))
     }
 
-    /// A run's home in the finished directory, which a home enters once, by a move from the
-    /// live directory, and never leaves but to GC.
     pub(crate) fn finished_workflow(&self, id: &crate::ids::WorkflowRunId) -> WorkflowPaths {
         WorkflowPaths::at(self.finished_workflows_dir().join(id.as_str()))
     }
 
-    /// The home of a run of a workflow script, beside the legacy run roots and never under them.
     pub fn workflow_run(&self, id: &crate::ids::WorkflowRunId) -> WorkflowRunPaths {
         let home = self.workflow_runs_dir().join(id.as_str());
         WorkflowRunPaths {
@@ -400,7 +347,6 @@ impl StatePaths {
         }
     }
 
-    /// The directory that holds every script run's home.
     pub fn workflow_runs_dir(&self) -> PathBuf {
         Class::Owned.path_under(&self.root).join("workflow-runs")
     }
@@ -415,12 +361,10 @@ impl StatePaths {
             .join("finished-workflows")
     }
 
-    /// Every run home in the live directory.
     pub(crate) fn workflow_runs(&self) -> Result<Vec<WorkflowPaths>> {
         self.workflow_homes(&self.live_workflows_dir(), Self::workflow)
     }
 
-    /// Every run home in the finished directory.
     pub(crate) fn finished_workflow_runs(&self) -> Result<Vec<WorkflowPaths>> {
         self.workflow_homes(&self.finished_workflows_dir(), Self::finished_workflow)
     }
@@ -457,8 +401,6 @@ impl StatePaths {
         Ok(paths)
     }
 
-    /// Paths for the workspace born at `project_root`: its existing dir, else
-    /// a freshly minted `<basename>-<hex>` name. Creates nothing.
     pub fn for_project_root(project_root: &Path) -> Result<Self> {
         let mut paths = Self::for_project_root_under(project_root, &rimz_home())?;
         let runtime = RuntimePaths::for_state_under(&paths, &runtime_home());
@@ -466,7 +408,6 @@ impl StatePaths {
         Ok(paths)
     }
 
-    /// [`Self::for_project_root`] under an explicit home.
     pub fn for_project_root_under(project_root: &Path, home: &Path) -> Result<Self> {
         let workspace_id = WorkspaceId::from_project_root(project_root);
         let dir_name =
@@ -474,11 +415,6 @@ impl StatePaths {
         Ok(Self::under_named(workspace_id, dir_name, home))
     }
 
-    /// Paths for a workspace known only by id: the dir its record names, else the
-    /// `ws-<24hex>` fallback name. Creates nothing. Use only once the workspace
-    /// record exists: before birth this names the fallback while
-    /// [`Self::for_project_root`] names the room's own dir, and a write under
-    /// each leaves two dirs for one workspace.
     pub fn for_workspace(workspace_id: WorkspaceId) -> Result<Self> {
         let mut paths = Self::under(workspace_id, &rimz_home())?;
         let runtime = RuntimePaths::for_state_under(&paths, &runtime_home());
@@ -486,14 +422,11 @@ impl StatePaths {
         Ok(paths)
     }
 
-    /// [`Self::for_workspace`] under an explicit home, for tests that should not
-    /// mutate process env.
     pub fn under(workspace_id: WorkspaceId, home: &Path) -> Result<Self> {
         let dir_name = workspace_dir_name(&workspaces_dir_under(home), &workspace_id)?;
         Ok(Self::under_named(workspace_id, dir_name, home))
     }
 
-    /// Paths for `workspace_id` in the dir `dir_name` under `home`.
     pub fn under_named(workspace_id: WorkspaceId, dir_name: WorkspaceDirName, home: &Path) -> Self {
         let root = workspaces_dir_under(home).join(dir_name.as_str());
         let cache_dir = Class::Cache.path_under(&root);
@@ -553,7 +486,6 @@ impl StatePaths {
         }
     }
 
-    /// Read-only scanner paths, without adopting or creating a room.
     pub fn history_paths(root: &Path) -> HistoryPaths {
         HistoryPaths {
             events_log: Class::Log.path_under(root).join(EVENTS_LOG_FILE),
@@ -575,14 +507,10 @@ impl StatePaths {
         )
     }
 
-    /// The named-channel record no code reads or writes any more; `rimz gc`
-    /// removes one an older build left.
     pub(crate) fn retired_channels_record(&self) -> PathBuf {
         Class::Records.path_under(&self.root).join("channels.json")
     }
 
-    /// Where a session's room host writes its stderr, startup failures
-    /// included.
     pub(crate) fn sidebar_host_log(&self, mux: MuxName, session_name: &str) -> PathBuf {
         Class::Log.path_under(&self.root).join(format!(
             "sidebar-host.{}.log",
@@ -590,18 +518,14 @@ impl StatePaths {
         ))
     }
 
-    /// The workspace hook drainer's diagnostic log.
     pub fn hook_drainer_log(&self) -> PathBuf {
         Class::Log.path_under(&self.root).join("hook-drainer.log")
     }
 
-    /// Where every watched wait's watcher process writes its own stderr, so
-    /// none of it reaches the wait's output file.
     pub fn wait_watch_log(&self) -> PathBuf {
         Class::Log.path_under(&self.root).join("wait-watch.log")
     }
 
-    /// The lock every trimmer of the capped daemon log `live` takes.
     pub(super) fn log_trim_lock(&self, live: &Path) -> PathBuf {
         let name = live
             .file_name()
@@ -616,19 +540,14 @@ impl StatePaths {
         Ok(())
     }
 
-    /// The queued-message file, for fold-free receipt change detection.
     pub fn message_queue_file(&self) -> PathBuf {
         self.messages_dir.join("messages.jsonl")
     }
 
-    /// The temp unit an agent and every subagent it launches share:
-    /// `tmp/<owner>/`, or `tmp/_unnamed/` for a launch without a handle.
-    /// Handles are path-safe (`petname::valid_agent_name`) and never start with `_`.
     pub fn temp_unit_dir(&self, owner: Option<&str>) -> PathBuf {
         self.tmp_dir.join(owner.unwrap_or(UNNAMED_DIR))
     }
 
-    /// The launch's private same-PID exec handoff file.
     pub fn park_state_file(
         &self,
         owner: Option<&str>,
@@ -643,8 +562,6 @@ impl StatePaths {
             .join(format!("park.{launch}.{wrapper_pid}.json"))
     }
 
-    /// Every temp unit directory the room has on disk, including the units an
-    /// interrupted reset left under the detached sibling of `tmp/`.
     pub(crate) fn temp_unit_dirs(&self) -> Vec<PathBuf> {
         [self.tmp_dir.clone(), reset_detached(&self.tmp_dir)]
             .iter()
@@ -655,20 +572,15 @@ impl StatePaths {
             .collect()
     }
 
-    /// Where RimZ writes the results it reports to `reader`: `out/<reader>/`,
-    /// or `out/_unnamed/` for a reader without a handle.
     pub fn out_reader_dir(&self, reader: Option<&str>) -> PathBuf {
         self.out_dir.join(reader.unwrap_or(UNNAMED_DIR))
     }
 
-    /// Remove the temp unit and results an earlier holder of `handle` left,
-    /// before the handle goes to a new agent.
     pub(crate) fn release_handle_dirs(&self, handle: &str) -> Result<()> {
         remove_tree(&self.temp_unit_dir(Some(handle)))?;
         remove_tree(&self.out_reader_dir(Some(handle)))
     }
 
-    /// Resolve classed files for readers that scan room roots without opening a store.
     pub(crate) fn class_path(root: &Path, class: Class, name: impl AsRef<Path>) -> PathBuf {
         class.path_under(root).join(name)
     }
@@ -677,7 +589,6 @@ impl StatePaths {
         Self::class_path(&self.root, Class::Audit, name)
     }
 
-    /// Create `owner`'s temp unit and the room's shared dir, both private to their user.
     pub fn ensure_temp_unit(&self, owner: Option<&str>) -> Result<PathBuf> {
         let unit = self.temp_unit_dir(owner);
         ensure_private_runtime_dir(&unit)?;
@@ -685,34 +596,25 @@ impl StatePaths {
         Ok(unit)
     }
 
-    /// Create the temp unit of one remote upload, `tmp/_upload-<id>/`, private
-    /// to its user. `id` is path-safe; the `_` keeps it apart from handles, so
-    /// GC lists it as an unowned unit.
     pub fn ensure_upload_unit(&self, id: &str) -> Result<PathBuf> {
         let unit = self.tmp_dir.join(format!("_upload-{id}"));
         ensure_private_runtime_dir(&unit)?;
         Ok(unit)
     }
 
-    /// Remove the entire room state tree, including incompatible history.
     pub(crate) fn remove_root(&self) -> Result<()> {
         remove_tree(&self.root)
     }
 }
 
-/// The workspace dir name `workspace_id` resolves to in `ws_dir`, or the
-/// `ws-<24hex>` fallback when it has none.
 fn workspace_dir_name(ws_dir: &Path, workspace_id: &WorkspaceId) -> Result<WorkspaceDirName> {
     let names: Vec<WorkspaceDirName> = workspace_dir_names(ws_dir)?.collect();
     Ok(find_workspace_dir(ws_dir, &names, workspace_id, |_| false)?
         .unwrap_or_else(|| WorkspaceDirName::fallback(workspace_id)))
 }
 
-/// Bound new slugs for both RimZ's runtime socket dir and Zellij's socket path.
 const WORKSPACE_DIR_SLUG_MAX: usize = 20;
 
-/// The existing dir for `workspace_id` in `ws_dir`, else a minted
-/// `<basename>-<hex>` whose hex no dir in `ws_dir` already carries.
 fn workspace_dir_name_for_root(
     ws_dir: &Path,
     workspace_id: &WorkspaceId,
@@ -720,13 +622,9 @@ fn workspace_dir_name_for_root(
 ) -> Result<WorkspaceDirName> {
     let slug = WorkspaceDirName::basename_slug(project_root, WORKSPACE_DIR_SLUG_MAX);
     let fallback = WorkspaceDirName::fallback(workspace_id);
-    // An unrecorded dir is this root's only when its name says so: another
-    // project whose id shares the hex prefix must mint its own dir.
     let owns_unrecorded = |name: &WorkspaceDirName| {
         *name == fallback || name.as_str() == format!("{slug}-{}", name.hex())
     };
-    // One listing serves lookup and mint, so a concurrent first mint of the
-    // same root is either seen and adopted or unseen and minted identically.
     let taken: Vec<WorkspaceDirName> = workspace_dir_names(ws_dir)?.collect();
     if let Some(found) = find_workspace_dir(ws_dir, &taken, workspace_id, owns_unrecorded)? {
         return Ok(found);
@@ -741,7 +639,6 @@ fn workspace_dir_name_for_root(
     Ok(WorkspaceDirName::mint(&slug, workspace_id, hex_len))
 }
 
-/// Every parseable workspace dir name in `ws_dir`; a missing dir has none.
 fn workspace_dir_names(ws_dir: &Path) -> Result<impl Iterator<Item = WorkspaceDirName>> {
     let entries = match fs::read_dir(ws_dir) {
         Ok(entries) => Some(entries),
@@ -755,11 +652,6 @@ fn workspace_dir_names(ws_dir: &Path) -> Result<impl Iterator<Item = WorkspaceDi
         .filter_map(|entry| entry.file_name().to_str().and_then(WorkspaceDirName::parse)))
 }
 
-/// Locate `workspace_id`'s dir among `names` listed from `ws_dir` by hex prefix. A candidate whose
-/// `workspace.json` names the id wins; one naming another id is skipped; a
-/// candidate without a readable record (half-born or unroomed) is
-/// accepted only when `may_own_unrecorded` admits it and it is the sole such
-/// candidate.
 fn find_workspace_dir(
     ws_dir: &Path,
     names: &[WorkspaceDirName],
@@ -791,8 +683,6 @@ fn find_workspace_dir(
     Ok(unrecorded.pop())
 }
 
-/// The id a workspace dir's `workspace.json` names. `disk` sits below
-/// `workspace`, so this reads the one field it needs instead of the record type.
 fn recorded_workspace_id(dir: &Path) -> Option<String> {
     #[derive(serde::Deserialize)]
     struct Recorded {
@@ -809,7 +699,6 @@ pub(crate) fn read_workspace_record_bytes(path: &Path) -> io::Result<std::sync::
     thread_local! {
         static BYTES: ParseCache<Vec<u8>> = const { ParseCache::new() };
     }
-    // Records are replaced atomically; the full stamp distinguishes replacements.
     let stamped = StampedPath::of(path);
     BYTES.with(|cache| {
         if let Some(bytes) = cache.get_stamped(&stamped) {
@@ -821,7 +710,6 @@ pub(crate) fn read_workspace_record_bytes(path: &Path) -> io::Result<std::sync::
     })
 }
 
-/// Workspace state dirs, `<home>/ws`.
 pub fn workspaces_dir() -> PathBuf {
     workspaces_dir_under(&rimz_home())
 }
@@ -830,12 +718,10 @@ pub fn workspaces_dir_under(home: &Path) -> PathBuf {
     home.join("ws")
 }
 
-/// Staged `rimz reload` builds, `<home>/builds`.
 pub(crate) fn builds_dir_under(home: &Path) -> PathBuf {
     home.join("builds")
 }
 
-/// Account-shared durable spending and quota ledgers, independent of any home's cursors.
 #[derive(Clone, Debug)]
 pub struct SpendingHistoryPaths {
     pub(crate) history_root: PathBuf,
@@ -900,53 +786,24 @@ impl SpendingHistoryPaths {
 pub struct RuntimePaths {
     pub workspace_id: WorkspaceId,
     pub(crate) dir_name: WorkspaceDirName,
-    /// `$XDG_RUNTIME_DIR` or its fallback; hardened, never RimZ-owned.
     runtime_root: PathBuf,
-    /// `<runtime_root>/rimz`.
     rimz_root: PathBuf,
     pub root: PathBuf,
-    /// User-scoped election locks. Data caches use [`Self::persistent_shared_root`].
     pub shared_root: PathBuf,
-    /// User-scoped provider caches. Production constructors root this under
-    /// [`providers_cache_dir`], while [`Self::under`] roots it under the
-    /// supplied runtime root for test isolation and byte-identical
-    /// cross-workspace cache paths.
     pub persistent_shared_root: PathBuf,
     pub spending_history: SpendingHistoryPaths,
     pub(crate) spending_legacy_home: PathBuf,
     pub sock_dir: PathBuf,
     pub live_dir: PathBuf,
     pub lanes_dir: PathBuf,
-    /// Room flocks share the state root, independent of the runtime domain.
     pub locks_dir: PathBuf,
     pub heartbeat_dir: PathBuf,
-    /// Per-renderer read receipts for unread sidebar rows. Disposable runtime
-    /// sidecars merged by every renderer so focusing a pane in one tab clears it
-    /// everywhere in the workspace.
     pub read_marks_dir: PathBuf,
-    /// Holds one latest-wins agent-context sidecar per session. Written by CLI
-    /// producer paths (statusline, hook/local transcript refresh, detached
-    /// helpers, snapshot producer backstops) and folded by snapshot reads.
     pub agent_context_dir: PathBuf,
-    /// Holds one latest-wins subagent-context sidecar per child (Claude's
-    /// `subagentStatusLine` enrichment: description, token count, start time).
-    /// Written by CLI producers, read by the snapshot CLI — never the sidebar.
-    /// Kept apart from `agent_context/` so each reader deserializes only its own
-    /// record shape.
     pub(crate) subagent_context_dir: PathBuf,
-    /// Holds one check-in per session from a provider mod RimZ installs (the
-    /// Claude mod): its version and the provider's. Written by `rimz mod feed`,
-    /// read by `rimz doctor`.
     pub(crate) mod_checkin_dir: PathBuf,
-    /// Provider telemetry exported inside one room. This is disposable live
-    /// cache data: provider processes append here while the room is alive and
-    /// runtime GC reclaims stale files with the rest of the workspace root.
     pub(crate) agent_telemetry_dir: PathBuf,
-    /// Per-agent activity heartbeats (see [`crate::agent_activity`]). Latency
-    /// hints the snapshot folds into each agent's `last_activity`.
     pub agent_activity_dir: PathBuf,
-    /// Per-root-session estimated active-time accumulators. Hook producers
-    /// update them under per-record locks; snapshot enrichment reads them.
     pub(crate) active_time_dir: PathBuf,
 }
 
@@ -957,24 +814,18 @@ fn is_workspace_spending_file(name: &str) -> bool {
 }
 
 impl RuntimePaths {
-    /// Remove the entire room runtime tree.
     pub(crate) fn remove_root(&self) -> Result<()> {
         remove_tree(&self.root)
     }
 
-    /// Runtime paths for a workspace known only by id, named after its state
-    /// dir (or the `ws-<24hex>` fallback).
     pub fn for_workspace(workspace_id: WorkspaceId) -> Result<Self> {
         Self::for_state(&StatePaths::for_workspace(workspace_id)?)
     }
 
-    /// Runtime paths for the workspace born at `project_root`, under the same
-    /// name [`StatePaths::for_project_root`] resolves.
     pub fn for_project_root(project_root: &Path) -> Result<Self> {
         Self::for_state(&StatePaths::for_project_root(project_root)?)
     }
 
-    /// Runtime paths paired with state paths already in hand.
     pub fn for_state(state: &StatePaths) -> Result<Self> {
         let mut paths = Self::validated(
             state.workspace_id.clone(),
@@ -985,7 +836,6 @@ impl RuntimePaths {
         Ok(paths)
     }
 
-    /// Explicit runtime domain paired with an existing state home, without the socket budget.
     pub fn for_state_under(state: &StatePaths, runtime_root: &Path) -> Self {
         let mut paths = Self::under_named(
             state.workspace_id.clone(),
@@ -1000,10 +850,6 @@ impl RuntimePaths {
         self.locks_dir = Class::Locks.path_under(&state.root);
     }
 
-    /// Account-global runtime paths with no bound room, for readers that run
-    /// outside a workspace — chiefly the `rimz stats` panel. Only the `shared_*`
-    /// accessors carry meaning here; the per-workspace fields resolve under a
-    /// reserved all-zero sentinel id and are never created.
     pub fn shared() -> Self {
         let sentinel = WorkspaceId::parse("ws_000000000000000000000000")
             .expect("reserved all-zero workspace id is well-formed");
@@ -1015,23 +861,11 @@ impl RuntimePaths {
         paths
     }
 
-    /// Build runtime paths rooted at `runtime_root`, naming the dir through
-    /// the state lookup under that same root (else `ws-<24hex>`). Tests
-    /// prefer this to root their runtime tree in a directory they own. This raw
-    /// constructor deliberately skips the socket budget; ambient production
-    /// callers use [`Self::for_workspace`] so a long runtime root fails before
-    /// any session side effect. Shared data and lock paths both root under
-    /// `runtime_root` here so tests stay isolated (room locks use its `ws/` state tree);
-    /// [`Self::for_workspace`] and
-    /// [`Self::shared`] move shared data to its persistent home.
     pub fn under(workspace_id: WorkspaceId, runtime_root: &Path) -> Result<Self> {
         let state = StatePaths::under(workspace_id, runtime_root)?;
         Ok(Self::for_state_under(&state, runtime_root))
     }
 
-    /// Runtime paths for `workspace_id` in the dir `dir_name` under
-    /// `runtime_root`, without the socket budget. Locks root under that root's
-    /// state tree until a caller binds the room's state.
     fn under_named(
         workspace_id: WorkspaceId,
         dir_name: WorkspaceDirName,
@@ -1080,7 +914,6 @@ impl RuntimePaths {
         }
     }
 
-    /// Production runtime paths: socket budget checked, shared data persistent.
     fn validated(
         workspace_id: WorkspaceId,
         dir_name: WorkspaceDirName,
@@ -1094,9 +927,6 @@ impl RuntimePaths {
         Ok(paths)
     }
 
-    /// Resolve another workspace while preserving this instance's runtime and
-    /// persistent shared roots. The spending service uses this after validating
-    /// a typed workspace id instead of accepting caller-supplied output paths.
     pub(crate) fn for_sibling_workspace(&self, workspace_id: WorkspaceId) -> Result<Self> {
         let state = StatePaths::for_workspace(workspace_id.clone())?;
         let mut paths = Self::validated(workspace_id, state.dir_name.clone(), &self.runtime_root)?;
@@ -1108,7 +938,6 @@ impl RuntimePaths {
         Ok(paths)
     }
 
-    /// Content-addressed launch and system prompt artifacts.
     pub fn prompt_dir(&self) -> PathBuf {
         self.live_path("prompt")
     }
@@ -1125,8 +954,6 @@ impl RuntimePaths {
         self.locks_dir.join(name)
     }
 
-    /// Detach disposable classes before removal so late writers cannot refill
-    /// the tree being removed. Lock inodes remain in place across a reset.
     pub(crate) fn remove_disposable_dirs(&self) -> Result<bool> {
         let mut removed = false;
         for path in [&self.sock_dir, &self.live_dir, &self.lanes_dir] {
@@ -1138,29 +965,20 @@ impl RuntimePaths {
         Ok(removed)
     }
 
-    /// Room-scoped Copilot OpenTelemetry JSONL exporter cache.
     pub fn copilot_otel_path(&self) -> PathBuf {
         self.agent_telemetry_dir.join("copilot-otel.jsonl")
     }
 
-    /// Path of a sidebar instance's heartbeat file. The freshness scan in
-    /// [`crate::sidebar::fresh_sidebar_present`] keys on the `sidebar.*.json`
-    /// shape this produces; the sidebar process removes this file on exit so a
-    /// later launch sees an honest "no sidebar here".
     pub fn sidebar_heartbeat_path(&self, instance_id: &SidebarInstanceId) -> PathBuf {
         self.heartbeat_dir
             .join(format!("sidebar.{}.json", instance_id.as_str()))
     }
 
-    /// Attach socket of the room host that paints one session's sidebar panes.
     pub(crate) fn sidebar_host_socket_path(&self, mux: MuxName, session_name: &str) -> PathBuf {
-        // A digest keeps the bound path inside the platform AF_UNIX budget
-        // whatever the session is called.
         self.sock_dir
             .join(format!("host.{}.sock", sidebar_host_key(mux, session_name)))
     }
 
-    /// Room events for the host that paints one session's sidebar panes.
     pub(crate) fn sidebar_host_wake_socket_path(
         &self,
         mux: MuxName,
@@ -1172,19 +990,15 @@ impl RuntimePaths {
         ))
     }
 
-    /// Host-relay socket owned by one `rimz agents exec` wrapper outside its
-    /// scoped mount view.
     pub fn host_relay_socket_path(&self, id: &str) -> PathBuf {
         self.sock_dir.join(format!("relay.{id}.sock"))
     }
 
-    /// Control datagram socket owned by one `rimz agents exec` wrapper for its pane.
     pub fn wrapper_control_socket_path(&self, pane: &crate::ids::PaneId) -> PathBuf {
         self.sock_dir
             .join(format!("wrap.{}.sock", pane_socket_key(pane)))
     }
 
-    /// Held by a session's room host for its whole life: one host per session.
     pub(crate) fn sidebar_host_lock(&self, mux: MuxName, session_name: &str) -> PathBuf {
         self.lock_path(format!(
             "sidebar-host.{}.lock",
@@ -1192,9 +1006,6 @@ impl RuntimePaths {
         ))
     }
 
-    /// Held shared by each of a session's sidebar supervisors for its whole life, inside its
-    /// [`Self::room_lock`] hold. Keyed by this runtime workspace root, backend, and session name
-    /// so a supervisor in one runtime domain admits no caller in another.
     pub(crate) fn sidebar_supervisor_lock(&self, mux: MuxName, session_name: &str) -> PathBuf {
         self.lock_path(format!(
             "sidebar-supervisor.{}.lock",
@@ -1202,7 +1013,6 @@ impl RuntimePaths {
         ))
     }
 
-    /// Excludes sidebar reconciliation from liveness sampling through mutation.
     pub(crate) fn sidebar_reconcile_lock(&self, mux: MuxName, session_name: &str) -> PathBuf {
         self.lock_path(format!(
             "sidebar-reconcile.{}.lock",
@@ -1210,12 +1020,10 @@ impl RuntimePaths {
         ))
     }
 
-    /// Shared by room supervisors; claimed exclusively for birth and reset.
     pub fn room_lock(&self) -> PathBuf {
         self.lock_path("room.lock")
     }
 
-    /// Held by the one supervisor starting a session's room host.
     pub(crate) fn sidebar_host_spawn_lock(&self, mux: MuxName, session_name: &str) -> PathBuf {
         self.lock_path(format!(
             "sidebar-host-spawn.{}.lock",
@@ -1223,77 +1031,58 @@ impl RuntimePaths {
         ))
     }
 
-    /// Request/reply socket of the workspace hook drainer.
     pub fn hook_drainer_socket_path(&self) -> PathBuf {
         self.sock_dir.join("hook-drainer.sock")
     }
 
-    /// Held by the elected workspace hook drainer for its lifetime.
     pub fn hook_drainer_lock(&self) -> PathBuf {
         self.lock_path("hook-drainer.lock")
     }
 
-    /// Serializes starters of the workspace hook drainer.
     pub fn hook_drainer_spawn_lock(&self) -> PathBuf {
         self.lock_path("hook-drainer-spawn.lock")
     }
 
-    /// Runtime leases held by wrappers during hook-drainer outages.
     pub(crate) fn hook_drainer_outages_dir(&self) -> PathBuf {
         self.lane_path("hook-drainer-outages")
     }
 
-    /// Room read marks, retained until their rows leave the produced frame.
     pub(crate) fn read_marks_path(&self) -> PathBuf {
         self.read_marks_dir.join("marks.json")
     }
 
-    /// Serializes read-mark updates by panes, the fetch worker, and the CLI.
     pub(crate) fn read_marks_lock_path(&self) -> PathBuf {
         self.lock_path("read-marks.lock")
     }
 
-    /// Serializes `unread.json` transactions by the fetch worker, renderers, and
-    /// the CLI.
     pub(crate) fn unread_lock_path(&self) -> PathBuf {
         self.lock_path("unread.lock")
     }
 
-    /// Room-runtime sidebar width selected by the renderer.
     pub(crate) fn sidebar_width_path(&self) -> PathBuf {
         self.lane_path("sidebar-width.json")
     }
 
-    /// Next message sweep deadline for the room host.
     pub(crate) fn message_wake_path(&self) -> PathBuf {
         self.lane_path("message-wake.json")
     }
 
-    /// Shared cockpit body filter adopted by every renderer in the room.
     pub(crate) fn sidebar_filter_path(&self) -> PathBuf {
         self.lane_path("sidebar-filter.json")
     }
 
-    /// Runtime undo stack for agent cards closed through `rimz sidebar close`.
     pub fn sidebar_closed_cards_path(&self) -> PathBuf {
         self.lane_path("closed-cards.json")
     }
 
-    /// Runtime record of the room's last palette launch, which `rimz palette --repeat` runs.
     pub fn palette_last_launch_path(&self) -> PathBuf {
         self.lane_path("last-launch.json")
     }
 
-    /// The workspace-wide set of open unread episodes. Three writers replace it,
-    /// each under `unread.lock`: the room host's fetch worker
-    /// (status-derived opens and pruning, on every final fold), manual unread
-    /// marks from renderers and `rimz agents mark TARGET unread`, and `rimz
-    /// agents mark TARGET read`, which removes the episodes its receipt reaches.
     pub fn unread_path(&self) -> PathBuf {
         self.lane_path("unread.json")
     }
 
-    /// Launch-keyed attention stamps, reconciled only by the host fetch worker.
     pub(crate) fn attention_path(&self) -> PathBuf {
         self.lane_path("attention.json")
     }
@@ -1302,12 +1091,10 @@ impl RuntimePaths {
         self.lane_path("snapshot.json")
     }
 
-    /// Producer-published adapter wiring and provider-local sessions.
     pub fn agent_projection_path(&self) -> PathBuf {
         self.lane_path("agent-projection.json")
     }
 
-    /// Serializes Zellij topology writer fencing and cache publication.
     pub(crate) fn topology_writer_lock(&self) -> PathBuf {
         self.lock_path("topology-writer.lock")
     }
@@ -1381,43 +1168,32 @@ impl RuntimePaths {
         self.lane_path("trunk-state.json")
     }
 
-    /// The workspace's last jump scroll anchor: the pane a jump focused plus the
-    /// optional card placement that keeps it where the user clicked. Renderers read
-    /// it on the fold that adopts the focus, so a cross-tab jump lands the card at
-    /// the same on-screen row. Display-only runtime state, TTL-gated.
     pub(crate) fn focus_anchor_path(&self) -> PathBuf {
         self.lane_path("focus-anchor.json")
     }
 
-    /// Serializes nonce-gated focus action intent transitions.
     pub(crate) fn focus_anchor_lock(&self) -> PathBuf {
         self.lock_path("focus-anchor.lock")
     }
 
-    /// Serializes cross-process mux `focus_pane` subprocess dispatches without
-    /// blocking `focus-anchor.lock` readers or clearers.
     pub(crate) fn focus_dispatch_lock(&self) -> PathBuf {
         self.lock_path("focus-dispatch.lock")
     }
 
-    /// Per-pane terminal-input observations and non-typing exclusions.
     pub(crate) fn typing_path(&self) -> PathBuf {
         self.lane_path("typing.json")
     }
 
-    /// Serializes terminal-input observations with pane-write exclusions.
     pub(crate) fn typing_lock_path(&self) -> PathBuf {
         self.lock_path("typing.lock")
     }
 
-    /// Serializes complete pane writes, including their submit key.
     pub fn pane_write_lock(&self, pane: &PaneId) -> PathBuf {
         self.shared_root
             .join("pane-write")
             .join(format!("{}.lock", hex::encode(pane.as_str())))
     }
 
-    /// Serializes stage transitions for a canonical worktree across rooms.
     pub fn board_lock(&self, worktree: &Path) -> PathBuf {
         self.shared_root.join("board-write").join(format!(
             "{}.lock",
@@ -1425,10 +1201,6 @@ impl RuntimePaths {
         ))
     }
 
-    /// The per-session Codex app-server broker socket. The broker
-    /// (`crate::agents::adapters::codex::broker`) binds it; the enrichment client
-    /// (`crate::agents::adapters::codex::app_server`) connects to it. Both derive it from
-    /// the same `workspace_id`, so it needs no env var to agree.
     pub fn codex_app_server_socket_path(&self) -> PathBuf {
         self.sock_dir.join("codex-app-server.sock")
     }
@@ -1441,13 +1213,10 @@ impl RuntimePaths {
         self.shared_root.join("accounts.lock")
     }
 
-    /// Serializes every read-modify-write of `accounts.json`; the probe
-    /// election's lock above is held across a whole probe batch.
     pub(crate) fn shared_accounts_write_lock(&self) -> PathBuf {
         self.shared_root.join("accounts.write.lock")
     }
 
-    /// An account budget ledger; `component` names the login whose pool it is.
     pub(crate) fn shared_account_budget_ledger(&self, component: &str) -> PathBuf {
         self.persistent_shared_root
             .join(format!("{ACCOUNT_BUDGET_LEDGER_PREFIX}{component}.json"))
@@ -1474,8 +1243,6 @@ impl RuntimePaths {
         self.persistent_shared_root.join("session-roles")
     }
 
-    /// The component of an account budget ledger's file name; `None` for any
-    /// other file.
     pub(crate) fn account_budget_ledger_component(path: &Path) -> Option<&str> {
         path.file_name()?
             .to_str()?
@@ -1567,10 +1334,6 @@ impl RuntimePaths {
         self.shared_root.join("spending.lock")
     }
 
-    /// Socket and lifetime-owner lock for the warm account-global spending
-    /// walker. Both names discriminate every wire-visible cache version and the
-    /// persistent/discovery namespace so incompatible clients elect independent
-    /// owners.
     pub(crate) fn shared_spending_service_socket_path(
         &self,
         protocol_version: u32,
@@ -1635,9 +1398,6 @@ impl RuntimePaths {
             .collect()
     }
 
-    /// Prepare only user-shared runtime ownership and persistent cache roots.
-    /// Account-global readers use this without materializing the reserved
-    /// all-zero workspace tree returned by [`Self::shared`].
     pub fn ensure_shared_dirs(&self) -> Result<()> {
         ensure_private_runtime_dir(&self.runtime_root)?;
         ensure_private_runtime_dir(&self.rimz_root)?;
@@ -1645,8 +1405,6 @@ impl RuntimePaths {
         mkdir_p(&self.persistent_shared_root)
     }
 
-    /// Prepare the workspace root needed by workspace-scoped disposable
-    /// publications without creating every renderer subdirectory.
     pub(crate) fn ensure_workspace_root(&self) -> Result<()> {
         for dir in [
             self.runtime_root.as_path(),
@@ -1666,7 +1424,6 @@ impl RuntimePaths {
         Ok(())
     }
 
-    /// Prepare runtime publications without creating a room's state tree.
     pub fn ensure_runtime_dirs(&self) -> Result<()> {
         self.ensure_workspace_root()?;
         mkdir_p(&Class::Snapshots.path_under(&self.root))?;
@@ -1710,21 +1467,12 @@ fn remove_runtime_dir_with(
 
 const RESET_DETACHED_SUFFIX: &str = ".reset";
 
-/// The `<dir>.reset` sibling a reset detaches `path` to.
 fn reset_detached(path: &Path) -> PathBuf {
     let mut detached = path.as_os_str().to_os_string();
     detached.push(RESET_DETACHED_SUFFIX);
     PathBuf::from(detached)
 }
 
-/// Remove a state directory for a reset: rename it to its `<dir>.reset`
-/// sibling, run `inspect` on the detached tree, then remove that tree. A
-/// writer addressing the canonical path lands in a fresh directory and cannot
-/// refill the one being removed. `None` when there was nothing to detach.
-///
-/// The caller holds the workspace lock, so one reset at a time owns the fixed
-/// name. A tree an interrupted reset left under it is removed uninspected,
-/// both as `path`'s sibling and when a parent listing hands it in as `path`.
 pub(crate) fn remove_state_dir_with<T, E: From<PathErr>>(
     path: &Path,
     inspect: impl FnOnce(&Path) -> std::result::Result<T, E>,
@@ -1800,19 +1548,14 @@ fn runtime_dir_metadata(path: &Path) -> Result<fs::Metadata> {
     Ok(metadata)
 }
 
-/// Machine-wide parent of room-owned empty agent directories.
 pub fn empty_dir_root() -> PathBuf {
     empty_dir_root_under(&rimz_home())
 }
 
-/// Machine-wide parent of room-owned empty agent directories under an explicit home.
 fn empty_dir_root_under(home: &Path) -> PathBuf {
     home.join("empty")
 }
 
-/// The one RimZ home: `$RIMZ_HOME`, else `$HOME/.rimz`.
-/// Library unit tests read only `$RIMZ_UNIT_TEST_RIMZ_HOME`, falling back to an
-/// uncreated per-process temp path.
 pub fn rimz_home() -> PathBuf {
     #[cfg(test)]
     {
@@ -1828,7 +1571,6 @@ pub fn rimz_home() -> PathBuf {
     }
 }
 
-/// Resolve the RimZ home from an explicit environment view.
 pub(crate) fn rimz_home_from(
     rimz_home: Option<&Path>,
     home: Option<&Path>,
@@ -1840,10 +1582,6 @@ pub(crate) fn rimz_home_from(
         .unwrap_or_else(|| tmpdir.join("rimz-home"))
 }
 
-/// Whether `dir`'s `.rimz` is the RimZ home `home` itself. The default home
-/// `~/.rimz` shares its name with a project's `.rimz/`, so a directory holding
-/// the home is no project marker, and its `config.toml` is the machine config,
-/// never a project layer.
 pub fn holds_rimz_home(dir: &Path, home: &Path) -> bool {
     let dot_rimz = dir.join(".rimz");
     dot_rimz == home
@@ -1853,7 +1591,6 @@ pub fn holds_rimz_home(dir: &Path, home: &Path) -> bool {
         )
 }
 
-/// Whether `path` is under `root`, lexically or after resolving symlinks.
 pub(crate) fn is_under_root(path: &Path, root: &Path) -> bool {
     path.starts_with(root)
         || matches!(
@@ -1862,10 +1599,6 @@ pub(crate) fn is_under_root(path: &Path, root: &Path) -> bool {
         )
 }
 
-/// Canonicalize `path` through its deepest existing ancestor, keeping any
-/// non-existent tail lexically normalized. Returns `Ok(None)` only when no
-/// ancestor exists, and `Err((failed_path, error))` on an I/O error other than
-/// `NotFound`.
 pub(crate) fn canonicalize_existing_prefix(
     path: &Path,
 ) -> std::result::Result<Option<PathBuf>, (PathBuf, io::Error)> {
@@ -1888,10 +1621,6 @@ pub(crate) fn canonicalize_existing_prefix(
     Ok(None)
 }
 
-/// The library unit-test home and XDG fallback: a process-unique, uncreated
-/// temp path. Read-only callers leave no residue; mutating tests normally own
-/// a [`tempfile::TempDir`] and use [`StatePaths::under`]. Re-exec tests needing
-/// a specific home set `RIMZ_UNIT_TEST_RIMZ_HOME` on the child.
 #[cfg(test)]
 fn unit_test_rimz_home() -> PathBuf {
     use std::sync::LazyLock;
@@ -1907,7 +1636,6 @@ fn unit_test_rimz_home() -> PathBuf {
     ROOT.clone()
 }
 
-/// A process-unique, uncreated runtime fallback within the socket path budget.
 #[cfg(test)]
 fn unit_test_runtime_home() -> PathBuf {
     use std::sync::LazyLock;
@@ -1922,68 +1650,46 @@ fn unit_test_runtime_home() -> PathBuf {
     ROOT.clone()
 }
 
-/// Provider homes RimZ placed for named accounts, `<home>/accounts/<kind>/<name>`.
-/// Also holds shared role, effort, closed-day spend, and quota records under `.history/`.
-/// A spend day whose transcripts are gone cannot be regenerated, so no RimZ
-/// command removes this tree.
 pub fn accounts_dir() -> PathBuf {
     rimz_home().join("accounts")
 }
 
-/// The machine-wide lock a named account's home is linked under: one per
-/// provider kind, since every shared account of a kind moves entries into the
-/// same default home. It sits outside every provider home, and nothing sweeps
-/// this tree, so no holder loses it while idle.
 pub(crate) fn account_lock(kind: &crate::ids::AgentKind) -> PathBuf {
     accounts_dir().join(".locks").join(format!("{kind}.lock"))
 }
 
-/// Account-global provider caches, `<home>/cache/providers`: probe memos,
-/// rate limits, credits, the spend cursor and aggregate, and the pricing
-/// book, which rebuild from the providers' own files. The account budget
-/// and auto-redeem ledgers beside them hold choices nothing rebuilds.
-/// Durable spending history lives separately under [`accounts_dir`].
 pub fn providers_cache_dir() -> PathBuf {
     cache_dir().join("providers")
 }
 
-/// Account-global JSONL logs (assists, focus repairs, loop runs, user inputs).
 pub fn logs_dir() -> PathBuf {
     rimz_home().join("logs")
 }
 
-/// Loop arming and strike overlays with their locks.
 pub fn loops_dir() -> PathBuf {
     rimz_home().join("loops")
 }
 
-/// Machine-wide launch history directory under an explicit home.
 fn launch_history_dir_under(home: &Path) -> PathBuf {
     home.join("launch-history")
 }
 
-/// Machine-wide launch combination record, `<home>/launch-history/combinations.json`.
 pub(crate) fn launch_history_path() -> PathBuf {
     launch_history_path_under(&rimz_home())
 }
 
-/// Machine-wide launch combination record under an explicit home.
 pub fn launch_history_path_under(home: &Path) -> PathBuf {
     launch_history_dir_under(home).join("combinations.json")
 }
 
-/// Lock guarding read-modify-write updates to [`launch_history_path_under`].
 pub(crate) fn launch_history_lock_under(home: &Path) -> PathBuf {
     launch_history_dir_under(home).join("combinations.lock")
 }
 
-/// The output logs of loop fires' launch children, one `<fire id>.log` each.
 pub(crate) fn loop_launch_logs_dir() -> PathBuf {
     loops_dir().join("launches")
 }
 
-/// The loop start throttle's queue: one ticket per admitted or launched start,
-/// shared by every room of this home.
 pub(crate) fn loop_throttle_queue_dir() -> PathBuf {
     loops_dir().join("throttle")
 }
@@ -2000,25 +1706,18 @@ pub(crate) fn loop_throttle_start_stamps() -> PathBuf {
     loops_dir().join("start-stamps.json")
 }
 
-/// A new ticket in `queue`; the name sorts by its enqueue time.
 pub(crate) fn loop_throttle_ticket_in(queue: &Path, enqueued_ms: u64) -> PathBuf {
     queue.join(format!("{enqueued_ms:020}-{}", uuid::Uuid::now_v7()))
 }
 
-/// `rimz web` ttyd and share records, their locks, and the Zellij web config.
 pub fn web_dir() -> PathBuf {
     rimz_home().join("web")
 }
 
-/// Staged `rimz reload` builds.
 pub fn builds_dir() -> PathBuf {
     builds_dir_under(&rimz_home())
 }
 
-/// RimZ's own regenerable artifacts: pet assets, ttyd binaries and fonts, the
-/// materialized Zellij presence plugin, and the provider caches under
-/// [`providers_cache_dir`]. Deletion also loses account budget choices and park
-/// state, and auto-redeem stamps and rate memos, but keeps recorded spend history.
 pub fn cache_dir() -> PathBuf {
     rimz_home().join("cache")
 }
@@ -2027,12 +1726,10 @@ pub(crate) fn machine_auto_gc_stamp() -> PathBuf {
     cache_dir().join("auto-gc.json")
 }
 
-/// Handoff notes; the name is reserved here and owned by the skills that write it.
 pub fn handoffs_dir() -> PathBuf {
     rimz_home().join("handoffs")
 }
 
-/// The home-wide note store `rimz notes` writes, `notes/<kind>/<YYYYMMDD>/`.
 pub fn notes_dir() -> PathBuf {
     notes_dir_under(&rimz_home())
 }
@@ -2041,15 +1738,10 @@ fn notes_dir_under(home: &Path) -> PathBuf {
     home.join("notes")
 }
 
-/// The user's replacements for the wording of RimZ's MCP tools under the RimZ
-/// home `home`, each at the path of the built-in file it replaces.
 pub(crate) fn mcps_dir_under(home: &Path) -> PathBuf {
     home.join("mcps")
 }
 
-/// `$XDG_RUNTIME_DIR`, else `/tmp/rimz-<uid>`.
-/// Library unit tests read only `$RIMZ_UNIT_TEST_XDG_RUNTIME_DIR`, falling
-/// back to a short, uncreated per-process path under `/tmp`.
 pub fn runtime_home() -> PathBuf {
     #[cfg(test)]
     {
@@ -2057,21 +1749,16 @@ pub fn runtime_home() -> PathBuf {
     }
     #[cfg(not(test))]
     {
-        // Containers and minimal hosts often lack XDG_RUNTIME_DIR. Use the short
-        // /tmp/rimz-<uid> namespace per the docs; RuntimePaths::ensure_dirs verifies
-        // and hardens the fallback root, rimz root, workspace root, and shared root.
         runtime_home_from(env_path("XDG_RUNTIME_DIR").as_deref(), current_uid())
     }
 }
 
-/// Resolve the runtime root from an explicit environment view.
 pub(crate) fn runtime_home_from(xdg_runtime: Option<&Path>, uid: u32) -> PathBuf {
     xdg_runtime
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("/tmp").join(format!("rimz-{uid}")))
 }
 
-/// RimZ's runtime tree, `<runtime>/rimz`.
 pub fn runtime_rimz_root() -> PathBuf {
     runtime_rimz_root_under(&runtime_home())
 }
@@ -2088,28 +1775,14 @@ pub(crate) fn lsp_history_path() -> PathBuf {
     rimz_home().join("lsp-history.jsonl")
 }
 
-/// [`runtime_rimz_root`] for an explicit runtime root.
 pub(crate) fn runtime_rimz_root_under(runtime_root: &Path) -> PathBuf {
     runtime_root.join("rimz")
 }
 
-/// Workspace runtime dirs, `<runtime>/rimz/ws`.
 pub(crate) fn runtime_workspaces_dir() -> PathBuf {
     runtime_rimz_root().join("ws")
 }
 
-/// The resolved runtime domain as concrete environment values.
-///
-/// A managed session stamps these at birth and on every ensure, so a pane
-/// resolves the same store and the same mux endpoint as the client that
-/// created it — rather than inheriting whatever ambient environment that
-/// client happened to carry, or nothing at all under a re-parented daemon.
-///
-/// Every value is the resolved one, so a variable the user left unset is
-/// pinned to the default RimZ already computes instead of drifting per pane.
-/// Deriving these beside [`runtime_home`] is what keeps socket identity and
-/// stamped environment two projections of one domain. The `XDG_*` values
-/// locate provider homes, not RimZ's own.
 pub(crate) fn runtime_domain_env() -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
     let mut put = |key: &str, path: PathBuf| {
@@ -2132,12 +1805,10 @@ fn runtime_fallback_home() -> PathBuf {
     runtime_home_from(None, current_uid())
 }
 
-/// Pre-`~/.rimz` RimZ roots still present on this host.
 pub fn legacy_roots() -> Vec<PathBuf> {
     existing_legacy_roots([config_home(), state_home(), data_home(), cache_home()])
 }
 
-/// Pre-home roots that may hold configuration; a stale cache cannot block room entry.
 pub fn legacy_config_roots() -> Vec<PathBuf> {
     existing_legacy_roots([config_home(), state_home(), data_home()])
 }
@@ -2150,7 +1821,6 @@ fn existing_legacy_roots(roots: impl IntoIterator<Item = PathBuf>) -> Vec<PathBu
         .collect()
 }
 
-/// How to migrate `legacy` roots and delete obsolete caches; RimZ reads only the home.
 pub fn legacy_roots_fix(legacy: &[PathBuf], home: &Path) -> String {
     let roots = legacy
         .iter()
@@ -2184,32 +1854,22 @@ pub fn legacy_roots_fix(legacy: &[PathBuf], home: &Path) -> String {
     )
 }
 
-/// The XDG config root. RimZ's own config lives under [`rimz_home`]; this
-/// locates user-level units RimZ installs for other programs (systemd).
 pub(crate) fn config_home() -> PathBuf {
     xdg_home("XDG_CONFIG_HOME", ".config")
 }
 
-/// The XDG state root, stamped for providers and probed for legacy roots.
 fn state_home() -> PathBuf {
     xdg_home("XDG_STATE_HOME", ".local/state")
 }
 
-/// The XDG data root, stamped for providers and probed for legacy roots.
 fn data_home() -> PathBuf {
     xdg_home("XDG_DATA_HOME", ".local/share")
 }
 
-/// XDG cache home (`$XDG_CACHE_HOME`, else `$HOME/.cache`), used for RimZ's
-/// cache roots and presence-artifact cache. Zellij's own cache root is
-/// resolved per platform in `mux::zellij::session_index`.
 pub(crate) fn cache_home() -> PathBuf {
     xdg_home("XDG_CACHE_HOME", ".cache")
 }
 
-/// `$<key>`, else `$HOME/<under_home>`, then `<tmp>/rimz-xdg/<under_home>`.
-/// Library unit tests read only `$RIMZ_UNIT_TEST_<key>`, falling back to an
-/// uncreated per-process temp path.
 fn xdg_home(key: &str, under_home: &str) -> PathBuf {
     #[cfg(test)]
     {
@@ -2227,9 +1887,6 @@ fn xdg_home(key: &str, under_home: &str) -> PathBuf {
     }
 }
 
-/// Per-user agent library root: `$RIMZ_AGENTS_HOME`, else [`rimz_home`].
-/// `RIMZ_AGENTS_HOME` relocates profiles, teams, skills, workflows, and packs together.
-/// Library unit tests ignore that override and always use [`rimz_home`].
 pub fn agents_home() -> PathBuf {
     #[cfg(test)]
     {
@@ -2241,7 +1898,6 @@ pub fn agents_home() -> PathBuf {
     }
 }
 
-/// Resolve the agent library root from a launch environment, ignoring empty values.
 fn agents_home_in(env: &BTreeMap<String, String>) -> Option<PathBuf> {
     let path = |key: &str| {
         env.get(key)
@@ -2253,10 +1909,6 @@ fn agents_home_in(env: &BTreeMap<String, String>) -> Option<PathBuf> {
         .or_else(|| path("HOME").map(|home| home.join(".rimz")))
 }
 
-/// RimZ's Claude Code mod, `<home>/mods/claude`, resolved from a launch or login
-/// environment (`RIMZ_HOME`, else `HOME/.rimz`, else the process home). One
-/// folder serves every Claude account: hook install writes it and lists it in
-/// each account's settings, and scoped sandbox views bind it read-only.
 pub(crate) fn claude_mod_dir_in(env: &BTreeMap<String, String>) -> PathBuf {
     let path = |key: &str| {
         env.get(key)
@@ -2272,29 +1924,24 @@ pub(crate) fn claude_mod_dir_in(env: &BTreeMap<String, String>) -> PathBuf {
 
 const SKILLS_SUBDIR: &str = "skills";
 
-/// Resolve the shared skill library from a launch environment.
 pub(crate) fn skills_library_in(env: &BTreeMap<String, String>) -> Option<PathBuf> {
     agents_home_in(env).map(|root| root.join(SKILLS_SUBDIR))
 }
 
-/// Skill directories under an explicit agent-library or pack root.
 pub(crate) fn skills_library_under(home: &Path) -> PathBuf {
     home.join(SKILLS_SUBDIR)
 }
 
-/// Installed pack entries and their record under an explicit agent library root.
 pub fn packs_dir(agents_home: &Path) -> PathBuf {
     agents_home.join("packs")
 }
 
-/// Read an environment variable as a path, treating an empty value as unset.
 pub fn env_path(key: &str) -> Option<PathBuf> {
     env::var_os(key)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
 }
 
-/// The one previous file a capped daemon log keeps beside it: `<stem>.1.log`.
 pub(super) fn previous_log(live: &Path) -> PathBuf {
     let name = live
         .file_name()
@@ -2304,19 +1951,16 @@ pub(super) fn previous_log(live: &Path) -> PathBuf {
     live.with_file_name(format!("{stem}.1.log"))
 }
 
-/// One room host per mux session: the key every host path of a session shares.
 fn sidebar_host_key(mux: MuxName, session_name: &str) -> String {
     let digest = Sha256::digest(format!("{mux}\0{session_name}"));
     hex::encode(&digest[..6])
 }
 
-/// One wrapper control socket per pane id.
 fn pane_socket_key(pane: &crate::ids::PaneId) -> String {
     let digest = Sha256::digest(format!("pane\0{pane}"));
     hex::encode(&digest[..6])
 }
 
-/// One sidebar supervisor lock per runtime workspace root and mux session.
 fn sidebar_supervisor_key(runtime_root: &Path, mux: MuxName, session_name: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(runtime_root.as_os_str().as_encoded_bytes());

@@ -127,7 +127,6 @@ fn park_files_stay_in_the_temp_unit_and_distinguish_launches_and_pids() {
 }
 
 impl StatePaths {
-    /// Room-local state paths.
     fn all_paths(&self) -> Vec<PathBuf> {
         vec![
             self.workspace_lock.clone(),
@@ -171,8 +170,6 @@ impl StatePaths {
 }
 
 impl RuntimePaths {
-    /// Room-local paths only; account-shared paths are outside the class model.
-    /// Keyed file families are represented by their containing directory.
     fn all_paths(&self) -> Vec<PathBuf> {
         vec![
             self.sock_dir.clone(),
@@ -303,7 +300,6 @@ fn runtime_cleanup_does_not_race_canonical_path_writers() {
     fs::write(runtime.join("old-hint"), b"old").expect("old runtime hint");
 
     let removed = remove_runtime_dir_with(&runtime, |detached| {
-        // Force the late writer into the recursive-cleanup window.
         fs::create_dir_all(&runtime).expect("late writer recreates runtime");
         fs::write(runtime.join("late-hint"), b"late").expect("late runtime hint");
         assert!(detached.join("old-hint").exists());
@@ -338,7 +334,6 @@ fn state_cleanup_detaches_before_inspecting_and_removing() {
 
     let inspected = remove_state_dir_with(&cache, |detached| {
         assert_eq!(detached, dir.path().join("cache.reset"));
-        // Force the late writer into the window between detach and removal.
         fs::create_dir_all(&cache).expect("late writer recreates the directory");
         fs::write(cache.join("late"), b"late").expect("late entry");
         assert!(detached.join("old").exists());
@@ -359,7 +354,6 @@ fn state_cleanup_removes_an_interrupted_resets_leftover_uninspected() {
     let leftover = dir.path().join("cache.reset");
     fs::create_dir_all(leftover.join("nested")).expect("leftover tree");
 
-    // Leftover alone: nothing to detach, and the leftover still goes.
     let absent = remove_state_dir_with(&cache, |_| -> Result<()> {
         panic!("an absent directory must not be inspected")
     })
@@ -367,7 +361,6 @@ fn state_cleanup_removes_an_interrupted_resets_leftover_uninspected() {
     assert_eq!(absent, None);
     assert!(!leftover.exists());
 
-    // Leftover beside a live directory: only the live tree is inspected.
     fs::create_dir_all(leftover.join("nested")).expect("leftover tree");
     fs::create_dir(&cache).expect("state directory");
     fs::write(cache.join("old"), b"old").expect("old entry");
@@ -379,7 +372,6 @@ fn state_cleanup_removes_an_interrupted_resets_leftover_uninspected() {
     .expect("state cleanup replaces the leftover");
     assert!(!leftover.exists() && !cache.exists());
 
-    // Handed the leftover itself, as a parent listing does: removed, uninspected.
     fs::create_dir_all(leftover.join("nested")).expect("leftover tree");
     let listed = remove_state_dir_with(&leftover, |_| -> Result<()> {
         panic!("a leftover must not be inspected")
@@ -612,7 +604,6 @@ fn old_layout_resolves_without_mutating_it() {
     assert!(!paths.cache_dir.exists());
 }
 
-/// Two project roots under `parent` whose ids share their first four hex.
 fn colliding_roots(parent: &Path) -> (PathBuf, PathBuf) {
     let mut seen = std::collections::HashMap::new();
     for n in 0.. {
@@ -696,8 +687,6 @@ fn mint_lengthens_past_a_taken_prefix_and_records_decide_lookup() {
         workspaces_dir_under(home.path()).join(first_name.as_str())
     );
 
-    // The first dir's hex prefixes the second id, and before the second is
-    // born an id-only lookup must not adopt the first workspace's store.
     assert_eq!(
         StatePaths::under(second.clone(), home.path())
             .unwrap()
@@ -714,8 +703,6 @@ fn mint_lengthens_past_a_taken_prefix_and_records_decide_lookup() {
         first_name
     );
 
-    // An unrecorded dir under another basename (an unroomed project's loop
-    // instances) is not adopted by a root whose id shares its hex.
     let other = tempfile::tempdir().unwrap();
     let neighbour = format!("elsewhere-{}", first_name.hex());
     fs::create_dir_all(workspaces_dir_under(other.path()).join(&neighbour)).unwrap();
@@ -1419,9 +1406,6 @@ fn ensure_dirs_rejects_symlinked_runtime_root() {
     }
 }
 
-/// The fix sentence is the only advice a reader gets for a legacy root, so it
-/// has to match what the root actually holds: config, state, and data carry
-/// files RimZ still wants, and the old cache carries nothing worth moving.
 #[test]
 fn legacy_roots_fix_moves_config_roots_and_deletes_the_old_cache() {
     let home = Path::new("/home/u/.rimz");
@@ -1452,8 +1436,6 @@ fn legacy_roots_fix_moves_config_roots_and_deletes_the_old_cache() {
         "{cache_only}"
     );
     assert!(!cache_only.contains("move"), "{cache_only}");
-    // Relocating the home does not make a stale cache read again, so offering
-    // RIMZ_HOME as an alternative would be advice that does not work.
     assert!(!cache_only.contains("RIMZ_HOME"), "{cache_only}");
 
     for sentence in [&config_only, &mixed, &cache_only] {
@@ -1464,8 +1446,6 @@ fn legacy_roots_fix_moves_config_roots_and_deletes_the_old_cache() {
     }
 }
 
-/// Doctor reports what is on disk; the room guard asks the narrower question of
-/// whether this host's config could be lost, and a cache holds no config.
 #[test]
 fn legacy_config_roots_excludes_the_cache_doctor_reports() {
     const CHILD_ROOT: &str = "RIMZ_TEST_LEGACY_CONFIG_ROOTS";
