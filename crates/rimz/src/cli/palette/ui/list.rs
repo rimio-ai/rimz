@@ -194,8 +194,8 @@ fn build_rows<'a>(
             for (entry_idx, entry) in entries.iter().enumerate() {
                 let key = entry.id.strip_prefix("group:").unwrap_or(&entry.id);
                 let group_cards = state.worktree_cards(key);
-                let branch = group_cards
-                    .first()
+                let branch = state
+                    .worktree_focus_card(key)
                     .map(|card| card.branch.as_str())
                     .unwrap_or_default();
                 rows.push(ListRow::Worktree {

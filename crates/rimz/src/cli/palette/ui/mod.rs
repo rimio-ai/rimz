@@ -24,6 +24,7 @@ const MIN_HEIGHT: u16 = 8;
 const LARGE_WIDTH: u16 = 80;
 const TOP_RULE_HEIGHT: u16 = 20;
 const MIN_FOOTER_CMD_WIDTH: usize = 24;
+const MIN_INPUT_FIELD_WIDTH: usize = 8;
 
 pub(super) struct PaletteTheme {
     palette: Palette,
@@ -354,7 +355,10 @@ fn render_input(
                 )
             }
         };
-        for (idx, crumb) in crumbs.iter().enumerate() {
+        let crumb_budget =
+            usize::from(left_limit.saturating_sub(x)).saturating_sub(MIN_INPUT_FIELD_WIDTH);
+        let fitted = fit_crumbs(crumbs, crumb_budget);
+        for (idx, crumb) in fitted.iter().enumerate() {
             if idx > 0 {
                 for (sep, style) in [
                     (" ", theme.muted()),
@@ -392,6 +396,32 @@ fn render_input(
     if typing && x < left_limit {
         put_char(buf, x, y, '█', theme.body());
     }
+}
+
+fn fit_crumbs(crumbs: &[&str], max_width: usize) -> Vec<String> {
+    let mut fitted: Vec<String> = crumbs.iter().map(|s| (*s).to_owned()).collect();
+    let sep_w = crumbs.len().saturating_sub(1) * 3;
+    let total_w = sep_w
+        + fitted
+            .iter()
+            .map(|s| UnicodeWidthStr::width(s.as_str()))
+            .sum::<usize>();
+    let mut excess = total_w.saturating_sub(max_width);
+    for crumb in fitted.iter_mut().take(crumbs.len().saturating_sub(1)) {
+        if excess == 0 {
+            break;
+        }
+        let w = UnicodeWidthStr::width(crumb.as_str());
+        let cut = excess.min(w.saturating_sub(1));
+        if cut > 0 {
+            let mut shortened = cut_to_width(crumb.chars(), (w - cut).saturating_sub(1));
+            shortened.push('…');
+            let new_w = UnicodeWidthStr::width(shortened.as_str());
+            *crumb = shortened;
+            excess = excess.saturating_sub(w.saturating_sub(new_w));
+        }
+    }
+    fitted
 }
 
 fn prompt_place_crumb(state: &PaletteState, place: Option<&Place>, name: &str) -> String {
@@ -854,11 +884,19 @@ pub(super) fn put_styled_segments(
         max_width
     };
     let mut used = 0usize;
+    let mut prev_x: Option<u16> = None;
     'outer: for seg in segments {
         let mut hi = 0usize;
         for (idx, ch) in seg.text.chars().enumerate() {
             let w = ch.width().unwrap_or(0);
             if w == 0 {
+                if !ch.is_control()
+                    && let Some(px) = prev_x
+                {
+                    let mut combined = buf[(px, y)].symbol().to_owned();
+                    combined.push(ch);
+                    buf[(px, y)].set_symbol(&combined);
+                }
                 continue;
             }
             if used + w > budget {
@@ -873,7 +911,9 @@ pub(super) fn put_styled_segments(
             } else {
                 seg.style
             };
+            let drawn = x >= buf.area.x && x + w as u16 <= buf.area.right();
             put_char(buf, x, y, ch, style);
+            prev_x = drawn.then_some(x);
             x += w as u16;
             used += w;
         }

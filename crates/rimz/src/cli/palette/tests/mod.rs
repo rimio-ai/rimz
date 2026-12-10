@@ -2884,3 +2884,193 @@ fn navigating_returns_to_typing_when_room_update_enters_direct_close() {
         "emptying the room in Agents must exit Navigating"
     );
 }
+
+#[test]
+fn input_breadcrumbs_reserve_field_width_and_keep_cursor_visible() {
+    // At 32x8 on the Name step, `+ brainstormer › new worktree › name: ` alone is 38 cells;
+    // reserving an 8-cell field must shorten earlier crumbs with `…` so typed text and `█` stay
+    // visible.
+    let mut name_state = launch_state(setup(), None);
+    name_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Where
+    name_state.selected = 3; // + new worktree
+    name_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Name
+    type_text(&mut name_state, "fix");
+    let buf32 = fixtures::render_state_buffer(&mut name_state, 32, 8, true);
+    let input32: String = (0..32).map(|x| buf32[(x, 1)].symbol()).collect();
+    assert!(
+        input32.contains("name: fix█"),
+        "32x8 Name input must keep label, typed text, and cursor visible: {input32:?}"
+    );
+    assert!(
+        input32.contains('…'),
+        "32x8 Name input should shorten earlier crumbs with `…`: {input32:?}"
+    );
+
+    // At 60x16 on the Prompt step with a long profile name, shorten the profile crumb first so
+    // the place crumb, `prompt: `, typed text, and `█` stay visible.
+    let long_setup = LaunchSetup {
+        root: PathBuf::from("/project"),
+        trees: Some(vec![Tree {
+            name: "engine-dedup".to_owned(),
+            branch: "engine-dedup".to_owned(),
+            path: PathBuf::from("/project/engine-dedup"),
+        }]),
+        new_worktree: false,
+        profiles: vec![Profile {
+            name: "architecture-review-specialist-extra-long".to_owned(),
+            kind: "claude".to_owned(),
+            brand_kind: Some("claude".to_owned()),
+            model: "opus".to_owned(),
+            effort: "high".to_owned(),
+            description: "Reviews architecture".to_owned(),
+        }],
+    };
+    let mut prompt_state = launch_state(long_setup, None);
+    prompt_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Where
+    prompt_state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10); // -> engine-dedup
+    prompt_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Prompt
+    type_text(&mut prompt_state, "hello");
+    let buf60 = fixtures::render_state_buffer(&mut prompt_state, 60, 16, true);
+    let input60: String = (0..60).map(|x| buf60[(x, 1)].symbol()).collect();
+    assert!(
+        input60.contains("› engine-dedup › prompt: hello█"),
+        "60x16 Prompt input must shorten profile first and keep place + typed text + cursor: {input60:?}"
+    );
+    assert!(
+        input60.contains('…'),
+        "60x16 Prompt input should shorten the long profile crumb with `…`: {input60:?}"
+    );
+}
+
+#[test]
+fn worktree_row_branch_and_strip_match_enter_focus_card_when_paneless_child_is_first() {
+    let mut paneless = cards().remove(0);
+    paneless.id = "child-1".to_owned();
+    paneless.label = "child-1".to_owned();
+    paneless.pane = None;
+    paneless.group_key = "g1".to_owned();
+    paneless.worktree = "feat".to_owned();
+    paneless.branch = "child-branch".to_owned();
+    paneless.status = "done".to_owned();
+
+    let mut live = cards().remove(0);
+    live.id = "live-1".to_owned();
+    live.label = "@live-agent".to_owned();
+    live.target = "@live-agent#feat".to_owned();
+    live.pane = Some(pane(7));
+    live.group_key = "g1".to_owned();
+    live.worktree = "feat".to_owned();
+    live.branch = "live-branch".to_owned();
+    live.status = "running".to_owned();
+
+    let mut state = PaletteState::new(Mode::Worktrees, None, "room");
+    state.refresh(vec![paneless, live], true);
+    assert_eq!(
+        state.selected_action().expect("worktree action").args,
+        vec!["pane", "focus", "@live-agent#feat"]
+    );
+
+    let buf_large = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let row_text = |buf: &ratatui::buffer::Buffer, y: u16| -> String {
+        (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
+    };
+    let details_text = fixtures::buffer_text(&buf_large);
+    assert!(
+        details_text.contains("branch live-branch")
+            && !details_text.contains("branch child-branch"),
+        "worktree details pane should show the Enter-focused card's branch: {details_text:?}"
+    );
+    assert!(
+        details_text.contains("child-1") && details_text.contains("@live-agent"),
+        "worktree details pane should still list every card in the group: {details_text:?}"
+    );
+
+    let buf_small = fixtures::render_state_buffer(&mut state, 60, 16, true);
+    let strip = row_text(&buf_small, 14);
+    assert!(
+        strip.contains("branch live-branch · @live-agent"),
+        "worktree strip should show the Enter-focused card and branch: {strip:?}"
+    );
+
+    // Matching on the branch shows `branch <branch>` on the worktree list row itself.
+    state.set_query("#live".to_owned());
+    let buf_branch = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let list_col: String = (0..58).map(|x| buf_branch[(x, 4)].symbol()).collect();
+    assert!(
+        list_col.contains("branch live-branch") && !list_col.contains("branch child-branch"),
+        "worktree list row should show the Enter-focused card's branch: {list_col:?}"
+    );
+}
+
+#[test]
+fn where_step_footer_keeps_typed_name_and_prompt_after_stepping_back() {
+    // Existing worktree: Prompt -> Esc -> Where keeps `--prompt` in the footer preview.
+    let mut existing = launch_state(setup(), None);
+    existing.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Where
+    existing.selected = 1; // feat
+    existing.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Prompt
+    type_text(&mut existing, "check the diff");
+    existing.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10); // -> Where (nav)
+    assert_eq!(existing.launch_step(), Some(Step::Where));
+    assert_eq!(
+        existing.footer(),
+        "$ rimz agents launch coder -w feature --prompt 'check the diff'"
+    );
+    existing.move_selection(-1); // -> root checkout
+    assert_eq!(
+        existing.footer(),
+        "$ rimz agents launch coder --prompt 'check the diff'"
+    );
+
+    // New worktree: Prompt -> Name -> Where keeps both typed name and prompt on `+ new worktree`.
+    let mut new_wt = launch_state(setup(), None);
+    new_wt.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Where
+    new_wt.selected = 3; // + new worktree
+    new_wt.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Name
+    type_text(&mut new_wt, "my-wt");
+    new_wt.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Prompt
+    type_text(&mut new_wt, "build it");
+    new_wt.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10); // -> Name
+    new_wt.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10); // -> Where (on + new worktree)
+    assert_eq!(new_wt.launch_step(), Some(Step::Where));
+    assert_eq!(
+        new_wt.footer(),
+        "$ rimz agents launch coder -w my-wt --from-trunk --prompt 'build it'"
+    );
+}
+
+#[test]
+fn put_styled_segments_attaches_combining_marks_to_previous_cell() {
+    let mut buf = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 10, 2));
+    let style = ratatui::style::Style::default();
+    let end = super::ui::put_styled_segments(
+        &mut buf,
+        0,
+        0,
+        10,
+        &[super::ui::StyledSeg::plain("cafe\u{0301}", style)],
+        style,
+    );
+    assert_eq!(end, 4, "combining mark must not advance column width");
+    assert_eq!(buf[(0, 0)].symbol(), "c");
+    assert_eq!(buf[(1, 0)].symbol(), "a");
+    assert_eq!(buf[(2, 0)].symbol(), "f");
+    assert_eq!(
+        buf[(3, 0)].symbol(),
+        "e\u{0301}",
+        "combining acute must join the previous cell's symbol"
+    );
+
+    // Truncating right after a base+combining cluster keeps the combining mark before `…`.
+    let end_trunc = super::ui::put_styled_segments(
+        &mut buf,
+        0,
+        1,
+        5,
+        &[super::ui::StyledSeg::plain("cafe\u{0301} latte", style)],
+        style,
+    );
+    assert_eq!(end_trunc, 5);
+    assert_eq!(buf[(3, 1)].symbol(), "e\u{0301}");
+    assert_eq!(buf[(4, 1)].symbol(), "…");
+}

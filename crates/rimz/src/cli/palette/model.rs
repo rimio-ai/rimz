@@ -733,6 +733,13 @@ impl PaletteState {
             .collect()
     }
 
+    /// The card Enter focuses for a worktree group: the first card in the group with a live pane.
+    pub(super) fn worktree_focus_card(&self, group_key: &str) -> Option<&Candidate> {
+        self.cards
+            .iter()
+            .find(|card| card.group_key == group_key && card.pane.is_some())
+    }
+
     pub(super) fn current_places(&self) -> Vec<PlaceOption> {
         let Some(setup) = self.launch.ready() else {
             return Vec::new();
@@ -1333,7 +1340,12 @@ impl PaletteState {
                             kind: None,
                             group: None,
                             highlight,
-                            action: launch(launch_args(&flow.profile, &option.place, "", "")),
+                            action: launch(launch_args(
+                                &flow.profile,
+                                &option.place,
+                                flow.name.trim(),
+                                &flow.prompt,
+                            )),
                         };
                         Some((rank, entry))
                     })
