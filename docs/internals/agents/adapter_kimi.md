@@ -99,7 +99,7 @@ The launch spec maps RimZ's permission modes onto Kimi's flags. What each Kimi m
 | --- | --- |
 | `ask` | no flag. Kimi starts in its own default: `default_permission_mode` from `config.toml`, or a resumed session's saved mode |
 | `auto` | `--auto` |
-| `yolo` | `--yolo` |
+| `auto-approve`, `yolo` | `--yolo` (`auto-approve` records `auto-approve` and warns that auto-approve runs as yolo on `kimi`) |
 | `plan` | `--plan` |
 
 | Surface | Mapping |

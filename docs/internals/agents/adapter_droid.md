@@ -84,7 +84,7 @@ Launch argv comes from `DROID_DESCRIPTOR.launch`. Interactive Droid accepts unkn
 | fork | `droid --fork <id>` |
 | manual compaction | `/compress <instructions>`, folded to one line |
 | `droid`, `droid-ask` | no argument: Droid's configured autonomy and native permission UI |
-| `droid-auto` | `--auto medium` |
+| `droid-auto`, `droid-auto-approve` | `--auto medium` (`auto-approve` remaps to `auto` and stays manual; because Droid has no interactive Yolo flag or delayed press, permission prompts can stall an unattended seat) |
 | `droid-plan` | `--use-spec` |
 | Yolo | no argument: `--skip-permissions-unsafe` exists only on `droid exec`, and RimZ does not rewrite persistent autonomy settings |
 | launch reminder | `--append-system-prompt <text>` (`SystemTextChannel::TextFlag`) |

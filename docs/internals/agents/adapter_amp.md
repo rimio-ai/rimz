@@ -96,7 +96,7 @@ Profile presets render through `PresetMatchers`:
 | `effort` | skipped with a warning at launch. Amp rejects `--effort` as an unknown option, and each mode's effort is set in Amp's Mode Dial settings |
 | `auto-compact` | skipped with a warning at launch |
 
-RimZ passes no permission-mode flag. Amp's default posture runs tools without approval, and its CLI has no flag for an ask or plan posture, so user settings and plugins own any approval UI.
+RimZ passes no permission-mode flag. Amp's default posture runs tools without approval, and its CLI has no flag for an ask, plan, or yolo posture, so user settings and plugins own any approval UI. Because Amp has no Yolo flag or delayed press, `auto-approve` remaps to `auto` and stays manual, so an unattended seat can stall if a plugin or `amp.permissions` rule raises a prompt.
 
 `rimz agents amp -p` returns its answer through the same supervised-run path as the other built-ins. On `agent.end` the plugin walks `event.messages` backwards to the last assistant message with text, joins that message's text blocks with newlines, and sends the trimmed result as `last_assistant_message`. `decode_hook` sets it as the hook's final message, which feeds the transcript and the supervised-run result.
 

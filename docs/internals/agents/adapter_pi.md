@@ -225,7 +225,7 @@ The descriptor declares these launch forms, pinned by `crates/rimz/src/agents/ad
 
 Pi takes text into a running turn with Enter and queues it behind the turn with Alt+Enter, sent as its CSI-u form so Pi under Zellij does not read it as a newline; Escape interrupts ([message keys](../../reference/agent-support.md#message-keys)).
 
-Pi has no permission system: every requested mode, including the Auto default, maps to Yolo without flags. RimZ records that mapped request and cannot restrict a Pi child through permission-mode ceilings ([permission modes](../../reference/agent-support.md#permission-modes)).
+Pi has no permission system: Ask, Auto (the default), Plan, and Yolo map to Yolo without flags, while Auto-approve joins the Yolo group (`AutoApproveSupport::RunsAsYolo`), keeping recorded mode `auto-approve` with no flags and warning that auto-approve runs as yolo on `pi`. A Pi seat recorded `auto-approve` caps its children at `auto-approve`, and a Pi child under an `auto-approve` parent clamps to `auto-approve` (while still launching without flags); under any other parent mode RimZ cannot restrict a Pi child through permission-mode ceilings ([permission modes](../../reference/agent-support.md#permission-modes)).
 
 Profile presets render through `PresetMatchers`, pinned in `crates/rimz/src/agents/conformance.rs`:
 

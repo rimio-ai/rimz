@@ -135,7 +135,7 @@ The `defaultPermissionMode` check also runs on resume, though upstream says the 
 | Ask | `--mode interactive`, which overrides `defaultMode` |
 | Plan | `--plan` |
 | Auto | `--autopilot` |
-| Yolo | `--allow-all` |
+| Auto-approve and Yolo | `--allow-all` (`Auto-approve` records `auto-approve` and warns that auto-approve runs as yolo on `copilot`) |
 | Model preset | `--model` |
 | Effort preset | `--reasoning-effort`. `--effort` is also matched, so an existing value of either spelling is replaced |
 

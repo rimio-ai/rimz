@@ -99,7 +99,7 @@ Qwen 0.25.1 or newer is required. An older readable version refuses the launch w
 | initial prompt | `-i <prompt>` |
 | resume | `qwen --resume <id>`. A bare RimZ `--resume` opens the native `qwen --resume` picker ([upstream](../../externals/agent-adapter/qwen-reference.md#resume-fork-and-session-commands)) |
 | fork | `qwen --resume <id> --fork-session` |
-| permission mode | `--approval-mode`: Ask `default`, Auto `auto-edit`, Yolo `yolo`, Plan `plan`. Ask passes its value explicitly too |
+| permission mode | `--approval-mode`: Ask `default`, Auto `auto-edit`, Auto-approve `yolo` (records `auto-approve` and warns that auto-approve runs as yolo on `qwen`), Yolo `yolo`, Plan `plan`. Ask passes its value explicitly too |
 | turn cap | `--max-session-turns` |
 | model preset | `--model <name>` |
 | launch reminders | `--append-system-prompt` |
