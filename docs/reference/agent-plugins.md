@@ -215,7 +215,7 @@ Every key defaults to `false`.
 
 ### `[launch]`
 
-Without `[launch]`, RimZ has no command to start the agent. With it, `rimz agents mybot "fix the parser"` runs `bin`, then `args`, then the arguments RimZ adds for the launch (the permission mode's arguments, the model, effort, and prompt-file flags, and any profile `args`), then `--` and the prompt. A launch without a prompt ends at the added arguments.
+Without `[launch]`, RimZ has no command to start the agent. With it, `rimz agents mybot "fix the parser"` runs `bin`, then `args`, then the arguments RimZ adds for the launch (the permission mode's arguments, the model, effort, and prompt-file flags, and any `--` passthrough arguments), then `--` and the prompt. A launch without a prompt ends at the added arguments.
 
 | Key | Meaning |
 | --- | --- |
@@ -227,7 +227,7 @@ Without `[launch]`, RimZ has no command to start the agent. With it, `rimz agent
 | `resume` | Full argv to resume a session. Must not be empty and must contain `{session_id}`, which RimZ replaces with the session id. |
 | `compact-command` | Text RimZ sends into the pane to compact the agent (`rimz agents compact` and smart compaction). Must not be empty. RimZ sends it bare: `rimz agents compact` refuses an instruction for a plugin, and refuses the plugin entirely unless `emits` includes `turn_start`. |
 
-A launch that sets `model` or `system-prompt-file` fails before any pane opens when the matching flag is not declared. A missing `effort-flag` instead warns and launches without the requested effort. A launch that sets `auto-compact`, `fast`, or `code-mode` warns and runs without that setting for a plugin, since the manifest has no switch for it ([auto-compaction window](./agent-support.md#auto-compaction-window)). Invalid auto-compact counts still refuse.
+A launch that sets `model` or a system prompt (`--system-prompt-file`, a definition body, or a harness base) fails before any pane opens when the matching flag is not declared. A missing `effort-flag` instead warns and launches without the requested effort. A launch that sets `auto-compact`, `fast`, or `code-mode` warns and runs without that setting for a plugin, since the manifest has no switch for it ([auto-compaction window](./agent-support.md#auto-compaction-window)). Invalid auto-compact counts still refuse.
 
 `[launch.permission-args]` holds the arguments each permission mode (`ask`, `auto`, `yolo`, `plan`) appends. Each defaults to no arguments, so the agent keeps its own default. When `yolo` is non-empty, `auto-approve` joins the Yolo group: RimZ records `auto-approve`, appends the `yolo` arguments, runs no delayed press, and warns that `auto-approve` runs as yolo on the plugin; when `yolo` is empty, `auto-approve` maps to `auto` and stays manual. Modes are described in [permission modes](./agent-support.md#permission-modes).
 
@@ -316,7 +316,7 @@ exec rimz hooks feed --source mybot --event "$event"
 
 `--source` is the plugin's `kind`. `--event` is optional. Without it, RimZ reads the event from `hook_event_name`, and when both are given they must match.
 
-`rimz hooks feed` prints nothing on stdout for a plugin event. A dropped envelope and empty stdin still exit 0. Nonempty stdin that is not JSON exits 1 with `error: parsing hook payload`. Plugin hooks stay neutral so the user answers in the agent's own UI (delayed `auto-approve` is opt-in and local-only on eligible built-in adapters, never plugins). Before setting `native-ask-ui = true`, confirm that an empty, successful hook response leaves the agent's prompt in place.
+`rimz hooks feed` prints nothing on stdout for a plugin event. A dropped envelope and empty stdin still exit 0. Nonempty stdin that is not JSON exits 1 with `error: parsing hook payload`. Plugin hooks stay neutral so the user answers in the agent's own UI (delayed `auto-approve` is opt-in on eligible built-in adapters, never plugins). Before setting `native-ask-ui = true`, confirm that an empty, successful hook response leaves the agent's prompt in place.
 
 ## Probe contracts
 
