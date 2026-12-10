@@ -3409,14 +3409,14 @@ impl AgentState {
     /// markers cover native dialogs without inventing a durable ask record.
     /// A keyed open ask waits for its durable completion edge because parallel
     /// sibling tools also touch activity. Newer activity self-clears keyless
-    /// and derived asks. Matching asking-cell proof releases a keyless Auto
-    /// permission too. A newer provider interruption releases an ask keyed
-    /// or not. A turn-ending error closes asks too, but releases pane input
-    /// only for a recorded Auto or Yolo row, which shows no approval dialog
-    /// for a background approval. Other modes, including unknown mode, keep
-    /// an ask that still reserved input reserved until newer activity
-    /// retires the marker, because a background Code Mode approval may still
-    /// be live.
+    /// and derived asks. Matching asking-cell proof releases a keyless
+    /// auto-reviewed permission too. A newer provider interruption releases an
+    /// ask keyed or not. A turn-ending error closes asks too, but releases
+    /// pane input only for a recorded Auto, Auto-approve, or Yolo row, which
+    /// shows no approval dialog for a background approval. Other modes,
+    /// including unknown mode, keep an ask that still reserved input reserved
+    /// until newer activity retires the marker, because a background Code Mode
+    /// approval may still be live.
     pub fn is_awaiting_input(&self) -> bool {
         if self.permission_settled() {
             return false;
@@ -3454,12 +3454,15 @@ impl AgentState {
             && waiting_permission_settled(self, self.context.as_ref())
     }
 
-    /// The open permission of a recorded Auto row whose adapter fires the
-    /// permission hook before its automatic reviewer runs.
+    /// The open permission of a recorded Auto or Auto-approve row whose
+    /// adapter fires the permission hook before its automatic reviewer runs.
     fn auto_reviewed_permission(&self) -> Option<&OpenAsk> {
         self.open_ask.as_ref().filter(|ask| {
             ask.kind == AskKind::Permission
-                && self.mode == Some(super::PermissionMode::Auto)
+                && matches!(
+                    self.mode,
+                    Some(super::PermissionMode::Auto | super::PermissionMode::AutoApprove)
+                )
                 && super::registry::spec_by_kind(self.kind.as_str())
                     .is_some_and(|spec| spec.capabilities.permission_before_auto_review)
         })

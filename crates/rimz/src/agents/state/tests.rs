@@ -2451,33 +2451,66 @@ fn newer_question_and_plan_asks_keep_pane_input_reserved() {
 
 #[test]
 fn codex_auto_permission_waits_for_review_before_attention() {
-    let agent = auto_review_permission();
-    for (second, status, phase) in [
-        (1_000, AgentStatus::Running, TurnPhase::Reasoning),
-        (1_059, AgentStatus::Running, TurnPhase::Reasoning),
-        (1_060, AgentStatus::Waiting, TurnPhase::Idle),
-        (1_061, AgentStatus::Waiting, TurnPhase::Idle),
+    for mode in [
+        crate::agents::PermissionMode::Auto,
+        crate::agents::PermissionMode::AutoApprove,
     ] {
-        let now = Timestamp::from_second(second).unwrap();
-        assert_eq!(agent.effective_status(now), status, "at {second}");
-        assert_eq!(agent.rested_status(now), status, "at {second}");
+        let mut agent = auto_review_permission();
+        agent.mode = Some(mode);
+        let expected_until = Timestamp::from_second(1_060).unwrap();
+        assert_eq!(agent.permission_review_until(), Some(expected_until));
+        for (second, status, phase) in [
+            (1_000, AgentStatus::Running, TurnPhase::Reasoning),
+            (1_059, AgentStatus::Running, TurnPhase::Reasoning),
+            (1_060, AgentStatus::Waiting, TurnPhase::Idle),
+            (1_061, AgentStatus::Waiting, TurnPhase::Idle),
+        ] {
+            let now = Timestamp::from_second(second).unwrap();
+            assert_eq!(
+                agent.is_reviewing_permission(now),
+                second < 1_060,
+                "{mode:?} at {second}"
+            );
+            assert_eq!(agent.effective_status(now), status, "{mode:?} at {second}");
+            assert_eq!(agent.rested_status(now), status, "{mode:?} at {second}");
+            assert_eq!(
+                agent.rowless_status(&ParkDemotion::default(), now),
+                (status, phase)
+            );
+            assert!(agent.is_awaiting_input());
+            assert!(agent.holds_open_turn());
+            assert_eq!(agent.actionable_asks().count(), 1);
+            assert_eq!(
+                agent.attention_ask(now),
+                (second >= 1_060).then(|| agent.open_ask.as_ref().unwrap())
+            );
+        }
+
+        let mut answered = agent.clone();
+        answered.last_activity = Timestamp::from_second(1_010).unwrap();
+        assert!(!answered.is_awaiting_input());
+        assert!(answered.attention_ask(answered.last_activity).is_none());
         assert_eq!(
-            agent.rowless_status(&ParkDemotion::default(), now),
-            (status, phase)
+            answered.effective_status(answered.last_activity),
+            AgentStatus::Running
         );
-        assert!(agent.is_awaiting_input());
-        assert!(agent.holds_open_turn());
-        assert_eq!(agent.actionable_asks().count(), 1);
+        answered.context = Some(context_settle(Some(1_020), TurnSettleOutcome::Interrupted));
         assert_eq!(
-            agent.attention_ask(now),
-            (second >= 1_060).then(|| agent.open_ask.as_ref().unwrap())
+            answered.effective_status(Timestamp::from_second(1_030).unwrap()),
+            AgentStatus::Idle
         );
     }
 
+    let agent = auto_review_permission();
     for (kind, mode, ask_kind) in [
         (
             "claude",
             Some(crate::agents::PermissionMode::Auto),
+            AskKind::Permission,
+        ),
+        (
+            "claude",
+            Some(crate::agents::PermissionMode::AutoApprove),
             AskKind::Permission,
         ),
         ("codex", None, AskKind::Permission),
@@ -2503,7 +2536,17 @@ fn codex_auto_permission_waits_for_review_before_attention() {
         ),
         (
             "codex",
+            Some(crate::agents::PermissionMode::AutoApprove),
+            AskKind::Question,
+        ),
+        (
+            "codex",
             Some(crate::agents::PermissionMode::Auto),
+            AskKind::PlanApproval,
+        ),
+        (
+            "codex",
+            Some(crate::agents::PermissionMode::AutoApprove),
             AskKind::PlanApproval,
         ),
     ] {
@@ -2520,27 +2563,66 @@ fn codex_auto_permission_waits_for_review_before_attention() {
             other.open_ask.as_ref()
         );
     }
-
-    let mut answered = agent.clone();
-    answered.last_activity = Timestamp::from_second(1_010).unwrap();
-    assert!(!answered.is_awaiting_input());
-    assert!(answered.attention_ask(answered.last_activity).is_none());
-    assert_eq!(
-        answered.effective_status(answered.last_activity),
-        AgentStatus::Running
-    );
-    answered.context = Some(context_settle(Some(1_020), TurnSettleOutcome::Interrupted));
-    assert_eq!(
-        answered.effective_status(Timestamp::from_second(1_030).unwrap()),
-        AgentStatus::Idle
-    );
 }
 
 #[test]
 fn completed_permission_cell_closes_only_its_keyless_auto_ask() {
+    for mode in [
+        crate::agents::PermissionMode::Auto,
+        crate::agents::PermissionMode::AutoApprove,
+    ] {
+        let mut agent = auto_review_permission();
+        agent.mode = Some(mode);
+        let since = agent.open_ask.as_ref().unwrap().since;
+        assert_eq!(agent.settleable_permission_since(), Some(since), "{mode:?}");
+        agent.context = Some(AgentContext {
+            permission_settle: Some(crate::agents::context::PermissionSettle {
+                ask_since: since,
+                at: Timestamp::from_second(1_010).unwrap(),
+            }),
+            ..Default::default()
+        });
+        for second in [1_010, 1_059, 1_060, 1_061, 1_090] {
+            let now = Timestamp::from_second(second).unwrap();
+            assert!(!agent.is_awaiting_input(), "{mode:?} at {second}");
+            assert!(agent.attention_ask(now).is_none());
+            assert_eq!(agent.permission_review_until(), None);
+            assert_eq!(agent.actionable_asks().count(), 0);
+            assert_eq!(agent.effective_status(now), AgentStatus::Running);
+            assert_eq!(
+                agent.rowless_status(&ParkDemotion::default(), now),
+                (AgentStatus::Running, TurnPhase::Reasoning)
+            );
+            assert!(agent.holds_open_turn());
+        }
+
+        let now = Timestamp::from_second(1_061).unwrap();
+        for (ask_since, at) in [(999, 1_010), (1_000, 1_000), (1_000, 999)] {
+            let mut other = agent.clone();
+            other.context.as_mut().unwrap().permission_settle =
+                Some(crate::agents::context::PermissionSettle {
+                    ask_since: Timestamp::from_second(ask_since).unwrap(),
+                    at: Timestamp::from_second(at).unwrap(),
+                });
+            assert!(other.is_awaiting_input(), "{mode:?}, {ask_since}, {at}");
+            assert_eq!(other.effective_status(now), AgentStatus::Waiting);
+            assert!(other.attention_ask(now).is_some());
+        }
+
+        agent.open_ask.as_mut().unwrap().since = Timestamp::from_second(1_011).unwrap();
+        agent.waiting_since = Some(Timestamp::from_second(1_011).unwrap());
+        assert!(
+            agent.is_awaiting_input(),
+            "{mode:?}: a second PermissionRequest restamps the ask"
+        );
+        assert_eq!(
+            agent.effective_status(Timestamp::from_second(1_071).unwrap()),
+            AgentStatus::Waiting
+        );
+    }
+
     let mut agent = auto_review_permission();
     let since = agent.open_ask.as_ref().unwrap().since;
-    assert_eq!(agent.settleable_permission_since(), Some(since));
     agent.context = Some(AgentContext {
         permission_settle: Some(crate::agents::context::PermissionSettle {
             ask_since: since,
@@ -2548,32 +2630,7 @@ fn completed_permission_cell_closes_only_its_keyless_auto_ask() {
         }),
         ..Default::default()
     });
-    for second in [1_010, 1_059, 1_060, 1_061, 1_090] {
-        let now = Timestamp::from_second(second).unwrap();
-        assert!(!agent.is_awaiting_input(), "at {second}");
-        assert!(agent.attention_ask(now).is_none());
-        assert_eq!(agent.permission_review_until(), None);
-        assert_eq!(agent.actionable_asks().count(), 0);
-        assert_eq!(agent.effective_status(now), AgentStatus::Running);
-        assert_eq!(
-            agent.rowless_status(&ParkDemotion::default(), now),
-            (AgentStatus::Running, TurnPhase::Reasoning)
-        );
-        assert!(agent.holds_open_turn());
-    }
-
     let now = Timestamp::from_second(1_061).unwrap();
-    for (ask_since, at) in [(999, 1_010), (1_000, 1_000), (1_000, 999)] {
-        let mut other = agent.clone();
-        other.context.as_mut().unwrap().permission_settle =
-            Some(crate::agents::context::PermissionSettle {
-                ask_since: Timestamp::from_second(ask_since).unwrap(),
-                at: Timestamp::from_second(at).unwrap(),
-            });
-        assert!(other.is_awaiting_input(), "{ask_since}, {at}");
-        assert_eq!(other.effective_status(now), AgentStatus::Waiting);
-        assert!(other.attention_ask(now).is_some());
-    }
     for (kind, mode, ask_kind, native_key) in [
         (
             "codex",
@@ -2601,8 +2658,20 @@ fn completed_permission_cell_closes_only_its_keyless_auto_ask() {
             None,
         ),
         (
+            "claude",
+            Some(crate::agents::PermissionMode::AutoApprove),
+            AskKind::Permission,
+            None,
+        ),
+        (
             "codex",
             Some(crate::agents::PermissionMode::Auto),
+            AskKind::Question,
+            None,
+        ),
+        (
+            "codex",
+            Some(crate::agents::PermissionMode::AutoApprove),
             AskKind::Question,
             None,
         ),
@@ -2614,7 +2683,19 @@ fn completed_permission_cell_closes_only_its_keyless_auto_ask() {
         ),
         (
             "codex",
+            Some(crate::agents::PermissionMode::AutoApprove),
+            AskKind::PlanApproval,
+            None,
+        ),
+        (
+            "codex",
             Some(crate::agents::PermissionMode::Auto),
+            AskKind::Permission,
+            Some("native"),
+        ),
+        (
+            "codex",
+            Some(crate::agents::PermissionMode::AutoApprove),
             AskKind::Permission,
             Some("native"),
         ),
@@ -2632,16 +2713,6 @@ fn completed_permission_cell_closes_only_its_keyless_auto_ask() {
         assert_eq!(other.effective_status(now), AgentStatus::Waiting);
         assert!(other.attention_ask(now).is_some());
     }
-    agent.open_ask.as_mut().unwrap().since = Timestamp::from_second(1_011).unwrap();
-    agent.waiting_since = Some(Timestamp::from_second(1_011).unwrap());
-    assert!(
-        agent.is_awaiting_input(),
-        "a second PermissionRequest restamps the ask"
-    );
-    assert_eq!(
-        agent.effective_status(Timestamp::from_second(1_071).unwrap()),
-        AgentStatus::Waiting
-    );
 }
 
 #[test]
