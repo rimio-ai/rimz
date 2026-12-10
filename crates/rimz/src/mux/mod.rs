@@ -15,7 +15,7 @@ mod mount_proof;
 mod pane_writer;
 mod popup;
 mod reconcile;
-pub mod recovery;
+pub(crate) mod recovery;
 pub mod room_settings;
 mod selection;
 pub mod tab_name;
@@ -26,10 +26,11 @@ pub(crate) mod width_target;
 pub mod winsize;
 pub mod zellij;
 
-pub use capabilities::drops_desktop_osc;
-pub(crate) use capabilities::{lists_full_cmdline, view_kind, wraps_osc_passthrough};
+pub(crate) use capabilities::{
+    drops_desktop_osc, lists_full_cmdline, view_kind, wraps_osc_passthrough,
+};
 pub use command::CommandSpec;
-pub(crate) use command::{COMMAND_TIMEOUT, LIST_SESSIONS_TIMEOUT};
+use command::{COMMAND_TIMEOUT, LIST_SESSIONS_TIMEOUT};
 #[cfg(test)]
 pub(crate) use command::{FORBIDDEN_MUX_COMMAND_PREFIX, forbid_mux_commands_in};
 pub(crate) use keymap::register_room_keys;
@@ -45,9 +46,10 @@ pub use reconcile::{
 pub(crate) use selection::LiveSessions;
 pub use selection::{auto_detect_backend, enclosing_mux, is_installed};
 pub use tmux::TmuxBackend;
+pub(crate) use width::{CLIENT_SIZE_ENV, WidthAdjust, client_size_from_env};
 pub use width::{
-    CLIENT_SIZE_ENV, SidebarTarget, SidebarWidth, WidthAdjust, WidthPercent, WidthPermille,
-    WidthStep, client_size_from_env, detect_terminal_size, split_along_longer_edge,
+    SidebarTarget, SidebarWidth, WidthPercent, WidthPermille, WidthStep, detect_terminal_size,
+    split_along_longer_edge,
 };
 pub use zellij::ZellijBackend;
 
@@ -64,7 +66,7 @@ struct PaneRect {
 }
 
 /// Ambient pane and session identity, not multiplexer endpoint configuration.
-pub(crate) const AMBIENT_MUX_ENV: [&str; 6] = [
+const AMBIENT_MUX_ENV: [&str; 6] = [
     "TMUX",
     "TMUX_PANE",
     "ZELLIJ",
@@ -124,7 +126,7 @@ use crate::utils::time::format_duration_bound;
 /// Best-effort tab chrome must never inherit the full structural-command wait.
 /// Healthy local renames complete in milliseconds; a stuck backend may drop a
 /// glyph update rather than retain a worker for the general 30s bound.
-pub(crate) const TAB_RENAME_TIMEOUT: Duration = Duration::from_secs(2);
+const TAB_RENAME_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How young the presence stamp must be for the producer to trust the push
 /// channel and use `EVENT_PANE_TTL`. 2.5× the plugin's 60s keepalive — two
@@ -439,7 +441,7 @@ pub struct ClientPresence {
 }
 
 impl ClientPresence {
-    pub fn last_input_ms(&self) -> Option<u64> {
+    pub(crate) fn last_input_ms(&self) -> Option<u64> {
         self.client_input_ms.values().copied().max()
     }
 }
@@ -540,7 +542,7 @@ pub struct SessionOptions {
 /// bare integer in `ZELLIJ_PANE_ID` (normalized as `terminal_<id>`), tmux the
 /// full raw id (`%<n>`) in `TMUX_PANE`. The one place the env→id mapping lives —
 /// the renderer and reload both resolve through here.
-pub fn pane_from_env_value(mux: MuxName, raw_env: &str) -> PaneId {
+pub(crate) fn pane_from_env_value(mux: MuxName, raw_env: &str) -> PaneId {
     match mux {
         MuxName::Zellij => raw_env
             .parse::<u64>()
@@ -660,7 +662,7 @@ impl SidebarPaneOptions {
 
 /// Minimal room identity and width policy for structural convergence.
 #[derive(Clone, Debug)]
-pub struct WidthSyncOptions {
+struct WidthSyncOptions {
     pub session_name: String,
     pub workspace_id: WorkspaceId,
     pub target: SidebarTarget,
@@ -671,7 +673,7 @@ pub struct WidthSyncOptions {
 /// every spawn path uses (tmux split + after-new-window hook, Zellij new-pane,
 /// Zellij layout KDL). `recovery::is_sidebar_serve` matches leaked serve
 /// processes against this shape; keep them in lockstep.
-pub(crate) fn sidebar_serve_args(mux: MuxName, opts: &SidebarPaneOptions) -> Vec<String> {
+fn sidebar_serve_args(mux: MuxName, opts: &SidebarPaneOptions) -> Vec<String> {
     let mut args = vec![
         "sidebar".to_owned(),
         "serve".to_owned(),
@@ -828,7 +830,7 @@ pub struct SplitPaneOptions {
 impl SplitPaneOptions {
     /// The command projection of `pane` launched in `cwd`; every other field
     /// keeps its default and the caller states its own policy by struct update.
-    pub fn from_command(pane: &PaneCmd, cwd: &std::path::Path) -> Self {
+    pub(crate) fn from_command(pane: &PaneCmd, cwd: &std::path::Path) -> Self {
         Self {
             cwd: Some(cwd.to_string_lossy().into_owned()),
             command: Some(pane.argv.clone()),
@@ -882,7 +884,7 @@ pub enum SplitTarget {
 }
 
 impl SplitTarget {
-    pub fn session_name(&self) -> Option<&str> {
+    fn session_name(&self) -> Option<&str> {
         match self {
             Self::Session(session_name) | Self::SessionPane { session_name, .. } => {
                 Some(session_name)
@@ -891,7 +893,7 @@ impl SplitTarget {
         }
     }
 
-    pub fn pane_id(&self) -> Option<&PaneId> {
+    fn pane_id(&self) -> Option<&PaneId> {
         match self {
             Self::Pane(pane_id) | Self::SessionPane { pane_id, .. } => Some(pane_id),
             Self::Ambient | Self::Session(_) => None,
@@ -1600,7 +1602,7 @@ pub(super) fn memoized_version(cache: &OnceLock<String>, spec: &CommandSpec) -> 
     Ok(cache.get_or_init(|| raw).clone())
 }
 
-pub(crate) fn ensure_pane_backend(pane: &PaneId, expected: MuxName) -> Result<()> {
+fn ensure_pane_backend(pane: &PaneId, expected: MuxName) -> Result<()> {
     let actual = pane.mux();
     if actual != expected {
         return Err(MuxErr::PaneBackendMismatch {
@@ -1633,7 +1635,7 @@ fn require_held_pane(
     })
 }
 
-pub(crate) fn capture_tail(raw_text: String, max_lines: Option<u16>) -> (String, Vec<String>) {
+fn capture_tail(raw_text: String, max_lines: Option<u16>) -> (String, Vec<String>) {
     let mut lines: Vec<String> = raw_text.lines().map(str::to_owned).collect();
     let Some(max_lines) = max_lines else {
         return (raw_text, lines);

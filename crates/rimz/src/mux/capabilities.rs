@@ -23,7 +23,7 @@ pub(crate) fn wraps_osc_passthrough(mux: MuxName) -> bool {
     }
 }
 
-pub fn drops_desktop_osc(mux: MuxName) -> bool {
+pub(crate) fn drops_desktop_osc(mux: MuxName) -> bool {
     match mux {
         MuxName::Zellij => true,
         MuxName::Tmux => false,
