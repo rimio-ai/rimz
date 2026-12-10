@@ -4049,6 +4049,7 @@ roles = [{ role = "lead", profile = "r7_effort", model = "sonnet" }]
             &launch.profiles,
             &launch.subagent_profiles,
             |key| launch.definition_failure_for(key).is_some(),
+            |workflow| launch.is_repo_workflow(workflow),
         ),
         crate::harness::subagent_policy::SubagentCatalog::NoneAllowed
     );
@@ -6274,7 +6275,13 @@ fn embedded_name_helpers_split_display_and_qualify() {
         .0
         .insert("triager:pack".to_owned(), pack_row);
     let q = |word: &str| {
-        crate::config::qualify_embedded_profile(word, "land", &launch, &commands).into_owned()
+        crate::config::qualify_profile_spec(
+            crate::config::ProfileReferrer::MachineWorkflow("land"),
+            word,
+            &launch,
+            &commands,
+        )
+        .into_owned()
     };
     // Claimed healthy, claimed failed, claimed in the other tree, `-fast` on claimed bases,
     // unclaimed, already qualified, another workflow's stored name, inline `:role` on claimed
@@ -6297,6 +6304,215 @@ fn embedded_name_helpers_split_display_and_qualify() {
     assert_eq!(q("triager:cmd"), "triager:cmd");
     assert_eq!(q("triager:pack"), "triager:pack");
     assert_eq!(q("triager:pack-fast"), "triager:pack-fast");
+}
+
+#[test]
+fn repo_key_helpers_and_referrer_resolution() {
+    use crate::config::{
+        ProfileKey, ProfileReferrer, display_profile_name, qualify_profile_spec, repo_profile_key,
+        resolve_profile_name, split_profile_key, split_repo_profile,
+    };
+
+    assert_eq!(repo_profile_key("reviewer"), "~reviewer");
+    assert_eq!(repo_profile_key("crew.reviewer"), "~crew.reviewer");
+    assert_eq!(split_repo_profile("~reviewer"), Some("reviewer"));
+    assert_eq!(split_repo_profile("~crew.reviewer"), Some("crew.reviewer"));
+    for invalid in [
+        "",
+        "~",
+        "~~foo",
+        "reviewer",
+        "land~reviewer",
+        "~a.b.c",
+        "~bad/name",
+        "~.role",
+        "~team.",
+    ] {
+        assert_eq!(split_repo_profile(invalid), None, "{invalid}");
+    }
+    assert_eq!(split_profile_key("~reviewer"), ProfileKey::Repo("reviewer"));
+    assert_eq!(
+        split_profile_key("~crew.reviewer"),
+        ProfileKey::Repo("crew.reviewer")
+    );
+    assert_eq!(
+        split_profile_key("ship~triager"),
+        ProfileKey::Workflow {
+            workflow: "ship",
+            name: "triager",
+        }
+    );
+    assert_eq!(split_profile_key("planner"), ProfileKey::Machine("planner"));
+    assert_eq!(display_profile_name("~reviewer"), "reviewer");
+    assert_eq!(display_profile_name("~crew.reviewer"), "crew.reviewer");
+    assert_eq!(display_profile_name("ship~triager"), "triager");
+    assert_eq!(display_profile_name("planner"), "planner");
+
+    let mut table = crate::config::ProfilesConfig::default();
+    let sample = crate::config::Profile::default();
+    table.0.insert("planner".to_owned(), sample.clone());
+    table.0.insert("~reviewer".to_owned(), sample.clone());
+    table.0.insert("~crew.reviewer".to_owned(), sample.clone());
+    table.0.insert("ship~triager".to_owned(), sample);
+    let nameable: Vec<&str> = table.nameable().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(nameable, ["planner"]);
+
+    // Referrer lookup table: RepoWorkflow > Repo > Machine; MachineWorkflow > Machine; Machine
+    // only.
+    let claims = |keys: &[&'static str]| {
+        let set: std::collections::BTreeSet<&'static str> = keys.iter().copied().collect();
+        move |candidate: &str| set.contains(candidate)
+    };
+    assert_eq!(
+        resolve_profile_name(ProfileReferrer::Repo, "x", false, claims(&["~x", "x"])),
+        "~x"
+    );
+    assert_eq!(
+        resolve_profile_name(ProfileReferrer::Repo, "x", true, claims(&["~x", "x"])),
+        "x"
+    );
+    assert_eq!(
+        resolve_profile_name(ProfileReferrer::Repo, "x", false, claims(&["x"])),
+        "x"
+    );
+    assert_eq!(
+        resolve_profile_name(
+            ProfileReferrer::RepoWorkflow("ship"),
+            "x",
+            false,
+            claims(&["ship~x", "~x", "x"])
+        ),
+        "ship~x"
+    );
+    assert_eq!(
+        resolve_profile_name(
+            ProfileReferrer::RepoWorkflow("ship"),
+            "x",
+            true,
+            claims(&["ship~x", "~x", "x"])
+        ),
+        "~x"
+    );
+    assert_eq!(
+        resolve_profile_name(
+            ProfileReferrer::RepoWorkflow("ship"),
+            "x",
+            false,
+            claims(&["~x", "x"])
+        ),
+        "~x"
+    );
+    assert_eq!(
+        resolve_profile_name(
+            ProfileReferrer::MachineWorkflow("ship"),
+            "x",
+            false,
+            claims(&["~x", "x"])
+        ),
+        "x"
+    );
+    assert_eq!(
+        resolve_profile_name(ProfileReferrer::Machine, "x", false, claims(&["~x", "x"])),
+        "x"
+    );
+    // Pack-qualified names pass straight through; `<team>.<role>` seats follow the repo tier.
+    assert_eq!(
+        resolve_profile_name(ProfileReferrer::Repo, "crew:x", false, claims(&["~crew:x"])),
+        "crew:x"
+    );
+    assert_eq!(
+        resolve_profile_name(ProfileReferrer::Repo, "crew.x", false, claims(&["~crew.x"])),
+        "~crew.x"
+    );
+    assert_eq!(
+        resolve_profile_name(
+            ProfileReferrer::RepoWorkflow("ship"),
+            "crew.x",
+            false,
+            claims(&["~crew.x"])
+        ),
+        "~crew.x"
+    );
+    assert_eq!(
+        resolve_profile_name(
+            ProfileReferrer::Machine,
+            "crew.x",
+            false,
+            claims(&["~crew.x", "crew.x"])
+        ),
+        "crew.x"
+    );
+
+    // Multi-cell, `-fast`, and `:role` spec qualification at doorways and workflows.
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    let (_, mut launch) = load_definitions_in_project(
+        home.path(),
+        project.path(),
+        &[("agents/shared.md", "harness: claude")],
+        "\"opus\"",
+        "",
+    );
+    let base_row = launch.profiles.0["shared"].clone();
+    launch
+        .profiles
+        .0
+        .insert("~shared".to_owned(), base_row.clone());
+    launch
+        .profiles
+        .0
+        .insert("~repo_only".to_owned(), base_row.clone());
+    launch.profiles.0.insert("ship~shared".to_owned(), base_row);
+    let commands = crate::config::CommandsConfig::default();
+
+    assert_eq!(
+        qualify_profile_spec(ProfileReferrer::Repo, "shared", &launch, &commands),
+        "~shared"
+    );
+    assert_eq!(
+        qualify_profile_spec(
+            ProfileReferrer::Repo,
+            "shared-fast:lead",
+            &launch,
+            &commands
+        ),
+        "~shared-fast:lead"
+    );
+    assert_eq!(
+        qualify_profile_spec(
+            ProfileReferrer::Repo,
+            "shared, codex+repo_only:critic",
+            &launch,
+            &commands
+        ),
+        "~shared, codex+~repo_only:critic"
+    );
+    assert_eq!(
+        qualify_profile_spec(ProfileReferrer::Repo, "crew.reviewer", &launch, &commands),
+        "crew.reviewer"
+    );
+    assert_eq!(
+        qualify_profile_spec(
+            ProfileReferrer::RepoWorkflow("ship"),
+            "repo_only",
+            &launch,
+            &commands
+        ),
+        "~repo_only"
+    );
+    assert_eq!(
+        qualify_profile_spec(
+            ProfileReferrer::MachineWorkflow("ship"),
+            "repo_only",
+            &launch,
+            &commands
+        ),
+        "repo_only"
+    );
+    assert_eq!(
+        qualify_profile_spec(ProfileReferrer::Machine, "shared", &launch, &commands),
+        "shared"
+    );
 }
 
 #[test]
@@ -7381,16 +7597,19 @@ fn repo_workflow_embedded_definitions_load_in_workflow_only_project_and_override
     assert!(!trusted.subagent_profiles.0.contains_key("ship~home_sub"));
     assert!(!trusted.has_definition_failure("ship~home_broken"));
     assert_eq!(trusted.definition_failure_for("ship~home_broken"), None);
+    let ship = crate::config::ProfileReferrer::for_workflow("ship", |workflow| {
+        trusted.is_repo_workflow(workflow)
+    });
     assert_eq!(
-        crate::config::qualify_embedded_profile("home_only", "ship", &trusted, &commands),
+        crate::config::qualify_profile_spec(ship, "home_only", &trusted, &commands),
         "home_only"
     );
     assert_eq!(
-        crate::config::qualify_embedded_profile("home_broken", "ship", &trusted, &commands),
+        crate::config::qualify_profile_spec(ship, "home_broken", &trusted, &commands),
         "home_broken"
     );
     assert_eq!(
-        crate::config::qualify_embedded_profile("triager", "ship", &trusted, &commands),
+        crate::config::qualify_profile_spec(ship, "triager", &trusted, &commands),
         "ship~triager"
     );
     assert!(trusted.profiles.0.contains_key("other~keeper"));

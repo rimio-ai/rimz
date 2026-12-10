@@ -781,16 +781,16 @@ pub(in crate::config) fn resolve_repo_workflows(
     }
 
     // Resolve embedded subagents first so embedded agents validate `subagents:` against them.
+    let repo_workflow_names: BTreeSet<String> = input.workflows.keys().cloned().collect();
     let subagents_scope = LoadScope {
         context: &contexts.subagents,
         traits: &contexts.traits,
     };
     let (resolved_subagents, subagent_resolve_errors, foreign_agent_errors) =
-        agent::resolve_embedded_namespace(agent::Resolver::new(
-            subagents_scope,
-            "subagents",
-            [&subagents_ns, &agents_ns],
-        ));
+        agent::resolve_embedded_namespace(
+            agent::Resolver::new(subagents_scope, "subagents", [&subagents_ns, &agents_ns])
+                .with_repo_workflows(repo_workflow_names.clone()),
+        );
     errors.extend(subagent_resolve_errors.values().cloned());
     let subagent_errors: BTreeMap<String, DefinitionErr> = subagent_pre_errors
         .into_iter()
@@ -847,7 +847,8 @@ pub(in crate::config) fn resolve_repo_workflows(
         traits: &contexts.traits,
     };
     let (mut resolved_agents, mut agent_resolve_errors, _) = agent::resolve_embedded_namespace(
-        agent::Resolver::new(agents_scope, "agents", [&agents_ns, &subagents_ns]),
+        agent::Resolver::new(agents_scope, "agents", [&agents_ns, &subagents_ns])
+            .with_repo_workflows(repo_workflow_names),
     );
     // Preserve an agent's own non-subagent error found while resolving a subagent child so mutual
     // `subagents`/`extends` edges end at the line to fix instead of cycling.

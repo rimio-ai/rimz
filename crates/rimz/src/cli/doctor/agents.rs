@@ -245,7 +245,10 @@ pub(super) fn collect_empty_dir(ws: Option<&rimz::ResolvedWorkspace>) -> super::
                         continue;
                     };
                     if profile.empty_dir == Some(true) {
-                        by_kind.entry(profile.kind).or_default().push(name.clone());
+                        by_kind
+                            .entry(profile.kind)
+                            .or_default()
+                            .push(rimz::config::display_profile_name(name).to_owned());
                     }
                 }
                 continue;
@@ -254,7 +257,10 @@ pub(super) fn collect_empty_dir(ws: Option<&rimz::ResolvedWorkspace>) -> super::
                 continue;
             };
             if profile.empty_dir == Some(true) {
-                by_kind.entry(profile.kind).or_default().push(name.clone());
+                by_kind
+                    .entry(profile.kind)
+                    .or_default()
+                    .push(rimz::config::display_profile_name(name).to_owned());
             }
         }
     }

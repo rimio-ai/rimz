@@ -259,6 +259,7 @@ fn allowed_tools_cards_and_json_follow_profile_and_subagent_catalogs() {
             &Default::default(),
             &profiles,
             |_| false,
+            |_| false,
         );
         for (reports, listing) in [
             (
@@ -478,6 +479,7 @@ fn subagent_reports_read_embedded_path_origin_and_tuning_under_bare_name() {
         &loaded.agent_profiles,
         &loaded.subagent_profiles,
         |key| loaded.failed.contains_key(key),
+        |_| false,
     );
     let reports = subagent_reports(catalog, &loaded.subagent_profiles, &loaded.sources);
     let [report] = reports.as_slice() else {

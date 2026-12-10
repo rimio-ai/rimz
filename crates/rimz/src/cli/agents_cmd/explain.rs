@@ -113,12 +113,17 @@ pub(super) fn run(args: ExplainArgs, globals: &GlobalFlags) -> Result<()> {
             posture.launch.tuning.clone(),
         )
     } else {
+        let embedded = if rimz::config::split_embedded_profile(&args.target).is_some() {
+            rimz::harness::plan::EmbeddedAdmission::Any
+        } else {
+            rimz::harness::plan::EmbeddedAdmission::None
+        };
         let scope = if args.subagent_profile {
             rimz::harness::plan::check_subagent_profile_spec(
                 &effective,
                 &machine.agents.commands,
                 Some(&args.target),
-                rimz::harness::plan::EmbeddedAdmission::Any,
+                embedded,
             )?;
             ProfileScope::Subagents
         } else {
@@ -137,7 +142,7 @@ pub(super) fn run(args: ExplainArgs, globals: &GlobalFlags) -> Result<()> {
             channel.as_deref().filter(|_| !args.subagent_profile),
             false,
             Some((&runtime, &state)),
-            rimz::harness::plan::EmbeddedAdmission::Any,
+            embedded,
         )?;
         warnings.extend(finalized.warnings.iter().map(ToString::to_string));
         let resolved = finalized.resolved;
@@ -1043,7 +1048,7 @@ impl<'a> ExplainReport<'a> {
             .as_ref()
             .and_then(|record| record.auto_compact);
         let profile = params.profile.as_deref().map(|name| ProfileReport {
-            name,
+            name: rimz::config::display_profile_name(name),
             chain: rimz::harness::spec::explain_profile_chain(
                 name,
                 request.kind.as_str(),

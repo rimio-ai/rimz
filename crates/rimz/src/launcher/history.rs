@@ -184,10 +184,14 @@ pub(super) fn compute_candidate(
     .map(|key| (key, origin))
 }
 
-/// Whether `name` is a standalone agent profile that `rimz agents profiles` lists (matching
-/// `crates/rimz/src/cli/profile_report.rs::available_profiles` minus team roles and commands).
+/// Whether `name` is a machine-tier standalone agent profile (excluding repository `~<name>` and
+/// workflow-embedded keys, team roles, and commands).
 fn is_listed_agent_profile(name: &str, profiles: &ProfilesConfig, teams: &TeamsConfig) -> bool {
-    if crate::config::split_embedded_profile(name).is_some() || teams.role_spec(name).is_some() {
+    if !matches!(
+        crate::config::split_profile_key(name),
+        crate::config::ProfileKey::Machine(_)
+    ) || teams.role_spec(name).is_some()
+    {
         return false;
     }
     if profiles.0.contains_key(name) {

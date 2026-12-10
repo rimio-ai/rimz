@@ -825,6 +825,7 @@ fn subagent_reports_exclude_agent_profiles_and_built_in_kinds() {
         &config.agents.profiles,
         &config.subagents.profiles,
         |_| false,
+        |_| false,
     );
     let profiles = crate::cli::profile_report::subagent_reports(
         catalog,

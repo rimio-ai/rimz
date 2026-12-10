@@ -57,15 +57,11 @@ fn seats(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .trim();
-    let spec = match workflow {
-        Some(workflow) => crate::config::qualify_embedded_profile(
-            raw_spec,
-            workflow,
-            effective,
-            &machine.agents.commands,
-        ),
-        None => std::borrow::Cow::Borrowed(raw_spec),
-    };
+    let embedded = workflow.map_or(
+        crate::harness::plan::EmbeddedAdmission::None,
+        crate::harness::plan::EmbeddedAdmission::Workflow,
+    );
+    embedded.check_spec(raw_spec).map_err(anyhow::Error::msg)?;
     let (harness, model) = match block {
         BlockName::Agent => {
             let agent: block::Agent =
@@ -76,15 +72,11 @@ fn seats(
         }
         _ => (None, None),
     };
-    let embedded = workflow.map_or(
-        crate::harness::plan::EmbeddedAdmission::None,
-        crate::harness::plan::EmbeddedAdmission::Workflow,
-    );
     let resolved = crate::harness::plan::resolve_launch(
         effective,
         crate::config::effective::ProfileScope::Agents,
         &machine.agents.commands,
-        Some(spec.as_ref()),
+        Some(raw_spec),
         &crate::config::Selection::new(&machine.tiers)
             .harness(harness)
             .model(model.as_deref()),
@@ -1137,7 +1129,12 @@ fn refuse_embedded_schedule(
     let agent: block::Agent = schedule.booked()?;
     let (effective, commands) = load()?;
     let profile = agent.profile.trim();
-    if crate::config::qualify_embedded_profile(profile, workflow, &effective, &commands) != profile
+    if crate::config::qualify_profile_spec(
+        crate::config::ProfileReferrer::MachineWorkflow(workflow),
+        profile,
+        &effective,
+        &commands,
+    ) != profile
     {
         return Err(format!(
             "`{profile}` is an embedded profile of workflow `{workflow}`; a scheduled launch runs \
@@ -1161,12 +1158,18 @@ fn layout_launch(
     Ok(match block {
         BlockName::Agent => {
             let agent: block::Agent = block::parse(object.clone(), Caller::Script)?;
-            let qualify = |word: &str| match embedded {
+            let raw_profile = agent.profile.trim();
+            let spec = match embedded {
                 Some((workflow, effective, commands)) => {
-                    crate::config::qualify_embedded_profile(word, workflow, effective, commands)
+                    crate::harness::plan::EmbeddedAdmission::Workflow(workflow)
+                        .check_spec(raw_profile)?;
+                    let referrer = crate::config::ProfileReferrer::for_workflow(workflow, |name| {
+                        effective.is_repo_workflow(name)
+                    });
+                    crate::config::qualify_profile_spec(referrer, raw_profile, effective, commands)
                         .into_owned()
                 }
-                None => word.to_owned(),
+                None => raw_profile.to_owned(),
             };
             let cwd = agent
                 .cwd
@@ -1175,7 +1178,7 @@ fn layout_launch(
             let harness = crate::agents::resolve_optional_harness(agent.harness.as_deref())
                 .map_err(|err| err.to_string())?;
             super::LayoutLaunch {
-                spec: Some(qualify(agent.profile.trim())),
+                spec: Some(spec),
                 prompt: Some(agent.prompt),
                 name: agent.name,
                 cwd: agent.worktree.is_none().then_some(cwd),
