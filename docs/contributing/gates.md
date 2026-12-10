@@ -65,7 +65,7 @@ Every task carries a budget armed at startup ([xtask/src/deadline.rs](../../xtas
 
 | Budget | Tasks |
 | --- | --- |
-| 45 minutes | `ci`, `checks`, `cross-check`, `lint`, `test`, `stress`, `test-archive`, `coverage`, `perf`, `semver`, `dist`, `install`, `install-dev`, `install-system`, `stage-install`, `profile-build` |
+| 45 minutes | `atlas`, `ci`, `checks`, `cross-check`, `lint`, `test`, `stress`, `test-archive`, `coverage`, `perf`, `semver`, `dist`, `install`, `install-dev`, `install-system`, `stage-install`, `profile-build` |
 | None | `sandbox`, `screenshot` (the operator drives them) |
 | 15 minutes | Every other task, `gate` included |
 

@@ -16,9 +16,10 @@ use anyhow::{Result, bail};
 
 /// The pre-PR budget: `gate` and every fast task run inside this.
 const DEFAULT_BUDGET: Duration = Duration::from_secs(15 * 60);
-/// Whole-compile and whole-suite passes: `ci`, the unfiltered nextest suite,
-/// instrumented coverage, and release-profile builds all pay a full build plus
-/// every test tier, so they carry a wider bound than the pre-PR gate.
+/// Whole-compile, whole-suite, and indexed-analysis passes: `ci`, the
+/// unfiltered nextest suite, instrumented coverage, release-profile builds, and
+/// `atlas` (a cold `diff` runs two SCIP exports) carry a wider bound than the
+/// pre-PR gate.
 const LONG_BUDGET: Duration = Duration::from_secs(45 * 60);
 
 const ENV_OVERRIDE: &str = "RIMZ_XTASK_TIMEOUT";
@@ -101,7 +102,7 @@ fn resolve_limit(task: &str, raw_override: Option<&str>) -> Result<Option<Durati
 fn task_budget(task: &str) -> Option<Duration> {
     match task {
         "sandbox" | "screenshot" => None,
-        "ci" | "checks" | "cross-check" | "lint" | "test" | "stress" | "test-archive"
+        "atlas" | "ci" | "checks" | "cross-check" | "lint" | "test" | "stress" | "test-archive"
         | "coverage" | "perf" | "semver" | "dist" | "install" | "install-dev"
         | "install-system" | "stage-install" | "profile-build" => Some(LONG_BUDGET),
         _ => Some(DEFAULT_BUDGET),
@@ -150,6 +151,7 @@ mod tests {
     fn gate_carries_the_pre_pr_budget_and_full_passes_carry_the_wide_one() {
         assert_eq!(task_budget("gate"), Some(DEFAULT_BUDGET));
         assert_eq!(task_budget("docs-links"), Some(DEFAULT_BUDGET));
+        assert_eq!(task_budget("atlas"), Some(LONG_BUDGET));
         assert_eq!(task_budget("ci"), Some(LONG_BUDGET));
         assert_eq!(task_budget("cross-check"), Some(LONG_BUDGET));
         assert_eq!(task_budget("coverage"), Some(LONG_BUDGET));
