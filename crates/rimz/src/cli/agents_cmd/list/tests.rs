@@ -819,3 +819,147 @@ fn a_child_needs_you_by_its_displayed_status_and_only_while_live() {
     assert_eq!(needs("done").1, None, "an ended child is at rest");
     assert_eq!(needs("root"), (AgentStatus::Idle, None));
 }
+
+fn render_group_header(
+    group: &AgentWorktreeGroup<'_>,
+    snapshot: &SidebarSnapshot,
+    strip_color: bool,
+) -> String {
+    let theme = ThemeConfig::default();
+    let glyph = theme_glyphs(&theme);
+    let mut table = render::Table::new(["HANDLE"]).without_headers();
+    table.section_cells(group_header_cells(group, snapshot, &glyph));
+    if strip_color {
+        let mut out = anstream::StripStream::new(Vec::new());
+        table.render(&mut out).unwrap();
+        String::from_utf8(out.into_inner()).unwrap()
+    } else {
+        let mut out = Vec::new();
+        table.render(&mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+}
+
+#[test]
+fn group_header_cells_tones_root_label_quiet_and_branch_bold() {
+    let now = jiff::Timestamp::UNIX_EPOCH;
+    let header_style = render::palette::header();
+    let meta_style = render::palette::meta();
+    let muted_style = render::palette::muted();
+    let styled = |text: &str, style: anstyle::Style| {
+        format!("{}{text}{}", style.render(), style.render_reset())
+    };
+
+    // Root lane in a repository showing a branch: `⑂` and branch in header(), `root ·` in
+    // muted(), the header tone without bold.
+    let mut root_agent = test_agent("root-repo");
+    root_agent.worktree_path = Some("/repo".to_owned());
+    root_agent.worktree_branch = Some("master".to_owned());
+    rimz::testkit::set_trunk(&mut root_agent);
+    let snapshot = SidebarSnapshot::build_with_agents(
+        rimz::WorkspaceId::from_project_root(Path::new("/repo")),
+        vec![root_agent],
+        now,
+    )
+    .with_project_root(Some(PathBuf::from("/repo")));
+    let refs = snapshot.agents.iter().collect::<Vec<_>>();
+    let groups = group_live_agents_by_worktree(&refs, &snapshot);
+    assert_eq!(groups.len(), 1);
+    assert!(groups[0].root_lane, "structural root bit carried to roster");
+    assert_eq!(
+        render_group_header(&groups[0], &snapshot, true).trim(),
+        "⑂ root · master"
+    );
+    assert_eq!(
+        render_group_header(&groups[0], &snapshot, false).trim(),
+        format!(
+            "{} {} {}",
+            styled("⑂", header_style),
+            styled("root ·", muted_style),
+            styled("master", header_style),
+        )
+    );
+
+    // Detached HEAD at repo root: no branch shown, so `⑂ root` keeps header() tone.
+    let mut detached = test_agent("root-detached");
+    detached.worktree_path = Some("/repo".to_owned());
+    detached.worktree_branch = None;
+    rimz::testkit::set_trunk(&mut detached);
+    let detached_snapshot = SidebarSnapshot::build_with_agents(
+        rimz::WorkspaceId::from_project_root(Path::new("/repo")),
+        vec![detached],
+        now,
+    )
+    .with_project_root(Some(PathBuf::from("/repo")));
+    let detached_refs = detached_snapshot.agents.iter().collect::<Vec<_>>();
+    let detached_groups = group_live_agents_by_worktree(&detached_refs, &detached_snapshot);
+    assert!(detached_groups[0].root_lane);
+    assert_eq!(
+        render_group_header(&detached_groups[0], &detached_snapshot, false).trim(),
+        styled("⑂ root", header_style)
+    );
+
+    // Plain directory room (kind `Root`): no glyph, `root` keeps header() tone.
+    let mut dir_agent = test_agent("root-dir");
+    dir_agent.worktree_path = Some("/dir".to_owned());
+    rimz::testkit::set_trunk(&mut dir_agent);
+    let mut dir_snapshot = SidebarSnapshot::build_with_agents(
+        rimz::WorkspaceId::from_project_root(Path::new("/dir")),
+        vec![dir_agent],
+        now,
+    )
+    .with_project_root(Some(PathBuf::from("/dir")));
+    dir_snapshot.root_class = rimz::workspace::RootClass::Directory;
+    let dir_refs = dir_snapshot.agents.iter().collect::<Vec<_>>();
+    let dir_groups = group_live_agents_by_worktree(&dir_refs, &dir_snapshot);
+    assert!(dir_groups[0].root_lane);
+    assert_eq!(dir_groups[0].kind, SidebarWorktreeKind::Root);
+    assert_eq!(
+        render_group_header(&dir_groups[0], &dir_snapshot, false).trim(),
+        styled("root", header_style)
+    );
+
+    // Non-root worktree showing a differing branch: unchanged (`⑂ shared` header(), `· feature`
+    // meta()).
+    let mut wt_agent = test_agent("wt");
+    wt_agent.worktree_path = Some("/repo/worktrees/shared".to_owned());
+    wt_agent.worktree_branch = Some("feature".to_owned());
+    let mut wt_snapshot = SidebarSnapshot::build_with_agents(
+        rimz::WorkspaceId::from_project_root(Path::new("/repo")),
+        vec![wt_agent],
+        now,
+    )
+    .with_project_root(Some(PathBuf::from("/repo")));
+    wt_snapshot.worktree_roots = vec![PathBuf::from("/repo/worktrees/shared")];
+    let wt_refs = wt_snapshot.agents.iter().collect::<Vec<_>>();
+    let wt_groups = group_live_agents_by_worktree(&wt_refs, &wt_snapshot);
+    assert!(!wt_groups[0].root_lane);
+    assert_eq!(
+        render_group_header(&wt_groups[0], &wt_snapshot, false).trim(),
+        format!(
+            "{} {}",
+            styled("⑂ shared", header_style),
+            styled("· feature", meta_style),
+        )
+    );
+
+    // Non-root group whose label happens to be `root`: still uses ordinary emphasis,
+    // proving the renderer reads `group.root_lane`, not the label text.
+    let synthetic_non_root = AgentWorktreeGroup {
+        key: "/srv/root".to_owned(),
+        label: rimz::ids::LaneName::TRUNK.to_owned(),
+        kind: SidebarWorktreeKind::Worktree,
+        root_lane: false,
+        place: None,
+        branch: Some("main".to_owned()),
+        agents: Vec::new(),
+    };
+    assert_eq!(
+        render_group_header(&synthetic_non_root, &snapshot, false).trim(),
+        format!(
+            "{} {}",
+            styled("⑂ root", header_style),
+            styled("· main", meta_style),
+        )
+    );
+}
