@@ -515,12 +515,6 @@ fn write_worktrees(
             &format!("WORKTREES ({})", counts.join(" · "))
         )
     )?;
-    if !view.room_is_open
-        && expr.is_some_and(WhenExpr::reads_forge)
-        && let Ok(parsed) = view.timing.parsed()
-    {
-        condition::write_no_room_hint(out, parsed)?;
-    }
     let mut keys = std::collections::BTreeSet::new();
     let mut repeated_keys = std::collections::BTreeSet::new();
     let terms = expr
@@ -955,6 +949,12 @@ fn render_show(out: &mut impl Write, view: &ShowView, runs: usize) -> Result<()>
         && matches!(parsed.trigger, schedule::Trigger::Condition { .. })
     {
         writeln!(out, "  {}", parsed.describe())?;
+        if view.entry.each_worktree
+            && !view.room_is_open
+            && let Some(hint) = condition::no_room_hint(parsed)
+        {
+            writeln!(out, "  {hint}")?;
+        }
     }
     if view.entry.each_worktree {
         write_worktrees(out, view, expr, rows)?;
