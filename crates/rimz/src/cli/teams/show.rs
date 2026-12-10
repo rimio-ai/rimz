@@ -941,8 +941,12 @@ mod tests {
         let mut in_place = report(Vec::new());
         in_place.name = "ops v2".to_owned();
         assert_eq!(
+            missing_cohort(&in_place, "root").to_string(),
+            "ops v2 has no live cohort in #root; resume: rimz teams resume 'ops v2#ops-v2'"
+        );
+        assert_eq!(
             missing_cohort(&in_place, "main").to_string(),
-            "ops v2 has no live cohort in #main; resume: rimz teams resume 'ops v2#ops-v2'"
+            "ops v2 has no live cohort in #main; resume: rimz teams resume 'ops v2#main'"
         );
     }
 

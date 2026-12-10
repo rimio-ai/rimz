@@ -432,7 +432,7 @@ fn self_raise_opens_on_stop(brief: Option<&str>, detail: &str) {
     assert_eq!(asks.as_array().unwrap().len(), 1);
     assert_eq!(asks[0]["detail"], detail);
     assert_eq!(asks[0]["context"], "Ready. Should we ship?");
-    assert_eq!(asks[0]["raised_by"], "@worker#main");
+    assert_eq!(asks[0]["raised_by"], "@worker#root");
     feed_claude_hook(
         &env,
         json!({"hook_event_name": "UserPromptSubmit", "session_id": "raised-session",
@@ -587,7 +587,7 @@ fn raised_answer_enqueues_the_text_from_the_caller_then_closes_with_one_audit() 
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].text, "fast");
         if agent_caller {
-            assert_eq!(messages[0].sender.render(), "@worker#main");
+            assert_eq!(messages[0].sender.render(), "@worker#root");
         } else {
             assert!(matches!(
                 messages[0].sender,
@@ -609,7 +609,7 @@ fn raised_answer_enqueues_the_text_from_the_caller_then_closes_with_one_audit() 
         assert_eq!(closes[0].params_value()["cause"], "answered");
         assert_eq!(
             closes[0].params_value()["actor"].as_str(),
-            agent_caller.then_some("@worker#main")
+            agent_caller.then_some("@worker#root")
         );
     }
 }

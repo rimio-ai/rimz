@@ -406,7 +406,7 @@ pub struct InvalidLane(String);
 
 impl LaneName {
     /// Trunk's own lane's name.
-    pub const TRUNK: &'static str = "main";
+    pub const TRUNK: &'static str = "root";
 
     /// Trunk's own lane's name, as a lane name.
     pub fn trunk() -> Self {
@@ -587,7 +587,7 @@ impl Lane {
     }
 
     /// The lane's one name, which every surface, comparison, key, and record
-    /// reads: the name, else `main` for trunk's own lane, else the home
+    /// reads: the name, else `root` for trunk's own lane, else the home
     /// directory's basename made a lane name.
     pub fn routing_name(&self) -> LaneName {
         match (&self.name, self.home) {

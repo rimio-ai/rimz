@@ -80,7 +80,7 @@ impl Launch {
     }
 }
 
-/// What holds a task in `rimz loop show`'s words: `agent @a#main` (a team's agents together),
+/// What holds a task in `rimz loop show`'s words: `agent @a#root` (a team's agents together),
 /// `supervised run <id>`, `workflow run <id>`, or a launch child still starting by its pid.
 pub(super) fn describe(launches: &[AliveLaunch], agents: &[AgentState]) -> String {
     let handles = launches

@@ -778,7 +778,7 @@ fn credit_sent_messages(members: &mut [FoldedMember], transcript: &[TranscriptEn
             .iter_mut()
             .filter(|member| {
                 let same_lane = match explicit_label {
-                    // A header suffix is the lane's routing name (`main` for trunk).
+                    // A header suffix is the lane's routing name (`root` for trunk).
                     Some(label) => member
                         .channel
                         .as_ref()

@@ -883,7 +883,7 @@ fn lsp_list_and_stop_all_stay_in_the_room() {
         .assert()
         .success()
         .stdout(
-            predicates::str::contains("#main")
+            predicates::str::contains("#root")
                 .and(predicates::str::contains("other-project").not()),
         );
     env.rimz()

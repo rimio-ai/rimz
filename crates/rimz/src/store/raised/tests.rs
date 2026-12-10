@@ -350,7 +350,7 @@ fn withdraw_audited_removes_matching_ask_and_audits_or_fails_on_error() {
         &first.kind,
         &first.agent_id,
         Some(&other_id),
-        Some("@planner#main"),
+        Some("@planner#root"),
     )
     .unwrap();
     assert!(none.is_none());
@@ -364,7 +364,7 @@ fn withdraw_audited_removes_matching_ask_and_audits_or_fails_on_error() {
         &first.kind,
         &first.agent_id,
         Some(&ask_id),
-        Some("@planner#main"),
+        Some("@planner#root"),
     )
     .unwrap()
     .expect("matching ask is withdrawn");
@@ -375,7 +375,7 @@ fn withdraw_audited_removes_matching_ask_and_audits_or_fails_on_error() {
     assert_eq!(events[0].method, "ask.withdrawn");
     let params: serde_json::Value = serde_json::from_str(events[0].params.get()).unwrap();
     assert_eq!(params["ask_id"], serde_json::json!(ask_id));
-    assert_eq!(params["actor"], serde_json::json!("@planner#main"));
+    assert_eq!(params["actor"], serde_json::json!("@planner#root"));
 
     // An audit failure surfaces as an error rather than reporting success.
     let second = ask("a", RaisedAskState::Armed);
@@ -389,7 +389,7 @@ fn withdraw_audited_removes_matching_ask_and_audits_or_fails_on_error() {
         &second.kind,
         &second.agent_id,
         Some(&second_id),
-        Some("@planner#main"),
+        Some("@planner#root"),
     )
     .unwrap_err();
     assert!(matches!(err, RaisedErr::Audit(_)), "{err:?}");

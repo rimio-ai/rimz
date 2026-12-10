@@ -36,7 +36,7 @@ fn place_table_resolves_the_deepest_known_folder_without_cwd_guesses() {
             None,
             root,
             SidebarWorktreeKind::Worktree,
-            "main",
+            "root",
             true,
             Some(root),
             false,
@@ -51,7 +51,7 @@ fn place_table_resolves_the_deepest_known_folder_without_cwd_guesses() {
             None,
             root,
             SidebarWorktreeKind::Worktree,
-            "main",
+            "root",
             true,
             Some(root),
             false,
@@ -66,7 +66,7 @@ fn place_table_resolves_the_deepest_known_folder_without_cwd_guesses() {
             None,
             root,
             SidebarWorktreeKind::Worktree,
-            "main",
+            "root",
             true,
             Some(root),
             false,
@@ -81,7 +81,7 @@ fn place_table_resolves_the_deepest_known_folder_without_cwd_guesses() {
             None,
             root,
             SidebarWorktreeKind::Root,
-            "main",
+            "root",
             true,
             Some(root),
             false,
@@ -96,7 +96,7 @@ fn place_table_resolves_the_deepest_known_folder_without_cwd_guesses() {
             None,
             root,
             SidebarWorktreeKind::Root,
-            "main",
+            "root",
             true,
             Some(root),
             false,
@@ -470,7 +470,7 @@ fn path_grouping_uses_project_roots_worktree_roots_and_safe_fallbacks() {
             panes: vec![pane("%1", "zsh", root)],
             expect_kind: SidebarWorktreeKind::Worktree,
             expect_key: root,
-            expect_label: "main",
+            expect_label: "root",
             expect_rows: 1,
             expect_root_lane: true,
         },
@@ -576,7 +576,7 @@ fn every_branch_at_the_project_root_shares_the_root_lane() {
             .iter()
             .map(|group| (group.key.as_str(), group.label.as_str(), group.root_lane))
             .collect::<BTreeSet<_>>(),
-        BTreeSet::from([("/repo/shared", "main", true)])
+        BTreeSet::from([("/repo/shared", "root", true)])
     );
 }
 
@@ -718,7 +718,7 @@ fn worktree_home_does_not_admit_unlisted_shell_paths() {
             Some("/repo/rimz-worktrees/message-channel"),
             SidebarWorktreeKind::Worktree,
             "/repo/rimz-worktrees/message-channel",
-            "main",
+            "root",
         ),
     ] {
         let snapshot = room(Vec::new())

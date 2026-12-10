@@ -1863,7 +1863,7 @@ fn team_idle_and_root_end_hooks_deliver_only_to_the_matching_instance() {
                 &env,
                 name,
                 "sess-team-observer",
-                "@claude#main",
+                "@claude#root",
                 TaskEntry {
                     signal: Some(signal.to_owned()),
                     team: Some(rimz::ids::TeamInstanceId::new("binding", None).unwrap()),
@@ -1936,7 +1936,7 @@ fn team_signal_payload_handles_round_trip_beside_teamless_role_rivals() {
         &env,
         "matching",
         "sess-team-observer",
-        "@claude#main",
+        "@claude#root",
         TaskEntry {
             signal: Some("team.idle".to_owned()),
             team: Some(rimz::ids::TeamInstanceId::new("binding", None).unwrap()),
@@ -3977,7 +3977,7 @@ fn agent_budget_edits_and_views_use_local_day() {
     // handle the reader can type back, never by the session id behind it.
     let view = loop_ok(&env, &["agents", "budget", "@claude"]);
     assert!(
-        view.contains("@claude#main · $10.00 of $20.00 day"),
+        view.contains("@claude#root · $10.00 of $20.00 day"),
         "budget view must print the handle: {view}"
     );
     assert!(
@@ -4003,11 +4003,11 @@ fn agent_budget_plain_reports_json_and_overflow() {
     env.install_agent_hooks("claude");
     register_running_agent(&env, "sess-budget", "feature-budget");
     let text = loop_ok(&env, &["agents", "budget", "@claude"]);
-    insta::assert_snapshot!(text, @"@claude#main · no cap · set one: rimz agents tune @claude#main budget 5");
+    insta::assert_snapshot!(text, @"@claude#root · no cap · set one: rimz agents tune @claude#root budget 5");
     let json = loop_ok(&env, &["agents", "budget", "@claude", "--json"]);
     insta::assert_json_snapshot!(serde_json::from_str::<serde_json::Value>(&json).unwrap(), @r#"
     {
-      "agent": "@claude#main",
+      "agent": "@claude#root",
       "cap_usd": null,
       "parked": false,
       "source": "none",
@@ -4016,7 +4016,7 @@ fn agent_budget_plain_reports_json_and_overflow() {
     }
     "#);
     let text = loop_ok(&env, &["agents", "budget", "@claude", "5"]);
-    insta::assert_snapshot!(text, @"@claude#main · unknown spend of $5.00 session · not parked · source override · raise: rimz agents tune @claude#main budget +10 · lift: rimz agents tune @claude#main budget off");
+    insta::assert_snapshot!(text, @"@claude#root · unknown spend of $5.00 session · not parked · source override · raise: rimz agents tune @claude#root budget +10 · lift: rimz agents tune @claude#root budget off");
     let kind = AgentKind::new_unchecked("claude");
     let id = AgentSessionId::from("sess-budget");
     let mut ledger = rimz::harness::budget::read_ledger(&env.runtime_paths(), &kind, &id).unwrap();
@@ -4028,7 +4028,7 @@ fn agent_budget_plain_reports_json_and_overflow() {
     let json = loop_ok(&env, &["agents", "budget", "@claude", "--json"]);
     insta::assert_json_snapshot!(serde_json::from_str::<serde_json::Value>(&json).unwrap(), @r#"
     {
-      "agent": "@claude#main",
+      "agent": "@claude#root",
       "cap_usd": 5.0,
       "parked": true,
       "source": "override",

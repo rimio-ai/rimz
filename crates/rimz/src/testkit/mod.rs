@@ -158,7 +158,7 @@ pub fn set_own_lane(agent: &mut crate::agents::AgentState) {
     agent.lane = Some(crate::ids::Lane::own(crate::ids::LaneHome::Worktree, path));
 }
 
-/// Put `agent` in trunk's own lane `main` at its checkout.
+/// Put `agent` in trunk's own lane `root` at its checkout.
 pub fn set_trunk(agent: &mut crate::agents::AgentState) {
     let path = lane_checkout(agent);
     agent.lane = Some(crate::ids::Lane::own(crate::ids::LaneHome::Trunk, path));

@@ -496,12 +496,35 @@ fn requested_name_rejects_empty_segments_and_bad_chars() {
 }
 
 #[test]
-fn a_new_worktree_named_main_is_refused() {
+fn a_new_worktree_named_root_is_refused_and_main_is_accepted() {
     let dir = tempfile::tempdir().expect("tempdir");
     let repo = init_test_repo(dir.path());
+    git_run(&repo, ["branch", "-m", "develop"]).expect("rename trunk branch");
     let config = test_worktree_config(dir.path());
 
     let err = create(
+        &repo,
+        &config,
+        Some("root"),
+        None,
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .expect_err("root is trunk's lane");
+    assert_eq!(
+        err.to_string(),
+        "`root` is the project checkout's lane; pick another worktree name"
+    );
+    assert!(matches!(
+        resolve_fresh_worktree(&repo, &config, None, Some("root"), true),
+        Err(WorktreeErr::TrunkName)
+    ));
+    assert!(!worktree_path(&repo, &config, "root").unwrap().exists());
+
+    assert!(admit_fresh_name("main").is_ok());
+    assert!(resolve_fresh_worktree(&repo, &config, None, Some("main"), true).is_ok());
+    let created = create(
         &repo,
         &config,
         Some("main"),
@@ -510,16 +533,9 @@ fn a_new_worktree_named_main_is_refused() {
         false,
         LaunchBase::Configured,
     )
-    .expect_err("main is trunk's lane");
-    assert_eq!(
-        err.to_string(),
-        "`main` is the project checkout's lane; pick another worktree name"
-    );
-    assert!(matches!(
-        resolve_fresh_worktree(&repo, &config, None, Some("main"), true),
-        Err(WorktreeErr::TrunkName)
-    ));
-    assert!(!worktree_path(&repo, &config, "main").unwrap().exists());
+    .expect("main is an ordinary worktree name");
+    assert_eq!(created.marker.name, "main");
+    assert!(worktree_path(&repo, &config, "main").unwrap().exists());
 }
 
 #[test]

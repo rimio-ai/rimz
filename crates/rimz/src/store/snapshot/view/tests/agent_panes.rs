@@ -9,7 +9,7 @@ use super::*;
 #[test]
 fn empty_dir_cwd_keeps_checkout_lane_group_and_address() {
     for (checkout, root_lane, lane) in
-        [("/repo", true, "main"), ("/repo/feature", false, "feature")]
+        [("/repo", true, "root"), ("/repo/feature", false, "feature")]
     {
         let home = if root_lane {
             crate::ids::LaneHome::Trunk
@@ -72,7 +72,7 @@ fn a_bound_pane_of_a_lane_less_row_is_never_trunk_whatever_its_cwd() {
         assert_eq!(snapshot.agent_panes[0].root_lane, root_lane, "{cwd}");
         let resolved = crate::address::resolve_targets(
             &snapshot,
-            "@codex#main",
+            "@codex#root",
             None,
             &crate::address::AddressContext {
                 channel: None,
@@ -183,7 +183,7 @@ fn floating_agent_pane_stays_addressable_without_room_row() {
         "@codex",
         None,
         &crate::address::AddressContext {
-            channel: Some("main".parse().unwrap()),
+            channel: Some("root".parse().unwrap()),
             origin: crate::address::ChannelOrigin::Stamped,
         },
     )
@@ -289,8 +289,8 @@ fn a_laned_row_reads_its_lanes_name_and_a_lane_less_row_of_that_lane_reads_none(
     use crate::ids::{Lane, LaneHome};
     let trunk = Lane::own(LaneHome::Trunk, "/repo");
     let cases = [
-        (trunk.clone(), Some("main"), true, "main"),
-        (trunk.clone(), Some("repo"), true, "main"),
+        (trunk.clone(), Some("root"), true, "root"),
+        (trunk.clone(), Some("repo"), true, "root"),
         (
             Lane::own(LaneHome::Worktree, "/repo/.rimz/worktrees/auth"),
             Some("auth"),

@@ -124,7 +124,7 @@ fn dead(agent: AgentState) -> AgentState {
 }
 
 #[test]
-fn a_managed_worktree_whose_directory_is_main_is_foreign() {
+fn a_managed_worktree_whose_directory_is_root_is_foreign_and_main_owns_its_name() {
     let room = room();
     let main = room.auth.with_file_name("main");
     git(
@@ -134,42 +134,87 @@ fn a_managed_worktree_whose_directory_is_main_is_foreign() {
 
     assert_eq!(
         crate::worktree::own_lane(&room.root, &main),
-        Lane::own(LaneHome::Foreign, text(&main))
+        Lane::own(LaneHome::Worktree, text(&main)),
+        "a managed worktree named `main` owns its name"
+    );
+    let main_at_main = LaneRequest {
+        typed: Some("main"),
+        ..request(&room, &main)
+    };
+    assert_eq!(
+        decide(&main_at_main).unwrap(),
+        Lane::own(LaneHome::Worktree, text(&main))
+    );
+    let main_at_root = LaneRequest {
+        typed: Some("main"),
+        ..request(&room, &room.root)
+    };
+    assert!(matches!(
+        decide(&main_at_root),
+        Err(LaneErr::WorktreeCollision { ref name }) if name == "main"
+    ));
+
+    let root_wt = main.with_file_name("root");
+    git(
+        &room.root,
+        &["worktree", "move", &text(&main), &text(&root_wt)],
+    );
+
+    assert_eq!(
+        crate::worktree::own_lane(&room.root, &root_wt),
+        Lane::own(LaneHome::Foreign, text(&root_wt)),
+        "a managed worktree named `root` is foreign"
     );
     let typed = LaneRequest {
-        typed: Some("main"),
+        typed: Some("root"),
         ..request(&room, &room.root)
     };
     assert_eq!(decide(&typed).unwrap(), trunk(&room));
 
-    let nested = room.root.join("trees/main");
+    let nested = room.root.join("trees/root");
     std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
     git(
         &room.root,
-        &["worktree", "move", &text(&main), &text(&nested)],
+        &["worktree", "move", &text(&root_wt), &text(&nested)],
     );
     assert_eq!(
         crate::worktree::own_lane(&room.root, &nested.join("src")),
         Lane::own(LaneHome::Foreign, text(&nested)),
-        "a managed `main` under the project root does not walk on into trunk"
+        "a managed `root` under the project root does not walk on into trunk"
     );
 }
 
 #[test]
 fn a_typed_name_the_target_owns_is_its_own_lane() {
     let room = room();
-    for (target, typed, expect) in [
-        (&room.root, "main", trunk(&room)),
-        (&room.auth, "auth", worktree(&room)),
-        (&room.root, "repo", trunk(&room).named(name("repo"))),
-        (&room.auth, "repo", worktree(&room).named(name("repo"))),
-    ] {
+    let results: Vec<_> = [
+        (&room.root, "root"),
+        (&room.root, "main"),
+        (&room.auth, "auth"),
+        (&room.auth, "main"),
+        (&room.root, "repo"),
+        (&room.auth, "repo"),
+    ]
+    .into_iter()
+    .map(|(target, typed)| {
         let request = LaneRequest {
             typed: Some(typed),
             ..request(&room, target)
         };
-        assert_eq!(decide(&request).unwrap(), expect, "{typed}");
-    }
+        (typed, decide(&request).map_err(|err| err.to_string()))
+    })
+    .collect();
+    assert_eq!(
+        results,
+        vec![
+            ("root", Ok(trunk(&room))),
+            ("main", Ok(trunk(&room).named(name("main")))),
+            ("auth", Ok(worktree(&room))),
+            ("main", Ok(worktree(&room).named(name("main")))),
+            ("repo", Ok(trunk(&room).named(name("repo")))),
+            ("repo", Ok(worktree(&room).named(name("repo")))),
+        ]
+    );
 }
 
 #[test]
@@ -213,7 +258,7 @@ fn a_typed_name_another_checkout_owns_or_that_is_not_flat_is_refused() {
     };
 
     assert!(
-        matches!(refuse(&room.auth, "main"), LaneErr::TrunkCollision { name } if name == "main")
+        matches!(refuse(&room.auth, "root"), LaneErr::TrunkCollision { name } if name == "root")
     );
     let err = refuse(&room.root, "auth");
     assert_eq!(
@@ -230,8 +275,8 @@ fn a_typed_name_another_checkout_owns_or_that_is_not_flat_is_refused() {
         );
     }
     assert_eq!(
-        refuse(&room.auth, "main").to_string(),
-        "channel `main` is the project checkout's own lane; launch at the project root, or pick \
+        refuse(&room.auth, "root").to_string(),
+        "channel `root` is the project checkout's own lane; launch at the project root, or pick \
          another name"
     );
 }
@@ -399,17 +444,22 @@ fn an_in_place_team_at_trunk_is_the_named_lane_of_the_team() {
         err.to_string(),
         "channel `auth` is backed by a worktree; use `--worktree auth`"
     );
-    let err = team(&room.root, "main", &[]).expect_err("trunk owns `main`");
-    assert!(matches!(&err, LaneErr::TeamOwnLane { team } if team == "main"));
+    let err = team(&room.root, "root", &[]).expect_err("trunk owns `root`");
+    assert!(matches!(&err, LaneErr::TeamOwnLane { team } if team == "root"));
     assert_eq!(
         err.to_string(),
-        "team `main` cannot run in place: `main` is the project checkout's own lane; launch it \
+        "team `root` cannot run in place: `root` is the project checkout's own lane; launch it \
          in a worktree with `--worktree <name>`"
     );
     assert_eq!(
-        team(&room.auth, "main", &[]).unwrap(),
+        team(&room.auth, "root", &[]).unwrap(),
         worktree(&room),
-        "the refusal's `--worktree <name>` runs team `main` in that worktree's own lane"
+        "the refusal's `--worktree <name>` runs team `root` in that worktree's own lane"
+    );
+    assert_eq!(
+        team(&room.root, "main", &[]).unwrap(),
+        trunk(&room).named(name("main")),
+        "a team named `main` is an ordinary named lane at trunk"
     );
     let held = [holder(worktree(&room).named(name("forge")))];
     assert!(

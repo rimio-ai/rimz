@@ -20,10 +20,11 @@ struct Fixture {
 }
 
 #[test]
-fn teams_show_misses_read_main_alone_as_trunk() {
+fn teams_show_misses_read_root_alone_as_trunk() {
     let fixture = Fixture::new();
     fixture.lane("a");
     for alias in [
+        "root",
         "main",
         "project",
         fixture.env.project_root.to_str().unwrap(),
@@ -36,10 +37,10 @@ fn teams_show_misses_read_main_alone_as_trunk() {
             .unwrap();
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         let text = String::from_utf8_lossy(&output.stderr);
-        // Neither trunk's old spelling nor its path names trunk.
+        // Neither `main`, trunk's old spelling, nor its path names trunk.
         assert_eq!(
-            text.contains("no live cohort in #main"),
-            alias == "main",
+            text.contains("no live cohort in #root"),
+            alias == "root",
             "{alias}: {text}"
         );
         assert!(text.contains("live cohorts: #a"), "{text}");
@@ -523,7 +524,7 @@ fn an_agents_team_wait_stops_on_a_prompt_for_it_and_leaves_cohorts_running() {
     std::fs::create_dir_all(a.join(".rimz/team")).unwrap();
     std::fs::write(a.join(".rimz/team/blackboard.md"), DONE_BOARD).unwrap();
     let root = fixture.env.project_root.clone();
-    fixture.seed("planner", "planner", "main", &root, None, None);
+    fixture.seed("planner", "planner", "root", &root, None, None);
     let planner = fixture
         .env
         .store()

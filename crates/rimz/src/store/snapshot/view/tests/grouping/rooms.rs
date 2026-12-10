@@ -45,7 +45,7 @@ fn directory_room_groups_git_backed_rows_by_resolved_worktree() {
     assert_eq!(
         summary,
         vec![
-            (SidebarWorktreeKind::Root, "/srv/agents", "main", 1),
+            (SidebarWorktreeKind::Root, "/srv/agents", "root", 1),
             (
                 SidebarWorktreeKind::Worktree,
                 "/srv/agents/query-engine",
@@ -73,7 +73,7 @@ fn non_repo_room_variants_share_the_root_pod_rule() {
             "/srv/agents",
             Vec::<&str>::new(),
             vec![pane("%1", "zsh", "/srv/agents/org/repo")],
-            "main",
+            "root",
             1,
         ),
         (
@@ -85,7 +85,7 @@ fn non_repo_room_variants_share_the_root_pod_rule() {
                 pane("%1", "claude", "/tmp/scratch"),
                 pane("%2", "zsh", "/tmp/scratch/logs"),
             ],
-            "main",
+            "root",
             2,
         ),
         (
@@ -94,7 +94,7 @@ fn non_repo_room_variants_share_the_root_pod_rule() {
             "/srv/app",
             Vec::<&str>::new(),
             vec![pane("%1", "zsh", "/srv/app/src")],
-            "main",
+            "root",
             1,
         ),
     ] {
@@ -152,7 +152,7 @@ fn deeply_nested_git_backed_row_gets_own_worktree_pod() {
     assert_eq!(
         summary,
         vec![
-            (SidebarWorktreeKind::Root, "/srv/agents", "main", 1),
+            (SidebarWorktreeKind::Root, "/srv/agents", "root", 1),
             (
                 SidebarWorktreeKind::Worktree,
                 "/srv/agents/org/team/repo",

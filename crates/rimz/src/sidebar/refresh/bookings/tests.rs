@@ -1627,7 +1627,7 @@ fn facts_read_the_label_or_launch_description_and_a_teams_typed_lane() {
         ),
         task(
             "trunk",
-            launching(&["rimz", "teams", "forge#main", "go"], &root),
+            launching(&["rimz", "teams", "forge#root", "go"], &root),
         ),
         task(
             "external",
@@ -1773,7 +1773,7 @@ fn a_fired_team_names_its_cohorts_lane_from_its_rows() {
         AgentState {
             team: Some("forge".to_owned()),
             lane: Some(match lane {
-                "main" => own,
+                crate::ids::LaneName::TRUNK => own,
                 lane => own.named(crate::ids::LaneName::dashed(lane)),
             }),
             ..stamped("planner", &fire.fire)
@@ -1799,7 +1799,7 @@ fn a_fired_team_names_its_cohorts_lane_from_its_rows() {
     };
     assert_eq!(lane_with(&[member("docs")]).as_deref(), Some("docs"));
     assert_eq!(
-        lane_with(&[member("main")]),
+        lane_with(&[member(crate::ids::LaneName::TRUNK)]),
         None,
         "trunk's lane is no lane"
     );

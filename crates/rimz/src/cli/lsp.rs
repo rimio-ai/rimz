@@ -853,9 +853,10 @@ fn list_table<'a>(
 }
 
 fn checkout_label(root: &std::path::Path, project: &std::path::Path) -> String {
+    use rimz::ids::LaneName;
     use rimz::worktree::CheckoutKind;
     match rimz::worktree::classify_checkout(root, project) {
-        CheckoutKind::Main => "#main".into(),
+        CheckoutKind::Main => format!("#{}", LaneName::TRUNK),
         CheckoutKind::Linked(name) => format!("#{}", name.to_string_lossy()),
         CheckoutKind::Other => render::home_relative_path(root),
     }

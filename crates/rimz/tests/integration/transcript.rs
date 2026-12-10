@@ -191,7 +191,7 @@ fn agent_history_takes_a_headerless_turns_sender_from_the_rimz_transcript() {
         let mut entry = agent_entry(
             "copilot",
             session,
-            "main",
+            "root",
             TranscriptKind::Prompt,
             text,
             &(start(index) + jiff::SignedDuration::from_millis(200)).to_string(),
@@ -415,14 +415,15 @@ fn transcript_cli_bounds_human_stdout_but_not_json_or_zero() {
 }
 
 #[test]
-fn main_transcript_filter_stays_in_current_workspace_and_holds_trunks_records_alone() {
+fn root_transcript_filter_stays_in_current_workspace_and_holds_trunks_records_alone() {
     let env = Env::new();
     env.record(&env.project_root);
     let paths = env.store().paths().clone();
     for (id, channel, text) in [
-        ("root", Some("project"), "old spelling record"),
+        ("old", Some("project"), "old spelling record"),
         ("legacy", None, "legacy record"),
-        ("named", Some("main"), "named main record"),
+        ("named-root", Some("root"), "named root record"),
+        ("named-main", Some("main"), "named main record"),
         ("other", Some("feature"), "other record"),
     ] {
         let mut entry = TranscriptEntry::new(
@@ -444,17 +445,33 @@ fn main_transcript_filter_stays_in_current_workspace_and_holds_trunks_records_al
             .unwrap();
         String::from_utf8_lossy(&output.stdout).into_owned()
     };
-    // An entry with no lane, or with trunk's old spelling, is not trunk's.
-    let text = filtered("main");
-    assert!(text.contains("named main record"), "{text}");
-    for absent in ["old spelling record", "legacy record", "other record"] {
+    // An entry with no lane, with `main`, or with trunk's old spelling, is not trunk's.
+    let text = filtered("root");
+    assert!(text.contains("named root record"), "{text}");
+    for absent in [
+        "old spelling record",
+        "legacy record",
+        "named main record",
+        "other record",
+    ] {
         assert!(!text.contains(absent), "{absent}: {text}");
     }
-    assert!(text.contains("#main"), "{text}");
+    assert!(text.contains("#root"), "{text}");
+    // `#main` reads only records on the ordinary lane `main`.
+    let main_text = filtered("main");
+    assert!(main_text.contains("named main record"), "{main_text}");
+    for absent in [
+        "old spelling record",
+        "legacy record",
+        "named root record",
+        "other record",
+    ] {
+        assert!(!main_text.contains(absent), "{absent}: {main_text}");
+    }
     // Neither trunk's old spelling nor its path names trunk.
     for channel in ["project", env.project_root.to_str().unwrap()] {
         let text = filtered(channel);
-        for absent in ["named main record", "legacy record"] {
+        for absent in ["named root record", "legacy record"] {
             assert!(!text.contains(absent), "{channel}: {absent}: {text}");
         }
     }
@@ -2164,7 +2181,7 @@ fn transcript_and_logs_show_one_agent_harness_conversation_and_follow() {
     let output = env
         .rimz()
         .args(["agents", "logs", "@bold-pillar"])
-        .env("RIMZ_CHANNEL", "main")
+        .env("RIMZ_CHANNEL", "root")
         .output()
         .expect("run agents logs");
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -2187,7 +2204,7 @@ fn transcript_and_logs_show_one_agent_harness_conversation_and_follow() {
     let mut child = env
         .rimz()
         .args(["transcript", "@bold-pillar", "-f"])
-        .env("RIMZ_CHANNEL", "main")
+        .env("RIMZ_CHANNEL", "root")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -2367,7 +2384,7 @@ fn follow_keeps_resolved_agent_when_closed_agent_resumes_and_ignores_namesake() 
             .rimz()
             .args(command)
             .args(["-f", "--json"])
-            .env("RIMZ_CHANNEL", "main")
+            .env("RIMZ_CHANNEL", "root")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -2387,7 +2404,7 @@ fn follow_keeps_resolved_agent_when_closed_agent_resumes_and_ignores_namesake() 
         if let Ok(line) = &first {
             received.push(line.clone());
             // Case 1: the closed @coder#probe resumes live in #probe while the
-            // caller's channel is #main.
+            // caller's channel is #root.
             seed_session(
                 "coder-probe-sess",
                 Some("launch-coder-probe"),

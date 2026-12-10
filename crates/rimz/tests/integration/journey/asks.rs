@@ -47,7 +47,7 @@ fn open_asks_render_as_an_actionable_list() {
     );
     assert!(!rendered.contains("ask_"), "unexpected ask id: {rendered}");
     assert!(
-        rendered.contains("rimz answer @claude#main <1|2>"),
+        rendered.contains("rimz answer @claude#root <1|2>"),
         "missing answer command: {rendered}"
     );
 }
@@ -89,5 +89,5 @@ fn answer_scoped_miss_offers_a_retypeable_root_correction() {
         std::path::Path::new(&command[0]).file_name().unwrap(),
         "rimz"
     );
-    assert_eq!(&command[1..], ["answer", "@coder#main", "1"]);
+    assert_eq!(&command[1..], ["answer", "@coder#root", "1"]);
 }

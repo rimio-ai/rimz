@@ -3,12 +3,12 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::ids::{Lane, LaneHome};
+use crate::ids::{Lane, LaneHome, LaneName};
 
 /// The checkout's own lane for `dir`: the deepest of trunk and a managed
 /// worktree containing it, else a foreign checkout homed at its repository
 /// root, else at `dir` itself. A non-repository room's project root is its
-/// trunk; a managed worktree whose directory is `main` is foreign. A repository
+/// trunk; a managed worktree whose directory is `root` is foreign. A repository
 /// at or above the user's home, compared with links resolved, homes no foreign
 /// lane, so every directory under a dotfiles home keeps its own.
 pub fn own_lane(project_root: &Path, dir: &Path) -> Lane {
@@ -23,7 +23,10 @@ fn own_lane_at_home(project_root: &Path, dir: &Path, home: Option<&Path>) -> Lan
             return Lane::own(LaneHome::Trunk, path_text(project_root));
         }
         if is_managed_worktree(project_root, ancestor) {
-            let home = if ancestor.file_name().is_some_and(|name| name == "main") {
+            let home = if ancestor
+                .file_name()
+                .is_some_and(|name| name == LaneName::TRUNK)
+            {
                 LaneHome::Foreign
             } else {
                 LaneHome::Worktree

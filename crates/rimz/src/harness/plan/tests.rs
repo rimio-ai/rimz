@@ -5866,7 +5866,7 @@ fn matched_resume_isolation_overrides_without_stamping_one_shot_values() {
         .unwrap();
         let plan = CohortResumePlan {
             spec: "claude".to_owned(),
-            lane_label: "#main".to_owned(),
+            lane_label: "#root".to_owned(),
             matching_lanes: 1,
             seeds: vec![CohortSeed::Resume(Box::new(agent))],
             cwd: Some(dir.path().to_owned()),
@@ -6096,7 +6096,7 @@ fn launch_identity_requests_resume_fresh_cell_report_to() {
         .map(|(label, seeds, caller_ancestry, _)| {
             let plan = CohortResumePlan {
                 spec: "claude,claude,codex".to_owned(),
-                lane_label: "#main".to_owned(),
+                lane_label: "#root".to_owned(),
                 cwd: Some(PathBuf::from("/code/project")),
                 channel: None,
                 launch_group: Some("grp".to_owned()),

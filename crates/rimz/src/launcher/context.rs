@@ -41,7 +41,7 @@ impl CurrentChannel {
 }
 
 /// The current channel a command runs in: the lane `RIMZ_CHANNEL` names, read
-/// as typed input so `main` means trunk, else the caller's stored card
+/// as typed input so `root` means trunk, else the caller's stored card
 /// channel, else the worktree rule. A human shell at the project root has no
 /// current channel. The value keeps its provenance, so create-on-miss launches
 /// in place on a derived one.

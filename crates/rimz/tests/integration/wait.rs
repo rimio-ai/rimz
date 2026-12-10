@@ -480,7 +480,7 @@ fn self_waits_put_lost_first_and_keep_long_redirects_whole() {
         tasks.0.insert("zz-lost".into(), lost);
     });
     let text = wait_ok(&env, &["shell", "list"]);
-    assert!(text.starts_with("@planner#main · 3 shells\n"), "{text}");
+    assert!(text.starts_with("@planner#root · 3 shells\n"), "{text}");
     assert!(
         text.find("zz-lost").unwrap() < text.find(live).unwrap(),
         "{text}"
@@ -525,7 +525,7 @@ fn cancel_all_leaves_subscriptions_and_stops_only_self_watchers() {
     let watches: serde_json::Value =
         serde_json::from_str(&wait_ok(&env, &["watch", "list", "--json"])).unwrap();
     assert_eq!(watches.as_array().unwrap().len(), 1, "{watches}");
-    assert_eq!(watches[0]["owner"], "team:binding#main");
+    assert_eq!(watches[0]["owner"], "team:binding#root");
     wait_until(&env, "cancel left the self watcher alive", || {
         rimz::harness::schedule::signal::watcher_info(env.store().runtime_paths(), name)
             .unwrap()
@@ -533,7 +533,7 @@ fn cancel_all_leaves_subscriptions_and_stops_only_self_watchers() {
     });
     assert_eq!(
         wait_ok(&env, &["watch", "cancel", "--all"]),
-        "@planner#main · no watches · also woken by deploy.failed (team binding#main)\n"
+        "@planner#root · no watches · also woken by deploy.failed (team binding#root)\n"
     );
     wait_ok(&env, &["watch", "cancel", "deployment"]);
 }
@@ -575,7 +575,7 @@ fn room_wait_body_matches_loop_cards_and_json_lists_the_same_rows() {
         subscription.wait_meta = None;
         subscription.fire_at = None;
         subscription.signal = Some("ci.failed".into());
-        subscription.team = Some("forge#main".parse().unwrap());
+        subscription.team = Some("forge#root".parse().unwrap());
         tasks.0.insert("team-wake".into(), subscription.clone());
         // A row on a signal is a team binding's, so the loop-owned rows wait on a condition.
         subscription.team = None;
@@ -619,7 +619,7 @@ fn room_wait_body_matches_loop_cards_and_json_lists_the_same_rows() {
         );
         let name = row["name"].as_str().unwrap();
         let owner = match name {
-            "team-wake" => "team:forge#main",
+            "team-wake" => "team:forge#root",
             "resident-wake" => "loop:sweep",
             "handwritten" => "loop:handwritten",
             _ => "self",
@@ -659,7 +659,7 @@ fn room_wait_body_matches_loop_cards_and_json_lists_the_same_rows() {
         .1;
     assert_eq!(body, loop_body);
     assert!(
-        body.contains("  @planner#main › @gatekeeper (@modern-notch)\n"),
+        body.contains("  @planner#root › @gatekeeper (@modern-notch)\n"),
         "{body}"
     );
     assert!(body.contains("  @stored\n"), "{body}");
@@ -723,7 +723,7 @@ fn room_cards_name_the_pane_owner_like_the_arm_receipt() {
     };
     let receipt: serde_json::Value =
         serde_json::from_str(&run(&["watch", "--json", "pr=merged"], true)).unwrap();
-    assert_eq!(receipt["target"], "@claude#main");
+    assert_eq!(receipt["target"], "@claude#root");
     let waits = run(&["watch", "list"], false);
     let body = waits.split_once("\n\n").unwrap().1;
     let loops = run(&["loop", "list", "--all"], false);
@@ -1281,7 +1281,7 @@ fn calling_agent_can_list_and_cancel_human_armed_loop_delivery_by_launch_identit
     assert_eq!(rows[0]["name"], name);
     assert_eq!(rows[0]["type"], "signal");
     assert_eq!(rows[0]["state"], "waiting");
-    assert_eq!(rows[0]["owner"], "team:binding#main");
+    assert_eq!(rows[0]["owner"], "team:binding#root");
     assert_eq!(rows[0].get("parent"), Some(&serde_json::Value::Null));
     for key in ["elapsed", "elapsed_s", "check_in", "check_in_s"] {
         assert_eq!(rows[0].get(key), Some(&serde_json::Value::Null));
@@ -1289,7 +1289,7 @@ fn calling_agent_can_list_and_cancel_human_armed_loop_delivery_by_launch_identit
     assert!(rows[0].get("dir").is_none());
     assert_eq!(
         wait_ok(&env, &["watch", "list"]),
-        "@planner#main · no watches · also woken by deploy.failed (team binding#main)\n"
+        "@planner#root · no watches · also woken by deploy.failed (team binding#root)\n"
     );
 
     let canceled = agent_wait(&env)
@@ -1303,7 +1303,7 @@ fn calling_agent_can_list_and_cancel_human_armed_loop_delivery_by_launch_identit
     );
     assert_eq!(
         String::from_utf8_lossy(&canceled.stdout),
-        format!("canceled {name}\n@planner#main · no watches\n")
+        format!("canceled {name}\n@planner#root · no watches\n")
     );
 }
 
@@ -2238,11 +2238,11 @@ fn watch_retires_without_delivery_when_its_polarity_does_not_match() {
         let armed = receipt.lines().next().unwrap();
         assert!(
             armed.ends_with(&format!(
-                ": shell: {command} → @planner#main (on {on}, check-in 20m)"
+                ": shell: {command} → @planner#root (on {on}, check-in 20m)"
             )),
             "{receipt}"
         );
-        assert!(receipt.contains("@planner#main · 1 shell\n"), "{receipt}");
+        assert!(receipt.contains("@planner#root · 1 shell\n"), "{receipt}");
         let records = wait_for_wait_records(&env, 1);
         assert_eq!(records[0].result.label(), "skipped");
         assert!(records[0].message_id.is_none());
@@ -3401,7 +3401,7 @@ fn wait_cancel_all_stops_command_groups_and_prints_pending() {
         assert!(canceled.contains(name), "{canceled}");
     }
     assert!(
-        canceled.ends_with("@planner#main · no shells\n"),
+        canceled.ends_with("@planner#root · no shells\n"),
         "{canceled}"
     );
     wait_until(&env, "cancel left watched descendants alive", || {
@@ -3504,7 +3504,7 @@ fn wait_receipts_and_list_share_pending_rows() {
     );
     let human = wait_ok(&env, &["watch", "pr=closed"]);
     assert!(human.starts_with("armed watch-"), "{human}");
-    assert!(human.contains("@planner#main · 2 watches\n"), "{human}");
+    assert!(human.contains("@planner#root · 2 watches\n"), "{human}");
     assert!(human.contains(second["name"].as_str().unwrap()), "{human}");
 }
 
@@ -3567,7 +3567,7 @@ fn watch_arms_a_one_shot_self_wait_in_the_arming_checkout() {
         let name = receipt["name"].as_str().unwrap().to_owned();
         assert!(name.starts_with("watch-"), "{receipt}");
         assert!(receipt.get("existing").is_none(), "{receipt}");
-        assert_eq!(receipt["target"], "@planner#main");
+        assert_eq!(receipt["target"], "@planner#root");
         let row = receipt["pending"]
             .as_array()
             .unwrap()
@@ -3642,7 +3642,7 @@ fn watch_receipts_name_the_window_and_the_condition_reading() {
     let forge = first_lines(&["pr=merged"]);
     assert!(
         forge[0].starts_with("armed watch-")
-            && forge[0].ends_with(": when pr=merged → @planner#main (check-in 30m)"),
+            && forge[0].ends_with(": when pr=merged → @planner#root (check-in 30m)"),
         "{forge:?}"
     );
     assert_eq!(
@@ -3652,7 +3652,7 @@ fn watch_receipts_name_the_window_and_the_condition_reading() {
     let resets_at = publish_claude_5h(&env, 92);
     let window = first_lines(&["window.5h.left >= 40"]);
     assert!(
-        window[0].ends_with(": when window.5h.left>=40 → @planner#main (check-in 30m)"),
+        window[0].ends_with(": when window.5h.left>=40 → @planner#root (check-in 30m)"),
         "{window:?}"
     );
     assert_eq!(
@@ -3690,7 +3690,7 @@ fn watch_twice_names_the_existing_watch_while_another_expression_arms_again() {
     assert_eq!(
         human.lines().next().unwrap(),
         format!(
-            "already waiting {}: when pr=merged → @planner#main",
+            "already waiting {}: when pr=merged → @planner#root",
             first["name"].as_str().unwrap()
         )
     );

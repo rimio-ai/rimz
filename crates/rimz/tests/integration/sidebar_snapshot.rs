@@ -153,7 +153,7 @@ esac"#,
         );
         assert_eq!(
             String::from_utf8(output.stdout).unwrap(),
-            "@planner#main · no shells\n",
+            "@planner#root · no shells\n",
             "{mode}"
         );
         let records = env.diag_records(&session);

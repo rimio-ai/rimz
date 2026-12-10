@@ -491,7 +491,7 @@ fn live_forge_signal_tasks_hold_their_literal_branch_under_the_project_root() {
                 .collect(),
         ),
         // A row on a signal is a team binding's, the one writer of such a row.
-        team: Some("binding#main".parse().unwrap()),
+        team: Some("binding#root".parse().unwrap()),
         repeat: true,
         ..TaskEntry::default()
     };

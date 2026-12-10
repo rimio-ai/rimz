@@ -581,9 +581,14 @@ fn team_wait_draws_a_static_counted_stage_entry_and_working_description() {
     };
     for (name, stage, who) in [
         (
-            "forge#main",
+            "forge#root",
             Some("Review"),
             format!("team forge · {current} Review"),
+        ),
+        (
+            "forge#main",
+            Some("Review"),
+            format!("team forge#main · {current} Review"),
         ),
         (
             "forge#external",

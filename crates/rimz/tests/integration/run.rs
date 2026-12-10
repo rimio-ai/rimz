@@ -3636,7 +3636,7 @@ fn a_ping_only_turn_leaves_the_team_leaders_reply_and_activity_alone() {
     );
     record.team = Some(rimz::store::run::TeamRun {
         launch_id: AgentSessionId::from("sess-lead"),
-        instance: "forge#main"
+        instance: "forge#root"
             .parse::<rimz::ids::TeamInstanceId>()
             .unwrap()
             .to_owned(),
@@ -3697,7 +3697,7 @@ fn a_duplicate_real_verdict_inside_a_ping_moves_nothing() {
     );
     record.team = Some(rimz::store::run::TeamRun {
         launch_id: AgentSessionId::from("sess-lead"),
-        instance: "forge#main"
+        instance: "forge#root"
             .parse::<rimz::ids::TeamInstanceId>()
             .unwrap()
             .to_owned(),
@@ -4603,7 +4603,7 @@ fn run_exiting_resume_wrapper(
             root: env.project_root.clone(),
             signal: Some("deploy.done".to_owned()),
             // A row on a signal is a team binding's, the one writer of such a row.
-            team: Some("binding#main".parse().unwrap()),
+            team: Some("binding#root".parse().unwrap()),
             ..TaskEntry::default()
         },
     )]));
@@ -8590,13 +8590,13 @@ fn wait_agent_timeout_keeps_typed_address_name_and_reason() {
         .unwrap();
     let out = env
         .rimz()
-        .args(["agents", "wait", "@codex#main", "--timeout", "1s", "--json"])
+        .args(["agents", "wait", "@codex#root", "--timeout", "1s", "--json"])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(124), "{out:?}");
     let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(result["@codex#main"]["name"], "quiet-fox");
-    assert_eq!(result["@codex#main"]["reason"], "no turn started");
+    assert_eq!(result["@codex#root"]["name"], "quiet-fox");
+    assert_eq!(result["@codex#root"]["reason"], "no turn started");
     let err = String::from_utf8(out.stderr).unwrap();
     assert_eq!(err.matches("no turn started").count(), 1, "{err}");
 }
@@ -8629,7 +8629,7 @@ fn wait_settled_agent_keeps_typed_address_in_json_and_headers() {
         command.args([
             "agents",
             "wait",
-            "@codex#main",
+            "@codex#root",
             "quiet-fox",
             "--timeout",
             "0s",
@@ -8641,11 +8641,11 @@ fn wait_settled_agent_keeps_typed_address_in_json_and_headers() {
         assert!(out.status.success(), "{out:?}");
         if json {
             let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-            assert_eq!(result["@codex#main"]["name"], "quiet-fox");
+            assert_eq!(result["@codex#root"]["name"], "quiet-fox");
             assert_eq!(result["quiet-fox"]["status"], "completed");
         } else {
             let text = String::from_utf8(out.stdout).unwrap();
-            assert!(text.contains("--- @codex#main (completed) ---"), "{text}");
+            assert!(text.contains("--- @codex#root (completed) ---"), "{text}");
         }
     }
 }

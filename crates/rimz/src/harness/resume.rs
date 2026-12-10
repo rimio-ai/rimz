@@ -1770,7 +1770,7 @@ fn resolve_scope_lane(
             .unwrap_or_else(|| path_label(&path));
         return Ok(ResolvedLane {
             display: if agent.in_trunk() {
-                "#main".to_owned()
+                format!("#{}", LaneName::TRUNK)
             } else {
                 raw_scope.to_owned()
             },
@@ -4022,7 +4022,7 @@ pub fn inspect_channel_hold(agents: &[AgentState], channel: &LaneName) -> Option
 }
 
 /// Find the team holding a named lane, matched as the drive verbs match one
-/// (lane, worktree name, or the root lane's `main`), by the channel hold rules.
+/// (lane, worktree name, or the root lane's `root`), by the channel hold rules.
 pub fn inspect_cohort_hold(agents: &[AgentState], team: &str, lane: &str) -> Option<TeamHold> {
     let lane = crate::address::LaneSelector::parse(Some(lane));
     lane_hold(agents, |agent| crate::address::agent_in_lane(agent, &lane))
@@ -4579,7 +4579,7 @@ fn channel_short(channel: Option<&str>, worktree: &Path) -> String {
 }
 
 /// A restored tab's label: `#<lane>` from the row's lane name, so a trunk tab
-/// reads `#main`. Only a row with no lane, which no lane address selects,
+/// reads `#root`. Only a row with no lane, which no lane address selects,
 /// falls back to its checkout directory's name.
 fn channel_label(channel: Option<&str>, worktree: &Path) -> String {
     format!("#{}", channel_short(channel, worktree))

@@ -50,8 +50,14 @@ fn named_lane(home: LaneHome, path: &str, name: &str) -> Lane {
 #[test]
 fn lane_readings_follow_the_home_and_name() {
     let cases = [
-        (Lane::own(LaneHome::Trunk, "/p/rimz"), true, "main", None),
-        (Lane::own(LaneHome::Trunk, "/p/main"), true, "main", None),
+        (Lane::own(LaneHome::Trunk, "/p/rimz"), true, "root", None),
+        (Lane::own(LaneHome::Trunk, "/p/root"), true, "root", None),
+        (
+            named_lane(LaneHome::Trunk, "/p/rimz", "main"),
+            false,
+            "main",
+            Some("main"),
+        ),
         (
             Lane::own(LaneHome::Worktree, "/w/auth"),
             false,
@@ -93,7 +99,7 @@ fn lane_readings_follow_the_home_and_name() {
             "{lane:?}"
         );
     }
-    assert_eq!(LaneName::TRUNK, "main");
+    assert_eq!(LaneName::TRUNK, "root");
     assert_eq!(
         named_lane(LaneHome::Worktree, "/w/auth", "x").path(),
         "/w/auth"
@@ -114,7 +120,12 @@ fn adoption_reads_an_old_stamp_at_its_checkout() {
         (worktree.clone(), None, worktree.clone()),
         (worktree.clone(), Some(""), worktree.clone()),
         (worktree.clone(), Some("auth"), worktree.clone()),
-        (trunk.clone(), Some("main"), trunk.clone()),
+        (trunk.clone(), Some("root"), trunk.clone()),
+        (
+            trunk.clone(),
+            Some("main"),
+            named_lane(LaneHome::Trunk, "/p/rimz", "main"),
+        ),
         (
             trunk.clone(),
             Some("rimz"),
@@ -124,6 +135,11 @@ fn adoption_reads_an_old_stamp_at_its_checkout() {
             trunk.clone(),
             Some("design"),
             named_lane(LaneHome::Trunk, "/p/rimz", "design"),
+        ),
+        (
+            worktree.clone(),
+            Some("root"),
+            named_lane(LaneHome::Worktree, "/w/auth", "root"),
         ),
         (
             worktree.clone(),

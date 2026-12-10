@@ -366,15 +366,15 @@ fn pane_scope_keeps_nonagent_tabmates_but_filters_each_agent() {
 
 #[test]
 fn pane_json_annotates_the_bound_agent_with_its_handle() {
-    let pane = pane("terminal_1", "tab_0", "#main", "claude", "/repo/main");
-    let agent = agent_on("terminal_1", "claude", "main");
+    let pane = pane("terminal_1", "tab_0", "#root", "claude", "/repo/root");
+    let agent = agent_on("terminal_1", "claude", "root");
     let peers: Vec<&AgentState> = vec![&agent];
     let json = pane_json(&pane, Some(&agent), &peers, false, agent.last_activity);
     assert_eq!(json.kind, "agent");
     let bound = json.agent.as_ref().expect("agent bound");
-    assert_eq!(bound.handle, "@claude#main");
+    assert_eq!(bound.handle, "@claude#root");
     assert_eq!(bound.kind, "claude");
-    assert_eq!(bound.worktree.as_deref(), Some("main"));
+    assert_eq!(bound.worktree.as_deref(), Some("root"));
     let serialized = serde_json::to_value(&json).expect("pane JSON");
     assert!(serialized.get("focused").is_none());
     assert!(serialized.get("self").is_none());
@@ -384,17 +384,17 @@ fn pane_json_annotates_the_bound_agent_with_its_handle() {
 #[test]
 fn pane_list_role_handle_counts_only_same_lane_historical_roots() {
     for same_lane in [false, true] {
-        let mut live = agent_on("terminal_1", "codex", "main");
+        let mut live = agent_on("terminal_1", "codex", "root");
         live.role = Some("coder".to_owned());
         let mut historical =
             rimz::testkit::agent_state("codex", "sess-historical", Timestamp::now());
         historical.role = Some("coder".to_owned());
         if same_lane {
-            historical.worktree_path = Some("/repo/main".to_owned());
+            historical.worktree_path = Some("/repo/root".to_owned());
             historical.worktree_branch = Some("main".to_owned());
             rimz::testkit::set_trunk(&mut historical);
         }
-        let pane = pane("terminal_1", "tab_0", "#main", "codex", "/repo/main");
+        let pane = pane("terminal_1", "tab_0", "#root", "codex", "/repo/root");
         let snapshot = rimz::store::snapshot::SidebarSnapshot::build_with_agents(
             rimz::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/rimz-pane-test")),
             vec![live, historical],
@@ -411,12 +411,12 @@ fn pane_list_role_handle_counts_only_same_lane_historical_roots() {
             .expect("bound agent")
             .handle;
         if same_lane {
-            assert_ne!(handle, "@coder#main");
+            assert_ne!(handle, "@coder#root");
         } else {
-            assert_eq!(handle, "@coder#main");
+            assert_eq!(handle, "@coder#root");
         }
         let context = rimz::address::AddressContext {
-            channel: Some("main".parse().unwrap()),
+            channel: Some("root".parse().unwrap()),
             origin: rimz::address::ChannelOrigin::Explicit,
         };
         assert_eq!(
@@ -429,13 +429,13 @@ fn pane_list_role_handle_counts_only_same_lane_historical_roots() {
 }
 
 pub(super) fn root_and_launched_child_panes() -> (SidebarSnapshot, Vec<PaneRef>) {
-    let mut root = agent_on("terminal_1", "codex", "main");
+    let mut root = agent_on("terminal_1", "codex", "root");
     root.agent_id = AgentSessionId::from("sess-root");
     root.profile = Some("explorer".to_owned());
-    let mut parent = agent_on("terminal_3", "codex", "main");
+    let mut parent = agent_on("terminal_3", "codex", "root");
     parent.agent_id = AgentSessionId::from("sess-parent");
     parent.kind_ordinal = Some(3);
-    let mut child = agent_on("terminal_2", "codex", "main");
+    let mut child = agent_on("terminal_2", "codex", "root");
     child.agent_id = AgentSessionId::from("sess-child");
     child.kind_ordinal = Some(2);
     child.profile = Some("explorer".to_owned());
@@ -445,9 +445,9 @@ pub(super) fn root_and_launched_child_panes() -> (SidebarSnapshot, Vec<PaneRef>)
     assert!(child.is_launched_child());
 
     let mut panes = vec![
-        pane("terminal_1", "tab_0", "#main", "codex", "/repo/main"),
-        pane("terminal_2", "tab_0", "#main", "codex", "/repo/main"),
-        pane("terminal_3", "tab_0", "#main", "codex", "/repo/main"),
+        pane("terminal_1", "tab_0", "#root", "codex", "/repo/root"),
+        pane("terminal_2", "tab_0", "#root", "codex", "/repo/root"),
+        pane("terminal_3", "tab_0", "#root", "codex", "/repo/root"),
     ];
     for (pane, pid) in panes.iter_mut().zip(101..) {
         pane.pane_pid = Some(pid);
@@ -471,13 +471,13 @@ fn pane_list_root_and_launched_child_profile_handles_round_trip() {
     let raw = String::from_utf8(out).unwrap();
     let text = anstream::adapter::strip_str(&raw).to_string();
     let context = rimz::address::AddressContext {
-        channel: Some("main".parse().unwrap()),
+        channel: Some("root".parse().unwrap()),
         origin: rimz::address::ChannelOrigin::Explicit,
     };
     for (pane, (agent_id, expected)) in panes.iter().zip([
-        ("sess-root", "@codex-1#main"),
-        ("sess-child", "@codex-2#main"),
-        ("sess-parent", "@codex-3#main"),
+        ("sess-root", "@codex-1#root"),
+        ("sess-child", "@codex-2#root"),
+        ("sess-parent", "@codex-3#root"),
     ]) {
         let agent = snapshot.agent_bound_to_pane(pane).expect("pane bound");
         assert_eq!(agent.agent_id.as_str(), agent_id);
@@ -504,14 +504,14 @@ fn pane_list_root_and_launched_child_profile_handles_round_trip() {
 
 #[test]
 fn pane_list_live_overlay_keeps_ordinal_disambiguation() {
-    let mut first = agent_on("terminal_1", "codex", "main");
+    let mut first = agent_on("terminal_1", "codex", "root");
     first.agent_id = AgentSessionId::from("sess-1");
     first.kind_ordinal = Some(1);
-    let mut second = agent_on("terminal_2", "codex", "main");
+    let mut second = agent_on("terminal_2", "codex", "root");
     second.agent_id = AgentSessionId::from("sess-2");
     second.kind_ordinal = Some(2);
-    let first_pane = pane("terminal_1", "tab_0", "#main", "codex", "/repo/main");
-    let second_pane = pane("terminal_2", "tab_0", "#main", "codex", "/repo/main");
+    let first_pane = pane("terminal_1", "tab_0", "#root", "codex", "/repo/root");
+    let second_pane = pane("terminal_2", "tab_0", "#root", "codex", "/repo/root");
     let snapshot = rimz::store::snapshot::SidebarSnapshot::build_with_agents(
         rimz::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/rimz-pane-test")),
         vec![first, second],
@@ -531,14 +531,14 @@ fn pane_list_live_overlay_keeps_ordinal_disambiguation() {
             .agent
             .expect("first agent")
             .handle,
-        "@codex-1#main"
+        "@codex-1#root"
     );
     assert_eq!(
         pane_json(&second_pane, Some(second), &peers, false, snapshot.now)
             .agent
             .expect("second agent")
             .handle,
-        "@codex-2#main"
+        "@codex-2#root"
     );
 }
 
@@ -587,7 +587,7 @@ fn pane_row_labels_a_calling_sidebar_before_any_agent_overlay() {
         rimz::pane::SIDEBAR_CHROME_TITLE,
         "/home/x",
     );
-    let agent = agent_on("terminal_3", "codex", "main");
+    let agent = agent_on("terminal_3", "codex", "root");
     let peers = vec![&agent];
     let mut table = render::Table::new(["AGENT", "NAME", "STATUS", "COMMAND", "CWD", "PANE"]);
     table.row(pane_row(
@@ -615,7 +615,7 @@ fn overlay_binds_a_row_its_owner_chain_proves_from_the_raw_listing() {
     // a shell and its process started after the agent's last activity.
     let t1: Timestamp = "2026-06-01T00:00:00Z".parse().unwrap();
     let t2: Timestamp = "2026-06-01T01:00:00Z".parse().unwrap();
-    let mut agent = agent_on("terminal_1", "codex", "main");
+    let mut agent = agent_on("terminal_1", "codex", "root");
     agent.last_activity = t1;
     agent.runtime_owner = Some(rimz::pane::RuntimeOwner {
         ancestors: vec![84, 12],
@@ -629,7 +629,7 @@ fn overlay_binds_a_row_its_owner_chain_proves_from_the_raw_listing() {
     let listed = PaneRef {
         pane_pid: Some(84),
         pane_process_start: Some(t2),
-        ..pane("terminal_1", "tab_0", "shell", "zsh", "/repo/main")
+        ..pane("terminal_1", "tab_0", "shell", "zsh", "/repo/root")
     };
     assert_eq!(
         snapshot
@@ -659,7 +659,7 @@ fn overlay_refuses_an_agent_whose_pane_was_reused() {
     // inherits that agent — the same rule the sidebar card binds by.
     let t1: Timestamp = "2026-06-01T00:00:00Z".parse().unwrap();
     let t2: Timestamp = "2026-06-01T01:00:00Z".parse().unwrap();
-    let mut agent = agent_on("terminal_1", "codex", "main");
+    let mut agent = agent_on("terminal_1", "codex", "root");
     agent.last_activity = t1;
     let snapshot = rimz::store::snapshot::SidebarSnapshot::build_with_agents(
         rimz::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/rimz-pane-test")),
@@ -680,7 +680,7 @@ fn overlay_refuses_an_agent_whose_pane_was_reused() {
     );
 
     // The same pane still running codex binds as before.
-    let live = pane("terminal_1", "tab_0", "#main", "codex", "/repo/main");
+    let live = pane("terminal_1", "tab_0", "#root", "codex", "/repo/root");
     let bound = snapshot
         .agent_bound_to_pane(&live)
         .expect("the live codex pane still binds");
@@ -690,13 +690,13 @@ fn overlay_refuses_an_agent_whose_pane_was_reused() {
 #[test]
 fn pane_table_names_a_differing_agent_name_in_its_own_column() {
     let panes = vec![
-        pane("terminal_1", "tab_0", "#main", "codex", "/repo/main"),
-        pane("terminal_2", "tab_0", "#main", "claude", "/repo/main"),
-        pane("terminal_3", "tab_0", "#main", "zsh", "/repo/main"),
+        pane("terminal_1", "tab_0", "#root", "codex", "/repo/root"),
+        pane("terminal_2", "tab_0", "#root", "claude", "/repo/root"),
+        pane("terminal_3", "tab_0", "#root", "zsh", "/repo/root"),
     ];
-    let mut named = agent_on("terminal_1", "codex", "main");
+    let mut named = agent_on("terminal_1", "codex", "root");
     named.name = Some("round-binder".to_owned());
-    let mut plain = agent_on("terminal_2", "claude", "main");
+    let mut plain = agent_on("terminal_2", "claude", "root");
     plain.name = Some("claude".to_owned());
     let snapshot = SidebarSnapshot::build_with_agents(
         rimz::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/rimz-pane-test")),
@@ -709,7 +709,7 @@ fn pane_table_names_a_differing_agent_name_in_its_own_column() {
     table.render(&mut out).unwrap();
     let text = String::from_utf8(out.into_inner()).unwrap();
     let under = |header, key| crate::cli::render::cell_under(&text, header, key);
-    assert_eq!(under("AGENT", "terminal_1"), "@codex#main", "{text}");
+    assert_eq!(under("AGENT", "terminal_1"), "@codex#root", "{text}");
     assert_eq!(under("NAME", "terminal_1"), "@round-binder", "{text}");
     assert_eq!(under("NAME", "terminal_2"), "-", "{text}");
     assert_eq!(under("NAME", "terminal_3"), "-", "{text}");

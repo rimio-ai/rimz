@@ -2050,7 +2050,7 @@ fn an_entry_takes_the_rows_lane_and_the_checkouts_only_without_a_row() {
         entry_lane_name(&workspace, None, None)
             .as_ref()
             .map(|lane| lane.as_str()),
-        Some("main")
+        Some("root")
     );
 }
 

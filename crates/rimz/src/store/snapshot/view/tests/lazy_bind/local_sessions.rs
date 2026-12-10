@@ -1636,7 +1636,7 @@ fn a_fresh_local_session_takes_its_workspaces_own_lane_and_a_stored_row_keeps_it
     assert_eq!(agent.lane, Some(trunk.clone()));
     assert!(crate::address::agent_in_lane(
         agent,
-        &crate::address::LaneSelector::parse(Some("main"))
+        &crate::address::LaneSelector::parse(Some("root"))
     ));
     assert_eq!(agent.channel, None);
 

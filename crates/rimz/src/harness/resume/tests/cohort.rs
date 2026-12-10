@@ -3177,7 +3177,7 @@ fn cohort_relaunches_an_unresumable_match_fresh() {
             vec![cohort_cell("claude", None)],
             None,
             false,
-            "claude:main",
+            "claude:root",
             "/code/query-engine",
         ),
     ] {
@@ -3664,7 +3664,7 @@ fn cohort_relaunch_presence_table() {
 
 /// A team restored at trunk names trunk's lane, never the project directory.
 #[test]
-fn a_team_restore_tab_at_trunk_is_labelled_main() {
+fn a_team_restore_tab_at_trunk_is_labelled_root() {
     let (teams, profiles, commands) = team_configs();
     let mut planner = team_agent("claude", "planner", "planner", "/repo", 3);
     set_trunk(&mut planner);
@@ -3686,7 +3686,7 @@ fn a_team_restore_tab_at_trunk_is_labelled_main() {
     )
     .tabs;
     assert_eq!(tabs.len(), 1);
-    assert_eq!(tabs[0].label, "#main");
+    assert_eq!(tabs[0].label, "#root");
     assert_eq!(tabs[0].cohort.channel, None);
 }
 

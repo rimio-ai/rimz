@@ -634,14 +634,14 @@ mod tests {
         let profiles = pane_profiles(panes.clone(), &children, Some(&snapshot));
         assert_eq!(profiles.len(), panes.len());
         let context = rimz::address::AddressContext {
-            channel: Some("main".parse().unwrap()),
+            channel: Some("root".parse().unwrap()),
             origin: rimz::address::ChannelOrigin::Explicit,
         };
         for ((profile, pane), expected) in
             profiles
                 .iter()
                 .zip(&panes)
-                .zip(["@codex-1#main", "@codex-2#main", "@codex-3#main"])
+                .zip(["@codex-1#root", "@codex-2#root", "@codex-3#root"])
         {
             assert_eq!(profile.pane_id, pane.pane_id);
             assert_eq!(profile.label, expected);

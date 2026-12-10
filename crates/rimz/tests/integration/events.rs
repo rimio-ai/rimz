@@ -138,7 +138,7 @@ fn events_emit_distinguishes_started_and_sibling_subscriptions() {
     std::fs::write(
         env.rimz_home().join("loop.toml"),
         format!(
-            "[tasks.subscriber]\nteam = \"forge#main\"\nwait = {{ kind = \"claude\", session = \"s\", handle = \"@coder\" }}\nprompt = \"go\"\nroot = {:?}\nsignal = \"deploy.done\"\n",
+            "[tasks.subscriber]\nteam = \"forge#root\"\nwait = {{ kind = \"claude\", session = \"s\", handle = \"@coder\" }}\nprompt = \"go\"\nroot = {:?}\nsignal = \"deploy.done\"\n",
             env.project_root
         ),
     )
@@ -166,7 +166,7 @@ fn events_emit_names_tasks_whose_match_excluded_the_signal() {
     env.record(&env.project_root);
     let task = |name: &str, extra: &str| {
         format!(
-            "[tasks.{name}]\nteam = \"forge#main\"\nwait = {{ kind = \"claude\", session = \"s\", handle = \"@coder\" }}\nprompt = \"go\"\nroot = {:?}\nsignal = \"deploy.done\"\n{extra}",
+            "[tasks.{name}]\nteam = \"forge#root\"\nwait = {{ kind = \"claude\", session = \"s\", handle = \"@coder\" }}\nprompt = \"go\"\nroot = {:?}\nsignal = \"deploy.done\"\n{extra}",
             env.project_root
         )
     };

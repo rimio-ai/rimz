@@ -28,7 +28,7 @@
 //!
 //! The channel is the lane the room groups by, named by its one name: an
 //! explicit named lane (an in-place team at trunk is the lane of the team), else
-//! a worktree's directory, else `main` for trunk. Callers pass the *current*
+//! a worktree's directory, else `root` for trunk. Callers pass the *current*
 //! channel; an explicit `#name`, `--channel name`, or `--worktree name` overrides
 //! it. A `None` current channel means **all
 //! channels** — it never silently narrows to "only worktree-less agents", so
@@ -80,7 +80,7 @@ pub struct LaneSelector {
 }
 
 impl LaneSelector {
-    /// Read `raw` as a lane: absent, empty, or `main` is trunk's own lane, and
+    /// Read `raw` as a lane: absent, empty, or `root` is trunk's own lane, and
     /// any other text is a lane name, made one the way a directory's name is.
     pub fn parse(raw: Option<&str>) -> Self {
         match raw.filter(|raw| !raw.is_empty()) {
@@ -114,7 +114,7 @@ impl LaneSelector {
         self.name.as_ref()
     }
 
-    /// The lane's name: `main` for trunk, else the name.
+    /// The lane's name: `root` for trunk, else the name.
     pub fn label(&self) -> &str {
         self.name.as_ref().map_or(LaneName::TRUNK, LaneName::as_str)
     }
@@ -135,7 +135,7 @@ impl LaneSelector {
     }
 
     /// Whether a durable record stamped with lane name `recorded` is in the
-    /// lane: a trunk selector holds records stamped `main`, any other one
+    /// lane: a trunk selector holds records stamped `root`, any other one
     /// holds records of every name it accepts for a row (the dashed slash
     /// form). A record with no lane is in none.
     pub fn holds_record(&self, recorded: Option<&LaneName>) -> bool {
@@ -1540,12 +1540,7 @@ fn no_match_error<'a, C: Candidate<'a>>(
             }
             return TargetErr::NoMatchInChannel {
                 target: raw.to_owned(),
-                channel: match origin {
-                    ChannelOrigin::Explicit | ChannelOrigin::Root => lane.label().to_owned(),
-                    ChannelOrigin::Directory | ChannelOrigin::Stamped => {
-                        lane.name().map_or("main", LaneName::as_str).to_owned()
-                    }
-                },
+                channel: lane.label().to_owned(),
                 origin_note: match origin {
                     ChannelOrigin::Directory => " (taken from a directory's name)",
                     ChannelOrigin::Root | ChannelOrigin::Stamped | ChannelOrigin::Explicit => "",

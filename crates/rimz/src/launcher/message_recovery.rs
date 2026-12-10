@@ -257,15 +257,15 @@ mod tests {
                 "@sess-1",
                 "ping",
                 None,
-                "main",
+                "root",
             ),
             (
                 TargetErr::NoMatchInChannel {
                     target: "@ghost".into(),
                     channel: "feat".into(),
                     origin_note: "",
-                    elsewhere: "@ghost is in #main".into(),
-                    correction_channel: Some("main".into()),
+                    elsewhere: "@ghost is in #root".into(),
+                    correction_channel: Some("root".into()),
                     channel_flag: false,
                 },
                 "@ghost",
@@ -280,7 +280,7 @@ mod tests {
                 "zellij:terminal_9",
                 "hi",
                 None,
-                "main",
+                "root",
             ),
         ];
         for (err, target, text, channel, expected_channel) in cases {

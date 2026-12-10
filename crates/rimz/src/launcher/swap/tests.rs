@@ -46,7 +46,8 @@ fn a_briefing_lists_only_the_waits_its_agent_armed_itself() {
     coder.name = Some("coder".to_owned());
     coder.team = Some("forge".to_owned());
     coder.role = Some("coder".to_owned());
-    crate::testkit::set_lane(&mut coder, "main");
+    coder.worktree_path = Some(dir.path().display().to_string());
+    crate::testkit::set_trunk(&mut coder);
     let team: crate::config::Team = toml::from_str(
         r#"
         [[roles]]
@@ -1200,7 +1201,11 @@ fn a_relaunch_pane_states_the_carried_lanes_name_and_none_for_trunk() {
     let root = workspace.project_root.clone();
     let mut agent = crate::testkit::agent_state("claude", "old", jiff::Timestamp::UNIX_EPOCH);
     agent.worktree_path = Some(root.display().to_string());
-    for (stamp, expected) in [("main", None), ("design", Some("design"))] {
+    for (stamp, expected) in [
+        ("root", None),
+        ("main", Some("main")),
+        ("design", Some("design")),
+    ] {
         agent.lane = Some(crate::worktree::own_lane(&root, &root).adopt(Some(stamp)));
         let request = relaunch_request(
             &agent,

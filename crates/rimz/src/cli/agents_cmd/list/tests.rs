@@ -230,10 +230,15 @@ fn list_channel_filter_resolves_explicit_all_and_current_channel() {
     let mut root = test_agent("root");
     root.worktree_path = Some("/repo/checkout".into());
     rimz::testkit::set_trunk(&mut root);
-    let filter = list_channel_filter_for_current(false, Some("#main"), None).unwrap();
+    let filter = list_channel_filter_for_current(false, Some("#root"), None).unwrap();
     assert!(rimz::address::agent_in_lane(
         &root,
         &rimz::address::LaneSelector::parse(Some(&filter))
+    ));
+    let main_filter = list_channel_filter_for_current(false, Some("#main"), None).unwrap();
+    assert!(!rimz::address::agent_in_lane(
+        &root,
+        &rimz::address::LaneSelector::parse(Some(&main_filter))
     ));
     assert_eq!(
         list_channel_filter_for_current(true, Some("manual"), Some("feature".to_owned()))
@@ -605,7 +610,7 @@ fn list_json_carries_each_row_flat_beside_its_detail() {
         .unwrap();
     assert_eq!(child["parent"], root["handle"]);
     assert!(root["parent"].is_null());
-    assert_eq!(root["placement"]["channel"], "main", "{root:#}");
+    assert_eq!(root["placement"]["channel"], "root", "{root:#}");
     assert_eq!(child["live"], true);
     assert_eq!(child["account"], "default");
 }

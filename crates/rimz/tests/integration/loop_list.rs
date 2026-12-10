@@ -247,10 +247,10 @@ fn expanded_wakes_nest_live_children_and_fall_back_without_agent_rows() {
     );
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(
-        text.contains("  @planner#main › @gatekeeper (@modern-notch)\n"),
+        text.contains("  @planner#root › @gatekeeper (@modern-notch)\n"),
         "{text}"
     );
-    assert!(text.contains("  @planner#main (you)\n"), "{text}");
+    assert!(text.contains("  @planner#root (you)\n"), "{text}");
     assert!(text.contains("  @stored\n"), "{text}");
     assert!(!text.contains("@stale"), "{text}");
     assert!(text.contains("3 waits · all healthy"), "{text}");
@@ -1471,7 +1471,7 @@ fn subscriptions_collapse_but_json_keeps_real_names() {
                         handle: "@coder#feature".into(),
                     }),
                     signal: Some(signal.into()),
-                    team: Some("forge#main".parse().unwrap()),
+                    team: Some("forge#root".parse().unwrap()),
                     matches: Some(BTreeMap::from([(
                         "path".into(),
                         checkout.to_string_lossy().into_owned(),
@@ -1516,7 +1516,7 @@ fn subscriptions_collapse_but_json_keeps_real_names() {
         text.contains("ci.failed pr.{conflicted,dequeued,merged}"),
         "{text}"
     );
-    assert_eq!(text.matches("team forge#main ·").count(), 1, "{text}");
+    assert_eq!(text.matches("team forge#root ·").count(), 1, "{text}");
     assert!(text.contains("in 1 worktree\n"), "{text}");
     assert!(!text.contains("rimz loop list --all"), "{text}");
     assert!(
@@ -1553,7 +1553,7 @@ fn wake_ups_group_each_owner_once_across_states_and_suffixes() {
                         handle: "@coder#feature".into(),
                     }),
                     signal: Some(format!("ci.signal{index}")),
-                    team: Some("forge#main".parse().unwrap()),
+                    team: Some("forge#root".parse().unwrap()),
                     label: (name == "labelled").then(|| "gate docs".into()),
                     ..TaskEntry::default()
                 },
@@ -1586,7 +1586,7 @@ fn wake_ups_group_each_owner_once_across_states_and_suffixes() {
         ]),
     );
     let text = loop_ok(&env, &["loop", "list", "--all"]);
-    assert_eq!(text.matches("team forge#main ·").count(), 1, "{text}");
+    assert_eq!(text.matches("team forge#root ·").count(), 1, "{text}");
     assert!(
         text.contains("ci.{signal0,signal1,signal2,signal3}"),
         "{text}"

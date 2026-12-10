@@ -229,7 +229,7 @@ fn a_discovered_session_at_trunk_resumes_into_trunks_lane() {
         &SingleResumeOptions::default(),
     );
     assert!(
-        plan.tabs[0].label.contains("#main"),
+        plan.tabs[0].label.contains("#root"),
         "{}",
         plan.tabs[0].label
     );
@@ -404,7 +404,7 @@ fn resume_reports_why_a_candidate_was_not_seeded() {
             true,
             false,
             vec![ResumeSkip {
-                label: "claude:main".to_owned(),
+                label: "claude:root".to_owned(),
                 reason: ResumeSkipReason::NoConversation,
             }],
             vec![],
@@ -638,7 +638,7 @@ fn flat_resume_tab_env_pins_cwd_and_the_replayed_channel() {
             Some("design"),
         ),
         (
-            "a trunk tab is labelled main and states an empty channel",
+            "a trunk tab is labelled root and states an empty channel",
             AgentState {
                 lane: Some(crate::ids::Lane::own(
                     crate::ids::LaneHome::Trunk,
@@ -646,7 +646,7 @@ fn flat_resume_tab_env_pins_cwd_and_the_replayed_channel() {
                 )),
                 ..agent("codex", "c1", "/code/project", 1)
             },
-            "#main",
+            "#root",
             None,
         ),
     ] {
