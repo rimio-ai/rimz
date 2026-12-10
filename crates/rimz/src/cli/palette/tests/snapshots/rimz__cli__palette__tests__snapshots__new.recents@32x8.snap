@@ -1,0 +1,12 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands
+ + █                         45
+ RECENT                      6
+▶★ coder · fable · high claude
+   brainstormer ·… antigravity
+   brainstormer · opus… claude ↓
+ Plans or takes a plan, delegat…
+ $ rimz agents launch coder

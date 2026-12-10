@@ -1,7 +1,9 @@
-//! List region rendering across every palette mode and launch step.
+//! List region rendering across every palette mode.
 
+use jiff::Timestamp;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use rimz::agents::ModelCatalog;
 use unicode_width::UnicodeWidthStr;
 
 use super::{
@@ -9,23 +11,19 @@ use super::{
     put_truncated, wrap_lines,
 };
 use crate::cli::palette::Mode;
-use crate::cli::palette::launch::{Profile, Step};
+use crate::cli::palette::launch::{Profile, RecentDisplay, RecentRow, recent_display};
 use crate::cli::palette::model::{
-    Candidate, CommandGroup, Entry, ListMessageTone, MatchField, MatchHighlight, PaletteState,
+    Candidate, CommandGroup, Entry, ListMessageTone, MatchField, MatchHighlight, NewRowRef,
+    PaletteState,
 };
 use crate::cli::palette::score::{
-    CardField, ProfileField, WhereField, WorktreeField, description_excerpt,
+    CardField, ProfileField, RecentField, WorktreeField, description_excerpt,
 };
 
 enum ListRow<'a> {
     Header {
         label: String,
         count: Option<usize>,
-    },
-    Blank,
-    Text {
-        text: String,
-        muted: bool,
     },
     Agent {
         entry_idx: usize,
@@ -42,18 +40,20 @@ enum ListRow<'a> {
         entry_idx: usize,
         entry: &'a Entry,
     },
+    Recent {
+        entry_idx: usize,
+        row: &'a RecentRow,
+        profile: &'a Profile,
+        display: RecentDisplay,
+        now: Timestamp,
+        has_any_stats: bool,
+        highlight: Option<&'a MatchHighlight>,
+    },
     Profile {
         entry_idx: usize,
         profile: &'a Profile,
+        catalog: &'a ModelCatalog,
         highlight: Option<&'a MatchHighlight>,
-    },
-    Where {
-        entry_idx: usize,
-        entry: &'a Entry,
-    },
-    NewWorktree {
-        label: String,
-        valid: bool,
     },
 }
 
@@ -63,10 +63,9 @@ impl ListRow<'_> {
             Self::Agent { entry_idx, .. }
             | Self::Worktree { entry_idx, .. }
             | Self::Command { entry_idx, .. }
-            | Self::Profile { entry_idx, .. }
-            | Self::Where { entry_idx, .. } => *entry_idx == selected,
-            Self::NewWorktree { valid, .. } => *valid,
-            Self::Header { .. } | Self::Blank | Self::Text { .. } => false,
+            | Self::Recent { entry_idx, .. }
+            | Self::Profile { entry_idx, .. } => *entry_idx == selected,
+            Self::Header { .. } => false,
         }
     }
 }
@@ -111,8 +110,7 @@ pub(super) fn render_list(
         return;
     }
 
-    let content_w = usize::from(area.width).saturating_sub(3);
-    let mut rows = build_rows(state, entries, content_w);
+    let mut rows = build_rows(state, entries);
     let header_count = rows
         .iter()
         .filter(|row| matches!(row, ListRow::Header { .. }))
@@ -167,11 +165,7 @@ pub(super) fn render_list(
     state.scroll = scroll;
 }
 
-fn build_rows<'a>(
-    state: &'a PaletteState,
-    entries: &'a [Entry],
-    content_w: usize,
-) -> Vec<ListRow<'a>> {
+fn build_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<ListRow<'a>> {
     match state.mode() {
         Mode::Cards => entries
             .iter()
@@ -224,98 +218,83 @@ fn build_rows<'a>(
             }
             rows
         }
-        Mode::New => build_new_rows(state, entries, content_w),
+        Mode::New => build_new_rows(state, entries),
     }
 }
 
-fn build_new_rows<'a>(
-    state: &'a PaletteState,
-    entries: &'a [Entry],
-    content_w: usize,
-) -> Vec<ListRow<'a>> {
+fn build_new_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<ListRow<'a>> {
     let Some(setup) = state.launch_setup() else {
         return Vec::new();
     };
-    let Some(flow) = state.flow() else {
-        let mut rows = Vec::with_capacity(entries.len() + 1);
+    let mut recent_items: Vec<(
+        usize,
+        &'a RecentRow,
+        &'a Profile,
+        Option<&'a MatchHighlight>,
+    )> = Vec::new();
+    let mut profile_items: Vec<(usize, &'a Profile, Option<&'a MatchHighlight>)> = Vec::new();
+    for (entry_idx, entry) in entries.iter().enumerate() {
+        match entry.new_row {
+            Some(NewRowRef::Pin(idx)) => {
+                if let Some(row) = setup.history.pins.get(idx)
+                    && let Some(profile) = setup.profile(row.key.profile())
+                {
+                    recent_items.push((entry_idx, row, profile, entry.highlight.as_ref()));
+                }
+            }
+            Some(NewRowRef::Recent(idx)) => {
+                if let Some(row) = setup.history.recents.get(idx)
+                    && let Some(profile) = setup.profile(row.key.profile())
+                {
+                    recent_items.push((entry_idx, row, profile, entry.highlight.as_ref()));
+                }
+            }
+            Some(NewRowRef::Profile(idx)) => {
+                if let Some(profile) = setup.profiles.get(idx) {
+                    profile_items.push((entry_idx, profile, entry.highlight.as_ref()));
+                }
+            }
+            None => {}
+        }
+    }
+
+    let has_any_stats = recent_items
+        .iter()
+        .any(|(_, row, _, _)| row.stats.is_some());
+    let mut rows = Vec::with_capacity(entries.len() + 2);
+    if !recent_items.is_empty() {
+        rows.push(ListRow::Header {
+            label: "RECENT".to_owned(),
+            count: Some(recent_items.len()),
+        });
+        for (entry_idx, row, profile, highlight) in recent_items {
+            let display = recent_display(&row.key, profile, &setup.catalog);
+            rows.push(ListRow::Recent {
+                entry_idx,
+                row,
+                profile,
+                display,
+                now: setup.now,
+                has_any_stats,
+                highlight,
+            });
+        }
+    }
+    if !profile_items.is_empty() {
         rows.push(ListRow::Header {
             label: "PROFILES".to_owned(),
-            count: Some(entries.len()),
+            count: Some(profile_items.len()),
         });
-        for (entry_idx, entry) in entries.iter().enumerate() {
-            let Some(name) = entry.id.strip_prefix("profile:") else {
-                continue;
-            };
-            let Some(profile) = setup.profiles.iter().find(|p| p.name == name) else {
-                continue;
-            };
+        for (entry_idx, profile, highlight) in profile_items {
             rows.push(ListRow::Profile {
                 entry_idx,
                 profile,
-                highlight: entry.highlight.as_ref(),
+                catalog: &setup.catalog,
+                highlight,
             });
-        }
-        return rows;
-    };
-    match flow.step {
-        Step::Where => {
-            let mut rows = Vec::with_capacity(entries.len() + 1);
-            rows.push(ListRow::Header {
-                label: "WHERE".to_owned(),
-                count: Some(entries.len()),
-            });
-            for (entry_idx, entry) in entries.iter().enumerate() {
-                rows.push(ListRow::Where { entry_idx, entry });
-            }
-            rows
-        }
-        Step::Name => {
-            let name = flow.name.trim();
-            let valid = setup.name_refusal(name).is_none();
-            let label = if name.is_empty() {
-                "generated name from trunk".to_owned()
-            } else {
-                format!("{name} from trunk")
-            };
-            let mut rows = vec![
-                ListRow::Header {
-                    label: "NEW WORKTREE".to_owned(),
-                    count: None,
-                },
-                ListRow::NewWorktree { label, valid },
-            ];
-            let taken = setup.taken_names(name);
-            if !taken.is_empty() {
-                rows.push(ListRow::Blank);
-                rows.push(ListRow::Header {
-                    label: "TAKEN".to_owned(),
-                    count: Some(taken.len()),
-                });
-                for existing in taken {
-                    rows.push(ListRow::Text {
-                        text: existing,
-                        muted: true,
-                    });
-                }
-            }
-            rows
-        }
-        Step::Prompt => {
-            let mut rows = vec![ListRow::Header {
-                label: "PROMPT".to_owned(),
-                count: None,
-            }];
-            if !flow.prompt.trim().is_empty() {
-                for line in wrap_lines(&flow.prompt, content_w) {
-                    rows.push(ListRow::Text {
-                        text: line,
-                        muted: false,
-                    });
-                }
-            }
-            rows
         }
     }
+    rows
 }
 
 fn command_group_header(group: CommandGroup, target: Option<&Candidate>) -> String {
@@ -352,6 +331,10 @@ fn render_row(
     }
     let content_x = area.x + 2;
     let content_w = usize::from(area.width).saturating_sub(3);
+    // New-mode rows reserve col 1 for the glyph slot (★/✓) and col 2 as a gap so wide glyphs
+    // never touch the first letter (round2 §3.2).
+    let new_content_x = area.x + 3;
+    let new_content_w = usize::from(area.width).saturating_sub(4);
     let primary_style = if selected {
         theme.selection_primary()
     } else {
@@ -365,7 +348,6 @@ fn render_row(
     let match_style = theme.match_style(selected);
 
     match row {
-        ListRow::Blank => {}
         ListRow::Header { label, count } => {
             let count_text = count.map(|n| n.to_string());
             let right_w = count_text
@@ -379,13 +361,6 @@ fn render_row(
                 let cx = area.right().saturating_sub(2 + cw);
                 put_str(buf, cx, y, area.right() - 1, &count_text, theme.faint());
             }
-        }
-        ListRow::Text { text, muted } => {
-            let style = if *muted { theme.muted() } else { theme.body() };
-            put_truncated(buf, content_x, y, content_w, text, style);
-        }
-        ListRow::NewWorktree { label, .. } => {
-            put_truncated(buf, content_x, y, content_w, label, primary_style);
         }
         ListRow::Command { entry, .. } => {
             let indices = indices_for(entry.highlight.as_ref(), MatchField::Command);
@@ -438,15 +413,34 @@ fn render_row(
                 match_style,
             );
         }
-        ListRow::Profile {
-            profile, highlight, ..
+        ListRow::Recent {
+            row,
+            profile,
+            display,
+            now,
+            has_any_stats,
+            highlight,
+            ..
         } => {
-            render_profile_row(
+            if row.pinned {
+                let star_style = if selected {
+                    theme.on_selection(theme.accent())
+                } else {
+                    theme.accent()
+                };
+                put_char(buf, area.x + 1, y, '★', star_style);
+            }
+            render_recent_row(
                 buf,
-                content_x,
+                new_content_x,
+                area.right() - 1,
                 y,
-                content_w,
+                new_content_w,
+                row,
                 profile,
+                display,
+                *now,
+                *has_any_stats,
                 *highlight,
                 selected,
                 primary_style,
@@ -455,16 +449,25 @@ fn render_row(
                 theme,
             );
         }
-        ListRow::Where { entry, .. } => {
-            render_where_row(
+        ListRow::Profile {
+            profile,
+            catalog,
+            highlight,
+            ..
+        } => {
+            render_profile_row(
                 buf,
-                content_x,
+                new_content_x,
                 y,
-                content_w,
-                entry,
+                new_content_w,
+                profile,
+                catalog,
+                *highlight,
+                selected,
                 primary_style,
                 muted_style,
                 match_style,
+                theme,
             );
         }
     }
@@ -659,6 +662,155 @@ fn render_worktree_row(
 
 #[expect(
     clippy::too_many_arguments,
+    reason = "renders one recent row with pre-resolved styles"
+)]
+fn render_recent_row(
+    buf: &mut Buffer,
+    content_x: u16,
+    gutter_x: u16,
+    y: u16,
+    content_w: usize,
+    row: &RecentRow,
+    profile: &Profile,
+    display: &RecentDisplay,
+    now: Timestamp,
+    has_any_stats: bool,
+    highlight: Option<&MatchHighlight>,
+    selected: bool,
+    primary_style: ratatui::style::Style,
+    muted_style: ratatui::style::Style,
+    match_style: ratatui::style::Style,
+    theme: &PaletteTheme,
+) {
+    // Leave one blank column between the right-aligned metadata and the scroll gutter.
+    const MIN_COMBO_W: usize = 14;
+    const PROVIDER_SLOT: usize = 11;
+    const COUNT_SLOT: usize = 3;
+    const AGE_SLOT: usize = 3;
+
+    let row_w = content_w.saturating_sub(1);
+    let right_x = gutter_x.saturating_sub(1);
+    let prov_w = UnicodeWidthStr::width(display.provider.as_str());
+    let prov_slot = PROVIDER_SLOT.max(prov_w);
+    let count_text = row.stats.as_ref().map(|s| format!("×{}", s.count));
+    let age_text = row
+        .stats
+        .as_ref()
+        .map(|s| rimz::theme::fmt::age_short(s.last_used, now));
+    let count_slot = count_text
+        .as_deref()
+        .map_or(COUNT_SLOT, |t| COUNT_SLOT.max(UnicodeWidthStr::width(t)));
+    let age_slot = age_text
+        .as_deref()
+        .map_or(AGE_SLOT, |t| AGE_SLOT.max(UnicodeWidthStr::width(t)));
+
+    let full_right_w = prov_slot + 2 + count_slot + 2 + age_slot;
+    let no_age_right_w = prov_slot + 2 + count_slot;
+
+    let (show_count, show_age, right_block_w) =
+        if has_any_stats && row_w >= full_right_w + 1 + MIN_COMBO_W {
+            (true, true, full_right_w)
+        } else if has_any_stats && row_w >= no_age_right_w + 1 + MIN_COMBO_W {
+            (true, false, no_age_right_w)
+        } else {
+            (false, false, prov_w.min(row_w))
+        };
+
+    let combo_w = if right_block_w > 0 {
+        row_w.saturating_sub(right_block_w + 1)
+    } else {
+        row_w
+    };
+
+    let profile_indices = indices_for(highlight, MatchField::Recent(RecentField::Profile));
+    let model_indices = indices_for(highlight, MatchField::Recent(RecentField::Model));
+    let effort_indices = indices_for(highlight, MatchField::Recent(RecentField::Effort));
+    let warn_style = if selected {
+        theme.on_selection(theme.warn())
+    } else {
+        theme.warn()
+    };
+
+    let mut segments: Vec<StyledSeg<'_>> = Vec::with_capacity(9);
+    segments.push(StyledSeg::highlighted(
+        &profile.name,
+        primary_style,
+        match_style,
+        profile_indices,
+    ));
+    if !display.model.is_empty() {
+        segments.push(StyledSeg::plain(" · ", muted_style));
+        segments.push(StyledSeg::highlighted(
+            &display.model,
+            muted_style,
+            match_style,
+            model_indices,
+        ));
+    }
+    if !display.effort.is_empty() {
+        segments.push(StyledSeg::plain(" · ", muted_style));
+        segments.push(StyledSeg::highlighted(
+            &display.effort,
+            muted_style,
+            match_style,
+            effort_indices,
+        ));
+    }
+    for (idx, extra) in display.extras.iter().enumerate() {
+        segments.push(StyledSeg::plain(" · ", muted_style));
+        let extra_style = if extra.warn { warn_style } else { muted_style };
+        let extra_indices = indices_for(highlight, MatchField::Recent(RecentField::Extra(idx)));
+        segments.push(StyledSeg::highlighted(
+            &extra.text,
+            extra_style,
+            match_style,
+            extra_indices,
+        ));
+    }
+    put_styled_segments(buf, content_x, y, combo_w, &segments, muted_style);
+
+    let mut cursor_right = right_x;
+    if show_age {
+        if let Some(age) = age_text.as_deref() {
+            let aw = UnicodeWidthStr::width(age).min(age_slot);
+            put_truncated(buf, cursor_right - aw as u16, y, age_slot, age, muted_style);
+        }
+        cursor_right = cursor_right.saturating_sub((age_slot + 2) as u16);
+    }
+    if show_count {
+        if let Some(count) = count_text.as_deref() {
+            let cw = UnicodeWidthStr::width(count).min(count_slot);
+            put_truncated(
+                buf,
+                cursor_right - cw as u16,
+                y,
+                count_slot,
+                count,
+                muted_style,
+            );
+        }
+        cursor_right = cursor_right.saturating_sub((count_slot + 2) as u16);
+    }
+    if !display.provider.is_empty() && row_w > 0 {
+        let max_pw = if show_count { prov_slot } else { row_w };
+        let drawn_w = prov_w.min(max_pw);
+        let prov_style = display
+            .brand_key
+            .as_deref()
+            .map_or(muted_style, |key| theme.brand(key, selected));
+        put_truncated(
+            buf,
+            cursor_right.saturating_sub(drawn_w as u16),
+            y,
+            max_pw,
+            &display.provider,
+            prov_style,
+        );
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
     reason = "renders one row with pre-resolved styles"
 )]
 fn render_profile_row(
@@ -667,6 +819,7 @@ fn render_profile_row(
     y: u16,
     content_w: usize,
     profile: &Profile,
+    catalog: &ModelCatalog,
     highlight: Option<&MatchHighlight>,
     selected: bool,
     primary_style: ratatui::style::Style,
@@ -712,6 +865,7 @@ fn render_profile_row(
         return;
     }
 
+    let display_model = profile.display_model(catalog);
     let model_indices = indices_for(highlight, MatchField::Profile(ProfileField::Model));
     let kind_style = profile
         .brand_key()
@@ -725,10 +879,10 @@ fn render_profile_row(
     if !profile.kind.is_empty() {
         segments.push(StyledSeg::plain(&profile.kind, kind_style));
     }
-    if !profile.model.is_empty() {
+    if !display_model.is_empty() {
         push_sep(&mut segments);
         segments.push(StyledSeg::highlighted(
-            &profile.model,
+            display_model.as_ref(),
             muted_style,
             match_style,
             model_indices,
@@ -739,64 +893,4 @@ fn render_profile_row(
         segments.push(StyledSeg::plain(&profile.effort, muted_style));
     }
     put_styled_segments(buf, sec_x, y, sec_w, &segments, muted_style);
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "renders one row with pre-resolved styles"
-)]
-fn render_where_row(
-    buf: &mut Buffer,
-    content_x: u16,
-    y: u16,
-    content_w: usize,
-    entry: &Entry,
-    primary_style: ratatui::style::Style,
-    muted_style: ratatui::style::Style,
-    match_style: ratatui::style::Style,
-) {
-    let (place_w, detail_w) = if content_w >= 23 {
-        (18, content_w - 19)
-    } else {
-        (content_w, 0)
-    };
-    let label_indices = indices_for(
-        entry.highlight.as_ref(),
-        MatchField::Where(WhereField::Label),
-    );
-    put_highlighted(
-        buf,
-        content_x,
-        y,
-        place_w,
-        &entry.label,
-        primary_style,
-        match_style,
-        label_indices,
-    );
-    if detail_w > 0 {
-        let detail_x = content_x + place_w as u16 + 1;
-        let (detail_text, detail_indices): (String, Vec<usize>) = match entry.highlight.as_ref() {
-            Some(hl) if hl.field == MatchField::Where(WhereField::Branch) => (
-                format!("branch {}", entry.detail),
-                hl.indices.iter().map(|&idx| idx + 7).collect(),
-            ),
-            Some(hl) if hl.field == MatchField::Where(WhereField::Detail) => {
-                (entry.meta.clone(), hl.indices.clone())
-            }
-            _ => (entry.meta.clone(), Vec::new()),
-        };
-        if !detail_text.is_empty() {
-            put_highlighted(
-                buf,
-                detail_x,
-                y,
-                detail_w,
-                &detail_text,
-                muted_style,
-                match_style,
-                &detail_indices,
-            );
-        }
-    }
 }

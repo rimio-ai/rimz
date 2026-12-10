@@ -5,16 +5,16 @@ expression: buffer_text(&buffer)
   Agents  [+ New]  > Commands                     rimz-7552
  + █                                                     39
  PROFILES
-  antigravity     antigravity
-  architect       claude · opus · xhigh
-  astra           codex · astra · high
-▶ brainstormer    claude · opus · high
-  carbon          antigravity · gemini-4-carbon · medium
-  claude          claude
-  coder           claude · fable · high
-  coder-slim      antigravity · neon · xhigh
-  codex           codex
-  conductor       antigravity · neon · high
-  debugger        claude · opus · high                     ↓
+   antigravity     antigravity
+   architect       claude · opus · xhigh
+   astra           codex · astra · high
+▶  brainstormer    claude · opus · high
+   carbon          antigravity · carbon · medium
+   claude          claude
+   coder           claude · fable · high
+   coder-slim      antigravity · neon · xhigh
+   codex           codex
+   conductor       antigravity · neon · high
+   debugger        claude · opus · high                    ↓
  Talks a fuzzy problem, hunch, or direction through with th…
- $ rimz agents launch brainstormer            ⏎ next: where
+ $ rimz agents launch brainstormer      ⏎ launch  ⇥ options

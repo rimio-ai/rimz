@@ -1,23 +1,106 @@
-//! Static palette fixtures and buffer rendering helpers shared between T1's insta snapshots and
-//! T3's `.ansi` frame export.
+//! Static palette fixtures and buffer rendering helpers shared between insta snapshots and
+//! `.ansi` frame export.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::LazyLock;
 
+use jiff::{SignedDuration, Timestamp};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
-use rimz::config::ThemeConfig;
-use rimz::ids::PaneId;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier};
+use rimz::RuntimePaths;
+use rimz::agents::ModelCatalog;
+use rimz::config::{CombinationFields, CombinationKey, MachineConfig, ThemeConfig};
+use rimz::ids::{PaneId, WorkspaceId};
+use rimz::launch_history::{self, LaunchOrigin};
+use serde::{Deserialize, Serialize};
 
 use crate::cli::palette::Mode;
-use crate::cli::palette::launch::{LaunchDataState, LaunchSetup, Profile, Tree};
+use crate::cli::palette::launch::{FoldedHistory, LaunchDataState, LaunchSetup, Profile, Tree};
 use crate::cli::palette::model::{Candidate, ChildOutcome, InputMode, PaletteState};
 use crate::cli::palette::ui::{PaletteTheme, render};
 
 const SESSION: &str = "rimz-7552";
-const LONG_PROMPT: &str =
-    "make the palette footer show the exact launch command, then check it against the CLI";
+const ISOLATED_FIXTURE_ENV: &str = "RIMZ_TEST_PALETTE_FIXTURE";
+const ISOLATED_SIZE_ENV: &str = "RIMZ_TEST_PALETTE_SIZE";
+const ISOLATED_NO_COLOR_ENV: &str = "RIMZ_TEST_PALETTE_NO_COLOR";
+const ISOLATED_OUT_ENV: &str = "RIMZ_TEST_PALETTE_OUT";
+const ISOLATED_HOME_MARKER_ENV: &str = "RIMZ_TEST_PALETTE_ISOLATED_HOME";
+
+pub(crate) fn fixture_now() -> Timestamp {
+    "2026-06-15T12:00:00Z"
+        .parse()
+        .expect("static fixture timestamp")
+}
+
+fn hours_ago(hours: i64) -> Timestamp {
+    fixture_now()
+        .checked_sub(SignedDuration::from_hours(hours))
+        .expect("fixture timestamp arithmetic")
+}
+
+pub(crate) fn fixture_catalog() -> ModelCatalog {
+    static CATALOG: LazyLock<ModelCatalog> = LazyLock::new(|| {
+        let dir = tempfile::tempdir().expect("tempdir for fixture catalog");
+        let paths = RuntimePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path())
+            .expect("runtime paths for fixture catalog");
+        let mut config = MachineConfig::default();
+        for item in profiles39() {
+            let mut toml_text = format!("agent = {:?}\n", item.kind);
+            if !item.model.is_empty() {
+                toml_text.push_str(&format!("model = {:?}\n", item.model));
+            }
+            if !item.effort.is_empty() {
+                toml_text.push_str(&format!("effort = {:?}\n", item.effort));
+            }
+            if !item.description.is_empty() {
+                toml_text.push_str(&format!("description = {:?}\n", item.description));
+            }
+            if let Ok(parsed) = toml::from_str::<rimz::config::Profile>(&toml_text) {
+                config.agents.profiles.0.insert(item.name, parsed);
+            }
+        }
+        ModelCatalog::build(&config, &paths, |_| None)
+    });
+    CATALOG.clone()
+}
+
+pub(crate) fn assert_isolated_test_home() {
+    assert!(
+        std::env::var_os(ISOLATED_HOME_MARKER_ENV).is_some()
+            && std::env::var_os("RIMZ_HOME").is_some(),
+        "history fixture must run inside an isolated test home, never against the real home"
+    );
+}
+
+/// Runs a single named test function in a fresh child test process with an isolated `HOME` and
+/// `RIMZ_HOME` so public `launch_history` APIs never touch the shared sandbox or real home.
+pub(crate) fn run_isolated_test_case(test_name: &str, case_env: &str, case: &str) {
+    let tmp = tempfile::tempdir().expect("isolated home tempdir");
+    let rimz_home = tmp.path().join(".rimz");
+    std::fs::create_dir_all(&rimz_home).expect("create isolated .rimz dir");
+    let exe = std::env::current_exe().expect("test executable path");
+    let output = Command::new(exe)
+        .args(["--exact", test_name, "--nocapture"])
+        .env("HOME", tmp.path())
+        .env("RIMZ_HOME", &rimz_home)
+        .env_remove("RIMZ_UNIT_TEST_RIMZ_HOME")
+        .env(ISOLATED_HOME_MARKER_ENV, "1")
+        .env(case_env, case)
+        .output()
+        .expect("spawn isolated test case");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "isolated test {test_name} ({case}) failed: status={}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
+    );
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FixtureSize {
@@ -51,11 +134,24 @@ impl FixtureSize {
             Self::TooSmall => "30x6",
         }
     }
+
+    fn from_label(label: &str) -> Self {
+        match label {
+            "100x30" => Self::L,
+            "60x16" => Self::S,
+            "32x8" => Self::M,
+            "80x24" => Self::B80,
+            "79x24" => Self::B79,
+            "30x6" => Self::TooSmall,
+            other => panic!("unknown fixture size label {other:?}"),
+        }
+    }
 }
 
 pub(crate) struct PaletteFixture {
     pub(crate) name: &'static str,
     pub(crate) sizes: &'static [FixtureSize],
+    pub(crate) isolated_home: bool,
     pub(crate) build: fn() -> PaletteState,
 }
 
@@ -69,190 +165,444 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
             FixtureSize::B80,
             FixtureSize::B79,
         ],
+        isolated_home: false,
         build: build_agents_populated,
     },
     PaletteFixture {
         name: "agents.filtered",
         sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
         build: build_agents_filtered,
     },
     PaletteFixture {
         name: "agents.hidden-field",
         sizes: &[FixtureSize::L],
+        isolated_home: false,
         build: build_agents_hidden_field,
     },
     PaletteFixture {
         name: "agents.nav",
         sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
         build: build_agents_nav,
     },
     PaletteFixture {
         name: "agents.nav-filtered",
         sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
         build: build_agents_nav_filtered,
     },
     PaletteFixture {
         name: "agents.scrolled",
         sizes: &[FixtureSize::L],
+        isolated_home: false,
         build: build_agents_scrolled,
     },
     PaletteFixture {
         name: "agents.paneless-child",
         sizes: &[FixtureSize::S],
+        isolated_home: false,
         build: build_agents_paneless_child,
     },
     PaletteFixture {
         name: "agents.process",
         sizes: &[FixtureSize::S],
+        isolated_home: false,
         build: build_agents_process,
     },
     PaletteFixture {
         name: "agents.no-match",
         sizes: &[FixtureSize::L],
+        isolated_home: false,
         build: build_agents_no_match,
     },
     PaletteFixture {
         name: "agents.empty",
         sizes: &[FixtureSize::L],
+        isolated_home: false,
         build: build_agents_empty,
     },
     PaletteFixture {
         name: "agents.unpublished",
         sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
         build: build_agents_unpublished,
     },
     PaletteFixture {
         name: "agents.read-error",
         sizes: &[FixtureSize::S],
+        isolated_home: false,
         build: build_agents_read_error,
     },
     PaletteFixture {
         name: "worktrees.list",
         sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
         build: build_worktrees_list,
     },
     PaletteFixture {
         name: "commands.target",
         sizes: &[FixtureSize::L, FixtureSize::S, FixtureSize::M],
+        isolated_home: false,
         build: build_commands_target,
     },
     PaletteFixture {
         name: "commands.no-target",
         sizes: &[FixtureSize::L],
+        isolated_home: false,
         build: build_commands_no_target,
     },
     PaletteFixture {
         name: "commands.filtered",
         sizes: &[FixtureSize::L],
+        isolated_home: false,
         build: build_commands_filtered,
     },
     PaletteFixture {
         name: "commands.act-failed",
         sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
         build: build_commands_act_failed,
     },
     PaletteFixture {
         name: "commands.read-error",
         sizes: &[FixtureSize::L],
+        isolated_home: false,
         build: build_commands_read_error,
     },
     PaletteFixture {
         name: "commands.nav",
         sizes: &[FixtureSize::S],
+        isolated_home: false,
         build: build_commands_nav,
     },
     PaletteFixture {
         name: "new.loading",
         sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
         build: build_new_loading,
     },
     PaletteFixture {
         name: "new.loading-slow",
         sizes: &[FixtureSize::L],
+        isolated_home: false,
         build: build_new_loading_slow,
+    },
+    PaletteFixture {
+        name: "new.recents",
+        sizes: &[FixtureSize::L, FixtureSize::S, FixtureSize::M],
+        isolated_home: true,
+        build: build_new_recents,
+    },
+    PaletteFixture {
+        name: "new.recents-filtered",
+        sizes: &[FixtureSize::L],
+        isolated_home: true,
+        build: build_new_recents_filtered,
+    },
+    PaletteFixture {
+        name: "new.recent-selected-moved",
+        sizes: &[FixtureSize::L],
+        isolated_home: true,
+        build: build_new_recent_selected_moved,
+    },
+    PaletteFixture {
+        name: "new.first-use",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_new_first_use,
     },
     PaletteFixture {
         name: "new.profiles",
         sizes: &[FixtureSize::L, FixtureSize::S, FixtureSize::M],
+        isolated_home: false,
         build: build_new_profiles,
+    },
+    PaletteFixture {
+        name: "new.filter-word",
+        sizes: &[FixtureSize::L],
+        isolated_home: true,
+        build: build_new_filter_word,
     },
     PaletteFixture {
         name: "new.filtered",
         sizes: &[FixtureSize::L],
+        isolated_home: false,
         build: build_new_filtered,
     },
     PaletteFixture {
         name: "new.desc-match",
         sizes: &[FixtureSize::L],
+        isolated_home: false,
         build: build_new_desc_match,
     },
     PaletteFixture {
         name: "new.nav",
-        sizes: &[FixtureSize::L],
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: true,
         build: build_new_nav,
     },
     PaletteFixture {
         name: "new.no-match",
         sizes: &[FixtureSize::L],
+        isolated_home: false,
         build: build_new_no_match,
     },
     PaletteFixture {
         name: "new.no-room",
         sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
         build: build_new_no_room,
     },
     PaletteFixture {
         name: "new.config-error",
         sizes: &[FixtureSize::S],
+        isolated_home: false,
         build: build_new_config_error,
     },
     PaletteFixture {
-        name: "new.where",
-        sizes: &[FixtureSize::L, FixtureSize::S, FixtureSize::M],
-        build: build_new_where,
-    },
-    PaletteFixture {
-        name: "new.where-nav",
+        name: "new.pinned",
         sizes: &[FixtureSize::S],
-        build: build_new_where_nav,
+        isolated_home: true,
+        build: build_new_pinned,
     },
     PaletteFixture {
-        name: "new.where-new-worktree",
+        name: "new.forgot",
+        sizes: &[FixtureSize::S],
+        isolated_home: true,
+        build: build_new_forgot,
+    },
+    PaletteFixture {
+        name: "new.pin-skipped",
         sizes: &[FixtureSize::L],
-        build: build_new_where_new_worktree,
+        isolated_home: true,
+        build: build_new_pin_skipped,
     },
     PaletteFixture {
-        name: "new.name",
-        sizes: &[FixtureSize::L],
-        build: build_new_name,
-    },
-    PaletteFixture {
-        name: "new.name-invalid",
-        sizes: &[FixtureSize::L, FixtureSize::S],
-        build: build_new_name_invalid,
-    },
-    PaletteFixture {
-        name: "new.prompt",
-        sizes: &[FixtureSize::L, FixtureSize::S],
-        build: build_new_prompt,
+        name: "new.history-unreadable",
+        sizes: &[FixtureSize::S],
+        isolated_home: true,
+        build: build_new_history_unreadable,
     },
     PaletteFixture {
         name: "too-small",
         sizes: &[FixtureSize::TooSmall],
+        isolated_home: false,
         build: build_agents_populated,
     },
 ];
 
+#[derive(Serialize, Deserialize)]
+enum WireColor {
+    Reset,
+    Black,
+    Red,
+    Green,
+    Yellow,
+    Blue,
+    Magenta,
+    Cyan,
+    Gray,
+    DarkGray,
+    LightRed,
+    LightGreen,
+    LightYellow,
+    LightBlue,
+    LightMagenta,
+    LightCyan,
+    White,
+    Indexed(u8),
+    Rgb(u8, u8, u8),
+}
+
+impl From<Color> for WireColor {
+    fn from(color: Color) -> Self {
+        match color {
+            Color::Reset => Self::Reset,
+            Color::Black => Self::Black,
+            Color::Red => Self::Red,
+            Color::Green => Self::Green,
+            Color::Yellow => Self::Yellow,
+            Color::Blue => Self::Blue,
+            Color::Magenta => Self::Magenta,
+            Color::Cyan => Self::Cyan,
+            Color::Gray => Self::Gray,
+            Color::DarkGray => Self::DarkGray,
+            Color::LightRed => Self::LightRed,
+            Color::LightGreen => Self::LightGreen,
+            Color::LightYellow => Self::LightYellow,
+            Color::LightBlue => Self::LightBlue,
+            Color::LightMagenta => Self::LightMagenta,
+            Color::LightCyan => Self::LightCyan,
+            Color::White => Self::White,
+            Color::Indexed(index) => Self::Indexed(index),
+            Color::Rgb(r, g, b) => Self::Rgb(r, g, b),
+        }
+    }
+}
+
+impl From<WireColor> for Color {
+    fn from(color: WireColor) -> Self {
+        match color {
+            WireColor::Reset => Self::Reset,
+            WireColor::Black => Self::Black,
+            WireColor::Red => Self::Red,
+            WireColor::Green => Self::Green,
+            WireColor::Yellow => Self::Yellow,
+            WireColor::Blue => Self::Blue,
+            WireColor::Magenta => Self::Magenta,
+            WireColor::Cyan => Self::Cyan,
+            WireColor::Gray => Self::Gray,
+            WireColor::DarkGray => Self::DarkGray,
+            WireColor::LightRed => Self::LightRed,
+            WireColor::LightGreen => Self::LightGreen,
+            WireColor::LightYellow => Self::LightYellow,
+            WireColor::LightBlue => Self::LightBlue,
+            WireColor::LightMagenta => Self::LightMagenta,
+            WireColor::LightCyan => Self::LightCyan,
+            WireColor::White => Self::White,
+            WireColor::Indexed(index) => Self::Indexed(index),
+            WireColor::Rgb(r, g, b) => Self::Rgb(r, g, b),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireCell {
+    symbol: String,
+    fg: WireColor,
+    bg: WireColor,
+    modifier: u16,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireBuffer {
+    width: u16,
+    height: u16,
+    cells: Vec<WireCell>,
+}
+
+impl WireBuffer {
+    fn from_buffer(buffer: &Buffer) -> Self {
+        Self {
+            width: buffer.area.width,
+            height: buffer.area.height,
+            cells: buffer
+                .content
+                .iter()
+                .map(|cell| WireCell {
+                    symbol: cell.symbol().to_owned(),
+                    fg: cell.fg.into(),
+                    bg: cell.bg.into(),
+                    modifier: cell.modifier.bits(),
+                })
+                .collect(),
+        }
+    }
+
+    fn into_buffer(self) -> Buffer {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, self.width, self.height));
+        for (dst, src) in buffer.content.iter_mut().zip(self.cells) {
+            dst.set_symbol(&src.symbol);
+            dst.fg = src.fg.into();
+            dst.bg = src.bg.into();
+            dst.modifier = Modifier::from_bits_truncate(src.modifier);
+        }
+        buffer
+    }
+}
+
 /// Renders one fixture from [`FIXTURES`] at `size` into a ratatui `Buffer` using the default theme
-/// (either colour or no-colour). Shared with T3's `.ansi` exporter.
+/// (either colour or no-colour). Fixtures flagged `isolated_home` execute inside a fresh child
+/// process with an isolated `HOME` and `RIMZ_HOME`.
 pub(crate) fn render_fixture_buffer(
     fixture: &PaletteFixture,
     size: FixtureSize,
     no_color: bool,
 ) -> Buffer {
+    if fixture.isolated_home && std::env::var_os(ISOLATED_HOME_MARKER_ENV).is_none() {
+        return render_isolated_fixture_buffer(fixture, size, no_color);
+    }
     let mut state = (fixture.build)();
     let (width, height) = size.dimensions();
     render_state_buffer(&mut state, width, height, no_color)
+}
+
+fn render_isolated_fixture_buffer(
+    fixture: &PaletteFixture,
+    size: FixtureSize,
+    no_color: bool,
+) -> Buffer {
+    let worker_name = concat!(module_path!(), "::buffer_codec_and_isolated_fixture_worker")
+        .split_once("::")
+        .expect("test module has a crate prefix")
+        .1;
+    let tmp = tempfile::tempdir().expect("isolated fixture home tempdir");
+    let rimz_home = tmp.path().join(".rimz");
+    std::fs::create_dir_all(&rimz_home).expect("create isolated .rimz dir");
+    let out_path = tmp.path().join("buffer.json");
+    let exe = std::env::current_exe().expect("test executable path");
+    let output = Command::new(exe)
+        .args(["--exact", worker_name, "--nocapture"])
+        .env("HOME", tmp.path())
+        .env("RIMZ_HOME", &rimz_home)
+        .env_remove("RIMZ_UNIT_TEST_RIMZ_HOME")
+        .env(ISOLATED_HOME_MARKER_ENV, "1")
+        .env(ISOLATED_FIXTURE_ENV, fixture.name)
+        .env(ISOLATED_SIZE_ENV, size.label())
+        .env(ISOLATED_NO_COLOR_ENV, if no_color { "1" } else { "0" })
+        .env(ISOLATED_OUT_ENV, &out_path)
+        .output()
+        .expect("spawn isolated fixture worker");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "isolated fixture {}@{} failed: status={}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        fixture.name,
+        size.label(),
+        output.status
+    );
+    let bytes = std::fs::read(&out_path).expect("read isolated fixture buffer");
+    let wire: WireBuffer = serde_json::from_slice(&bytes).expect("decode isolated fixture buffer");
+    wire.into_buffer()
+}
+
+#[test]
+fn buffer_codec_and_isolated_fixture_worker() {
+    if let Ok(name) = std::env::var(ISOLATED_FIXTURE_ENV) {
+        assert_isolated_test_home();
+        let fixture = FIXTURES
+            .iter()
+            .find(|item| item.name == name)
+            .unwrap_or_else(|| panic!("unknown isolated fixture {name:?}"));
+        let size = FixtureSize::from_label(&std::env::var(ISOLATED_SIZE_ENV).expect("size env"));
+        let no_color = std::env::var(ISOLATED_NO_COLOR_ENV).as_deref() == Ok("1");
+        let out_path = PathBuf::from(std::env::var_os(ISOLATED_OUT_ENV).expect("out path env"));
+        let mut state = (fixture.build)();
+        let (width, height) = size.dimensions();
+        let buffer = render_state_buffer(&mut state, width, height, no_color);
+        let bytes = serde_json::to_vec(&WireBuffer::from_buffer(&buffer)).expect("encode buffer");
+        std::fs::write(&out_path, bytes).expect("write isolated fixture buffer");
+        return;
+    }
+
+    let mut original = Buffer::empty(Rect::new(0, 0, 3, 2));
+    original[(0, 0)]
+        .set_symbol("★")
+        .set_fg(Color::Rgb(12, 34, 56))
+        .set_bg(Color::Indexed(236))
+        .set_style(
+            ratatui::style::Style::default()
+                .fg(Color::Rgb(12, 34, 56))
+                .bg(Color::Indexed(236))
+                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+        );
+    original[(1, 1)].set_symbol("▶").set_fg(Color::Reset);
+    let encoded = serde_json::to_vec(&WireBuffer::from_buffer(&original)).unwrap();
+    let decoded: WireBuffer = serde_json::from_slice(&encoded).unwrap();
+    let restored = decoded.into_buffer();
+    assert_eq!(restored, original);
 }
 
 pub(crate) fn render_state_buffer(
@@ -584,7 +934,9 @@ fn profile(name: &str, kind: &str, model: &str, effort: &str, description: &str)
         kind: kind.to_owned(),
         brand_kind,
         model: model.to_owned(),
+        tier: None,
         effort: effort.to_owned(),
+        fast: false,
         description: description.to_owned(),
     }
 }
@@ -831,7 +1183,7 @@ fn profiles39() -> Vec<Profile> {
     ]
 }
 
-fn places8(new_worktree: bool) -> LaunchSetup {
+fn places8(new_worktree: bool, history: FoldedHistory) -> LaunchSetup {
     let tree = |name: &str| Tree {
         name: name.to_owned(),
         path: PathBuf::from(format!("/workspace/worktrees/{name}")),
@@ -849,7 +1201,113 @@ fn places8(new_worktree: bool) -> LaunchSetup {
             tree("palette-misc"),
         ]),
         new_worktree,
+        catalog: fixture_catalog(),
+        history,
+        now: fixture_now(),
     }
+}
+
+fn record_many(key: &CombinationKey, palette: usize, shell: usize, at: Timestamp) {
+    for _ in 0..shell {
+        launch_history::record(key, LaunchOrigin::Shell, at).expect("record shell launch");
+    }
+    for _ in 0..palette {
+        launch_history::record(key, LaunchOrigin::Palette, at).expect("record palette launch");
+    }
+}
+
+fn seed_history6() -> FoldedHistory {
+    assert_isolated_test_home();
+    let coder = CombinationKey::for_profile("coder").unwrap();
+    launch_history::pin(&coder).expect("pin coder");
+    record_many(&coder, 24, 7, hours_ago(1));
+
+    let brain_neon = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("neon".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let brain_neon_alias = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("gemini-4-neon".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    record_many(&brain_neon, 6, 0, hours_ago(2));
+    record_many(&brain_neon_alias, 0, 3, hours_ago(2));
+
+    let brain = CombinationKey::for_profile("brainstormer").unwrap();
+    record_many(&brain, 4, 2, hours_ago(24));
+
+    let coder_slim = CombinationKey::for_profile("coder-slim").unwrap();
+    record_many(&coder_slim, 3, 1, hours_ago(72));
+
+    let documenter_fast = CombinationKey::new(CombinationFields {
+        profile: "documenter".to_owned(),
+        fast: Some(true),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    record_many(&documenter_fast, 2, 0, hours_ago(120));
+
+    let debugger_xhigh = CombinationKey::new(CombinationFields {
+        profile: "debugger".to_owned(),
+        effort: Some("xhigh".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    record_many(&debugger_xhigh, 1, 1, hours_ago(144));
+
+    let profiles = profiles39();
+    let catalog = fixture_catalog();
+    let view = launch_history::view(fixture_now(), |name| {
+        profiles.iter().any(|profile| profile.name == name)
+    })
+    .expect("read seeded history6");
+    FoldedHistory::from_view(view, &catalog)
+}
+
+fn seed_pins_bad() -> FoldedHistory {
+    assert_isolated_test_home();
+    let home = rimz::disk::paths::rimz_home();
+    std::fs::write(
+        home.join("config.toml"),
+        "[[palette.pins]]\nprofile = \"coder\"\n\n[[palette.pins]]\nprofile = \"brainstromer\"\n",
+    )
+    .expect("write pins-bad config");
+    let coder = CombinationKey::for_profile("coder").unwrap();
+    record_many(&coder, 24, 7, hours_ago(1));
+
+    let profiles = profiles39();
+    let catalog = fixture_catalog();
+    let view = launch_history::view(fixture_now(), |name| {
+        profiles.iter().any(|profile| profile.name == name)
+    })
+    .expect("read pins-bad history view");
+    FoldedHistory::from_view(view, &catalog)
+}
+
+fn seed_history_unreadable() -> FoldedHistory {
+    assert_isolated_test_home();
+    let coder = CombinationKey::for_profile("coder").unwrap();
+    launch_history::pin(&coder).expect("pin coder before corrupting history");
+    let history_dir = rimz::disk::paths::rimz_home().join("launch-history");
+    std::fs::create_dir_all(&history_dir).expect("create launch-history dir");
+    std::fs::write(history_dir.join("combinations.json"), "{not valid json")
+        .expect("write corrupt combinations.json");
+
+    let profiles = profiles39();
+    let catalog = fixture_catalog();
+    let profile_exists = |name: &str| profiles.iter().any(|profile| profile.name == name);
+    assert!(
+        launch_history::view(fixture_now(), profile_exists).is_err(),
+        "corrupt combinations.json must fail launch_history::view"
+    );
+    let palette = MachineConfig::load()
+        .expect("load isolated config for unreadable history")
+        .palette;
+    FoldedHistory::from_unreadable_history(&palette, profile_exists, &catalog)
 }
 
 fn select_label(state: &mut PaletteState, label: &str) {
@@ -861,14 +1319,14 @@ fn select_label(state: &mut PaletteState, label: &str) {
     state.selected = idx;
 }
 
-fn press_enter(state: &mut PaletteState) {
-    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
-}
-
 fn type_chars(state: &mut PaletteState, text: &str) {
     for ch in text.chars() {
         state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
     }
+}
+
+fn press_key(state: &mut PaletteState, code: KeyCode, mods: KeyModifiers) {
+    state.handle_key(code, mods, 10);
 }
 
 fn build_agents_populated() -> PaletteState {
@@ -1019,46 +1477,74 @@ fn build_new_loading() -> PaletteState {
 
 fn build_new_loading_slow() -> PaletteState {
     let mut state = PaletteState::new(Mode::New, Some(pane(1)), SESSION);
-    state.set_query("+brain".to_owned());
+    type_chars(&mut state, "brain");
     state.mark_launch_loading_slow();
     state
 }
 
-fn ready_new(new_worktree: bool) -> PaletteState {
-    let mut state =
-        PaletteState::new(Mode::New, Some(pane(1)), SESSION).with_launch(places8(new_worktree));
+fn ready_new_with(new_worktree: bool, history: FoldedHistory) -> PaletteState {
+    let mut state = PaletteState::new(Mode::New, Some(pane(1)), SESSION)
+        .with_launch(places8(new_worktree, history));
     state.refresh(room16(), true);
     state
 }
 
+fn build_new_recents() -> PaletteState {
+    ready_new_with(false, seed_history6())
+}
+
+fn build_new_recents_filtered() -> PaletteState {
+    let mut state = build_new_recents();
+    type_chars(&mut state, "neon");
+    state
+}
+
+fn build_new_recent_selected_moved() -> PaletteState {
+    let mut state = build_new_recents();
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    state
+}
+
+fn build_new_first_use() -> PaletteState {
+    ready_new_with(false, FoldedHistory::default())
+}
+
 fn build_new_profiles() -> PaletteState {
-    let mut state = ready_new(false);
-    select_label(&mut state, "brainstormer");
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    // antigravity -> architect -> astra -> brainstormer.
+    for _ in 0..3 {
+        press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    }
+    state
+}
+
+fn build_new_filter_word() -> PaletteState {
+    let mut state = build_new_recents();
+    type_chars(&mut state, "brain");
     state
 }
 
 fn build_new_filtered() -> PaletteState {
-    let mut state = ready_new(false);
-    state.set_query("+brain".to_owned());
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brain");
     state
 }
 
 fn build_new_desc_match() -> PaletteState {
-    let mut state = ready_new(false);
-    state.set_query("+cron".to_owned());
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "cron");
     state
 }
 
 fn build_new_nav() -> PaletteState {
-    let mut state = ready_new(false);
-    select_label(&mut state, "coder");
-    state.input_mode = InputMode::Navigating;
+    let mut state = build_new_recents();
+    press_key(&mut state, KeyCode::Esc, KeyModifiers::NONE);
     state
 }
 
 fn build_new_no_match() -> PaletteState {
-    let mut state = ready_new(false);
-    state.set_query("+brainstromer".to_owned());
+    let mut state = ready_new_with(false, FoldedHistory::default());
+    type_chars(&mut state, "brainstromer");
     state
 }
 
@@ -1076,43 +1562,26 @@ fn build_new_config_error() -> PaletteState {
     ))
 }
 
-fn build_new_where() -> PaletteState {
-    let mut state = build_new_profiles();
-    press_enter(&mut state);
-    select_label(&mut state, "engine-dedup");
+fn build_new_pinned() -> PaletteState {
+    let mut state = build_new_recents();
+    type_chars(&mut state, "brain");
+    press_key(&mut state, KeyCode::Char('s'), KeyModifiers::CONTROL);
     state
 }
 
-fn build_new_where_nav() -> PaletteState {
-    let mut state = build_new_where();
-    state.input_mode = InputMode::Navigating;
+fn build_new_forgot() -> PaletteState {
+    let mut state = build_new_recents();
+    // coder (pin) -> brainstormer · neon · high -> brainstormer · opus · high.
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    press_key(&mut state, KeyCode::Char('x'), KeyModifiers::CONTROL);
     state
 }
 
-fn build_new_where_new_worktree() -> PaletteState {
-    let mut state = ready_new(true);
-    select_label(&mut state, "brainstormer");
-    press_enter(&mut state);
-    state
+fn build_new_pin_skipped() -> PaletteState {
+    ready_new_with(false, seed_pins_bad())
 }
 
-fn build_new_name() -> PaletteState {
-    let mut state = build_new_where_new_worktree();
-    press_enter(&mut state);
-    type_chars(&mut state, "palette-m");
-    state
-}
-
-fn build_new_name_invalid() -> PaletteState {
-    let mut state = build_new_where_new_worktree();
-    press_enter(&mut state);
-    type_chars(&mut state, "engine-dedup");
-    state
-}
-
-fn build_new_prompt() -> PaletteState {
-    let mut state = build_new_where();
-    press_enter(&mut state);
-    type_chars(&mut state, LONG_PROMPT);
-    state
+fn build_new_history_unreadable() -> PaletteState {
+    ready_new_with(false, seed_history_unreadable())
 }

@@ -6,7 +6,7 @@ expression: buffer_text(&buffer)
  + brain█                                                                                         1
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  PROFILES                                                 │ brainstormer · claude
-▶ brainstormer    claude · opus · high                    │ Talks a fuzzy problem, hunch, or
+▶  brainstormer    claude · opus · high                   │ Talks a fuzzy problem, hunch, or
                                                           │ direction through with the user,
                                                           │ arguing its own view, until they can
                                                           │ say what they want and what to do next.
@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents launch brainstormer                                       ⏎ next: where  esc for j/k
+ $ rimz agents launch brainstormer              ⏎ launch  ⇥ options  ⇧⇥ prompt  ^s pin  esc for j/k

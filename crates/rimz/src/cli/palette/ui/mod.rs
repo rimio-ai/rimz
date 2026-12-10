@@ -15,8 +15,7 @@ use rimz::theme::{Palette, Tone, resolve_provider_brand};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::Mode;
-use super::launch::{Place, Step};
-use super::model::{Effect, Entry, InputMode, NoticeTone, PaletteState, shell_word};
+use super::model::{Effect, Entry, InputMode, NewRowRef, NoticeTone, PaletteState, shell_word};
 use crate::cli::render::tui_color;
 
 const MIN_WIDTH: u16 = 32;
@@ -24,7 +23,6 @@ const MIN_HEIGHT: u16 = 8;
 const LARGE_WIDTH: u16 = 80;
 const TOP_RULE_HEIGHT: u16 = 20;
 const MIN_FOOTER_CMD_WIDTH: usize = 24;
-const MIN_INPUT_FIELD_WIDTH: usize = 8;
 
 pub(super) struct PaletteTheme {
     palette: Palette,
@@ -295,10 +293,9 @@ fn render_input(
     theme: &PaletteTheme,
 ) {
     let y = area.y + 1;
-    let show_count = !state.is_text_only_step()
-        && !(state.mode() == Mode::New && state.launch_state().is_loading());
+    let show_count = !(state.mode() == Mode::New && state.launch_state().is_loading());
     let count_text = show_count.then(|| entries.len().to_string());
-    let navigating = state.input_mode == InputMode::Navigating && !state.is_text_only_step();
+    let navigating = state.input_mode == InputMode::Navigating;
 
     let right_text_w = match (navigating, &count_text) {
         (true, Some(count)) => 3 + 2 + UnicodeWidthStr::width(count.as_str()),
@@ -337,49 +334,13 @@ fn render_input(
         x = put_str(buf, x, y, left_limit, sigil, theme.accent());
         x = put_str(buf, x, y, left_limit, " ", theme.body());
     }
-    let editable = if state.mode() == Mode::New
-        && let Some(flow) = state.flow()
-    {
-        let place;
-        let (crumbs, field): (&[&str], &str) = match flow.step {
-            Step::Where => (&[flow.profile.as_str(), "where: "], &flow.filter),
-            Step::Name => (
-                &[flow.profile.as_str(), "new worktree", "name: "],
-                &flow.name,
-            ),
-            Step::Prompt => {
-                place = prompt_place_crumb(state, flow.place.as_ref(), &flow.name);
-                (
-                    &[flow.profile.as_str(), place.as_str(), "prompt: "],
-                    &flow.prompt,
-                )
-            }
-        };
-        let crumb_budget =
-            usize::from(left_limit.saturating_sub(x)).saturating_sub(MIN_INPUT_FIELD_WIDTH);
-        let fitted = fit_crumbs(crumbs, crumb_budget);
-        for (idx, crumb) in fitted.iter().enumerate() {
-            if idx > 0 {
-                for (sep, style) in [
-                    (" ", theme.muted()),
-                    ("›", theme.faint()),
-                    (" ", theme.muted()),
-                ] {
-                    x = put_str(buf, x, y, left_limit, sep, style);
-                }
-            }
-            x = put_str(buf, x, y, left_limit, crumb, theme.muted());
-        }
-        field.to_owned()
-    } else {
-        mode_sigil
-            .map_or(state.query.as_str(), |sigil| {
-                state.query.strip_prefix(sigil).unwrap_or_default()
-            })
-            .to_owned()
-    };
+    let editable = mode_sigil
+        .map_or(state.query.as_str(), |sigil| {
+            state.query.strip_prefix(sigil).unwrap_or_default()
+        })
+        .to_owned();
 
-    let typing = state.input_mode == InputMode::Typing || state.is_text_only_step();
+    let typing = state.input_mode == InputMode::Typing;
     let avail = usize::from(left_limit.saturating_sub(x));
     let cursor_w = usize::from(typing);
     let text_budget = avail.saturating_sub(cursor_w);
@@ -396,47 +357,6 @@ fn render_input(
     if typing && x < left_limit {
         put_char(buf, x, y, '█', theme.body());
     }
-}
-
-fn fit_crumbs(crumbs: &[&str], max_width: usize) -> Vec<String> {
-    let mut fitted: Vec<String> = crumbs.iter().map(|s| (*s).to_owned()).collect();
-    let sep_w = crumbs.len().saturating_sub(1) * 3;
-    let total_w = sep_w
-        + fitted
-            .iter()
-            .map(|s| UnicodeWidthStr::width(s.as_str()))
-            .sum::<usize>();
-    let mut excess = total_w.saturating_sub(max_width);
-    for crumb in fitted.iter_mut().take(crumbs.len().saturating_sub(1)) {
-        if excess == 0 {
-            break;
-        }
-        let w = UnicodeWidthStr::width(crumb.as_str());
-        let cut = excess.min(w.saturating_sub(1));
-        if cut > 0 {
-            let mut shortened = cut_to_width(crumb.chars(), (w - cut).saturating_sub(1));
-            shortened.push('…');
-            let new_w = UnicodeWidthStr::width(shortened.as_str());
-            *crumb = shortened;
-            excess = excess.saturating_sub(w.saturating_sub(new_w));
-        }
-    }
-    fitted
-}
-
-fn prompt_place_crumb(state: &PaletteState, place: Option<&Place>, name: &str) -> String {
-    if matches!(place, Some(Place::New)) {
-        let trimmed = name.trim();
-        return if trimmed.is_empty() {
-            "new worktree".to_owned()
-        } else {
-            trimmed.to_owned()
-        };
-    }
-    place
-        .and_then(|place| state.place_option_for(place))
-        .map(|option| option.label)
-        .unwrap_or_default()
 }
 
 fn render_horizontal_rule(
@@ -464,8 +384,9 @@ fn render_notice(
     theme: &PaletteTheme,
 ) {
     let (prefix, style) = match notice.tone {
-        NoticeTone::Alarm => ("✗ ", theme.alarm()),
+        NoticeTone::Muted => ("", theme.muted()),
         NoticeTone::Warn => ("⚠ ", theme.warn()),
+        NoticeTone::Alarm => ("✗ ", theme.alarm()),
     };
     let text = format!("{prefix}{}", notice.text);
     put_truncated(
@@ -493,7 +414,7 @@ fn render_footer(
     } else {
         theme.muted()
     };
-    let all_hints = footer_hints(state, entries, footer.enabled);
+    let all_hints = footer_hints(state, entries);
     let prompt = footer
         .prompt
         .as_ref()
@@ -517,7 +438,7 @@ fn render_footer(
     }
 }
 
-fn fit_footer(
+pub(super) fn fit_footer(
     cmd: &str,
     prompt: Option<(&str, &str)>,
     mut all_hints: Vec<(&'static str, &'static str)>,
@@ -559,53 +480,9 @@ fn fit_footer(
     (fitted, Vec::new(), 0)
 }
 
-fn footer_hints(
-    state: &PaletteState,
-    entries: &[Entry],
-    enabled: bool,
-) -> Vec<(&'static str, &'static str)> {
+fn footer_hints(state: &PaletteState, entries: &[Entry]) -> Vec<(&'static str, &'static str)> {
     if state.is_direct_esc_close() {
         return vec![("esc", "close")];
-    }
-    if state.mode() == Mode::New
-        && let Some(flow) = state.flow()
-    {
-        match flow.step {
-            Step::Name => {
-                return if enabled {
-                    vec![("⏎", "next: prompt"), ("esc", "back")]
-                } else {
-                    vec![("", "fix the name"), ("esc", "back")]
-                };
-            }
-            Step::Prompt => {
-                return vec![("⏎", "launch"), ("esc", "back")];
-            }
-            Step::Where => {
-                if entries.is_empty() {
-                    return if state.input_mode == InputMode::Navigating {
-                        vec![("esc", "back"), ("⌫", "erase"), ("/", "type")]
-                    } else {
-                        vec![("⌫", "erase"), ("esc", "for j/k")]
-                    };
-                }
-                let enter = if entries
-                    .get(state.selected)
-                    .is_some_and(|e| e.id == Place::New.id())
-                {
-                    ("⏎", "next: name")
-                } else {
-                    ("⏎", "next: prompt")
-                };
-                return if state.input_mode == InputMode::Navigating {
-                    vec![("esc", "back"), enter, ("/", "type"), ("j k", "move")]
-                } else if flow.filter.is_empty() {
-                    vec![enter, ("⌫", "back"), ("esc", "for j/k")]
-                } else {
-                    vec![enter, ("esc", "for j/k")]
-                };
-            }
-        }
     }
     if entries.is_empty() {
         return if state.input_mode == InputMode::Navigating {
@@ -613,6 +490,39 @@ fn footer_hints(
         } else {
             vec![("⌫", "erase"), ("esc", "for j/k")]
         };
+    }
+    if state.mode() == Mode::New {
+        if state.input_mode == InputMode::Navigating {
+            return vec![
+                ("esc", "close"),
+                ("⏎", "launch"),
+                ("⇥", "options"),
+                ("/", "type"),
+                ("j k", "move"),
+            ];
+        }
+        let pin_word = if state.is_selected_pinned(entries) {
+            "unpin"
+        } else {
+            "pin"
+        };
+        let is_recent = entries.get(state.selected).is_some_and(|entry| {
+            matches!(
+                entry.new_row,
+                Some(NewRowRef::Pin(_) | NewRowRef::Recent(_))
+            )
+        });
+        let mut hints = vec![
+            ("⏎", "launch"),
+            ("⇥", "options"),
+            ("⇧⇥", "prompt"),
+            ("^s", pin_word),
+            ("esc", "for j/k"),
+        ];
+        if is_recent {
+            hints.push(("^x", "forget"));
+        }
+        return hints;
     }
     let enter = match state.mode() {
         Mode::Cards => {
@@ -638,7 +548,7 @@ fn footer_hints(
                 ("⏎", "run")
             }
         }
-        Mode::New => ("⏎", "next: where"),
+        Mode::New => ("⏎", "launch"),
     };
     if state.input_mode == InputMode::Navigating {
         vec![("esc", "close"), enter, ("/", "type"), ("j k", "move")]

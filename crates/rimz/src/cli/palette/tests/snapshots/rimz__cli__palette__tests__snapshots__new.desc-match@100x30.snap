@@ -6,8 +6,8 @@ expression: buffer_text(&buffer)
  + cron█                                                                                          2
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  PROFILES                                                 │ conductor · antigravity
-▶ conductor       …RimZ schedules (cron or condition loo… │ Designs, writes, or fixes RimZ
-  carbon          antigravity · gemini-4-carbon · medium  │ schedules (cron or condition loop
+▶  conductor       …RimZ schedules (cron or condition lo… │ Designs, writes, or fixes RimZ
+   carbon          antigravity · carbon · medium          │ schedules (cron or condition loop
                                                           │ tasks) and workflows (workflow.js, step
                                                           │ prompts, checks, and replay tests).
                                                           │ ───────────────────────────────────────
@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents launch conductor                                          ⏎ next: where  esc for j/k
+ $ rimz agents launch conductor                 ⏎ launch  ⇥ options  ⇧⇥ prompt  ^s pin  esc for j/k
