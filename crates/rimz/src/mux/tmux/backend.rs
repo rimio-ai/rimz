@@ -1853,17 +1853,21 @@ impl TmuxBackend {
         self.batch(&commands)
     }
 
-    fn sole_current_window_pane(&self, session: &str) -> Result<Option<String>> {
+    fn session_pane_ids(&self, session: &str) -> Result<Vec<String>> {
         let output = self
             .cmd()
             .args(["list-panes", "-t", session, "-F", "#{pane_id}"])
             .run()?;
-        let panes: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        Ok(String::from_utf8_lossy(&output.stdout)
             .lines()
             .map(str::trim)
             .filter(|line| !line.is_empty())
             .map(ToOwned::to_owned)
-            .collect();
+            .collect())
+    }
+
+    fn sole_current_window_pane(&self, session: &str) -> Result<Option<String>> {
+        let panes = self.session_pane_ids(session)?;
         Ok(match panes.as_slice() {
             [pane] => Some(pane.clone()),
             _ => None,
@@ -1874,16 +1878,10 @@ impl TmuxBackend {
     /// the sidebar. Called immediately after `birth_split_commands`, before
     /// resume windows can move focus or add panes.
     fn birth_work_pane(&self, session: &str, sidebar_pane: &str) -> Option<String> {
-        let output = self
-            .cmd()
-            .args(["list-panes", "-t", session, "-F", "#{pane_id}"])
-            .run()
-            .ok()?;
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .map(str::trim)
-            .find(|id| !id.is_empty() && *id != sidebar_pane)
-            .map(ToOwned::to_owned)
+        self.session_pane_ids(session)
+            .ok()?
+            .into_iter()
+            .find(|id| id != sidebar_pane)
     }
 
     pub(super) fn list_panes_command(&self, session_name: Option<&str>) -> CommandSpec {

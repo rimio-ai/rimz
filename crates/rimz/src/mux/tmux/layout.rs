@@ -418,7 +418,7 @@ fn member_range(rows: &[Cell], members: &[String]) -> Option<std::ops::Range<usi
     Some(start..start + members.len())
 }
 
-pub(super) fn with_checksum(body: &str) -> String {
+fn with_checksum(body: &str) -> String {
     let checksum = body.bytes().fold(0_u16, |sum, byte| {
         sum.rotate_right(1).wrapping_add(u16::from(byte))
     });

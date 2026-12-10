@@ -136,10 +136,7 @@ fn keymap_commands(
     let mut root_keys = Vec::new();
     for (&mode, bindings) in &keymap.modes {
         for (&key, action) in bindings {
-            let body: Vec<_> = action_command(action, rimz_bin, prefix)
-                .iter()
-                .map(|word| bind_body_word(word))
-                .collect();
+            let body = action_command(action, rimz_bin, prefix);
             for key in keys(key) {
                 let mut bind = words(&["bind-key", "-T", table(mode), &key]);
                 bind.extend(body.iter().cloned());
@@ -217,15 +214,6 @@ fn prefix_option_commands(
             words(&["set-option", "-su", marker]),
         ],
         _ => Vec::new(),
-    }
-}
-
-/// `bind-key` reparses its body words as a command list, where a word ending in `;` ends the
-/// command (`send-keys M-;` binds `send-keys M-`), so that `;` is escaped as `\;`.
-fn bind_body_word(word: &str) -> String {
-    match word.strip_suffix(';') {
-        Some(head) => format!("{head}\\;"),
-        None => word.to_owned(),
     }
 }
 

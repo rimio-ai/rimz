@@ -10,7 +10,7 @@ use crate::mux::{SidebarPaneOptions, sidebar_serve_argv};
 use crate::pane::SIDEBAR_CHROME_TITLE;
 use crate::theme::{Palette, Tone, resolve_provider_brand};
 
-pub(super) const SIDEBAR_WIDTH_OPTION: &str = "@rimz_sidebar_cols";
+const SIDEBAR_WIDTH_OPTION: &str = "@rimz_sidebar_cols";
 pub(super) const RIMZ_TITLE_OPTION: &str = "@rimz_title";
 pub(super) const RIMZ_ORIGIN_OPTION: &str = "@rimz_origin";
 pub(super) const RIMZ_TITLE_LEAD_OPTION: &str = "@rimz_title_lead";
@@ -171,7 +171,7 @@ pub(super) fn birth_shell_cleanup_hook_set_cmd(session: &str, work_pane: &str) -
     ]
 }
 
-pub(super) fn tmux_bool(value: bool) -> String {
+fn tmux_bool(value: bool) -> String {
     if value { "on" } else { "off" }.to_owned()
 }
 
