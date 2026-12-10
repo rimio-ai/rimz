@@ -67,22 +67,22 @@ pub fn of_file(path: &Path) -> io::Result<String> {
 
 /// Read a build identity from an already-captured executable image.
 pub(crate) fn of_bytes(image: &[u8]) -> String {
-    build_id_from_image(image)
-        .filter(|desc| desc.len() >= BUILD_ID_BYTES)
-        .map(|desc| hex::encode(&desc[..BUILD_ID_BYTES]))
-        .unwrap_or_else(|| {
-            let digest = Sha256::digest(image);
-            hex::encode(&digest[..BUILD_ID_BYTES])
-        })
+    short_build_id(image).unwrap_or_else(|| {
+        let digest = Sha256::digest(image);
+        hex::encode(&digest[..BUILD_ID_BYTES])
+    })
 }
 
 fn linked_build_id(file: &mut std::fs::File) -> io::Result<Option<String>> {
     let mut buf = vec![0_u8; IMAGE_PREFIX_LEN];
     let n = read_up_to(file, &mut buf)?;
     buf.truncate(n);
-    Ok(build_id_from_image(&buf)
-        .filter(|desc| desc.len() >= BUILD_ID_BYTES)
-        .map(|desc| hex::encode(&desc[..BUILD_ID_BYTES])))
+    Ok(short_build_id(&buf))
+}
+
+fn short_build_id(image: &[u8]) -> Option<String> {
+    let desc = build_id_from_image(image)?;
+    (desc.len() >= BUILD_ID_BYTES).then(|| hex::encode(&desc[..BUILD_ID_BYTES]))
 }
 
 fn hash_file(file: &mut std::fs::File) -> io::Result<String> {
