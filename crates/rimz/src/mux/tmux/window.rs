@@ -1,6 +1,6 @@
 //! tmux window, pane, and tab-layout command helpers.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::ids::{MuxName, PaneId};
@@ -1213,16 +1213,23 @@ impl TmuxBackend {
         Ok(self.session_window_lookup(session, name)?.matching)
     }
 
-    /// Every window name in `session` — one `list-windows` probe that callers
-    /// checking several names share instead of forking per name.
-    pub(super) fn window_names(&self, session: &str) -> Result<Vec<String>> {
+    /// Names of RimZ-owned windows (`@rimz_tab_base` set) in `session` — one
+    /// `list-windows` probe so seeding ignores the unowned automatic shell
+    /// window a pristine birth starts with. `@rimz_tab_base` is a RimZ-private
+    /// window option written only with `set-option -w`, so reading it in the
+    /// format cannot be shadowed by a pane-local value.
+    fn owned_window_names(&self, session: &str) -> Result<Vec<String>> {
+        let format = format!("#{{!=:#{{{RIMZ_TAB_BASE_OPTION}}},}}\t#{{window_name}}");
         let output = self
             .cmd()
-            .args(["list-windows", "-t", session, "-F", "#{window_name}"])
+            .args(["list-windows", "-t", session, "-F", &format])
             .run()?;
         Ok(String::from_utf8_lossy(&output.stdout)
             .lines()
-            .map(|line| line.trim().to_owned())
+            .filter_map(|line| {
+                let (owned, name) = line.split_once('\t')?;
+                (owned.trim() == "1").then(|| name.trim().to_owned())
+            })
             .collect())
     }
 
@@ -1280,20 +1287,24 @@ impl TmuxBackend {
         }
     }
 
-    /// Re-seed the reborn session's prior agents, one `#channel` window per
-    /// worktree, born `sidebar | agents…` via the `after-new-window` hook.
-    /// Idempotent on the window name so a re-run never doubles a channel
-    /// window; the freshest channel (the first in the plan) is selected so
-    /// attach lands on it, mirroring the Zellij layout's focus. Best-effort: a
-    /// failed window is logged and skipped, and `confirm_resume_tabs` reports it.
+    /// Re-seed the reborn session's planned resume tabs, one window per tab,
+    /// born `sidebar | agents…` via the `after-new-window` hook. Each planned
+    /// tab claims at most one pre-existing RimZ-owned window (`@rimz_tab_base`
+    /// set) of its sanitized name from the entry probe, so an unowned birth
+    /// shell window never suppresses a same-named tab, same-named tabs in one
+    /// plan each open a window, and a whole-plan replay opens none. The first
+    /// opened window (the freshest tab in the plan) is selected so attach lands
+    /// on it, mirroring the Zellij layout's focus. Best-effort: a failed window
+    /// is logged and skipped without suppressing later namesakes, and
+    /// `confirm_resume_tabs` reports it.
     pub(super) fn seed_resume_windows(&self, opts: &SidebarPaneOptions) {
         if opts.resume_tabs.is_empty() {
             return;
         }
-        // One `list-windows` probe covers every tab's idempotency check. A
-        // failed probe means re-seeding cannot be made idempotent, so every
-        // channel is left out.
-        let existing = match self.window_names(&opts.session_name) {
+        // One `list-windows` probe covers every tab's claim count. A failed
+        // probe leaves every resume tab out rather than risking duplicates on
+        // replay.
+        let existing = match self.owned_window_names(&opts.session_name) {
             Ok(names) => names,
             Err(err) => {
                 tracing::warn!(
@@ -1307,16 +1318,13 @@ impl TmuxBackend {
         };
         let config = crate::config::MachineConfig::load_lenient();
         let theme = &config.theme;
-        let mut seeded = existing
-            .iter()
-            .map(|name| crate::theme::strip_status_glyph_suffix(name, theme).to_owned())
-            .collect::<HashSet<_>>();
+        let mut existing_counts: BTreeMap<String, usize> = BTreeMap::new();
+        for name in &existing {
+            let stripped = crate::theme::strip_status_glyph_suffix(name, theme);
+            *existing_counts.entry(stripped.to_owned()).or_insert(0) += 1;
+        }
         let mut focus_window: Option<String> = None;
         for tab in &opts.resume_tabs {
-            let label = sanitize_window_name(&tab.label);
-            if !seeded.insert(label.clone()) {
-                continue; // already seeded by an earlier birth
-            }
             let Some(first) = tab
                 .layout
                 .columns
@@ -1325,6 +1333,13 @@ impl TmuxBackend {
             else {
                 continue;
             };
+            let label = sanitize_window_name(&tab.label);
+            if let Some(remaining) = existing_counts.get_mut(&label)
+                && *remaining > 0
+            {
+                *remaining -= 1;
+                continue; // claimed by a window already open at probe time
+            }
             match self.open_named_window(
                 &opts.session_name,
                 &tab.label,
@@ -1370,7 +1385,7 @@ impl TmuxBackend {
                     tab = %tab.label,
                     tags.operation = "tmux.resume.launch_window",
                     error = &err as &dyn std::error::Error,
-                    "resume: launching the channel window failed or returned invalid ids; leaving extra panes out",
+                    "resume: launching the resume window failed or returned invalid ids; leaving extra panes out",
                 ),
             }
         }

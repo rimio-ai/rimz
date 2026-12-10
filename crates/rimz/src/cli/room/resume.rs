@@ -18,26 +18,27 @@ fn death_notice(death: &rimz::store::event::LastDeathMarker) -> String {
     }
 }
 
+fn resumed_notice(plan: &rimz::harness::resume::ResumePlan) -> Option<String> {
+    if plan.tabs.is_empty() {
+        return None;
+    }
+    let agents = plan
+        .tabs
+        .iter()
+        .map(rimz::mux::ResumeTab::pane_count)
+        .sum::<usize>();
+    let labels = plan.labels().join(", ");
+    Some(format!(
+        "rimz: resumed {} agent{}: {labels}",
+        agents,
+        if agents == 1 { "" } else { "s" },
+    ))
+}
+
 /// Report recovered and skipped prior agents to stderr so attach stdout stays clean.
 pub(super) fn report_resume(plan: &rimz::harness::resume::ResumePlan) {
-    if !plan.tabs.is_empty() {
-        let agents = plan
-            .tabs
-            .iter()
-            .map(rimz::mux::ResumeTab::pane_count)
-            .sum::<usize>();
-        let labels = plan
-            .tabs
-            .iter()
-            .map(|tab| tab.label.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _ = writeln!(
-            std::io::stderr(),
-            "rimz: resumed {} agent{}: {labels}",
-            agents,
-            if agents == 1 { "" } else { "s" },
-        );
+    if let Some(notice) = resumed_notice(plan) {
+        let _ = writeln!(std::io::stderr(), "{notice}");
     }
     if !plan.skipped.is_empty() {
         let detail = plan
@@ -83,5 +84,39 @@ mod tests {
             };
             assert_eq!(death_notice(&death), expected);
         }
+    }
+
+    #[test]
+    fn resumed_notice_counts_all_panes_and_dedupes_repeated_labels() {
+        let tab = |label: &str, panes: usize| rimz::mux::ResumeTab {
+            label: label.to_owned(),
+            cwd: std::path::PathBuf::from("/repo"),
+            env: Default::default(),
+            layout: rimz::mux::LayoutPanes {
+                columns: vec![rimz::mux::LayoutColumn {
+                    panes: (0..panes)
+                        .map(|i| rimz::mux::PaneCmd {
+                            argv: vec![format!("cmd-{i}")],
+                            name: None,
+                        })
+                        .collect(),
+                    stacked: false,
+                }],
+                focused_pane: 0,
+            },
+        };
+        let plan = rimz::harness::resume::ResumePlan {
+            tabs: vec![
+                tab("coder", 1),
+                tab("#auth", 2),
+                tab("coder", 1),
+                tab("#auth", 1),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            resumed_notice(&plan).as_deref(),
+            Some("rimz: resumed 5 agents: coder, #auth")
+        );
     }
 }

@@ -847,13 +847,16 @@ impl ZellijBackend {
         opts: &SidebarPaneOptions,
         background_views: &[DaemonView],
     ) -> Result<()> {
-        let outcomes = self.confirm_resume_tabs(&opts.session_name, &opts.resume_tabs);
+        // Wait for the birth layout's resume tabs to materialize before reading
+        // their live panes and recording owners. Ownership follows the tab's
+        // name, not pending-recovery confirmation, so every live tab named by a
+        // planned resume label gets its owner even when a namesake group is
+        // short.
+        let _ = self.confirm_resume_tabs(&opts.session_name, &opts.resume_tabs);
         let labels = opts
             .resume_tabs
             .iter()
-            .zip(outcomes)
-            .filter(|(_, outcome)| outcome.is_ok())
-            .map(|(tab, _)| tab.label.as_str())
+            .map(|tab| tab.label.as_str())
             .chain(background_views.iter().map(|view| view.name.as_str()))
             .collect::<BTreeSet<_>>();
         if labels.is_empty() {

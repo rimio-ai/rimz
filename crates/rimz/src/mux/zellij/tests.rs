@@ -7028,10 +7028,16 @@ fn resume_confirmation_counts_work_panes_per_live_tab() {
     assert_eq!(
         confirm_resume_tab_shapes(&planned, &live),
         [
-            Ok(()),
+            // Two planned namesakes against one live tab confirm neither.
+            Err(ResumeTabUnconfirmed::IncompleteNamesakes {
+                opened: 1,
+                planned: 2
+            }),
             Err(ResumeTabUnconfirmed::Absent),
-            // One live tab answers for one planned tab.
-            Err(ResumeTabUnconfirmed::Absent),
+            Err(ResumeTabUnconfirmed::IncompleteNamesakes {
+                opened: 1,
+                planned: 2
+            }),
             Err(ResumeTabUnconfirmed::ShortOfPanes {
                 found: 1,
                 planned: 2
@@ -7125,5 +7131,118 @@ printf '[{"id":1,"tab_id":10,"tab_name":"#seeded","title":"claude"}]\n'
             ],
         ),
         [Ok(()), Err(ResumeTabUnconfirmed::Absent)]
+    );
+}
+
+#[test]
+fn confirm_resume_tab_shapes_confirms_namesakes_all_or_nothing() {
+    use crate::mux::{ResumeTabShape, ResumeTabUnconfirmed, confirm_resume_tab_shapes};
+
+    let shapes = |entries: &[(&str, usize)]| -> Vec<ResumeTabShape> {
+        entries
+            .iter()
+            .map(|&(name, panes)| ResumeTabShape {
+                name: name.to_owned(),
+                panes,
+            })
+            .collect()
+    };
+
+    struct Case<'a> {
+        label: &'a str,
+        planned: &'a [(&'a str, usize)],
+        live: &'a [(&'a str, usize)],
+        expected: Vec<std::result::Result<(), ResumeTabUnconfirmed>>,
+    }
+
+    let cases = [
+        Case {
+            label: "N plans and N live namesakes all confirm",
+            planned: &[("coder", 1), ("coder", 1), ("coder", 1)],
+            live: &[("coder", 1), ("coder", 1), ("coder", 1)],
+            expected: vec![Ok(()), Ok(()), Ok(())],
+        },
+        Case {
+            label: "N plans and N-1 live confirm none of the namesake group while unrelated singleton confirms",
+            planned: &[("coder", 1), ("#other", 1), ("coder", 1)],
+            live: &[("coder", 1), ("#other", 1)],
+            expected: vec![
+                Err(ResumeTabUnconfirmed::IncompleteNamesakes {
+                    opened: 1,
+                    planned: 2,
+                }),
+                Ok(()),
+                Err(ResumeTabUnconfirmed::IncompleteNamesakes {
+                    opened: 1,
+                    planned: 2,
+                }),
+            ],
+        },
+        Case {
+            label: "N plans and zero live namesakes report zero opened whole",
+            planned: &[("coder", 1), ("coder", 1)],
+            live: &[],
+            expected: vec![
+                Err(ResumeTabUnconfirmed::IncompleteNamesakes {
+                    opened: 0,
+                    planned: 2,
+                }),
+                Err(ResumeTabUnconfirmed::IncompleteNamesakes {
+                    opened: 0,
+                    planned: 2,
+                }),
+            ],
+        },
+        Case {
+            label: "a namesake live tab with no surviving work pane does not count as opened whole",
+            planned: &[("coder", 1), ("coder", 1)],
+            live: &[("coder", 0), ("coder", 1)],
+            expected: vec![
+                Err(ResumeTabUnconfirmed::IncompleteNamesakes {
+                    opened: 1,
+                    planned: 2,
+                }),
+                Err(ResumeTabUnconfirmed::IncompleteNamesakes {
+                    opened: 1,
+                    planned: 2,
+                }),
+            ],
+        },
+        Case {
+            label: "singletons keep Absent and ShortOfPanes unchanged",
+            planned: &[("#ok", 2), ("#absent", 1), ("#thin", 2)],
+            live: &[("#ok", 2), ("#thin", 1)],
+            expected: vec![
+                Ok(()),
+                Err(ResumeTabUnconfirmed::Absent),
+                Err(ResumeTabUnconfirmed::ShortOfPanes {
+                    found: 1,
+                    planned: 2,
+                }),
+            ],
+        },
+    ];
+
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|case| {
+            (
+                case.label,
+                confirm_resume_tab_shapes(&shapes(case.planned), &shapes(case.live)),
+            )
+        })
+        .collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|case| (case.label, case.expected.clone()))
+        .collect();
+    assert_eq!(actual, expected);
+    assert_eq!(
+        ResumeTabUnconfirmed::IncompleteNamesakes {
+            opened: 1,
+            planned: 2,
+        }
+        .to_string(),
+        "1 of 2 tabs of that name opened whole"
     );
 }

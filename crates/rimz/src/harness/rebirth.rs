@@ -560,8 +560,9 @@ impl SeededRecovery {
     /// Finish the settlement tab by tab. `outcome` says whether the tab at a
     /// position is open: a confirmed tab's agents leave the pending record
     /// and count as recovered, while an unconfirmed tab fails its launch
-    /// batch, leaves the returned plan with a warning, and keeps its agents
-    /// pending for a later rebirth or explicit resume.
+    /// batch, leaves the returned plan with one warning per distinct label and
+    /// cause, and keeps its agents pending for a later rebirth or explicit
+    /// resume.
     pub(crate) fn confirm<E: std::fmt::Display>(
         self,
         mut outcome: impl FnMut(usize, &ResumeTab) -> std::result::Result<(), E>,
@@ -580,6 +581,7 @@ impl SeededRecovery {
         let mut confirmed = BTreeSet::new();
         let mut unconfirmed = BTreeSet::new();
         let mut refilled = BTreeSet::new();
+        let mut warned = BTreeSet::new();
         // Where each planned tab sits in the returned plan, if it is there.
         let mut returned = Vec::with_capacity(planned.len());
         for (index, (tab, agents)) in planned.into_iter().zip(tab_agents).enumerate() {
@@ -593,10 +595,13 @@ impl SeededRecovery {
                 Err(error) => {
                     unconfirmed.extend(agents.resumed);
                     returned.push(None);
-                    resume.warnings.push(format!(
-                        "could not open resumed tab {}: {error}; its agents stay pending for a later rebirth or explicit resume",
-                        tab.label
-                    ));
+                    let reason = error.to_string();
+                    if warned.insert((tab.label.clone(), reason.clone())) {
+                        resume.warnings.push(format!(
+                            "could not open resumed tab {}: {reason}; its agents stay pending for a later rebirth or explicit resume",
+                            tab.label
+                        ));
+                    }
                 }
             }
         }
@@ -645,7 +650,7 @@ impl SeededRecovery {
                 .warnings
                 .push(format!("resumed agents stay pending: {err}"));
         }
-        record_recovery(&paths, death, &session_name, &resume.tabs);
+        record_recovery(&paths, death, &session_name, &resume);
         resume
     }
 }
@@ -654,9 +659,9 @@ fn record_recovery(
     paths: &StatePaths,
     death: Option<LastDeathMarker>,
     session_name: &str,
-    tabs: &[ResumeTab],
+    resume: &ResumePlan,
 ) {
-    let recovered = tabs.iter().map(ResumeTab::pane_count).sum();
+    let recovered = resume.tabs.iter().map(ResumeTab::pane_count).sum();
     if recovered > 0 {
         crate::harness::assist_log::append(&crate::harness::assist_log::AssistRecord {
             at: Timestamp::now(),
@@ -665,7 +670,7 @@ fn record_recovery(
                 session_name: session_name.to_owned(),
                 cause: death.as_ref().map(|death| death.cause),
                 recovered,
-                labels: tabs.iter().map(|tab| tab.label.clone()).collect(),
+                labels: resume.labels().into_iter().map(str::to_owned).collect(),
             },
         });
     }

@@ -4,9 +4,9 @@
 //! When the CLI admits agent recovery for a reborn room — a machine reboot or
 //! mux crash — the agents' processes are gone, but the store remembers them.
 //! The caller scopes the audit rollup to the producer's persisted live roster,
-//! then this module plans one `#channel` tab per worktree, with one resume pane
-//! per prior root agent, so the next birth can recover where the user left off
-//! instead of empty.
+//! then this module plans one tab per named team cohort and one single-pane tab
+//! per remaining root agent, so the next birth can recover where the user left
+//! off instead of empty.
 //!
 //! Recovery planning stays pure over supplied rollups and filesystem predicates. One
 //! ordered recovery plan and materializer serve room rebirth and explicit lane
@@ -970,6 +970,21 @@ pub struct ResumePlan {
     pub warnings: Vec<String>,
 }
 
+impl ResumePlan {
+    /// Distinct tab labels in plan order, for user-facing summaries and assist logs.
+    pub fn labels(&self) -> Vec<&str> {
+        distinct_labels(self.tabs.iter().map(|tab| tab.label.as_str()))
+    }
+}
+
+fn distinct_labels<'a>(labels: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut seen = HashSet::new();
+    labels
+        .into_iter()
+        .filter(|label| seen.insert(*label))
+        .collect()
+}
+
 /// Durable relaunch state for one worktree cohort.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CohortRelaunchState {
@@ -1023,14 +1038,7 @@ pub enum CohortResumeErr {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum ResumeTabIdentity {
-    Channel(String),
-    Cwd(PathBuf),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PlannedResumeTab {
-    identity: ResumeTabIdentity,
     tab: ResumeTab,
     /// Session identity of each pane in `tab.layout.columns[0].panes`, in pane order.
     pane_keys: Vec<(AgentKind, AgentSessionId)>,
@@ -1142,6 +1150,18 @@ pub(super) struct RecoveryPlan {
     refilled: BTreeSet<(AgentKind, AgentSessionId)>,
 }
 
+/// First `<base>-<n>` (from `2`) not present in `reserved`.
+fn next_free_label(base: &str, reserved: &BTreeSet<String>) -> String {
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{base}-{suffix}");
+        if !reserved.contains(&candidate) {
+            return candidate;
+        }
+        suffix = suffix.saturating_add(1);
+    }
+}
+
 impl RecoveryPlan {
     pub(super) fn skip_agent(
         &mut self,
@@ -1163,7 +1183,11 @@ impl RecoveryPlan {
         self.warnings.push(message);
     }
 
-    pub(super) fn new(teams: TeamsConfig, team: TeamRestorePlan, flat: DetailedResumePlan) -> Self {
+    pub(super) fn new(
+        teams: TeamsConfig,
+        mut team: TeamRestorePlan,
+        mut flat: DetailedResumePlan,
+    ) -> Self {
         let mut warnings = flat.warnings;
         warnings.extend(team.warnings);
         warnings.extend(
@@ -1171,14 +1195,30 @@ impl RecoveryPlan {
                 .iter()
                 .flat_map(|tab| tab.warnings.iter().cloned()),
         );
-        let mut flat_tabs = flat.tabs;
-        disambiguate_flat_labels_from_teams(&team.tabs, &mut flat_tabs);
+        // Every team tab carries a unique label so no other team or flat tab can
+        // share its confirmation group and fail its launch batch on a flat miss.
+        let mut reserved: BTreeSet<String> =
+            team.tabs.iter().map(|tab| tab.label.clone()).collect();
+        let mut seen_teams = BTreeSet::new();
+        for tab in &mut team.tabs {
+            if !seen_teams.insert(tab.label.clone()) {
+                let unique = next_free_label(&tab.label, &reserved);
+                reserved.insert(unique.clone());
+                seen_teams.insert(unique.clone());
+                tab.label = unique;
+            }
+        }
+        for tab in &mut flat.tabs {
+            if reserved.contains(&tab.tab.label) {
+                tab.tab.label = next_free_label(&tab.tab.label, &reserved);
+            }
+        }
         let mut entries = team
             .tabs
             .into_iter()
             .map(|tab| RecoveryEntry::Team(Box::new(tab)))
             .collect::<Vec<_>>();
-        entries.extend(flat_tabs.into_iter().map(RecoveryEntry::Flat));
+        entries.extend(flat.tabs.into_iter().map(RecoveryEntry::Flat));
         Self {
             teams,
             entries,
@@ -1211,9 +1251,9 @@ impl RecoveryPlan {
     }
 
     pub(super) fn labels(&self) -> Vec<String> {
-        self.entries
-            .iter()
-            .map(|entry| entry.label().to_owned())
+        distinct_labels(self.entries.iter().map(RecoveryEntry::label))
+            .into_iter()
+            .map(str::to_owned)
             .collect()
     }
 
@@ -1988,11 +2028,13 @@ fn plan_discovered_lane(
         })
         .map(|observation| (observation.kind.clone(), observation.login.clone()))
         .collect();
+    let mut recovery = RecoveryPlan::new(TeamsConfig::default(), TeamRestorePlan::default(), flat);
+    recovery.sort_by_freshness();
     Ok(LaneResumeAction::RestoreClosed {
         lane_label: lane.display.clone(),
         cwd: lane.path.clone(),
         plan: LaneRestorePlan {
-            recovery: RecoveryPlan::new(TeamsConfig::default(), TeamRestorePlan::default(), flat),
+            recovery,
             discovery_skipped,
             discovered_logins,
             preflight_kinds,
@@ -2191,11 +2233,13 @@ fn plan_closed_lane(
         .map(AgentKind::new_unchecked)
         .collect::<Vec<_>>();
     preflight_kinds.extend(flat.resumed.iter().map(|(kind, _)| kind.clone()));
+    let mut recovery = RecoveryPlan::new(restore.teams, team, flat);
+    recovery.sort_by_freshness();
     Ok(LaneResumeAction::RestoreClosed {
         lane_label: lane.display,
         cwd: lane.path,
         plan: LaneRestorePlan {
-            recovery: RecoveryPlan::new(restore.teams, team, flat),
+            recovery,
             discovery_skipped: Vec::new(),
             discovered_logins: Vec::new(),
             preflight_kinds,
@@ -3175,14 +3219,16 @@ fn plan_resume_candidates_detailed(
                     .push(format!("@{name} ran {stamp}; resuming under {isolation}"));
             }
         }
-        let lane_path = candidate.lane_path();
-        let lane_name = candidate
-            .identity
-            .lane
-            .as_ref()
-            .map(crate::ids::Lane::routing_name);
-        let tab_label = channel_label(lane_name.as_ref().map(LaneName::as_str), lane_path);
-        let identity = resume_tab_identity(channel.as_deref(), lane_path);
+        let tab_label = channel.as_deref().map_or_else(
+            || {
+                crate::agents::pane_title::short_label(
+                    candidate.identity.profile.as_deref(),
+                    &candidate.identity.kind,
+                )
+                .to_owned()
+            },
+            |channel| format!("#{channel}"),
+        );
         let resumed_key = (
             candidate.identity.kind.clone(),
             candidate.identity.session_id.clone(),
@@ -3202,47 +3248,34 @@ fn plan_resume_candidates_detailed(
             ),
             &[],
         );
-        if let Some(tab) = tabs.iter_mut().find(|tab| tab.identity == identity) {
-            if let Some(column) = tab.tab.layout.columns.first_mut() {
-                column.panes.push(crate::mux::PaneCmd {
-                    argv: command,
-                    name: Some(pane_name),
-                });
-                tab.pane_keys.push(resumed_key.clone());
-                tab.resumed.insert(resumed_key.clone());
-                plan.resumed.insert(resumed_key);
-            }
-        } else {
-            let resumed = BTreeSet::from([resumed_key.clone()]);
-            let env = tab_pin_env(
-                ctx.workspace_id,
-                ctx.project_root,
-                candidate.lane_path(),
-                channel.as_deref(),
-            );
-            tabs.push(PlannedResumeTab {
-                identity,
-                tab: ResumeTab {
-                    label: tab_label,
-                    cwd: candidate.lane_path().to_path_buf(),
-                    env,
-                    layout: crate::mux::LayoutPanes {
-                        columns: vec![crate::mux::LayoutColumn {
-                            panes: vec![crate::mux::PaneCmd {
-                                argv: command,
-                                name: Some(pane_name),
-                            }],
-                            stacked: false,
+        let resumed = BTreeSet::from([resumed_key.clone()]);
+        let env = tab_pin_env(
+            ctx.workspace_id,
+            ctx.project_root,
+            candidate.lane_path(),
+            channel.as_deref(),
+        );
+        tabs.push(PlannedResumeTab {
+            tab: ResumeTab {
+                label: tab_label,
+                cwd: candidate.lane_path().to_path_buf(),
+                env,
+                layout: crate::mux::LayoutPanes {
+                    columns: vec![crate::mux::LayoutColumn {
+                        panes: vec![crate::mux::PaneCmd {
+                            argv: command,
+                            name: Some(pane_name),
                         }],
-                        focused_pane: 0,
-                    },
+                        stacked: false,
+                    }],
+                    focused_pane: 0,
                 },
-                pane_keys: vec![resumed_key.clone()],
-                freshest: candidate.last_activity,
-                resumed,
-            });
-            plan.resumed.insert(resumed_key);
-        }
+            },
+            pane_keys: vec![resumed_key.clone()],
+            freshest: candidate.last_activity,
+            resumed,
+        });
+        plan.resumed.insert(resumed_key);
     }
     if let Some(split) = split {
         plan.warnings
@@ -3254,7 +3287,6 @@ fn plan_resume_candidates_detailed(
                 failure_warning(&warning.team, &split.label, &warning.cause, &consequence)
             }));
     }
-    disambiguate_resume_tab_labels(&mut tabs);
     plan.tabs = tabs;
     (plan, facts)
 }
@@ -4406,86 +4438,6 @@ fn cohort_fresh_label_for_agent(agent: &AgentState) -> String {
     )
 }
 
-fn resume_tab_identity(channel: Option<&str>, cwd: &Path) -> ResumeTabIdentity {
-    match channel.filter(|channel| !channel.is_empty()) {
-        Some(channel) => ResumeTabIdentity::Channel(channel.to_owned()),
-        None => ResumeTabIdentity::Cwd(cwd.to_path_buf()),
-    }
-}
-
-fn disambiguate_resume_tab_labels(tabs: &mut [PlannedResumeTab]) {
-    let mut label_counts = BTreeMap::new();
-    for planned in tabs.iter() {
-        *label_counts.entry(planned.tab.label.clone()).or_insert(0) += 1;
-    }
-    let relabel: BTreeSet<usize> = tabs
-        .iter()
-        .enumerate()
-        .filter(|(_, planned)| label_counts[&planned.tab.label] > 1)
-        .filter(|(_, planned)| matches!(planned.identity, ResumeTabIdentity::Cwd(_)))
-        .map(|(index, _)| index)
-        .collect();
-    if relabel.is_empty() {
-        return;
-    }
-
-    let mut used: HashSet<String> = tabs
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| !relabel.contains(index))
-        .map(|(_, planned)| planned.tab.label.clone())
-        .collect();
-    for index in relabel {
-        let base = parent_prefixed_label(&tabs[index].tab.cwd)
-            .unwrap_or_else(|| tabs[index].tab.label.clone());
-        tabs[index].tab.label = unique_label(&base, &mut used);
-    }
-}
-
-/// Team and flat tabs are labelled apart, and both use `#<channel>`, so a team
-/// and a standalone agent in one channel would otherwise share a tab name,
-/// which tmux seeding treats as one window. The team keeps its label; the flat
-/// tab takes the next free name.
-fn disambiguate_flat_labels_from_teams(team: &[PlannedTeamTab], flat: &mut [PlannedResumeTab]) {
-    let team_labels: HashSet<&str> = team.iter().map(|planned| planned.label.as_str()).collect();
-    let mut used: HashSet<String> = team_labels
-        .iter()
-        .map(|label| (*label).to_owned())
-        .chain(flat.iter().map(|planned| planned.tab.label.clone()))
-        .collect();
-    for planned in flat.iter_mut() {
-        if !team_labels.contains(planned.tab.label.as_str()) {
-            continue;
-        }
-        let base = match planned.identity {
-            ResumeTabIdentity::Cwd(_) => {
-                parent_prefixed_label(&planned.tab.cwd).unwrap_or_else(|| planned.tab.label.clone())
-            }
-            ResumeTabIdentity::Channel(_) => planned.tab.label.clone(),
-        };
-        planned.tab.label = unique_label(&base, &mut used);
-    }
-}
-
-fn parent_prefixed_label(cwd: &Path) -> Option<String> {
-    let child = cwd.file_name()?.to_string_lossy();
-    let parent = cwd.parent()?.file_name()?.to_string_lossy();
-    Some(format!("#{parent}/{child}"))
-}
-
-fn unique_label(base: &str, used: &mut HashSet<String>) -> String {
-    if used.insert(base.to_owned()) {
-        return base.to_owned();
-    }
-    for ordinal in 2.. {
-        let candidate = format!("{base}-{ordinal}");
-        if used.insert(candidate.clone()) {
-            return candidate;
-        }
-    }
-    unreachable!("unbounded ordinal search always yields a fresh label")
-}
-
 /// The launch spec that re-addresses one durable agent identity: a named team
 /// role (`team.role`), then its profile, then its bare kind. The exit hint and
 /// the cohort-resume suggestions teach the same spec the `--continue` matcher
@@ -4578,9 +4530,9 @@ fn channel_short(channel: Option<&str>, worktree: &Path) -> String {
         .unwrap_or_else(|| "agent".to_owned())
 }
 
-/// A restored tab's label: `#<lane>` from the row's lane name, so a trunk tab
-/// reads `#root`. Only a row with no lane, which no lane address selects,
-/// falls back to its checkout directory's name.
+/// A team restore tab's or lane warning's label: `#<lane>` from the row's lane
+/// name, so a trunk team tab reads `#root`. Only a row with no lane, which no
+/// lane address selects, falls back to its checkout directory's name.
 fn channel_label(channel: Option<&str>, worktree: &Path) -> String {
     format!("#{}", channel_short(channel, worktree))
 }

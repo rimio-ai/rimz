@@ -2771,13 +2771,13 @@ fn settlement_confirms_each_resume_tab_on_its_own() {
             let lost = opened.iter().filter(|(opens, _, _)| !*opens).count();
             assert_eq!(
                 outcome.warnings.len(),
-                lost,
+                usize::from(lost > 0),
                 "{case}: {:?}",
                 outcome.warnings
             );
             for warning in &outcome.warnings {
                 assert!(
-                    warning.starts_with("could not open resumed tab #")
+                    warning.starts_with("could not open resumed tab claude")
                         && warning.ends_with(
                             ": no tab; its agents stay pending for a later rebirth or explicit resume"
                         ),
@@ -2793,7 +2793,7 @@ fn settlement_confirms_each_resume_tab_on_its_own() {
                 } else {
                     vec![(
                         2 - lost,
-                        outcome.tabs.iter().map(|tab| tab.label.clone()).collect(),
+                        outcome.labels().into_iter().map(str::to_owned).collect(),
                     )]
                 },
                 "{case}"
@@ -2861,6 +2861,199 @@ fn unconfirmed_team_tab_fails_its_launch_batch_and_reindexes_the_rest() {
             assert_eq!(again.planned.resumed_keys(), [key("planner")].into());
         }
         assert_eq!(ended_events(&fixture), []);
+    }
+}
+
+#[test]
+fn failed_flat_tab_in_same_lane_leaves_team_confirmed_and_settles_refilled_seats() {
+    let dir = tempfile::tempdir().expect("worktrees");
+    let worktree = dir.path().join("forge");
+    let fixture = Fixture::new(&[
+        ("planner", &worktree, true),
+        ("coder", &worktree, true),
+        ("flat", &worktree, true),
+    ]);
+    let lane = crate::ids::Lane::own(
+        crate::ids::LaneHome::Worktree,
+        worktree.display().to_string(),
+    );
+    let planner_transcript = fixture.project.join("planner.jsonl");
+    let flat_transcript = fixture.project.join("flat.jsonl");
+    std::fs::write(&planner_transcript, "{}\n").unwrap();
+    std::fs::write(&flat_transcript, "{}\n").unwrap();
+    let store = Store::open(fixture.paths.clone(), fixture.runtime.clone()).unwrap();
+    for (id, team_role_profile, transcript) in [
+        (
+            "planner",
+            Some(("forge", "planner", "claude-plan")),
+            planner_transcript,
+        ),
+        (
+            "coder",
+            Some(("forge", "coder", "codex-code")),
+            fixture.project.join("missing.jsonl"),
+        ),
+        ("flat", None, flat_transcript),
+    ] {
+        let mut observation =
+            AgentLifecycleObservation::new(Some(id.into()), LifecycleSignal::Registered);
+        observation.agent_name = Some(id.to_owned());
+        observation.worktree_path = Some(worktree.display().to_string());
+        observation.worktree_branch = Some("forge".to_owned());
+        observation.pane_id = Some(PaneId::from_parts(MuxName::Tmux, format!("%{id}")));
+        observation.transcript_path = Some(transcript.display().to_string());
+        observation.launch.lane = Some(lane.clone());
+        if let Some((team, role, profile)) = team_role_profile {
+            observation.launch.team = Some(team.to_owned());
+            observation.launch.role = Some(role.to_owned());
+            observation.launch.profile = Some(profile.to_owned());
+        }
+        store
+            .append_event(&crate::EventEnvelope::agent_lifecycle(
+                fixture.paths.workspace_id.clone(),
+                "rimz-test",
+                "claude",
+                "SessionStart",
+                &observation,
+            ))
+            .unwrap();
+    }
+
+    let plan = fixture.inspect_with(&team_machine(), false);
+    park_roster(&fixture.paths).expect("park before birth");
+    let seeded = plan.settle(RebirthDisposition::RecoverKeep, "rimz-test");
+    assert_eq!(seeded.tabs().len(), 2, "{:?}", seeded.tabs());
+    let team_tab = seeded
+        .tabs()
+        .iter()
+        .find(|tab| tab.pane_count() == 2)
+        .expect("team tab");
+    let flat_tab = seeded
+        .tabs()
+        .iter()
+        .find(|tab| tab.pane_count() == 1)
+        .expect("flat tab");
+    let team_label = team_tab.label.clone();
+    let flat_label = flat_tab.label.clone();
+
+    // Failing by the flat tab's label simulates a per-name unconfirmed outcome
+    // on the flat tab's name group: when the flat tab shares `#forge` with the
+    // team tab, the team tab fails with it.
+    let outcome = seeded.confirm(|_, tab| {
+        if tab.label == flat_label {
+            Err("tab did not open")
+        } else {
+            Ok(())
+        }
+    });
+
+    assert_eq!(
+        (team_label.as_str(), flat_label.as_str()),
+        ("#forge", "#forge-2"),
+        "flat tab must take the next free label apart from the team tab"
+    );
+    assert_eq!(outcome.tabs.len(), 1, "team tab must stay in returned plan");
+    assert_eq!(outcome.tabs[0].label, "#forge");
+    assert_eq!(outcome.tabs[0].pane_count(), 2);
+    assert_eq!(
+        outcome.team_launches.len(),
+        1,
+        "team launch batch must remain kept"
+    );
+    assert_eq!(outcome.team_launches[0].tab, 0);
+    assert_eq!(
+        event_log(&fixture).matches("\"failed\"").count(),
+        0,
+        "confirmed team tab must not fail its launch batch: {}",
+        event_log(&fixture)
+    );
+    assert_eq!(
+        ended_events(&fixture),
+        [("rimz.seat-refilled".into(), "coder".into())],
+        "confirmed team tab must settle its refilled seat"
+    );
+    assert_eq!(
+        pending(&fixture),
+        [key("flat")].into(),
+        "only the failed flat tab's agent stays pending"
+    );
+}
+
+#[test]
+fn confirm_emits_one_warning_per_failed_namesake_group() {
+    use crate::mux::ResumeTabUnconfirmed;
+
+    for fail_other in [false, true] {
+        let dir = tempfile::tempdir().expect("worktrees");
+        let trunk = dir.path().join("trunk");
+        let other = dir.path().join("other");
+        let fixture = Fixture::new(&[
+            ("a1", &trunk, true),
+            ("a2", &trunk, true),
+            ("a3", &trunk, true),
+            ("o1", &other, true),
+        ]);
+        let store = Store::open(fixture.paths.clone(), fixture.runtime.clone()).unwrap();
+        let other_lane =
+            crate::ids::Lane::own(crate::ids::LaneHome::Worktree, other.display().to_string());
+        let mut observation =
+            AgentLifecycleObservation::new(Some("o1".into()), LifecycleSignal::Registered);
+        observation.worktree_path = Some(other.display().to_string());
+        observation.launch.lane = Some(other_lane);
+        store
+            .append_event(&crate::EventEnvelope::agent_lifecycle(
+                fixture.paths.workspace_id.clone(),
+                "rimz-test",
+                "claude",
+                "SessionStart",
+                &observation,
+            ))
+            .unwrap();
+
+        let plan = fixture.inspect(false);
+        park_roster(&fixture.paths).expect("park before birth");
+        let seeded = plan.settle(RebirthDisposition::RecoverKeep, "rimz-test");
+        assert_eq!(seeded.tabs().len(), 4);
+        let outcome = seeded.confirm(|_, tab| {
+            if tab.label == "claude" {
+                Err(ResumeTabUnconfirmed::IncompleteNamesakes {
+                    opened: 2,
+                    planned: 3,
+                })
+            } else if fail_other {
+                Err(ResumeTabUnconfirmed::Absent)
+            } else {
+                Ok(())
+            }
+        });
+
+        let expected_warnings = if fail_other {
+            vec![
+                "could not open resumed tab #other: no tab of that name is open; its agents stay pending for a later rebirth or explicit resume".to_owned(),
+                "could not open resumed tab claude: 2 of 3 tabs of that name opened whole; its agents stay pending for a later rebirth or explicit resume".to_owned(),
+            ]
+        } else {
+            vec![
+                "could not open resumed tab claude: 2 of 3 tabs of that name opened whole; its agents stay pending for a later rebirth or explicit resume".to_owned(),
+            ]
+        };
+        let mut actual_warnings = outcome.warnings.clone();
+        actual_warnings.sort();
+        assert_eq!(
+            actual_warnings, expected_warnings,
+            "fail_other={fail_other}: {:?}",
+            outcome.warnings
+        );
+        let expected_pending: BTreeSet<_> = if fail_other {
+            [key("a1"), key("a2"), key("a3"), key("o1")].into()
+        } else {
+            [key("a1"), key("a2"), key("a3")].into()
+        };
+        assert_eq!(
+            pending(&fixture),
+            expected_pending,
+            "fail_other={fail_other}"
+        );
     }
 }
 
@@ -3160,7 +3353,7 @@ fn rebirth_recovery_globally_orders_fresher_flat_before_team() {
     fixture.touch_agent("flat", &flat_worktree);
     let plan = fixture.inspect_with(&team_machine(), false);
 
-    assert_eq!(plan.preview().labels()[0], "#flat");
+    assert_eq!(plan.preview().labels()[0], "claude");
     assert_eq!(
         plan.checkout_roots(),
         BTreeSet::from([flat_worktree.as_path(), team_worktree.as_path()])
@@ -4217,5 +4410,31 @@ fn rebirth_replays_stamped_auto_approve_mode_from_launch_event() {
             .spec()
             .launch
             .permission_args(Auto)
+    );
+}
+
+#[test]
+fn auto_resume_assist_and_preview_dedupe_repeated_tab_labels() {
+    let dir = tempfile::tempdir().expect("worktrees");
+    let trunk = dir.path().join("trunk");
+    let fixture = Fixture::new(&[("a1", &trunk, true), ("a2", &trunk, true)]);
+    let plan = fixture.inspect(false);
+
+    let preview = plan.preview();
+    assert_eq!(preview.pane_count(), 2);
+    assert_eq!(preview.labels(), ["claude"]);
+
+    let outcome = materialize(plan, RebirthDisposition::RecoverKeep, "rimz-test");
+    assert_eq!(
+        outcome
+            .tabs
+            .iter()
+            .map(|tab| tab.label.as_str())
+            .collect::<Vec<_>>(),
+        ["claude", "claude"]
+    );
+    assert_eq!(
+        auto_resume_assists(&fixture),
+        vec![(2, vec!["claude".to_owned()])]
     );
 }
