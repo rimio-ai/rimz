@@ -32,6 +32,7 @@ where
         claim: FrameClaim,
         lifetime: &WorkspaceLock,
         deadline: Instant,
+        _control: Option<&mut ControlPoll<'_>>,
     ) -> anyhow::Result<HookReply> {
         (self.0)(store, frame, claim, lifetime, deadline)
     }
@@ -141,15 +142,19 @@ fn ingress_reads_are_independent_of_applied_prefix() {
         let log_dir = store.paths().hook_ingress_log.parent().unwrap();
         let before = crate::store::event_log::testkit::bytes_read_under(log_dir);
         let lifetime = WorkspaceLock::acquire(&store.runtime_paths().hook_drainer_lock()).unwrap();
-        let mut drain = Drainer::new(&store);
+        let mut drain = DrainState::new(&store);
+        let run = DrainContext {
+            store: &store,
+            lifetime: &lifetime,
+            socket: None,
+            deadline: None,
+        };
         drain
             .drain_with(
-                &store,
-                &lifetime,
+                &run,
                 None,
-                None,
-                fn_applier(|_, _, _, _, _| Ok(HookReply::Silent)),
-                |_| Ok(false),
+                &mut fn_applier(|_, _, _, _, _| Ok(HookReply::Silent)),
+                |_, _| Ok(false),
             )
             .unwrap();
         let read = crate::store::event_log::testkit::bytes_read_under(log_dir) - before;
@@ -184,14 +189,18 @@ fn applied_frame_count_advances_per_frame_and_resets_on_truncation() {
     }
     let lifetime = WorkspaceLock::acquire(&store.runtime_paths().hook_drainer_lock()).unwrap();
     let mut counts = Vec::new();
-    Drainer::new(&store)
+    let run = DrainContext {
+        store: &store,
+        lifetime: &lifetime,
+        socket: None,
+        deadline: None,
+    };
+    DrainState::new(&store)
         .drain_with(
-            &store,
-            &lifetime,
+            &run,
             None,
-            None,
-            fn_applier(|_, _, _, _, _| Ok(HookReply::Silent)),
-            |_| {
+            &mut fn_applier(|_, _, _, _, _| Ok(HookReply::Silent)),
+            |_, _| {
                 counts.push(ingress::read_cursor(store.paths())?.applied_frames);
                 Ok(false)
             },
@@ -226,18 +235,22 @@ fn crash_redo_is_only_the_in_flight_frame() {
         ingress::write_cursor(store.paths(), &cursor, &lock).unwrap();
     }
     let lifetime = WorkspaceLock::acquire(&store.runtime_paths().hook_drainer_lock()).unwrap();
-    Drainer::new(&store)
+    let run = DrainContext {
+        store: &store,
+        lifetime: &lifetime,
+        socket: None,
+        deadline: None,
+    };
+    DrainState::new(&store)
         .drain_with(
-            &store,
-            &lifetime,
+            &run,
             None,
-            None,
-            fn_applier(|store, _, claim, _, _| {
+            &mut fn_applier(|store, _, claim, _, _| {
                 let cursor = ingress::read_cursor(store.paths())?;
                 calls.push((claim.recover_from(), cursor.log_extent_at_claim));
                 Ok(HookReply::Silent)
             }),
-            |_| Ok(false),
+            |_, _| Ok(false),
         )
         .unwrap();
     assert_eq!(calls.len(), pending.len());
@@ -271,7 +284,7 @@ fn other_boot_frames_drop_before_pending_or_claimed_application() {
             ingress::write_cursor(store.paths(), &cursor, &lock).unwrap();
         }
         let lifetime = WorkspaceLock::acquire(&store.runtime_paths().hook_drainer_lock()).unwrap();
-        let mut drain = Drainer::new(&store);
+        let mut drain = DrainState::new(&store);
         drain.boot_id = Some("this-boot".into());
         drain.diag = crate::diag::DiagSink::under(
             store.paths().root.clone(),
@@ -281,17 +294,21 @@ fn other_boot_frames_drop_before_pending_or_claimed_application() {
         );
         let log = drain.diag.log_path().unwrap();
         let mut responses = 0;
+        let run = DrainContext {
+            store: &store,
+            lifetime: &lifetime,
+            socket: None,
+            deadline: None,
+        };
         drain
             .drain_with(
-                &store,
-                &lifetime,
+                &run,
                 None,
-                None,
-                fn_applier(|_, _, _, _, _| {
+                &mut fn_applier(|_, _, _, _, _| {
                     calls += 1;
                     Ok(HookReply::Silent)
                 }),
-                |_| {
+                |_, _| {
                     let cursor = ingress::read_cursor(store.paths()).unwrap();
                     let (frame, end) = pending.last().unwrap();
                     assert_eq!((cursor.applied, cursor.claimed), (*end, *end));
@@ -359,7 +376,7 @@ fn other_boot_runs_publish_one_cursor_each_and_apply_intervening_frames() {
         )
         .unwrap();
         let lifetime = WorkspaceLock::acquire(&store.runtime_paths().hook_drainer_lock()).unwrap();
-        let mut drain = Drainer::new(&store);
+        let mut drain = DrainState::new(&store);
         drain.boot_id = Some("this-boot".into());
         drain.diag = crate::diag::DiagSink::under(
             store.paths().root.clone(),
@@ -369,19 +386,23 @@ fn other_boot_runs_publish_one_cursor_each_and_apply_intervening_frames() {
         );
         let log = drain.diag.log_path().unwrap();
         let mut responses = Vec::new();
+        let run = DrainContext {
+            store: &store,
+            lifetime: &lifetime,
+            socket: None,
+            deadline: None,
+        };
         drain
             .drain_with(
-                &store,
-                &lifetime,
+                &run,
                 None,
-                None,
-                fn_applier(|_, frame, claim, _, _| {
+                &mut fn_applier(|_, frame, claim, _, _| {
                     assert!(matches!(frame.boot_id.as_deref(), Some("this-boot") | None));
                     assert!(!claim.recovering);
                     calls += 1;
                     Ok(HookReply::Silent)
                 }),
-                |drain| {
+                |drain, _| {
                     let cursor = ingress::read_cursor(store.paths()).unwrap();
                     assert_eq!(cursor.applied, cursor.claimed);
                     assert_eq!(cursor.applied_event_id, cursor.claimed_event_id);
@@ -474,17 +495,21 @@ fn pending_boot_fixture(
 fn cursor_fsyncs(boot: Option<&str>, own_boot: Option<&str>, finish: bool) -> u64 {
     let (_dir, store, _) = pending_boot_fixture(boot, if finish { 1 } else { 2 });
     let lifetime = WorkspaceLock::acquire(&store.runtime_paths().hook_drainer_lock()).unwrap();
-    let mut drain = Drainer::new(&store);
+    let mut drain = DrainState::new(&store);
     drain.boot_id = own_boot.map(str::to_owned);
     let before = crate::disk::atomic::testkit::fsync_count();
+    let run = DrainContext {
+        store: &store,
+        lifetime: &lifetime,
+        socket: None,
+        deadline: None,
+    };
     drain
         .drain_with(
-            &store,
-            &lifetime,
+            &run,
             None,
-            None,
-            fn_applier(|_, _, _, _, _| Ok(HookReply::Silent)),
-            |_| Ok(!finish),
+            &mut fn_applier(|_, _, _, _, _| Ok(HookReply::Silent)),
+            |_, _| Ok(!finish),
         )
         .unwrap();
     crate::disk::atomic::testkit::fsync_count() - before
@@ -523,7 +548,7 @@ fn receipt_never_claims_unapplied_ingress() {
         lease: false,
     };
     let (_dir, store, _) = fixture(1);
-    assert_eq!(Drainer::new(&store).receipt(&request, None).applied, 0);
+    assert_eq!(DrainState::new(&store).receipt(&request, None).applied, 0);
 }
 
 #[test]

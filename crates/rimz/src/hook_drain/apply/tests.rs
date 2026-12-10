@@ -5657,14 +5657,66 @@ impl crate::agents::capabilities::SpendingCapability for PiAdoptionTestAdapter {
 impl crate::agents::capabilities::RuntimeControlCapability for PiAdoptionTestAdapter {}
 
 #[test]
-fn the_apply_pool_cap_is_twice_the_cores_plus_one_up_to_32() {
-    use super::pool_cap;
+fn drainer_allowlist_excludes_agent_identity_pane_session_and_provider_home_keys() {
+    use std::collections::BTreeSet;
 
-    assert_eq!(pool_cap(1), 3);
-    assert_eq!(pool_cap(4), 9);
-    assert_eq!(pool_cap(15), 31);
-    assert_eq!(pool_cap(16), 32);
-    assert_eq!(pool_cap(512), 32);
+    use crate::agents::hook_types::{HOOK_DRAINER_ENV_NAMES, HOOK_ENV_EXTRA_NAMES, HOOK_ENV_NAMES};
+
+    let unique: BTreeSet<&str> = HOOK_DRAINER_ENV_NAMES.iter().copied().collect();
+    assert_eq!(
+        unique.len(),
+        HOOK_DRAINER_ENV_NAMES.len(),
+        "HOOK_DRAINER_ENV_NAMES must not contain duplicates"
+    );
+
+    for key in HOOK_ENV_NAMES {
+        assert!(
+            !unique.contains(key),
+            "HOOK_DRAINER_ENV_NAMES must not include HOOK_ENV_NAMES entry {key}"
+        );
+    }
+
+    for agent in crate::agents::all_definitions() {
+        for key in agent
+            .config_home_env_keys()
+            .iter()
+            .copied()
+            .chain(agent.shared_login_home_env_key())
+            .chain(agent.temp_dir_env_keys().iter().copied())
+            .chain(
+                agent
+                    .hook_env_keys()
+                    .iter()
+                    .copied()
+                    .filter(|key| !HOOK_ENV_EXTRA_NAMES.contains(key)),
+            )
+        {
+            assert!(
+                !unique.contains(key),
+                "HOOK_DRAINER_ENV_NAMES must not include provider key {key} from {}",
+                agent.spec().kind
+            );
+        }
+    }
+
+    for forbidden in [
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+        "RIMZ_AGENTS_HOME",
+        crate::config::Isolation::ENV,
+        crate::config::Isolation::SCOPED_HOST_PATHS_ENV,
+        crate::config::Isolation::HOST_MNT_NS_ENV,
+        "RIMZ_HOST_RELAY",
+        "RIMZ_USER_TMPDIR",
+        "RIMZ_TEMP_ROOT_KEYS",
+    ] {
+        assert!(
+            !unique.contains(forbidden),
+            "HOOK_DRAINER_ENV_NAMES must not include {forbidden}"
+        );
+    }
 }
 
 #[test]

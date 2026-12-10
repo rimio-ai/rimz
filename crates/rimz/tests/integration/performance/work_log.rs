@@ -77,23 +77,15 @@ fn ingress(env: &Env, index: usize, mut payload: Value, command: &Command) -> Ho
     }
 }
 
-/// Queue one Stop per session index, drain them inline, and return the frames and the
-/// `hooks apply` rows. Holding the spawn lock keeps a spawned drainer out, so the frames drain in
-/// the `--once` process, which has reaped its apply children when it returns.
-fn drain_queued(
+fn drain_queued_frames(
     env: &Env,
-    sessions: &[usize],
+    frames: Vec<HookIngress>,
     log: &Path,
     drain_env: &[(&str, &str)],
 ) -> (Vec<HookIngress>, Vec<Value>) {
-    let frames: Vec<_> = sessions
-        .iter()
-        .map(|&index| {
-            let mut command = command(env, index);
-            command.env("RIMZ_TEST_WORK_LOG", log);
-            let payload = json!({"hook_event_name": "Stop", "last_assistant_message": "done"});
-            crate::common::append_frame(env, ingress(env, index, payload, &command)).0
-        })
+    let frames: Vec<_> = frames
+        .into_iter()
+        .map(|frame| crate::common::append_frame(env, frame).0)
         .collect();
     let store = env.store();
     let _spawning =
@@ -104,6 +96,7 @@ fn drain_queued(
         .args(["hooks", "drain", "--project-root"])
         .arg(&env.project_root)
         .arg("--once")
+        .env("RIMZ_TEST_WORK_LOG", log)
         .env("RIMZ_TEST_HOOK_DRAIN_TIMING", "1")
         .envs(drain_env.iter().copied())
         .output()
@@ -142,10 +135,27 @@ fn drain_queued(
         assert_eq!(
             rimz::proc::process_liveness(pid, None),
             rimz::proc::ProcessLiveness::Dead,
-            "no apply child outlives the drain: {row}"
+            "no apply worker outlives the drain: {row}"
         );
     }
     (frames, rows)
+}
+
+fn drain_queued(
+    env: &Env,
+    sessions: &[usize],
+    log: &Path,
+    drain_env: &[(&str, &str)],
+) -> (Vec<HookIngress>, Vec<Value>) {
+    let frames = sessions
+        .iter()
+        .map(|&index| {
+            let command = command(env, index);
+            let payload = json!({"hook_event_name": "Stop", "last_assistant_message": "done"});
+            ingress(env, index, payload, &command)
+        })
+        .collect();
+    drain_queued_frames(env, frames, log, drain_env)
 }
 
 #[test]
@@ -156,65 +166,289 @@ fn consecutive_equal_environment_frames_share_one_apply_child() {
         .unwrap()
         .len();
     let (_, rows) = drain_queued(&env, &[0, 0, 0], &log, &[]);
-    assert_eq!(rows.len(), 1, "one run, one apply child: {rows:?}");
+    assert_eq!(rows.len(), 1, "one run, one apply worker: {rows:?}");
     assert_eq!(
         rows[0]["rollup_bytes_parsed"].as_u64().unwrap(),
         rollup_bytes,
-        "later frames reuse the child's held fold: {}",
+        "later frames reuse the worker's held fold: {}",
         rows[0]
     );
 }
 
 #[test]
-fn an_apply_child_never_applies_another_environments_frame() {
+fn alternating_agents_see_only_their_own_env_cwd_and_helper_spawn_in_one_worker() {
+    use std::os::unix::fs::PermissionsExt as _;
+
     let env = fixture();
-    let log = env.home_root.join("run-work.jsonl");
-    let sessions = [0, 0, 1, 0];
-    let (frames, rows) = drain_queued(&env, &sessions, &log, &[]);
+    let log = env.home_root.join("alternating-work.jsonl");
+    let wt_a = tempfile::tempdir().unwrap();
+    let wt_b = tempfile::tempdir().unwrap();
+    let wt_a_path = wt_a.path().canonicalize().unwrap();
+    let wt_b_path = wt_b.path().canonicalize().unwrap();
+    let home_a = tempfile::tempdir().unwrap();
+    let home_b = tempfile::tempdir().unwrap();
+    let day_a = home_a.path().join("sessions/2026/06/11");
+    let day_b = home_b.path().join("sessions/2026/06/11");
+    std::fs::create_dir_all(&day_a).unwrap();
+    std::fs::create_dir_all(&day_b).unwrap();
+    let errored_line = format!(
+        "{}\n",
+        json!({
+            "timestamp": "2026-06-11T07:18:00.000Z",
+            "type": "event_msg",
+            "payload": {
+                "type": "turn_error",
+                "message": "You've hit your usage limit",
+                "codexErrorInfo": "usageLimitExceeded"
+            }
+        })
+    );
+    let clean_line = format!(
+        "{}\n",
+        json!({
+            "timestamp": "2026-06-11T07:18:00.000Z",
+            "type": "event_msg",
+            "payload": {
+                "type": "agent_message",
+                "message": "done"
+            }
+        })
+    );
+    for session in ["codex-a", "codex-b"] {
+        std::fs::write(
+            day_a.join(format!("rollout-2026-06-11T07-18-00-{session}.jsonl")),
+            &errored_line,
+        )
+        .unwrap();
+        std::fs::write(
+            day_b.join(format!("rollout-2026-06-11T07-18-00-{session}.jsonl")),
+            &clean_line,
+        )
+        .unwrap();
+    }
+    let shim_dir = tempfile::tempdir().unwrap();
+    let git_capture = env.home_root.join("git-helper.log");
+    let git_shim = shim_dir.path().join("git");
+    std::fs::write(
+        &git_shim,
+        "#!/bin/sh\nprintf '%s|%s|%s|%s|%s\\n' \"${TMUX_PANE:-}\" \"${CODEX_HOME:-}\" \"${RIMZ_TEST_ONLY_A:-}\" \"${RIMZ_TEST_ONLY_B:-}\" \"$(pwd)\" >> \"$RIMZ_TEST_GIT_CAPTURE\"\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&git_shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path_value = format!("{}:/usr/bin:/bin", shim_dir.path().display());
+
+    let make_frame = |is_a: bool| {
+        let mut cmd = command(&env, if is_a { 10 } else { 21 });
+        cmd.env("PATH", &path_value)
+            .env("RIMZ_TEST_GIT_CAPTURE", &git_capture)
+            .env(
+                "CODEX_HOME",
+                if is_a { home_a.path() } else { home_b.path() },
+            );
+        if is_a {
+            cmd.env("RIMZ_TEST_ONLY_A", "only-a");
+        } else {
+            cmd.env("RIMZ_TEST_ONLY_B", "only-b");
+        }
+        let mut frame = ingress(
+            &env,
+            if is_a { 10 } else { 21 },
+            json!({
+                "hook_event_name": "Stop",
+                "session_id": if is_a { "codex-a" } else { "codex-b" },
+            }),
+            &cmd,
+        );
+        frame.source = AgentKind::new_unchecked("codex");
+        frame.cwd = if is_a {
+            wt_a_path.clone()
+        } else {
+            wt_b_path.clone()
+        };
+        frame.payload = json!({
+            "hook_event_name": "Stop",
+            "session_id": if is_a { "codex-a" } else { "codex-b" },
+        })
+        .to_string();
+        frame
+    };
+
+    let sequence = [true, false, true, false];
+    let frames_in: Vec<_> = sequence.iter().map(|&is_a| make_frame(is_a)).collect();
+    let (frames, rows) = drain_queued_frames(&env, frames_in, &log, &[]);
     assert_eq!(
         rows.len(),
-        2,
-        "A's idle child takes its last frame after B's commit: {rows:?}"
+        1,
+        "alternating agents must share one apply worker: {rows:?}"
     );
+
     let events = env.read_events();
-    for (frame, index) in frames.iter().zip(sessions) {
+    for (frame, is_a) in frames.iter().zip(sequence) {
         let lifecycle = events
             .iter()
             .find(|event| event.ingress.as_ref() == Some(&frame.event_id))
-            .map(|event| serde_json::to_value(event).unwrap())
             .unwrap();
+        let value = serde_json::to_value(lifecycle).unwrap();
+        let expected_pane = if is_a { "tmux:%11" } else { "tmux:%22" };
         assert_eq!(
-            lifecycle["params"]["pane_id"],
-            format!("tmux:%{}", index + 1),
-            "each frame applies under its own environment: {lifecycle}"
+            value["params"]["pane_id"], expected_pane,
+            "each frame sees its own pane: {value}"
+        );
+        let rimz::store::event::EventKind::AgentLifecycle(payload) = lifecycle.kind() else {
+            panic!("expected lifecycle event: {lifecycle:?}");
+        };
+        assert_eq!(
+            payload.observation.worktree_path.as_deref(),
+            Some(if is_a { &wt_a_path } else { &wt_b_path }.to_str().unwrap()),
+            "each frame sees its own cwd: {payload:?}"
+        );
+        assert!(
+            matches!(
+                payload.observation.signal,
+                LifecycleSignal::TurnEnded { errored, .. } if errored == is_a
+            ),
+            "each frame must decode from its own CODEX_HOME: {payload:?}"
         );
     }
+
+    let git_lines: Vec<String> = std::fs::read_to_string(&git_capture)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        git_lines.len() >= 4,
+        "git helper must spawn for each alternating frame: {git_lines:?}"
+    );
+    let mut runs = Vec::new();
+    let mut seen_a_cwd = 0usize;
+    let mut seen_b_cwd = 0usize;
+    for line in &git_lines {
+        let parts: Vec<_> = line.split('|').collect();
+        assert_eq!(parts.len(), 5, "unexpected git shim line: {line}");
+        if runs.last().copied() != Some(parts[0]) {
+            runs.push(parts[0]);
+        }
+        match parts[0] {
+            "%11" => {
+                assert_eq!(parts[1], home_a.path().to_str().unwrap(), "{line}");
+                assert_eq!(parts[2], "only-a", "{line}");
+                assert_eq!(
+                    parts[3], "",
+                    "agent B's var must not leak into A's helper: {line}"
+                );
+                if parts[4] == wt_a_path.to_str().unwrap() {
+                    seen_a_cwd += 1;
+                }
+            }
+            "%22" => {
+                assert_eq!(parts[1], home_b.path().to_str().unwrap(), "{line}");
+                assert_eq!(
+                    parts[2], "",
+                    "agent A's var must not leak into B's helper: {line}"
+                );
+                assert_eq!(parts[3], "only-b", "{line}");
+                if parts[4] == wt_b_path.to_str().unwrap() {
+                    seen_b_cwd += 1;
+                }
+            }
+            other => panic!("unexpected pane in helper spawn: {other} ({line})"),
+        }
+    }
+    assert_eq!(
+        runs,
+        vec!["%11", "%22", "%11", "%22"],
+        "helper spawns must alternate cleanly between A and B: {git_lines:?}"
+    );
+    assert!(
+        seen_a_cwd >= 2,
+        "helper must run in wt_a for both A frames: {git_lines:?}"
+    );
+    assert!(
+        seen_b_cwd >= 2,
+        "helper must run in wt_b for both B frames: {git_lines:?}"
+    );
 }
 
 #[test]
-fn a_full_pool_closes_the_apply_child_unused_longest() {
+fn multi_agent_multi_worktree_drain_uses_one_worker() {
     let env = fixture();
-    let log = env.home_root.join("run-work.jsonl");
-    let (_, rows) = drain_queued(
-        &env,
-        &[0, 1, 0, 2, 0],
-        &log,
-        &[("RIMZ_TEST_HOOK_APPLY_POOL_CAP", "2")],
-    );
-    assert_eq!(rows.len(), 3, "C evicts B, not A: {rows:?}");
-}
+    let log = env.home_root.join("fleet-work.jsonl");
+    let rollup_bytes = std::fs::metadata(env.store().paths().rollup_cache().unwrap())
+        .unwrap()
+        .len();
+    let worktrees: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let worktree_paths: Vec<_> = worktrees
+        .iter()
+        .map(|dir| dir.path().canonicalize().unwrap())
+        .collect();
+    let homes: Vec<_> = (0..6).map(|_| tempfile::tempdir().unwrap()).collect();
 
-#[test]
-fn a_pool_of_one_starts_a_child_on_every_environment_change() {
-    let env = fixture();
-    let log = env.home_root.join("run-work.jsonl");
-    let (_, rows) = drain_queued(
-        &env,
-        &[0, 1, 0],
-        &log,
-        &[("RIMZ_TEST_HOOK_APPLY_POOL_CAP", "1")],
+    let mut frames_in = Vec::new();
+    let mut expectations = Vec::new();
+    for _round in 0..2 {
+        for agent in 0..6 {
+            let wt = &worktree_paths[agent % worktree_paths.len()];
+            let is_codex = agent % 2 == 1;
+            let mut cmd = command(&env, agent);
+            cmd.env("RIMZ_AGENT_NAME", format!("agent-{agent}"));
+            if is_codex {
+                cmd.env("CODEX_HOME", homes[agent].path());
+            } else {
+                cmd.env("CLAUDE_CONFIG_DIR", homes[agent].path());
+            }
+            let mut frame = ingress(
+                &env,
+                agent,
+                json!({
+                    "hook_event_name": "Stop",
+                    "last_assistant_message": "done",
+                }),
+                &cmd,
+            );
+            frame.source = AgentKind::new_unchecked(if is_codex { "codex" } else { "claude" });
+            frame.cwd = wt.clone();
+            frame.payload = json!({
+                "hook_event_name": "Stop",
+                "session_id": format!("fleet-agent-{agent}"),
+                "last_assistant_message": "done",
+            })
+            .to_string();
+            frames_in.push(frame);
+            expectations.push((format!("tmux:%{}", agent + 1), wt.display().to_string()));
+        }
+    }
+
+    let (frames, rows) = drain_queued_frames(&env, frames_in, &log, &[]);
+    assert_eq!(
+        rows.len(),
+        1,
+        "12 interleaved frames across 6 agents and 3 worktrees must use 1 worker: {rows:?}"
     );
-    assert_eq!(rows.len(), 3, "A | B | A: {rows:?}");
+    assert_eq!(
+        rows[0]["rollup_bytes_parsed"].as_u64().unwrap(),
+        rollup_bytes,
+        "one worker parses the rollup once across all agents and worktrees: {}",
+        rows[0]
+    );
+
+    let events = env.read_events();
+    for (frame, (expected_pane, expected_wt)) in frames.iter().zip(expectations) {
+        let lifecycle = events
+            .iter()
+            .find(|event| event.ingress.as_ref() == Some(&frame.event_id))
+            .unwrap();
+        let value = serde_json::to_value(lifecycle).unwrap();
+        assert_eq!(value["params"]["pane_id"], expected_pane, "{value}");
+        let rimz::store::event::EventKind::AgentLifecycle(payload) = lifecycle.kind() else {
+            panic!("expected lifecycle event: {lifecycle:?}");
+        };
+        assert_eq!(
+            payload.observation.worktree_path.as_deref(),
+            Some(expected_wt.as_str()),
+            "{payload:?}"
+        );
+    }
 }
 
 #[test]
