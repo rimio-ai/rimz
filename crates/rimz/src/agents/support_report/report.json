@@ -897,7 +897,7 @@
       "area": "live_figures",
       "applicability": "always",
       "kind": "observation",
-      "predicate": "Projected card cache clock (AgentCard::cache) carries a finite ceiling_secs and last_request_at for the prompt-cache expiry countdown.",
+      "predicate": "Projected card cache clock (AgentCard::cache) carries a non-assumed (assumed == false) finite ceiling_secs and last_request_at for the prompt-cache expiry countdown.",
       "check": {
         "scenario": "context_fill",
         "witnesses": []

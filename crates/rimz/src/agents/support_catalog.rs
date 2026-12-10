@@ -984,7 +984,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         "live_figures.prompt_cache_countdown",
         "F14",
         Area::LiveFigures,
-        "Projected card cache clock (AgentCard::cache) carries a finite ceiling_secs and last_request_at for the prompt-cache expiry countdown.",
+        "Projected card cache clock (AgentCard::cache) carries a non-assumed (assumed == false) finite ceiling_secs and last_request_at for the prompt-cache expiry countdown.",
     )
     .with_scenario("context_fill"),
     ObservationElement::new(
