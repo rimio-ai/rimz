@@ -204,13 +204,51 @@ mod tests {
             .len()
     }
 
-    fn pin_stamp_fresh(stamp: &std::path::Path) {
+    fn open_store(dir: &std::path::Path) -> (WorkspaceId, Store) {
+        let workspace_id = WorkspaceId::from_project_root(dir);
+        let paths = StatePaths::under(workspace_id.clone(), dir).expect("state paths");
+        let runtime = RuntimePaths::under(workspace_id.clone(), dir).expect("runtime paths");
+        (
+            workspace_id,
+            Store::open(paths, runtime).expect("open store"),
+        )
+    }
+
+    fn set_stamp_mtime(stamp: &std::path::Path, modified: SystemTime) {
         std::fs::File::options()
             .write(true)
             .open(stamp)
             .expect("stamp exists")
-            .set_modified(SystemTime::now())
-            .expect("refresh stamp mtime");
+            .set_modified(modified)
+            .expect("set stamp mtime");
+    }
+
+    fn pin_stamp_fresh(stamp: &std::path::Path) {
+        set_stamp_mtime(stamp, SystemTime::now());
+    }
+
+    /// Append behind a freshly pinned stamp so the append's tail skips its
+    /// pre-lock gate, leaving an unpublished tail. A stall of
+    /// `PUBLISH_INTERVAL` between the pin and the gate read publishes
+    /// legitimately, so retry until an attempt leaves the tail unpublished.
+    #[track_caller]
+    fn append_unpublished(store: &Store, workspace_id: &WorkspaceId, stamp: &std::path::Path) {
+        const ATTEMPTS: usize = 5;
+        let mut published = Vec::new();
+        for attempt in 0..ATTEMPTS {
+            pin_stamp_fresh(stamp);
+            store
+                .append_event(&lifecycle(workspace_id, &format!("unpublished-{attempt}")))
+                .expect("append behind fresh stamp");
+            match snapshot::read_fresh_latest(store.paths()) {
+                None => return,
+                Some(latest) => published.push(latest.reflects_log),
+            }
+        }
+        panic!(
+            "pre-lock gate published every append behind a fresh stamp in {ATTEMPTS} \
+             attempts: {published:?}"
+        );
     }
 
     #[test]
@@ -252,10 +290,7 @@ mod tests {
     #[test]
     fn publish_snapshot_now_rechecks_gate_under_lock_unless_forced() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let workspace_id = WorkspaceId::from_project_root(dir.path());
-        let paths = StatePaths::under(workspace_id.clone(), dir.path()).expect("state paths");
-        let runtime = RuntimePaths::under(workspace_id.clone(), dir.path()).expect("runtime paths");
-        let store = Store::open(paths, runtime).expect("open store");
+        let (workspace_id, store) = open_store(dir.path());
         let stamp = store
             .paths()
             .checkpoint_publish_stamp()
@@ -272,21 +307,12 @@ mod tests {
             Some(first_len),
             "first checkpoint should reflect first append"
         );
-        let first_stamp_bytes = std::fs::read(&stamp).expect("read seeded stamp");
 
-        // Second append with a fresh stamp skips pre-lock, leaving the store in
+        // An append behind a fresh stamp skips pre-lock, leaving the store in
         // the state a tail sees after losing the `publish_lock` race.
-        pin_stamp_fresh(&stamp);
-        store
-            .append_event(&lifecycle(&workspace_id, "second"))
-            .expect("second append");
+        append_unpublished(&store, &workspace_id, &stamp);
         let second_len = log_len(&store);
-        let after_skip = snapshot::read_fresh_latest(store.paths());
-        assert!(
-            after_skip.is_none(),
-            "pre-lock gate should skip second append, got {:?}",
-            after_skip.as_ref().map(|s| s.reflects_log)
-        );
+        let stamp_bytes = std::fs::read(&stamp).expect("read stamp before skip");
 
         // Re-entering `publish_snapshot_now(false)` (a tail that passed pre-lock
         // and waited on `publish_lock`) re-checks `publish_due` and skips.
@@ -300,7 +326,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read(&stamp).expect("read stamp after skip"),
-            first_stamp_bytes,
+            stamp_bytes,
             "skipped publish must not rewrite publish.stamp"
         );
 
@@ -314,5 +340,56 @@ mod tests {
             Some(second_len),
             "forced checkpoint should reach log end"
         );
+    }
+
+    #[test]
+    fn publisher_queued_on_publish_lock_rechecks_gate_after_acquiring() {
+        const ATTEMPTS: usize = 5;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace_id, store) = open_store(dir.path());
+        let stamp = store
+            .paths()
+            .checkpoint_publish_stamp()
+            .expect("bound publish stamp");
+        store
+            .append_event(&lifecycle(&workspace_id, "first"))
+            .expect("first append");
+
+        let mut stalled = Vec::new();
+        for _ in 0..ATTEMPTS {
+            append_unpublished(&store, &workspace_id, &stamp);
+            // A stale stamp makes any gate read taken before the lock read due.
+            set_stamp_mtime(&stamp, SystemTime::now() - 2 * PUBLISH_INTERVAL);
+            let guard = lock::WorkspaceLock::acquire(&store.inner.paths.publish_lock)
+                .expect("hold publish lock");
+            let queued = std::thread::spawn({
+                let store = store.clone();
+                move || store.publish_snapshot_now(false)
+            });
+            // The held lock keeps the publisher from rebuilding however long it
+            // waits; the park only gives it time to read any gate placed above
+            // the lock while the stamp is still stale.
+            std::thread::sleep(Duration::from_millis(100));
+            // The winning publisher's stamp lands while the queued one waits.
+            let pinned = std::time::Instant::now();
+            pin_stamp_fresh(&stamp);
+            drop(guard);
+            queued.join().expect("queued publisher thread");
+            let waited = pinned.elapsed();
+            if waited >= PUBLISH_INTERVAL {
+                // The stamp aged past the interval before the re-read could see
+                // it, so a rebuild here is correct and the attempt proves nothing.
+                stalled.push(waited);
+                continue;
+            }
+            let latest = snapshot::read_fresh_latest(store.paths());
+            assert!(
+                latest.is_none(),
+                "publisher queued on publish_lock must skip once a peer stamped, got {:?}",
+                latest.as_ref().map(|s| s.reflects_log)
+            );
+            return;
+        }
+        panic!("every attempt stalled past PUBLISH_INTERVAL after the pin: {stalled:?}");
     }
 }
