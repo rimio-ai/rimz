@@ -130,6 +130,9 @@ enum WorktreeSubcmd {
         /// Print checkout, forge, PR, CI, and freshness status as JSON.
         #[arg(long)]
         json: bool,
+        /// Run the room's PR producer pass for this checkout's repository before printing status.
+        #[arg(long)]
+        fresh: bool,
     },
     /// Hidden helper used by long-lived agent wrappers.
     #[command(hide = true)]
@@ -147,8 +150,8 @@ struct CleanupArgs {
 
 pub fn run(args: WorktreeArgs, globals: &GlobalFlags) -> Result<()> {
     let command = match args.command.unwrap_or(WorktreeSubcmd::List { json: false }) {
-        WorktreeSubcmd::Status { path, json } => {
-            return status_worktree(path, globals, json);
+        WorktreeSubcmd::Status { path, json, fresh } => {
+            return status_worktree(path, globals, json, fresh);
         }
         WorktreeSubcmd::Cleanup(cleanup) => {
             return cleanup_worktree(&cleanup.path, globals, !cleanup.non_interactive);
@@ -212,7 +215,12 @@ pub fn run(args: WorktreeArgs, globals: &GlobalFlags) -> Result<()> {
     }
 }
 
-fn status_worktree(path: Option<PathBuf>, globals: &GlobalFlags, json: bool) -> Result<()> {
+fn status_worktree(
+    path: Option<PathBuf>,
+    globals: &GlobalFlags,
+    json: bool,
+    fresh: bool,
+) -> Result<()> {
     let target = path.unwrap_or_else(|| PathBuf::from("."));
     if !target.is_dir() {
         bail!("{} is not a git checkout", target.display());
@@ -222,25 +230,38 @@ fn status_worktree(path: Option<PathBuf>, globals: &GlobalFlags, json: bool) -> 
     if static_ws.root_class != RootClass::Repo {
         bail!("{} is not a git checkout", target.display());
     }
-    let toplevel = static_ws.worktree_root;
-    let room_root = if let Some(root) = globals.root.clone() {
-        WorkspaceResolver::resolve(&toplevel, Some(root))
-            .context("resolving room")?
-            .project_root
+    let toplevel = static_ws.worktree_root.clone();
+    let room_ws = if let Some(root) = globals.root.clone() {
+        WorkspaceResolver::resolve(&toplevel, Some(root)).context("resolving room")?
     } else {
         let participant =
             WorkspaceResolver::resolve_participant(&toplevel, None).context("resolving room")?;
         if toplevel.starts_with(&participant.project_root) {
-            participant.project_root
+            participant
         } else {
-            static_ws.project_root
+            static_ws
         }
     };
-    let state_paths =
-        rimz::StatePaths::for_project_root(&room_root).context("resolving room paths")?;
+    let state_paths = rimz::StatePaths::for_project_root(&room_ws.project_root)
+        .context("resolving room paths")?;
     let store = super::open_existing_store_at(state_paths)?;
+    let refreshed = if fresh {
+        let Some(store) = store.as_ref() else {
+            bail!(
+                "no room at {}: `--fresh` needs a room; run from the checkout's room (or pass --root <path>), or drop `--fresh`",
+                room_ws.project_root.display()
+            );
+        };
+        Some(rimz::sidebar::refresh::refresh_pr_state(
+            store,
+            &room_ws.session_name,
+            &toplevel,
+        )?)
+    } else {
+        None
+    };
     let runtime = store.as_ref().map(rimz::Store::runtime_paths);
-    let status = rimz::worktree::checkout_status(&toplevel, runtime)?;
+    let status = rimz::worktree::checkout_status(&toplevel, runtime, refreshed.as_ref())?;
     if json {
         render::json_pretty(&status)?;
     } else {

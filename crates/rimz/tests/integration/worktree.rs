@@ -5564,6 +5564,469 @@ fn worktree_status_prefers_pinned_directory_room_for_nested_checkout() {
     assert_eq!(unpinned_json["freshness"]["reason"], "no-room");
 }
 
+#[cfg(unix)]
+#[test]
+fn worktree_status_fresh_refuses_without_room_and_skips_forge_when_none() {
+    if git_missing() {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = Env::new();
+    let repo = &env.project_root;
+    init_repo(repo);
+    git(
+        repo,
+        &["remote", "add", "origin", "https://github.com/org/repo.git"],
+    );
+
+    // Sentinel gh shim that logs every invocation; none of the cases below may invoke it.
+    let shim_dir = env.home_root.join("fresh-sentinel-bin");
+    std::fs::create_dir_all(&shim_dir).unwrap();
+    let log_path = env.home_root.join("gh-calls.log");
+    let gh_shim = shim_dir.join("gh");
+    std::fs::write(
+        &gh_shim,
+        format!(
+            "#!/bin/sh\nprintf 'called\\n' >> '{}'\nexit 99\n",
+            log_path.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&gh_shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // No room record: `--fresh` refuses naming the room fix and creates no workspace record.
+    let no_room = env
+        .rimz()
+        .env("PATH", path_with_front(&shim_dir))
+        .args(["worktree", "status", "--fresh"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&no_room.stderr);
+    assert!(!no_room.status.success(), "expected refusal, got success");
+    assert!(
+        stderr.contains("no room") && stderr.contains("--fresh"),
+        "expected refusal naming no room and --fresh, got: {stderr}"
+    );
+    assert!(
+        !env.state_path_for(repo).workspace_record.exists(),
+        "`--fresh` refusal must not create a workspace record"
+    );
+    assert!(!log_path.exists(), "no-room refusal must not invoke gh");
+
+    // Record the room, then verify detached HEAD, no origin, and unsupported host print the plain
+    // reading, exit 0, write no PR cache, and invoke no forge CLI.
+    env.record(repo);
+    let pr_state_path = env
+        .store_for(repo)
+        .runtime_paths()
+        .lane_path("pr-state.json");
+
+    git(repo, &["checkout", "--detach", "HEAD"]);
+    let detached = env
+        .rimz()
+        .env("PATH", path_with_front(&shim_dir))
+        .args(["worktree", "status", "--fresh", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        detached.status.success(),
+        "{}",
+        String::from_utf8_lossy(&detached.stderr)
+    );
+    let detached_json: Value = serde_json::from_slice(&detached.stdout).unwrap();
+    assert_eq!(detached_json["checkout"]["branch"], Value::Null);
+    assert_eq!(detached_json["freshness"]["state"], "unread");
+    assert!(!pr_state_path.exists(), "detached HEAD must write no cache");
+
+    git(repo, &["checkout", "main"]);
+    git(repo, &["remote", "remove", "origin"]);
+    let no_origin = env
+        .rimz()
+        .env("PATH", path_with_front(&shim_dir))
+        .args(["worktree", "status", "--fresh", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        no_origin.status.success(),
+        "{}",
+        String::from_utf8_lossy(&no_origin.stderr)
+    );
+    let no_origin_json: Value = serde_json::from_slice(&no_origin.stdout).unwrap();
+    assert_eq!(no_origin_json["forge"], Value::Null);
+    assert_eq!(no_origin_json["forge_missing"], "no-origin");
+    assert_eq!(no_origin_json["freshness"]["reason"], "no-forge");
+    assert!(!pr_state_path.exists(), "no-origin must write no cache");
+
+    git(
+        repo,
+        &["remote", "add", "origin", "https://gitlab.com/org/repo.git"],
+    );
+    let unsupported = env
+        .rimz()
+        .env("PATH", path_with_front(&shim_dir))
+        .args(["worktree", "status", "--fresh", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        unsupported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&unsupported.stderr)
+    );
+    let unsupported_json: Value = serde_json::from_slice(&unsupported.stdout).unwrap();
+    assert_eq!(unsupported_json["forge"], Value::Null);
+    assert_eq!(unsupported_json["forge_missing"], "unsupported-host");
+    assert_eq!(unsupported_json["freshness"]["reason"], "no-forge");
+    assert!(
+        !pr_state_path.exists(),
+        "unsupported host must write no cache"
+    );
+    assert!(
+        !log_path.exists(),
+        "detached/no-forge `--fresh` must not invoke gh"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn worktree_status_fresh_probes_stub_gh_preserves_siblings_and_reports_failures() {
+    if git_missing() {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = Env::new();
+    let repo = &env.project_root;
+    init_repo(repo);
+    git(
+        repo,
+        &["remote", "add", "origin", "https://github.com/org/repo.git"],
+    );
+    env.record(repo);
+
+    env.rimz()
+        .args(["worktree", "new", "feat"])
+        .assert()
+        .success();
+    env.rimz()
+        .args(["worktree", "new", "sib"])
+        .assert()
+        .success();
+    let feat = env
+        .home_root
+        .join("project-worktrees/feat")
+        .canonicalize()
+        .unwrap();
+    let sib = env
+        .home_root
+        .join("project-worktrees/sib")
+        .canonicalize()
+        .unwrap();
+    commit_file(&feat, "feat.txt", "feat\n", "feat commit");
+    commit_file(&sib, "sib.txt", "sib\n", "sib commit");
+    let feat_head = git_stdout(&feat, &["rev-parse", "HEAD"]);
+    let sib_head = git_stdout(&sib, &["rev-parse", "HEAD"]);
+    let main_head = git_stdout(repo, &["rev-parse", "HEAD"]);
+    let sib_key = sib.to_string_lossy().to_string();
+
+    // Seed `pr-state.json` with a cached sibling (`sib`) and leave `diff-stats.json` and
+    // `lanes/snapshot.json` absent (thin base).
+    let store = env.store_for(repo);
+    let runtime = store.runtime_paths();
+    let pr_state_path = runtime.lane_path("pr-state.json");
+    std::fs::create_dir_all(pr_state_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &pr_state_path,
+        serde_json::json!({
+            "states": {
+                sib_key.clone(): {
+                    "branch": "sib",
+                    "state": "open",
+                    "number": 99,
+                    "url": "https://github.com/org/repo/pull/99",
+                    "ci": "passing",
+                    "ci_sha": sib_head,
+                }
+            },
+            "branch_ci": {},
+            "path_repos": {
+                sib_key.clone(): "gh:github.com:org/repo",
+            },
+            "repos": {
+                "gh:github.com:org/repo": {
+                    "refreshed_at_ms": 1_700_000_000_000_u64,
+                    "ok": true,
+                    "consecutive_failures": 0,
+                    "last_ok_at_ms": 1_700_000_000_000_u64,
+                }
+            },
+            "target_seen": {
+                sib_key.clone(): {"branch": "sib"},
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Configurable stub `gh` that logs invocations and replays fixture body + exit code.
+    let shim_dir = env.home_root.join("fresh-gh-bin");
+    std::fs::create_dir_all(&shim_dir).unwrap();
+    let log_path = env.home_root.join("fresh-gh-calls.log");
+    let body_path = env.home_root.join("fresh-gh-body.json");
+    let exit_path = env.home_root.join("fresh-gh-exit.txt");
+    let gh_shim = shim_dir.join("gh");
+    std::fs::write(
+        &gh_shim,
+        format!(
+            "#!/bin/sh\nprintf 'call\\n' >> '{}'\ncode=$(cat '{}')\ncat '{}'\nexit \"$code\"\n",
+            log_path.display(),
+            exit_path.display(),
+            body_path.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&gh_shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let call_count = || -> usize {
+        std::fs::read_to_string(&log_path)
+            .map(|text| text.lines().count())
+            .unwrap_or(0)
+    };
+
+    // 1. Without `--fresh`, stub `gh` is never invoked and `feat` stays unread.
+    std::fs::write(&exit_path, "0").unwrap();
+    std::fs::write(&body_path, "{}").unwrap();
+    let plain = env
+        .rimz()
+        .env("PATH", path_with_front(&shim_dir))
+        .args(["worktree", "status", feat.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(plain.status.success());
+    let plain_json: Value = serde_json::from_slice(&plain.stdout).unwrap();
+    assert_eq!(plain_json["freshness"]["state"], "unread");
+    assert_eq!(plain_json["freshness"]["reason"], "not-probed");
+    assert_eq!(call_count(), 0, "plain status must not fork gh");
+
+    // 2. `--fresh` on `feat`: probes `feat` (pr0/sha0) and preserves cached sibling `sib`
+    //    (pr1/sha1)
+    // even with no `diff-stats.json` and no `lanes/snapshot.json`.
+    let feat_pass_body = serde_json::json!({
+        "data": {
+            "repository": {
+                "open": {
+                    "nodes": [
+                        {"number": 42, "headRefName": "feat", "baseRefName": "main", "isCrossRepository": false},
+                        {"number": 99, "headRefName": "sib", "baseRefName": "main", "isCrossRepository": false}
+                    ]
+                },
+                "pr0": {
+                    "nodes": [{
+                        "number": 42,
+                        "state": "OPEN",
+                        "isCrossRepository": false,
+                        "statusCheckRollup": {"state": "SUCCESS", "commit": {"oid": feat_head}}
+                    }]
+                },
+                "facts0": {
+                    "nodes": [{
+                        "number": 42,
+                        "headRefOid": feat_head,
+                        "mergeable": "MERGEABLE",
+                        "isCrossRepository": false,
+                        "isDraft": false,
+                        "reviewDecision": "APPROVED",
+                        "baseRef": {"name": "main", "compare": {"behindBy": 0}},
+                        "mergeQueueEntry": null,
+                        "autoMergeRequest": null,
+                        "timelineItems": {"nodes": []}
+                    }]
+                },
+                "pr1": {
+                    "nodes": [{
+                        "number": 99,
+                        "state": "OPEN",
+                        "isCrossRepository": false,
+                        "statusCheckRollup": {"state": "SUCCESS", "commit": {"oid": sib_head}}
+                    }]
+                },
+                "facts1": {
+                    "nodes": [{
+                        "number": 99,
+                        "headRefOid": sib_head,
+                        "mergeable": "MERGEABLE",
+                        "isCrossRepository": false,
+                        "isDraft": false,
+                        "reviewDecision": null,
+                        "baseRef": {"name": "main", "compare": {"behindBy": 0}},
+                        "mergeQueueEntry": null,
+                        "autoMergeRequest": null,
+                        "timelineItems": {"nodes": []}
+                    }]
+                },
+                "sha0": {"oid": feat_head, "statusCheckRollup": {"state": "SUCCESS"}},
+                "sha1": {"oid": sib_head, "statusCheckRollup": {"state": "SUCCESS"}}
+            }
+        }
+    });
+    std::fs::write(&body_path, feat_pass_body.to_string()).unwrap();
+    let fresh_feat = env
+        .rimz()
+        .env("PATH", path_with_front(&shim_dir))
+        .args([
+            "worktree",
+            "status",
+            feat.to_str().unwrap(),
+            "--fresh",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        fresh_feat.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fresh_feat.stderr)
+    );
+    assert_eq!(call_count(), 1, "`--fresh` must invoke gh once");
+    let fresh_feat_json: Value = serde_json::from_slice(&fresh_feat.stdout).unwrap();
+    assert_eq!(fresh_feat_json["freshness"]["state"], "read");
+    assert_eq!(fresh_feat_json["freshness"]["last_failure"], Value::Null);
+    assert_eq!(fresh_feat_json["pr"]["number"], 42);
+    assert_eq!(fresh_feat_json["pr"]["state"], "open");
+    assert_eq!(fresh_feat_json["pr"]["base"], "main");
+    assert_eq!(fresh_feat_json["pr"]["head"], feat_head);
+    assert_eq!(fresh_feat_json["pr"]["review"], "approved");
+    assert_eq!(fresh_feat_json["ci"]["state"], "passing");
+    assert_eq!(fresh_feat_json["ci"]["sha"], feat_head);
+    assert_eq!(fresh_feat_json["ci"]["current"], true);
+
+    // Sibling `sib` stayed cached and readable without another forge call.
+    let sib_status = env
+        .rimz()
+        .env("PATH", path_with_front(&shim_dir))
+        .args(["worktree", "status", sib.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(sib_status.status.success());
+    let sib_json: Value = serde_json::from_slice(&sib_status.stdout).unwrap();
+    assert_eq!(sib_json["freshness"]["state"], "read", "{sib_json}");
+    assert_eq!(sib_json["pr"]["number"], 99);
+    assert_eq!(call_count(), 1);
+
+    // 3. `--fresh` on the main checkout inside TTL still probes (forced due), resolves trunk + head
+    // without `diff-stats.json`, and reports commit CI on `main`.
+    let main_pass_body = serde_json::json!({
+        "data": {
+            "repository": {
+                "open": {
+                    "nodes": [
+                        {"number": 42, "headRefName": "feat", "baseRefName": "main", "isCrossRepository": false},
+                        {"number": 99, "headRefName": "sib", "baseRefName": "main", "isCrossRepository": false}
+                    ]
+                },
+                "pr0": {
+                    "nodes": [{
+                        "number": 42,
+                        "state": "OPEN",
+                        "isCrossRepository": false,
+                        "statusCheckRollup": {"state": "SUCCESS", "commit": {"oid": feat_head}}
+                    }]
+                },
+                "facts0": {"nodes": []},
+                "pr1": {
+                    "nodes": [{
+                        "number": 99,
+                        "state": "OPEN",
+                        "isCrossRepository": false,
+                        "statusCheckRollup": {"state": "SUCCESS", "commit": {"oid": sib_head}}
+                    }]
+                },
+                "facts1": {"nodes": []},
+                "sha0": {"oid": main_head, "statusCheckRollup": {"state": "SUCCESS"}},
+                "sha1": {"oid": feat_head, "statusCheckRollup": {"state": "SUCCESS"}},
+                "sha2": {"oid": sib_head, "statusCheckRollup": {"state": "SUCCESS"}}
+            }
+        }
+    });
+    std::fs::write(&body_path, main_pass_body.to_string()).unwrap();
+    let fresh_main = env
+        .rimz()
+        .env("PATH", path_with_front(&shim_dir))
+        .args(["worktree", "status", "--fresh", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        fresh_main.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fresh_main.stderr)
+    );
+    assert_eq!(call_count(), 2, "`--fresh` inside TTL must still probe");
+    let fresh_main_json: Value = serde_json::from_slice(&fresh_main.stdout).unwrap();
+    assert_eq!(fresh_main_json["freshness"]["state"], "read");
+    assert_eq!(fresh_main_json["pr"], Value::Null);
+    assert_eq!(fresh_main_json["ci"]["state"], "passing");
+    assert_eq!(fresh_main_json["ci"]["sha"], main_head);
+    assert_eq!(fresh_main_json["ci"]["current"], true);
+
+    // 4. Auth failure (gh exit 4) during `--fresh` still prints the reading and exits 0 with
+    // `freshness.last_failure.reason == "auth"`.
+    std::fs::write(&exit_path, "4").unwrap();
+    std::fs::write(&body_path, "").unwrap();
+    let failed_probe = env
+        .rimz()
+        .env("PATH", path_with_front(&shim_dir))
+        .args([
+            "worktree",
+            "status",
+            feat.to_str().unwrap(),
+            "--fresh",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        failed_probe.status.success(),
+        "probe failure must still exit 0, stderr: {}",
+        String::from_utf8_lossy(&failed_probe.stderr)
+    );
+    assert_eq!(call_count(), 3);
+    let failed_json: Value = serde_json::from_slice(&failed_probe.stdout).unwrap();
+    assert_eq!(failed_json["freshness"]["state"], "read");
+    assert_eq!(failed_json["pr"]["number"], 42);
+    assert_eq!(failed_json["freshness"]["last_failure"]["reason"], "auth");
+
+    // 5. Unopenable `pr-state.lock` (directory at lock path -> EISDIR) fails naming the lock and
+    // retry, writes nothing, and never invokes gh.
+    let cache_before = std::fs::read(&pr_state_path).unwrap();
+    let lock_path = runtime.lock_path("pr-state.lock");
+    let _ = std::fs::remove_file(&lock_path);
+    std::fs::create_dir_all(&lock_path).unwrap();
+    let locked = env
+        .rimz()
+        .env("PATH", path_with_front(&shim_dir))
+        .args([
+            "worktree",
+            "status",
+            feat.to_str().unwrap(),
+            "--fresh",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let lock_stderr = String::from_utf8_lossy(&locked.stderr);
+    assert!(!locked.status.success(), "lock error must exit nonzero");
+    assert!(
+        lock_stderr.contains("pr-state.lock") && lock_stderr.contains("retry"),
+        "lock error must name the lock and retry, got: {lock_stderr}"
+    );
+    assert_eq!(call_count(), 3, "lock error must not invoke gh");
+    assert_eq!(
+        std::fs::read(&pr_state_path).unwrap(),
+        cache_before,
+        "lock error must not modify pr-state.json"
+    );
+}
+
 #[test]
 fn worktree_status_skips_index_rewrite_reads_same_named_tag_branch_and_mid_rebase_pr() {
     if git_missing() {

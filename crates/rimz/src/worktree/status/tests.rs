@@ -558,3 +558,155 @@ fn failed_probe_after_branch_switch_with_carried_branch_ci_is_unread() {
     assert_eq!(value["freshness"]["last_ok_at"], "2023-11-14T22:13:20Z");
     assert_eq!(value["freshness"]["last_failure"]["reason"], "auth");
 }
+
+#[test]
+fn checkout_status_projects_supplied_cache_ignoring_disk_file() {
+    let repo = tempfile::tempdir().unwrap();
+    for args in [
+        &["init", "-q", "-b", "feature"][..],
+        &["remote", "add", "origin", "https://github.com/org/repo.git"],
+        &[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "base",
+        ],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo.path())
+                .args(args)
+                .status()
+                .unwrap()
+                .success(),
+            "git {args:?}"
+        );
+    }
+    let canon = repo.path().canonicalize().unwrap();
+    let path_key = canon.to_string_lossy().into_owned();
+    let head = String::from_utf8(
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(&canon)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_owned();
+
+    let state_dir = tempfile::tempdir().unwrap();
+    let workspace = crate::ids::WorkspaceId::from_project_root(&canon);
+    let runtime = RuntimePaths::under(workspace, state_dir.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+
+    // Disk holds a different reading (PR #111, failing) — simulating a peer/host overwrite
+    // between `--fresh` returning and `checkout_status` running.
+    let disk_cache = PrStateCache {
+        states: BTreeMap::from([(
+            path_key.clone(),
+            PrLink {
+                open: None,
+                branch: Some("feature".to_owned()),
+                incarnation: None,
+                state: WorktreePrState::Open,
+                number: Some(111),
+                url: Some("https://github.com/org/repo/pull/111".to_owned()),
+                ci: Some(WorktreeCi::Failing),
+                ci_sha: Some(head.clone()),
+                merge_sha: None,
+                stack: Default::default(),
+            },
+        )]),
+        path_repos: BTreeMap::from([(path_key.clone(), GH_REPO.to_owned())]),
+        target_seen: BTreeMap::from([(
+            path_key.clone(),
+            TargetStamp {
+                branch: "feature".to_owned(),
+                incarnation: None,
+            },
+        )]),
+        repos: BTreeMap::from([(
+            GH_REPO.to_owned(),
+            RepoProbe {
+                refreshed_at_ms: 1_700_000_000_000,
+                ok: true,
+                consecutive_failures: 0,
+                last_ok_at_ms: Some(1_700_000_000_000),
+                failure_reason: None,
+            },
+        )]),
+        ..PrStateCache::default()
+    };
+    std::fs::write(
+        runtime.pr_state_path(),
+        serde_json::to_vec(&disk_cache).unwrap(),
+    )
+    .unwrap();
+
+    // Supplied snapshot holds PR #222, passing.
+    let supplied_cache = PrStateCache {
+        states: BTreeMap::from([(
+            path_key.clone(),
+            PrLink {
+                open: None,
+                branch: Some("feature".to_owned()),
+                incarnation: None,
+                state: WorktreePrState::Open,
+                number: Some(222),
+                url: Some("https://github.com/org/repo/pull/222".to_owned()),
+                ci: Some(WorktreeCi::Passing),
+                ci_sha: Some(head.clone()),
+                merge_sha: None,
+                stack: Default::default(),
+            },
+        )]),
+        path_repos: BTreeMap::from([(path_key.clone(), GH_REPO.to_owned())]),
+        target_seen: BTreeMap::from([(
+            path_key.clone(),
+            TargetStamp {
+                branch: "feature".to_owned(),
+                incarnation: None,
+            },
+        )]),
+        repos: BTreeMap::from([(
+            GH_REPO.to_owned(),
+            RepoProbe {
+                refreshed_at_ms: 1_700_000_060_000,
+                ok: true,
+                consecutive_failures: 0,
+                last_ok_at_ms: Some(1_700_000_060_000),
+                failure_reason: None,
+            },
+        )]),
+        ..PrStateCache::default()
+    };
+    let supplied = PrStateSnapshot(supplied_cache);
+
+    let from_supplied = checkout_status(&canon, Some(&runtime), Some(&supplied)).unwrap();
+    let val = serde_json::to_value(&from_supplied).unwrap();
+    assert_eq!(val["freshness"]["state"], "read");
+    assert_eq!(val["pr"]["number"], 222);
+    assert_eq!(val["ci"]["state"], "passing");
+    assert_eq!(val["freshness"]["read_at"], "2023-11-14T22:14:20Z");
+
+    // Also prove an evicted empty file on disk does not disturb a supplied snapshot.
+    std::fs::write(
+        runtime.pr_state_path(),
+        serde_json::to_vec(&PrStateCache::default()).unwrap(),
+    )
+    .unwrap();
+    let after_eviction = checkout_status(&canon, Some(&runtime), Some(&supplied)).unwrap();
+    assert_eq!(after_eviction, from_supplied);
+
+    // Without a supplied snapshot, `checkout_status` reads the disk file.
+    let from_disk = checkout_status(&canon, Some(&runtime), None).unwrap();
+    assert_eq!(from_disk.summary().unread, Some("not-probed"));
+}

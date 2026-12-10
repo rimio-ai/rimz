@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use crate::disk::paths::RuntimePaths;
 use crate::forge::pr_state::{
-    PrLink, PrQueueFact, PrReview, PrStateCache, ProbeFailureReason, RepoProbe,
+    PrLink, PrQueueFact, PrReview, PrStateCache, PrStateSnapshot, ProbeFailureReason, RepoProbe,
     SettledMergeability, TargetStamp, UNSUPPORTED_REPO_KEY, read_pr_state_cache,
 };
 use crate::forge::{ForgeCli, RemoteRepo};
@@ -205,10 +205,11 @@ const fn failure_reason_str(reason: ProbeFailureReason) -> &'static str {
 }
 
 /// Inspect a git checkout at `toplevel` (live git reads only, never forking a forge CLI and
-/// writing nothing) joined with `runtime`'s cached `pr-state.json` when a room exists.
+/// writing nothing) joined with `cached` when supplied, else `runtime`'s `pr-state.json`.
 pub fn checkout_status(
     toplevel: &Path,
     runtime: Option<&RuntimePaths>,
+    cached: Option<&PrStateSnapshot>,
 ) -> Result<CheckoutLaneStatus> {
     let path = toplevel
         .canonicalize()
@@ -230,7 +231,11 @@ pub fn checkout_status(
     let marker_created_at = marker.map(|marker| marker.created_at);
     let origin = git_optional_line(&path, &["remote", "get-url", "origin"], 2)?;
     let forge = resolve_forge(origin.as_deref());
-    let cache = runtime.map(|rt| read_pr_state_cache(&rt.pr_state_path()));
+    let disk_cache = cached
+        .is_none()
+        .then(|| runtime.map(|rt| read_pr_state_cache(&rt.pr_state_path())))
+        .flatten();
+    let cache = cached.map(|snapshot| &snapshot.0).or(disk_cache.as_ref());
     Ok(project_status(
         CheckoutInfo {
             path,
@@ -241,7 +246,7 @@ pub fn checkout_status(
         },
         marker_created_at,
         forge,
-        cache.as_ref(),
+        cache,
     ))
 }
 
