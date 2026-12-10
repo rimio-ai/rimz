@@ -202,7 +202,11 @@ fn scenario_presets_and_default_group_draw_the_root_pod() {
             | Preset::Reach => Some("main"),
             Preset::Clocks | Preset::ClocksDone => Some("sidebar-clocks"),
             Preset::Economy => Some("provider-store"),
-            Preset::Empty | Preset::Focus | Preset::Workflow | Preset::Redeem => None,
+            Preset::Empty
+            | Preset::Dashboard
+            | Preset::Focus
+            | Preset::Workflow
+            | Preset::Redeem => None,
         };
         match expected_branch {
             Some(branch) => {
@@ -287,6 +291,7 @@ fn model_folds_verbs_children_countdown_and_real_attention_scoring() {
 fn presets_supply_handles_for_later_beats_and_settings_fold() {
     for preset in [
         "empty",
+        "dashboard",
         "fleet",
         "provider",
         "cockpit",
@@ -299,7 +304,7 @@ fn presets_supply_handles_for_later_beats_and_settings_fold() {
         let scenario = parse(&format!("preset {preset}"));
         let snapshot = scenario.at(Duration::ZERO);
         assert_eq!(snapshot.now.to_string(), "2026-06-09T12:00:00Z");
-        if preset != "empty" {
+        if !matches!(preset, "empty" | "dashboard") {
             assert!(snapshot.rows().count() > 0, "{preset}");
         }
     }
@@ -334,6 +339,57 @@ fn presets_supply_handles_for_later_beats_and_settings_fold() {
             .as_deref(),
         Some("Ready?")
     );
+}
+
+#[test]
+fn dashboard_preset_supplies_default_config_provider_panels_without_agents() {
+    let scenario = parse("preset dashboard");
+    let snapshot = scenario.at(Duration::ZERO);
+    assert_eq!(snapshot.rows().count(), 0);
+    assert!(snapshot.worktree_groups.is_empty());
+    assert_eq!(
+        snapshot.theme.display.provider_tabs,
+        crate::config::ProviderTabsMode::Auto
+    );
+    let kinds: Vec<&str> = snapshot
+        .providers
+        .iter()
+        .map(|panel| panel.kind.as_str())
+        .collect();
+    assert_eq!(kinds, ["claude", "codex"]);
+    for panel in &snapshot.providers {
+        assert!(panel.metered, "{} must be metered", panel.kind);
+        assert_eq!(
+            panel.remote_control,
+            crate::store::snapshot::RemoteControlBadge::Hidden,
+            "{} remote control is off by default",
+            panel.kind
+        );
+        assert!(
+            panel.windows.len() >= 2,
+            "{} must have subscription windows: {:?}",
+            panel.kind,
+            panel.windows
+        );
+        assert!(
+            panel
+                .windows
+                .iter()
+                .all(|w| w.used_percentage.is_some() && w.resets_at.is_some()),
+            "{} windows must carry usage and reset timestamps: {:?}",
+            panel.kind,
+            panel.windows
+        );
+        assert!(panel.spending.is_some(), "{} must have spend", panel.kind);
+    }
+    assert!(snapshot.value_tally.is_some());
+    assert!(snapshot.workspace_value_tally.is_some());
+    assert!(snapshot.today_spend_live_usd.is_some());
+
+    let with_agent = parse("preset dashboard\nagent @a claude\n0s @a done \"ready\"");
+    let composed = with_agent.at(Duration::ZERO);
+    assert_eq!(composed.rows().count(), 1);
+    assert_eq!(composed.providers.len(), 2);
 }
 
 #[test]

@@ -2,20 +2,30 @@
 # The final frame restores the opening roster; completed children leave before wrap.
 # The selected coder and its read receipt remain until the fresh runtime at wrap.
 scenario pilot length 25s pets off
+preset dashboard
 agent @planner claude
 agent @coder codex
 0s @planner done "plan approved"
+0s @planner set context 28%
+0s @planner set cost $1.45
 0s @coder idle
+1s @coder set context 18%
+1s @coder set cost $0.42
 1s @coder runs "implement the sidebar story"
 3s @coder spawns @otter codex "check the model"
 4s @coder spawns @fox claude "review the renderer"
 5s ui expand @coder # show the nested reviewers
 6s @fox done "renderer reviewed"
+7s @coder set context 42%
+7s @coder set cost $1.18
 7s @coder waits 5s "child reviews"
 10s @otter done "model checked"
 12s ui select @planner # hold the current layout
+12.5s @coder set context 54%
 12.5s @coder asks "Ship the sidebar story?" # ask during the layout freeze
 17.5s ui expand @coder
+19s @coder set context 62%
+19s @coder set cost $2.15
 19s @coder answered
 21s @coder done "sidebar story shipped"
 23s @otter leaves
