@@ -474,13 +474,15 @@ fn provider_homes_reject_process_env_reads_and_allow_ambient_snapshot_and_tests(
     let caller = agents.join("caller.rs");
     let ambient = agents.join("login.rs");
     let tests = agents.join("tests.rs");
-    let home_read = "let home = std::env::var_os(\"QWEN_HOME\");\n";
-    let snapshot = "let env = std::env::vars_os().collect();\n";
+    let home_read = "let home = crate::utils::env::var_os(\"QWEN_HOME\");\n";
+    let snapshot = "let env = crate::utils::env::snapshot();\n";
     for source in [
         home_read,
         "let home = std::env::var_os(\"GROK_HOME\");\n",
-        "let auth = std::env::var(\"GROK_AUTH_PATH\");\n",
+        "let auth = crate::utils::env::var(\"GROK_AUTH_PATH\");\n",
+        "let env = std::env::vars_os().collect();\n",
         snapshot,
+        "let env = crate::utils::env::frame_env();\n",
     ] {
         std::fs::write(&caller, source).unwrap();
         assert!(
@@ -494,6 +496,144 @@ fn provider_homes_reject_process_env_reads_and_allow_ambient_snapshot_and_tests(
     std::fs::write(&ambient, snapshot).unwrap();
     std::fs::write(&tests, format!("{home_read}{snapshot}")).unwrap();
     ensure_provider_homes_resolve_from_login_env(&root, &[ambient, tests]).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn library_env_accessor_rejects_direct_std_env_and_implicit_dependencies() {
+    let root = temp_repo_root("env-accessor-reject");
+    let lib = root.join("crates/rimz/src/sample.rs");
+    std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+    for bad in [
+        "fn f() { let _ = std::env::var(\"FOO\"); }\n",
+        "fn f() { let _ = ::std::env::var_os(\"FOO\"); }\n",
+        "fn f() { let _ = std::env::vars(); }\n",
+        "fn f() { let _ = std::env::vars_os(); }\n",
+        "fn f() { let _ = std::env::current_dir(); }\n",
+        "fn f() { let _ = std::env::temp_dir(); }\n",
+        "fn f() { let _ = std::env::current_exe(); }\n",
+        "fn f() { let _ = std::env::args(); }\n",
+        "fn f() { let _ = std::env::args_os(); }\n",
+        "fn f() { let _ = std::env::set_current_dir(\"/\"); }\n",
+        "use std::env;\nfn f() {}\n",
+        "use std::env as e;\nfn f() {}\n",
+        "use std::{env, io};\nfn f() {}\n",
+        "use std::env::var;\nfn f() {}\n",
+        "fn f() { let _ = format!(\"{:?}\", std::env::var(\"FOO\")); }\n",
+        "fn f() { let _ = which::which(\"git\"); }\n",
+        "fn f() { let _ = which::which_all(\"git\"); }\n",
+        "fn f() { let _ = which::which_in(\"git\", Some(\"/bin\"), \".\"); }\n",
+        "fn f() { let _ = which::WhichConfig::new(); }\n",
+        "use which::which;\nfn f() {}\n",
+        "fn f(p: &std::path::Path) { let _ = std::path::absolute(p); }\n",
+        "use std::path::absolute;\nfn f() {}\n",
+        "fn f() { let _ = tempfile::tempdir(); }\n",
+        "fn f() { let _ = tempfile::TempDir::new(); }\n",
+        "fn f() { let _ = tempfile::NamedTempFile::new(); }\n",
+        "fn f() { let _ = dirs::home_dir(); }\n",
+        "fn f() { let _ = home::home_dir(); }\n",
+        "fn f() { let _ = crate::utils::env::process::var(\"FOO\"); }\n",
+        "use crate::utils::env::process as p;\nfn f() {}\n",
+        "fn f() { let _ = format!(\"{:?}\", crate::utils::env::process::args()); }\n",
+    ] {
+        std::fs::write(&lib, bad).unwrap();
+        let err = ensure_library_uses_env_accessor(&root, std::slice::from_ref(&lib))
+            .expect_err(&format!("expected rejection for:\n{bad}"));
+        assert!(
+            err.to_string().contains("sample.rs:"),
+            "unexpected error for {bad}: {err}"
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn library_env_accessor_allows_exempt_paths_tests_and_admitted_process_callers() {
+    let root = temp_repo_root("env-accessor-allow");
+    let src = root.join("crates/rimz/src");
+    let direct = "fn f() { let _ = std::env::var(\"FOO\"); let _ = tempfile::tempdir(); }\n";
+    let exempt_paths = [
+        src.join("utils/env.rs"),
+        src.join("cli/hooks.rs"),
+        src.join("main.rs"),
+        src.join("bin/extra.rs"),
+        src.join("foo/tests.rs"),
+        src.join("foo/bar_tests.rs"),
+        src.join("foo/tests/case.rs"),
+    ];
+    for path in &exempt_paths {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, direct).unwrap();
+    }
+
+    let mod_parent = src.join("foo/mod.rs");
+    let cfg_test_mod = src.join("foo/helper.rs");
+    std::fs::write(&mod_parent, "#[cfg(test)]\nmod helper;\n").unwrap();
+    std::fs::write(&cfg_test_mod, direct).unwrap();
+
+    let inline_ok = src.join("clean.rs");
+    std::fs::write(
+        &inline_ok,
+        r#"
+struct S {
+    #[cfg(test)]
+    _dir: Option<tempfile::TempDir>,
+}
+
+fn ok(err: which::Error) -> String {
+    let _ = err;
+    let _ = crate::utils::env::var("FOO");
+    #[cfg(test)]
+    {
+        let _ = std::env::var("UNIT_ONLY");
+    }
+    // std::env::var("COMMENT")
+    "std::env::var which::which tempfile::tempdir".to_owned()
+}
+
+#[cfg(test)]
+fn helper() {
+    let _ = std::env::current_dir();
+    let _ = tempfile::tempdir();
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    fn u() {
+        let _ = tempfile::tempdir();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::env;
+    fn t() {
+        let _ = env::var("FOO");
+        let _ = which::which("git");
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let admitted = src.join("build_id.rs");
+    std::fs::write(
+        &admitted,
+        "fn exe() { let _ = crate::utils::env::process::current_exe(); }\n",
+    )
+    .unwrap();
+
+    let mut files = exempt_paths.to_vec();
+    files.extend([mod_parent, cfg_test_mod, inline_ok, admitted.clone()]);
+    ensure_library_uses_env_accessor(&root, &files).unwrap();
+
+    std::fs::write(&admitted, "fn exe() { let _ = std::env::current_exe(); }\n").unwrap();
+    assert!(
+        ensure_library_uses_env_accessor(&root, std::slice::from_ref(&admitted))
+            .unwrap_err()
+            .to_string()
+            .contains("build_id.rs:")
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
 
