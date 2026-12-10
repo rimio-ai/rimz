@@ -81,8 +81,16 @@ fn process_in_child(
     Ok(HookReply::Json(serde_json::from_slice(&output.stdout)?))
 }
 
-/// The frame as its apply child runs it: sandbox paths mapped to the host, and a removed cwd
-/// replaced by the project root.
+const PAYLOAD_PATH_KEYS: [&str; 7] = [
+    "cwd",
+    "worktree_path",
+    "transcript_path",
+    "agent_transcript_path",
+    "transcriptPath",
+    "workspace_paths",
+    "workspacePaths",
+];
+
 fn child_frame(store: &Store, frame: &HookIngress) -> Result<HookIngress> {
     let mut frame = frame.clone();
     map_sandbox_paths(store, &mut frame)?;
@@ -97,7 +105,45 @@ fn child_frame(store: &Store, frame: &HookIngress) -> Result<HookIngress> {
                 .context("hook apply requires a project root for a removed cwd")?,
         );
     }
+    absolutize_payload_paths(&mut frame);
     Ok(frame)
+}
+
+fn absolutize_payload_paths(frame: &mut HookIngress) {
+    if !frame.cwd.is_absolute() || frame.payload.trim().is_empty() {
+        return;
+    }
+    let Ok(mut payload) = serde_json::from_str::<Value>(&frame.payload) else {
+        return;
+    };
+    let Some(fields) = payload.as_object_mut() else {
+        return;
+    };
+    let mut changed = false;
+    for key in PAYLOAD_PATH_KEYS {
+        let Some(value) = fields.get_mut(key) else {
+            continue;
+        };
+        let values = match value {
+            Value::Array(values) => values.as_mut_slice(),
+            value => std::slice::from_mut(value),
+        };
+        for value in values {
+            let Some(raw) = value.as_str() else {
+                continue;
+            };
+            if raw.trim().is_empty() || Path::new(raw).is_absolute() {
+                continue;
+            }
+            let joined = frame.cwd.join(raw);
+            let resolved = crate::utils::env::absolute_path(&joined).unwrap_or(joined);
+            *value = Value::String(resolved.display().to_string());
+            changed = true;
+        }
+    }
+    if changed && let Ok(serialized) = serde_json::to_string(&payload) {
+        frame.payload = serialized;
+    }
 }
 
 /// `hooks apply` under exactly the captured environment and cwd of `frame`, logging to the
@@ -555,15 +601,7 @@ fn map_sandbox_paths(store: &Store, frame: &mut HookIngress) -> Result<()> {
         serde_json::from_str(&frame.payload)?
     };
     if let Some(fields) = payload.as_object_mut() {
-        for key in [
-            "cwd",
-            "worktree_path",
-            "transcript_path",
-            "agent_transcript_path",
-            "transcriptPath",
-            "workspace_paths",
-            "workspacePaths",
-        ] {
+        for key in PAYLOAD_PATH_KEYS {
             if let Some(value) = fields.get_mut(key) {
                 let values = match value {
                     Value::Array(values) => values.as_mut_slice(),

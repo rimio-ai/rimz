@@ -5995,3 +5995,145 @@ fn stream_reply_writer_and_reader_round_trip() {
         super::Exchange::Garbled
     );
 }
+
+#[test]
+fn child_frame_absolutizes_relative_payload_paths_and_preserves_absolute_and_empty() {
+    let (_dir, store) = hooks_test_store();
+    let frame_cwd = store.paths().root.join("repo");
+    std::fs::create_dir_all(&frame_cwd).unwrap();
+
+    let frame = crate::store::ingress::HookIngress {
+        soft_compact_claim: None,
+        boot_id: None,
+        schema_version: "1".into(),
+        event_id: crate::EventId::new(),
+        ts: jiff::Timestamp::now(),
+        source: crate::ids::AgentKind::new_unchecked("claude"),
+        event: Some("SessionStart".into()),
+        payload: serde_json::json!({
+            "cwd": ".",
+            "worktree_path": "sub/tree",
+            "transcript_path": "./logs/t.jsonl",
+            "agent_transcript_path": "",
+            "transcriptPath": "/already/abs/t.jsonl",
+            "workspace_paths": ["pkg/a", "/abs/b", "  "],
+            "workspacePaths": ["./pkg/c"],
+            "prompt": "relative/not-a-path-key",
+        })
+        .to_string(),
+        cwd: frame_cwd.clone(),
+        hook_pid: std::process::id(),
+        env: std::collections::BTreeMap::new(),
+    };
+
+    let mapped = super::child_frame(&store, &frame).unwrap();
+    let payload: serde_json::Value = serde_json::from_str(&mapped.payload).unwrap();
+    assert_eq!(payload["cwd"], frame_cwd.display().to_string());
+    assert_eq!(
+        payload["worktree_path"],
+        frame_cwd.join("sub/tree").display().to_string()
+    );
+    assert_eq!(
+        payload["transcript_path"],
+        frame_cwd.join("logs/t.jsonl").display().to_string()
+    );
+    assert_eq!(payload["agent_transcript_path"], "");
+    assert_eq!(payload["transcriptPath"], "/already/abs/t.jsonl");
+    assert_eq!(
+        payload["workspace_paths"],
+        serde_json::json!([
+            frame_cwd.join("pkg/a").display().to_string(),
+            "/abs/b",
+            "  "
+        ])
+    );
+    assert_eq!(
+        payload["workspacePaths"],
+        serde_json::json!([frame_cwd.join("pkg/c").display().to_string()])
+    );
+    assert_eq!(payload["prompt"], "relative/not-a-path-key");
+
+    let mut abs_frame = frame;
+    abs_frame.payload = serde_json::json!({
+        "cwd": "/already/cwd",
+        "transcript_path": "/already/t.jsonl",
+    })
+    .to_string();
+    let mapped_abs = super::child_frame(&store, &abs_frame).unwrap();
+    assert_eq!(mapped_abs.payload, abs_frame.payload);
+}
+
+#[test]
+fn child_frame_absolutizes_relative_payload_paths_against_fallback_and_mapped_sandbox_cwd() {
+    let (_dir, store) = hooks_test_store();
+    let project_root = store.paths().root.join("project-root");
+    std::fs::create_dir_all(&project_root).unwrap();
+
+    let removed_frame = crate::store::ingress::HookIngress {
+        soft_compact_claim: None,
+        boot_id: None,
+        schema_version: "1".into(),
+        event_id: crate::EventId::new(),
+        ts: jiff::Timestamp::now(),
+        source: crate::ids::AgentKind::new_unchecked("claude"),
+        event: Some("Stop".into()),
+        payload: serde_json::json!({"transcript_path": "logs/t.jsonl"}).to_string(),
+        cwd: store.paths().root.join("deleted-worktree"),
+        hook_pid: std::process::id(),
+        env: std::collections::BTreeMap::from([(
+            crate::workspace::ENV_PROJECT_ROOT.to_owned(),
+            project_root.display().to_string(),
+        )]),
+    };
+    let mapped_removed = super::child_frame(&store, &removed_frame).unwrap();
+    assert_eq!(mapped_removed.cwd, project_root);
+    let payload: serde_json::Value = serde_json::from_str(&mapped_removed.payload).unwrap();
+    assert_eq!(
+        payload["transcript_path"],
+        project_root.join("logs/t.jsonl").display().to_string()
+    );
+
+    let unit = store.paths().temp_unit_dir(Some("scout"));
+    let host_work = unit.join("work");
+    std::fs::create_dir_all(&host_work).unwrap();
+    let sandbox_frame = crate::store::ingress::HookIngress {
+        soft_compact_claim: None,
+        boot_id: None,
+        schema_version: "1".into(),
+        event_id: crate::EventId::new(),
+        ts: jiff::Timestamp::now(),
+        source: crate::ids::AgentKind::new_unchecked("claude"),
+        event: Some("Stop".into()),
+        payload: serde_json::json!({
+            "cwd": "nested",
+            "transcript_path": "tail.jsonl",
+            "agent_transcript_path": "/var/tmp/other.jsonl",
+        })
+        .to_string(),
+        cwd: std::path::PathBuf::from("/tmp/work"),
+        hook_pid: std::process::id(),
+        env: std::collections::BTreeMap::from([
+            ("RIMZ_ISOLATION".to_owned(), "scoped".to_owned()),
+            ("RIMZ_AGENT_NAME".to_owned(), "scout".to_owned()),
+            (
+                crate::config::Isolation::SCOPED_HOST_PATHS_ENV.to_owned(),
+                "[]".to_owned(),
+            ),
+        ]),
+    };
+    let mapped_sandbox = super::child_frame(&store, &sandbox_frame).unwrap();
+    assert_eq!(mapped_sandbox.cwd, host_work);
+    let payload: serde_json::Value = serde_json::from_str(&mapped_sandbox.payload).unwrap();
+    assert_eq!(
+        payload["cwd"],
+        host_work.join("nested").display().to_string()
+    );
+    assert_eq!(
+        payload["transcript_path"],
+        host_work.join("tail.jsonl").display().to_string()
+    );
+    assert_eq!(
+        payload["agent_transcript_path"],
+        unit.join("other.jsonl").display().to_string()
+    );
+}
