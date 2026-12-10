@@ -8,9 +8,9 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::num::NonZeroU16;
-use std::os::unix::net::UnixDatagram;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -42,6 +42,8 @@ const PUBLISH_NUDGE_AFTER: Duration = Duration::from_secs(2);
 const CPR_QUERY: &[u8] = b"\x1b[6n";
 const CPR_REPLY: &[u8] = b"\x1b[1;1R";
 const ALT_SCREEN_SEQ: &[u8] = b"\x1b[?1049h";
+const READY_GO: &[u8; 1] = b"1";
+const SIDEBAR_CHROME_TITLE: &str = "rimz-sidebar";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -193,10 +195,56 @@ pub(crate) fn run_pty_exec_mode(args: &[String]) -> Result<bool> {
     rustix::process::setsid().context("creating PTY session for palette-latency")?;
     rustix::process::ioctl_tiocsctty(std::io::stdin())
         .context("attaching PTY slave as controlling terminal")?;
-    let sock = UnixDatagram::unbound().context("creating ready datagram socket")?;
-    let _ = sock.send_to(b"1", ready_sock);
+    wait_for_parent_release(Path::new(ready_sock))?;
     let err = Command::new(program).args(program_args).exec();
     Err(err).with_context(|| format!("exec `{program}`"))
+}
+
+/// Connects to the parent's ready listener and waits for the release byte after the parent stamps
+/// `t0`, so a late-scheduled parent cannot shorten the measurement by stamping after `exec()`.
+fn wait_for_parent_release(ready_sock: &Path) -> Result<()> {
+    let mut stream = UnixStream::connect(ready_sock)
+        .with_context(|| format!("connecting to ready socket {}", ready_sock.display()))?;
+    let mut go = [0u8; 1];
+    stream
+        .read_exact(&mut go)
+        .context("waiting for parent release byte")?;
+    Ok(())
+}
+
+/// Waits for the child to connect on `listener`, stamps `t0`, then sends the release byte so
+/// `exec()` starts strictly at or after `t0`.
+fn release_ready_child(
+    listener: &UnixListener,
+    mut child_exited: impl FnMut() -> Result<Option<ExitStatus>>,
+    timeout: Duration,
+) -> Result<Instant> {
+    listener
+        .set_nonblocking(true)
+        .context("marking ready listener nonblocking")?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let t0 = Instant::now();
+                stream
+                    .write_all(READY_GO)
+                    .context("writing child release byte")?;
+                return Ok(t0);
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                if let Some(status) = child_exited()? {
+                    bail!("helper exited ({status:?}) before signalling ready");
+                }
+                if Instant::now() >= deadline {
+                    bail!("timed out waiting for helper ready handshake");
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(err) => return Err(err).context("accepting child ready connection"),
+        }
+    }
 }
 
 pub(crate) fn run(root: &Path, args: &[String]) -> Result<()> {
@@ -726,7 +774,7 @@ fn wait_for_published_cards(
         thread::sleep(Duration::from_millis(50));
     }
     bail!(
-        "probe room published {last_count} panes after {}s (expected at least {expected_cards})",
+        "probe room published {last_count} work panes after {}s (expected at least {expected_cards})",
         PUBLISH_TIMEOUT.as_secs()
     );
 }
@@ -744,12 +792,47 @@ fn published_pane_count(ws_root: &Path) -> Option<usize> {
         if let Some(tabs) = value.get("tabs").and_then(serde_json::Value::as_array) {
             let panes: usize = tabs
                 .iter()
-                .filter_map(|tab| tab.get("panes")?.as_array().map(Vec::len))
+                .filter_map(|tab| tab.get("panes")?.as_array())
+                .map(|panes| panes.iter().filter(|pane| !is_sidebar_pane(pane)).count())
                 .sum();
             return Some(panes);
         }
     }
     None
+}
+
+fn is_sidebar_pane(pane: &serde_json::Value) -> bool {
+    if pane
+        .get("title")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|title| title.trim() == SIDEBAR_CHROME_TITLE)
+    {
+        return true;
+    }
+    let Some(current) = pane.get("current") else {
+        return false;
+    };
+    if current
+        .get("command")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|cmd| {
+            let first = cmd.split_whitespace().next().unwrap_or_default();
+            let base = Path::new(first)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(first);
+            base == SIDEBAR_CHROME_TITLE
+        })
+    {
+        return true;
+    }
+    current
+        .get("spawn_command")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|spawn| {
+            spawn.contains(SIDEBAR_CHROME_TITLE)
+                || (spawn.contains("sidebar") && spawn.contains("serve"))
+        })
 }
 
 fn count_loaded_profiles(bin: &Path, repo: &Path, env: &BTreeMap<String, String>) -> Option<usize> {
@@ -793,11 +876,8 @@ fn time_one_run(
 
     let ready_sock_path = sandbox_root.join("pty-ready.sock");
     let _ = std::fs::remove_file(&ready_sock_path);
-    let ready_sock = UnixDatagram::bind(&ready_sock_path)
+    let ready_listener = UnixListener::bind(&ready_sock_path)
         .with_context(|| format!("binding {}", ready_sock_path.display()))?;
-    ready_sock
-        .set_read_timeout(Some(EXIT_TIMEOUT))
-        .context("setting ready socket timeout")?;
 
     let (tx, rx) = mpsc::channel::<(Instant, Vec<u8>)>();
     let reader_thread = thread::spawn(move || {
@@ -836,13 +916,27 @@ fn time_one_run(
     // Close the parent's copies of the PTY slave fds immediately so master reads hit EOF/EIO as
     // soon as the child exits instead of hanging `reader_thread.join()`.
     drop(command);
-    // Wait for the child's ready datagram right before execve() so t0 measures rimz itself,
-    // without counting the helper re-entry.
-    let mut ready_byte = [0u8; 1];
-    let _ = ready_sock.recv(&mut ready_byte);
-    let t0 = Instant::now();
-    drop(ready_sock);
+    // Accept the helper's ready connection, stamp t0, then release it to call execve() so a
+    // late-scheduled parent cannot shorten the measurement by stamping after exec begins.
+    let ready_result = release_ready_child(&ready_listener, || Ok(child.try_wait()?), EXIT_TIMEOUT);
+    drop(ready_listener);
     let _ = std::fs::remove_file(&ready_sock_path);
+    let t0 = match ready_result {
+        Ok(t0) => t0,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = wait_child_bounded(&mut child);
+            drop(writer);
+            let _ = reader_thread.join();
+            return Err(error).with_context(|| {
+                format!(
+                    "{} mode={} run {run_number} failed ready handshake",
+                    bin.display(),
+                    mode.as_str()
+                )
+            });
+        }
+    };
 
     let mut parser = vt100::Parser::new(rows, cols, 0);
     let mut cpr_tail = Vec::new();
@@ -1305,5 +1399,83 @@ mod tests {
         assert!(first.contains("description:"));
         assert!(first.contains("tools: []"));
         assert!(dir.path().join("skills/probe-skill-01/SKILL.md").is_file());
+    }
+
+    #[test]
+    fn ready_handshake_holds_child_until_after_parent_stamps_t0() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock_path = dir.path().join("ready.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+
+        let child_sock = sock_path.clone();
+        let child = thread::spawn(move || {
+            wait_for_parent_release(&child_sock).unwrap();
+            Instant::now()
+        });
+
+        // Simulate a late-scheduled parent: child connects while parent is delayed, and must stay
+        // blocked until the parent stamps t0 and sends the release byte.
+        thread::sleep(Duration::from_millis(30));
+        let t0 = release_ready_child(&listener, || Ok(None), Duration::from_secs(2)).unwrap();
+        let released_at = child.join().unwrap();
+        assert!(
+            released_at >= t0,
+            "child proceeded {:?} before parent stamped t0",
+            t0.saturating_duration_since(released_at)
+        );
+    }
+
+    #[test]
+    fn published_pane_count_skips_sidebar_panes() {
+        let dir = tempfile::tempdir().unwrap();
+        let lanes = dir.path().join("ws-1/lanes");
+        std::fs::create_dir_all(&lanes).unwrap();
+        let snapshot = serde_json::json!({
+            "tabs": [
+                {
+                    "panes": [
+                        {
+                            "pane_id": "%0",
+                            "title": "rimz-sidebar",
+                            "current": { "command": "rimz-sidebar" }
+                        },
+                        {
+                            "pane_id": "%1",
+                            "title": "work-1",
+                            "current": { "command": "sh" }
+                        }
+                    ]
+                },
+                {
+                    "panes": [
+                        {
+                            "pane_id": "%2",
+                            "title": "rimz",
+                            "current": {
+                                "command": "rimz",
+                                "spawn_command": "/usr/local/bin/rimz sidebar serve --session s"
+                            }
+                        },
+                        {
+                            "pane_id": "%3",
+                            "title": "rimz-sidebar",
+                            "current": { "command": "/usr/local/bin/rimz" }
+                        },
+                        {
+                            "pane_id": "%4",
+                            "title": "work-2",
+                            "current": { "command": "/bin/sh" }
+                        }
+                    ]
+                }
+            ]
+        });
+        std::fs::write(
+            lanes.join("snapshot.json"),
+            serde_json::to_vec(&snapshot).unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(published_pane_count(dir.path()), Some(2));
     }
 }
