@@ -123,6 +123,7 @@ pub fn play(files: &[PathBuf], options: PlayOptions) -> Result<()> {
             )?;
             column.run_until(scenario, at, None)?;
             column.warn_pet(scenario)?;
+            column.warn_cell_art(scenario)?;
             let frame = column.capture()?;
             if options.ansi {
                 frame.write_ansi(
@@ -149,6 +150,7 @@ pub fn play(files: &[PathBuf], options: PlayOptions) -> Result<()> {
                 surface.clone(),
             )?;
             column.warn_pet(scenario)?;
+            column.warn_cell_art(scenario)?;
             column.run_until(
                 scenario,
                 scenario.length.saturating_sub(Duration::from_millis(1)),
@@ -195,6 +197,27 @@ struct Column {
     pending_ui: Vec<usize>,
     surface: Surface,
     pet_ready: bool,
+}
+
+/// Why a headless `--pixel auto` frame falls back to cell art: the pixel tier
+/// draws only truecolor tones, and never under `NO_COLOR`.
+fn cell_art_reason(
+    no_color: bool,
+    mode: crate::config::ThemeMode,
+    truecolor: bool,
+) -> Option<&'static str> {
+    if no_color {
+        return Some("NO_COLOR is set");
+    }
+    match mode.depth(truecolor) {
+        crate::config::ColorDepth::Truecolor => None,
+        crate::config::ColorDepth::Indexed if mode == crate::config::ThemeMode::Indexed => {
+            Some("the theme mode is 256")
+        }
+        crate::config::ColorDepth::Indexed => {
+            Some("the environment reports no truecolor; set COLORTERM=truecolor")
+        }
+    }
 }
 
 /// Rendering target for a scenario playback column.
@@ -250,6 +273,18 @@ impl Column {
                 "pet {} unavailable; playing without its body",
                 scenario.at(Duration::ZERO).theme.pets.pet
             )?;
+        }
+        Ok(())
+    }
+
+    fn warn_cell_art(&self, scenario: &Scenario) -> Result<()> {
+        if !matches!(self.surface, Surface::Pixel) {
+            return Ok(());
+        }
+        let mode = scenario.at(Duration::ZERO).theme.effective_theme_mode();
+        if let Some(reason) = cell_art_reason(crate::tui::no_color(), mode, crate::tui::truecolor())
+        {
+            writeln!(io::stderr(), "--pixel auto draws cell art: {reason}")?;
         }
         Ok(())
     }
