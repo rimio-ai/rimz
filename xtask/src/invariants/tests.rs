@@ -1228,15 +1228,16 @@ fn hardcoded_palette_colors_are_rejected() {
 
 #[test]
 fn ui_color_exemptions_cover_the_carrier_edge_and_tests() {
-    // The render-side theme module mints ratatui carriers; ansi.rs quantizes them.
+    // The render-side theme module mints ratatui carriers.
     assert!(ui_color_exempt(Path::new("theme.rs")));
     assert!(ui_color_exempt(Path::new("theme/component.rs")));
-    assert!(ui_color_exempt(Path::new("ansi.rs")));
     // Tests assert carrier→slot mappings, inline or in a tests tree.
     assert!(ui_color_exempt(Path::new("labels/tests/meters.rs")));
     assert!(ui_color_exempt(Path::new("tests/process.rs")));
-    // Ordinary render code must name intent. Scheme parsing and OKLab math live
-    // in the shared theme core, so those names carry no exemption here.
+    // Ordinary render code must name intent. Scheme parsing, OKLab math, and
+    // the shared ANSI serializer live outside the scanned render roots, so
+    // those names carry no exemption here.
+    assert!(!ui_color_exempt(Path::new("ansi.rs")));
     assert!(!ui_color_exempt(Path::new("scheme.rs")));
     assert!(!ui_color_exempt(Path::new("oklab.rs")));
     assert!(!ui_color_exempt(Path::new("compose.rs")));

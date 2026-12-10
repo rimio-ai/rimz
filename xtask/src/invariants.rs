@@ -1533,10 +1533,9 @@ fn path_has_tests_component(path: &Path) -> bool {
 /// write is the `Color::Reset` sentinel: the 16 named ANSI variants are intent,
 /// and `Color::Indexed`/`Color::Rgb` constructors are already-resolved emit
 /// values the theme pipeline mints, never hand-picked in render. The render-side
-/// theme module (which resolves `Tone` into ratatui carriers) and the ANSI depth
-/// quantizer are exempt, as are test modules — tests legitimately assert
-/// carrier→slot mappings. See docs/internals/theme.md and
-/// docs/contributing/rust-conventions.md.
+/// theme module (which resolves `Tone` into ratatui carriers) is exempt, as are
+/// test modules — tests legitimately assert carrier→slot mappings. See
+/// docs/internals/theme.md and docs/contributing/rust-conventions.md.
 fn ensure_no_hardcoded_ui_colors(root: &Path, files: &[PathBuf]) -> Result<()> {
     let render_roots = [
         root.join("crates/rimz/src/sidebar_pane/render"),
@@ -1583,12 +1582,11 @@ fn ensure_no_hardcoded_ui_colors(root: &Path, files: &[PathBuf]) -> Result<()> {
 
 /// Render files that connect the color pipeline to the screen: the render-side
 /// theme module and its component tokens, which turn a `Tone` into a ratatui
-/// carrier, and `ansi.rs`, which quantizes that carrier down to an indexed
-/// terminal. Test modules are exempt too. Scheme parsing and the OKLab math live
-/// in the shared theme core, outside this scan entirely.
+/// carrier. Test modules are exempt too. Scheme parsing, OKLab math, and the
+/// shared ANSI serializer live outside this scan entirely.
 fn ui_color_exempt(relative: &Path) -> bool {
     let file = relative.file_name().and_then(OsStr::to_str);
-    matches!(file, Some("theme.rs" | "ansi.rs"))
+    file == Some("theme.rs")
         || relative
             .components()
             .any(|component| component.as_os_str() == OsStr::new("theme"))
