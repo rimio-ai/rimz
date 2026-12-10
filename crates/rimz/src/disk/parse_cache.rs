@@ -1,29 +1,3 @@
-//! Stat-gated parsed file caches. [`ParseCache`] retains a single successful
-//! parse, while [`KeyedParseCache`] retains up to 1,024 paths, including missing
-//! and malformed files. Both share parsed values through `Arc`.
-//! [`FileStamp`] and [`StampedPath`] expose the same cheap identity outside a
-//! parse cache, extended with the device/inode pair on Unix so atomic
-//! replacements remain distinguishable at equal byte length and timestamp.
-//!
-//! The keyed cache uses the full [`FileStamp`] on every read, distinguishing
-//! atomic replacements by inode and appended history by length. Other I/O errors
-//! are never cached. The single-slot cache also supports `(mtime, len)` keys.
-//! That identity is deliberately not airtight: two in-place rewrites inside one
-//! mtime-granularity tick at equal byte length can serve the older parse.
-//! Every caller re-validates the value against live truth — the
-//! fold resumes from the cached extent, the freshness stamp is checked on
-//! the live log — so a stale serve costs a larger fold or a re-read, never
-//! a wrong result. A new caller must preserve that property: cache the
-//! parse, never a verdict. Files only replaced by atomic rename use the full
-//! stamp: the temp file has a distinct inode while the old one is still linked.
-//! A locked read-modify-write never uses this cache: a later rename can reuse
-//! a freed inode at equal length within one mtime tick, and publishing that
-//! stale parse would lose intervening writes.
-//!
-//! Callers normally hold one per thread (`thread_local!`); session-effort also
-//! keeps single-slot caches behind its process-wide mutex. These types provide
-//! no synchronization of their own.
-
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io;
@@ -104,9 +78,6 @@ impl<T> ParseCache<T> {
         }
     }
 
-    /// The cached parse when the full atomic-file identity matches. Unlike the
-    /// ordinary `(mtime, len)` key, the Unix device/inode pair distinguishes
-    /// equal-length replacements inside one timestamp tick.
     pub(crate) fn get_stamped(&self, stamped: &StampedPath) -> Option<Arc<T>> {
         self.slot.borrow().as_ref().and_then(|entry| {
             (entry.path == stamped.path && entry.stamp == stamped.stamp)
@@ -114,7 +85,6 @@ impl<T> ParseCache<T> {
         })
     }
 
-    /// Remember `value` under the full atomic-file identity.
     pub(crate) fn store_stamped(&self, stamped: &StampedPath, value: Arc<T>) {
         *self.slot.borrow_mut() = Some(Entry {
             path: stamped.path.clone(),
@@ -125,8 +95,6 @@ impl<T> ParseCache<T> {
 }
 
 impl<T: DeserializeOwned> ParseCache<T> {
-    /// Read one JSON value under the file identity observed before the read,
-    /// reusing this thread's last parse when that identity still matches.
     pub(crate) fn read_stamped_json(&self, path: &Path) -> Option<Arc<T>> {
         let stamped = StampedPath::of(path);
         if let Some(value) = self.get_stamped(&stamped) {
@@ -243,7 +211,6 @@ pub(crate) mod testkit {
         PARSES.set(PARSES.get() + 1);
     }
 
-    /// This thread's cumulative (metadata attempts, parse attempts).
     pub fn read_counts() -> (usize, usize) {
         (STATS.get(), PARSES.get())
     }

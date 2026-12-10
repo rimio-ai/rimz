@@ -1,13 +1,3 @@
-//! A daemon's stderr log, bounded in place by the processes that write it.
-//!
-//! Several processes hold one of these files open for append at once: the
-//! daemon and every spawn site that hands it a descriptor. At or past the cap a
-//! trim publishes the newest part of the live content (at most the cap, ending
-//! at the size read under the lock, starting at a line where it can) whole as
-//! the one previous file, then empties the live file in place, so every append
-//! descriptor keeps writing at the new end. Trimmers serialize on a room lock
-//! and read the size again under it. Lines appended after that read are lost.
-
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::fd::{AsFd, BorrowedFd};
@@ -20,18 +10,12 @@ use crate::disk::lock::WorkspaceLock;
 use crate::disk::paths::{StatePaths, previous_log};
 use crate::disk::retention::DAEMON_LOG_MAX_BYTES;
 
-/// How often a daemon checks the size of its own stderr file. Its writers can
-/// carry the file past the cap by what they append within one interval.
 const CHECK_INTERVAL: Duration = Duration::from_secs(10);
 
-/// Open `live` for append, trimming it first when it is at the cap. A failed
-/// trim warns and still opens.
 pub(crate) fn open(paths: &StatePaths, live: &Path) -> io::Result<File> {
     CappedLog::new(paths, live).open()
 }
 
-/// Check `live` on an interval from a background thread, when this process's
-/// stderr is that file. A command run by hand in a terminal starts none.
 pub fn watch_own_stderr(paths: &StatePaths, live: &Path) {
     CappedLog::new(paths, live).watch(io::stderr().as_fd(), CHECK_INTERVAL);
 }
@@ -85,8 +69,6 @@ impl CappedLog {
             .is_ok_and(|metadata| metadata.len() >= self.cap)
     }
 
-    /// Whether this call emptied the live file. A trimmer that finds the lock
-    /// held leaves the trim to its holder.
     fn trim(&self) -> io::Result<bool> {
         if !self.at_cap() {
             return Ok(false);
@@ -113,7 +95,6 @@ impl CappedLog {
         }
     }
 
-    /// The file `fd` writes to, when `live` names it.
     fn held_by(&self, fd: BorrowedFd<'_>) -> Option<FileId> {
         let held = File::from(fd.try_clone_to_owned().ok()?).metadata().ok()?;
         let id = FileId::of(&held);
@@ -126,8 +107,6 @@ impl CappedLog {
             .is_ok_and(|metadata| FileId::of(&metadata) == id)
     }
 
-    /// Start the interval check when `fd` writes to `live`. The thread ends
-    /// once `live` no longer names that file.
     fn watch(self, fd: BorrowedFd<'_>, interval: Duration) -> bool {
         let Some(id) = self.held_by(fd) else {
             return false;
@@ -151,8 +130,6 @@ impl CappedLog {
     }
 }
 
-/// Where the kept part of a file of `size` bytes starts: `from`, moved
-/// forward to the first line that starts at or after it, unless no line does.
 fn newest_line_start(file: &mut File, from: u64, size: u64) -> io::Result<u64> {
     let Some(before) = from.checked_sub(1) else {
         return Ok(0);

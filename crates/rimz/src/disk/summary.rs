@@ -1,5 +1,3 @@
-//! Streaming byte, physical-line, and estimated-token counts for output files.
-
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
 use std::iter::Sum;
@@ -9,7 +7,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::utils::tokens;
 
-/// Bytes tokenized per file; the rest of a larger file scales the sample's count.
 const TOKEN_SAMPLE_BYTES: usize = 1 << 20;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,7 +47,6 @@ impl FileSummary {
         self.bytes == 0
     }
 
-    /// `~1.2k tokens, 84 lines`: the one rendering of an output file's size.
     pub fn label(&self) -> String {
         let lines = match self.lines {
             1 => "1 line".to_owned(),
@@ -73,7 +69,6 @@ fn scaled_estimate(sample: &[u8], bytes: u64) -> u64 {
     u64::try_from(scaled / u128::from(sample_len)).unwrap_or(u64::MAX)
 }
 
-/// An estimated token count: `<1k`, `~1.2k`, `~22k`, `~1.2M`, rounded half-up.
 fn approx_tokens(tokens: u64) -> String {
     if tokens < 1_000 {
         return "<1k".to_owned();

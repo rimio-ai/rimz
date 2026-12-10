@@ -1,8 +1,5 @@
-//! Kitty placeholder encoding shared by native and browser pixel renderers.
-
 pub(crate) const PLACEHOLDER: char = '\u{10eeee}';
 
-// Kitty's complete rowcolumn-diacritics list, derived from Unicode 6.0.
 pub(crate) const ROW_COLUMN_DIACRITICS: [char; 297] = [
     '\u{0305}',
     '\u{030d}',
