@@ -365,21 +365,30 @@ mod linux {
         use notify::event::{AccessKind, Flag};
         use notify::{ErrorKind, EventKind, RecursiveMode};
 
-        fn collect(rx: &Receiver<notify::Result<Event>>, count: usize) -> Vec<Event> {
+        fn masked_notify_config() -> Config {
+            Config::default()
+                .with_event_kinds(notify::EventKindMask::CORE | notify::EventKindMask::ACCESS_CLOSE)
+        }
+
+        fn collect(
+            rx: &Receiver<notify::Result<Event>>,
+            count: usize,
+            filter_open: bool,
+        ) -> Vec<Event> {
             let mut events = Vec::new();
             while events.len() < count {
                 let event = rx
                     .recv_timeout(Duration::from_secs(5))
                     .unwrap_or_else(|error| panic!("{error}; events so far: {events:?}"))
                     .unwrap();
-                if !matches!(event.kind, EventKind::Access(AccessKind::Open(_))) {
+                if !filter_open || !matches!(event.kind, EventKind::Access(AccessKind::Open(_))) {
                     events.push(event);
                 }
             }
             events
         }
 
-        fn observe<W: Watcher>(file_only: bool) -> Vec<Event> {
+        fn observe<W: Watcher>(file_only: bool, config: Config, filter_open: bool) -> Vec<Event> {
             let temp = tempfile::tempdir().unwrap();
             let root = temp.path().join("watched");
             fs::create_dir(&root).unwrap();
@@ -387,7 +396,7 @@ mod linux {
             let renamed = root.join(OsString::from_vec(b"renamed-\xff".to_vec()));
             let outside = temp.path().join("outside");
             let (tx, rx) = mpsc::channel();
-            let mut watcher = W::new(tx, Config::default()).unwrap();
+            let mut watcher = W::new(tx, config).unwrap();
             let mut events = Vec::new();
             if file_only {
                 fs::write(&original, b"before watch").unwrap();
@@ -399,41 +408,41 @@ mod linux {
                 let mut file = File::create(&original).unwrap();
                 file.write_all(b"created").unwrap();
                 drop(file);
-                events.extend(collect(&rx, 3));
+                events.extend(collect(&rx, 3, filter_open));
             }
             let mut file = OpenOptions::new().append(true).open(&original).unwrap();
             file.write_all(b"appended").unwrap();
             drop(file);
-            events.extend(collect(&rx, 2));
+            events.extend(collect(&rx, 2, filter_open));
             fs::set_permissions(&original, Permissions::from_mode(0o600)).unwrap();
-            events.extend(collect(&rx, 1));
+            events.extend(collect(&rx, 1, filter_open));
             fs::rename(&original, &renamed).unwrap();
-            events.extend(collect(&rx, if file_only { 1 } else { 3 }));
+            events.extend(collect(&rx, if file_only { 1 } else { 3 }, filter_open));
             if file_only {
                 let mut file = OpenOptions::new().append(true).open(&renamed).unwrap();
                 file.write_all(b"after move").unwrap();
                 drop(file);
-                events.extend(collect(&rx, 2));
+                events.extend(collect(&rx, 2, filter_open));
                 fs::remove_file(&renamed).unwrap();
-                events.extend(collect(&rx, 2));
+                events.extend(collect(&rx, 2, filter_open));
             } else {
                 fs::rename(&renamed, &outside).unwrap();
-                events.extend(collect(&rx, 1));
+                events.extend(collect(&rx, 1, filter_open));
                 fs::rename(&outside, &original).unwrap();
-                events.extend(collect(&rx, 1));
+                events.extend(collect(&rx, 1, filter_open));
                 fs::remove_file(&original).unwrap();
-                events.extend(collect(&rx, 1));
+                events.extend(collect(&rx, 1, filter_open));
                 let child = root.join("child");
                 fs::create_dir(&child).unwrap();
-                events.extend(collect(&rx, 1));
+                events.extend(collect(&rx, 1, filter_open));
                 fs::remove_dir(&child).unwrap();
-                events.extend(collect(&rx, 1));
+                events.extend(collect(&rx, 1, filter_open));
                 fs::remove_dir(&root).unwrap();
-                events.extend(collect(&rx, 1));
+                events.extend(collect(&rx, 1, filter_open));
                 fs::create_dir(&root).unwrap();
                 watcher.watch(&root, RecursiveMode::NonRecursive).unwrap();
                 fs::write(&original, b"after re-registration").unwrap();
-                events.extend(collect(&rx, 3));
+                events.extend(collect(&rx, 3, filter_open));
             }
             let extra = rx.recv_timeout(Duration::from_millis(50));
             assert!(extra.is_err(), "unexpected event: {extra:?}");
@@ -452,15 +461,87 @@ mod linux {
             events
         }
 
+        fn installed_masks_for<W: Watcher>(dir: &Path, config: Config) -> [u32; 2] {
+            let file = dir.join("file");
+            fs::write(&file, b"contents").unwrap();
+            let inodes = [dir, file.as_path()].map(|path| fs::metadata(path).unwrap().ino());
+            let mut watcher = W::new(|_| {}, config).unwrap();
+            for path in [dir, file.as_path()] {
+                watcher.watch(path, RecursiveMode::NonRecursive).unwrap();
+            }
+            let entries: Vec<(u64, u32)> = fs::read_dir("/proc/self/fdinfo")
+                .unwrap()
+                .filter_map(|entry| fs::read_to_string(entry.ok()?.path()).ok())
+                .flat_map(|info| {
+                    info.lines()
+                        .filter(|line| line.starts_with("inotify wd:"))
+                        .filter_map(|line| {
+                            let fields: BTreeMap<_, _> = line
+                                .split_whitespace()
+                                .filter_map(|field| field.split_once(':'))
+                                .collect();
+                            let inode = u64::from_str_radix(fields.get("ino")?, 16).ok()?;
+                            inodes.contains(&inode).then(|| {
+                                (
+                                    inode,
+                                    u32::from_str_radix(fields.get("mask").unwrap(), 16).unwrap(),
+                                )
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            assert_eq!(entries.len(), 2, "entries: {entries:x?}");
+            let by_inode: BTreeMap<u64, u32> = entries.into_iter().collect();
+            assert_eq!(by_inode.len(), 2, "masks by inode: {by_inode:x?}");
+            [by_inode[&inodes[0]], by_inode[&inodes[1]]]
+        }
+
         #[test]
         fn mutations_match_notify_for_directories_and_files() {
             for file_only in [false, true] {
                 assert_eq!(
-                    observe::<RecommendedWatcher>(file_only),
-                    observe::<notify::INotifyWatcher>(file_only),
+                    observe::<RecommendedWatcher>(file_only, Config::default(), true),
+                    observe::<notify::INotifyWatcher>(file_only, Config::default(), true),
                     "file_only: {file_only}",
                 );
             }
+        }
+
+        #[test]
+        fn mutations_match_masked_notify_without_filtering_opens() {
+            for file_only in [false, true] {
+                assert_eq!(
+                    observe::<RecommendedWatcher>(file_only, Config::default(), false),
+                    observe::<notify::INotifyWatcher>(file_only, masked_notify_config(), false),
+                    "file_only: {file_only}",
+                );
+            }
+        }
+
+        #[test]
+        fn installed_watch_masks_match_masked_notify() {
+            let hand_rolled_dir = tempfile::tempdir().unwrap();
+            let notify_dir = tempfile::tempdir().unwrap();
+            let hand_rolled = installed_masks_for::<RecommendedWatcher>(
+                hand_rolled_dir.path(),
+                Config::default(),
+            );
+            let masked_notify = installed_masks_for::<notify::INotifyWatcher>(
+                notify_dir.path(),
+                masked_notify_config(),
+            );
+            assert_eq!(
+                hand_rolled, masked_notify,
+                "hand_rolled: {hand_rolled:x?}, masked_notify: {masked_notify:x?}",
+            );
+            assert!(
+                hand_rolled
+                    .iter()
+                    .chain(masked_notify.iter())
+                    .all(|mask| mask & 0x20 == 0),
+                "hand_rolled: {hand_rolled:x?}, masked_notify: {masked_notify:x?}",
+            );
         }
 
         #[test]
