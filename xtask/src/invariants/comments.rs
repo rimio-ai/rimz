@@ -595,6 +595,18 @@ impl<'ast> Visit<'ast> for SyntaxFacts {
         self.with_test_scope(&item.attrs, |this| visit::visit_impl_item_fn(this, item));
     }
 
+    fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
+        self.with_test_scope(&item.attrs, |this| visit::visit_trait_item_fn(this, item));
+    }
+
+    fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
+        self.with_test_scope(&item.attrs, |this| visit::visit_item_const(this, item));
+    }
+
+    fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
+        self.with_test_scope(&item.attrs, |this| visit::visit_item_static(this, item));
+    }
+
     fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
         if let Some(unsafety) = item.unsafety {
             self.record_unsafe_anchor(unsafety.span.start().line);
