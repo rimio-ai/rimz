@@ -533,3 +533,74 @@ fn vanished_delivery_root_is_not_alive() {
             .is_none()
     );
 }
+
+#[test]
+fn prune_records_drops_gone_checkout_latches_and_keeps_live_and_task_scoped_latches() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::catalog::tests::prune_records_drops_gone_checkout_latches_and_keeps_live_and_task_scoped_latches",
+    ) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    let live_wt = dir.path().join("wt-live");
+    let gone_wt = dir.path().join("wt-gone");
+    let blocker_file = dir.path().join("not-a-dir");
+    let non_not_found_wt = blocker_file.join("wt-unreadable");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&live_wt).unwrap();
+    std::fs::write(&blocker_file, b"").unwrap();
+    let entry = TaskEntry {
+        root: root.clone(),
+        args: vec!["true".to_owned()],
+        timeout: Some("1m".to_owned()),
+        when: Some(vec!["team.stage=Done".to_owned()]),
+        repeat: true,
+        each_worktree: true,
+        ..TaskEntry::default()
+    };
+    let catalog = TaskCatalog::from_layers(
+        Tasks::default(),
+        Tasks(BTreeMap::from([("fanout".to_owned(), entry)])),
+        None,
+        Some(&root),
+    );
+    let binding = Binding::for_task("fanout", TaskSource::Config, &root);
+    let latch = super::super::task_record::ConditionLatch {
+        when: "team.stage=Done".to_owned(),
+        hold: None,
+        run_dir: root.clone(),
+    };
+    let id = super::super::task_record_store::mutate(|records| {
+        let (id, record) = records.bind(&binding);
+        record
+            .condition_latches
+            .insert(String::new(), latch.clone());
+        record
+            .condition_latches
+            .insert(live_wt.display().to_string(), latch.clone());
+        record
+            .condition_latches
+            .insert(gone_wt.display().to_string(), latch.clone());
+        record
+            .condition_latches
+            .insert(non_not_found_wt.display().to_string(), latch.clone());
+        id
+    })
+    .unwrap();
+
+    assert_eq!(catalog.prune_records().unwrap(), 1);
+    let after = super::super::task_record::load().unwrap();
+    let latches = &after.get(&id).expect("live record kept").condition_latches;
+    let mut expected = vec![
+        String::new(),
+        live_wt.display().to_string(),
+        non_not_found_wt.display().to_string(),
+    ];
+    expected.sort();
+    assert_eq!(
+        latches.keys().cloned().collect::<Vec<_>>(),
+        expected,
+        "only NotFound checkout latch dropped; empty key, live checkout, and non-NotFound checkout kept: {latches:?}"
+    );
+}

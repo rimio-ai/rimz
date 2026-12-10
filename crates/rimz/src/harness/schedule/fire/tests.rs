@@ -366,20 +366,22 @@ fn worktree_conditions_select_the_checkout_and_skip_ledgered_edges() {
                 )
             })
             .collect();
-        let (_, stamps, _) = plan(
+        let (_, stamps, _, _) = plan(
             &planned,
             &BTreeMap::new(),
             &BTreeMap::new(),
             &now,
+            &BTreeMap::new(),
             &BTreeMap::new(),
             &BTreeMap::new(),
             &BTreeSet::new(),
         );
-        let (actions, _, _) = plan(
+        let (actions, _, _, _) = plan(
             &planned,
             &stamps,
             &BTreeMap::new(),
             &now,
+            &BTreeMap::new(),
             &BTreeMap::new(),
             &verdicts,
             &BTreeSet::new(),
@@ -441,12 +443,13 @@ fn worktree_retries_use_each_checkouts_last_fire() {
             },
         );
     }
-    let (actions, next_stamps, _) = plan(
+    let (actions, next_stamps, _, _) = plan(
         &planned,
         &stamps,
         &BTreeMap::new(),
         &now,
         &states,
+        &BTreeMap::new(),
         &verdicts,
         &BTreeSet::new(),
     );
@@ -475,11 +478,12 @@ fn worktree_holds_have_independent_clocks() {
         .iter()
         .map(|(key, scoped)| (key.clone(), scoped.task.clone()))
         .collect();
-    let (_, mut stamps, mut states) = plan(
+    let (_, mut stamps, mut states, _) = plan(
         &planned,
         &BTreeMap::new(),
         &BTreeMap::new(),
         &now,
+        &BTreeMap::new(),
         &BTreeMap::new(),
         &BTreeMap::new(),
         &BTreeSet::new(),
@@ -504,12 +508,13 @@ fn worktree_holds_have_independent_clocks() {
                 )
             })
             .collect();
-        let (actions, next_stamps, next_states) = plan(
+        let (actions, next_stamps, next_states, _) = plan(
             &planned,
             &stamps,
             &BTreeMap::new(),
             &tick,
             &states,
+            &BTreeMap::new(),
             &verdicts,
             &BTreeSet::new(),
         );
@@ -528,6 +533,11 @@ fn worktree_holds_have_independent_clocks() {
 
 #[test]
 fn condition_write_failure_preserves_clock_fires() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::fire::tests::condition_write_failure_preserves_clock_fires",
+    ) {
+        return;
+    }
     let root = tempfile::tempdir().unwrap();
     let runtime =
         RuntimePaths::under(WorkspaceId::from_project_root(root.path()), root.path()).unwrap();
@@ -598,6 +608,11 @@ fn condition_write_failure_preserves_clock_fires() {
 
 #[test]
 fn window_condition_reads_the_provider_window_under_the_elder() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::fire::tests::window_condition_reads_the_provider_window_under_the_elder",
+    ) {
+        return;
+    }
     use crate::agents::{
         AgentRateLimits, RateLimitCacheEntry, RateLimitWindow, RateLimitsCache, WindowSpan,
     };
@@ -661,6 +676,11 @@ fn window_condition_reads_the_provider_window_under_the_elder() {
 
 #[test]
 fn window_conditions_read_each_tasks_own_account_in_one_pass() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::fire::tests::window_conditions_read_each_tasks_own_account_in_one_pass",
+    ) {
+        return;
+    }
     use crate::agents::{
         AgentRateLimits, RateLimitCacheEntry, RateLimitWindow, RateLimitsCache, WindowSpan,
     };
@@ -770,12 +790,13 @@ fn condition_replacement_resets_fired_and_hold_state() {
                 _ => unreachable!(),
             }
             let should_fire = entry.hold.is_none();
-            let (actions, _, states) = plan(
+            let (actions, _, states, _) = plan(
                 &one(loaded(entry)),
                 &one(prior),
                 &BTreeMap::new(),
                 &now,
                 &old,
+                &BTreeMap::new(),
                 &one(Verdict {
                     truth: Some(true),
                     readings: BTreeMap::new(),
@@ -796,6 +817,11 @@ fn condition_replacement_resets_fired_and_hold_state() {
 /// sends no check-in; the next tick finds the condition met and fires the wake alone.
 #[test]
 fn a_watch_past_its_check_in_sends_none_before_a_tick_reads_it_unmet() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::fire::tests::a_watch_past_its_check_in_sends_none_before_a_tick_reads_it_unmet",
+    ) {
+        return;
+    }
     let root = tempfile::tempdir().unwrap();
     let now = zdt(2026, 6, 24, 8, 30, 0);
     let (runtime, tasks) = stage_watch(root.path(), "Done", &now);
@@ -938,15 +964,17 @@ fn a_watch_past_its_timeout_expires_once_unless_it_reads_true() {
         })
     };
     let tick = |task: &LoadedTask, states: &BTreeMap<String, WhenState>, truth: bool| {
-        plan(
+        let (actions, stamps, next_states, _) = plan(
             &one(task.clone()),
             &one(armed_at),
             &BTreeMap::new(),
             &now,
             states,
+            &BTreeMap::new(),
             &reads(truth),
             &BTreeSet::new(),
-        )
+        );
+        (actions, stamps, next_states)
     };
     for (case, expires, truth, expected) in [
         (
@@ -978,6 +1006,7 @@ fn a_watch_past_its_timeout_expires_once_unless_it_reads_true() {
             &reads(false),
             &BTreeMap::new(),
             &states,
+            &BTreeMap::new(),
             &BTreeMap::new(),
             now.timestamp(),
         );
@@ -1125,6 +1154,7 @@ fn a_watch_checks_in_once_at_its_due_time() {
             },
             arming.unwrap_or(&BTreeMap::new()),
             &states.map(one).unwrap_or_default(),
+            &BTreeMap::new(),
             &sent.map(one).unwrap_or_default(),
             now.timestamp(),
         );
@@ -1160,6 +1190,12 @@ fn a_watch_checks_in_once_at_its_due_time() {
     assert_eq!(signal.watch.unwrap().readings, readings);
 }
 
+type ConditionTickPlan = (
+    Vec<(String, Action)>,
+    BTreeMap<String, Timestamp>,
+    BTreeMap<String, WhenState>,
+);
+
 fn condition_tick(
     hold: Option<&str>,
     stamp: Option<Timestamp>,
@@ -1167,7 +1203,7 @@ fn condition_tick(
     verdict: Option<bool>,
     paused: bool,
     now: &ZonedDateTime,
-) -> PlannedTasks {
+) -> ConditionTickPlan {
     let task = loaded(TaskEntry {
         args: vec!["true".to_owned()],
         timeout: Some("1m".to_owned()),
@@ -1180,12 +1216,13 @@ fn condition_tick(
     } else {
         BTreeMap::new()
     };
-    plan(
+    let (actions, stamps, states, _) = plan(
         &one(task),
         &stamp.map(one).unwrap_or_default(),
         &arming,
         now,
         &state.map(one).unwrap_or_default(),
+        &BTreeMap::new(),
         &verdict
             .map(|ok| {
                 one(Verdict {
@@ -1196,7 +1233,8 @@ fn condition_tick(
             })
             .unwrap_or_default(),
         &BTreeSet::new(),
-    )
+    );
+    (actions, stamps, states)
 }
 
 #[test]
@@ -1224,11 +1262,12 @@ fn conditions_retry_at_five_minutes_until_a_fire_holds_the_checkout() {
             readings: BTreeMap::new(),
             unread: Default::default(),
         });
-        let (_, mut stamps, mut states) = plan(
+        let (_, mut stamps, mut states, _) = plan(
             &tasks,
             &BTreeMap::new(),
             &BTreeMap::new(),
             &now,
+            &BTreeMap::new(),
             &BTreeMap::new(),
             &BTreeMap::new(),
             &BTreeSet::new(),
@@ -1242,12 +1281,13 @@ fn conditions_retry_at_five_minutes_until_a_fire_holds_the_checkout() {
         ] {
             let tick = zdt(2026, 6, 24, 8, minute, second);
             // Named lost, a row keeps its own retry timing.
-            let (actions, next_stamps, next_states) = plan(
+            let (actions, next_stamps, next_states, _) = plan(
                 &tasks,
                 &stamps,
                 &BTreeMap::new(),
                 &tick,
                 &states,
+                &BTreeMap::new(),
                 &verdicts,
                 &BTreeSet::from([NAME.to_owned()]),
             );
@@ -1405,7 +1445,7 @@ fn lost_once_condition_retries_past_the_grace_on_a_true_reading() {
     let state = condition_state(None, since, true);
     let lost = BTreeSet::from([NAME.to_owned()]);
     let tick = |once: bool, age: i64, truth: Option<bool>| {
-        plan(
+        let (actions, stamps, states, _) = plan(
             &one(loaded(TaskEntry {
                 args: vec!["true".to_owned()],
                 when: Some(vec!["team.stage=Done".to_owned()]),
@@ -1416,13 +1456,15 @@ fn lost_once_condition_retries_past_the_grace_on_a_true_reading() {
             &BTreeMap::new(),
             &now,
             &one(state.clone()),
+            &BTreeMap::new(),
             &one(Verdict {
                 truth,
                 readings: BTreeMap::new(),
                 unread: Default::default(),
             }),
             &lost,
-        )
+        );
+        (actions, stamps, states)
     };
 
     let (actions, stamps, states) = tick(true, FIRE_AT_RETRY_SECS, Some(true));
@@ -1488,12 +1530,13 @@ fn condition_unknown_of_any_cause_holds_the_stamp_and_clock_and_false_drops_them
         ..TaskEntry::default()
     }));
     let tick = |truth: Option<bool>, unread: &[(&str, &str)]| {
-        plan(
+        let (actions, stamps, states, _) = plan(
             &tasks,
             &one(prior),
             &BTreeMap::new(),
             &now,
             &one(state.clone()),
+            &BTreeMap::new(),
             &one(Verdict {
                 truth,
                 readings: BTreeMap::new(),
@@ -1503,7 +1546,8 @@ fn condition_unknown_of_any_cause_holds_the_stamp_and_clock_and_false_drops_them
                     .collect(),
             }),
             &BTreeSet::new(),
-        )
+        );
+        (actions, stamps, states)
     };
     // A forge key held unread and a stage or window that reads nothing are both unknown.
     for unread in [
@@ -1532,6 +1576,11 @@ fn condition_unknown_of_any_cause_holds_the_stamp_and_clock_and_false_drops_them
 
 #[test]
 fn forge_conditions_hold_until_a_successful_probe_at_or_after_the_fire_stamp() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::fire::tests::forge_conditions_hold_until_a_successful_probe_at_or_after_the_fire_stamp",
+    ) {
+        return;
+    }
     let root = tempfile::tempdir().unwrap();
     let runtime =
         RuntimePaths::under(WorkspaceId::from_project_root(root.path()), root.path()).unwrap();
@@ -1747,6 +1796,14 @@ fn a_task_fired_on_a_true_reading_skips_the_commit_fence_git_reads() {
             since: seconds_before(stamp, 60),
             fired,
         };
+        if !fired && task_record::path().exists() {
+            super::super::task_record_store::mutate(|records| {
+                for record in records.tasks.values_mut() {
+                    record.condition_latches.clear();
+                }
+            })
+            .unwrap();
+        }
         write_temp_then_rename_cache(&state_path(&runtime), &one(stamp)).unwrap();
         write_temp_then_rename_cache(&when_state_path(&runtime), &one(state.clone())).unwrap();
         let before = crate::proc::testkit::spawn_count();
@@ -2088,7 +2145,7 @@ impl Tick {
 
     /// The task's action this tick and the stamp carried into the next one.
     fn run(self, task: &LoadedTask, now: &ZonedDateTime) -> (Option<Action>, Option<Timestamp>) {
-        let (actions, next, _) = plan(
+        let (actions, next, _, _) = plan(
             &one(task.clone()),
             &self.state.map(one).unwrap_or_default(),
             &self
@@ -2096,6 +2153,7 @@ impl Tick {
                 .map(|arming| BTreeMap::from([(task.key(NAME), arming)]))
                 .unwrap_or_default(),
             now,
+            &BTreeMap::new(),
             &BTreeMap::new(),
             &BTreeMap::new(),
             &if self.lost || watcher_lost(task, NAME, self.state, None, now.timestamp()) {
@@ -2178,11 +2236,12 @@ fn plan_arms_fires_and_carries_each_task_state() {
     );
 
     // State for a task the catalog no longer holds is dropped, not carried.
-    let (actions, next, _) = plan(
+    let (actions, next, _, _) = plan(
         &BTreeMap::new(),
         &one(due),
         &BTreeMap::new(),
         &now,
+        &BTreeMap::new(),
         &BTreeMap::new(),
         &BTreeMap::new(),
         &BTreeSet::new(),
@@ -4358,5 +4417,1231 @@ fn shell_statuses_bound_oversized_deepest_command_before_signal_json() {
         rendered_again.as_ref(),
         bounded.as_str(),
         "host-side bounding must be idempotent with renderer preview"
+    );
+}
+
+fn write_stage_board(dir: &Path, stage: &str) {
+    let board = dir.join(".rimz/team/blackboard.md");
+    std::fs::create_dir_all(board.parent().unwrap()).unwrap();
+    std::fs::write(board, format!("Stage: {stage}\n")).unwrap();
+}
+
+fn repeating_stage_task(root: &Path, when: &str, hold: Option<&str>) -> LoadedTask {
+    loaded(TaskEntry {
+        root: root.to_path_buf(),
+        args: vec!["true".to_owned()],
+        timeout: Some("1m".to_owned()),
+        when: Some(vec![when.to_owned()]),
+        hold: hold.map(str::to_owned),
+        repeat: true,
+        ..TaskEntry::default()
+    })
+}
+
+fn delete_runtime_lanes(runtime: &RuntimePaths) {
+    for path in [state_path(runtime), when_state_path(runtime)] {
+        if path.exists() {
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+}
+
+#[test]
+fn durable_latch_blocks_refire_after_lanes_deleted_and_rearms_on_false() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::fire::tests::durable_latch_blocks_refire_after_lanes_deleted_and_rearms_on_false",
+    ) {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let runtime =
+        RuntimePaths::under(WorkspaceId::from_project_root(root.path()), root.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+    write_stage_board(root.path(), "Done");
+    let task = repeating_stage_task(root.path(), "team.stage=Done", None);
+    let tasks = one(task.clone());
+    let tick = |minute: i8| {
+        fire_tasks(
+            &runtime,
+            Some(root.path()),
+            tasks.clone(),
+            &zdt(2026, 6, 24, 8, minute, 0),
+            LoopRunHost::Detached,
+            None,
+        )
+    };
+
+    assert!(tick(0).is_empty(), "first sight arms without firing");
+    assert_eq!(tick(1), vec![NAME], "second tick fires once");
+    let records = task_record::load().unwrap();
+    let (_, record) = records
+        .live(&task.key(NAME))
+        .expect("fire binds a durable task record");
+    assert_eq!(
+        record.condition_latches.get(""),
+        Some(&task_record::ConditionLatch {
+            when: "team.stage=Done".to_owned(),
+            hold: None,
+            run_dir: task.entry().run_dir(),
+        }),
+        "durable latch persisted under empty checkout key: {:?}",
+        record.condition_latches
+    );
+
+    delete_runtime_lanes(&runtime);
+    assert!(
+        tick(2).is_empty(),
+        "first tick after reboot re-arms without firing"
+    );
+    assert!(
+        tick(3).is_empty(),
+        "second tick after reboot stays latched without refiring"
+    );
+    assert!(
+        tick(4).is_empty(),
+        "steady tick after reboot stays latched without refiring"
+    );
+
+    write_stage_board(root.path(), "Review");
+    assert!(tick(5).is_empty(), "false reading does not fire");
+    let cleared = task_record::load().unwrap();
+    assert!(
+        cleared
+            .live(&task.key(NAME))
+            .unwrap()
+            .1
+            .condition_latches
+            .is_empty(),
+        "false reading clears the durable latch"
+    );
+
+    write_stage_board(root.path(), "Done");
+    assert_eq!(
+        tick(6),
+        vec![NAME],
+        "true reading after false fires once more"
+    );
+}
+
+#[test]
+fn durable_latch_claim_under_lock_drops_racing_fire_and_keeps_concurrent_writes() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::fire::tests::durable_latch_claim_under_lock_drops_racing_fire_and_keeps_concurrent_writes",
+    ) {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let runtime =
+        RuntimePaths::under(WorkspaceId::from_project_root(root.path()), root.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+    write_stage_board(root.path(), "Done");
+    let task = repeating_stage_task(root.path(), "team.stage=Done", None);
+    let tasks = one(task.clone());
+    let now = zdt(2026, 6, 24, 8, 5, 0);
+    write_temp_then_rename_cache(
+        &state_path(&runtime),
+        &one(seconds_before(now.timestamp(), 60)),
+    )
+    .unwrap();
+
+    let lock_path = crate::disk::paths::loops_dir().join("tasks.lock");
+    let when_path = when_state_path(&runtime);
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done_bg = std::sync::Arc::clone(&done);
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let binding = task.binding(NAME);
+    let other_binding = task_record::Binding {
+        scope: task_record::Scope::Machine,
+        name: "concurrent-sibling".to_owned(),
+    };
+    let expected_latch = task_record::ConditionLatch {
+        when: "team.stage=Done".to_owned(),
+        hold: None,
+        run_dir: task.entry().run_dir(),
+    };
+    let latch_bg = expected_latch.clone();
+    let other_bg = other_binding.clone();
+    let racer = std::thread::spawn(move || {
+        let guard = crate::disk::lock::WorkspaceLock::acquire(&lock_path).unwrap();
+        locked_tx.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !when_path.exists()
+            && !done_bg.load(std::sync::atomic::Ordering::Acquire)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // Simulate a winning concurrent tick writing both this task's latch and another task's
+        // state before releasing `tasks.lock`.
+        let mut records = task_record::load().unwrap();
+        let (_, record) = records.bind(&binding);
+        record.condition_latches.insert(String::new(), latch_bg);
+        records.bind(&other_bg);
+        crate::disk::atomic::write_temp_then_rename(&task_record::path(), &records).unwrap();
+        drop(guard);
+    });
+    locked_rx.recv().unwrap();
+
+    let fired = fire_tasks(
+        &runtime,
+        Some(root.path()),
+        tasks,
+        &now,
+        LoopRunHost::Detached,
+        None,
+    );
+    done.store(true, std::sync::atomic::Ordering::Release);
+    racer.join().unwrap();
+
+    assert!(
+        fired.is_empty(),
+        "claim under tasks.lock must drop a fire whose latch is already set: {fired:?}"
+    );
+    let records = task_record::load().unwrap();
+    assert!(
+        records.live(&other_binding.key()).is_some(),
+        "planner must not overwrite concurrent task_record updates with a pre-lock snapshot"
+    );
+    assert_eq!(
+        records
+            .live(&task.key(NAME))
+            .unwrap()
+            .1
+            .condition_latches
+            .get(""),
+        Some(&expected_latch)
+    );
+}
+
+#[test]
+fn durable_latch_write_failure_suppresses_condition_fire_and_preserves_clock_fires() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::fire::tests::durable_latch_write_failure_suppresses_condition_fire_and_preserves_clock_fires",
+    ) {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let runtime =
+        RuntimePaths::under(WorkspaceId::from_project_root(root.path()), root.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+    write_stage_board(root.path(), "Done");
+    let now = zdt(2026, 6, 24, 8, 5, 0);
+    let prior = seconds_before(now.timestamp(), 60);
+    write_temp_then_rename_cache(
+        &state_path(&runtime),
+        &BTreeMap::from([("clock".to_owned(), prior), ("condition".to_owned(), prior)]),
+    )
+    .unwrap();
+    let base = TaskEntry {
+        root: root.path().to_owned(),
+        args: vec!["true".to_owned()],
+        timeout: Some("1m".to_owned()),
+        ..TaskEntry::default()
+    };
+    let tasks = BTreeMap::from([
+        (
+            "clock".to_owned(),
+            loaded(TaskEntry {
+                cron: Some("5 8 * * *".to_owned()),
+                ..base.clone()
+            }),
+        ),
+        (
+            "condition".to_owned(),
+            loaded(TaskEntry {
+                when: Some(vec!["team.stage=Done".to_owned()]),
+                repeat: true,
+                ..base
+            }),
+        ),
+    ]);
+    // Put a directory at `tasks.lock` so `task_record::load()` still succeeds (missing file) while
+    // `task_record_store::mutate` fails with EISDIR for every uid including root.
+    let lock_path = crate::disk::paths::loops_dir().join("tasks.lock");
+    std::fs::create_dir_all(&lock_path).unwrap();
+
+    assert_eq!(
+        fire_tasks(
+            &runtime,
+            Some(root.path()),
+            tasks.clone(),
+            &now,
+            LoopRunHost::Detached,
+            None,
+        ),
+        vec!["clock"],
+        "failed latch write suppresses only the condition fire"
+    );
+    assert!(
+        last_when_states(&runtime)
+            .get("condition")
+            .is_none_or(|state| !state.fired),
+        "runtime cache must not stay fired=true after a failed latch write: {:?}",
+        last_when_states(&runtime)
+    );
+
+    std::fs::remove_dir(&lock_path).unwrap();
+    assert_eq!(
+        fire_tasks(
+            &runtime,
+            Some(root.path()),
+            tasks,
+            &now,
+            LoopRunHost::Detached,
+            None,
+        ),
+        vec!["condition"],
+        "condition fires once the task record lock is writable again"
+    );
+}
+
+#[test]
+fn durable_latch_rules_for_unknown_not_live_and_changed_fingerprint() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::fire::tests::durable_latch_rules_for_unknown_not_live_and_changed_fingerprint",
+    ) {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let other_dir = tempfile::tempdir().unwrap();
+    let runtime =
+        RuntimePaths::under(WorkspaceId::from_project_root(root.path()), root.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+    write_stage_board(root.path(), "Done");
+    write_stage_board(other_dir.path(), "Done");
+    let task = repeating_stage_task(root.path(), "team.stage=Done", None);
+    let tick = |task: &LoadedTask, minute: i8| {
+        fire_tasks(
+            &runtime,
+            Some(root.path()),
+            one(task.clone()),
+            &zdt(2026, 6, 24, 8, minute, 0),
+            LoopRunHost::Detached,
+            None,
+        )
+    };
+    assert!(tick(&task, 0).is_empty());
+    assert_eq!(tick(&task, 1), vec![NAME]);
+    let initial_latch = task_record::load()
+        .unwrap()
+        .live(&task.key(NAME))
+        .unwrap()
+        .1
+        .condition_latches
+        .get("")
+        .cloned()
+        .expect("latch written on fire");
+
+    // Not-Live (paused) carries the durable latch unchanged even when the board turns false.
+    write_stage_board(root.path(), "Review");
+    super::super::task_record_store::mutate(|records| {
+        let record = records.live_mut(&task.key(NAME)).unwrap();
+        record.arming = Some(until(zdt(2026, 6, 24, 9, 0, 0).timestamp()));
+    })
+    .unwrap();
+    assert!(tick(&task, 2).is_empty());
+    assert_eq!(
+        task_record::load()
+            .unwrap()
+            .live(&task.key(NAME))
+            .unwrap()
+            .1
+            .condition_latches
+            .get(""),
+        Some(&initial_latch),
+        "not-Live task must carry durable latch unchanged"
+    );
+
+    // Re-enable and evaluate an unknown reading (missing board -> unknown): carries unchanged.
+    super::super::task_record_store::mutate(|records| {
+        let record = records.live_mut(&task.key(NAME)).unwrap();
+        record.arming = None;
+    })
+    .unwrap();
+    std::fs::remove_file(root.path().join(".rimz/team/blackboard.md")).unwrap();
+    assert!(tick(&task, 3).is_empty());
+    assert_eq!(
+        task_record::load()
+            .unwrap()
+            .live(&task.key(NAME))
+            .unwrap()
+            .1
+            .condition_latches
+            .get(""),
+        Some(&initial_latch),
+        "unknown reading must carry durable latch unchanged"
+    );
+
+    // Restore board to Done; changed expression, hold, or dir does not count as fired.
+    write_stage_board(root.path(), "Done");
+    let changed_expr = repeating_stage_task(root.path(), "!team.stage=Review", None);
+    assert_eq!(
+        tick(&changed_expr, 4),
+        vec![NAME],
+        "edited when expression does not match prior latch"
+    );
+    let changed_hold = repeating_stage_task(root.path(), "!team.stage=Review", Some("5m"));
+    assert!(
+        tick(&changed_hold, 5).is_empty(),
+        "edited hold starts a new hold period instead of counting as fired"
+    );
+    assert_eq!(
+        tick(&changed_hold, 10),
+        vec![NAME],
+        "edited hold fires once the new hold elapses"
+    );
+    let mut dir_entry = changed_hold.entry().clone();
+    dir_entry.dir = Some(other_dir.path().to_path_buf());
+    dir_entry.hold = None;
+    let changed_dir = loaded(dir_entry);
+    assert_eq!(
+        tick(&changed_dir, 11),
+        vec![NAME],
+        "edited run_dir does not match prior latch"
+    );
+}
+
+#[test]
+fn durable_latch_upgrade_persists_cache_only_fired_state_without_refiring() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::fire::tests::durable_latch_upgrade_persists_cache_only_fired_state_without_refiring",
+    ) {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let runtime =
+        RuntimePaths::under(WorkspaceId::from_project_root(root.path()), root.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+    write_stage_board(root.path(), "Done");
+    let task = repeating_stage_task(root.path(), "team.stage=Done", None);
+    let tasks = one(task.clone());
+    let now = zdt(2026, 6, 24, 8, 5, 0);
+    let prior = seconds_before(now.timestamp(), 60);
+    write_temp_then_rename_cache(&state_path(&runtime), &one(prior)).unwrap();
+    write_temp_then_rename_cache(
+        &when_state_path(&runtime),
+        &one(WhenState {
+            fingerprint: Some(("team.stage=Done".to_owned(), None, task.entry().run_dir())),
+            since: prior,
+            fired: true,
+        }),
+    )
+    .unwrap();
+    assert!(
+        !task_record::path().exists(),
+        "precondition: no durable record before upgrade tick"
+    );
+
+    let fired = fire_tasks(
+        &runtime,
+        Some(root.path()),
+        tasks.clone(),
+        &now,
+        LoopRunHost::Detached,
+        None,
+    );
+    assert!(
+        fired.is_empty(),
+        "upgrade tick must not fire an already cache-latched condition: {fired:?}"
+    );
+    let records = task_record::load().unwrap();
+    assert_eq!(
+        records
+            .live(&task.key(NAME))
+            .expect("upgrade tick binds record")
+            .1
+            .condition_latches
+            .get(""),
+        Some(&task_record::ConditionLatch {
+            when: "team.stage=Done".to_owned(),
+            hold: None,
+            run_dir: task.entry().run_dir(),
+        }),
+        "upgrade tick persists durable latch"
+    );
+
+    // Deleting runtime lanes afterward must still prevent refiring.
+    delete_runtime_lanes(&runtime);
+    assert!(
+        fire_tasks(
+            &runtime,
+            Some(root.path()),
+            tasks.clone(),
+            &zdt(2026, 6, 24, 8, 6, 0),
+            LoopRunHost::Detached,
+            None,
+        )
+        .is_empty()
+    );
+    assert!(
+        fire_tasks(
+            &runtime,
+            Some(root.path()),
+            tasks,
+            &zdt(2026, 6, 24, 8, 7, 0),
+            LoopRunHost::Detached,
+            None,
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn durable_latch_steady_ticks_do_not_write_tasks_json() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::fire::tests::durable_latch_steady_ticks_do_not_write_tasks_json",
+    ) {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let runtime =
+        RuntimePaths::under(WorkspaceId::from_project_root(root.path()), root.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+    write_stage_board(root.path(), "Done");
+    let task = repeating_stage_task(root.path(), "team.stage=Done", Some("5m"));
+    let tasks = one(task);
+    let tick = |minute: i8| {
+        fire_tasks(
+            &runtime,
+            Some(root.path()),
+            tasks.clone(),
+            &zdt(2026, 6, 24, 8, minute, 0),
+            LoopRunHost::Detached,
+            None,
+        )
+    };
+
+    // Arming and holding ticks do not create or write tasks.json.
+    assert!(tick(0).is_empty());
+    assert!(!task_record::path().exists(), "arming writes no tasks.json");
+    assert!(tick(1).is_empty());
+    assert!(tick(2).is_empty());
+    assert!(
+        !task_record::path().exists(),
+        "steady holding ticks write no tasks.json"
+    );
+
+    // Firing at the hold boundary writes tasks.json once.
+    let before_fire_fsyncs = crate::disk::atomic::testkit::fsync_count();
+    assert_eq!(tick(6), vec![NAME]);
+    assert!(
+        crate::disk::atomic::testkit::fsync_count() > before_fire_fsyncs,
+        "fire transition writes tasks.json"
+    );
+    let bytes_after_fire = std::fs::read(task_record::path()).unwrap();
+
+    // Steady true ticks (including after runtime key moves name -> id) do not write tasks.json.
+    let fsyncs_steady = crate::disk::atomic::testkit::fsync_count();
+    for minute in [7, 8, 9] {
+        assert!(tick(minute).is_empty(), "minute {minute}");
+    }
+    assert_eq!(
+        crate::disk::atomic::testkit::fsync_count(),
+        fsyncs_steady,
+        "steady true ticks must not write tasks.json"
+    );
+    assert_eq!(
+        std::fs::read(task_record::path()).unwrap(),
+        bytes_after_fire
+    );
+
+    // False transition writes tasks.json once; subsequent steady false ticks write nothing.
+    write_stage_board(root.path(), "Review");
+    let before_clear_fsyncs = crate::disk::atomic::testkit::fsync_count();
+    assert!(tick(10).is_empty());
+    assert!(
+        crate::disk::atomic::testkit::fsync_count() > before_clear_fsyncs,
+        "false clear transition writes tasks.json"
+    );
+    let bytes_after_clear = std::fs::read(task_record::path()).unwrap();
+    let fsyncs_false_steady = crate::disk::atomic::testkit::fsync_count();
+    for minute in [11, 12] {
+        assert!(tick(minute).is_empty(), "minute {minute}");
+    }
+    assert_eq!(
+        crate::disk::atomic::testkit::fsync_count(),
+        fsyncs_false_steady,
+        "steady false ticks must not write tasks.json"
+    );
+    assert_eq!(
+        std::fs::read(task_record::path()).unwrap(),
+        bytes_after_clear
+    );
+}
+
+#[test]
+fn durable_latch_hold_clock_restarts_after_lanes_deleted_without_double_firing() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::fire::tests::durable_latch_hold_clock_restarts_after_lanes_deleted_without_double_firing",
+    ) {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let runtime =
+        RuntimePaths::under(WorkspaceId::from_project_root(root.path()), root.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+    write_stage_board(root.path(), "Done");
+    let tasks = one(repeating_stage_task(
+        root.path(),
+        "team.stage=Done",
+        Some("30m"),
+    ));
+    let tick = |hour: i8, minute: i8, second: i8| {
+        fire_tasks(
+            &runtime,
+            Some(root.path()),
+            tasks.clone(),
+            &zdt(2026, 6, 24, hour, minute, second),
+            LoopRunHost::Detached,
+            None,
+        )
+    };
+
+    // Arm at 08:00, begin holding at 08:01.
+    assert!(tick(8, 0, 0).is_empty());
+    assert!(tick(8, 1, 0).is_empty());
+    assert!(tick(8, 20, 0).is_empty());
+
+    // Reboot before the hold completes: the hold clock restarts and fires later, not early.
+    delete_runtime_lanes(&runtime);
+    assert!(tick(8, 21, 0).is_empty(), "re-arms");
+    assert!(tick(8, 22, 0).is_empty(), "restarts 30m hold at 08:22");
+    assert!(
+        tick(8, 31, 0).is_empty(),
+        "original 08:31 boundary does not fire after hold restarted"
+    );
+    assert!(tick(8, 51, 59).is_empty(), "one second before new boundary");
+    assert_eq!(tick(8, 52, 0), vec![NAME], "fires at new 30m boundary");
+
+    // Reboot after firing: never fires a second time even well past 30m.
+    delete_runtime_lanes(&runtime);
+    assert!(tick(8, 53, 0).is_empty());
+    assert!(tick(8, 54, 0).is_empty());
+    assert!(tick(9, 30, 0).is_empty());
+}
+
+#[test]
+fn durable_latch_fresh_bind_moves_runtime_key_from_name_to_id_without_double_fire() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::fire::tests::durable_latch_fresh_bind_moves_runtime_key_from_name_to_id_without_double_fire",
+    ) {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let runtime =
+        RuntimePaths::under(WorkspaceId::from_project_root(root.path()), root.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+    write_stage_board(root.path(), "Done");
+    let task = repeating_stage_task(root.path(), "team.stage=Done", None);
+    let tasks = one(task.clone());
+    let tick = |minute: i8| {
+        fire_tasks(
+            &runtime,
+            Some(root.path()),
+            tasks.clone(),
+            &zdt(2026, 6, 24, 8, minute, 0),
+            LoopRunHost::Detached,
+            None,
+        )
+    };
+
+    assert!(tick(0).is_empty());
+    assert!(last_stamps(&runtime).contains_key(NAME));
+    assert!(!task_record::path().exists());
+
+    assert_eq!(tick(1), vec![NAME]);
+    let id = task_record::load()
+        .unwrap()
+        .live(&task.key(NAME))
+        .expect("fire binds a fresh record")
+        .0
+        .to_string();
+
+    // Next tick transitions runtime keys from NAME to TaskId without losing the latch or firing.
+    assert!(tick(2).is_empty(), "key move must not cause a second fire");
+    let stamps = last_stamps(&runtime);
+    let states = last_when_states(&runtime);
+    assert!(
+        stamps.contains_key(&id) && !stamps.contains_key(NAME),
+        "fire stamp moved from name to id: {stamps:?}"
+    );
+    assert!(
+        states.get(&id).is_some_and(|state| state.fired) && !states.contains_key(NAME),
+        "when state moved from name to id with fired=true: {states:?}"
+    );
+    assert!(
+        task_record::load()
+            .unwrap()
+            .live(&task.key(NAME))
+            .unwrap()
+            .1
+            .condition_latches
+            .contains_key(""),
+        "durable latch kept across key move"
+    );
+}
+
+#[test]
+fn durable_latch_each_worktree_scopes_per_checkout_and_drops_gone_checkout() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::fire::tests::durable_latch_each_worktree_scopes_per_checkout_and_drops_gone_checkout",
+    ) {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "--allow-empty", "-qm", "initial"]);
+
+    let alpha = crate::worktree::create(
+        &repo,
+        &crate::config::WorktreeConfig::default(),
+        Some("alpha"),
+        None,
+        None,
+        false,
+        crate::worktree::LaunchBase::Configured,
+    )
+    .unwrap()
+    .marker
+    .worktree_path;
+    let beta = crate::worktree::create(
+        &repo,
+        &crate::config::WorktreeConfig::default(),
+        Some("beta"),
+        None,
+        None,
+        false,
+        crate::worktree::LaunchBase::Configured,
+    )
+    .unwrap()
+    .marker
+    .worktree_path;
+    let alpha_key = crate::utils::path::normalize_path_lexical(&alpha)
+        .display()
+        .to_string();
+    let beta_key = crate::utils::path::normalize_path_lexical(&beta)
+        .display()
+        .to_string();
+
+    write_stage_board(&alpha, "Done");
+    write_stage_board(&beta, "Review");
+    let runtime = RuntimePaths::under(WorkspaceId::from_project_root(&repo), &repo).unwrap();
+    runtime.ensure_dirs().unwrap();
+    let task = LoadedTask::new(
+        "fanout",
+        TaskEntry {
+            root: repo.clone(),
+            args: vec!["true".to_owned()],
+            timeout: Some("1m".to_owned()),
+            when: Some(vec!["team.stage=Done".to_owned()]),
+            repeat: true,
+            each_worktree: true,
+            ..TaskEntry::default()
+        },
+        TaskSource::Config,
+    );
+    let tasks = BTreeMap::from([("fanout".to_owned(), task.clone())]);
+    let tick = |minute: i8| {
+        fire_tasks(
+            &runtime,
+            Some(&repo),
+            tasks.clone(),
+            &zdt(2026, 6, 24, 8, minute, 0),
+            LoopRunHost::Detached,
+            None,
+        )
+    };
+
+    assert!(tick(0).is_empty(), "arms both checkouts");
+    assert_eq!(tick(1), vec!["fanout"], "fires alpha only");
+    let latches = task_record::load()
+        .unwrap()
+        .live(&task.key("fanout"))
+        .unwrap()
+        .1
+        .condition_latches
+        .clone();
+    assert_eq!(
+        latches.keys().cloned().collect::<Vec<_>>(),
+        vec![alpha_key.clone()],
+        "only alpha is latched: {latches:?}"
+    );
+    assert_eq!(
+        latches[&alpha_key].run_dir,
+        task.entry().run_dir(),
+        "checkout stays outside the fingerprint"
+    );
+
+    // Delete lanes and flip beta to Done: alpha stays latched while beta fires.
+    delete_runtime_lanes(&runtime);
+    write_stage_board(&beta, "Done");
+    assert!(tick(2).is_empty(), "re-arms both");
+    assert_eq!(tick(3), vec!["fanout"], "fires beta only, not alpha");
+    let latches = task_record::load()
+        .unwrap()
+        .live(&task.key("fanout"))
+        .unwrap()
+        .1
+        .condition_latches
+        .clone();
+    assert!(latches.contains_key(&alpha_key) && latches.contains_key(&beta_key));
+
+    // Remove alpha's directory: the next live tick drops alpha's stale latch and keeps beta's.
+    std::fs::remove_dir_all(&alpha).unwrap();
+    assert!(tick(4).is_empty());
+    let latches = task_record::load()
+        .unwrap()
+        .live(&task.key("fanout"))
+        .unwrap()
+        .1
+        .condition_latches
+        .clone();
+    assert_eq!(
+        latches.keys().cloned().collect::<Vec<_>>(),
+        vec![beta_key],
+        "gone checkout latch dropped on live tick: {latches:?}"
+    );
+}
+
+#[test]
+fn durable_latch_edit_then_revert_fires_instead_of_reviving_old_latch() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::fire::tests::durable_latch_edit_then_revert_fires_instead_of_reviving_old_latch",
+    ) {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let runtime =
+        RuntimePaths::under(WorkspaceId::from_project_root(root.path()), root.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+    write_stage_board(root.path(), "Done");
+    let no_hold = repeating_stage_task(root.path(), "team.stage=Done", None);
+    let with_hold = repeating_stage_task(root.path(), "team.stage=Done", Some("1h"));
+    let tick = |task: &LoadedTask, minute: i8| {
+        fire_tasks(
+            &runtime,
+            Some(root.path()),
+            one(task.clone()),
+            &zdt(2026, 6, 24, 8, minute, 0),
+            LoopRunHost::Detached,
+            None,
+        )
+    };
+
+    assert!(tick(&no_hold, 0).is_empty(), "arms on first sight");
+    assert_eq!(tick(&no_hold, 1), vec![NAME], "fires under fp0");
+    assert!(
+        task_record::load()
+            .unwrap()
+            .live(&no_hold.key(NAME))
+            .unwrap()
+            .1
+            .condition_latches
+            .contains_key(""),
+        "fp0 latch persisted"
+    );
+
+    // Edit in `for = "1h"` (fp1): starts a fresh hold period and clears the stale fp0 latch.
+    assert!(
+        tick(&with_hold, 2).is_empty(),
+        "hold has not elapsed under fp1"
+    );
+    assert!(
+        task_record::load()
+            .unwrap()
+            .live(&with_hold.key(NAME))
+            .unwrap()
+            .1
+            .condition_latches
+            .is_empty(),
+        "stale fp0 latch must be cleared when a live true tick evaluates under fp1: {:?}",
+        task_record::load()
+            .unwrap()
+            .live(&with_hold.key(NAME))
+            .unwrap()
+            .1
+            .condition_latches
+    );
+
+    // Revert `for` before the hour elapses (back to fp0): must fire, not revive the old fp0 latch.
+    assert_eq!(
+        tick(&no_hold, 3),
+        vec![NAME],
+        "reverting to fp0 before fp1 matures must fire instead of reviving the old durable latch"
+    );
+}
+
+#[test]
+fn durable_latch_cache_and_latch_write_failures_keep_clear_in_sync() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::fire::tests::durable_latch_cache_and_latch_write_failures_keep_clear_in_sync",
+    ) {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let other_dir = tempfile::tempdir().unwrap();
+    let runtime =
+        RuntimePaths::under(WorkspaceId::from_project_root(root.path()), root.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+    write_stage_board(root.path(), "Done");
+    write_stage_board(other_dir.path(), "Done");
+
+    let mut clearing_entry = repeating_stage_task(root.path(), "team.stage=Done", None)
+        .entry()
+        .clone();
+    clearing_entry.dir = Some(other_dir.path().to_path_buf());
+    let clearing = LoadedTask::new("clearing", clearing_entry, TaskSource::Config);
+    let holding = LoadedTask::new(
+        "holding",
+        repeating_stage_task(root.path(), "team.stage=Done", Some("5m"))
+            .entry()
+            .clone(),
+        TaskSource::Config,
+    );
+    let tasks = BTreeMap::from([
+        ("clearing".to_owned(), clearing.clone()),
+        ("holding".to_owned(), holding.clone()),
+    ]);
+    let tick = |minute: i8| {
+        fire_tasks(
+            &runtime,
+            Some(root.path()),
+            tasks.clone(),
+            &zdt(2026, 6, 24, 8, minute, 0),
+            LoopRunHost::Detached,
+            None,
+        )
+    };
+
+    assert!(tick(0).is_empty(), "arms both tasks");
+    assert_eq!(tick(1), vec!["clearing"], "clearing fires; holding starts");
+    let clearing_id = task_record::load()
+        .unwrap()
+        .live(&clearing.key("clearing"))
+        .expect("clearing bound on fire")
+        .0
+        .to_string();
+    // Next tick rekeys clearing from name to TaskId so cache and record share one key.
+    assert!(tick(2).is_empty());
+
+    // Direction 1: cache write fails on a false tick for `clearing` while `holding` changes
+    // `next_when` (EISDIR on `loop-when.json` works for every uid including root). No latch
+    // transition (Clear included) may be applied when the cache write fails.
+    write_stage_board(other_dir.path(), "Review");
+    let when_path = when_state_path(&runtime);
+    std::fs::remove_file(&when_path).unwrap();
+    std::fs::create_dir(&when_path).unwrap();
+    assert!(tick(3).is_empty());
+    assert!(
+        task_record::load()
+            .unwrap()
+            .live(&clearing.key("clearing"))
+            .unwrap()
+            .1
+            .condition_latches
+            .contains_key(""),
+        "cache-write failure must skip Clear and leave durable latch intact"
+    );
+
+    // Direction 2: restore cache file with clearing's fired entry, then fail the latch write
+    // (EISDIR on `tasks.lock`) on a false tick: the dropped cache entry must be restored so both
+    // stores stay in sync and retry together.
+    std::fs::remove_dir(&when_path).unwrap();
+    write_stage_board(other_dir.path(), "Done");
+    assert!(
+        tick(4).is_empty(),
+        "restores fired cache entry from durable latch"
+    );
+    assert!(
+        last_when_states(&runtime)
+            .get(&clearing_id)
+            .is_some_and(|state| state.fired),
+        "precondition: cache holds fired=true before false tick: {:?}",
+        last_when_states(&runtime)
+    );
+
+    write_stage_board(other_dir.path(), "Review");
+    let lock_path = crate::disk::paths::loops_dir().join("tasks.lock");
+    let _ = std::fs::remove_file(&lock_path);
+    std::fs::create_dir(&lock_path).unwrap();
+    assert!(tick(5).is_empty());
+    assert!(
+        last_when_states(&runtime)
+            .get(&clearing_id)
+            .is_some_and(|state| state.fired),
+        "latch-write failure must restore the cache entry for a Clear key: {:?}",
+        last_when_states(&runtime)
+    );
+    assert!(
+        task_record::load()
+            .unwrap()
+            .live(&clearing.key("clearing"))
+            .unwrap()
+            .1
+            .condition_latches
+            .contains_key(""),
+        "durable latch remains set while tasks.lock is unwritable"
+    );
+
+    // Once writable, the false tick clears both stores and a later true tick fires again.
+    std::fs::remove_dir(&lock_path).unwrap();
+    assert!(tick(6).is_empty());
+    assert!(
+        !last_when_states(&runtime).contains_key(&clearing_id),
+        "cache cleared once writable: {:?}",
+        last_when_states(&runtime)
+    );
+    assert!(
+        task_record::load()
+            .unwrap()
+            .live(&clearing.key("clearing"))
+            .unwrap()
+            .1
+            .condition_latches
+            .is_empty(),
+        "durable latch cleared once writable"
+    );
+    write_stage_board(other_dir.path(), "Done");
+    assert_eq!(
+        tick(7),
+        vec!["clearing"],
+        "re-armed task fires on next true"
+    );
+}
+
+#[test]
+fn durable_latch_upgrade_backfills_carried_fired_entries_when_not_live_or_unknown() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::fire::tests::durable_latch_upgrade_backfills_carried_fired_entries_when_not_live_or_unknown",
+    ) {
+        return;
+    }
+    let now = zdt(2026, 6, 24, 8, 5, 0);
+    let prior = seconds_before(now.timestamp(), 60);
+    let root = tempfile::tempdir().unwrap();
+    let task = repeating_stage_task(root.path(), "team.stage=Done", None);
+    let fp = task_record::ConditionLatch {
+        when: "team.stage=Done".to_owned(),
+        hold: None,
+        run_dir: task.entry().run_dir(),
+    };
+    let matching_fired = WhenState {
+        fingerprint: Some((fp.when.clone(), fp.hold, fp.run_dir.clone())),
+        since: prior,
+        fired: true,
+    };
+    let matching_unfired = WhenState {
+        fired: false,
+        ..matching_fired.clone()
+    };
+    let mismatched_fired = WhenState {
+        fingerprint: Some(("team.stage=Review".to_owned(), None, fp.run_dir.clone())),
+        since: prior,
+        fired: true,
+    };
+    let tasks = one(task.clone());
+    let paused = BTreeMap::from([(task.key(NAME), until(zdt(2026, 6, 24, 9, 0, 0).timestamp()))]);
+    let unknown = one(Verdict {
+        truth: None,
+        readings: BTreeMap::new(),
+        unread: BTreeMap::from([("ci".to_owned(), "room closed".to_owned())]),
+    });
+
+    // Arm 1: not-Live carry arm emits Ensure(fp) only for matching fired state without a latch.
+    let (actions, _, next_when, changes) = plan(
+        &tasks,
+        &one(prior),
+        &paused,
+        &now,
+        &one(matching_fired.clone()),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+    );
+    assert!(actions.is_empty(), "not-Live must not fire: {actions:?}");
+    assert_eq!(next_when, one(matching_fired.clone()));
+    assert_eq!(
+        changes,
+        one(LatchChange::Ensure(fp.clone())),
+        "not-Live carry arm must backfill matching cache-only fired state"
+    );
+
+    for (label, state, durable) in [
+        ("unfired", matching_unfired.clone(), BTreeMap::new()),
+        ("mismatched", mismatched_fired.clone(), BTreeMap::new()),
+        ("already latched", matching_fired.clone(), one(fp.clone())),
+    ] {
+        let (_, _, _, changes) = plan(
+            &tasks,
+            &one(prior),
+            &paused,
+            &now,
+            &one(state),
+            &durable,
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+        );
+        assert!(
+            changes.is_empty(),
+            "not-Live `{label}` must emit no latch change: {changes:?}"
+        );
+    }
+
+    // Arm 2: unknown carry arm emits Ensure(fp) only for matching fired state without a latch.
+    let (actions, _, next_when, changes) = plan(
+        &tasks,
+        &one(prior),
+        &BTreeMap::new(),
+        &now,
+        &one(matching_fired.clone()),
+        &BTreeMap::new(),
+        &unknown,
+        &BTreeSet::new(),
+    );
+    assert!(actions.is_empty(), "unknown must not fire: {actions:?}");
+    assert_eq!(next_when, one(matching_fired.clone()));
+    assert_eq!(
+        changes,
+        one(LatchChange::Ensure(fp.clone())),
+        "unknown carry arm must backfill matching cache-only fired state"
+    );
+
+    for (label, state, durable) in [
+        ("unfired", matching_unfired, BTreeMap::new()),
+        ("mismatched", mismatched_fired, BTreeMap::new()),
+        ("already latched", matching_fired.clone(), one(fp.clone())),
+    ] {
+        let (_, _, _, changes) = plan(
+            &tasks,
+            &one(prior),
+            &BTreeMap::new(),
+            &now,
+            &one(state),
+            &durable,
+            &unknown,
+            &BTreeSet::new(),
+        );
+        assert!(
+            changes.is_empty(),
+            "unknown `{label}` must emit no latch change: {changes:?}"
+        );
+    }
+
+    // Arm 2b: expired unmet carry arm also backfills when cache already holds fired=true.
+    let mut expired_entry = task.entry().clone();
+    expired_entry.expires = Some(prior);
+    let expired_tasks = one(loaded(expired_entry));
+    let unmet = one(Verdict {
+        truth: Some(false),
+        readings: BTreeMap::new(),
+        unread: BTreeMap::new(),
+    });
+    let (actions, _, next_when, changes) = plan(
+        &expired_tasks,
+        &one(prior),
+        &BTreeMap::new(),
+        &now,
+        &one(matching_fired.clone()),
+        &BTreeMap::new(),
+        &unmet,
+        &BTreeSet::new(),
+    );
+    assert!(
+        actions.is_empty(),
+        "already-fired expired watch must not refire: {actions:?}"
+    );
+    assert_eq!(next_when, one(matching_fired.clone()));
+    assert_eq!(
+        changes,
+        one(LatchChange::Ensure(fp.clone())),
+        "expired carry arm must backfill matching cache-only fired state"
+    );
+
+    // End-to-end: a paused upgraded task backfills on a tick and survives lane loss + resume.
+    let runtime =
+        RuntimePaths::under(WorkspaceId::from_project_root(root.path()), root.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+    write_stage_board(root.path(), "Done");
+    let binding = task.binding(NAME);
+    let id = super::super::task_record_store::mutate(|records| {
+        let (id, record) = records.bind(&binding);
+        record.arming = Some(until(zdt(2026, 6, 24, 9, 0, 0).timestamp()));
+        id.to_string()
+    })
+    .unwrap();
+    write_temp_then_rename_cache(
+        &state_path(&runtime),
+        &BTreeMap::from([(id.clone(), prior)]),
+    )
+    .unwrap();
+    write_temp_then_rename_cache(
+        &when_state_path(&runtime),
+        &BTreeMap::from([(id, matching_fired)]),
+    )
+    .unwrap();
+
+    assert!(
+        fire_tasks(
+            &runtime,
+            Some(root.path()),
+            tasks.clone(),
+            &now,
+            LoopRunHost::Detached,
+            None,
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        task_record::load()
+            .unwrap()
+            .live(&task.key(NAME))
+            .unwrap()
+            .1
+            .condition_latches
+            .get(""),
+        Some(&fp),
+        "paused upgrade tick persisted durable latch"
+    );
+
+    delete_runtime_lanes(&runtime);
+    super::super::task_record_store::mutate(|records| {
+        records.live_mut(&task.key(NAME)).unwrap().arming = None;
+    })
+    .unwrap();
+    assert!(
+        fire_tasks(
+            &runtime,
+            Some(root.path()),
+            tasks.clone(),
+            &zdt(2026, 6, 24, 8, 6, 0),
+            LoopRunHost::Detached,
+            None,
+        )
+        .is_empty(),
+        "re-arms after lane loss"
+    );
+    assert!(
+        fire_tasks(
+            &runtime,
+            Some(root.path()),
+            tasks,
+            &zdt(2026, 6, 24, 8, 7, 0),
+            LoopRunHost::Detached,
+            None,
+        )
+        .is_empty(),
+        "resumed task must not fire a second time after reboot"
     );
 }

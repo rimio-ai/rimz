@@ -8950,3 +8950,248 @@ fn repo_each_worktree_condition_fans_out_from_closed_room_tick_without_workspace
     );
     assert!(env.state_path_for(&project).workspace_record.exists());
 }
+
+#[test]
+fn durable_condition_latch_survives_deleted_runtime_lanes_for_machine_and_repo_fanout() {
+    if which::which("tmux").is_err() && which::which("zellij").is_err() {
+        crate::common::skip("neither tmux nor zellij on PATH");
+        return;
+    }
+    let env = Env::new();
+    // Separate project roots keep the two initial closed-room fires from racing each other on a
+    // single cold-room birth claim while one `rimz loop tick` drives both roots together.
+    let machine_root = env.project_root.clone();
+    let fanout_root = env.home_root.join("fanout-repo");
+    std::fs::create_dir(&fanout_root).expect("fanout project root");
+    assert!(init_git_repo(&fanout_root));
+
+    let alpha = rimz::worktree::create(
+        &fanout_root,
+        &rimz::config::WorktreeConfig::default(),
+        Some("alpha"),
+        None,
+        None,
+        false,
+        rimz::worktree::LaunchBase::Configured,
+    )
+    .expect("create alpha worktree")
+    .marker
+    .worktree_path;
+    let beta = rimz::worktree::create(
+        &fanout_root,
+        &rimz::config::WorktreeConfig::default(),
+        Some("beta"),
+        None,
+        None,
+        false,
+        rimz::worktree::LaunchBase::Configured,
+    )
+    .expect("create beta worktree")
+    .marker
+    .worktree_path;
+
+    let set_stage = |dir: &std::path::Path, stage: &str| {
+        let board = dir.join(".rimz/team/blackboard.md");
+        std::fs::create_dir_all(board.parent().unwrap()).unwrap();
+        std::fs::write(board, format!("Stage: {stage}\n")).unwrap();
+    };
+    set_stage(&machine_root, "Done");
+    set_stage(&alpha, "Done");
+    set_stage(&beta, "Review");
+
+    let machine_log = machine_root.join("machine-fires.log");
+    let fanout_log = fanout_root.join("fanout-fires.log");
+    write_loop_config(
+        &env,
+        &format!(
+            "[tasks.machine-cond]\nroot = {:?}\nargs = [\"sh\", \"-c\", \"echo fired >> {}\"]\ntimeout = \"1m\"\nwhen = [\"team.stage=Done\"]\nrepeat = true\n",
+            machine_root.to_str().unwrap(),
+            machine_log.display(),
+        ),
+    );
+    env.write_config(
+        &fanout_root,
+        &format!(
+            "[tasks.repo-fanout]\nargs = [\"sh\", \"-c\", \"pwd >> {}\"]\ntimeout = \"1m\"\nwhen = [\"team.stage=Done\"]\nrepeat = true\neach-worktree = true\n",
+            fanout_log.display(),
+        ),
+    );
+    loop_ok_root(&env, &fanout_root, &["trust", "grant"]);
+    loop_ok_root(&env, &fanout_root, &["loop", "enable", "repo-fanout"]);
+
+    let line_count = |path: &std::path::Path| -> usize {
+        std::fs::read_to_string(path)
+            .map(|text| text.lines().count())
+            .unwrap_or(0)
+    };
+    let wait_for_lines = |path: &std::path::Path, expected: usize| {
+        let deadline = Instant::now() + LOOP_RUNNER_DEADLINE;
+        while line_count(path) < expected && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(
+            line_count(path),
+            expected,
+            "expected {expected} fire line(s) in {}: {:?}; run records: {:?}",
+            path.display(),
+            std::fs::read_to_string(path),
+            read_loop_run_records(&env)
+        );
+    };
+
+    let machine_runtime =
+        rimz::RuntimePaths::for_state_under(&env.state_path_for(&machine_root), &env.runtime_root);
+    let fanout_runtime =
+        rimz::RuntimePaths::for_state_under(&env.state_path_for(&fanout_root), &env.runtime_root);
+    let machine_key = machine_task_key("machine-cond");
+    let fanout_key = project_task_key(&fanout_root, "repo-fanout");
+    let alpha_key = rimz::utils::path::normalize_path_lexical(&alpha)
+        .display()
+        .to_string();
+
+    // Tick 1 arms both tasks; Tick 2 fires machine-cond once and repo-fanout once in alpha.
+    loop_ok(&env, &["loop", "tick"]);
+    loop_ok(&env, &["loop", "tick"]);
+    wait_for_lines(&machine_log, 1);
+    wait_for_lines(&fanout_log, 1);
+    assert_eq!(
+        canonical(std::path::Path::new(
+            std::fs::read_to_string(&fanout_log).unwrap().trim()
+        )),
+        canonical(&alpha),
+        "repo-fanout must fire in alpha"
+    );
+
+    let records = task_records(&env);
+    assert!(
+        records
+            .live(&machine_key)
+            .expect("machine record bound")
+            .1
+            .condition_latches
+            .contains_key(""),
+        "machine durable latch must be stored"
+    );
+    assert!(
+        records
+            .live(&fanout_key)
+            .expect("fanout record bound")
+            .1
+            .condition_latches
+            .contains_key(&alpha_key),
+        "fanout alpha durable latch must be stored"
+    );
+
+    // Tear down both born rooms (ending their sidebars so `loop tick` owns the roots again) and
+    // delete both runtime lanes to simulate a reboot while both conditions remain true.
+    for (root, runtime) in [
+        (&machine_root, &machine_runtime),
+        (&fanout_root, &fanout_runtime),
+    ] {
+        loop_ok_root(&env, root, &["reset", "--yes", "--no-start"]);
+        for lane in ["loop-fire.json", "loop-when.json"] {
+            let path = runtime.lane_path(lane);
+            if path.exists() {
+                std::fs::remove_file(&path).unwrap();
+            }
+            assert!(
+                !path.exists(),
+                "runtime lane {} must be gone before post-reboot ticks",
+                path.display()
+            );
+        }
+    }
+
+    // Post-reboot ticks with both conditions still true must re-arm and restore fired state
+    // without spawning a second fire for either task.
+    let before_reboot_ticks = std::fs::read(task_records_path(&env)).unwrap();
+    for _ in 0..3 {
+        loop_ok(&env, &["loop", "tick"]);
+    }
+    assert_eq!(
+        std::fs::read(task_records_path(&env)).unwrap(),
+        before_reboot_ticks,
+        "steady post-reboot true ticks must not rewrite tasks.json"
+    );
+    for runtime in [&machine_runtime, &fanout_runtime] {
+        let when_json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(runtime.lane_path("loop-when.json")).unwrap())
+                .unwrap();
+        let map = when_json.as_object().expect("when state map");
+        assert_eq!(map.len(), 1, "expected restored fired cache entry: {map:?}");
+        assert!(
+            map.values().all(|entry| entry["fired"] == json!(true)),
+            "expected fired: true restored from durable latch: {map:?}"
+        );
+    }
+    assert_eq!(
+        line_count(&machine_log),
+        1,
+        "machine-cond must not refire after reboot while still true"
+    );
+    assert_eq!(
+        line_count(&fanout_log),
+        1,
+        "repo-fanout alpha must not refire after reboot while still true"
+    );
+
+    // A false reading clears both durable latches and drops runtime hold state.
+    set_stage(&machine_root, "Review");
+    set_stage(&alpha, "Review");
+    loop_ok(&env, &["loop", "tick"]);
+    let cleared = task_records(&env);
+    assert!(
+        cleared
+            .live(&machine_key)
+            .expect("machine record")
+            .1
+            .condition_latches
+            .is_empty(),
+        "false tick must clear machine durable latch"
+    );
+    assert!(
+        cleared
+            .live(&fanout_key)
+            .expect("fanout record")
+            .1
+            .condition_latches
+            .is_empty(),
+        "false tick must clear fanout alpha durable latch"
+    );
+    assert_eq!(line_count(&machine_log), 1);
+    assert_eq!(line_count(&fanout_log), 1);
+
+    // Returning to true fires each task once more (and beta, still Review, never fires).
+    set_stage(&machine_root, "Done");
+    set_stage(&alpha, "Done");
+    loop_ok(&env, &["loop", "tick"]);
+    wait_for_lines(&machine_log, 2);
+    wait_for_lines(&fanout_log, 2);
+    let fanout_lines = std::fs::read_to_string(&fanout_log).unwrap();
+    for line in fanout_lines.lines() {
+        assert_eq!(
+            canonical(std::path::Path::new(line.trim())),
+            canonical(&alpha),
+            "beta stayed Review and must never fire: {fanout_lines}"
+        );
+    }
+    let relatch = task_records(&env);
+    assert!(
+        relatch
+            .live(&machine_key)
+            .expect("machine record")
+            .1
+            .condition_latches
+            .contains_key(""),
+        "second fire must re-set machine durable latch"
+    );
+    assert!(
+        relatch
+            .live(&fanout_key)
+            .expect("fanout record")
+            .1
+            .condition_latches
+            .contains_key(&alpha_key),
+        "second fire must re-set fanout alpha durable latch"
+    );
+}

@@ -403,7 +403,7 @@ impl<'a> ConditionReadings<'a> {
         now: Timestamp,
     ) -> ConditionObservation {
         let Ok(ParsedTrigger {
-            trigger: Trigger::Condition { expr, .. },
+            trigger: Trigger::Condition { expr, hold },
             ..
         }) = timing.parsed()
         else {
@@ -443,8 +443,24 @@ impl<'a> ConditionReadings<'a> {
         } else {
             BTreeMap::new()
         };
+        let cached = stamp(&self.states, records, key, name);
+        let durable_latched = records
+            .live(key)
+            .and_then(|(_, record)| {
+                record
+                    .condition_latches
+                    .get(&task_record::checkout_key(None))
+            })
+            .is_some_and(|latch| {
+                *latch == task_record::ConditionLatch::of(expr, *hold, &entry.run_dir())
+            });
+        let latched_state = durable_latched.then(|| when::WhenState {
+            fingerprint: None,
+            since: cached.map_or(now, |state| state.since),
+            fired: true,
+        });
         let timing = timing
-            .with_condition(&verdict, stamp(&self.states, records, key, name), now)
+            .with_condition(&verdict, latched_state.as_ref().or(cached), now)
             .with_unread(unread, no_forge);
         ConditionObservation {
             timing,

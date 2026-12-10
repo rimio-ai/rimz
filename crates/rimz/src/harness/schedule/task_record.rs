@@ -2,9 +2,10 @@
 //!
 //! One record per [`TaskId`] holds what RimZ keeps about a task outside its definition: the
 //! binding (scope and name) that ties it to a catalog row, arming, the strike count with the fire
-//! ids already counted, the scheduled-launch proof, the quiet summary, and per firing checkout
-//! the last fire mark. The file is strict and versioned: an unreadable or newer file is an error
-//! that stops fires, never an empty record. The locked writer is `task_record_store`.
+//! ids already counted, the scheduled-launch proof, the quiet summary, per firing checkout the
+//! last fire mark, and per condition scope the durable fired latch. The file is strict and
+//! versioned: an unreadable or newer file is an error that stops fires, never an empty record. The
+//! locked writer is `task_record_store`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -23,6 +24,44 @@ const FILE: &str = "tasks.json";
 
 pub(super) fn path() -> PathBuf {
     loops_dir().join(FILE)
+}
+
+/// The map key a per-checkout field on [`TaskRecord`] (`scheduled`, `condition_latches`) sits
+/// under: the checkout path for a fan-out scope, or the empty string when the row names no
+/// checkout.
+pub(super) fn checkout_key(checkout: Option<&Path>) -> String {
+    checkout.map_or_else(String::new, |path| path.display().to_string())
+}
+
+/// Whether `path` is confirmed absent (`NotFound`). Other metadata errors (such as permission
+/// denied or an unmounted path) read as present so a transient error never drops a durable latch.
+pub(super) fn checkout_gone(path: &Path) -> bool {
+    matches!(std::fs::metadata(path), Err(err) if err.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// The condition definition a durable fired latch belongs to: canonical expression, hold
+/// duration, and `TaskEntry::run_dir()`. An `each-worktree` checkout sits outside this
+/// fingerprint in the `condition_latches` map key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConditionLatch {
+    pub when: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<std::time::Duration>,
+    pub run_dir: PathBuf,
+}
+
+impl ConditionLatch {
+    pub(super) fn of(
+        expr: &crate::harness::when::WhenExpr,
+        hold: Option<std::time::Duration>,
+        run_dir: &Path,
+    ) -> Self {
+        Self {
+            when: expr.to_string(),
+            hold,
+            run_dir: run_dir.to_path_buf(),
+        }
+    }
 }
 
 /// Which catalog a task's row lives in: the machine's, or one workspace's (its project config
@@ -202,6 +241,11 @@ pub struct TaskRecord {
     pub quiet: Option<QuietFires>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub marks: BTreeMap<PathBuf, FireMark>,
+    /// Condition scopes that have fired in their current true period, keyed by `checkout_key`
+    /// (empty key when the task does not fan out), carrying the condition fingerprint they fired
+    /// under.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub condition_latches: BTreeMap<String, ConditionLatch>,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -219,6 +263,7 @@ impl TaskRecord {
             scheduled: BTreeMap::new(),
             quiet: None,
             marks: BTreeMap::new(),
+            condition_latches: BTreeMap::new(),
         }
     }
 

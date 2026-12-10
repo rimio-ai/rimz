@@ -945,3 +945,150 @@ fn room_reader_handles_absent_state_and_runtime_without_listing_workflows() {
     assert_eq!(reading.attention, None);
     assert_eq!(RUN_LISTINGS.get() - before, 0);
 }
+
+#[test]
+fn room_reader_shows_durably_latched_true_condition_as_fired_with_empty_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    std::fs::create_dir_all(root.join(".rimz/team")).unwrap();
+    std::fs::write(root.join(".rimz/team/blackboard.md"), "Stage: Done\n").unwrap();
+    let home = dir.path().join("home");
+    let state = StatePaths::for_project_root_under(&root, &home).unwrap();
+    let runtime = RuntimePaths::for_state_under(&state, &dir.path().join("run"));
+    runtime.ensure_dirs().unwrap();
+    let now = Timestamp::from_second(1_700_000_000)
+        .unwrap()
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    let prior = Timestamp::from_second(1_699_999_940).unwrap();
+
+    let no_hold = LoadedTask::new(
+        "no-hold",
+        TaskEntry {
+            root: root.clone(),
+            args: vec!["true".to_owned()],
+            timeout: Some("1m".to_owned()),
+            when: Some(vec!["team.stage=Done".to_owned()]),
+            repeat: true,
+            ..TaskEntry::default()
+        },
+        super::super::catalog::TaskSource::Config,
+    );
+    let with_hold = LoadedTask::new(
+        "with-hold",
+        TaskEntry {
+            root: root.clone(),
+            args: vec!["true".to_owned()],
+            timeout: Some("1m".to_owned()),
+            when: Some(vec!["team.stage=Done".to_owned()]),
+            hold: Some("5m".to_owned()),
+            repeat: true,
+            ..TaskEntry::default()
+        },
+        super::super::catalog::TaskSource::Config,
+    );
+    let mismatched = LoadedTask::new(
+        "mismatched",
+        TaskEntry {
+            root: root.clone(),
+            args: vec!["true".to_owned()],
+            timeout: Some("1m".to_owned()),
+            when: Some(vec!["team.stage=Done".to_owned()]),
+            repeat: true,
+            ..TaskEntry::default()
+        },
+        super::super::catalog::TaskSource::Config,
+    );
+
+    let mut records = TaskRecords::default();
+    let mut stamps = BTreeMap::new();
+    for (name, task, latch) in [
+        (
+            "no-hold",
+            &no_hold,
+            task_record::ConditionLatch {
+                when: "team.stage=Done".to_owned(),
+                hold: None,
+                run_dir: no_hold.entry().run_dir(),
+            },
+        ),
+        (
+            "with-hold",
+            &with_hold,
+            task_record::ConditionLatch {
+                when: "team.stage=Done".to_owned(),
+                hold: Some(std::time::Duration::from_secs(300)),
+                run_dir: with_hold.entry().run_dir(),
+            },
+        ),
+        (
+            "mismatched",
+            &mismatched,
+            task_record::ConditionLatch {
+                when: "team.stage=Review".to_owned(),
+                hold: None,
+                run_dir: mismatched.entry().run_dir(),
+            },
+        ),
+    ] {
+        let id = id_of(name);
+        let mut record = task_record::TaskRecord::new(task.binding(name));
+        record.condition_latches.insert(String::new(), latch);
+        records.tasks.insert(id.clone(), record);
+        stamps.insert(id.to_string(), prior);
+    }
+    // Stamped in `loop-fire.json` (armed) with no `loop-when.json` cache at all.
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &runtime.lane_path("loop-fire.json"),
+        &stamps,
+    )
+    .unwrap();
+
+    let reader = RoomReader::new(&root, Some(&state), Some(&runtime), &records, false, &now);
+    let eval = |name, task| {
+        reader
+            .evaluate::<()>(
+                name,
+                task,
+                TaskInput {
+                    stats: None,
+                    lock: None,
+                },
+            )
+            .timing
+            .state()
+    };
+    assert_eq!(
+        eval("no-hold", &no_hold),
+        TaskTimingState::Fired,
+        "matching durable latch must display as Fired even with an empty cache"
+    );
+    assert_eq!(
+        eval("with-hold", &with_hold),
+        TaskTimingState::Fired,
+        "matching durable latch on a held condition must display as Fired, not Holding"
+    );
+    assert!(
+        matches!(eval("mismatched", &mismatched), TaskTimingState::Due(_)),
+        "mismatched durable latch must not display as Fired: {:?}",
+        eval("mismatched", &mismatched)
+    );
+
+    // When the condition reads false, the durable latch must not mask Waiting.
+    std::fs::write(root.join(".rimz/team/blackboard.md"), "Stage: Review\n").unwrap();
+    let reader = RoomReader::new(&root, Some(&state), Some(&runtime), &records, false, &now);
+    let waiting = reader
+        .evaluate::<()>(
+            "no-hold",
+            &no_hold,
+            TaskInput {
+                stats: None,
+                lock: None,
+            },
+        )
+        .timing
+        .state();
+    assert!(
+        matches!(waiting, TaskTimingState::Waiting { .. }),
+        "false reading must display as Waiting even while durable latch is still set: {waiting:?}"
+    );
+}

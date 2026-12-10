@@ -4521,6 +4521,7 @@ fn sweep_record() -> rimz::harness::schedule::task_record::TaskRecord {
         scheduled: BTreeMap::new(),
         quiet: None,
         marks: BTreeMap::new(),
+        condition_latches: BTreeMap::new(),
     }
 }
 
