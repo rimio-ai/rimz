@@ -16,8 +16,17 @@ mod clip;
 mod glyphs;
 mod index;
 mod palette;
+mod png;
 mod sheet;
 mod svg;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PngDensity {
+    /// Tag full-size 2x Retina captures with a 144 DPI `pHYs` chunk (5669 px/m).
+    Retina2x,
+    /// Leave rasterizer output untagged (half-scale sheets and clip temp frames).
+    Untagged,
+}
 
 const SCREENSHOT_DIR: &str = "target/screenshots";
 const CASCADIA_CODE_VERSION: &str = "2407.24";
@@ -411,6 +420,14 @@ fn render_frames_with_glyphs(
 }
 
 fn render_sheets(root: &Path, opts: &SheetScreenshotOptions) -> Result<()> {
+    render_sheets_with(root, opts, rasterize_svg_to_png)
+}
+
+fn render_sheets_with(
+    root: &Path,
+    opts: &SheetScreenshotOptions,
+    mut rasterize: impl FnMut(&Path, &str, &Path, PngDensity) -> Result<()>,
+) -> Result<()> {
     let base_dir = root.join(&opts.dir);
     let scenarios = index::discover_scenarios(&base_dir)?;
     let planned = plan_scenario_outputs(
@@ -429,7 +446,7 @@ fn render_sheets(root: &Path, opts: &SheetScreenshotOptions) -> Result<()> {
             glyphs.ensure_for_grid(grid)
         })?;
         let rendered = sheet::build_sheet_svg(&item.label, &frames, opts.columns)?;
-        rasterize_svg_to_png(root, &rendered.svg, &item.output)?;
+        rasterize(root, &rendered.svg, &item.output, PngDensity::Untagged)?;
         print_screenshot_path(&item.output);
     }
     Ok(())
@@ -723,14 +740,15 @@ fn is_cascadia_font_family(family: &str) -> bool {
     family.to_lowercase().contains("cascadia code nf")
 }
 
-/// Run `tool` writing to a staged file beside `output`, verify the file exists, and
-/// rename it into place; remove the staged file on any error.
+/// Run `tool` writing to a staged file beside `output`, verify the file exists, run
+/// `finalize` on the staged path, and rename it into place; remove the staged file on any error.
 fn run_tool_to_staged_output(
     root: &Path,
     tool: &str,
     output: &Path,
     ext: &str,
     build_args: impl FnOnce(&Path) -> Vec<OsString>,
+    finalize: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
     let parent = output
         .parent()
@@ -754,6 +772,7 @@ fn run_tool_to_staged_output(
         if !staged.is_file() {
             bail!("{tool} did not write {}", staged.display());
         }
+        finalize(&staged)?;
         fs::rename(&staged, output).with_context(|| format!("installing {}", output.display()))?;
         Ok(())
     })();
@@ -765,19 +784,39 @@ fn run_tool_to_staged_output(
 
 /// Rasterize an SVG document to a PNG through `rsvg-convert`, writing the
 /// intermediate SVG in a temporary directory and staging the PNG beside `output`
-/// before renaming it into place.
-fn rasterize_svg_to_png(root: &Path, svg: &str, output: &Path) -> Result<()> {
+/// (with any requested density tag applied) before renaming it into place.
+fn rasterize_svg_to_png(root: &Path, svg: &str, output: &Path, density: PngDensity) -> Result<()> {
+    rasterize_svg_to_png_with(root, "rsvg-convert", svg, output, density)
+}
+
+fn rasterize_svg_to_png_with(
+    root: &Path,
+    rsvg_tool: &str,
+    svg: &str,
+    output: &Path,
+    density: PngDensity,
+) -> Result<()> {
     let temp_dir = tempfile::tempdir().context("creating temporary SVG directory")?;
     let temp_svg = temp_dir.path().join("frame.svg");
     fs::write(&temp_svg, svg.as_bytes())
         .with_context(|| format!("writing {}", temp_svg.display()))?;
-    run_tool_to_staged_output(root, "rsvg-convert", output, "png", |staged| {
-        vec![
-            OsString::from("-o"),
-            staged.as_os_str().to_owned(),
-            temp_svg.as_os_str().to_owned(),
-        ]
-    })
+    run_tool_to_staged_output(
+        root,
+        rsvg_tool,
+        output,
+        "png",
+        |staged| {
+            vec![
+                OsString::from("-o"),
+                staged.as_os_str().to_owned(),
+                temp_svg.as_os_str().to_owned(),
+            ]
+        },
+        |staged| match density {
+            PngDensity::Retina2x => png::write_retina_phys(staged),
+            PngDensity::Untagged => Ok(()),
+        },
+    )
 }
 
 fn write_screenshot_png(
@@ -786,11 +825,21 @@ fn write_screenshot_png(
     output: &Path,
     glyphs: &mut GlyphPrerequisiteCache,
 ) -> Result<()> {
+    write_screenshot_png_with(root, ansi, output, glyphs, rasterize_svg_to_png)
+}
+
+fn write_screenshot_png_with(
+    root: &Path,
+    ansi: &[u8],
+    output: &Path,
+    glyphs: &mut GlyphPrerequisiteCache,
+    mut rasterize: impl FnMut(&Path, &str, &Path, PngDensity) -> Result<()>,
+) -> Result<()> {
     let grid = ansi::parse_ansi(ansi);
     glyphs.ensure_for_grid(&grid)?;
     let rendered = svg::render_grid_to_svg(&grid)
         .with_context(|| format!("screenshot capture failed for {}", output.display()))?;
-    rasterize_svg_to_png(root, &rendered.svg, output)
+    rasterize(root, &rendered.svg, output, PngDensity::Retina2x)
 }
 
 fn rimz_status(root: &Path, args: &[OsString]) -> Result<()> {

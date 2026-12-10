@@ -548,3 +548,165 @@ fn sheet_and_clip_failures_leave_no_partial_output_file() {
         "colliding defaults must refuse before writing under {SCREENSHOT_DIR}"
     );
 }
+
+fn write_executable_stub(path: &Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::write(path, script).unwrap_or_else(|err| panic!("write stub {}: {err}", path.display()));
+    let mut perms = fs::metadata(path).expect("stub metadata").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(path, perms).expect("chmod stub");
+}
+
+#[test]
+fn full_size_pngs_carry_retina_phys_while_sheets_and_clip_frames_stay_untagged() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let stub_dir = temp.path().join("stubs");
+    fs::create_dir_all(&stub_dir).expect("mkdir stubs");
+    fs::write(
+        stub_dir.join("fixture.png"),
+        png::test_helpers::minimal_untagged_png(),
+    )
+    .expect("write fixture PNG");
+
+    let stub_rsvg = stub_dir.join("rsvg-convert");
+    write_executable_stub(
+        &stub_rsvg,
+        "#!/bin/sh\nset -eu\ncp \"$(dirname \"$0\")/fixture.png\" \"$2\"\n",
+    );
+    let stub_rsvg_str = stub_rsvg.to_str().expect("utf8 stub path");
+
+    // 1. Full-size capture path (`write_screenshot_png_with`) tags the staged PNG with 144 DPI
+    //    `pHYs` directly after `IHDR` before renaming it into place.
+    let full_out = temp.path().join("out/full.png");
+    let mut glyphs = GlyphPrerequisiteCache::default();
+    write_screenshot_png_with(
+        temp.path(),
+        b"hello\n",
+        &full_out,
+        &mut glyphs,
+        |root, svg, output, density| {
+            rasterize_svg_to_png_with(root, stub_rsvg_str, svg, output, density)
+        },
+    )
+    .expect("write full-size PNG");
+    let full_bytes = fs::read(&full_out).expect("read full PNG");
+    let full_chunks = png::test_helpers::parse_chunks(&full_bytes);
+    let full_types: Vec<[u8; 4]> = full_chunks.iter().map(|c| c.chunk_type).collect();
+    assert_eq!(
+        full_types,
+        vec![*b"IHDR", *b"pHYs", *b"IDAT", *b"IEND"],
+        "full-size PNG must carry pHYs directly after IHDR"
+    );
+    assert!(
+        full_chunks.iter().all(|c| c.crc_valid),
+        "all full-size PNG chunk CRCs must be valid: {full_chunks:?}"
+    );
+    assert_eq!(
+        (
+            u32::from_be_bytes(full_chunks[1].data[0..4].try_into().unwrap()),
+            u32::from_be_bytes(full_chunks[1].data[4..8].try_into().unwrap()),
+            full_chunks[1].data[8],
+        ),
+        (
+            png::RETINA_2X_PIXELS_PER_METER,
+            png::RETINA_2X_PIXELS_PER_METER,
+            1
+        ),
+        "full-size pHYs must encode 5669x5669 px/m unit 1"
+    );
+
+    // 2. Tagging runs on the staged file before rename: a bad PNG fails before replacing an
+    //    existing output and leaves no `.tmp.` file behind.
+    let bad_rsvg = stub_dir.join("bad-rsvg");
+    write_executable_stub(
+        &bad_rsvg,
+        "#!/bin/sh\nset -eu\nprintf 'not-a-png' > \"$2\"\n",
+    );
+    let existing_out = temp.path().join("out/existing.png");
+    fs::write(&existing_out, b"previous-png").expect("seed existing output");
+    let err = rasterize_svg_to_png_with(
+        temp.path(),
+        bad_rsvg.to_str().expect("utf8 bad stub path"),
+        "<svg/>",
+        &existing_out,
+        PngDensity::Retina2x,
+    )
+    .expect_err("tagging malformed staged PNG must fail before rename");
+    assert!(
+        err.to_string().contains("tagging staged PNG"),
+        "expected staging tag context in error: {err:#}"
+    );
+    assert_eq!(
+        fs::read(&existing_out).expect("read preserved existing output"),
+        b"previous-png",
+        "failed staging tag must not overwrite existing output"
+    );
+    let leftovers: Vec<String> = fs::read_dir(existing_out.parent().unwrap())
+        .expect("read out dir")
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".tmp."))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "failed staging tag must remove staged temp file: {leftovers:?}"
+    );
+
+    // 3. Contact sheets (`render_sheets_with`) stay untagged.
+    let scenario_dir = temp.path().join("frames/pilot");
+    fs::create_dir_all(&scenario_dir).expect("mkdir scenario");
+    fs::write(
+        scenario_dir.join("index.jsonl"),
+        "{\"frame\":0,\"t_ms\":0,\"beat\":0,\"label\":\"open\",\"changed\":[],\"key\":true,\"text\":\"0000.txt\",\"ansi\":\"0000.ansi\"}\n",
+    )
+    .expect("write index");
+    fs::write(scenario_dir.join("0000.ansi"), "hello\n").expect("write ansi");
+    let sheet_out = temp.path().join("out/sheet.png");
+    let sheet_opts = SheetScreenshotOptions {
+        dir: scenario_dir.clone(),
+        window: None,
+        every: 1,
+        columns: sheet::DEFAULT_SHEET_COLUMNS,
+        output: Some(sheet_out.clone()),
+    };
+    render_sheets_with(temp.path(), &sheet_opts, |root, svg, output, density| {
+        rasterize_svg_to_png_with(root, stub_rsvg_str, svg, output, density)
+    })
+    .expect("render contact sheet");
+    let sheet_chunks = png::test_helpers::parse_chunks(&fs::read(&sheet_out).expect("read sheet"));
+    assert!(
+        !sheet_chunks.iter().any(|c| &c.chunk_type == b"pHYs"),
+        "contact sheet PNG must stay untagged: {sheet_chunks:?}"
+    );
+
+    // 4. Clip temp frames (`clip::encode_clip_mp4_with`) stay untagged.
+    let stub_ffmpeg = stub_dir.join("ffmpeg");
+    let captured_clip_frame = stub_dir.join("captured-clip-frame.png");
+    write_executable_stub(
+        &stub_ffmpeg,
+        "#!/bin/sh\nset -eu\nmanifest=\"\"\nprev=\"\"\nlast=\"\"\nfor arg in \"$@\"; do\n  if [ \"$prev\" = \"-i\" ]; then manifest=\"$arg\"; fi\n  prev=\"$arg\"\n  last=\"$arg\"\ndone\ncp \"$(dirname \"$manifest\")/frame_000000.png\" \"$(dirname \"$0\")/captured-clip-frame.png\"\nprintf 'stub-mp4' > \"$last\"\n",
+    );
+    let rows = index::read_index(&scenario_dir).expect("read index");
+    let selected = index::select_frames(&scenario_dir, rows, None, 1).expect("select frames");
+    let frames = index::load_rendered_frames(&scenario_dir, selected, |_| Ok(()))
+        .expect("load rendered frames");
+    let clip_out = temp.path().join("out/clip.mp4");
+    clip::encode_clip_mp4_with(
+        temp.path(),
+        &scenario_dir,
+        &frames,
+        &clip_out,
+        |root, svg, output, density| {
+            rasterize_svg_to_png_with(root, stub_rsvg_str, svg, output, density)
+        },
+        stub_ffmpeg.to_str().expect("utf8 ffmpeg stub path"),
+    )
+    .expect("encode clip");
+    let clip_frame_chunks = png::test_helpers::parse_chunks(
+        &fs::read(&captured_clip_frame).expect("read captured clip temp frame"),
+    );
+    assert!(
+        !clip_frame_chunks.iter().any(|c| &c.chunk_type == b"pHYs"),
+        "clip temp frame PNG must stay untagged: {clip_frame_chunks:?}"
+    );
+}

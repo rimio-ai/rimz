@@ -106,7 +106,7 @@ Palette fixtures do not use `⑂` (`U+2442`) or `⧉` (`U+29C9`), so `fonts-noto
 
 ## Fidelity
 
-Live capture reads the multiplexer grid and renders it directly from ANSI into SVG; content, layout, ANSI colours, and glyphs are the review target. The frame matches Ghostty's 2× Retina geometry with Cascadia Code NF at 13pt and `adjust-cell-height = 2`: 26px glyphs, integer 15×32px cells, and 4px padding. A 54×34 frame is 818×1096px (`cols * 15 + 8` by `rows * 32 + 8`), and `rsvg-convert` rasterizes the SVG 1:1 without resizing.
+Live capture reads the multiplexer grid and renders it directly from ANSI into SVG; content, layout, ANSI colours, and glyphs are the review target. The frame matches Ghostty's 2× Retina geometry with Cascadia Code NF at 13pt and `adjust-cell-height = 2`: 26px glyphs, integer 15×32px cells, and 4px padding. A 54×34 frame is 818×1096px (`cols * 15 + 8` by `rows * 32 + 8`), and `rsvg-convert` rasterizes the SVG 1:1 without resizing. Full-size PNGs (`live`, `pane`, `scenario`, and `frames`, palette fixture frames included) carry a 144 DPI `pHYs` chunk (`5669` pixels per metre on both axes, unit `1`) directly after `IHDR` so viewers on 2× Retina displays open them at true point size; half-scale contact sheets and temporary clip frames stay untagged (MP4 streams carry no pixel-density tag).
 
 On macOS, 13pt × 2 gives 26 device pixels; Ghostty rounds Cascadia's advance (`26 × 1200 / 2048 = 15.234375px`) to 15px, and Cascadia's typo metrics give `round(26 × (1900 + 480) / 2048) + 2 = 32px` rows, since `adjust-cell-height = 2` adds two device pixels split evenly above and below the glyph. Default 2pt window padding becomes 4px.
 
