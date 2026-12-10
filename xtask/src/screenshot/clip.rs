@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 
 use super::index::RenderedFrame;
 use super::palette::DEFAULT_BG;
-use super::{rasterize_svg_to_png, run_tool_to_staged_output};
+use super::{PngDensity, rasterize_svg_to_png, run_tool_to_staged_output};
 
 pub(super) const LAST_CLIP_FRAME_HOLD_MS: u64 = 1_000;
 
@@ -122,6 +122,24 @@ pub(super) fn encode_clip_mp4(
     frames: &[RenderedFrame],
     output: &Path,
 ) -> Result<()> {
+    encode_clip_mp4_with(
+        root,
+        scenario_dir,
+        frames,
+        output,
+        rasterize_svg_to_png,
+        "ffmpeg",
+    )
+}
+
+pub(super) fn encode_clip_mp4_with(
+    root: &Path,
+    scenario_dir: &Path,
+    frames: &[RenderedFrame],
+    output: &Path,
+    mut rasterize: impl FnMut(&Path, &str, &Path, PngDensity) -> Result<()>,
+    ffmpeg_tool: &str,
+) -> Result<()> {
     validate_clip_frame_sizes(scenario_dir, frames)?;
     let durations = clip_frame_durations_ms(frames);
 
@@ -130,13 +148,15 @@ pub(super) fn encode_clip_mp4(
     for (idx, (item, &duration_ms)) in frames.iter().zip(&durations).enumerate() {
         let name = format!("frame_{idx:06}.png");
         let frame_png = temp_dir.path().join(&name);
-        rasterize_svg_to_png(root, &item.rendered.svg, &frame_png).with_context(|| {
-            format!(
-                "rasterizing clip frame {} from {}",
-                item.ansi_file,
-                scenario_dir.display()
-            )
-        })?;
+        rasterize(root, &item.rendered.svg, &frame_png, PngDensity::Untagged).with_context(
+            || {
+                format!(
+                    "rasterizing clip frame {} from {}",
+                    item.ansi_file,
+                    scenario_dir.display()
+                )
+            },
+        )?;
         manifest_entries.push((name, duration_ms));
     }
 
@@ -148,9 +168,14 @@ pub(super) fn encode_clip_mp4(
     fs::write(&manifest_path, build_concat_manifest(&manifest_refs))
         .with_context(|| format!("writing {}", manifest_path.display()))?;
 
-    run_tool_to_staged_output(root, "ffmpeg", output, "mp4", |staged| {
-        ffmpeg_clip_args(&manifest_path, staged)
-    })
+    run_tool_to_staged_output(
+        root,
+        ffmpeg_tool,
+        output,
+        "mp4",
+        |staged| ffmpeg_clip_args(&manifest_path, staged),
+        |_| Ok(()),
+    )
 }
 
 #[cfg(test)]
