@@ -16,7 +16,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::Mode;
 use super::launch::{Place, Step};
-use super::model::{Effect, Entry, InputMode, NoticeTone, PaletteState};
+use super::model::{Effect, Entry, InputMode, NoticeTone, PaletteState, shell_word};
 use crate::cli::render::tui_color;
 
 const MIN_WIDTH: u16 = 32;
@@ -24,7 +24,6 @@ const MIN_HEIGHT: u16 = 8;
 const LARGE_WIDTH: u16 = 80;
 const TOP_RULE_HEIGHT: u16 = 20;
 const MIN_FOOTER_CMD_WIDTH: usize = 24;
-const PROMPT_MARKER: &str = " --prompt '";
 
 pub(super) struct PaletteTheme {
     palette: Palette,
@@ -458,14 +457,19 @@ fn render_footer(
     entries: &[Entry],
     theme: &PaletteTheme,
 ) {
-    let (cmd, enabled) = state.footer_command();
-    let cmd_style = if enabled {
+    let footer = state.footer_display();
+    let cmd_style = if footer.enabled {
         theme.accent()
     } else {
         theme.muted()
     };
-    let all_hints = footer_hints(state, entries, enabled);
-    let (fitted, hints, right_pad) = fit_footer(&cmd, all_hints, usize::from(width));
+    let all_hints = footer_hints(state, entries, footer.enabled);
+    let prompt = footer
+        .prompt
+        .as_ref()
+        .map(|(prefix, value)| (prefix.as_str(), value.as_str()));
+    let (fitted, hints, right_pad) =
+        fit_footer(&footer.text, prompt, all_hints, usize::from(width));
     put_str(buf, x + 1, y, x + width, &fitted, cmd_style);
     if !hints.is_empty() {
         let hints_w = hints_display_width(&hints);
@@ -485,6 +489,7 @@ fn render_footer(
 
 fn fit_footer(
     cmd: &str,
+    prompt: Option<(&str, &str)>,
     mut all_hints: Vec<(&'static str, &'static str)>,
     total_w: usize,
 ) -> (String, Vec<(&'static str, &'static str)>, usize) {
@@ -502,7 +507,7 @@ fn fit_footer(
         }
         for right_pad in [1usize, 0] {
             if let Some(budget) = total_w.checked_sub(1 + 2 + hints_w + right_pad)
-                && let Some(cut) = cut_prompt_to_width(cmd, budget)
+                && let Some(cut) = cut_prompt_to_width(cmd, prompt, budget)
             {
                 all_hints.truncate(count);
                 return (cut, all_hints, right_pad);
@@ -515,12 +520,12 @@ fn fit_footer(
         if let Some(budget) = total_w.checked_sub(1 + 2 + first_w)
             && budget >= MIN_FOOTER_CMD_WIDTH
         {
-            let fitted = fit_footer_command(cmd, budget);
+            let fitted = fit_footer_command(cmd, prompt, budget);
             return (fitted, vec![first], 0);
         }
     }
 
-    let fitted = fit_footer_command(cmd, total_w.saturating_sub(1));
+    let fitted = fit_footer_command(cmd, prompt, total_w.saturating_sub(1));
     (fitted, Vec::new(), 0)
 }
 
@@ -640,52 +645,64 @@ fn cut_to_width(chars: impl Iterator<Item = char>, max_width: usize) -> String {
     out
 }
 
-fn split_prompt_arg(cmd: &str) -> Option<(&str, &str)> {
-    let pos = cmd.rfind(PROMPT_MARKER)?;
-    if !cmd.ends_with('\'') || pos + PROMPT_MARKER.len() >= cmd.len() {
-        return None;
-    }
-    let prefix = &cmd[..pos + PROMPT_MARKER.len()];
-    let value = &cmd[pos + PROMPT_MARKER.len()..cmd.len() - 1];
-    Some((prefix, value))
-}
-
-fn cut_prompt_to_width(cmd: &str, max_width: usize) -> Option<String> {
+fn cut_prompt_to_width(
+    cmd: &str,
+    prompt: Option<(&str, &str)>,
+    max_width: usize,
+) -> Option<String> {
     if UnicodeWidthStr::width(cmd) <= max_width {
         return None;
     }
-    let (prefix, value) = split_prompt_arg(cmd)?;
+    let (prefix, value) = prompt?;
     let prefix_w = UnicodeWidthStr::width(prefix);
-    if prefix_w + 2 > max_width {
-        return None;
+    let avail = max_width.checked_sub(prefix_w)?;
+    let mut best: Option<String> = None;
+    let mut kept = String::new();
+    let mut kept_w = 0usize;
+    let mut candidate = String::new();
+    for ch in std::iter::once(None).chain(value.chars().map(Some)) {
+        if let Some(ch) = ch {
+            let w = ch.width().unwrap_or(0);
+            if kept_w + w + 1 > avail {
+                break;
+            }
+            kept.push(ch);
+            kept_w += w;
+        }
+        candidate.clear();
+        candidate.push_str(&kept);
+        candidate.push('…');
+        let quoted = shell_word(&candidate);
+        if UnicodeWidthStr::width(quoted.as_ref()) <= avail {
+            best = Some(format!("{prefix}{quoted}"));
+        } else {
+            break;
+        }
     }
-    let budget = max_width - prefix_w - 2;
-    let mut out = String::from(prefix);
-    out.push_str(&cut_to_width(value.chars(), budget));
-    out.push_str("…'");
-    Some(out)
+    best
 }
 
-fn collapse_prompt(cmd: &str) -> String {
-    if let Some((prefix, value)) = split_prompt_arg(cmd)
-        && UnicodeWidthStr::width(value) > 1
-    {
-        return format!("{prefix}…'");
+fn collapse_prompt(cmd: &str, prompt: Option<(&str, &str)>) -> String {
+    if let Some((prefix, _)) = prompt {
+        let collapsed = format!("{prefix}{}", shell_word("…"));
+        if UnicodeWidthStr::width(collapsed.as_str()) < UnicodeWidthStr::width(cmd) {
+            return collapsed;
+        }
     }
     cmd.to_owned()
 }
 
-fn fit_footer_command(cmd: &str, max_width: usize) -> String {
+fn fit_footer_command(cmd: &str, prompt: Option<(&str, &str)>, max_width: usize) -> String {
     if UnicodeWidthStr::width(cmd) <= max_width {
         return cmd.to_owned();
     }
     if max_width == 0 {
         return String::new();
     }
-    if let Some(cut) = cut_prompt_to_width(cmd, max_width) {
+    if let Some(cut) = cut_prompt_to_width(cmd, prompt, max_width) {
         return cut;
     }
-    truncate_middle(&collapse_prompt(cmd), max_width)
+    truncate_middle(&collapse_prompt(cmd, prompt), max_width)
 }
 
 fn truncate_middle(text: &str, max_width: usize) -> String {

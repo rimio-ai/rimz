@@ -71,11 +71,36 @@ impl Action {
         }
         line
     }
+
+    /// Splits the footer command into `("$ <prefix> --prompt ", value)` when its last two args
+    /// are `["--prompt", value]`, so the footer can shorten any prompt quoting form from argv
+    /// rather than matching a single-quoted string.
+    pub(super) fn split_trailing_prompt(&self) -> Option<(String, String)> {
+        let [prefix @ .., flag, value] = self.args.as_slice() else {
+            return None;
+        };
+        if flag != "--prompt" {
+            return None;
+        }
+        let mut head = String::from("$ rimz");
+        for word in prefix {
+            head.push(' ');
+            head.push_str(&shell_word(word));
+        }
+        head.push_str(" --prompt ");
+        Some((head, value.clone()))
+    }
+}
+
+pub(super) struct FooterCommand {
+    pub(super) text: String,
+    pub(super) prompt: Option<(String, String)>,
+    pub(super) enabled: bool,
 }
 
 /// Addresses and pane ids stay as a user types them; only words a shell would read differently
 /// take quotes.
-fn shell_word(word: &str) -> Cow<'_, str> {
+pub(super) fn shell_word(word: &str) -> Cow<'_, str> {
     let plain = !word.starts_with('#')
         && word
             .bytes()
@@ -1054,14 +1079,22 @@ impl PaletteState {
         self.input_scroll = start;
     }
 
-    pub(super) fn footer_command(&self) -> (String, bool) {
+    pub(super) fn footer_display(&self) -> FooterCommand {
         if self.mode() == Mode::New {
             match &self.launch {
                 LaunchDataState::Loading { .. } => {
-                    return ("$ rimz agents launch".to_owned(), false);
+                    return FooterCommand {
+                        text: "$ rimz agents launch".to_owned(),
+                        prompt: None,
+                        enabled: false,
+                    };
                 }
                 LaunchDataState::NoLiveRoom(_) | LaunchDataState::ConfigError(_) => {
-                    return ("nothing to run".to_owned(), false);
+                    return FooterCommand {
+                        text: "nothing to run".to_owned(),
+                        prompt: None,
+                        enabled: false,
+                    };
                 }
                 LaunchDataState::Ready(setup) => {
                     if let Some(flow) = &self.flow
@@ -1074,15 +1107,33 @@ impl PaletteState {
                             effect: Effect::Launch,
                         };
                         let enabled = setup.name_refusal(name).is_none();
-                        return (format!("$ {}", action.command_line()), enabled);
+                        return FooterCommand {
+                            text: format!("$ {}", action.command_line()),
+                            prompt: action.split_trailing_prompt(),
+                            enabled,
+                        };
                     }
                 }
             }
         }
         self.selected_action().map_or_else(
-            || ("nothing to run".to_owned(), false),
-            |action| (format!("$ {}", action.command_line()), true),
+            || FooterCommand {
+                text: "nothing to run".to_owned(),
+                prompt: None,
+                enabled: false,
+            },
+            |action| FooterCommand {
+                text: format!("$ {}", action.command_line()),
+                prompt: action.split_trailing_prompt(),
+                enabled: true,
+            },
         )
+    }
+
+    #[cfg(test)]
+    pub(super) fn footer_command(&self) -> (String, bool) {
+        let display = self.footer_display();
+        (display.text, display.enabled)
     }
 
     /// The `+` step past the profile, which the query no longer drives; `None` on the profile
