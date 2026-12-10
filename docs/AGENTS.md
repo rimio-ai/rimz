@@ -23,68 +23,62 @@ Every `AGENTS.md` is in its reader's window on every turn, so each holds only wh
 
 ## Mechanics
 
-- Each paragraph, bullet, and table row is one line, never hard-wrapped.
-- Prose carries no em or en dashes. Use a period, comma, colon, or parentheses.
-- A doc states what the product does now. Words relative to a change ("unchanged", "now", "no longer") belong in the PR, not the page.
-- A moved or reworded heading breaks inbound anchors silently: grep the repo for the old anchor and run `cargo xtask docs-links`, since `cargo xtask lint` does not cover Markdown.
-- A new page is invisible until its index lists it: [docs/README.md](./README.md) for anything a user reads, the tree's own README for `reference/`, `internals/`, and `externals/`, and the [documentation map](#documentation-map) below, which names a subsystem folder but not the pages inside it.
-- `AGENTS.md` and `CLAUDE.md` are one file per directory, joined by symlink. Edit `AGENTS.md`, and give a new one its `CLAUDE.md` link.
-- A change that deletes or moves a page retargets each [CHANGELOG.md](../CHANGELOG.md) link to it (`rg -n -F '<page>.md' CHANGELOG.md`).
+- Write each paragraph, bullet, and table row on one line, never hard-wrapped.
+- Use no em or en dashes in prose; use a period, comma, colon, or parentheses.
+- State what the product does now; keep change-relative words ("unchanged", "now", "no longer") in the PR.
+- When moving or rewording a heading, grep the repo for the old anchor, and run `cargo xtask docs-links` after Markdown changes (`cargo xtask lint` skips Markdown).
+- List a new page in its index: [docs/README.md](./README.md) for user docs, the tree's README for `reference/`, `internals/`, and `externals/`, and [the documentation map](#documentation-map) for `contributing/` pages or a new subsystem folder.
+- Edit `AGENTS.md` (never `CLAUDE.md`, which symlinks to it), and give every new `AGENTS.md` its `CLAUDE.md` symlink.
+- When deleting or moving a page, retarget its [CHANGELOG.md](../CHANGELOG.md) links (`rg -n -F '<page>.md' CHANGELOG.md`).
 
 ## Sentences about the code
 
-- A sentence that restates the code is checked against each source it covers: a condition against its source line with every `&&` and `||` kept, the commands that trigger a behaviour against `rimz lsp callers` followed up to every CLI `run`, a path through several functions against each function `rimz lsp callees` lists from the entry, and a set it quantifies (`every`, `only`, `most`) member by member.
-- A sentence about what a command does in a named setup (an isolated home, no started room, an untrusted project) or with an example value (a provider, a flag, a model) is checked by running the command with that setup or value, or by reading each refusal on the path from its CLI `run` to the behaviour.
-- Before adding a sentence to a paragraph, read the whole paragraph against the code it describes, and fix any statement there that the change makes wrong or that is wrong already.
-- A fact from a subagent's summary is not grounded: read the function before writing the sentence.
-- An `sh` block is copy-runnable, and every flag a block or a sentence tells the reader to pass is checked against the clap definition of the command it names. A procedure written or rewritten runs once end to end, on the setup it names, before hand-off. A recipe spread over several `sh` blocks names each file by the path an earlier block created.
-- A `console` block carries output as the command printed it, never invented or hand-edited, captured as [Console blocks](./contributing/probes.md#console-blocks) describes.
+- Check every claim about the code against all sources it covers: conditions against their full boolean expression, triggering commands via `rimz lsp callers` up to every CLI `run`, multi-function paths via `rimz lsp callees`, and quantified sets (`every`, `only`, `most`) member by member.
+- Verify a claim about a command in a named setup or with an example value by running it that way or reading every refusal from its CLI `run` to the behaviour.
+- Before editing a paragraph, check the whole paragraph against the code and fix any stale or wrong statement in it.
+- Read the function before writing a sentence: a subagent's summary is not grounded.
+- Keep `sh` blocks copy-runnable, check every documented flag against clap, run any written or rewritten procedure end to end on the setup it names, and carry created file paths across multi-block recipes.
+- Capture `console` blocks verbatim from the command as [Console blocks](./contributing/probes.md#console-blocks) describes; never invent or hand-edit them.
 
 ## Sweeps
 
 How to find the sentences a change made false.
 
-- Grep also the verbs a removed mechanism is described by. When a second input joins an outcome one key decided, grep the old key beside the outcome's verbs in both orders (`'mcps.{0,60}(choos|decid|serv)'` and its reverse), not only the phrases the plan lists.
-- A corrected claim about what a command does on a surface is grepped by the command's name across the page that owns the surface and the command's reference page: a known-gaps or limits list there restates the old claim in other words.
-- A set that gains or loses a member is found by two existing members joined by `.*` in both orders, by the old count beside the set's noun, and, where a table documents it, by one member as a cell (``rg -n '^\| `lifted` \|'``).
-- A renumbered list moves every citation by number (`check 13`). A page that gains a new kind of content updates its one-line summary on each page that links to it.
-- A renamed identifier's stem is also grepped over test function names without `-w` (`rg -n 'fn <stem>_'`), since `rg -w` cannot match `fn agent_breakdown_folds_tail`.
-- A test whose body a change edits is grepped by name across `docs/` (`rg -n '<test_name>' docs`): a contributing page can cite it as the shape of a rule the edit breaks.
-- A change that adds, removes, or resizes snapshots or a test sweep rereads the Tests section of its subsystem's internals page (`rg -n '^## Tests' docs/internals`). That section counts snapshot sizes and sweep widths in prose that no test-name or symbol grep reaches.
-- A changed argv is grepped with any separator between its tokens (`'attach.{1,4}--create'`): a test joins them with a tab or lists them as array elements.
-- A sentence a new general rule covers (a refusal, a default, an accepted key) is false only where it contradicts the rule: where the rule's own wording settles its case, leave the sentence as written.
-- Every `rg` names its path (`rg PATTERN .`): in an agent shell stdin is not a terminal, so a pathless `rg` reads stdin and hangs.
-- A tree-wide sweep passes `--no-ignore-dot -g '!examples/**'`, and `--hidden` or `.github` when workflows are in scope.
-- Scan Markdown with `rg -o '.{0,80}PATTERN.{0,80}'`, never `cut -c`: a paragraph is one line.
+- Grep the prose verbs describing a changed or removed mechanism (and, when a new input shares an outcome, the old key beside those verbs in both orders), not only identifiers or phrases from the plan.
+- When a command's behaviour on a surface changes, grep the command name across the surface's page and its reference page so known-gaps and limits lists are checked too.
+- When a set gains or loses a member, grep two existing members in both orders (`A.*B` and `B.*A`), the old count beside the set's noun, and a member as a table cell.
+- When a list is renumbered, update citations by number; when a page gains a new kind of content, update its summary on every linking page.
+- Leave a sentence covered by a new general rule as written unless it contradicts that rule.
+- Pass a path to `rg` (stdin is not a terminal), pass `--no-ignore-dot -g '!examples/**'` (plus `--hidden` or `.github` for workflows) on tree-wide sweeps, and scan single-line Markdown paragraphs with `rg -o '.{0,80}PATTERN.{0,80}'` instead of `cut -c`.
 
 ## Documentation map
 
-**Root**: [README.md](../README.md) (product entry), [docs/README.md](./README.md) (user documentation index), [DESIGN.md](../DESIGN.md), [ARCHITECTURE.md](../ARCHITECTURE.md), [CHANGELOG.md](../CHANGELOG.md).
+**Root**: [README.md](../README.md) (product entry), [docs/README.md](./README.md) (user doc index), [DESIGN.md](../DESIGN.md), [ARCHITECTURE.md](../ARCHITECTURE.md), [CHANGELOG.md](../CHANGELOG.md).
 
-**Guide**: `docs/guide/`, indexed by [docs/README.md](./README.md). Ship a user-visible behaviour change into the guide page that promises it, and get your own working knowledge from `docs/internals/` instead.
+**Guide**: `docs/guide/` ([docs/README.md](./README.md)). Update the owning guide for user-visible behaviour changes; read `docs/internals/` for working knowledge.
 
-**Interface**: [sidebar.md](./interface/sidebar.md), the sidebar on screen: every drawing, rendered frames, and the glyph legend.
+**Interface**: [sidebar.md](./interface/sidebar.md) (on-screen sidebar drawings, rendered frames, glyph legend).
 
-**Reference**: `docs/reference/`. [Its README](./reference/README.md) indexes the pages by topic, and [cli.md](./reference/cli.md) is the command map over a page per scene under `docs/reference/cli/`.
+**Reference**: `docs/reference/` ([README](./reference/README.md), [cli.md](./reference/cli.md) over `cli/`).
 
-**Internals**: `docs/internals/`. [Its README](./internals/README.md) indexes the pages by area and by source tree. The three multi-doc subsystems (`agents/`, `harness/`, `sidebar/`) keep a folder, and every other subsystem is one flat file.
+**Internals**: `docs/internals/` ([README](./internals/README.md); folders for `agents/`, `harness/`, `sidebar/`, flat files elsewhere).
 
-**Externals**: `docs/externals/`, indexed by [its README](./externals/README.md): one page per agent adapter under `agent-adapter/` and per mux backend under `mux-adapter/`.
+**Externals**: `docs/externals/` ([README](./externals/README.md); `agent-adapter/` and `mux-adapter/`).
 
 **Contributing**: `docs/contributing/`
-- [rust-conventions.md](./contributing/rust-conventions.md): Rust shape, timestamps and clocks, the shape of each kind of test, and the dependency budget.
-- [gates.md](./contributing/gates.md): the gate stack, run budgets, the pre-commit hook, test profiles and the test environment, architectural invariants, and the compatibility surface.
-- [build-and-ci.md](./contributing/build-and-ci.md): the toolchain, compile cache, contributor installs, target pruning, CI and its image, and release packaging.
-- [running-gates.md](./contributing/running-gates.md): the gates, the test runner, and timing comparisons in practice.
-- [probes.md](./contributing/probes.md): hand-built probes, live checks, and `console` block captures.
-- [integration-tests.md](./contributing/integration-tests.md): what a test in the integration suite needs, by kind.
-- [flakes.md](./contributing/flakes.md): live test runs, reporting a failure, and how a flake is stressed, forced, read from CI, and traced.
-- [cli-scenes.md](./contributing/cli-scenes.md): the scene grammar `rimz agents` and `rimz teams` share, the rules every human history list keeps, and what a change to rendered output checks.
-- [agent-adapters.md](./contributing/agent-adapters.md): the built-in adapter integration playbook, and what a change to a shipped adapter also runs.
-- [model-upgrades.md](./contributing/model-upgrades.md): what a new provider model needs.
-- [dependabot-loop.md](./contributing/dependabot-loop.md): the worktree-isolated dependency repair loop.
-- [atlas.md](./contributing/atlas.md): operating `cargo xtask atlas`, and the `refactor-target.toml` schema.
-- [refactor-program.md](./contributing/refactor-program.md): the whole-repository refactor as rounds of passes, with [refactor-ledger.md](./contributing/refactor-ledger.md) as its memory between passes and its current status.
-- [sidebar-screenshots.md](./contributing/sidebar-screenshots.md): scenario playback, PNG capture, contact sheets, and MP4 motion exports for sidebar frames, plus PNG exports for palette fixture frames.
-- [sandbox-rooms.md](./contributing/sandbox-rooms.md): holding a disposable room, its card, running commands as an agent, and host rooms for real provider turns.
-- [sidebar-live-check.md](./contributing/sidebar-live-check.md): the live sidebar check before hand-off, card states, and kitty-graphics captures, with the scripts in `scripts/live-check/` it runs.
+- [rust-conventions.md](./contributing/rust-conventions.md): Rust style, clocks, test shapes, dependency budget.
+- [gates.md](./contributing/gates.md): gate stack, run budgets, pre-commit hook, test profiles, invariants, compatibility surface.
+- [build-and-ci.md](./contributing/build-and-ci.md): toolchain, compile cache, installs, CI, release packaging.
+- [running-gates.md](./contributing/running-gates.md): running gates and tests, rebasing, surface ratchet, tests outside the change.
+- [probes.md](./contributing/probes.md): hand-built probes, live checks, `console` block captures.
+- [integration-tests.md](./contributing/integration-tests.md): integration-suite requirements by kind.
+- [flakes.md](./contributing/flakes.md): live test runs, failure reporting, stressing and tracing flakes.
+- [cli-scenes.md](./contributing/cli-scenes.md): shared CLI scene grammar, history-list rules, rendered-output checks.
+- [agent-adapters.md](./contributing/agent-adapters.md): built-in adapter integration playbook and shipped-adapter checks.
+- [model-upgrades.md](./contributing/model-upgrades.md): adding a provider model.
+- [dependabot-loop.md](./contributing/dependabot-loop.md): worktree-isolated dependency repair loop.
+- [atlas.md](./contributing/atlas.md): `cargo xtask atlas` and `refactor-target.toml` schema.
+- [refactor-program.md](./contributing/refactor-program.md): whole-repository refactor passes and [refactor-ledger.md](./contributing/refactor-ledger.md) status.
+- [sidebar-screenshots.md](./contributing/sidebar-screenshots.md): sidebar scenario playback and PNG/contact-sheet/MP4 exports, plus palette fixture PNG exports.
+- [sandbox-rooms.md](./contributing/sandbox-rooms.md): disposable rooms, agent commands, host rooms for real provider turns.
+- [sidebar-live-check.md](./contributing/sidebar-live-check.md): pre-hand-off live sidebar check, kitty-graphics captures, and `scripts/live-check/`.

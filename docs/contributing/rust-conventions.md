@@ -298,6 +298,8 @@ Use `proptest` for parsers (TOML override values, agent payloads, framing), seri
 - A change that deletes a test lists the inputs it covered and carries each into a surviving test, or names the dropped input in the hand-off.
 - A change that turns a refusal or other negative test into a success test keeps a negative case the same code path still has to produce, or names the test that now pins it.
 - A change that extends a negative test adds its new step after the step the test guards, or in a test of its own: a step that changes the state the guarded step reads (a sweep, a cache fill, a lock) makes the rest of the test prove the new step instead.
+- A change that edits a test's body greps the test name across `docs/` (`rg -n '<test_name>' docs`): a contributing page can cite it as the shape of a rule the edit breaks.
+- A change that adds, removes, or resizes snapshots or a test sweep rereads the `## Tests` section of its subsystem's internals page (`rg -n '^## Tests' docs/internals`), which counts snapshot sizes and sweep widths in prose.
 
 ## Dependency budget
 
