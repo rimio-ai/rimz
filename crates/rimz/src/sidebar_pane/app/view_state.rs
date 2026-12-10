@@ -286,7 +286,7 @@ impl ViewContext {
             && (self.matches_focus_anchor(&anchor.pane_id, anchor.nonce)
                 || anchor.origin == FocusOrigin::AutomaticRepair)
         {
-            let stamp_ms = anchor.applied_at_ms.unwrap_or(anchor.issued_at_ms);
+            let stamp_ms = anchor.stamp_ms();
             let bound_ms = stamp_ms.saturating_add(ttl_ms).saturating_add(1);
             return Some(std::time::Duration::from_millis(
                 bound_ms.saturating_sub(now_ms),
@@ -421,14 +421,13 @@ impl ViewContext {
         clock: &LoopClock,
     ) -> bool {
         let now_ms = clock.now_ms();
-        let presentation_at_ms = anchor.applied_at_ms.unwrap_or(anchor.issued_at_ms);
         if self
             .current
             .row_owning_pane(&anchor.pane_id)
             .and_then(|row| row.pane.as_ref())
             .is_some_and(|pane| ui.selected_pane.as_ref() == Some(&pane.pane_id))
             && anchor.issued_at_ms > ui.last_focus_anchor_ms
-            && crate::mux::focus_anchor::is_fresh(presentation_at_ms, now_ms)
+            && anchor.is_fresh_at(now_ms)
         {
             self.focus_landing = anchor
                 .placement

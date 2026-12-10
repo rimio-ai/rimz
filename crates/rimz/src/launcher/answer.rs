@@ -340,10 +340,7 @@ fn check_pane_hold_with(
     if let Some(anchor) = crate::mux::focus_anchor::load(runtime)
         && anchor.session_name == session_name
         && &anchor.pane_id == pane_id
-        && crate::mux::focus_anchor::is_fresh(
-            anchor.applied_at_ms.unwrap_or(anchor.issued_at_ms),
-            now_ms,
-        )
+        && anchor.is_fresh_at(now_ms)
     {
         return Some(PaneHoldReason::FocusAnchor);
     }

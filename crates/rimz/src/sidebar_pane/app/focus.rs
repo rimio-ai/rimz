@@ -499,7 +499,6 @@ fn run_focus_job(job: FocusJob, cursor: &mut RollupCursor) {
                 &pane_id,
                 source_pane.as_ref(),
                 nonce,
-                Default::default(),
                 || peers.as_ref().is_none_or(FocusPeers::is_current),
             )
             .map_err(FocusFailure::from)

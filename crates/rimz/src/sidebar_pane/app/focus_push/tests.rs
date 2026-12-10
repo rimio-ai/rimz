@@ -65,7 +65,6 @@ fn lease_superseded_while_waiting_for_anchor_lock_never_dispatches() {
                         &anchor.pane_id,
                         None,
                         anchor.nonce,
-                        Default::default(),
                         || first.is_current(),
                     )
                 },
@@ -480,13 +479,14 @@ fn cross_tab_push_reaches_the_other_attachment_before_dispatch() {
             if outcome == "superseded" {
                 let backend = crate::mux::backend_for(target.mux());
                 assert!(
-                    !crate::mux::focus_anchor::dispatch_action(
+                    !crate::mux::focus_anchor::dispatch_action_if_current(
                         backend.as_ref(),
                         &runtime,
                         &session,
                         &target,
+                        None,
                         nonce,
-                        Default::default()
+                        || true,
                     )
                     .unwrap(),
                     "the post-wait nonce check must still prevent dispatch"
