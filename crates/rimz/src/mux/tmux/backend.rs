@@ -23,12 +23,11 @@ use crate::mux::{
     BackgroundViewLaunch, BackgroundViewOptions, ClientFocusOptions, ClientView, CommandSpec,
     CompanionAppendErr, CompanionPaneAppend, DaemonView, MuxBackend, MuxErr, PaneCapture,
     PaneListOptions, PaneListing, ReconcileAddErr, ReconcileAddOutcome, ReconcilePane,
-    ReconcilePaneRole, ReconcileScope, Result, ResumeTab, ResumeTabShape, ResumeTabUnconfirmed,
-    SessionOptions, SidebarLiveness, SidebarLivenessSource, SidebarPaneOptions, SidebarRecovery,
-    SplitDirection, SplitPaneOptions, SplitPlacement, SplitTarget, TabOptions, ViewShown,
-    ViewSidebars, WidthSyncOptions, confirm_resume_tab_shapes, ensure_pane_backend,
-    execute_close_plan, execute_reconcile_plan, group_reconcile_panes, memoized_version,
-    sidebar_serve_argv,
+    ReconcileScope, Result, ResumeTab, ResumeTabShape, ResumeTabUnconfirmed, SessionOptions,
+    SidebarLiveness, SidebarLivenessSource, SidebarPaneOptions, SidebarRecovery, SplitDirection,
+    SplitPaneOptions, SplitPlacement, SplitTarget, TabOptions, ViewShown, ViewSidebars,
+    WidthSyncOptions, confirm_resume_tab_shapes, ensure_pane_backend, execute_close_plan,
+    execute_reconcile_plan, group_reconcile_panes, memoized_version, sidebar_serve_argv,
 };
 use crate::pane::keys::{BRACKET_PASTE_CLOSE, BRACKET_PASTE_OPEN, NamedKey, paste_payload};
 
@@ -540,14 +539,10 @@ impl TmuxBackend {
                 return None;
             }
             let view = pane.view_id.clone()?;
-            let role = ReconcilePaneRole::from_evidence(
-                pane.is_rimz_sidebar(),
-                crate::pane::pane_is_host(pane),
-            );
             Some(ReconcilePane {
                 view,
                 pane_id: pane.pane_id.clone(),
-                role,
+                is_sidebar: pane.is_rimz_sidebar(),
             })
         }));
         Ok((views, live))

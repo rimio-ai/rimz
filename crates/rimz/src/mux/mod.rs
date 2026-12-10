@@ -36,8 +36,8 @@ pub(crate) use command::{FORBIDDEN_MUX_COMMAND_PREFIX, forbid_mux_commands_in};
 pub(crate) use keymap::register_room_keys;
 pub use pane_writer::{PaneWriter, exclude_pane_input};
 use reconcile::{
-    ReconcileAddErr, ReconcileAddOutcome, ReconcilePane, ReconcilePaneRole, ViewSidebars,
-    execute_close_plan, execute_reconcile_plan, group_reconcile_panes, plan_reconcile,
+    ReconcileAddErr, ReconcileAddOutcome, ReconcilePane, ViewSidebars, execute_close_plan,
+    execute_reconcile_plan, group_reconcile_panes, plan_reconcile,
 };
 pub use reconcile::{
     ReconcileScope, SidebarLiveness, SidebarLivenessSource, SidebarRecovery, SidebarRepairFailure,

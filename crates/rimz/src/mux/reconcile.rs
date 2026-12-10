@@ -96,40 +96,14 @@ impl SidebarLivenessSource for SidebarLiveness {
 pub(super) struct ViewSidebars {
     pub(super) view: String,
     pub(super) sidebar_panes: Vec<PaneId>,
-    has_working: bool,
-    has_daemon_host: bool,
-}
-
-impl ViewSidebars {
-    fn occupied(&self) -> bool {
-        self.has_working || self.has_daemon_host
-    }
+    occupied: bool,
 }
 
 /// Backend-neutral structural pane used to group native listings for repair.
 pub(super) struct ReconcilePane {
     pub(super) view: String,
     pub(super) pane_id: PaneId,
-    pub(super) role: ReconcilePaneRole,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ReconcilePaneRole {
-    Sidebar,
-    Working,
-    DaemonHost,
-}
-
-impl ReconcilePaneRole {
-    pub(super) fn from_evidence(is_sidebar: bool, is_daemon_host: bool) -> Self {
-        if is_sidebar {
-            Self::Sidebar
-        } else if is_daemon_host {
-            Self::DaemonHost
-        } else {
-            Self::Working
-        }
-    }
+    pub(super) is_sidebar: bool,
 }
 
 /// Group participating panes by stable first-seen view order while preserving
@@ -144,15 +118,14 @@ pub(super) fn group_reconcile_panes(
             views.push(ViewSidebars {
                 view: pane.view,
                 sidebar_panes: Vec::new(),
-                has_working: false,
-                has_daemon_host: false,
+                occupied: false,
             });
             views.len() - 1
         });
-        match pane.role {
-            ReconcilePaneRole::Sidebar => views[slot].sidebar_panes.push(pane.pane_id),
-            ReconcilePaneRole::Working => views[slot].has_working = true,
-            ReconcilePaneRole::DaemonHost => views[slot].has_daemon_host = true,
+        if pane.is_sidebar {
+            views[slot].sidebar_panes.push(pane.pane_id);
+        } else {
+            views[slot].occupied = true;
         }
     }
     views
@@ -172,7 +145,6 @@ enum ViewVerdict {
 pub(super) enum ReconcileAddOutcome {
     Verified(PaneId),
     VerifiedMisdocked(PaneId),
-    Deferred,
 }
 
 /// A failed add: the error, the added pane when the backend learned it, and a
@@ -356,33 +328,18 @@ where
             close_panes(panes, report, repair, close)
         }
         ViewVerdict::Add { view } | ViewVerdict::Replace { view, .. } => {
-            let outcome = run_add(view, verdict.closes(), defer_adds, add)
-                .map_err(|err| record_add_failure(view, err, report))?;
-            if let ReconcileAddOutcome::Verified(pane)
-            | ReconcileAddOutcome::VerifiedMisdocked(pane) = &outcome
-            {
-                repair.added = Some(pane.clone());
-                close_panes(verdict.closes(), report, repair, close)?;
+            if defer_adds {
+                return Ok(());
             }
-            record_add(outcome, defer_adds, report);
+            let outcome =
+                add(view, verdict.closes()).map_err(|err| record_add_failure(view, err, report))?;
+            let (ReconcileAddOutcome::Verified(pane)
+            | ReconcileAddOutcome::VerifiedMisdocked(pane)) = &outcome;
+            repair.added = Some(pane.clone());
+            close_panes(verdict.closes(), report, repair, close)?;
+            record_add(outcome, report);
             Ok(())
         }
-    }
-}
-
-fn run_add<Add>(
-    view: &str,
-    replacing: &[PaneId],
-    defer_adds: bool,
-    add: &mut Add,
-) -> Result<ReconcileAddOutcome, ReconcileAddErr>
-where
-    Add: FnMut(&str, &[PaneId]) -> Result<ReconcileAddOutcome, ReconcileAddErr>,
-{
-    if defer_adds {
-        Ok(ReconcileAddOutcome::Deferred)
-    } else {
-        add(view, replacing)
     }
 }
 
@@ -433,22 +390,13 @@ fn record_add_failure(
     *err.error
 }
 
-fn record_add(
-    outcome: ReconcileAddOutcome,
-    deferred_precounted: bool,
-    report: &mut SidebarRecovery,
-) {
+fn record_add(outcome: ReconcileAddOutcome, report: &mut SidebarRecovery) {
     match outcome {
         ReconcileAddOutcome::Verified(_) => report.recovered += 1,
         ReconcileAddOutcome::VerifiedMisdocked(_) => {
             report.recovered += 1;
             report.misdocked += 1;
         }
-        ReconcileAddOutcome::Deferred if !deferred_precounted => {
-            report.deferred += 1;
-            report.deferred_adds += 1;
-        }
-        ReconcileAddOutcome::Deferred => {}
     }
 }
 
@@ -486,7 +434,7 @@ pub(super) fn plan_reconcile(
     let verdicts = views.iter().filter_map(|view| match scope {
         ReconcileScope::Full => full_verdict(view, live),
         ReconcileScope::AddMissing | ReconcileScope::MountMissing => {
-            (view.occupied() && view.sidebar_panes.is_empty()).then(|| ViewVerdict::Add {
+            (view.occupied && view.sidebar_panes.is_empty()).then(|| ViewVerdict::Add {
                 view: view.view.clone(),
             })
         }
@@ -498,7 +446,7 @@ pub(super) fn plan_reconcile(
 }
 
 fn full_verdict(view: &ViewSidebars, live: &SidebarLiveness) -> Option<ViewVerdict> {
-    if view.occupied() {
+    if view.occupied {
         let keep = sidebar_to_keep(view, live, live.has_unlocated);
         return match keep {
             Some(keep) => close_verdict(view, unkept_sidebars(view, Some(keep))),
