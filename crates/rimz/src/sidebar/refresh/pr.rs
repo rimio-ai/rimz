@@ -680,7 +680,7 @@ fn discover_target(
         Some(branch) => branch,
         None => {
             let Some(branch) =
-                super::git_refs::rebase_branch(&git_dir).map_err(|_| RetryableDiscovery)?
+                crate::worktree::rebase_branch(&git_dir).map_err(|_| RetryableDiscovery)?
             else {
                 return Ok(Discovery::Detached);
             };

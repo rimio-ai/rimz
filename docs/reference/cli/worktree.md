@@ -1,6 +1,6 @@
 # Worktree CLI
 
-`rimz worktree` creates, lists, enters, lands, and removes RimZ-owned worktrees: ordinary `git worktree` checkouts, each on its own branch, that RimZ marks at creation. Every verb acts only on a marked tree, so a checkout you made with `git worktree add` is never listed, merged, swept, or removed. A worktree's name is also its [channel](../../guide/messaging.md#channels), and `rimz agents --worktree` launches agents into the same trees ([Channel, worktree, and placement](./agents.md#channel-worktree-and-placement)). Why and when to isolate work this way is the [worktrees guide](../../guide/worktrees.md); the marker, the landed proof, and the protection rules are in [the worktree internals](../../internals/harness/worktrees.md).
+`rimz worktree` creates, lists, enters, lands, removes, and inspects Git checkouts. `new`, `list`, `cd`, `path`, `merge`, `remove`, and `sweep` act only on RimZ-owned worktrees (ordinary `git worktree` checkouts, each on its own branch, that RimZ marks at creation), so a checkout you made with `git worktree add` is never listed, merged, swept, or removed. `status` takes a checkout `PATH` (default `.`) rather than a worktree `NAME` and inspects any Git checkout (main checkout, RimZ-owned worktree, or foreign checkout) from live Git reads and the room's PR cache. A worktree's name is also its [channel](../../guide/messaging.md#channels), and `rimz agents --worktree` launches agents into the same trees ([Channel, worktree, and placement](./agents.md#channel-worktree-and-placement)). Why and when to isolate work this way is the [worktrees guide](../../guide/worktrees.md); the marker, the landed proof, and the protection rules are in [the worktree internals](../../internals/harness/worktrees.md).
 
 ```sh
 rimz worktree new [NAME] [--base <BASE>] [--branch <BRANCH>] [--json]
@@ -11,9 +11,10 @@ rimz worktree path <NAME>
 rimz worktree merge <NAME> [--yes]
 rimz worktree remove <NAME> [--force]
 rimz worktree sweep [--dry-run] [--json]
+rimz worktree status [PATH] [--json]
 ```
 
-Every verb must run inside a Git repository, and elsewhere refuses with `rimz worktree requires a git repository; cd into a repo checkout`. `new`, `remove`, and `sweep` without `--dry-run` also need the repository's room, and without one refuse with ``no room at ROOT: run `rimz start` there, or pass --root <room>``. `list`, `cd`, `path`, and `merge` work without a room. The [global flags](../cli.md#global-flags) apply to every verb.
+Every verb except `status` must run inside a Git repository, and elsewhere refuses with `rimz worktree requires a git repository; cd into a repo checkout`. `status` resolves its own `PATH` (default `.`), works from outside a repository when given a checkout path, and refuses a path that is not a Git checkout with `PATH is not a git checkout`. `new`, `remove`, and `sweep` without `--dry-run` also need the repository's room, and without one refuse with ``no room at ROOT: run `rimz start` there, or pass --root <room>``. `list`, `cd`, `path`, `merge`, and `status` work without a room; without one, `status` still reports live checkout and forge identity with PR and CI unread and creates no store. When run from a room whose pinned project root contains the checkout's Git top level, `status` reads that pinned room's PR cache instead of static repository resolution; `--root <PATH>` overrides both. The [global flags](../cli.md#global-flags) apply to every verb.
 
 `list` has alias `ls`; `remove` has alias `rm`. Bare `rimz worktree` runs `list`.
 
@@ -296,3 +297,27 @@ Quitting an agent normally reclaims nothing: the pane prints how to resume or re
 A tree that fails to remove prints `  failed: PATH — ERROR`, and a failed message archive prints `    message archive failed: ERROR` after the removed names. The sweep continues past both and then exits 1 with `worktree sweep completed with N problem(s)`. If the agent roster, machine loop file, workspace listing, any workspace's instance-task file, any room's workflow runs directory, or the owned-worktree listing cannot be read, `sweep` removes nothing and exits 1, naming the failed source. Listing is best-effort: unreadable task sources contribute no loop holders to `list`, a failed board enumeration contributes no team holders, and unreadable workflow records or directories are skipped while readable runs still hold (the listing itself still requires Git's worktree list).
 
 [`rimz gc`](./maintenance.md#sweep-stale-state) runs the same sweep as one area of its report.
+
+## Inspect checkout status
+
+```sh
+rimz worktree status
+rimz worktree status ../query-engine-worktrees/feat-a --json
+```
+
+`status` reports a Git checkout's local state, forge identity, pull request, CI verdict, and cache freshness from live local Git reads joined with the room's cached `pr-state.json`. It never runs `gh` or `tea` and writes nothing to disk. Unlike its siblings that take a RimZ worktree `NAME`, `status` takes a checkout directory `PATH` (default `.`) and inspects any Git checkout: the main checkout, a RimZ-owned worktree, or a checkout created with `git worktree add`.
+
+Human output prints one themed line separated by ` · `: the checkout path, branch (or `detached`), `dirty` when local changes exist, then either the read PR (`PR #N STATE` or `no PR`), CI (`CI STATE`, with `(stale)` when the CI commit differs from local `HEAD`, or `no CI`), and an optional `last probe failed (REASON)` note, or `unread (DETAIL)` naming why no reading covers the checkout.
+
+`--json` prints one object:
+
+| Field | Value |
+| --- | --- |
+| `checkout` | Live Git state: `path` (canonical Git top level), `branch` (current branch name, including the branch being rebased during a branch rebase, or `null` when detached outside a rebase), `head` (full local `HEAD` commit id, or `null` on an unborn branch), `owned` (`true` when the checkout carries a RimZ ownership marker), and `dirty` (`true` when `git status --porcelain` prints any line). |
+| `forge` | Live forge identity derived from the `origin` remote: `kind` (`github` or `gitea`), `host`, `repo` (`owner/name`), and `cli` (`gh` or `tea`). `null` when `origin` is absent or on an unsupported host. Present on a detached `HEAD` and without a room. |
+| `forge_missing` | Present only when `forge` is `null`: `no-origin` or `unsupported-host`. |
+| `pr` | Cached pull request for the checkout, or `null` when unread or when the probe found no PR: `number`, `url`, `state` (`open`, `closed`, `merged`), `base` (target branch or `null`), `head` (forge head commit id or `null`), `review` (`draft`, `changes_requested`, `required`, `approved`, `none`, or `null` when unread), `mergeable` (`mergeable`, `conflicting`, or `unknown` unless settled at the PR's current head), `behind_by` (integer or `null`), `auto_merge` (boolean or `null`), `queue` (`{"state": "queued", "at"}`, `{"state": "dequeued", "at", "reason"?, "commit"?}`, or `null`), and `stack` (`below` is a bottom-first array of `{"number", "url"?}` entries down toward the trunk; `above` is a nearest-first array of levels, each inner array holding the open PRs based on the previous level's head in ascending number order, with one entry per linear step and the fork's members as the last level). |
+| `ci` | Cached CI verdict matching the sidebar and `rimz watch`, or `null` when unread or none exists: `state` (`pending`, `passing`, `failing`), `sha` (commit the verdict was read at, or `null` when absent from the cache), and `current` (`true` when `sha` equals `checkout.head`). A merged PR's merge-commit CI is excluded. |
+| `freshness` | `state` (`read` or `unread`), `reason` (present only when `unread`: `no-forge`, `no-room`, `detached`, `not-probed`, or `branch-changed`), `read_at` (RFC 3339 UTC timestamp of the last successful probe covering this checkout, or `null` when `unread`), `last_ok_at` (RFC 3339 UTC timestamp of the checkout's repository's last successful probe, or `null` when none is cached, no room exists, or no forge applies), and `last_failure` (`{"at", "reason"}` where `reason` is `cli-missing`, `auth`, or `error`, present while the latest repo probe attempt failed, else `null`). |
+
+When `freshness.state` is `unread`, `pr`, `ci`, and `freshness.read_at` are `null`. A detached `HEAD` outside a branch rebase reports `detached` when the checkout has a supported forge and a room. A cached reading becomes `unread` with `branch-changed` when the checkout switched branch since the probe, and `not-probed` when no successful probe covers the checkout or a RimZ-owned worktree was recreated since the probe.

@@ -1083,7 +1083,7 @@ fn head_facts(worktree: &Path) -> HeadFacts {
             .flatten()
             .map(PathBuf::as_path)
             .collect();
-        super::git_refs::rebase_branch_from_dirs(&dirs)
+        crate::worktree::rebase_branch_from_dirs(&dirs)
             .ok()
             .flatten()
     });

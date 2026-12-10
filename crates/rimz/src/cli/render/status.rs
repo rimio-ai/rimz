@@ -32,6 +32,22 @@ pub(crate) fn worktree(verdict: rimz::worktree::LandedVerdict) -> anstyle::Style
     }
 }
 
+pub(crate) fn pr(state: rimz::store::snapshot::WorktreePrState) -> anstyle::Style {
+    match state {
+        rimz::store::snapshot::WorktreePrState::Open => role(StateRole::Working),
+        rimz::store::snapshot::WorktreePrState::Merged => role(StateRole::Success),
+        rimz::store::snapshot::WorktreePrState::Closed => role(StateRole::Neutral),
+    }
+}
+
+pub(crate) fn ci(state: rimz::store::snapshot::WorktreeCi) -> anstyle::Style {
+    match state {
+        rimz::store::snapshot::WorktreeCi::Passing => role(StateRole::Success),
+        rimz::store::snapshot::WorktreeCi::Pending => role(StateRole::Waiting),
+        rimz::store::snapshot::WorktreeCi::Failing => role(StateRole::Failed),
+    }
+}
+
 /// A shared language server's registry state. Returns the role because verdict glyphs and doctor's
 /// health tally both start from it.
 pub(crate) fn lsp(state: &rimz::lsp::registry::State) -> StateRole {

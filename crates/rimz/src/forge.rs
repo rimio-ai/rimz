@@ -332,7 +332,7 @@ impl RemoteRepo {
         })
     }
 
-    fn host(&self) -> &str {
+    pub(crate) fn host(&self) -> &str {
         &self.host
     }
 

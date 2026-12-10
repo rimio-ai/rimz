@@ -5133,3 +5133,775 @@ fn entry_read_combines_git_history_activity_and_takeover_occupancy() {
         ([false, false, false, false, true], expected_facts, false)
     );
 }
+
+#[test]
+fn worktree_status_reads_pr_ci_ownership_dirty_and_branch_mismatch() {
+    if git_missing() {
+        return;
+    }
+    let env = Env::new();
+    let repo = &env.project_root;
+    init_repo(repo);
+    git(
+        repo,
+        &["remote", "add", "origin", "https://github.com/org/repo.git"],
+    );
+    env.record(repo);
+
+    env.rimz()
+        .args(["worktree", "new", "feat"])
+        .assert()
+        .success();
+    let feat = env
+        .home_root
+        .join("project-worktrees/feat")
+        .canonicalize()
+        .unwrap();
+    let repo_canon = repo.canonicalize().unwrap();
+    let feat_head = git_stdout(&feat, &["rev-parse", "HEAD"]);
+    let main_head = git_stdout(repo, &["rev-parse", "HEAD"]);
+    let feat_key = feat.to_string_lossy().to_string();
+    let repo_key = repo_canon.to_string_lossy().to_string();
+
+    let runtime = env.runtime_paths();
+    let pr_state_path = runtime.lane_path("pr-state.json");
+    std::fs::create_dir_all(pr_state_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &pr_state_path,
+        serde_json::json!({
+            "states": {
+                feat_key.clone(): {
+                    "branch": "feat",
+                    "state": "open",
+                    "number": 42,
+                    "url": "https://github.com/org/repo/pull/42",
+                    "ci": "passing",
+                    "ci_sha": feat_head,
+                    "open": {
+                        "head": feat_head,
+                        "base": "main",
+                        "behind_by": 1,
+                        "mergeability": {"state": "mergeable", "head": feat_head},
+                        "auto_merge": true,
+                        "review": "none",
+                        "queue": {"state": "queued", "at": "2026-10-03T12:28:46Z"},
+                    },
+                    "stack": {
+                        "below": [{"number": 41, "url": "https://github.com/org/repo/pull/41"}],
+                        "above": [[{"number": 43, "url": "https://github.com/org/repo/pull/43"}]],
+                    },
+                }
+            },
+            "branch_ci": {
+                repo_key.clone(): "passing",
+            },
+            "branch_ci_sha": {
+                repo_key.clone(): main_head,
+            },
+            "path_repos": {
+                feat_key.clone(): "gh:github.com:org/repo",
+                repo_key.clone(): "gh:github.com:org/repo",
+            },
+            "repos": {
+                "gh:github.com:org/repo": {
+                    "refreshed_at_ms": 1_700_000_000_000_u64,
+                    "ok": true,
+                    "consecutive_failures": 0,
+                    "last_ok_at_ms": 1_700_000_000_000_u64,
+                }
+            },
+            "target_seen": {
+                feat_key: {"branch": "feat"},
+                repo_key: {"branch": "main"},
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Owned worktree JSON reading.
+    let output = env
+        .rimz()
+        .args(["worktree", "status", feat.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["checkout"]["path"], feat.to_string_lossy().as_ref());
+    assert_eq!(json["checkout"]["branch"], "feat");
+    assert_eq!(json["checkout"]["head"], feat_head);
+    assert_eq!(json["checkout"]["owned"], true);
+    assert_eq!(json["checkout"]["dirty"], false);
+    assert_eq!(json["forge"]["kind"], "github");
+    assert_eq!(json["forge"]["host"], "github.com");
+    assert_eq!(json["forge"]["repo"], "org/repo");
+    assert_eq!(json["forge"]["cli"], "gh");
+    assert!(json.get("forge_missing").is_none());
+    assert_eq!(json["pr"]["number"], 42);
+    assert_eq!(json["pr"]["state"], "open");
+    assert_eq!(json["pr"]["base"], "main");
+    assert_eq!(json["pr"]["head"], feat_head);
+    assert_eq!(json["pr"]["review"], "none");
+    assert_eq!(json["pr"]["mergeable"], "mergeable");
+    assert_eq!(json["pr"]["behind_by"], 1);
+    assert_eq!(json["pr"]["auto_merge"], true);
+    assert_eq!(json["pr"]["queue"]["state"], "queued");
+    assert_eq!(json["pr"]["stack"]["below"][0]["number"], 41);
+    assert_eq!(json["pr"]["stack"]["above"][0][0]["number"], 43);
+    assert_eq!(json["ci"]["state"], "passing");
+    assert_eq!(json["ci"]["sha"], feat_head);
+    assert_eq!(json["ci"]["current"], true);
+    assert_eq!(json["freshness"]["state"], "read");
+    assert!(json["freshness"].get("reason").is_none());
+    assert_eq!(json["freshness"]["read_at"], "2023-11-14T22:13:20Z");
+    assert_eq!(json["freshness"]["last_failure"], Value::Null);
+
+    // Human output is one short line with branch, PR, and CI.
+    let human = env
+        .rimz()
+        .args(["worktree", "status", feat.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(human.status.success());
+    let human_text = String::from_utf8(human.stdout).unwrap();
+    assert_eq!(human_text.lines().count(), 1, "{human_text}");
+    assert!(human_text.contains("feat"), "{human_text}");
+    assert!(human_text.contains("PR #42 open"), "{human_text}");
+    assert!(human_text.contains("CI passing"), "{human_text}");
+
+    // Dirty tree flips checkout.dirty.
+    std::fs::write(feat.join("untracked.txt"), "dirty\n").unwrap();
+    let dirty_out = env
+        .rimz()
+        .args(["worktree", "status", feat.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(dirty_out.status.success());
+    let dirty_json: Value = serde_json::from_slice(&dirty_out.stdout).unwrap();
+    assert_eq!(dirty_json["checkout"]["dirty"], true);
+
+    // Main checkout (default PATH = .) is not owned, has no PR, and reads branch_ci.
+    let main_out = env
+        .rimz()
+        .args(["worktree", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(main_out.status.success());
+    let main_json: Value = serde_json::from_slice(&main_out.stdout).unwrap();
+    assert_eq!(main_json["checkout"]["owned"], false);
+    assert_eq!(main_json["pr"], Value::Null);
+    assert_eq!(main_json["ci"]["state"], "passing");
+    assert_eq!(main_json["ci"]["sha"], main_head);
+    assert_eq!(main_json["ci"]["current"], true);
+    assert_eq!(main_json["freshness"]["state"], "read");
+
+    // Switching branch without re-probing makes the cached reading unread (branch-changed).
+    git(&feat, &["checkout", "-b", "other"]);
+    let switched_out = env
+        .rimz()
+        .args(["worktree", "status", feat.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(switched_out.status.success());
+    let switched_json: Value = serde_json::from_slice(&switched_out.stdout).unwrap();
+    assert_eq!(switched_json["checkout"]["branch"], "other");
+    assert_eq!(switched_json["pr"], Value::Null);
+    assert_eq!(switched_json["ci"], Value::Null);
+    assert_eq!(switched_json["freshness"]["state"], "unread");
+    assert_eq!(switched_json["freshness"]["reason"], "branch-changed");
+    assert_eq!(switched_json["freshness"]["read_at"], Value::Null);
+    let switched_human = env
+        .rimz()
+        .args(["worktree", "status", feat.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(switched_human.status.success());
+    let switched_human_text = String::from_utf8(switched_human.stdout).unwrap();
+    assert!(
+        switched_human_text.contains("unread (branch changed)"),
+        "{switched_human_text}"
+    );
+
+    // Detaching HEAD inside a room reports unread with reason "detached" rather than
+    // "branch-changed".
+    git(&feat, &["checkout", "--detach", "HEAD"]);
+    let detached_out = env
+        .rimz()
+        .args(["worktree", "status", feat.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(detached_out.status.success());
+    let detached_json: Value = serde_json::from_slice(&detached_out.stdout).unwrap();
+    assert_eq!(detached_json["checkout"]["branch"], Value::Null);
+    assert_eq!(detached_json["pr"], Value::Null);
+    assert_eq!(detached_json["ci"], Value::Null);
+    assert_eq!(detached_json["freshness"]["state"], "unread");
+    assert_eq!(detached_json["freshness"]["reason"], "detached");
+    assert_eq!(detached_json["freshness"]["read_at"], Value::Null);
+    assert_eq!(detached_json["freshness"]["last_failure"], Value::Null);
+    let detached_human = env
+        .rimz()
+        .args(["worktree", "status", feat.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(detached_human.status.success());
+    let detached_human_text = String::from_utf8(detached_human.stdout).unwrap();
+    assert!(
+        detached_human_text.contains("detached")
+            && detached_human_text.contains("unread (detached)"),
+        "{detached_human_text}"
+    );
+}
+
+#[test]
+fn worktree_status_handles_no_room_detached_head_missing_forge_non_repo_cwd_and_invalid_path() {
+    if git_missing() {
+        return;
+    }
+    let env = Env::new();
+    let repo = &env.project_root;
+    init_repo(repo);
+    git(
+        repo,
+        &["remote", "add", "origin", "https://github.com/org/repo.git"],
+    );
+    let head = git_stdout(repo, &["rev-parse", "HEAD"]);
+
+    // No room record: forge identity is still read live; pr/ci are null and no store is created.
+    let no_room = env
+        .rimz()
+        .args(["worktree", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        no_room.status.success(),
+        "{}",
+        String::from_utf8_lossy(&no_room.stderr)
+    );
+    let no_room_json: Value = serde_json::from_slice(&no_room.stdout).unwrap();
+    assert_eq!(no_room_json["forge"]["kind"], "github");
+    assert_eq!(no_room_json["forge"]["repo"], "org/repo");
+    assert_eq!(no_room_json["pr"], Value::Null);
+    assert_eq!(no_room_json["ci"], Value::Null);
+    assert_eq!(no_room_json["freshness"]["state"], "unread");
+    assert_eq!(no_room_json["freshness"]["reason"], "no-room");
+    assert!(
+        !env.state_path_for(repo).workspace_record.exists(),
+        "status must never create a workspace record"
+    );
+
+    // PATH given from a non-repo cwd still resolves and inspects the checkout.
+    let outside = env.home_root.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let from_outside = env
+        .rimz()
+        .current_dir(&outside)
+        .args(["worktree", "status", repo.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        from_outside.status.success(),
+        "{}",
+        String::from_utf8_lossy(&from_outside.stderr)
+    );
+    let from_outside_json: Value = serde_json::from_slice(&from_outside.stdout).unwrap();
+    assert_eq!(
+        from_outside_json["checkout"]["path"],
+        repo.canonicalize().unwrap().to_string_lossy().as_ref()
+    );
+    assert_eq!(from_outside_json["forge"]["repo"], "org/repo");
+
+    // Detached HEAD keeps forge identity and reports branch=null.
+    git(repo, &["checkout", "--detach", "HEAD"]);
+    let detached = env
+        .rimz()
+        .args(["worktree", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(detached.status.success());
+    let detached_json: Value = serde_json::from_slice(&detached.stdout).unwrap();
+    assert_eq!(detached_json["checkout"]["branch"], Value::Null);
+    assert_eq!(detached_json["checkout"]["head"], head);
+    assert_eq!(detached_json["forge"]["kind"], "github");
+    assert_eq!(detached_json["forge"]["repo"], "org/repo");
+    assert_eq!(detached_json["freshness"]["reason"], "no-room");
+
+    // No origin gives forge=null, forge_missing="no-origin", freshness.reason="no-forge".
+    git(repo, &["remote", "remove", "origin"]);
+    let no_origin = env
+        .rimz()
+        .args(["worktree", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(no_origin.status.success());
+    let no_origin_json: Value = serde_json::from_slice(&no_origin.stdout).unwrap();
+    assert_eq!(no_origin_json["forge"], Value::Null);
+    assert_eq!(no_origin_json["forge_missing"], "no-origin");
+    assert_eq!(no_origin_json["freshness"]["reason"], "no-forge");
+    let no_origin_human = env.rimz().args(["worktree", "status"]).output().unwrap();
+    assert!(no_origin_human.status.success());
+    let no_origin_human_text = String::from_utf8(no_origin_human.stdout).unwrap();
+    assert!(
+        no_origin_human_text.contains("unread (no origin)"),
+        "{no_origin_human_text}"
+    );
+
+    // Unsupported host gives forge=null, forge_missing="unsupported-host".
+    git(
+        repo,
+        &["remote", "add", "origin", "https://gitlab.com/org/repo.git"],
+    );
+    let unsupported = env
+        .rimz()
+        .args(["worktree", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(unsupported.status.success());
+    let unsupported_json: Value = serde_json::from_slice(&unsupported.stdout).unwrap();
+    assert_eq!(unsupported_json["forge"], Value::Null);
+    assert_eq!(unsupported_json["forge_missing"], "unsupported-host");
+    assert_eq!(unsupported_json["freshness"]["reason"], "no-forge");
+
+    // Non-checkout PATH (plain dir and nonexistent path) errors naming the path.
+    env.rimz()
+        .current_dir(&outside)
+        .args(["worktree", "status", outside.to_str().unwrap()])
+        .assert()
+        .failure()
+        .stderr(contains(outside.to_string_lossy().as_ref()));
+    let missing = env.home_root.join("does-not-exist");
+    env.rimz()
+        .current_dir(&outside)
+        .args(["worktree", "status", missing.to_str().unwrap()])
+        .assert()
+        .failure()
+        .stderr(contains(missing.to_string_lossy().as_ref()));
+}
+
+#[test]
+fn worktree_status_prefers_pinned_directory_room_for_nested_checkout() {
+    if git_missing() {
+        return;
+    }
+    let env = Env::new();
+    let dir_room = env.home_root.join("dir-room");
+    let nested = dir_room.join("nested-repo");
+    std::fs::create_dir_all(&nested).unwrap();
+    init_repo(&nested);
+    git(
+        &nested,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/org/nested.git",
+        ],
+    );
+    env.record(&dir_room);
+
+    let dir_room_ws = env.resolve_workspace(&dir_room);
+    let dir_store = env.store_for(&dir_room);
+    let nested_canon = nested.canonicalize().unwrap();
+    let nested_head = git_stdout(&nested, &["rev-parse", "HEAD"]);
+    let nested_key = nested_canon.to_string_lossy().to_string();
+    let pr_state_path = dir_store.runtime_paths().lane_path("pr-state.json");
+    std::fs::create_dir_all(pr_state_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &pr_state_path,
+        serde_json::json!({
+            "branch_ci": { nested_key.clone(): "passing" },
+            "branch_ci_sha": { nested_key.clone(): nested_head },
+            "path_repos": { nested_key: "gh:github.com:org/nested" },
+            "repos": {
+                "gh:github.com:org/nested": {
+                    "refreshed_at_ms": 1_700_000_000_000_u64,
+                    "ok": true,
+                    "consecutive_failures": 0,
+                    "last_ok_at_ms": 1_700_000_000_000_u64,
+                }
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Pinned inside the directory room: reads its cache.
+    let pinned = env
+        .rimz()
+        .current_dir(&dir_room)
+        .env(
+            rimz::workspace::ENV_WORKSPACE_ID,
+            dir_room_ws.workspace_id.as_str(),
+        )
+        .env(rimz::workspace::ENV_PROJECT_ROOT, &dir_room_ws.project_root)
+        .args(["worktree", "status", nested.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        pinned.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pinned.stderr)
+    );
+    let pinned_json: Value = serde_json::from_slice(&pinned.stdout).unwrap();
+    assert_eq!(pinned_json["freshness"]["state"], "read");
+    assert_eq!(pinned_json["ci"]["state"], "passing");
+    assert_eq!(pinned_json["ci"]["current"], true);
+
+    // Without the pin: static resolution names nested's own repo room, which has no record.
+    let unpinned = env
+        .rimz()
+        .current_dir(&dir_room)
+        .args(["worktree", "status", nested.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(unpinned.status.success());
+    let unpinned_json: Value = serde_json::from_slice(&unpinned.stdout).unwrap();
+    assert_eq!(unpinned_json["freshness"]["state"], "unread");
+    assert_eq!(unpinned_json["freshness"]["reason"], "no-room");
+}
+
+#[test]
+fn worktree_status_skips_index_rewrite_reads_same_named_tag_branch_and_mid_rebase_pr() {
+    if git_missing() {
+        return;
+    }
+    let env = Env::new();
+    let repo = &env.project_root;
+    init_repo(repo);
+    git(
+        repo,
+        &["remote", "add", "origin", "https://github.com/org/repo.git"],
+    );
+    env.record(repo);
+
+    // 1. B3: stat-dirty index (rewritten tracked file with same content and older mtime) must not
+    //    be rewritten by `rimz worktree status`.
+    commit_file(repo, "tracked.txt", "same\n", "tracked");
+    let index_path = repo.join(".git/index");
+    let index_before = std::fs::read(&index_path).unwrap();
+    std::fs::write(repo.join("tracked.txt"), "same\n").unwrap();
+    let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_577_836_800);
+    std::fs::File::options()
+        .write(true)
+        .open(repo.join("tracked.txt"))
+        .unwrap()
+        .set_modified(past)
+        .unwrap();
+
+    let stat_out = env
+        .rimz()
+        .args(["worktree", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        stat_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stat_out.stderr)
+    );
+    assert_eq!(
+        std::fs::read(&index_path).unwrap(),
+        index_before,
+        "status must run git with --no-optional-locks and leave .git/index untouched"
+    );
+
+    // 2. A1: branch and tag with the same name must report the plain branch name, not `heads/v1`.
+    git(repo, &["checkout", "-b", "v1"]);
+    git(repo, &["tag", "v1"]);
+    let repo_canon = repo.canonicalize().unwrap();
+    let repo_key = repo_canon.to_string_lossy().to_string();
+    let head = git_stdout(repo, &["rev-parse", "HEAD"]);
+    let pr_state_path = env.runtime_paths().lane_path("pr-state.json");
+    std::fs::create_dir_all(pr_state_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &pr_state_path,
+        serde_json::json!({
+            "states": {
+                repo_key.clone(): {
+                    "branch": "v1",
+                    "state": "open",
+                    "number": 11,
+                    "url": "https://github.com/org/repo/pull/11",
+                    "ci": "passing",
+                    "ci_sha": head,
+                }
+            },
+            "branch_ci": {},
+            "path_repos": { repo_key.clone(): "gh:github.com:org/repo" },
+            "repos": {
+                "gh:github.com:org/repo": {
+                    "refreshed_at_ms": 1_700_000_000_000_u64,
+                    "ok": true,
+                    "consecutive_failures": 0,
+                    "last_ok_at_ms": 1_700_000_000_000_u64,
+                }
+            },
+            "target_seen": { repo_key.clone(): {"branch": "v1"} },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let tag_out = env
+        .rimz()
+        .args(["worktree", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(tag_out.status.success());
+    let tag_json: Value = serde_json::from_slice(&tag_out.stdout).unwrap();
+    assert_eq!(tag_json["checkout"]["branch"], "v1");
+    assert_eq!(tag_json["freshness"]["state"], "read");
+    assert_eq!(tag_json["pr"]["number"], 11);
+
+    // 3. A2: checkout stopped mid-rebase resolves the rebasing branch and reads its cached PR.
+    git(repo, &["checkout", "main"]);
+    commit_file(repo, "conflict.txt", "base\n", "base conflict");
+    git(repo, &["checkout", "-b", "rebase-feat"]);
+    commit_file(repo, "conflict.txt", "feat\n", "feat conflict");
+    git(repo, &["checkout", "main"]);
+    commit_file(repo, "conflict.txt", "main\n", "main conflict");
+    git(repo, &["checkout", "rebase-feat"]);
+    let rebase = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["rebase", "main"])
+        .output()
+        .unwrap();
+    assert!(!rebase.status.success(), "rebase must stop on conflict");
+    let rebase_head = git_stdout(repo, &["rev-parse", "HEAD"]);
+    std::fs::write(
+        &pr_state_path,
+        serde_json::json!({
+            "states": {
+                repo_key.clone(): {
+                    "branch": "rebase-feat",
+                    "state": "open",
+                    "number": 77,
+                    "url": "https://github.com/org/repo/pull/77",
+                    "ci": "passing",
+                    "ci_sha": rebase_head,
+                }
+            },
+            "branch_ci": {},
+            "path_repos": { repo_key.clone(): "gh:github.com:org/repo" },
+            "repos": {
+                "gh:github.com:org/repo": {
+                    "refreshed_at_ms": 1_700_000_000_000_u64,
+                    "ok": true,
+                    "consecutive_failures": 0,
+                    "last_ok_at_ms": 1_700_000_000_000_u64,
+                }
+            },
+            "target_seen": { repo_key: {"branch": "rebase-feat"} },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let rebase_out = env
+        .rimz()
+        .args(["worktree", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(rebase_out.status.success());
+    let rebase_json: Value = serde_json::from_slice(&rebase_out.stdout).unwrap();
+    assert_eq!(rebase_json["checkout"]["branch"], "rebase-feat");
+    assert_eq!(rebase_json["freshness"]["state"], "read");
+    assert_eq!(rebase_json["pr"]["number"], 77);
+}
+
+#[test]
+fn worktree_status_json_stdout_snapshots() {
+    if git_missing() {
+        return;
+    }
+    let env = Env::new();
+    let repo = &env.project_root;
+    init_repo(repo);
+    git(
+        repo,
+        &["remote", "add", "origin", "https://github.com/org/repo.git"],
+    );
+    env.record(repo);
+    env.rimz()
+        .args(["worktree", "new", "feat"])
+        .assert()
+        .success();
+    let feat = env
+        .home_root
+        .join("project-worktrees/feat")
+        .canonicalize()
+        .unwrap();
+    let feat_head = git_stdout(&feat, &["rev-parse", "HEAD"]);
+    let feat_key = feat.to_string_lossy().to_string();
+
+    let pr_state_path = env.runtime_paths().lane_path("pr-state.json");
+    std::fs::create_dir_all(pr_state_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &pr_state_path,
+        serde_json::json!({
+            "states": {
+                feat_key.clone(): {
+                    "branch": "feat",
+                    "state": "open",
+                    "number": 42,
+                    "url": "https://github.com/org/repo/pull/42",
+                    "ci": "passing",
+                    "ci_sha": feat_head,
+                    "open": {
+                        "head": feat_head,
+                        "base": "main",
+                        "behind_by": 1,
+                        "mergeability": {"state": "mergeable", "head": feat_head},
+                        "auto_merge": true,
+                        "review": "approved",
+                        "queue": {"state": "queued", "at": "2026-10-03T12:28:46Z"},
+                    },
+                    "stack": {
+                        "below": [{"number": 41, "url": "https://github.com/org/repo/pull/41"}],
+                        "above": [[{"number": 43, "url": "https://github.com/org/repo/pull/43"}]],
+                    },
+                }
+            },
+            "branch_ci": {},
+            "path_repos": { feat_key.clone(): "gh:github.com:org/repo" },
+            "repos": {
+                "gh:github.com:org/repo": {
+                    "refreshed_at_ms": 1_700_000_060_000_u64,
+                    "ok": false,
+                    "consecutive_failures": 1,
+                    "last_ok_at_ms": 1_700_000_000_000_u64,
+                    "failure_reason": "auth",
+                }
+            },
+            "target_seen": { feat_key.clone(): {"branch": "feat"} },
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let normalize = |stdout: &[u8]| -> String {
+        String::from_utf8(stdout.to_vec())
+            .unwrap()
+            .replace(&feat_key, "<checkout>")
+            .replace(&feat_head, "<head>")
+            .replace("2023-11-14T22:13:20Z", "<read-time>")
+            .replace("2023-11-14T22:14:20Z", "<fail-time>")
+            .replace("2026-10-03T12:28:46Z", "<queue-time>")
+    };
+
+    let read_out = env
+        .rimz()
+        .args(["worktree", "status", feat.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        read_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&read_out.stderr)
+    );
+    insta::assert_snapshot!(normalize(&read_out.stdout), @r#"
+    {
+      "checkout": {
+        "path": "<checkout>",
+        "branch": "feat",
+        "head": "<head>",
+        "owned": true,
+        "dirty": false
+      },
+      "forge": {
+        "kind": "github",
+        "host": "github.com",
+        "repo": "org/repo",
+        "cli": "gh"
+      },
+      "pr": {
+        "number": 42,
+        "url": "https://github.com/org/repo/pull/42",
+        "state": "open",
+        "base": "main",
+        "head": "<head>",
+        "review": "approved",
+        "mergeable": "mergeable",
+        "behind_by": 1,
+        "auto_merge": true,
+        "queue": {
+          "state": "queued",
+          "at": "<queue-time>"
+        },
+        "stack": {
+          "below": [
+            {
+              "number": 41,
+              "url": "https://github.com/org/repo/pull/41"
+            }
+          ],
+          "above": [
+            [
+              {
+                "number": 43,
+                "url": "https://github.com/org/repo/pull/43"
+              }
+            ]
+          ]
+        }
+      },
+      "ci": {
+        "state": "passing",
+        "sha": "<head>",
+        "current": true
+      },
+      "freshness": {
+        "state": "read",
+        "read_at": "<read-time>",
+        "last_ok_at": "<read-time>",
+        "last_failure": {
+          "at": "<fail-time>",
+          "reason": "auth"
+        }
+      }
+    }
+    "#);
+
+    git(&feat, &["checkout", "-b", "other"]);
+    let unread_out = env
+        .rimz()
+        .args(["worktree", "status", feat.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        unread_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&unread_out.stderr)
+    );
+    insta::assert_snapshot!(normalize(&unread_out.stdout), @r#"
+    {
+      "checkout": {
+        "path": "<checkout>",
+        "branch": "other",
+        "head": "<head>",
+        "owned": true,
+        "dirty": false
+      },
+      "forge": {
+        "kind": "github",
+        "host": "github.com",
+        "repo": "org/repo",
+        "cli": "gh"
+      },
+      "pr": null,
+      "ci": null,
+      "freshness": {
+        "state": "unread",
+        "reason": "branch-changed",
+        "read_at": null,
+        "last_ok_at": "<read-time>",
+        "last_failure": {
+          "at": "<fail-time>",
+          "reason": "auth"
+        }
+      }
+    }
+    "#);
+}

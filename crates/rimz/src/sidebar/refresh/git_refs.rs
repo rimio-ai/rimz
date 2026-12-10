@@ -26,7 +26,7 @@ pub(super) fn resolve(worktree: &Path, configured_trunk: Option<&str>) -> Option
     let head = read_head(&git_dir, &common_dir)?;
     let head_branch = match head.branch {
         Some(branch) => Some(branch),
-        None => rebase_branch(&git_dir).ok()?,
+        None => crate::worktree::rebase_branch(&git_dir).ok()?,
     };
     let (trunk_name, trunk_sha) = trunk_ref(&git_dir, &common_dir, configured_trunk)?;
     Some(GitRefs {
@@ -128,35 +128,6 @@ pub(super) fn common_dir(git_dir: &Path) -> Option<PathBuf> {
 
 pub(super) fn head_branch(git_dir: &Path, common_dir: &Path) -> Option<Option<String>> {
     read_head(git_dir, common_dir).map(|head| head.branch)
-}
-
-/// The branch being rebased when HEAD is detached mid-rebase, read from
-/// `<git_dir>/rebase-merge/head-name` or `<git_dir>/rebase-apply/head-name`.
-/// Returns `Ok(None)` when no rebase `head-name` exists or when the rebase
-/// started from a detached HEAD, and `Err` when an existing `head-name` could
-/// not be read.
-pub(super) fn rebase_branch(git_dir: &Path) -> std::io::Result<Option<String>> {
-    rebase_branch_from_dirs(&[&git_dir.join("rebase-merge"), &git_dir.join("rebase-apply")])
-}
-
-pub(super) fn rebase_branch_from_dirs(dirs: &[&Path]) -> std::io::Result<Option<String>> {
-    for dir in dirs {
-        match std::fs::read_to_string(dir.join("head-name")) {
-            Ok(text) => return Ok(parse_rebase_head_name(&text)),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(None)
-}
-
-fn parse_rebase_head_name(raw: &str) -> Option<String> {
-    let branch = raw.trim().strip_prefix("refs/heads/")?;
-    (!branch.is_empty() && !branch.chars().any(char::is_control)).then(|| branch.to_owned())
 }
 
 pub(super) fn head_sha(git_dir: &Path, common_dir: &Path) -> Option<String> {
@@ -413,65 +384,6 @@ mod tests {
         let refs = resolve(merge.path(), None).unwrap();
         assert_eq!(refs.head_branch.as_deref(), Some("feat/rebase-pr"));
         assert!(refs.merge_in_progress);
-
-        let apply = tempfile::tempdir().unwrap();
-        write(&apply.path().join(".git/HEAD"), HEAD);
-        write(&apply.path().join(".git/refs/heads/main"), MAIN);
-        write(
-            &apply.path().join(".git/rebase-apply/head-name"),
-            "refs/heads/apply-branch\n",
-        );
-        let refs = resolve(apply.path(), None).unwrap();
-        assert_eq!(refs.head_branch.as_deref(), Some("apply-branch"));
-        assert!(refs.merge_in_progress);
-
-        // Linked worktree keeps its rebase state under its per-worktree gitdir.
-        let wt_root = tempfile::tempdir().unwrap();
-        let repo = wt_root.path().join("repo/.git");
-        let worktree = wt_root.path().join("repo/wt");
-        let linked = repo.join("worktrees/wt");
-        std::fs::create_dir_all(&worktree).unwrap();
-        write(&worktree.join(".git"), "gitdir: ../.git/worktrees/wt\n");
-        write(&linked.join("commondir"), "../..\n");
-        write(&linked.join("HEAD"), HEAD);
-        write(&repo.join("refs/heads/main"), MAIN);
-        write(
-            &linked.join("rebase-merge/head-name"),
-            "refs/heads/wt-rebase\n",
-        );
-        let refs = resolve(&worktree, None).unwrap();
-        assert_eq!(refs.head_branch.as_deref(), Some("wt-rebase"));
-        assert!(refs.merge_in_progress);
-
-        // A rebase started from detached HEAD keeps no branch, even if a stale
-        // rebase-apply directory exists beside rebase-merge.
-        let detached = tempfile::tempdir().unwrap();
-        write(&detached.path().join(".git/HEAD"), HEAD);
-        write(&detached.path().join(".git/refs/heads/main"), MAIN);
-        write(
-            &detached.path().join(".git/rebase-merge/head-name"),
-            "detached HEAD\n",
-        );
-        write(
-            &detached.path().join(".git/rebase-apply/head-name"),
-            "refs/heads/stale\n",
-        );
-        let refs = resolve(detached.path(), None).unwrap();
-        assert_eq!(refs.head_branch, None);
-        assert!(refs.merge_in_progress);
-
-        // Non-branch refs, empty branch names, and `git am` (no head-name) stay None.
-        for (rel, content) in [
-            (".git/rebase-merge/head-name", "refs/heads/\n"),
-            (".git/rebase-merge/head-name", "refs/tags/v1\n"),
-            (".git/rebase-apply/applying", ""),
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            write(&dir.path().join(".git/HEAD"), HEAD);
-            write(&dir.path().join(".git/refs/heads/main"), MAIN);
-            write(&dir.path().join(rel), content);
-            assert_eq!(resolve(dir.path(), None).unwrap().head_branch, None);
-        }
 
         // An unreadable head-name (EISDIR) makes `resolve` fail over instead of
         // silently reporting no branch.

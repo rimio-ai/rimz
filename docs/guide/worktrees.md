@@ -46,7 +46,7 @@ Give the name without the channel's `#`: `-w feat-a` creates the tree `feat-a` a
 
 A `/` in the name goes into the branch and becomes `-` everywhere else: `-w feat/login` puts branch `feat/login` in a tree called `feat-login`, on channel `#feat-login`.
 
-`rimz worktree new <name>` creates an empty tree, launching nothing into it, for work of your own or a tree you will fill with agents later. [`rimz worktree`](../reference/cli/worktree.md) is the whole verb surface: `new`, `list` (`ls`), `cd`, `path`, `merge`, `remove` (`rm`), and `sweep`. Use `new --json` when a script needs the path and full base commit rather than a human receipt.
+`rimz worktree new <name>` creates an empty tree, launching nothing into it, for work of your own or a tree you will fill with agents later. [`rimz worktree`](../reference/cli/worktree.md) is the whole verb surface: `new`, `list` (`ls`), `cd`, `path`, `merge`, `remove` (`rm`), `sweep`, and `status`. Use `new --json` when a script needs the path and full base commit rather than a human receipt, and `status --json` when a script needs a checkout's live Git state, forge identity, cached PR, and CI verdict.
 
 To work in the tree yourself, run `rimz worktree cd <name>`. It opens a new shell and prints where you entered and where exiting will return you. It requires a terminal; `rimz worktree path <name>` prints just the absolute path for scripts or your own shell's `cd`.
 

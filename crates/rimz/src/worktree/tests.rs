@@ -37,6 +37,99 @@ fn checkout_discovery_refuses_unreadable_git_file() {
     assert_eq!(error.source.raw_os_error(), Some(nix::libc::ELOOP));
 }
 
+#[test]
+fn rebase_branch_reads_merge_and_apply_state_and_rejects_non_branch_or_unreadable_files() {
+    fn write(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    let merge = tempfile::tempdir().unwrap();
+    write(
+        &merge.path().join("rebase-merge/head-name"),
+        "refs/heads/feat/rebase-pr\n",
+    );
+    assert_eq!(
+        rebase_branch(merge.path()).unwrap().as_deref(),
+        Some("feat/rebase-pr")
+    );
+
+    let apply = tempfile::tempdir().unwrap();
+    write(
+        &apply.path().join("rebase-apply/head-name"),
+        "refs/heads/apply-branch\n",
+    );
+    assert_eq!(
+        rebase_branch(apply.path()).unwrap().as_deref(),
+        Some("apply-branch")
+    );
+
+    // Linked worktree keeps its rebase state under its per-worktree gitdir.
+    let wt_root = tempfile::tempdir().unwrap();
+    let repo = wt_root.path().join("repo/.git");
+    let worktree = wt_root.path().join("repo/wt");
+    let linked = repo.join("worktrees/wt");
+    std::fs::create_dir_all(&worktree).unwrap();
+    write(&worktree.join(".git"), "gitdir: ../.git/worktrees/wt\n");
+    write(
+        &linked.join("rebase-merge/head-name"),
+        "refs/heads/wt-rebase\n",
+    );
+    let git_dir = git_admin_dir_from_checkout_metadata(&worktree)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        rebase_branch(&git_dir).unwrap().as_deref(),
+        Some("wt-rebase")
+    );
+
+    // A rebase started from detached HEAD keeps no branch, even if a stale
+    // rebase-apply directory exists beside rebase-merge.
+    let detached = tempfile::tempdir().unwrap();
+    write(
+        &detached.path().join("rebase-merge/head-name"),
+        "detached HEAD\n",
+    );
+    write(
+        &detached.path().join("rebase-apply/head-name"),
+        "refs/heads/stale\n",
+    );
+    assert_eq!(rebase_branch(detached.path()).unwrap(), None);
+
+    // Non-branch refs, empty branch names, control chars, and `git am` (no head-name) stay None.
+    for (rel, content) in [
+        ("rebase-merge/head-name", "refs/heads/\n"),
+        ("rebase-merge/head-name", "refs/heads/bad\x07name\n"),
+        ("rebase-merge/head-name", "refs/tags/v1\n"),
+        ("rebase-apply/applying", ""),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        write(&dir.path().join(rel), content);
+        assert_eq!(
+            rebase_branch(dir.path()).unwrap(),
+            None,
+            "{rel}:{content:?}"
+        );
+    }
+
+    // An unreadable head-name (EISDIR) surfaces an error instead of returning None.
+    let unreadable = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(unreadable.path().join("rebase-merge/head-name")).unwrap();
+    assert!(rebase_branch(unreadable.path()).is_err());
+
+    // Direct `rebase_branch_from_dirs` follows the caller's directory order.
+    let custom = tempfile::tempdir().unwrap();
+    let first = custom.path().join("first");
+    let second = custom.path().join("second");
+    write(&second.join("head-name"), "refs/heads/from-second\n");
+    assert_eq!(
+        rebase_branch_from_dirs(&[first.as_path(), second.as_path()])
+            .unwrap()
+            .as_deref(),
+        Some("from-second")
+    );
+}
+
 fn at(seconds: i64) -> Timestamp {
     Timestamp::from_second(seconds).expect("test timestamp")
 }
