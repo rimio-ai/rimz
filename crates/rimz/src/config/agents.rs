@@ -803,7 +803,8 @@ impl Isolation {
     pub const SCOPED_HOST_PATHS_ENV: &str = "RIMZ_SANDBOX_HOST_PATHS";
 
     /// The wrapper's host mount namespace id (`<dev>:<ino>` of `/proc/self/ns/mnt`),
-    /// pinned inside every view the wrapper enters and stamped on host hook-apply children.
+    /// pinned inside every view the wrapper enters and stamped on the host hook-apply worker
+    /// and frame-scoped helpers.
     pub const HOST_MNT_NS_ENV: &str = "RIMZ_HOST_MNT_NS";
 
     /// The mount pin wins over the launch stamp: it marks a bubblewrap view, and its meaning has

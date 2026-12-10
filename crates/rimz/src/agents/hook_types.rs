@@ -89,6 +89,45 @@ pub(crate) const HOOK_ENV_EXTRA_NAMES: &[&str] = &[
     "RIMZ_USER_SHELL",
 ];
 
+pub(crate) const HOOK_DRAINER_ENV_NAMES: &[&str] = &[
+    "HOME",
+    "PATH",
+    "TMPDIR",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "RIMZ_HOME",
+    "RIMZ_BIN",
+    "RUST_LOG",
+    "RIMZ_SENTRY_DSN",
+    "RIMZ_SENTRY_ENVIRONMENT",
+    #[cfg(feature = "testkit")]
+    "RIMZ_TEST_WORK_LOG",
+    #[cfg(feature = "testkit")]
+    "RIMZ_TEST_HOOK_DRAIN_IDLE_MS",
+    #[cfg(feature = "testkit")]
+    "RIMZ_TEST_HOOK_REPLY_RETENTION_MS",
+    #[cfg(feature = "testkit")]
+    "RIMZ_TEST_HOOK_DRAIN_TIMING",
+    #[cfg(feature = "testkit")]
+    "RIMZ_TEST_HOOK_DRAIN_TICKS",
+    #[cfg(feature = "testkit")]
+    "RIMZ_TEST_HOOK_DRAIN_BEFORE_POLL_CLIENTS",
+    #[cfg(feature = "testkit")]
+    "RIMZ_TEST_HOOK_DRAIN_BEFORE_UNLINK",
+    #[cfg(feature = "testkit")]
+    "RIMZ_TEST_HOOK_DRAIN_BEFORE_FINAL_DRAIN",
+    #[cfg(feature = "testkit")]
+    "RIMZ_TEST_HOOK_DRAIN_AFTER_FINAL_DRAIN",
+    #[cfg(feature = "testkit")]
+    "RIMZ_TEST_HOOK_DRAIN_AFTER_APPLY",
+    #[cfg(feature = "testkit")]
+    "RIMZ_TEST_HOOK_DRAIN_AFTER_LOCKED_APPLY",
+    #[cfg(feature = "testkit")]
+    "RIMZ_TEST_HOOK_APPLY_RUN_CAP",
+    #[cfg(feature = "testkit")]
+    "RIMZ_TEST_HOOK_APPLY_TIMEOUT_MS",
+];
+
 /// The event name of the frame the statusline feed appends to hook ingress when an adapter
 /// reports its agent at rest (`ContextObservation::provider_at_rest`). No provider's hook
 /// carries it: the adapter of that provider decodes it into

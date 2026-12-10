@@ -3647,7 +3647,7 @@ fn only_a_mount_view_skips_definition_skill_library_checks() {
         assert!(config.definition_failure_for("worker").is_some());
     }
 
-    // With a matching `RIMZ_HOST_MNT_NS` (a host hook-apply child's env), skill checks run.
+    // With a matching `RIMZ_HOST_MNT_NS` (a host hook-apply helper's env), skill checks run.
     if let Some(current_ns) = Isolation::current_mount_namespace() {
         env.insert(Isolation::HOST_MNT_NS_ENV.to_owned(), current_ns);
         let (config, _) =

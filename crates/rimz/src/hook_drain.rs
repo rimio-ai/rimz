@@ -5,10 +5,13 @@
 //!
 //! A change here keeps these:
 //!
-//! - A spawn lock elects starters and a lifetime lock admits one drainer. The drainer unlinks its
-//!   socket before its final drain and releases the lifetime lock last.
-//! - An apply child applies only frames whose captured environment and cwd equal the ones it was
-//!   spawned with.
+//! - A spawn lock elects starters and a lifetime lock admits one drainer. On every exit path the
+//!   drainer unlinks its socket and closes its listener before reaping its apply worker, and
+//!   releases the lifetime lock last.
+//! - The drainer owns one resident `rimz hooks apply --stream` worker anchored in the project root,
+//!   starting from the room allowlist (`HOOK_DRAINER_ENV_NAMES`) like the drainer itself. Each
+//!   frame's captured environment and mapped cwd travel as data through `utils::env::with_frame`
+//!   and `child_process::command`.
 //! - Frames stamped with an earlier boot are dropped with diagnostic evidence before application or
 //!   recovery. Claimed frames recover by ingress ID: existing lifecycle records are not appended
 //!   again, keyed repairs can repeat, and signal firing and unkeyed transcript writes are
@@ -31,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::Store;
-use crate::agents::hook_types::{HOOK_ENV_EXTRA_NAMES, HOOK_ENV_NAMES};
+use crate::agents::hook_types::{HOOK_DRAINER_ENV_NAMES, HOOK_ENV_EXTRA_NAMES, HOOK_ENV_NAMES};
 use crate::agents::{HookIngressOwner, HookReply};
 use crate::disk::lock::WorkspaceLock;
 use crate::harness::drainer_outage::LeaseRefresh;
@@ -73,8 +76,6 @@ impl FrameClaim {
     }
 }
 
-/// Applies the frames of one drain call, in order. The call drops it on every path out, and
-/// dropping it leaves no apply child alive or unreaped.
 trait FrameApplier {
     fn apply(
         &mut self,
@@ -83,7 +84,18 @@ trait FrameApplier {
         claim: FrameClaim,
         lifetime: &WorkspaceLock,
         deadline: Instant,
+        control: Option<&mut ControlPoll<'_>>,
     ) -> anyhow::Result<HookReply>;
+}
+
+fn apply_room_env(command: &mut std::process::Command) {
+    crate::child_process::clear_env_preserving_coverage(command);
+    for name in HOOK_DRAINER_ENV_NAMES {
+        if let Some(value) = crate::utils::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    crate::child_process::restore_user_temp_env(command);
 }
 
 /// Capture an apply child's output until the deadline, killing and reaping its PID on timeout.
@@ -544,17 +556,15 @@ fn spawn(store: &Store) -> Result<(), HookDrainErr> {
     });
     let log = crate::disk::capped_log::open(store.paths(), &store.paths().hook_drainer_log())?;
     crate::child_process::spawn_hook_drainer(binary, |command| {
+        apply_room_env(command);
         crate::child_process::anchor_detached_command(command, runtime)
             .args(["hooks", "drain", "--project-root"])
             .arg(&record.project_root)
-            .stderr(log.try_clone()?);
-        for name in HOOK_ENV_NAMES {
-            command.env_remove(name);
-        }
-        command.envs(crate::workspace::pin_env(
-            &store.paths().workspace_id,
-            &record.project_root,
-        ));
+            .stderr(log.try_clone()?)
+            .envs(crate::workspace::pin_env(
+                &store.paths().workspace_id,
+                &record.project_root,
+            ));
         Ok(())
     })?;
     Ok(())
@@ -635,14 +645,20 @@ pub fn drain_through(
         if let Some(lifetime) = WorkspaceLock::try_acquire(&lifetime_path)? {
             request.through = inline_through;
             let mut drain = Drainer::new(store);
-            drain.drain(store, &lifetime, None, Some(deadline), |drain| {
-                request.epoch = Some(drain.position(&request).0);
+            let run = DrainContext {
+                store,
+                lifetime: &lifetime,
+                socket: None,
+                deadline: Some(deadline),
+            };
+            drain.drain(&run, None, |state, _| {
+                request.epoch = Some(state.position(&request).0);
                 let lock =
                     WorkspaceLock::acquire_with_timeout(&store.paths().workspace_lock, LOCK_WAIT)?;
-                drain.finish_if_drained(store, &lock)?;
-                Ok(drain.position(&request).1 >= request.through)
+                state.finish_if_drained(store, &lock)?;
+                Ok(state.position(&request).1 >= request.through)
             })?;
-            return Ok(drain.receipt(&request, None));
+            return Ok(drain.state.receipt(&request, None));
         }
         std::thread::sleep(RETRY.min(remaining));
     }
@@ -660,10 +676,58 @@ enum ClientState {
     Requested(Request),
 }
 
+struct ControlTarget<'a> {
+    listener: &'a UnixListener,
+    clients: &'a mut Vec<Client>,
+    stopping: &'a mut bool,
+}
+
+struct ControlPoll<'a> {
+    store: &'a Store,
+    listener: &'a UnixListener,
+    clients: &'a mut Vec<Client>,
+    state: &'a mut DrainState,
+    stopping: &'a mut bool,
+}
+
+impl ControlPoll<'_> {
+    fn push_poll_fds<'fd>(&'fd self, fds: &mut Vec<PollFd<'fd>>) {
+        fds.reserve(1 + self.clients.len());
+        fds.push(PollFd::new(self.listener.as_fd(), PollFlags::POLLIN));
+        fds.extend(
+            self.clients
+                .iter()
+                .map(|client| PollFd::new(client.stream.as_fd(), PollFlags::POLLIN)),
+        );
+    }
+
+    fn service(&mut self) {
+        if let Err(error) = poll_clients(self.store, self.listener, self.clients, self.stopping) {
+            tracing::debug!(%error, "hook drainer mid-frame client poll failed");
+            return;
+        }
+        stamp_client_epochs(self.state, self.clients);
+        if let Err(error) = answer_clients(self.state, self.clients, false) {
+            tracing::debug!(%error, "hook drainer mid-frame client answer failed");
+        }
+    }
+}
+
+fn stamp_client_epochs(state: &DrainState, clients: &mut [Client]) {
+    for client in clients {
+        if let ClientState::Requested(request) = &mut client.state
+            && request.epoch.is_none()
+        {
+            request.epoch = Some(state.position(request).0);
+        }
+    }
+}
+
 fn poll_clients(
     store: &Store,
     listener: &UnixListener,
     clients: &mut Vec<Client>,
+    stopping: &mut bool,
 ) -> io::Result<bool> {
     let mut changed = false;
     loop {
@@ -698,6 +762,11 @@ fn poll_clients(
                             } else {
                                 false
                             }
+                        }
+                        Ok(request) if request.stop => {
+                            *stopping = true;
+                            let _ = write_line(&mut client.stream, &DrainReceipt::default());
+                            false
                         }
                         Ok(mut request) => {
                             if request.through == 0 {
@@ -734,39 +803,45 @@ fn drain_clients(
     clients: &mut Vec<Client>,
 ) -> Result<bool, HookDrainErr> {
     let mut stopping = false;
-    drain.drain(store, lifetime, Some(socket), None, |drain| {
-        poll_clients(store, listener, clients)?;
-        if clients
-            .iter()
-            .any(|client| matches!(&client.state, ClientState::Requested(request) if request.stop))
-        {
-            stopping = true;
-            answer_clients(drain, clients, false)?;
+    let control = ControlTarget {
+        listener,
+        clients,
+        stopping: &mut stopping,
+    };
+    let run = DrainContext {
+        store,
+        lifetime,
+        socket: Some(socket),
+        deadline: None,
+    };
+    drain.drain(&run, Some(control), |state, control| {
+        let Some(control) = control.as_mut() else {
+            return Ok(false);
+        };
+        poll_clients(store, control.listener, control.clients, control.stopping)?;
+        stamp_client_epochs(state, control.clients);
+        if *control.stopping {
+            answer_clients(state, control.clients, false)?;
             return Ok(true);
         }
-        for client in clients.iter_mut() {
-            if let ClientState::Requested(request) = &mut client.state {
-                request.epoch = Some(drain.position(request).0);
-            }
-        }
         let lock = WorkspaceLock::acquire(&store.paths().workspace_lock)?;
-        drain.finish_if_drained(store, &lock)?;
+        state.finish_if_drained(store, &lock)?;
         drop(lock);
-        answer_clients(drain, clients, false)?;
+        answer_clients(state, control.clients, false)?;
         Ok(false)
     })?;
     if !stopping {
-        answer_clients(drain, clients, true)?;
+        answer_clients(&mut drain.state, clients, true)?;
     }
     Ok(stopping)
 }
 
 fn answer_clients(
-    drain: &mut Drainer,
+    state: &mut DrainState,
     clients: &mut Vec<Client>,
     exhausted: bool,
 ) -> Result<(), HookDrainErr> {
-    drain.expire_replies();
+    state.expire_replies();
     let mut index = 0;
     while index < clients.len() {
         let client = &mut clients[index];
@@ -774,13 +849,13 @@ fn answer_clients(
             index += 1;
             continue;
         };
-        if !exhausted && drain.position(request).1 < request.through {
+        if !exhausted && state.position(request).1 < request.through {
             index += 1;
             continue;
         }
         client.stream.set_nonblocking(false)?;
         client.stream.set_write_timeout(Some(SOCKET_WAIT))?;
-        let _ = write_line(&mut client.stream, &drain.receipt(request, None));
+        let _ = write_line(&mut client.stream, &state.receipt(request, None));
         clients.swap_remove(index);
     }
     Ok(())
@@ -817,11 +892,11 @@ pub fn run(store: &Store) -> Result<(), HookDrainErr> {
     crate::sock::validate_socket_path(&socket).map_err(io::Error::other)?;
     let _ = nix::unistd::setsid();
     remove_socket(&socket)?;
+    let mut drain = Drainer::new(store);
     let listener = UnixListener::bind(&socket)?;
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
     let socket_guard = OwnedSocket::new(socket.clone())?;
-    let mut drain = Drainer::new(store);
     let mut clients = Vec::new();
     if drain_clients(
         &mut drain,
@@ -837,8 +912,6 @@ pub fn run(store: &Store) -> Result<(), HookDrainErr> {
     let mut ticks = crate::utils::env::var_os("RIMZ_TEST_HOOK_DRAIN_TICKS")
         .map(UnixStream::connect)
         .transpose()?;
-    // The tick counter queues its clients before this release, so a short idle window cannot
-    // close the listener on them.
     #[cfg(feature = "testkit")]
     if let Some(ticks) = ticks.as_mut() {
         ticks.read_exact(&mut [0])?;
@@ -847,25 +920,20 @@ pub fn run(store: &Store) -> Result<(), HookDrainErr> {
     loop {
         #[cfg(feature = "testkit")]
         crate::testkit::rendezvous("RIMZ_TEST_HOOK_DRAIN_BEFORE_POLL_CLIENTS");
-        if poll_clients(store, &listener, &mut clients)? {
+        let mut stopping = false;
+        if poll_clients(store, &listener, &mut clients, &mut stopping)? {
             active = Instant::now();
         }
-        if clients
-            .iter()
-            .any(|client| matches!(&client.state, ClientState::Requested(request) if request.stop))
-        {
-            answer_clients(&mut drain, &mut clients, false)?;
+        if stopping {
+            stamp_client_epochs(&drain.state, &mut clients);
+            answer_clients(&mut drain.state, &mut clients, false)?;
             return Ok(());
         }
         if clients
             .iter()
             .any(|client| matches!(client.state, ClientState::Requested(_)))
         {
-            for client in &mut clients {
-                if let ClientState::Requested(request) = &mut client.state {
-                    request.epoch = Some(drain.position(request).0);
-                }
-            }
+            stamp_client_epochs(&drain.state, &mut clients);
             if drain_clients(
                 &mut drain,
                 store,
@@ -876,32 +944,55 @@ pub fn run(store: &Store) -> Result<(), HookDrainErr> {
             )? {
                 return Ok(());
             }
+            active = Instant::now();
         }
         if !socket_guard.is_current() {
             return Ok(());
         }
-        if clients.is_empty() && active.elapsed() >= idle() {
+        let idle_limit = idle();
+        if clients.is_empty() && active.elapsed() >= idle_limit {
             break;
         }
-        let timeout = if clients.is_empty() {
-            PollTimeout::try_from(idle().saturating_sub(active.elapsed()))
-                .unwrap_or(PollTimeout::MAX)
-        } else {
-            PollTimeout::NONE
+        let drainer_remaining = clients
+            .is_empty()
+            .then(|| idle_limit.saturating_sub(active.elapsed()));
+        let worker_idle = drain.worker.idle_poll(idle_limit);
+        let worker_remaining = worker_idle.map(|(remaining, _)| remaining);
+        let timeout = match (drainer_remaining, worker_remaining) {
+            (Some(a), Some(b)) => PollTimeout::try_from(a.min(b)).unwrap_or(PollTimeout::MAX),
+            (Some(d), None) | (None, Some(d)) => {
+                PollTimeout::try_from(d).unwrap_or(PollTimeout::MAX)
+            }
+            (None, None) => PollTimeout::NONE,
         };
-        let mut fds = Vec::with_capacity(clients.len() + 1);
+        let worker_fd = worker_idle.map(|(_, fd)| fd);
+        let mut fds = Vec::with_capacity(clients.len() + 1 + usize::from(worker_fd.is_some()));
         fds.push(PollFd::new(listener.as_fd(), PollFlags::POLLIN));
         fds.extend(
             clients
                 .iter()
                 .map(|client| PollFd::new(client.stream.as_fd(), PollFlags::POLLIN)),
         );
+        let worker_index = worker_fd.map(|fd| {
+            let index = fds.len();
+            fds.push(PollFd::new(fd, PollFlags::POLLIN));
+            index
+        });
         #[cfg(feature = "testkit")]
         if let Some(ticks) = ticks.as_mut() {
             ticks.write_all(&[1])?;
         }
         match poll(&mut fds, timeout) {
-            Ok(_) | Err(Errno::EINTR) => {}
+            Ok(_) => {
+                let worker_ready = worker_index.is_some_and(|index| {
+                    fds[index].revents().is_some_and(|flags| !flags.is_empty())
+                });
+                drop(fds);
+                if worker_ready {
+                    drain.worker.close();
+                }
+            }
+            Err(Errno::EINTR) => {}
             Err(error) => return Err(io::Error::from(error).into()),
         }
     }
@@ -911,7 +1002,13 @@ pub fn run(store: &Store) -> Result<(), HookDrainErr> {
     drop(listener);
     #[cfg(feature = "testkit")]
     crate::testkit::rendezvous("RIMZ_TEST_HOOK_DRAIN_BEFORE_FINAL_DRAIN");
-    drain.drain(store, &_lifetime, None, None, |_| Ok(false))?;
+    let final_run = DrainContext {
+        store,
+        lifetime: &_lifetime,
+        socket: None,
+        deadline: None,
+    };
+    drain.drain(&final_run, None, |_, _| Ok(false))?;
     #[cfg(feature = "testkit")]
     crate::testkit::rendezvous("RIMZ_TEST_HOOK_DRAIN_AFTER_FINAL_DRAIN");
     Ok(())
@@ -994,7 +1091,7 @@ struct CachedReply {
     at: Instant,
 }
 
-struct Drainer {
+struct DrainState {
     boot_id: Option<String>,
     applied: u64,
     epoch: EventId,
@@ -1003,7 +1100,46 @@ struct Drainer {
     diag: crate::diag::DiagSink,
 }
 
+struct DrainContext<'a> {
+    store: &'a Store,
+    lifetime: &'a WorkspaceLock,
+    socket: Option<&'a OwnedSocket>,
+    deadline: Option<Instant>,
+}
+
+struct Drainer {
+    state: DrainState,
+    worker: apply::ApplyWorker,
+}
+
 impl Drainer {
+    fn new(store: &Store) -> Self {
+        Self {
+            state: DrainState::new(store),
+            worker: apply::ApplyWorker::default(),
+        }
+    }
+
+    fn drain(
+        &mut self,
+        run: &DrainContext<'_>,
+        control: Option<ControlTarget<'_>>,
+        respond: impl FnMut(
+            &mut DrainState,
+            &mut Option<ControlTarget<'_>>,
+        ) -> Result<bool, HookDrainErr>,
+    ) -> Result<(), HookDrainErr> {
+        #[cfg(feature = "testkit")]
+        if testkit::in_process_apply_active() {
+            let mut applier = testkit::InProcessApplier;
+            return self.state.drain_with(run, control, &mut applier, respond);
+        }
+        self.state
+            .drain_with(run, control, &mut self.worker, respond)
+    }
+}
+
+impl DrainState {
     fn new(store: &Store) -> Self {
         let diag = crate::workspace::record::read(&store.paths().workspace_record)
             .map(|record| {
@@ -1025,44 +1161,19 @@ impl Drainer {
         }
     }
 
-    fn drain(
+    fn drain_with(
         &mut self,
-        store: &Store,
-        lifetime: &WorkspaceLock,
-        socket: Option<&OwnedSocket>,
-        deadline: Option<Instant>,
-        respond: impl FnMut(&mut Self) -> Result<bool, HookDrainErr>,
+        run: &DrainContext<'_>,
+        mut control: Option<ControlTarget<'_>>,
+        applier: &mut impl FrameApplier,
+        mut respond: impl FnMut(&mut Self, &mut Option<ControlTarget<'_>>) -> Result<bool, HookDrainErr>,
     ) -> Result<(), HookDrainErr> {
-        #[cfg(feature = "testkit")]
-        if testkit::in_process_apply_active() {
-            return self.drain_with(
-                store,
-                lifetime,
-                socket,
-                deadline,
-                testkit::InProcessApplier,
-                respond,
-            );
-        }
-        self.drain_with(
+        let &DrainContext {
             store,
             lifetime,
             socket,
             deadline,
-            apply::RunApplier::default(),
-            respond,
-        )
-    }
-
-    fn drain_with(
-        &mut self,
-        store: &Store,
-        lifetime: &WorkspaceLock,
-        socket: Option<&OwnedSocket>,
-        deadline: Option<Instant>,
-        mut applier: impl FrameApplier,
-        mut respond: impl FnMut(&mut Self) -> Result<bool, HookDrainErr>,
-    ) -> Result<(), HookDrainErr> {
+        } = run;
         let remaining = || {
             deadline.map_or(LOCK_WAIT, |deadline| {
                 deadline.saturating_duration_since(Instant::now())
@@ -1112,7 +1223,7 @@ impl Drainer {
                     expected = cursor;
                     self.applied = end;
                     drop(lock);
-                    if respond(self)? {
+                    if respond(self, &mut control)? {
                         return Ok(());
                     }
                     continue;
@@ -1160,7 +1271,7 @@ impl Drainer {
                     expected = cursor;
                     self.applied = end;
                     drop(lock);
-                    if respond(self)? {
+                    if respond(self, &mut control)? {
                         return Ok(());
                     }
                     continue;
@@ -1228,13 +1339,24 @@ impl Drainer {
                     extent: expected.log_extent_at_claim,
                     recovering,
                 };
-                let reply = match applier.apply(
-                    store,
-                    &frame,
-                    claim,
-                    lifetime,
-                    Instant::now() + LOCK_WAIT,
-                ) {
+                let applied = {
+                    let mut control_poll = control.as_mut().map(|target| ControlPoll {
+                        store,
+                        listener: target.listener,
+                        clients: target.clients,
+                        state: self,
+                        stopping: target.stopping,
+                    });
+                    applier.apply(
+                        store,
+                        &frame,
+                        claim,
+                        lifetime,
+                        Instant::now() + LOCK_WAIT,
+                        control_poll.as_mut(),
+                    )
+                };
+                let reply = match applied {
                     Ok(reply) => reply,
                     Err(error) => {
                         #[cfg(feature = "testkit")]
@@ -1286,7 +1408,7 @@ impl Drainer {
                     },
                 );
                 drop(lock);
-                if respond(self)? {
+                if respond(self, &mut control)? {
                     return Ok(());
                 }
             }
@@ -1414,7 +1536,9 @@ pub mod testkit {
     use crate::store::ingress::HookIngress;
     use crate::workspace::ResolvedWorkspace;
 
-    use super::{FrameApplier, FrameAttempt, FrameClaim, apply, lifecycle, with_frame_env};
+    use super::{
+        ControlPoll, FrameApplier, FrameAttempt, FrameClaim, apply, lifecycle, with_frame_env,
+    };
 
     thread_local! {
         static IN_PROCESS_APPLY: Cell<bool> = const { Cell::new(false) };
@@ -1463,6 +1587,7 @@ pub mod testkit {
             _claim: FrameClaim,
             _lifetime: &WorkspaceLock,
             _deadline: Instant,
+            _control: Option<&mut ControlPoll<'_>>,
         ) -> anyhow::Result<HookReply> {
             with_fixture_user_input_root(|| {
                 with_frame_env(frame, FrameAttempt::First, || {
@@ -1477,7 +1602,7 @@ pub mod testkit {
     }
 
     /// Apply pending frames in-process during `run` instead of spawning `rimz hooks drain` or
-    /// `rimz hooks apply` children, while still talking to an already-listening drainer socket
+    /// `rimz hooks apply` workers, while still talking to an already-listening drainer socket
     /// when one answers.
     pub fn with_in_process_apply<T>(run: impl FnOnce() -> T) -> T {
         with_flag(&IN_PROCESS_APPLY, run)

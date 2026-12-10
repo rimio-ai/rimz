@@ -4121,22 +4121,24 @@ fn sandbox_apply_preserves_the_mount_plans_tmp_checkout_and_provider_home() {
     #[cfg(target_os = "linux")]
     assert_eq!(
         actual_cwd,
-        checkout.path(),
-        "apply must use the host-bound worktree, not a temp-unit rewrite or fallback"
+        env.project_root.canonicalize().unwrap(),
+        "the resident apply worker must stay in the project root"
     );
-    let error = derived(&env, &frame.event_id)
+    let observed = derived(&env, &frame.event_id)
         .into_iter()
         .find_map(|event| match event.kind() {
             EventKind::AgentLifecycle(payload) => match payload.observation.signal {
-                LifecycleSignal::TurnEnded { errored, .. } => Some(errored),
+                LifecycleSignal::TurnEnded { errored, .. } => {
+                    Some((errored, payload.observation.worktree_path.clone()))
+                }
                 _ => None,
             },
             _ => None,
         });
     assert_eq!(
-        error,
-        Some(true),
-        "provider decode must read its host-bound home"
+        observed,
+        Some((true, Some(checkout.path().display().to_string()))),
+        "apply must decode from its host-bound home and keep the host-bound worktree as frame cwd"
     );
 }
 
@@ -4244,20 +4246,21 @@ fn sandbox_hook_nudges_the_host_and_maps_provider_paths_once() {
             drainer.id(),
             "provider decode must run in a child"
         );
-        let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap();
-        let values: BTreeMap<_, _> = environ
-            .split(|byte| *byte == 0)
-            .filter_map(|entry| std::str::from_utf8(entry).unwrap().split_once('='))
-            .collect();
-        assert_eq!(values.get("TMPDIR").copied(), unit.to_str());
-        assert_eq!(
-            values.get("CODEX_HOME").copied(),
-            unit.join("account").to_str()
+        let values = read_proc_environ(pid as u32);
+        assert_ne!(
+            values.get("TMPDIR").map(String::as_str),
+            unit.to_str(),
+            "worker process must not adopt the agent temp unit: {values:?}"
         );
-        assert_eq!(values.get("RIMZ_ISOLATION").copied(), Some("scoped"));
+        assert!(
+            !values.contains_key("CODEX_HOME")
+                && !values.contains_key("RIMZ_ISOLATION")
+                && !values.contains_key("RIMZ_AGENT_NAME"),
+            "worker process must not carry per-agent provider or isolation env: {values:?}"
+        );
         assert!(
             !values.contains_key("UNDECLARED_TOKEN"),
-            "the child environment must be cleared before captured values are installed"
+            "worker process environment must be cleared to the room allowlist: {values:?}"
         );
         release.write_all(&[1]).unwrap();
     }
@@ -4705,7 +4708,7 @@ fn a_stream_apply_error_reaches_the_drainer_log_and_the_retry_applies_the_frame(
 }
 
 #[test]
-fn a_run_child_is_not_reused_once_its_cwd_is_recreated() {
+fn a_resident_worker_survives_a_recreated_frame_cwd() {
     let env = Env::new();
     env.record(&env.project_root);
     let store = env.store();
@@ -4720,17 +4723,20 @@ fn a_run_child_is_not_reused_once_its_cwd_is_recreated() {
         .collect();
     let (mut drainer, listener) = barrier_drainer(&env, "RIMZ_TEST_HOOK_DRAIN_AFTER_APPLY", &[]);
     let mut release = apply_barrier(&store, Some(&mut drainer), &listener, "first frame");
-    let child = rimz::proc::children(drainer.id());
-    assert_eq!(child.len(), 1, "the run's child waits for its next frame");
+    let worker = rimz::proc::children(drainer.id());
+    assert_eq!(
+        worker.len(),
+        1,
+        "one resident worker waits for the next frame"
+    );
     std::fs::remove_dir(&cwd).unwrap();
     std::fs::create_dir(&cwd).unwrap();
     release.write_all(&[1]).unwrap();
     let mut release = apply_barrier(&store, Some(&mut drainer), &listener, "second frame");
-    let second = rimz::proc::children(drainer.id());
-    assert!(
-        second.len() == 2 && second.contains(&child[0]),
-        "a recreated cwd is another directory, so its frame starts a new child beside the idle \
-         one: {child:?} then {second:?}"
+    assert_eq!(
+        rimz::proc::children(drainer.id()),
+        worker,
+        "recreating a frame cwd must reuse the resident worker anchored at project root"
     );
     release.write_all(&[1]).unwrap();
     release_until_exit(&env, &mut drainer, &listener);
@@ -4739,80 +4745,78 @@ fn a_run_child_is_not_reused_once_its_cwd_is_recreated() {
     }
 }
 
-/// A Stop frame whose environment differs from `stop_frame`'s by `key` alone.
-fn keyed_stop_frame(env: &Env, key: &str) -> HookIngress {
+fn agent_stop_frame(env: &Env, agent: &str) -> HookIngress {
     let mut frame = stop_frame(env);
-    frame
-        .env
-        .insert("RIMZ_TEST_APPLY_POOL_KEY".into(), key.into());
+    frame.env.insert("RIMZ_AGENT_NAME".into(), agent.into());
+    frame.payload = json!({
+        "session_id": format!("drain-{agent}"),
+        "last_assistant_message": "finished",
+    })
+    .to_string();
     frame
 }
 
 #[test]
-fn idle_pooled_children_exit_and_free_the_election_after_drainer_death() {
+fn an_idle_resident_worker_exits_and_frees_the_election_after_drainer_death() {
     let env = Env::new();
     env.record(&env.project_root);
     let store = env.store();
-    for key in ["a", "b", "a"] {
-        append_frame(&env, keyed_stop_frame(&env, key));
+    for agent in ["alpha", "beta", "alpha"] {
+        append_frame(&env, agent_stop_frame(&env, agent));
     }
     let (mut drainer, listener) = barrier_drainer(&env, "RIMZ_TEST_HOOK_DRAIN_AFTER_APPLY", &[]);
     let mut release = apply_barrier(&store, Some(&mut drainer), &listener, "first frame");
     release.write_all(&[1]).unwrap();
     let release = apply_barrier(&store, Some(&mut drainer), &listener, "second frame");
-    let children = rimz::proc::children(drainer.id());
-    assert_eq!(children.len(), 2, "each key's child waits in the pool");
+    let workers = rimz::proc::children(drainer.id());
+    assert_eq!(
+        workers.len(),
+        1,
+        "distinct agents must share one resident worker: {workers:?}"
+    );
     drainer.kill().unwrap();
     drainer.wait().unwrap();
     drop(release);
-    wait_for_readiness(&store, None, "an idle child kept the election", || {
+    wait_for_readiness(&store, None, "an idle worker kept the election", || {
         WorkspaceLock::try_acquire(&store.runtime_paths().hook_drainer_lock())
             .unwrap()
             .filter(|_| {
-                children.iter().all(|&child| {
-                    rimz::proc::process_liveness(child, None) == rimz::proc::ProcessLiveness::Dead
+                workers.iter().all(|&worker| {
+                    rimz::proc::process_liveness(worker, None) == rimz::proc::ProcessLiveness::Dead
                 })
             })
     });
 }
 
 #[test]
-fn a_timed_out_apply_leaves_no_pooled_child_alive() {
+fn a_timed_out_apply_reaps_the_worker_and_the_next_frame_starts_fresh() {
     let env = Env::new();
     env.record(&env.project_root);
     let store = env.store();
-    let frames = ["a", "b", "b", "a"].map(|key| append_frame(&env, keyed_stop_frame(&env, key)).0);
+    let frames =
+        ["alpha", "beta", "alpha"].map(|agent| append_frame(&env, agent_stop_frame(&env, agent)).0);
     let (mut drainer, listener) = barrier_drainer(
         &env,
         "RIMZ_TEST_HOOK_DRAIN_AFTER_APPLY",
         &[("RIMZ_TEST_HOOK_APPLY_TIMEOUT_MS", APPLY_TIMEOUT_MS)],
     );
-    let mut release = apply_barrier(&store, Some(&mut drainer), &listener, "a's frame");
-    let idle = rimz::proc::children(drainer.id());
-    assert_eq!(idle.len(), 1, "a's child waits in the pool");
-    release.write_all(&[1]).unwrap();
-    let mut release = apply_barrier(&store, Some(&mut drainer), &listener, "b's frame");
-    let pooled = rimz::proc::children(drainer.id());
-    let hung: Vec<_> = pooled.iter().filter(|pid| !idle.contains(pid)).collect();
-    assert_eq!(
-        hung.len(),
-        1,
-        "b's child joins a's: {idle:?} then {pooled:?}"
-    );
-    signal(*hung[0], nix::sys::signal::Signal::SIGSTOP);
+    let mut release = apply_barrier(&store, Some(&mut drainer), &listener, "alpha frame");
+    let first = rimz::proc::children(drainer.id());
+    assert_eq!(first.len(), 1, "one worker waits for the next frame");
+    signal(first[0], nix::sys::signal::Signal::SIGSTOP);
     release.write_all(&[1]).unwrap();
     let mut release = apply_barrier(&store, Some(&mut drainer), &listener, "timed-out frame");
     assert_eq!(
         rimz::proc::children(drainer.id()),
         Vec::<u32>::new(),
-        "the timed-out apply closed the pool"
+        "a timed-out apply must reap the worker"
     );
     release.write_all(&[1]).unwrap();
-    let mut release = apply_barrier(&store, Some(&mut drainer), &listener, "a's next frame");
+    let mut release = apply_barrier(&store, Some(&mut drainer), &listener, "next alpha frame");
     let next = rimz::proc::children(drainer.id());
     assert!(
-        next.len() == 1 && next != idle,
-        "a's next frame starts a new child: {idle:?} then {next:?}"
+        next.len() == 1 && next != first,
+        "the frame after timeout must start a fresh worker: {first:?} then {next:?}"
     );
     release.write_all(&[1]).unwrap();
     release_until_exit(&env, &mut drainer, &listener);
@@ -4821,48 +4825,94 @@ fn a_timed_out_apply_leaves_no_pooled_child_alive() {
         log.contains("hook ingress apply failed") && log.contains("timed out"),
         "{log}"
     );
-    assert!(derived(&env, &frames[2].event_id).is_empty(), "{log}");
-    for frame in [&frames[0], &frames[1], &frames[3]] {
+    assert!(derived(&env, &frames[1].event_id).is_empty(), "{log}");
+    for frame in [&frames[0], &frames[2]] {
         assert_eq!(lifecycle_count(&env, &frame.event_id), 1, "{log}");
     }
 }
 
 #[test]
-fn a_recovery_leaves_no_pooled_child_alive() {
+fn a_stream_recovery_reaps_the_worker_and_the_next_frame_starts_fresh() {
     let env = Env::new();
     env.record(&env.project_root);
     let store = env.store();
-    let mut failing = keyed_stop_frame(&env, "b");
+    let alternate_root = env.runtime_root.join("alt");
+    let alternate = rimz::RuntimePaths::for_state_under(store.paths(), &alternate_root);
+    let alternate_stop = |agent| {
+        let mut frame = agent_stop_frame(&env, agent);
+        frame.event = Some("StopFailure".into());
+        frame.payload = json!({
+            "session_id": format!("drain-{agent}"),
+            "error": "overloaded",
+            "last_assistant_message": "API Error: Response stalled mid-stream. The response above may be incomplete."
+        })
+        .to_string();
+        frame.env.insert(
+            "XDG_RUNTIME_DIR".into(),
+            alternate_root.display().to_string(),
+        );
+        frame
+    };
+    let mut failing = alternate_stop("gamma");
     failing
         .env
         .insert("RIMZ_TEST_HOOK_APPLY_STREAM_FAIL".into(), "1".into());
     let frames = [
-        append_frame(&env, keyed_stop_frame(&env, "a")).0,
+        append_frame(&env, agent_stop_frame(&env, "alpha")).0,
+        append_frame(&env, alternate_stop("beta")).0,
         append_frame(&env, failing).0,
-        append_frame(&env, keyed_stop_frame(&env, "a")).0,
+        append_frame(&env, agent_stop_frame(&env, "alpha")).0,
     ];
     let (mut drainer, listener) = barrier_drainer(&env, "RIMZ_TEST_HOOK_DRAIN_AFTER_APPLY", &[]);
     let mut release = apply_barrier(&store, Some(&mut drainer), &listener, "first frame");
     let first = rimz::proc::children(drainer.id());
-    assert_eq!(first.len(), 1, "a's child waits for its next frame");
+    assert_eq!(first.len(), 1, "one worker waits for the next frame");
+    release.write_all(&[1]).unwrap();
+    let mut release = apply_barrier(&store, Some(&mut drainer), &listener, "alternate runtime");
+    assert_eq!(
+        rimz::proc::children(drainer.id()),
+        first,
+        "a different runtime must reuse the resident worker"
+    );
     release.write_all(&[1]).unwrap();
     let mut release = apply_barrier(&store, Some(&mut drainer), &listener, "recovered frame");
     assert_eq!(
         rimz::proc::children(drainer.id()),
         Vec::<u32>::new(),
-        "the recovery closed the pool"
+        "recovery must leave no worker behind"
     );
     release.write_all(&[1]).unwrap();
-    let mut release = apply_barrier(&store, Some(&mut drainer), &listener, "third frame");
-    let third = rimz::proc::children(drainer.id());
+    let mut release = apply_barrier(
+        &store,
+        Some(&mut drainer),
+        &listener,
+        "frame after recovery",
+    );
+    let next = rimz::proc::children(drainer.id());
     assert!(
-        third.len() == 1 && third != first,
-        "a's next frame starts a new child: {first:?} then {third:?}"
+        next.len() == 1 && next != first,
+        "the frame after recovery must start a fresh worker: {first:?} then {next:?}"
     );
     release.write_all(&[1]).unwrap();
     release_until_exit(&env, &mut drainer, &listener);
     for frame in &frames {
         assert_eq!(lifecycle_count(&env, &frame.event_id), 1);
+    }
+    for session in ["drain-beta", "drain-gamma"] {
+        let marker_class = |paths: &rimz::RuntimePaths| {
+            rimz::store::agent_context::read_one(paths, "claude", session)
+                .and_then(|record| record.context.turn_error.map(|marker| marker.class))
+        };
+        assert_eq!(
+            marker_class(&alternate),
+            Some(rimz::agents::TurnErrorClass::PausedOverloaded),
+            "{session}: the marker belongs in the frame's runtime domain"
+        );
+        assert_eq!(
+            marker_class(store.runtime_paths()),
+            None,
+            "{session}: the marker must not appear in the worker's runtime domain"
+        );
     }
 }
 
@@ -5058,4 +5108,434 @@ fn nested_claude_burst_is_sampled_at_the_feed_and_unblocks_other_sessions() {
         rimz::agents::AgentStatus::Running,
         "first nested completion after PermissionRequest clears the wait"
     );
+}
+
+#[cfg(target_os = "linux")]
+fn read_proc_environ(pid: u32) -> BTreeMap<String, String> {
+    let raw = std::fs::read(format!("/proc/{pid}/environ")).unwrap();
+    raw.split(|byte| *byte == 0)
+        .filter_map(|entry| {
+            let text = std::str::from_utf8(entry).ok()?;
+            let (key, value) = text.split_once('=')?;
+            Some((key.to_owned(), value.to_owned()))
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+struct ResumeOnDrop {
+    pid: u32,
+    armed: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl ResumeOnDrop {
+    fn stop(pid: u32) -> Self {
+        signal(pid, nix::sys::signal::Signal::SIGSTOP);
+        Self { pid, armed: true }
+    }
+
+    fn resume(mut self) {
+        self.armed = false;
+        signal(self.pid, nix::sys::signal::Signal::SIGCONT);
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for ResumeOnDrop {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(self.pid as i32),
+                nix::sys::signal::Signal::SIGCONT,
+            );
+            let _ = nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(self.pid as i32),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+        }
+    }
+}
+
+#[test]
+fn lease_and_control_requests_answer_while_worker_is_mid_frame() {
+    use std::io::{BufRead as _, BufReader};
+    use std::os::unix::net::UnixListener;
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    let store = env.store();
+    let mut drainer = drain_command(&env).spawn().unwrap();
+    let _ready = drainer_connection(&store, Some(&mut drainer));
+    let (first, first_through) = append_antigravity_pre_invocation(&env);
+    let first_receipt =
+        rimz::hook_drain::drain_through(&store, first_through, None, Duration::from_secs(5))
+            .unwrap();
+    assert!(first_receipt.applied >= first_through);
+
+    let barrier_path = store.runtime_paths().sock_dir.join("mid-frame-apply.sock");
+    let barrier = UnixListener::bind(&barrier_path).unwrap();
+    let mut inflight = stop_frame(&env);
+    inflight.env.insert(
+        "RIMZ_TEST_HOOK_APPLY".into(),
+        barrier_path.display().to_string(),
+    );
+    let (inflight, inflight_through) = append_frame(&env, inflight);
+    let waiter = request_reply(&store, &mut drainer, &inflight, inflight_through);
+    let mut release = apply_barrier(&store, Some(&mut drainer), &barrier, "mid-frame barrier");
+
+    let lease = rimz::hook_drain::DrainerLease::acquire(&store, Duration::from_secs(2))
+        .expect("lease must be answered while worker is mid-frame");
+
+    let cached_receipt = rimz::hook_drain::drain_through(
+        &store,
+        first_through,
+        Some(first.event_id),
+        Duration::from_secs(2),
+    )
+    .expect("cached reply for completed frame must answer while worker is mid-frame");
+    assert_eq!(cached_receipt.reply, Some(json!({})));
+
+    let mut stop_conn = drainer_connection(&store, Some(&mut drainer));
+    stop_conn
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    writeln!(stop_conn, "{}", json!({"through": 0, "stop": true})).unwrap();
+    let mut stop_line = String::new();
+    BufReader::new(stop_conn)
+        .read_line(&mut stop_line)
+        .expect("stop control request must be answered while worker is mid-frame");
+    assert!(
+        !stop_line.is_empty(),
+        "stop control request must receive a receipt mid-frame"
+    );
+    assert!(
+        drainer.try_wait().unwrap().is_none(),
+        "drainer must finish its in-flight frame before exiting"
+    );
+
+    release.write_all(&[1]).unwrap();
+    let inflight_receipt = read_receipt(waiter);
+    assert!(inflight_receipt["applied"].as_u64().unwrap() >= inflight_through);
+    assert!(
+        drainer_stops(&mut drainer),
+        "drainer must exit after in-flight frame"
+    );
+    drop(lease);
+    assert_eq!(lifecycle_count(&env, &inflight.event_id), 1);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn resident_worker_idles_out_under_a_lease_and_restarts_on_next_frame() {
+    use std::os::unix::net::UnixListener;
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    let store = env.store();
+    let mut drainer = drain_command(&env)
+        .env("RIMZ_TEST_HOOK_DRAIN_IDLE_MS", "400")
+        .spawn()
+        .unwrap();
+    let drainer_pid = drainer.id();
+    let mut lease = rimz::hook_drain::DrainerLease::acquire(&store, Duration::from_secs(5))
+        .expect("lease must attach to running drainer");
+
+    let run_with_barrier = |drainer: &mut std::process::Child, name: &str| {
+        let barrier_path = store.runtime_paths().sock_dir.join(format!("{name}.sock"));
+        let barrier = UnixListener::bind(&barrier_path).unwrap();
+        let mut frame = stop_frame(&env);
+        frame.env.insert(
+            "RIMZ_TEST_HOOK_APPLY".into(),
+            barrier_path.display().to_string(),
+        );
+        let (frame, through) = append_frame(&env, frame);
+        let waiter = request_reply(&store, drainer, &frame, through);
+        let mut release = apply_barrier(&store, Some(drainer), &barrier, name);
+        let pid = nix::sys::socket::getsockopt(&release, nix::sys::socket::sockopt::PeerCredentials)
+            .unwrap()
+            .pid() as u32;
+        release.write_all(&[1]).unwrap();
+        let _ = read_receipt(waiter);
+        (frame, pid)
+    };
+
+    let (first, first_pid) = run_with_barrier(&mut drainer, "idle-worker-1");
+
+    wait_for_readiness(
+        &store,
+        Some(&mut drainer),
+        "resident worker never idled out under lease",
+        || {
+            (rimz::proc::process_liveness(first_pid, None) == rimz::proc::ProcessLiveness::Dead
+                && rimz::proc::children(drainer_pid).is_empty())
+            .then_some(())
+        },
+    );
+    assert!(
+        drainer.try_wait().unwrap().is_none(),
+        "drainer must stay alive while lease is held"
+    );
+    assert_eq!(
+        lease.refresh().unwrap(),
+        rimz::harness::drainer_outage::LeaseRefresh::Healthy,
+        "lease must stay healthy across worker idle close"
+    );
+
+    let (second, second_pid) = run_with_barrier(&mut drainer, "idle-worker-2");
+    assert_ne!(
+        second_pid, first_pid,
+        "next frame after idle close must start a fresh worker"
+    );
+
+    drop(lease);
+    assert!(drainer_stops(&mut drainer));
+    assert_eq!(lifecycle_count(&env, &first.event_id), 1);
+    assert_eq!(lifecycle_count(&env, &second.event_id), 1);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn socket_refuses_connections_before_slow_worker_is_reaped() {
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    let store = env.store();
+    let mut drainer = drain_command(&env).spawn().unwrap();
+    let _lease = rimz::hook_drain::DrainerLease::acquire(&store, Duration::from_secs(5)).unwrap();
+
+    let run_with_barrier = |drainer: &mut std::process::Child, name: &str| {
+        let barrier_path = store.runtime_paths().sock_dir.join(format!("{name}.sock"));
+        let barrier = UnixListener::bind(&barrier_path).unwrap();
+        let mut frame = stop_frame(&env);
+        frame.env.insert(
+            "RIMZ_TEST_HOOK_APPLY".into(),
+            barrier_path.display().to_string(),
+        );
+        let (frame, through) = append_frame(&env, frame);
+        let waiter = request_reply(&store, drainer, &frame, through);
+        let mut release = apply_barrier(&store, Some(drainer), &barrier, name);
+        let pid = nix::sys::socket::getsockopt(&release, nix::sys::socket::sockopt::PeerCredentials)
+            .unwrap()
+            .pid() as u32;
+        release.write_all(&[1]).unwrap();
+        let _ = read_receipt(waiter);
+        pid
+    };
+
+    let first_pid = run_with_barrier(&mut drainer, "slow-reap-1");
+    let worker_pid = run_with_barrier(&mut drainer, "slow-reap-2");
+    assert_eq!(
+        worker_pid, first_pid,
+        "resident worker must remain alive across drain calls"
+    );
+
+    let stopped = ResumeOnDrop::stop(worker_pid);
+    let mut stop_conn = drainer_connection(&store, Some(&mut drainer));
+    writeln!(stop_conn, "{}", json!({"through": 0, "stop": true})).unwrap();
+    drop(stop_conn);
+
+    let socket = store.runtime_paths().hook_drainer_socket_path();
+    wait_for_readiness(
+        &store,
+        Some(&mut drainer),
+        "drainer socket kept accepting while slow worker waited to be reaped",
+        || UnixStream::connect(&socket).is_err().then_some(()),
+    );
+    assert!(
+        UnixStream::connect(&socket).is_err(),
+        "socket must refuse connections before worker reap"
+    );
+    assert!(
+        drainer.try_wait().unwrap().is_none(),
+        "drainer must still be reaping the stopped worker"
+    );
+    assert_eq!(
+        rimz::proc::process_liveness(worker_pid, None),
+        rimz::proc::ProcessLiveness::Live,
+        "worker must still be alive before resume"
+    );
+    assert!(
+        WorkspaceLock::try_acquire(&store.runtime_paths().hook_drainer_lock())
+            .unwrap()
+            .is_none(),
+        "lifetime lock must stay held until worker is reaped"
+    );
+
+    stopped.resume();
+    assert!(
+        drainer_stops(&mut drainer),
+        "drainer must exit after worker resumes"
+    );
+    assert_eq!(
+        rimz::proc::process_liveness(worker_pid, None),
+        rimz::proc::ProcessLiveness::Dead
+    );
+    assert!(
+        WorkspaceLock::try_acquire(&store.runtime_paths().hook_drainer_lock())
+            .unwrap()
+            .is_some(),
+        "lifetime lock must release after worker reap"
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn drainer_and_worker_start_from_room_allowlist_without_caller_identity_or_provider_vars() {
+    use std::os::unix::net::UnixListener;
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    let store = env.store();
+    let barrier_path = store.runtime_paths().sock_dir.join("allowlist.sock");
+    let barrier = UnixListener::bind(&barrier_path).unwrap();
+
+    let forbidden = [
+        ("RIMZ_AGENT_ID", "agent-secret-id"),
+        ("RIMZ_AGENT_NAME", "scout"),
+        ("RIMZ_AGENT_KIND", "claude"),
+        ("RIMZ_RUN_ID", "run-123"),
+        ("RIMZ_WORKTREE_PATH", "/tmp/caller-wt"),
+        ("RIMZ_ISOLATION", "host"),
+        ("TMUX", "/tmp/tmux-1000/default,1,0"),
+        ("TMUX_PANE", "%99"),
+        ("ZELLIJ", "0"),
+        ("ZELLIJ_SESSION_NAME", "room-session"),
+        ("ZELLIJ_PANE_ID", "42"),
+        ("ZELLIJ_SOCKET_DIR", "/tmp/zellij-sock"),
+        ("CLAUDE_CONFIG_DIR", "/tmp/claude-account"),
+        ("CODEX_HOME", "/tmp/codex-account"),
+        ("PI_AGENT_DIR", "/tmp/pi-account"),
+        ("XDG_CONFIG_HOME", "/tmp/xdg-config-account"),
+        ("UNDECLARED_CALLER_VAR", "must-not-leak"),
+    ];
+
+    let mut feed = env.hook_command("claude");
+    feed.env("RIMZ_TEST_HOOK_APPLY", &barrier_path);
+    for (key, value) in forbidden {
+        feed.env(key, value);
+    }
+    let output = env
+        .spawn_payload(
+            feed,
+            &json!({"hook_event_name": "Stop", "session_id": "allowlist-session"}).to_string(),
+        )
+        .wait_with_output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    let mut release = apply_barrier(&store, None, &barrier, "worker barrier");
+    let worker_pid =
+        nix::sys::socket::getsockopt(&release, nix::sys::socket::sockopt::PeerCredentials)
+            .unwrap()
+            .pid() as u32;
+    let drainer_conn = drainer_connection(&store, None);
+    let drainer_pid =
+        nix::sys::socket::getsockopt(&drainer_conn, nix::sys::socket::sockopt::PeerCredentials)
+            .unwrap()
+            .pid() as u32;
+    drop(drainer_conn);
+
+    let drainer_env = read_proc_environ(drainer_pid);
+    let worker_env = read_proc_environ(worker_pid);
+    release.write_all(&[1]).unwrap();
+    store.reset_records(true).unwrap();
+
+    for (key, _) in forbidden {
+        assert!(
+            !drainer_env.contains_key(key),
+            "drainer must not inherit {key}: {drainer_env:?}"
+        );
+        assert!(
+            !worker_env.contains_key(key),
+            "worker must not inherit {key}: {worker_env:?}"
+        );
+    }
+    assert!(
+        !drainer_env.contains_key("RIMZ_TEST_HOOK_APPLY")
+            && !worker_env.contains_key("RIMZ_TEST_HOOK_APPLY"),
+        "frame-only test barrier var must not enter drainer or worker process env"
+    );
+    assert!(
+        !worker_env.contains_key("RIMZ_WORKSPACE_ID")
+            && !worker_env.contains_key("RIMZ_PROJECT_ROOT"),
+        "worker must not carry drainer workspace pin in process env: {worker_env:?}"
+    );
+    assert_eq!(
+        worker_env.get("RIMZ_HOST_MNT_NS"),
+        rimz::config::Isolation::current_mount_namespace().as_ref(),
+        "worker must carry host mount namespace stamp: {worker_env:?}"
+    );
+    assert!(
+        drainer_env.contains_key("RIMZ_HOME") && worker_env.contains_key("RIMZ_HOME"),
+        "both drainer and worker must retain room RIMZ_HOME"
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn stop_with_a_resident_worker_lets_a_successor_start() {
+    use std::os::unix::net::UnixListener;
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    let store = env.store();
+    let mut first = drain_command(&env).spawn().unwrap();
+    let _lease = rimz::hook_drain::DrainerLease::acquire(&store, Duration::from_secs(5)).unwrap();
+
+    let run_with_barrier = |drainer: &mut std::process::Child, name: &str| {
+        let barrier_path = store.runtime_paths().sock_dir.join(format!("{name}.sock"));
+        let barrier = UnixListener::bind(&barrier_path).unwrap();
+        let mut frame = stop_frame(&env);
+        frame.env.insert(
+            "RIMZ_TEST_HOOK_APPLY".into(),
+            barrier_path.display().to_string(),
+        );
+        let (frame, through) = append_frame(&env, frame);
+        let waiter = request_reply(&store, drainer, &frame, through);
+        let mut release = apply_barrier(&store, Some(drainer), &barrier, name);
+        let pid = nix::sys::socket::getsockopt(&release, nix::sys::socket::sockopt::PeerCredentials)
+            .unwrap()
+            .pid() as u32;
+        release.write_all(&[1]).unwrap();
+        let _ = read_receipt(waiter);
+        (frame, pid)
+    };
+
+    let (frame_1, pid_1) = run_with_barrier(&mut first, "stop-resident-1");
+    let (frame_2, pid_2) = run_with_barrier(&mut first, "stop-resident-2");
+    assert_eq!(
+        pid_2, pid_1,
+        "resident worker must survive across drain calls before stop"
+    );
+    assert_eq!(lifecycle_count(&env, &frame_1.event_id), 1);
+    assert_eq!(lifecycle_count(&env, &frame_2.event_id), 1);
+
+    store.reset_records(true).unwrap();
+    assert!(
+        drainer_stops(&mut first),
+        "stop must exit drainer even with resident worker holding lifetime lock"
+    );
+    assert_eq!(
+        rimz::proc::process_liveness(pid_1, None),
+        rimz::proc::ProcessLiveness::Dead,
+        "resident worker must exit on stop"
+    );
+
+    let mut hook = env.hook_command("claude");
+    hook.args(["--event", "Stop"])
+        .env("RIMZ_WORKSPACE_ID", env.workspace_id.as_str())
+        .env("RIMZ_PROJECT_ROOT", &env.project_root);
+    let output = env
+        .spawn_payload(hook, &stop_frame(&env).payload)
+        .wait_with_output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let _successor =
+        rimz::hook_drain::DrainerLease::acquire(&store, Duration::from_secs(30)).unwrap();
+    let (frame_3, through_3) = append_stop(&env);
+    rimz::hook_drain::drain_through(&store, through_3, None, Duration::from_secs(5)).unwrap();
+    assert_eq!(lifecycle_count(&env, &frame_3.event_id), 1);
+    store.reset_records(true).unwrap();
 }

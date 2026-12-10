@@ -1,8 +1,11 @@
-//! Hook apply execution: child pool, SCM_RIGHTS descriptor handoff, stream protocol, and frame
-//! dispatch into lifecycle handling.
+//! Hook apply execution: single resident stream worker, SCM_RIGHTS descriptor handoff,
+//! single-threaded poll exchange, one-shot crash recovery, and frame dispatch into lifecycle
+//! handling.
 
 use std::io::{self, Read};
+use std::os::fd::{AsFd as _, BorrowedFd};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde_json::Value;
@@ -18,21 +21,16 @@ use crate::workspace::{self, WorkspaceResolver};
 use super::lifecycle;
 use super::proctree::sibling_agent_pins;
 use super::{
-    FrameApplier, FrameAttempt, FrameClaim, frame_timestamp, is_replay, wait_for_apply,
-    with_frame_env,
+    ControlPoll, FrameApplier, FrameAttempt, FrameClaim, frame_timestamp, is_replay,
+    wait_for_apply, with_frame_env,
 };
 
 #[cfg(test)]
 mod tests;
 
-pub(super) const FOCUSED_PANE_BIND_TIMEOUT: std::time::Duration =
-    std::time::Duration::from_millis(1_000);
-const APPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-/// Frames one stream apply child applies before it is closed: it bounds how long a child keeps
-/// state it loaded once, such as the plugin registry.
+pub(super) const FOCUSED_PANE_BIND_TIMEOUT: Duration = Duration::from_millis(1_000);
+const APPLY_TIMEOUT: Duration = Duration::from_secs(30);
 const APPLY_RUN_CAP: usize = 256;
-/// The most idle stream apply children one applier keeps, whatever the core count.
-const APPLY_POOL_CAP_MAX: usize = 32;
 
 fn process_in_child(
     store: &Store,
@@ -46,10 +44,9 @@ fn process_in_child(
     use std::process::Stdio;
 
     let frame = child_frame(store, frame)?;
-    let timeout =
-        apply_timeout().min(deadline.saturating_duration_since(std::time::Instant::now()));
+    let timeout = apply_timeout().min(deadline.saturating_duration_since(Instant::now()));
     anyhow::ensure!(!timeout.is_zero(), "hook drain deadline reached");
-    let mut command = apply_command(store, &frame)?;
+    let mut command = apply_command(store)?;
     command.arg("--with-lifetime-lock");
     if let Some(extent) = recover_from {
         command
@@ -146,9 +143,19 @@ fn absolutize_payload_paths(frame: &mut HookIngress) {
     }
 }
 
-/// `hooks apply` under exactly the captured environment and cwd of `frame`, logging to the
-/// drainer log.
-fn apply_command(store: &Store, frame: &HookIngress) -> Result<std::process::Command> {
+fn worker_cwd(store: &Store) -> PathBuf {
+    if let Ok(record) = crate::workspace::record::read(&store.paths().workspace_record)
+        && record.project_root.is_dir()
+    {
+        return record.project_root;
+    }
+    if store.runtime_paths().shared_root.is_dir() {
+        return store.runtime_paths().shared_root.clone();
+    }
+    store.paths().root.clone()
+}
+
+fn apply_command(store: &Store) -> Result<std::process::Command> {
     let binary = crate::proc::rimz_exe();
     let mut command = crate::child_process::command(if binary.is_file() {
         binary
@@ -157,16 +164,10 @@ fn apply_command(store: &Store, frame: &HookIngress) -> Result<std::process::Com
     });
     command.args(["hooks", "apply"]);
     let log = crate::disk::capped_log::open(store.paths(), &store.paths().hook_drainer_log())?;
-    crate::child_process::clear_env_preserving_coverage(&mut command);
-    command.envs(&frame.env).current_dir(&frame.cwd).stderr(log);
+    super::apply_room_env(&mut command);
+    command.current_dir(worker_cwd(store)).stderr(log);
     if let Some(ns) = crate::config::Isolation::current_mount_namespace() {
         command.env(crate::config::Isolation::HOST_MNT_NS_ENV, ns);
-    }
-    #[cfg(feature = "testkit")]
-    if let Some(socket) =
-        crate::utils::env::process::var_os("RIMZ_TEST_HOOK_DRAIN_AFTER_LOCKED_APPLY")
-    {
-        command.env("RIMZ_TEST_HOOK_DRAIN_AFTER_LOCKED_APPLY", socket);
     }
     Ok(command)
 }
@@ -224,33 +225,50 @@ fn receive_descriptors_from(
     Ok((byte[0], fds))
 }
 
-/// The production applier: each first attempt goes to an idle `hooks apply --stream` child
-/// spawned under an equal child environment, cwd, and cwd directory, or to a new one. Idle
-/// children wait in a pool of at most [`apply_pool_cap`], which closes the child unused longest
-/// to make room, and each child applies up to [`APPLY_RUN_CAP`] frames. Frames are applied one
-/// at a time, a recovery runs with the pool empty, a timed-out apply closes the pool, and no
-/// child outlives the applier.
 #[derive(Default)]
-pub(super) struct RunApplier {
-    /// The idle children, the one unused longest first.
-    pool: Vec<StreamChild>,
+pub(super) struct ApplyWorker {
+    worker: Option<StreamWorker>,
 }
 
-impl FrameApplier for RunApplier {
+impl ApplyWorker {
+    pub(super) fn close(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            worker.close();
+        }
+    }
+
+    pub(super) fn idle_poll(&mut self, limit: Duration) -> Option<(Duration, BorrowedFd<'_>)> {
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| worker.last_used.elapsed() >= limit)
+        {
+            self.close();
+            return None;
+        }
+        self.worker.as_ref().map(|worker| {
+            (
+                limit.saturating_sub(worker.last_used.elapsed()),
+                worker.stream.as_fd(),
+            )
+        })
+    }
+}
+
+impl FrameApplier for ApplyWorker {
     fn apply(
         &mut self,
         store: &Store,
         frame: &HookIngress,
         claim: FrameClaim,
         lifetime: &WorkspaceLock,
-        deadline: std::time::Instant,
+        deadline: Instant,
+        control: Option<&mut ControlPoll<'_>>,
     ) -> Result<HookReply> {
-        // Each attempt is timed alone: the caller's window is re-anchored at the start of each
-        // one, so closing pooled children or a failed stream attempt spends none of it.
-        let budget = deadline.saturating_duration_since(std::time::Instant::now());
-        let attempt_deadline = || std::time::Instant::now() + budget;
+        let budget = deadline.saturating_duration_since(Instant::now());
+        let attempt_deadline = || Instant::now() + budget;
         if claim.recovering {
-            close_children(std::mem::take(&mut self.pool));
+            self.close();
             return process_in_child(
                 store,
                 frame,
@@ -260,61 +278,56 @@ impl FrameApplier for RunApplier {
             );
         }
         let mapped = child_frame(store, frame)?;
-        let directory = directory_id(&mapped.cwd)?;
+        let mut outbound = serde_json::to_vec(&mapped)?;
+        outbound.push(b'\n');
         let timeout = apply_timeout().min(budget);
         anyhow::ensure!(!timeout.is_zero(), "hook drain deadline reached");
-        let pooled = self.pool.iter().position(|child| {
-            child.env == mapped.env && child.cwd == mapped.cwd && child.directory == directory
-        });
-        let mut pooled = pooled.map(|index| self.pool.remove(index));
-        if pooled
+        let cap = apply_run_cap();
+        if self
+            .worker
             .as_ref()
-            .is_some_and(|child| child.applied >= apply_run_cap())
+            .is_some_and(|worker| worker.applied >= cap)
         {
-            close_children(pooled.take().into_iter().collect());
+            self.close();
         }
-        let mut child = match pooled {
-            Some(child) => child,
-            None => {
-                let excess = self
-                    .pool
-                    .len()
-                    .saturating_sub(apply_pool_cap().saturating_sub(1));
-                close_children(self.pool.drain(..excess).collect());
-                StreamChild::spawn(store, &mapped, directory, lifetime)?
-            }
+        let mut worker = match self.worker.take() {
+            Some(worker) => worker,
+            None => StreamWorker::spawn(store, lifetime)?,
         };
-        let exchange = child.exchange(&mapped, std::time::Instant::now() + timeout);
-        let exchange = match exchange {
+        let exchange = match worker.exchange(
+            &outbound,
+            mapped.event_id.as_str(),
+            Instant::now() + timeout,
+            control,
+        ) {
             Ok(exchange) => exchange,
             Err(error) => {
-                self.pool.push(child);
+                worker.kill();
                 return Err(error);
             }
         };
         match exchange {
             Exchange::Reply(reply) => {
-                child.applied += 1;
-                self.pool.push(child);
+                worker.applied += 1;
+                worker.last_used = Instant::now();
+                if worker.applied >= cap {
+                    worker.close();
+                } else {
+                    self.worker = Some(worker);
+                }
                 Ok(reply)
             }
             Exchange::TimedOut => {
-                let pid = child.process.id();
-                child.kill();
-                close_children(std::mem::take(&mut self.pool));
+                let pid = worker.process.id();
+                worker.kill();
                 Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    format!("hook apply child {pid} timed out"),
+                    format!("hook apply worker {pid} timed out"),
                 )
                 .into())
             }
-            // The child may have died at any point of the frame, so the frame recovers from
-            // its claim as a crashed attempt does. A child that ended its stream is exiting and
-            // is reaped first, so its own error report reaches the drainer log.
             Exchange::Ended => {
-                let mut closing = std::mem::take(&mut self.pool);
-                closing.push(child);
-                close_children(closing);
+                worker.close();
                 process_in_child(
                     store,
                     frame,
@@ -324,8 +337,7 @@ impl FrameApplier for RunApplier {
                 )
             }
             Exchange::Garbled => {
-                child.kill();
-                close_children(std::mem::take(&mut self.pool));
+                worker.kill();
                 process_in_child(
                     store,
                     frame,
@@ -338,61 +350,27 @@ impl FrameApplier for RunApplier {
     }
 }
 
-/// Close every child's stream, then reap each, killing those that have not exited within one
-/// apply timeout shared by all.
-fn close_children(children: Vec<StreamChild>) {
-    if children.is_empty() {
-        return;
-    }
-    let processes: Vec<_> = children
-        .into_iter()
-        .map(|child| {
-            drop(child.stream);
-            child.process
-        })
-        .collect();
-    let deadline = std::time::Instant::now() + apply_timeout();
-    for process in processes {
-        if let Err(error) = wait_for_apply(process, deadline) {
-            warn!(%error, "hook apply stream child did not exit at end of stream");
-        }
-    }
-}
-
-impl Drop for RunApplier {
+impl Drop for ApplyWorker {
     fn drop(&mut self) {
-        close_children(std::mem::take(&mut self.pool));
+        self.close();
     }
 }
 
-struct StreamChild {
+struct StreamWorker {
     process: std::process::Child,
-    stream: io::BufReader<std::os::unix::net::UnixStream>,
-    env: std::collections::BTreeMap<String, String>,
-    cwd: PathBuf,
-    /// The device and inode of `cwd` at spawn: the directory the child runs in.
-    directory: (u64, u64),
+    stream: std::os::unix::net::UnixStream,
     applied: usize,
+    last_used: Instant,
 }
 
 #[derive(Debug, PartialEq)]
 enum Exchange {
     Reply(HookReply),
     TimedOut,
-    /// The stream ended or failed: the child is exiting.
     Ended,
-    /// The child answered with a line that is not this frame's reply.
     Garbled,
 }
 
-fn directory_id(path: &Path) -> Result<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt as _;
-
-    let metadata = std::fs::metadata(path)?;
-    Ok((metadata.dev(), metadata.ino()))
-}
-
-/// The exchange one reply line ends for the frame `ingress`: a missing `reply` is a silent reply.
 fn reply_line(line: &[u8], ingress: &str) -> Exchange {
     let Ok(mut reply) = serde_json::from_slice::<serde_json::Map<String, Value>>(line) else {
         return Exchange::Garbled;
@@ -406,7 +384,6 @@ fn reply_line(line: &[u8], ingress: &str) -> Exchange {
     })
 }
 
-/// Encode one stream reply line matching [`reply_line`] and write it whole to `writer`.
 fn write_stream_reply(
     mut writer: impl io::Write,
     ingress: &crate::ids::EventId,
@@ -422,101 +399,135 @@ fn write_stream_reply(
     Ok(())
 }
 
-impl StreamChild {
-    fn spawn(
-        store: &Store,
-        frame: &HookIngress,
-        directory: (u64, u64),
-        lifetime: &WorkspaceLock,
-    ) -> Result<Self> {
-        use std::os::fd::AsFd;
+impl StreamWorker {
+    fn spawn(store: &Store, lifetime: &WorkspaceLock) -> Result<Self> {
         use std::process::Stdio;
 
-        let mut command = apply_command(store, frame)?;
+        let mut command = apply_command(store)?;
         let (sender, input) = std::os::unix::net::UnixStream::pair()?;
         let (stream, child_end) = std::os::unix::net::UnixStream::pair()?;
+        stream.set_nonblocking(true)?;
         command
             .arg("--stream")
             .stdin(Stdio::from(std::os::fd::OwnedFd::from(input)))
             .stdout(Stdio::null());
-        let process = command.spawn().context("spawning hook apply child")?;
+        let process = command.spawn().context("spawning hook apply worker")?;
         sender.set_write_timeout(Some(apply_timeout()))?;
-        // A child that took no descriptors exits on its closed stdin, which the first exchange
-        // reads as the end of the stream.
         if let Err(error) = send_descriptors(&sender, b'\n', &[lifetime.as_fd(), child_end.as_fd()])
         {
-            debug!(%error, "hook apply stream child took no descriptors");
+            debug!(%error, "hook apply worker took no descriptors");
         }
         Ok(Self {
             process,
-            stream: io::BufReader::new(stream),
-            env: frame.env.clone(),
-            cwd: frame.cwd.clone(),
-            directory,
+            stream,
             applied: 0,
+            last_used: Instant::now(),
         })
     }
 
+    fn close(self) {
+        drop(self.stream);
+        let deadline = Instant::now() + apply_timeout();
+        if let Err(error) = wait_for_apply(self.process, deadline) {
+            warn!(%error, "hook apply worker did not exit at end of stream");
+        }
+    }
+
     fn kill(mut self) {
+        drop(self.stream);
         if let Err(error) = self
             .process
             .kill()
             .and_then(|()| self.process.wait().map(drop))
         {
-            warn!(%error, "hook apply stream child could not be reaped");
+            warn!(%error, "hook apply worker could not be reaped");
         }
     }
 
-    /// Send one frame and read its reply line by `deadline`.
-    fn exchange(&mut self, frame: &HookIngress, deadline: std::time::Instant) -> Result<Exchange> {
-        use std::io::{BufRead as _, Write as _};
+    fn exchange(
+        &mut self,
+        outbound: &[u8],
+        ingress: &str,
+        deadline: Instant,
+        mut control: Option<&mut ControlPoll<'_>>,
+    ) -> Result<Exchange> {
+        use std::io::Write as _;
 
-        let timed_out = |error: &io::Error| {
-            matches!(
-                error.kind(),
-                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-            )
-        };
-        let mut bytes = serde_json::to_vec(frame)?;
-        bytes.push(b'\n');
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        if remaining.is_zero() {
-            return Ok(Exchange::TimedOut);
-        }
-        self.stream.get_ref().set_write_timeout(Some(remaining))?;
-        if let Err(error) = self.stream.get_ref().write_all(&bytes) {
-            return Ok(if timed_out(&error) {
-                Exchange::TimedOut
-            } else {
-                Exchange::Ended
-            });
-        }
-        let mut line = Vec::new();
+        use nix::errno::Errno;
+        use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+
+        let mut written = 0usize;
+        let mut inbound = Vec::new();
+        let mut chunk = [0u8; 4096];
         loop {
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            while written < outbound.len() {
+                match self.stream.write(&outbound[written..]) {
+                    Ok(0) => return Ok(Exchange::Ended),
+                    Ok(count) => written += count,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(_) => return Ok(Exchange::Ended),
+                }
+            }
+            loop {
+                match self.stream.read(&mut chunk) {
+                    Ok(0) => {
+                        if let Some(end) = inbound.iter().position(|&byte| byte == b'\n') {
+                            return Ok(if written == outbound.len() && end + 1 == inbound.len() {
+                                reply_line(&inbound[..end], ingress)
+                            } else {
+                                Exchange::Garbled
+                            });
+                        }
+                        return Ok(Exchange::Ended);
+                    }
+                    Ok(count) => {
+                        inbound.extend_from_slice(&chunk[..count]);
+                        if let Some(end) = inbound.iter().position(|&byte| byte == b'\n') {
+                            return Ok(if written == outbound.len() && end + 1 == inbound.len() {
+                                reply_line(&inbound[..end], ingress)
+                            } else {
+                                Exchange::Garbled
+                            });
+                        }
+                        if inbound.len() > super::WIRE_LIMIT as usize {
+                            return Ok(Exchange::Garbled);
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(_) => return Ok(Exchange::Ended),
+                }
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Ok(Exchange::TimedOut);
             }
-            self.stream.get_ref().set_read_timeout(Some(remaining))?;
-            let buffer = match self.stream.fill_buf() {
-                Ok(buffer) => buffer,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) if timed_out(&error) => return Ok(Exchange::TimedOut),
-                Err(_) => return Ok(Exchange::Ended),
+            let stream_events = if written < outbound.len() {
+                PollFlags::POLLIN | PollFlags::POLLOUT
+            } else {
+                PollFlags::POLLIN
             };
-            if buffer.is_empty() {
-                return Ok(Exchange::Ended);
+            let mut fds = Vec::new();
+            fds.push(PollFd::new(self.stream.as_fd(), stream_events));
+            if let Some(control) = control.as_deref() {
+                control.push_poll_fds(&mut fds);
             }
-            if let Some(end) = buffer.iter().position(|&byte| byte == b'\n') {
-                line.extend_from_slice(&buffer[..end]);
-                self.stream.consume(end + 1);
-                break;
+            let timeout = PollTimeout::try_from(remaining).unwrap_or(PollTimeout::MAX);
+            match poll(&mut fds, timeout) {
+                Ok(0) | Err(Errno::EINTR) => continue,
+                Ok(_) => {
+                    let control_ready = fds[1..]
+                        .iter()
+                        .any(|fd| fd.revents().is_some_and(|flags| !flags.is_empty()));
+                    drop(fds);
+                    if control_ready && let Some(control) = control.as_deref_mut() {
+                        control.service();
+                    }
+                }
+                Err(error) => return Err(io::Error::from(error).into()),
             }
-            line.extend_from_slice(buffer);
-            let read = buffer.len();
-            self.stream.consume(read);
         }
-        Ok(reply_line(&line, frame.event_id.as_str()))
     }
 }
 
@@ -531,39 +542,17 @@ fn apply_run_cap() -> usize {
     APPLY_RUN_CAP
 }
 
-/// The most idle stream children one applier keeps: [`pool_cap`] of the cores this process may
-/// run on.
-fn apply_pool_cap() -> usize {
-    #[cfg(feature = "testkit")]
-    if let Some(cap) = crate::utils::env::var("RIMZ_TEST_HOOK_APPLY_POOL_CAP")
-        .ok()
-        .and_then(|raw| raw.parse().ok())
-    {
-        return cap;
-    }
-    pool_cap(
-        std::thread::available_parallelism()
-            .map(|cores| cores.get())
-            .unwrap_or(4),
-    )
-}
-
-fn pool_cap(cores: usize) -> usize {
-    (2 * cores + 1).min(APPLY_POOL_CAP_MAX)
-}
-
-fn apply_timeout() -> std::time::Duration {
+fn apply_timeout() -> Duration {
     test_duration("RIMZ_TEST_HOOK_APPLY_TIMEOUT_MS", APPLY_TIMEOUT)
 }
 
-/// A product duration, replaced under `testkit` by the milliseconds in `name`.
-fn test_duration(name: &str, default: std::time::Duration) -> std::time::Duration {
+fn test_duration(name: &str, default: Duration) -> Duration {
     #[cfg(feature = "testkit")]
     if let Some(ms) = crate::utils::env::var(name)
         .ok()
         .and_then(|raw| raw.parse().ok())
     {
-        return std::time::Duration::from_millis(ms);
+        return Duration::from_millis(ms);
     }
     #[cfg(not(feature = "testkit"))]
     let _ = name;
@@ -643,13 +632,13 @@ pub fn apply_stdin(
     };
     let mut frame: HookIngress =
         serde_json::from_reader(io::BufReader::new(io::Cursor::new(prefix).chain(input)))?;
-    let root = frame_root(&frame)?;
-    let store = open_room(&root)?;
+    let room = ApplyRoom::open(frame_root(&frame)?)?;
     let mut recovered = Vec::new();
     let redo = recover_from.is_some();
     if let Some(extent) = recover_from {
         let extent = serde_json::from_str(extent)?;
-        let mut tail = crate::store::follow::LaunchTail::from_cursor(store.paths().clone(), extent);
+        let mut tail =
+            crate::store::follow::LaunchTail::from_cursor(room.store.paths().clone(), extent);
         for warning in tail.poll(|event| {
             if event.ingress.as_ref() == Some(&frame.event_id) {
                 recovered.push(event);
@@ -680,15 +669,13 @@ pub fn apply_stdin(
     };
     with_frame_env(&frame, attempt, || {
         process_frame(
-            &store.for_hook_ingress(frame.event_id.clone(), frame.ts),
+            &room.store_for_frame(&frame)?,
             &frame,
             if replay { &recovered } else { &[] },
         )
     })
 }
 
-/// Apply each frame read from the stream the drainer sent over `input`, as a first attempt on
-/// this thread, answering each with one line; see `StreamChild::exchange` for the reader.
 pub fn apply_stream(input: impl std::os::fd::AsFd) -> Result<()> {
     use std::io::BufRead as _;
 
@@ -700,7 +687,7 @@ pub fn apply_stream(input: impl std::os::fd::AsFd) -> Result<()> {
     };
     let stream = std::os::unix::net::UnixStream::from(stream);
     let mut frames = io::BufReader::new(&stream);
-    let mut room: Option<(PathBuf, Store)> = None;
+    let mut room: Option<ApplyRoom> = None;
     let mut line = String::new();
     loop {
         line.clear();
@@ -709,28 +696,24 @@ pub fn apply_stream(input: impl std::os::fd::AsFd) -> Result<()> {
         }
         let frame: HookIngress = serde_json::from_str(&line)?;
         let root = frame_root(&frame)?;
-        let store = match &room {
-            Some((opened, store)) => {
+        let room = match &room {
+            Some(room) => {
                 anyhow::ensure!(
-                    *opened == root,
+                    room.root == root,
                     "hook apply stream frame belongs to another room"
                 );
-                store
+                room
             }
-            None => &room.insert((root.clone(), open_room(&root)?)).1,
+            None => room.insert(ApplyRoom::open(root)?),
         };
         #[cfg(feature = "testkit")]
         anyhow::ensure!(
-            crate::utils::env::var_os("RIMZ_TEST_HOOK_APPLY_STREAM_FAIL").is_none(),
+            !frame.env.contains_key("RIMZ_TEST_HOOK_APPLY_STREAM_FAIL"),
             "hook apply stream failpoint refused frame {}",
             frame.event_id
         );
         let reply = with_frame_env(&frame, FrameAttempt::First, || {
-            process_frame(
-                &store.for_hook_ingress(frame.event_id.clone(), frame.ts),
-                &frame,
-                &[],
-            )
+            process_frame(&room.store_for_frame(&frame)?, &frame, &[])
         })?;
         write_stream_reply(&stream, &frame.event_id, reply)?;
     }
@@ -745,10 +728,34 @@ fn frame_root(frame: &HookIngress) -> Result<PathBuf> {
         .context("hook apply requires verified workspace pins")
 }
 
-fn open_room(root: &Path) -> Result<Store> {
-    let paths = crate::StatePaths::for_project_root(root)?;
-    let runtime = crate::RuntimePaths::for_state(&paths)?;
-    Store::open_existing(paths, runtime).context("hook apply requires an existing room")
+struct ApplyRoom {
+    root: PathBuf,
+    runtime_home: PathBuf,
+    store: Store,
+}
+
+impl ApplyRoom {
+    fn open(root: PathBuf) -> Result<Self> {
+        let paths = crate::StatePaths::for_project_root(&root)?;
+        Ok(Self {
+            root,
+            runtime_home: crate::disk::paths::runtime_home(),
+            store: Self::open_existing_room(paths)?,
+        })
+    }
+
+    fn store_for_frame(&self, frame: &HookIngress) -> Result<Store> {
+        let id = frame.event_id.clone();
+        if crate::disk::paths::runtime_home() == self.runtime_home {
+            return Ok(self.store.for_hook_ingress(id, frame.ts));
+        }
+        Ok(Self::open_existing_room(self.store.paths().clone())?.for_hook_ingress(id, frame.ts))
+    }
+
+    fn open_existing_room(paths: crate::StatePaths) -> Result<Store> {
+        let runtime = crate::RuntimePaths::for_state(&paths)?;
+        Store::open_existing(paths, runtime).context("hook apply requires an existing room")
+    }
 }
 
 pub fn process_frame(

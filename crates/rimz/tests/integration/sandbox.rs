@@ -7781,7 +7781,7 @@ fn in_view_missing_or_dead_relay_refuses_with_restart_fix_and_no_launch_event() 
 }
 
 /// Rule 5 bullet 4: on the host, `RIMZ_SANDBOX_HOST_PATHS` with a matching `RIMZ_HOST_MNT_NS`
-/// (a hook apply child's env) runs natively without forwarding or skipping host checks.
+/// (a host hook-apply helper's env) runs natively without forwarding or skipping host checks.
 #[test]
 #[cfg(target_os = "linux")]
 fn host_hook_apply_env_with_matching_mnt_ns_runs_natively() {

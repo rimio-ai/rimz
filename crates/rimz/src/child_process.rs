@@ -721,8 +721,8 @@ pub fn spawn_detached_reaped(
 }
 
 /// Ten times systemd's default weight: the drainer outranks busy siblings in
-/// `app.slice` without starving interactive agents. Helpers its apply children
-/// spawn, a signal-fired loop run among them, inherit the scope and its weight.
+/// `app.slice` without starving interactive agents. Helpers its apply worker
+/// spawns, a signal-fired loop run among them, inherit the scope and its weight.
 const DRAINER_SCOPE_PROPERTIES: [&str; 2] = ["-p", "CPUWeight=1000"];
 
 /// [`spawn_detached_reaped`] for the hook drainer, which on Linux requests its

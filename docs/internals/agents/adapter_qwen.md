@@ -24,7 +24,7 @@ Qwen Code is a built-in adapter, `QwenAdapter` in `crates/rimz/src/agents/adapte
 
 Install writes into one settings file, which `install::qwen_settings_path` resolves from the login env: `RIMZ_QWEN_SETTINGS` when it is non-empty, else `$QWEN_HOME/settings.json`, else `$HOME/.qwen/settings.json`. Every account, quota, and credential read on this page uses the same file.
 
-An entry is RimZ's when it carries `_rimz_managed` or when every handler's command contains `rimz hooks feed --source qwen`. Install strips owned entries, writes the canonical set, and leaves every other hook in place. Each handler runs `RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source qwen` with a timeout of 2, in seconds (`QWEN_HOOK_TIMEOUT_SECS`). A captured hook also carries `QWEN_RUNTIME_DIR` (`hook_env_keys`), so the apply child resolves the same runtime tree as the hook.
+An entry is RimZ's when it carries `_rimz_managed` or when every handler's command contains `rimz hooks feed --source qwen`. Install strips owned entries, writes the canonical set, and leaves every other hook in place. Each handler runs `RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source qwen` with a timeout of 2, in seconds (`QWEN_HOOK_TIMEOUT_SECS`). A captured hook also carries `QWEN_RUNTIME_DIR` (`hook_env_keys`), so the apply worker resolves the same runtime tree as the hook.
 
 Two traps sit in `crates/rimz/src/agents/managed_json_hooks.rs`:
 
