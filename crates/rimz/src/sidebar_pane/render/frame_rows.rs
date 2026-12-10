@@ -11,6 +11,11 @@ use crate::tui;
 pub(in crate::sidebar_pane) struct SectionLabel(pub(super) String);
 
 impl SectionLabel {
+    #[cfg(test)]
+    pub(in crate::sidebar_pane) fn new(label: impl Into<String>) -> Self {
+        Self(label.into())
+    }
+
     pub(in crate::sidebar_pane) fn as_str(&self) -> &str {
         &self.0
     }
@@ -28,13 +33,24 @@ pub(in crate::sidebar_pane) struct FrameRow<'a> {
 impl FrameRow<'_> {
     #[cfg(any(test, feature = "testkit"))]
     pub(in crate::sidebar_pane) fn plain_text(&self) -> String {
+        const PLACEHOLDER_TEXT_CELL: char = '▒';
+
         let mut text = String::with_capacity(self.cells.len());
         for cell in tui::display_cells(self.cells) {
+            if cell.symbol().contains(crate::pixel_wire::PLACEHOLDER) {
+                text.push(PLACEHOLDER_TEXT_CELL);
+                continue;
+            }
             for part in anstream::adapter::strip_str(cell.symbol()) {
                 text.push_str(part);
             }
         }
         text
+    }
+
+    #[cfg(feature = "testkit")]
+    pub(in crate::sidebar_pane) fn cells(&self) -> &[Cell] {
+        self.cells
     }
 
     pub(in crate::sidebar_pane) fn write_ansi<W: Write>(&self, writer: &mut W) -> io::Result<()> {

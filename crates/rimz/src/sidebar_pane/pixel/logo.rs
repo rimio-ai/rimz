@@ -81,8 +81,17 @@ pub(in crate::sidebar_pane) struct LogoImage {
 }
 
 impl LogoImage {
-    fn rows(&self) -> u16 {
+    pub(super) fn cols(&self) -> u16 {
+        self.cols
+    }
+
+    pub(super) fn rows(&self) -> u16 {
         self.logo_box.rows
+    }
+
+    pub(super) fn encode_png(&self, mark: &RgbaImage) -> Vec<u8> {
+        let boxed = self.boxed(mark);
+        encode_png(boxed.width, boxed.height, &boxed.data)
     }
 
     #[cfg(test)]
@@ -573,7 +582,7 @@ impl LogoPixels {
     }
 
     /// Wait for every requested mark to land or fail.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testkit"))]
     pub(in crate::sidebar_pane) fn settle(&mut self, timeout: std::time::Duration) -> bool {
         let deadline = std::time::Instant::now() + timeout;
         self.poll();
@@ -682,13 +691,10 @@ impl LogoPainter {
                     key: image_id,
                     image_id,
                     content: image.clone(),
-                    cols: image.cols,
+                    cols: image.cols(),
                     rows: image.rows(),
                 },
-                || {
-                    let boxed = image.boxed(mark);
-                    Arc::from(encode_png(boxed.width, boxed.height, &boxed.data))
-                },
+                || Arc::from(image.encode_png(mark)),
                 permit,
             )?;
         }
@@ -715,10 +721,7 @@ impl LogoPainter {
         residency.sync(
             writer,
             &desired,
-            |image_id, image| {
-                let boxed = image.boxed(marks[&image_id]);
-                Arc::from(encode_png(boxed.width, boxed.height, &boxed.data))
-            },
+            |image_id, image| Arc::from(image.encode_png(marks[&image_id])),
             screen_cleared,
             force_replace,
             permit,

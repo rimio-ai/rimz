@@ -16,8 +16,9 @@ impl ImagePermit {
         Self(())
     }
 
-    /// For painter and pixel unit tests and the scenario player, which paints the
-    /// contributor's own terminal.
+    /// For painter and pixel unit tests and the scenario player (both live
+    /// playback on the contributor's terminal and headless `--pixel auto`
+    /// capture into its disposable slot pool).
     #[cfg(any(test, feature = "testkit"))]
     pub(in crate::sidebar_pane) const fn for_test() -> Self {
         Self(())

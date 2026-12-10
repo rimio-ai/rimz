@@ -301,6 +301,371 @@ fn play_exports_repeatable_frames_and_seeks_through_the_same_loop() {
     assert!(!String::from_utf8_lossy(&output.stdout).contains("== pilot"));
 }
 
+struct ParsedPixelFrame {
+    transmits: std::collections::BTreeMap<u32, String>,
+    placements: std::collections::BTreeMap<u32, (u16, u16)>,
+    placeholders: std::collections::BTreeSet<u32>,
+    rows: usize,
+}
+
+#[track_caller]
+fn parse_standalone_pixel_ansi(ansi: &str) -> ParsedPixelFrame {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::num::NonZeroU16;
+
+    assert!(!ansi.contains("\x1bPtmux;") && !ansi.contains("a=d"));
+    let mut transmits = BTreeMap::<u32, String>::new();
+    let mut placements = BTreeMap::<u32, (u16, u16)>::new();
+    let mut placeholders = BTreeSet::<u32>::new();
+    let (mut open_id, mut rows) = (None::<u32>, 0usize);
+
+    for (row_idx, line) in ansi
+        .strip_suffix('\n')
+        .unwrap_or(ansi)
+        .split('\n')
+        .enumerate()
+    {
+        rows = row_idx + 1;
+        let mut rest = line;
+        while let Some(after) = rest.strip_prefix("\x1b_G") {
+            let (body, tail) = after.split_once("\x1b\\").expect("terminated kitty APC");
+            let (ctrl, payload) = body.split_once(';').expect("APC control;payload");
+            let get = |key| ctrl.split(',').find_map(|kv| kv.strip_prefix(key));
+            let parse_id = || get("i=").unwrap().parse().unwrap();
+            match get("a=") {
+                Some("t") => {
+                    assert!(get("f=") == Some("100") && open_id.is_none());
+                    let id = parse_id();
+                    assert!(transmits.insert(id, payload.to_owned()).is_none());
+                    open_id = (get("m=") == Some("1")).then_some(id);
+                }
+                None => {
+                    let id = open_id.expect("continuation without open transmit");
+                    transmits.get_mut(&id).unwrap().push_str(payload);
+                    open_id = (get("m=") != Some("0")).then_some(id);
+                }
+                Some("p") => {
+                    assert!(open_id.is_none() && get("U=") == Some("1"));
+                    let dims = (
+                        get("c=").unwrap().parse().unwrap(),
+                        get("r=").unwrap().parse().unwrap(),
+                    );
+                    assert!(placements.insert(parse_id(), dims).is_none());
+                }
+                other => panic!("unexpected kitty action {other:?} in {ctrl}"),
+            }
+            rest = tail;
+        }
+        assert!(!rest.contains("\x1b_G"), "row {row_idx}: APC after cells");
+        assert!(
+            anstream::adapter::strip_str(rest).any(|s| !s.is_empty()),
+            "row {row_idx}: APC-only"
+        );
+        let mut vt = vt100::Parser::new(
+            NonZeroU16::new(1).unwrap(),
+            NonZeroU16::new(256).unwrap(),
+            0,
+        );
+        vt.process(rest.as_bytes());
+        for col in 0..256 {
+            if let Some(cell) = vt.screen().cell(0, col)
+                && cell.contents().starts_with('\u{10eeee}')
+            {
+                let vt100::Color::Rgb(r, g, b) = cell.fgcolor() else {
+                    panic!("row {row_idx} col {col}: placeholder without truecolor fg");
+                };
+                placeholders.insert((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b));
+            }
+        }
+    }
+    assert!(open_id.is_none(), "unterminated chunked transmit");
+    assert_eq!(
+        transmits.keys().copied().collect::<BTreeSet<_>>(),
+        placeholders
+    );
+    assert_eq!(
+        placements.keys().copied().collect::<BTreeSet<_>>(),
+        placeholders
+    );
+    assert!(transmits.values().all(|b64| b64.starts_with("iVBORw0KGgo")));
+    ParsedPixelFrame {
+        transmits,
+        placements,
+        placeholders,
+        rows,
+    }
+}
+
+#[test]
+fn play_pixel_auto_emits_standalone_kitty_frames_and_clean_text() {
+    let env = Env::new();
+    let provider = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenarios/provider.scn");
+    let run_play = |args: &[&str], colorterm: Option<&str>, no_color: Option<&str>| {
+        let mut cmd = env.rimz();
+        cmd.args(["sidebar", "play"]).arg(&provider).args(args);
+        match colorterm {
+            Some(value) => {
+                cmd.env("COLORTERM", value);
+            }
+            None => {
+                cmd.env_remove("COLORTERM");
+            }
+        }
+        match no_color {
+            Some(value) => {
+                cmd.env("NO_COLOR", value);
+            }
+            None => {
+                cmd.env_remove("NO_COLOR");
+            }
+        }
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success(),
+            "args={args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+
+    let auto_first = run_play(
+        &["--at", "0s", "--ansi", "--pixel", "auto"],
+        Some("truecolor"),
+        None,
+    );
+    let auto_second = run_play(
+        &["--at", "0s", "--ansi", "--pixel", "auto"],
+        Some("truecolor"),
+        None,
+    );
+    assert_eq!(
+        auto_first, auto_second,
+        "repeat --at --ansi --pixel auto runs must be byte-identical"
+    );
+    let full = parse_standalone_pixel_ansi(std::str::from_utf8(&auto_first).unwrap());
+    assert_eq!(full.rows, 60);
+    assert!(
+        full.placements.values().any(|&(_, r)| r == 1),
+        "provider.scn must emit 1-row meter/budget bar placements: {:?}",
+        full.placements
+    );
+    assert!(
+        full.placements.values().any(|&(_, r)| r > 1),
+        "provider.scn must emit a multi-row provider logo placement: {:?}",
+        full.placements
+    );
+
+    let providers_only = run_play(
+        &[
+            "--at",
+            "0s",
+            "--ansi",
+            "--pixel",
+            "auto",
+            "--section",
+            "providers",
+        ],
+        Some("truecolor"),
+        None,
+    );
+    let providers_parsed =
+        parse_standalone_pixel_ansi(std::str::from_utf8(&providers_only).unwrap());
+    assert!(providers_parsed.rows > 0 && providers_parsed.rows < full.rows);
+    assert!(
+        providers_parsed.placements.values().any(|&(_, r)| r > 1),
+        "providers section must keep its logo: {:?}",
+        providers_parsed.placements
+    );
+    assert!(
+        providers_parsed.placeholders.is_subset(&full.placeholders)
+            && providers_parsed.placeholders.len() < full.placeholders.len(),
+        "section filter must drop images outside written rows"
+    );
+
+    let cockpit_only = run_play(
+        &[
+            "--at",
+            "0s",
+            "--ansi",
+            "--pixel",
+            "auto",
+            "--section",
+            "cockpit",
+        ],
+        Some("truecolor"),
+        None,
+    );
+    let cockpit_text = std::str::from_utf8(&cockpit_only).unwrap();
+    assert!(!cockpit_text.contains("\x1b_G"), "cockpit has no images");
+    assert!(!cockpit_text.contains('\u{10eeee}'));
+
+    let plain_auto = run_play(&["--at", "0s", "--pixel", "auto"], Some("truecolor"), None);
+    let plain_text = std::str::from_utf8(&plain_auto).unwrap();
+    assert!(
+        plain_text.contains('▒'),
+        "plain pixel output prints stand-in glyph: {plain_text}"
+    );
+    assert!(!plain_text.contains('\u{10eeee}'));
+    assert!(!plain_text.contains('\x1b'));
+
+    let default_ansi = run_play(&["--at", "0s", "--ansi"], Some("truecolor"), None);
+    let off_ansi = run_play(
+        &["--at", "0s", "--ansi", "--pixel", "off"],
+        Some("truecolor"),
+        None,
+    );
+    assert_eq!(
+        default_ansi, off_ansi,
+        "omitting --pixel must match --pixel off byte-for-byte"
+    );
+    let off_str = std::str::from_utf8(&off_ansi).unwrap();
+    assert!(!off_str.contains("\x1b_G"));
+    assert!(!off_str.contains('\u{10eeee}'));
+
+    let no_color_ansi = run_play(
+        &["--at", "0s", "--ansi", "--pixel", "auto"],
+        Some("truecolor"),
+        Some("1"),
+    );
+    assert!(
+        !std::str::from_utf8(&no_color_ansi)
+            .unwrap()
+            .contains("\x1b_G")
+    );
+
+    let indexed_ansi = run_play(
+        &[
+            "--at",
+            "0s",
+            "--ansi",
+            "--pixel",
+            "auto",
+            "--theme-mode",
+            "256",
+        ],
+        Some("truecolor"),
+        None,
+    );
+    assert!(
+        !std::str::from_utf8(&indexed_ansi)
+            .unwrap()
+            .contains("\x1b_G")
+    );
+
+    let first_dir = env.project_root.join("pixel-first");
+    let second_dir = env.project_root.join("pixel-second");
+    for dir in [&first_dir, &second_dir] {
+        run_play(
+            &["--frames", dir.to_str().unwrap(), "--pixel", "auto"],
+            Some("truecolor"),
+            None,
+        );
+    }
+    let first_out = first_dir.join("provider");
+    let second_out = second_dir.join("provider");
+    for entry in std::fs::read_dir(&first_out).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        let first_bytes = std::fs::read(entry.path()).unwrap();
+        let second_bytes = std::fs::read(second_out.join(&name)).unwrap();
+        assert_eq!(
+            first_bytes, second_bytes,
+            "fresh-process pixel filmstrip file {:?} must be byte-identical",
+            name
+        );
+        let name_str = name.to_string_lossy();
+        if name_str.ends_with(".ansi") {
+            let parsed = parse_standalone_pixel_ansi(std::str::from_utf8(&first_bytes).unwrap());
+            assert_eq!(parsed.rows, 60);
+            assert!(!parsed.placeholders.is_empty());
+        } else if name_str.ends_with(".txt") {
+            let text = std::str::from_utf8(&first_bytes).unwrap();
+            assert_eq!(text.lines().count(), 60);
+            assert!(text.contains('▒'));
+            assert!(!text.contains('\u{10eeee}'));
+            assert!(!text.contains('\x1b'));
+        }
+    }
+}
+
+#[test]
+fn play_pixel_frames_keep_image_only_changes() {
+    let env = Env::new();
+    let story = env.project_root.join("meter-color.scn");
+    std::fs::write(
+        &story,
+        "scenario meter-color length 3s pets off\n\
+         agent @a claude\n\
+         agent @b claude\n\
+         0s @b set tokens 100000\n\
+         0s @b set context 50%\n\
+         1s @b set tokens 400000\n\
+         1s @b set context 50%\n",
+    )
+    .unwrap();
+    let out_dir = env.project_root.join("meter-frames");
+    let output = env
+        .rimz()
+        .args(["sidebar", "play"])
+        .arg(&story)
+        .args(["--frames", out_dir.to_str().unwrap(), "--pixel", "auto"])
+        .env("COLORTERM", "truecolor")
+        .env_remove("NO_COLOR")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let frames_dir = out_dir.join("meter-color");
+    let index = std::fs::read_to_string(frames_dir.join("index.jsonl")).unwrap();
+    let rows: Vec<serde_json::Value> = index
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let first = rows
+        .iter()
+        .find(|row| row["t_ms"] == 0)
+        .expect("opening frame");
+    let second = rows
+        .iter()
+        .find(|row| row["t_ms"] == 1000)
+        .expect("1s frame");
+    let first_txt =
+        std::fs::read_to_string(frames_dir.join(first["text"].as_str().unwrap())).unwrap();
+    let second_txt =
+        std::fs::read_to_string(frames_dir.join(second["text"].as_str().unwrap())).unwrap();
+    assert_eq!(
+        first_txt, second_txt,
+        "plain text must be unchanged so this tests an image-only change"
+    );
+    let changed: Vec<&str> = second["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(
+        changed.contains(&"@b#root"),
+        "image-only meter color change must name @b#root in changed: {second}"
+    );
+    let first_ansi =
+        std::fs::read_to_string(frames_dir.join(first["ansi"].as_str().unwrap())).unwrap();
+    let second_ansi =
+        std::fs::read_to_string(frames_dir.join(second["ansi"].as_str().unwrap())).unwrap();
+    assert_ne!(
+        first_ansi, second_ansi,
+        "image-only change must emit updated pixel payload in .ansi"
+    );
+    let first_parsed = parse_standalone_pixel_ansi(&first_ansi);
+    let second_parsed = parse_standalone_pixel_ansi(&second_ansi);
+    assert_ne!(
+        first_parsed.transmits, second_parsed.transmits,
+        "image-only change must emit updated PNG transmit payload"
+    );
+}
+
 #[test]
 fn play_check_parses_every_checked_in_scenario_and_reports_all_errors() {
     let env = Env::new();

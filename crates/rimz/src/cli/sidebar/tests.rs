@@ -12,19 +12,44 @@ fn play_options_are_typed_and_validated_before_dispatch() {
                 .chain(args.iter().copied()),
         )
     };
-    let cli = parse(&["--at", "1m30s", "--theme-mode", "256", "--width", "54"]).unwrap();
+    let cli = parse(&[
+        "--at",
+        "1m30s",
+        "--theme-mode",
+        "256",
+        "--width",
+        "54",
+        "--pixel",
+        "auto",
+    ])
+    .unwrap();
     let Some(crate::cli::Subcmd::Sidebar(super::SidebarArgs {
-        command: super::SidebarSubcmd::Play { at, theme_mode, .. },
+        command:
+            super::SidebarSubcmd::Play {
+                at,
+                theme_mode,
+                pixel,
+                ..
+            },
     })) = cli.subcommand
     else {
         panic!("expected play command");
     };
     assert_eq!(at, Some(Duration::from_secs(90)));
     assert_eq!(theme_mode, Some(rimz::config::ThemeMode::Indexed));
+    assert_eq!(pixel, Some(rimz::config::PixelMode::Auto));
 
-    let cli = parse(&["--frames", "out", "--motion", "500ms..1.5s"]).unwrap();
+    let cli = parse(&[
+        "--frames",
+        "out",
+        "--motion",
+        "500ms..1.5s",
+        "--pixel",
+        "off",
+    ])
+    .unwrap();
     let Some(crate::cli::Subcmd::Sidebar(super::SidebarArgs {
-        command: super::SidebarSubcmd::Play { motion, .. },
+        command: super::SidebarSubcmd::Play { motion, pixel, .. },
     })) = cli.subcommand
     else {
         panic!("expected play command");
@@ -33,6 +58,16 @@ fn play_options_are_typed_and_validated_before_dispatch() {
         motion,
         Some(Duration::from_millis(500)..Duration::from_millis(1500))
     );
+    assert_eq!(pixel, Some(rimz::config::PixelMode::Off));
+
+    let cli = parse(&["--at", "0s"]).unwrap();
+    let Some(crate::cli::Subcmd::Sidebar(super::SidebarArgs {
+        command: super::SidebarSubcmd::Play { pixel, .. },
+    })) = cli.subcommand
+    else {
+        panic!("expected play command");
+    };
+    assert_eq!(pixel, None);
 
     for (args, kind) in [
         (vec!["--at", "later"], ErrorKind::ValueValidation),
@@ -48,6 +83,10 @@ fn play_options_are_typed_and_validated_before_dispatch() {
             vec!["--at", "0s", "--theme-mode", "rgb"],
             ErrorKind::InvalidValue,
         ),
+        (
+            vec!["--at", "0s", "--pixel", "kitty"],
+            ErrorKind::InvalidValue,
+        ),
         (vec!["--height", "34"], ErrorKind::MissingRequiredArgument),
         (vec!["--width", "54"], ErrorKind::MissingRequiredArgument),
         (
@@ -57,6 +96,11 @@ fn play_options_are_typed_and_validated_before_dispatch() {
         (
             vec!["--theme-scheme", "dark"],
             ErrorKind::MissingRequiredArgument,
+        ),
+        (vec!["--pixel", "auto"], ErrorKind::MissingRequiredArgument),
+        (
+            vec!["--check", "--pixel", "auto"],
+            ErrorKind::ArgumentConflict,
         ),
     ] {
         assert_eq!(parse(&args).unwrap_err().kind(), kind, "{args:?}");

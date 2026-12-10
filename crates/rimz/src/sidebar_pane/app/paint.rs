@@ -13,6 +13,8 @@ use crate::config::{CellAspect, PixelMode};
 use crate::sidebar_pane::pets::{
     PetAssets, PetBody, PetRenderTier, PetViewFrame, PixelPainter, effective_render_tier,
 };
+#[cfg(feature = "testkit")]
+use crate::sidebar_pane::pixel::capture::CapturedPetImage;
 use crate::sidebar_pane::pixel::logo::{LogoPainter, LogoReserve};
 use crate::sidebar_pane::pixel::meter::{MeterPainter, MeterPixels};
 use crate::sidebar_pane::pixel::probe::CAPS_REFRESH_INTERVAL;
@@ -658,6 +660,20 @@ impl FramePainter {
                 .backend_mut()
                 .take_frame(bracket, width, matches!(kind, PaintKind::Mirror(_))),
         )
+    }
+
+    #[cfg(feature = "testkit")]
+    pub(super) fn visible_pet_image(&self, ui: &UiState) -> Option<CapturedPetImage> {
+        let PetBody::Pixel(pixel) = ui.pet.as_ref().and_then(|view| view.body.as_ref())? else {
+            return None;
+        };
+        let png = self.assets.pixel_frame(&pixel.pet_id, pixel.sprite_index)?;
+        Some(CapturedPetImage {
+            image_id: pixel.image_id,
+            cols: pixel.size.cols,
+            rows: pixel.size.rows,
+            png,
+        })
     }
 
     pub(super) fn ensure_pixel_transmitted<W: Write>(

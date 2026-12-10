@@ -120,10 +120,21 @@ struct ClickedRowWatch {
     gliding: bool,
 }
 
+#[derive(Clone)]
 struct ClickGuard {
     until: Instant,
     interactions: render::FrameInteractions,
     roster: Vec<String>,
+}
+
+/// Pre-draw snapshot kept by headless `--pixel auto` playback so settling cold
+/// logo marks and repainting at the same story time matches a warm cache.
+#[cfg(feature = "testkit")]
+struct PlayPreDraw {
+    view: ViewState,
+    ui: UiState,
+    click_guard: Option<ClickGuard>,
+    user_input: bool,
 }
 
 struct FoldPreparation {
@@ -284,9 +295,16 @@ pub(super) struct PaneState {
     bench_painted_revision: Option<u64>,
     #[cfg(feature = "testkit")]
     bench_painted_deadline: Option<Instant>,
-    /// The scenario player's live surface is its own screen, so it draws images.
+    /// The scenario player's pixel surface (live or headless `--pixel auto`)
+    /// owns its own screen and slot pool, so it draws images.
     #[cfg(feature = "testkit")]
     play_own_screen: bool,
+    /// Headless `--pixel auto` saves a pre-draw checkpoint when a cold logo
+    /// mark misses so it can settle and repaint at the same story time.
+    #[cfg(feature = "testkit")]
+    play_settle_logos: bool,
+    #[cfg(feature = "testkit")]
+    play_pre_draw: Option<PlayPreDraw>,
     paint_reports: Vec<(FocusPush, PushVerdict)>,
     optimistic_watch_until: Option<Instant>,
     pending_focus_repair: Option<PendingFocusRepair>,
@@ -606,11 +624,40 @@ impl LoopState {
     }
 
     #[cfg(feature = "testkit")]
-    pub(super) fn play_on_own_screen(&mut self) {
+    pub(super) fn play_on_own_screen(&mut self, settle_logos: bool) {
         self.pane.play_own_screen = true;
+        self.pane.play_settle_logos = settle_logos;
         self.pane
             .paint
             .set_placement_mode(PlacementMode::Placeholders { wrap: false });
+    }
+
+    #[cfg(feature = "testkit")]
+    pub(super) fn visible_pet_image(
+        &self,
+    ) -> Option<crate::sidebar_pane::pixel::capture::CapturedPetImage> {
+        self.pane.paint.visible_pet_image(&self.pane.ui)
+    }
+
+    #[cfg(feature = "testkit")]
+    pub(super) fn repaint_play_frame(
+        &mut self,
+        terminal: &mut Terminal<PaneBackend>,
+    ) -> Result<Instant> {
+        let user_input = if let Some(pre) = self.pane.play_pre_draw.take() {
+            self.pane.ui = pre.ui;
+            self.pane.click_guard = pre.click_guard;
+            self.views.with(&mut self.pane, Route::READ, |_, v| {
+                *v.state = pre.view;
+            });
+            pre.user_input
+        } else {
+            false
+        };
+        let now = self.pane.clock.now();
+        self.draw_frame(terminal, now, user_input)?;
+        self.pane.dirty = false;
+        Ok(self.next_deadline())
     }
 
     #[cfg(feature = "testkit")]
@@ -723,6 +770,10 @@ impl LoopState {
                 bench_painted_deadline: None,
                 #[cfg(feature = "testkit")]
                 play_own_screen: false,
+                #[cfg(feature = "testkit")]
+                play_settle_logos: false,
+                #[cfg(feature = "testkit")]
+                play_pre_draw: None,
                 paint_reports: Vec::new(),
                 optimistic_watch_until: None,
                 pending_focus_repair: None,
@@ -817,6 +868,11 @@ impl LoopState {
         self.repaint_for_client_attach(terminal);
         let (active, _) = self.frame_timing();
         self.paint_frame_if_due(terminal, active)?;
+        let deadline = self.next_deadline();
+        Ok((self.pane.paints != paints, deadline))
+    }
+
+    fn next_deadline(&mut self) -> Instant {
         let (_, timeout) = self.frame_timing();
         let now = self.pane.clock.now();
         let mut deadline = now + timeout;
@@ -826,7 +882,7 @@ impl LoopState {
         {
             deadline = deadline.min(now + remaining.max(FRAME_MIN_TIMEOUT));
         }
-        Ok((self.pane.paints != paints, deadline))
+        deadline
     }
 
     pub(super) fn report_baseline(&mut self) {
@@ -2847,6 +2903,13 @@ impl LoopState {
                     alert_active(v.context),
                 )
             });
+            #[cfg(feature = "testkit")]
+            let pre_draw = self.pane.play_settle_logos.then(|| PlayPreDraw {
+                view: view.clone(),
+                ui: self.pane.ui.clone(),
+                click_guard: self.pane.click_guard.clone(),
+                user_input,
+            });
             let permit = self.image_permit(now);
             self.sync_client_attaches(terminal);
             self.pane.paint.refresh_view(
@@ -2893,6 +2956,16 @@ impl LoopState {
             }
             for (push, verdict) in self.pane.paint_reports.drain(..) {
                 push.finish_painted(verdict, self.pane.painted_at, self.pane.clock.now());
+            }
+            #[cfg(feature = "testkit")]
+            if self.pane.play_settle_logos {
+                self.pane.play_pre_draw = pre_draw.filter(|_| {
+                    self.pane
+                        .ui
+                        .meter_pixels
+                        .as_ref()
+                        .is_some_and(|pixels| pixels.logos.loading())
+                });
             }
             return Ok(());
         }
@@ -3184,6 +3257,10 @@ impl PaneState {
                 bench_painted_deadline: _,
             #[cfg(feature = "testkit")]
                 play_own_screen: _,
+            #[cfg(feature = "testkit")]
+                play_settle_logos: _,
+            #[cfg(feature = "testkit")]
+                play_pre_draw: _,
             paint_reports: _,
             // Paint, animation, and frame scheduling, which a clock-only
             // delivery drives itself.

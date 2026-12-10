@@ -6,7 +6,7 @@ fn pilot() -> Scenario {
 
 fn text_at(column: &mut Column, scenario: &Scenario, millis: u64) -> String {
     column
-        .run_until(scenario, Duration::from_millis(millis), |_| Ok(()))
+        .run_until(scenario, Duration::from_millis(millis), None)
         .unwrap();
     column.capture().unwrap().text(None)
 }
@@ -20,7 +20,7 @@ fn a_still_player_keeps_width_control_idle() {
     let scenario = Scenario::parse("still", "scenario still length 8s pets off").unwrap();
     let mut column = Column::build(&scenario, None, None, Surface::Text).unwrap();
     column
-        .run_until(&scenario, Duration::from_secs(1), |_| Ok(()))
+        .run_until(&scenario, Duration::from_secs(1), None)
         .unwrap();
 
     let end = Duration::from_secs(6);
@@ -32,7 +32,7 @@ fn a_still_player_keeps_width_control_idle() {
             column.at
         );
         let next = column.next.min(column.next_tick).min(end);
-        column.run_until(&scenario, next, |_| Ok(())).unwrap();
+        column.run_until(&scenario, next, None).unwrap();
     }
 }
 
@@ -42,12 +42,16 @@ fn cost_beat_key_frame_waits_for_the_money_roll() {
     let mut keys = Vec::new();
     Column::new(&scenario, None, None)
         .unwrap()
-        .run_until(&scenario, Duration::from_secs(3), |frame| {
-            if frame.key && frame.beat == 2 {
-                keys.push(frame.text(None));
-            }
-            Ok(())
-        })
+        .run_until(
+            &scenario,
+            Duration::from_secs(3),
+            Some(&mut |frame| {
+                if frame.key && frame.beat == 2 {
+                    keys.push(frame.text(None));
+                }
+                Ok(())
+            }),
+        )
         .unwrap();
     assert_eq!(keys.len(), 1);
     assert!(
@@ -65,12 +69,16 @@ fn unread_ui_beat_is_painted_before_at_and_key_capture() {
     assert!(opening.contains("@a#root") && opening.contains("@b#root"));
     let mut keys = Vec::new();
     column
-        .run_until(&scenario, Duration::from_secs(1), |frame| {
-            if frame.key && frame.beat == 5 {
-                keys.push(frame.text(None));
-            }
-            Ok(())
-        })
+        .run_until(
+            &scenario,
+            Duration::from_secs(1),
+            Some(&mut |frame| {
+                if frame.key && frame.beat == 5 {
+                    keys.push(frame.text(None));
+                }
+                Ok(())
+            }),
+        )
         .unwrap();
     let at = column.capture().unwrap().text(None);
     assert_ne!(
@@ -82,12 +90,16 @@ fn unread_ui_beat_is_painted_before_at_and_key_capture() {
         "the read card leaves the unread filter: {at}"
     );
     column
-        .run_until(&scenario, Duration::from_millis(1_500), |frame| {
-            if frame.key && frame.beat == 5 {
-                keys.push(frame.text(None));
-            }
-            Ok(())
-        })
+        .run_until(
+            &scenario,
+            Duration::from_millis(1_500),
+            Some(&mut |frame| {
+                if frame.key && frame.beat == 5 {
+                    keys.push(frame.text(None));
+                }
+                Ok(())
+            }),
+        )
         .unwrap();
     assert_eq!(keys.len(), 1);
     assert!(
@@ -132,9 +144,11 @@ fn an_offscreen_ui_beat_is_recorded_even_when_the_body_does_not_change() {
     let mut writer = Filmstrip::new(dir.path()).unwrap();
     Column::new(&scenario, None, None)
         .unwrap()
-        .run_until(&scenario, Duration::from_millis(2_999), |frame| {
-            writer.push(frame)
-        })
+        .run_until(
+            &scenario,
+            Duration::from_millis(2_999),
+            Some(&mut |frame| writer.push(frame)),
+        )
         .unwrap();
     let index = std::fs::read_to_string(dir.path().join("index.jsonl")).unwrap();
     assert!(index.lines().any(|line| {
@@ -233,10 +247,10 @@ fn wraps_and_seeks_rebuild_instead_of_carrying_loop_state() {
         .run_until(
             &scenario,
             scenario.length - Duration::from_millis(1),
-            |frame| {
+            Some(&mut |frame| {
                 first.push((frame.t_ms, frame.text(None)));
                 Ok(())
-            },
+            }),
         )
         .unwrap();
     column.seek(&scenario, Duration::ZERO).unwrap();
@@ -245,10 +259,10 @@ fn wraps_and_seeks_rebuild_instead_of_carrying_loop_state() {
         .run_until(
             &scenario,
             scenario.length - Duration::from_millis(1),
-            |frame| {
+            Some(&mut |frame| {
                 second.push((frame.t_ms, frame.text(None)));
                 Ok(())
-            },
+            }),
         )
         .unwrap();
     assert_eq!(first, second);
@@ -264,7 +278,7 @@ fn pilot_filmstrip_is_a_reviewable_index_and_key_frames() {
         .run_until(
             &scenario,
             scenario.length - Duration::from_millis(1),
-            |frame| writer.push(frame),
+            Some(&mut |frame| writer.push(frame)),
         )
         .unwrap();
     let index = std::fs::read_to_string(dir.path().join("index.jsonl")).unwrap();
@@ -310,9 +324,11 @@ fn motion_emits_each_paint_and_still_frames_keep_money_easing() {
         let mut writer = Filmstrip::new(dir).unwrap();
         Column::new(&scenario, None, Some(window.clone()))
             .unwrap()
-            .run_until(&scenario, Duration::from_secs(3), |frame| {
-                writer.push(frame)
-            })
+            .run_until(
+                &scenario,
+                Duration::from_secs(3),
+                Some(&mut |frame| writer.push(frame)),
+            )
             .unwrap();
     };
     let first = tempfile::tempdir().unwrap();
@@ -431,4 +447,157 @@ fn ui_select_targets_the_named_card_past_cards_with_child_entries() {
             ("claude-3", (Some("claude-3".to_owned()), false)),
         ]
     );
+}
+
+#[test]
+fn pixel_exports_in_one_process_settle_logos_and_repeat_identically() {
+    let provider = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenarios/provider.scn");
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    for dir in [&first, &second] {
+        play(
+            std::slice::from_ref(&provider),
+            PlayOptions {
+                frames: Some(dir.path().to_path_buf()),
+                theme_mode: Some(crate::config::ThemeMode::Truecolor),
+                pixel: Some(crate::config::PixelMode::Auto),
+                ..PlayOptions::default()
+            },
+        )
+        .unwrap();
+    }
+    let snapshot_dir = |dir: &Path| -> BTreeMap<String, Vec<u8>> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    std::fs::read(entry.path()).unwrap(),
+                )
+            })
+            .collect()
+    };
+    let first_files = snapshot_dir(&first.path().join("provider"));
+    let second_files = snapshot_dir(&second.path().join("provider"));
+    assert_eq!(
+        first_files, second_files,
+        "cold and warm in-process pixel exports must be byte-identical"
+    );
+    let opening_ansi =
+        std::str::from_utf8(first_files.get("0000.ansi").expect("0000.ansi")).expect("utf8 ansi");
+    assert!(
+        opening_ansi.contains("\x1b_Ga=t,f=100,") && opening_ansi.contains('\u{10eeee}'),
+        "opening pixel frame must carry kitty transmits and placeholder cells"
+    );
+    assert!(
+        opening_ansi.contains(",r=3,") || opening_ansi.contains(",r=4,"),
+        "opening pixel frame must settle its multi-row provider logo at t=0"
+    );
+    let opening_txt =
+        std::str::from_utf8(first_files.get("0000.txt").expect("0000.txt")).expect("utf8 txt");
+    assert!(
+        opening_txt.contains('▒') && !opening_txt.contains('\u{10eeee}'),
+        "opening pixel text must use stand-in glyph and no placeholders: {opening_txt}"
+    );
+}
+
+fn pixel_test_frame(image_id: u32, t_ms: u64, key: bool, png: &[u8]) -> PaintedFrame {
+    PaintedFrame {
+        t_ms,
+        beat: 0,
+        label: format!("t={t_ms}"),
+        key,
+        motion: false,
+        rows: vec![PaintedRow {
+            label: SectionLabel::new("@b#root"),
+            plain: "▒▒▒▒".to_owned(),
+            ansi: b"\x1b[0m\n".to_vec(),
+            placeholders: vec![PlaceholderCell {
+                col: 0,
+                image_id,
+                img_row: 0,
+                img_col: 0,
+            }],
+        }],
+        images: CapturedImages::from_test_png(image_id, 4, 1, png),
+    }
+}
+
+#[test]
+fn filmstrip_keeps_non_key_reused_id_image_only_change_and_drops_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut strip = Filmstrip::new(dir.path()).unwrap();
+    let image_id = 0x520100;
+
+    strip
+        .push(pixel_test_frame(image_id, 0, true, b"png-v1"))
+        .unwrap();
+    strip
+        .push(pixel_test_frame(image_id, 500, false, b"png-v1"))
+        .unwrap();
+    strip
+        .push(pixel_test_frame(image_id, 1000, false, b"png-v2"))
+        .unwrap();
+
+    let index = std::fs::read_to_string(dir.path().join("index.jsonl")).unwrap();
+    let entries: Vec<serde_json::Value> = index
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        entries.len(),
+        2,
+        "unchanged non-key frame drops; reused-id PNG change stays: {entries:?}"
+    );
+    assert_eq!(entries[0]["t_ms"], 0);
+    assert_eq!(entries[1]["t_ms"], 1000);
+    assert_eq!(entries[1]["changed"], serde_json::json!(["@b#root"]));
+}
+
+#[test]
+fn filmstrip_cache_reencodes_when_reused_id_changes_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut strip = Filmstrip::new(dir.path()).unwrap();
+    let image_id = 0x520100;
+    let first_png = b"png-v1";
+    let second_png = b"png-v2";
+
+    strip
+        .push(pixel_test_frame(image_id, 0, true, first_png))
+        .unwrap();
+    strip
+        .push(pixel_test_frame(image_id, 1000, true, second_png))
+        .unwrap();
+
+    let first_ansi = std::fs::read(dir.path().join("0000.ansi")).unwrap();
+    let second_ansi = std::fs::read(dir.path().join("0001.ansi")).unwrap();
+    let first_block = crate::sidebar_pane::pixel::transmit_png(image_id, first_png);
+    let second_block = crate::sidebar_pane::pixel::transmit_png(image_id, second_png);
+
+    assert!(
+        first_ansi
+            .windows(first_block.len())
+            .any(|w| w == first_block),
+        "first frame .ansi must carry the first payload"
+    );
+    assert!(
+        second_ansi
+            .windows(second_block.len())
+            .any(|w| w == second_block),
+        "second frame .ansi must carry the second payload"
+    );
+    assert!(
+        !second_ansi
+            .windows(first_block.len())
+            .any(|w| w == first_block),
+        "second frame .ansi must not carry the first payload"
+    );
+}
+
+#[test]
+fn capture_cell_aspect_quantizes_exact_svg_ratio() {
+    let quantized = crate::config::CellAspect::from_ratio(CAPTURE_CELL_ASPECT)
+        .expect("capture aspect within valid range");
+    assert_eq!(quantized.ratio(), CAPTURE_CELL_ASPECT);
 }
