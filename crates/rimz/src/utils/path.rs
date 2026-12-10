@@ -24,3 +24,17 @@ pub fn normalize_path_lexical(path: &Path) -> PathBuf {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unpoppable_parent_is_dropped() {
+        assert_eq!(normalize_path_lexical(Path::new("../x")), Path::new("x"));
+        assert_eq!(
+            normalize_path_lexical(Path::new("/a/../../x")),
+            Path::new("/x")
+        );
+    }
+}

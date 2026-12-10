@@ -470,8 +470,24 @@ fn short_disambiguates_same_millisecond_ids() {
     assert_ne!(
         a.short(),
         b.short(),
-        "the random tail disambiguates same-millisecond ids",
+        "the random tail keeps same-millisecond socket paths apart",
     );
+}
+
+#[test]
+fn derived_message_ids_repeat_for_one_key() {
+    let earlier: jiff::Timestamp = "2026-04-01T10:00:00Z".parse().unwrap();
+    let later: jiff::Timestamp = "2026-04-01T10:00:01Z".parse().unwrap();
+
+    let first = MessageId::derived(earlier, "workflow-report:wf_1:100");
+    let repeated = MessageId::derived(earlier, "workflow-report:wf_1:100");
+    let other_key = MessageId::derived(earlier, "workflow-report:wf_1:101");
+    let later_id = MessageId::derived(later, "workflow-report:wf_1:100");
+
+    assert_eq!(first, repeated);
+    assert_ne!(first, other_key);
+    assert!(first < later_id);
+    assert_eq!(MessageId::parse(first.as_str()).unwrap(), first);
 }
 
 #[test]
@@ -489,11 +505,15 @@ fn agent_identity_newtypes_serialize_transparently() {
     let back: AgentSessionId = serde_json::from_str(r#""sess-1""#).unwrap();
     assert_eq!(back, session);
     assert!(session == "sess-1");
+}
 
-    // Open set: an unknown kind decodes fine — replay of a removed
-    // adapter's events must fold, not fail.
-    let unknown: AgentKind = serde_json::from_str(r#""opencode""#).unwrap();
-    assert_eq!(unknown.as_str(), "opencode");
+#[test]
+fn an_unknown_agent_kind_decodes_so_a_removed_adapters_events_fold() {
+    let opencode: AgentKind = serde_json::from_str(r#""opencode""#).unwrap();
+    assert_eq!(opencode.as_str(), "opencode");
+
+    let retired: AgentKind = serde_json::from_str(r#""retired-adapter""#).unwrap();
+    assert_eq!(retired.as_str(), "retired-adapter");
 }
 
 #[test]

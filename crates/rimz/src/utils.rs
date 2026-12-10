@@ -23,3 +23,23 @@ pub fn distinct_error_messages(error: &anyhow::Error) -> Vec<String> {
     }
     kept
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinct_error_messages_drops_a_source_its_context_already_quotes() {
+        let duplicated = anyhow::anyhow!("  io: denied  ").context("  read x: io: denied  ");
+        assert_eq!(
+            distinct_error_messages(&duplicated),
+            vec!["read x: io: denied"]
+        );
+
+        let separate = anyhow::anyhow!("  disk full  ").context("  save failed  ");
+        assert_eq!(
+            distinct_error_messages(&separate),
+            vec!["save failed", "disk full"]
+        );
+    }
+}

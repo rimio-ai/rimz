@@ -503,12 +503,21 @@ mod tests {
         };
         let daily = CalendarAt::parse("01:30").unwrap();
         let resolve = |now: &str| daily.resolve(&at(now)).unwrap().to_string();
-        // 01:30 EDT (05:30Z) is past and 01:30 EST (06:30Z) is ahead: take the second.
-        assert_eq!(resolve("2026-11-01T06:15:00Z"), "2026-11-01T06:30:00Z");
-        // Both occurrences ahead: take the first.
-        assert_eq!(resolve("2026-11-01T05:00:00Z"), "2026-11-01T05:30:00Z");
-        // Both occurrences past: the next day.
-        assert_eq!(resolve("2026-11-01T07:00:00Z"), "2026-11-02T06:30:00Z");
+        assert_eq!(
+            resolve("2026-11-01T06:15:00Z"),
+            "2026-11-01T06:30:00Z",
+            "01:30 EDT (05:30Z) is past and 01:30 EST (06:30Z) is ahead: take the second",
+        );
+        assert_eq!(
+            resolve("2026-11-01T05:00:00Z"),
+            "2026-11-01T05:30:00Z",
+            "both occurrences ahead: take the first",
+        );
+        assert_eq!(
+            resolve("2026-11-01T07:00:00Z"),
+            "2026-11-02T06:30:00Z",
+            "both occurrences past: take the next day",
+        );
         let weekly = CalendarAt::parse("sun 01:30").unwrap();
         let now = at("2026-11-01T06:15:00Z");
         assert_eq!(

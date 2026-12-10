@@ -25,4 +25,9 @@ mod tests {
         assert_eq!(estimate(code), estimate(code));
         assert!(estimate(code) > 5);
     }
+
+    #[test]
+    fn special_token_markers_read_as_plain_text() {
+        assert!(estimate("<|endoftext|>") > 1);
+    }
 }

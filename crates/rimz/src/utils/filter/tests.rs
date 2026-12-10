@@ -40,6 +40,7 @@ fn terms_split_on_whitespace_and_values_on_commas() {
         [text("*"), text("none")],
         "a quoted grammar word is plain text"
     );
+    assert_eq!(terms("a_b-9=x").unwrap()[0].field, "a_b-9");
     assert!(terms("   ").unwrap().is_empty());
 }
 
@@ -62,6 +63,7 @@ fn grammar_refusals_name_the_term() {
             "filter term `kind=a\"b\"` has a quote inside a word",
         ),
         ("ok=1 bad", "filter term `bad` has no operator"),
+        ("k.x=1", "filter term `k.x=1` has no operator"),
     ] {
         let message = terms(input).unwrap_err().to_string();
         assert!(message.starts_with(expected), "{input}: {message}");
