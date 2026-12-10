@@ -617,19 +617,26 @@ fn auto_approve_leaves_a_focused_or_typed_ask_to_the_user_for_good() {
 
         std::fs::remove_file(&fixture.fail_clients).unwrap();
         fixture.set_focused(true);
-        run_success(&mut fixture.helper_cmd(&req, 2_000), "held while focused");
+        let focused = run_success(&mut fixture.helper_cmd(&req, 2_000), "held while focused");
         fixture.set_focused(false);
-        run_success(
+        let unfocused = run_success(
             &mut fixture.helper_cmd(&req, 2_000),
             "still the user's after unfocus",
         );
+        // A transient decline (unreadable focus, a hook drain failure, pending ingress) releases
+        // the reservation; the helpers' stderr names which one did.
+        let helper_stderr = format!(
+            "focused stderr:\n{}\nunfocused stderr:\n{}",
+            String::from_utf8_lossy(&focused.stderr),
+            String::from_utf8_lossy(&unfocused.stderr)
+        );
         assert!(
             fixture.write_events().is_empty(),
-            "a focused ask ({mux:?}) is never pressed, even after unfocus"
+            "a focused ask ({mux:?}) is never pressed, even after unfocus\n{helper_stderr}"
         );
         let claims = read_strict(fixture.env.store().paths()).unwrap();
-        assert_eq!(claims.len(), 1, "{claims:?}");
-        assert!(!claims[0].keys_sent, "{claims:?}");
+        assert_eq!(claims.len(), 1, "{claims:?}\n{helper_stderr}");
+        assert!(!claims[0].keys_sent, "{claims:?}\n{helper_stderr}");
         assert!(
             fixture.assist_stats()["events"]
                 .as_array()
