@@ -1944,10 +1944,19 @@ impl Fixture {
         channel: &str,
         checkout: &Path,
     ) -> AgentSessionId {
-        self.ended_seat(kind, role, Some(role), None, None, channel, checkout)
+        self.ended_seat(
+            "forge",
+            kind,
+            role,
+            Some(role),
+            None,
+            None,
+            channel,
+            checkout,
+        )
     }
 
-    /// [`Self::ended_at_checkout`] for the seat `name` of `role` (none in a roleless team),
+    /// [`Self::ended_at_checkout`] for the seat `name` of `team`/`role` (none in a roleless team),
     /// launched from `profile` when one is given, at the layout agent-cell index `launch_ordinal`.
     #[expect(
         clippy::too_many_arguments,
@@ -1955,6 +1964,7 @@ impl Fixture {
     )]
     fn ended_seat(
         &self,
+        team: &str,
         kind: &str,
         name: &str,
         role: Option<&str>,
@@ -1969,7 +1979,7 @@ impl Fixture {
             let mut observation = AgentLifecycleObservation::new(Some(session.clone()), signal);
             observation.agent_name = Some(name.to_owned());
             observation.launch = rimz::agents::LaunchParams {
-                team: Some("forge".to_owned()),
+                team: Some(team.to_owned()),
                 role: role.map(ToOwned::to_owned),
                 profile: profile.map(ToOwned::to_owned),
                 launch_ordinal,
@@ -2036,13 +2046,18 @@ impl Fixture {
         env: &[(&str, &Path)],
         no_continue: bool,
     ) -> Wrapper {
-        self.spawn_resume_seat(kind, Some(role), None, session, env, no_continue)
+        self.spawn_resume_seat("forge", kind, Some(role), None, session, env, no_continue)
     }
 
-    /// [`Self::spawn_resume_with`] for a seat of `role` (none in a roleless team), launched
+    /// [`Self::spawn_resume_with`] for a seat of `team`/`role` (none in a roleless team), launched
     /// from `profile` when one is given.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is one launch identity field a seat test sets"
+    )]
     fn spawn_resume_seat(
         &self,
+        team: &str,
         kind: &str,
         role: Option<&str>,
         profile: Option<&str>,
@@ -2101,7 +2116,7 @@ impl Fixture {
             degraded_to_bare: false,
         };
         request.identity.params = rimz::agents::LaunchParams {
-            team: Some("forge".to_owned()),
+            team: Some(team.to_owned()),
             role: role.map(ToOwned::to_owned),
             profile: profile.map(ToOwned::to_owned),
             lane: Some(crate::common::wait::stamped_lane(
@@ -4607,50 +4622,23 @@ fn a_resumed_member_is_owed_its_stage_the_leaders_continue_or_nothing() {
 #[test]
 fn a_roleless_teams_named_leader_takes_the_resume_continue() {
     let mut woken = Vec::new();
-    for (name, profile, ordinal) in [("lead", "mate", 1), ("other", "hand", 0)] {
+    // Built-in `peer` is the roleless team (`layout = "claude,codex"`, `leader = "claude"` at
+    // ordinal 0; `codex` at ordinal 1); Markdown team definitions always require declared roles.
+    for (name, kind, ordinal) in [("lead", "claude", 0), ("other", "codex", 1)] {
         let fixture = Fixture::new();
-        // A team definition file always lists roles; only project config declares a roleless one,
-        // whose profiles run on a harness base with a tools list.
-        crate::common::write_definition(
-            &fixture.env,
-            "agents",
-            "claude",
-            "description: Claude base\ntools: []",
-            "Follow instructions.",
-        );
-        std::fs::remove_file(crate::common::write_definition(
-            &fixture.env,
-            "teams",
-            "forge",
-            CONFIG,
-            "Complete the work.",
-        ))
-        .unwrap();
-        fixture.env.write_config(
-            &fixture.env.project_root,
-            "[profiles.hand]\ndescription = 'Hand'\nharness = 'claude'\n\
-             [profiles.mate]\ndescription = 'Mate'\nharness = 'claude'\n\
-             [agents.teams.forge]\nlayout = 'hand,mate'\nleader = 'mate'\n",
-        );
-        success(
-            fixture
-                .env
-                .rimz()
-                .args(["trust", "grant"])
-                .output()
-                .unwrap(),
-        );
+        fixture.env.install_agent_hooks("codex");
+        crate::common::trust_codex_hooks(&fixture.env);
         let session = fixture.ended_seat(
-            "claude",
+            "peer",
+            kind,
             name,
             None,
-            Some(profile),
+            None,
             Some(ordinal),
             "feature-team",
             &fixture.env.project_root,
         );
-        let _wrapper =
-            fixture.spawn_resume_seat("claude", None, Some(profile), &session, &[], false);
+        let _wrapper = fixture.spawn_resume_seat("peer", kind, None, None, &session, &[], false);
         fixture.wrapper_log_until("resume: wake settled");
         let (live, history) = fixture.env.store().list_messages_and_history().unwrap();
         woken.push(

@@ -1236,19 +1236,19 @@ fn agents_team_cwd_subdirectory_refuses_root_checkout_bindings() {
         "description: Codex base\ntools: [Read]",
         "Codex base.",
     );
-    env.write_config(
-        &env.project_root,
-        r#"
-        [profiles.coder]
-        description = "Coder"
-        harness = "codex"
-        [agents.teams.forge]
-        leader = "coder"
-        [[agents.teams.forge.roles]]
-        role = "coder"
-        profile = "coder"
-        signals = [{ signal = "ci.failed" }]
-        "#,
+    crate::common::write_repo_definition(
+        &env,
+        "agents",
+        "coder",
+        "description: Coder\nharness: codex",
+        "",
+    );
+    crate::common::write_repo_definition(
+        &env,
+        "teams",
+        "forge",
+        "leader: coder\nstages: [Build]\nroles:\n  - {role: coder, profile: coder, owns: [Build], signals: [{signal: ci.failed}]}",
+        "Build.",
     );
     loop_ok(&env, &["trust", "grant"]);
     let cwd = env.project_root.join("docs");
@@ -1448,17 +1448,20 @@ fn wildcard_team_binding_arms_at_root_and_delivers_across_worktrees() {
         "description: Claude base\ntools: [Read]",
         "Claude base.",
     );
-    env.write_config(&env.project_root, r#"
-        [profiles.coder]
-        description = "Coder"
-        harness = "claude"
-        [agents.teams.forge]
-        leader = "coder"
-        [[agents.teams.forge.roles]]
-        role = "coder"
-        profile = "coder"
-        signals = [{ signal = "pr.conflicted", match = { branch = "*" } }, { signal = "team.stage", match = { team = "*", to = "Done" } }]
-    "#);
+    crate::common::write_repo_definition(
+        &env,
+        "agents",
+        "coder",
+        "description: Coder\nharness: claude",
+        "",
+    );
+    crate::common::write_repo_definition(
+        &env,
+        "teams",
+        "forge",
+        "leader: coder\nstages: [Build]\nroles:\n  - role: coder\n    profile: coder\n    owns: [Build]\n    signals:\n      - signal: pr.conflicted\n        match: {branch: '*'}\n      - signal: team.stage\n        match: {team: '*', to: Done}",
+        "Build.",
+    );
     loop_ok(&env, &["trust", "grant"]);
     let launch = env.rimz().args(["teams", "forge"]).output().unwrap();
     let error = String::from_utf8_lossy(&launch.stderr);

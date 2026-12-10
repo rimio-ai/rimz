@@ -58,10 +58,13 @@ fn teams_show_refuses_a_failed_team_with_its_failure_detail() {
         "leader: coder\nstages: [Build]\nroles:\n  - {role: coder, profile: ghost, owns: [Build]}",
         "Complete the work.",
     );
-    fixture.env.write_config(
-        &fixture.env.project_root,
-        "[profiles.hand]\nharness = 'claude'\n\
-         [agents.teams.crew]\nroles = [{role = 'lead', profile = 'hand'}]\n",
+    crate::common::write_repo_definition(&fixture.env, "agents", "hand", "harness: claude", "");
+    crate::common::write_repo_definition(
+        &fixture.env,
+        "teams",
+        "crew",
+        "leader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: hand, owns: [Build]}",
+        "Build.",
     );
     let grant = fixture
         .env
@@ -78,7 +81,7 @@ fn teams_show_refuses_a_failed_team_with_its_failure_detail() {
     };
     for (team, cause) in [
         ("broken", "selects unknown profile 'ghost'"),
-        ("crew", "has no non-empty `description =`"),
+        ("crew", "selects failed profile 'hand'"),
     ] {
         let stop = fixture
             .env

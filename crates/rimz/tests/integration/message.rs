@@ -17312,11 +17312,11 @@ fn message_stores_tuned_smart_compact_unless_the_message_is_explicit() {
 #[test]
 fn message_stores_the_recipients_smart_compact_line() {
     let actual: Vec<_> = [
-        ("worker", None, false, None),
-        ("worker", Some("lead"), false, None),
-        ("sub-worker", None, true, None),
-        ("worker", Some("lead"), false, Some("90%")),
-        ("off", None, false, None),
+        ("~worker", None, false, None),
+        ("~forge.lead", Some("lead"), false, None),
+        ("~sub-worker", None, true, None),
+        ("~forge.lead", Some("lead"), false, Some("90%")),
+        ("~off", None, false, None),
     ]
     .map(|(profile, role, child, explicit)| {
         let env = Env::new();
@@ -17329,15 +17329,47 @@ fn message_stores_the_recipients_smart_compact_line() {
             "description: Claude base\ntools: [Read]",
             "Claude base.",
         );
-        env.write_config(
-            &env.project_root,
-            "[profiles.base]\ndescription = 'Base'\nharness = 'claude'\nsmart-compact = '200k'\n\
-             [profiles.worker]\ndescription = 'Worker'\nextends = 'base'\n\
-             [profiles.off]\ndescription = 'Off'\nextends = 'worker'\nsmart-compact = 'off'\n\
-             [subagents.profiles.sub-base]\ndescription = 'Sub base'\nharness = 'claude'\nsmart-compact = '50k'\n\
-             [subagents.profiles.sub-worker]\ndescription = 'Sub worker'\nextends = 'sub-base'\n\
-             [agents.teams.forge]\nleader = 'lead'\nroles = [{role = 'lead', profile = 'worker', \
-             smart-compact = '80%'}]",
+        crate::common::write_repo_definition(
+            &env,
+            "agents",
+            "base",
+            "description: Base\nharness: claude\nsmart-compact: 200k",
+            "",
+        );
+        crate::common::write_repo_definition(
+            &env,
+            "agents",
+            "worker",
+            "description: Worker\nextends: base",
+            "",
+        );
+        crate::common::write_repo_definition(
+            &env,
+            "agents",
+            "off",
+            "description: Off\nextends: worker\nsmart-compact: off",
+            "",
+        );
+        crate::common::write_repo_definition(
+            &env,
+            "subagents",
+            "sub-base",
+            "description: Sub base\nharness: claude\nsmart-compact: 50k",
+            "",
+        );
+        crate::common::write_repo_definition(
+            &env,
+            "subagents",
+            "sub-worker",
+            "description: Sub worker\nextends: sub-base",
+            "",
+        );
+        crate::common::write_repo_definition(
+            &env,
+            "teams",
+            "forge",
+            "leader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: worker, owns: [Build], smart-compact: 80%}",
+            "Build.",
         );
         run_success(env.rimz().args(["trust", "grant"]), "trust seat policy");
         append_lifecycle(
@@ -17368,7 +17400,7 @@ fn message_stores_the_recipients_smart_compact_line() {
         run_success(command.args(["--", "carry this line"]), "queue seat line");
         let before = env.store().list_pending_messages().unwrap();
         assert_eq!(before.len(), 1, "{before:?}");
-        env.write_config(&env.project_root, "");
+        std::fs::remove_dir_all(env.project_root.join(".rimz")).unwrap();
         let after = env.store().list_pending_messages().unwrap();
         assert_eq!(
             after[0].auto_compact, before[0].auto_compact,

@@ -6015,18 +6015,19 @@ fn explain_mcps_reads_a_profiles_own_codex_overrides_as_codex_applies_them() {
         "description: Codex base\ntools: [Read]",
         "Codex base.",
     );
-    env.write_config(
-        &env.project_root,
-        "[profiles.xlast]\ndescription = 'xlast'\nharness = 'codex'\nmcps = ['*', 'rimz:always']\n\
-         args = \"-c 'mcp_servers.rimz.omit_tools_from=[]'\"\n\
-         [profiles.xconf]\ndescription = 'xconf'\nharness = 'codex'\nmcps = ['*']\n\
-         args = \"'--config=mcp_servers.rimz.omit_tools_from=[\\\"deferred\\\"]'\"\n\
-         [profiles.xtable]\ndescription = 'xtable'\nharness = 'codex'\nmcps = ['*']\n\
-         args = \"-c 'mcp_servers={notion={enabled=false},github={command=\\\"gh\\\"}}'\"\n\
-         [profiles.xoff]\ndescription = 'xoff'\nharness = 'codex'\nmcps = ['*']\n\
-         args = \"-c mcp_servers.rimz.enabled=false\"\n\
-         [profiles.xtableoff]\ndescription = 'xtableoff'\nharness = 'codex'\nmcps = ['*']\n\
-         args = \"-c 'mcp_servers={rimz={enabled=false}}'\"\n",
+    crate::common::write_repo_definition(
+        &env,
+        "agents",
+        "xlast",
+        "description: xlast\nharness: codex\nmcps: ['*', 'rimz:always']",
+        "",
+    );
+    crate::common::write_repo_definition(
+        &env,
+        "agents",
+        "xplain",
+        "description: xplain\nharness: codex\nmcps: ['*']",
+        "",
     );
     let granted = env.rimz().args(["trust", "grant"]).output().unwrap();
     assert!(
@@ -6034,7 +6035,7 @@ fn explain_mcps_reads_a_profiles_own_codex_overrides_as_codex_applies_them() {
         "{}",
         String::from_utf8_lossy(&granted.stderr)
     );
-    let explain = |profile: &str| {
+    let explain = |profile: &str, passthrough: &[&str]| {
         let bin = crate::common::write_failing_agent_shim(&env, "codex", 0);
         let shell = crate::common::write_fake_login_shell(&env, "mcps-overrides-sh", &[]);
         let path = format!(
@@ -6044,7 +6045,8 @@ fn explain_mcps_reads_a_profiles_own_codex_overrides_as_codex_applies_them() {
         );
         let output = env
             .rimz()
-            .args(["agents", "explain", profile, "--mcps"])
+            .args(["agents", "explain", profile, "--mcps", "--"])
+            .args(passthrough)
             .env("SHELL", shell)
             .env("PATH", path)
             .output()
@@ -6057,7 +6059,7 @@ fn explain_mcps_reads_a_profiles_own_codex_overrides_as_codex_applies_them() {
         String::from_utf8(output.stdout).unwrap()
     };
 
-    let out = explain("xlast");
+    let out = explain("xlast", &["-c", "mcp_servers.rimz.omit_tools_from=[]"]);
     let user = out
         .find("mcp_servers.rimz.omit_tools_from=[]")
         .unwrap_or_else(|| panic!("{out}"));
@@ -6068,21 +6070,36 @@ fn explain_mcps_reads_a_profiles_own_codex_overrides_as_codex_applies_them() {
     assert_eq!(tool_load(&out, "lsp"), "always", "{out}");
     assert_eq!(tool_load(&out, "guide"), "always", "{out}");
 
-    let out = explain("xconf");
+    let out = explain(
+        "xplain",
+        &[r#"--config=mcp_servers.rimz.omit_tools_from=["deferred"]"#],
+    );
     assert_eq!(tool_load(&out, "lsp"), "always", "{out}");
     assert!(
         out.contains(r#"--config mcp_servers.rimz.omit_tools_from=["deferred"]"#),
         "{out}"
     );
 
-    let out = explain("xtable");
+    let out = explain(
+        "xplain",
+        &[
+            "-c",
+            r#"mcp_servers={notion={enabled=false},github={command="gh"}}"#,
+        ],
+    );
     assert!(out.contains("switched off: notion\n"), "{out}");
 
-    for (profile, switch) in [
-        ("xoff", "-c mcp_servers.rimz.enabled=false"),
-        ("xtableoff", "-c mcp_servers={rimz={enabled=false}}"),
+    for (passthrough, switch) in [
+        (
+            &["-c", "mcp_servers.rimz.enabled=false"][..],
+            "-c mcp_servers.rimz.enabled=false",
+        ),
+        (
+            &["-c", "mcp_servers={rimz={enabled=false}}"][..],
+            "-c mcp_servers={rimz={enabled=false}}",
+        ),
     ] {
-        let out = explain(profile);
+        let out = explain("xplain", passthrough);
         assert!(
             out.contains(&format!("rimz:         off: {switch}\n")),
             "{out}"
@@ -6096,7 +6113,8 @@ fn explain_mcps_reads_a_profiles_own_codex_overrides_as_codex_applies_them() {
         assert!(!out.contains("Hidden skills"), "{out}");
         let json = env
             .rimz()
-            .args(["agents", "explain", profile, "--json"])
+            .args(["agents", "explain", "xplain", "--json", "--"])
+            .args(passthrough)
             .env(
                 "SHELL",
                 crate::common::write_fake_login_shell(&env, "mcps-overrides-json-sh", &[]),
@@ -6116,7 +6134,7 @@ fn explain_mcps_reads_a_profiles_own_codex_overrides_as_codex_applies_them() {
         assert_eq!(
             report["skills"]["hidden"],
             serde_json::json!([]),
-            "{profile}"
+            "{switch}"
         );
     }
 }

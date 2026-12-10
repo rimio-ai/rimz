@@ -237,7 +237,7 @@ fn loop_add_resolves_a_bare_role_in_its_team_lane() {
     );
     assert!(
         error.contains(
-            "loop task `sub-team`: --agent `forge`: --subagent-profile takes one profile name defined under [subagents.profiles], and `forge` is a team\n"
+            "loop task `sub-team`: --agent `forge`: --subagent-profile takes one profile name defined in subagents/, and `forge` is a team\n"
         ),
         "{error}"
     );
@@ -404,10 +404,8 @@ fn loop_add_refuses_what_a_launch_task_cannot_carry() {
     assert!(!loop_config_path(&env).exists(), "nothing was written");
 }
 
-/// A machine team whose seat allows a subagent that fails to load in the trusted project is
-/// refused at add with the seat's refusal, as a project team is; a healthy machine team adds.
 #[test]
-fn loop_add_refuses_a_machine_team_whose_seat_allows_a_failed_project_subagent() {
+fn loop_add_isolates_a_machine_team_from_a_failed_repo_subagent_and_refuses_a_repo_team() {
     let env = live_room();
     kinds_fixture(&env);
     for (namespace, name, fields, body) in [
@@ -432,25 +430,42 @@ fn loop_add_refuses_a_machine_team_whose_seat_allows_a_failed_project_subagent()
     ] {
         crate::common::write_definition(&env, namespace, name, fields, body);
     }
-    env.write_config(
-        &env.project_root,
-        "[subagents.profiles.kid]\nharness = 'claude'\n",
+    let repo_kid =
+        crate::common::write_repo_definition(&env, "subagents", "kid", "harness: claude", "");
+    let repo_crew = crate::common::write_repo_definition(
+        &env,
+        "teams",
+        "repocrew",
+        "leader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: worker, owns: [Build], subagents: [kid]}",
+        "Build.",
     );
     loop_ok(&env, &["trust", "grant"]);
     let (_, error) = loop_fail(
         &env,
-        &["loop", "add", "t", "--cron", "0 * * * *", "--team", "crew"],
+        &[
+            "loop",
+            "add",
+            "t",
+            "--cron",
+            "0 * * * *",
+            "--team",
+            "repocrew",
+        ],
     );
-    assert_eq!(
-        error,
-        format!(
-            "error: loop task `t`: --team `crew`: {}: allows subagent 'kid', which failed to load\n  \
-             caused by: {}: [subagents.profiles.kid]: has no non-empty `description =`\n",
-            env.agents_home().join("teams/crew.md").display(),
-            env.project_root.join(".rimz/config.toml").display(),
-        )
+    assert!(
+        error.starts_with(&format!(
+            "error: loop task `t`: --team `repocrew`: {}: allows subagent 'kid', which failed to load\n  \
+             caused by: {}: ",
+            repo_crew.display(),
+            repo_kid.display(),
+        )) && error.contains("description"),
+        "{error}"
     );
     assert!(!loop_config_path(&env).exists(), "nothing was written");
+    loop_ok(
+        &env,
+        &["loop", "add", "h", "--cron", "0 * * * *", "--team", "crew"],
+    );
     loop_ok(
         &env,
         &["loop", "add", "f", "--cron", "0 * * * *", "--team", "forge"],
@@ -472,9 +487,12 @@ fn loop_add_refuses_a_machine_team_whose_layout_cell_does_not_resolve() {
         "leader: lead\nstages: [Build]\nlayout: \"lead,proj\"\nroles:\n  - {role: lead, profile: worker, owns: [Build]}",
         "Build.",
     );
-    env.write_config(
-        &env.project_root,
-        "[profiles.proj]\ndescription = 'Proj'\nharness = 'codex'\n",
+    crate::common::write_repo_definition(
+        &env,
+        "agents",
+        "proj",
+        "description: Proj\nharness: codex",
+        "",
     );
     loop_ok(&env, &["trust", "grant"]);
     let (_, error) = loop_fail(
