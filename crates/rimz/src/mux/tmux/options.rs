@@ -175,7 +175,36 @@ fn tmux_bool(value: bool) -> String {
     if value { "on" } else { "off" }.to_owned()
 }
 
-pub(super) fn tmux_server_options(config: &TmuxConfig) -> Vec<(&'static str, String)> {
+pub(super) fn room_option_commands(
+    session: &str,
+    config: &TmuxConfig,
+    terminal_features: &[(u32, String)],
+) -> Vec<Vec<String>> {
+    let mut commands: Vec<Vec<String>> = Vec::new();
+    for (key, value) in tmux_server_options(config) {
+        commands.push(vec![
+            "set-option".to_owned(),
+            "-s".to_owned(),
+            key.to_owned(),
+            value,
+        ]);
+    }
+    commands.extend(tmux_terminal_features_commands(config, terminal_features));
+    for (key, value) in tmux_session_options(config) {
+        commands.push(vec![
+            "set-option".to_owned(),
+            "-t".to_owned(),
+            session.to_owned(),
+            key.to_owned(),
+            value,
+        ]);
+    }
+    commands.extend(tmux_extended_key_bindings(config));
+    commands.extend(stack_hook_commands());
+    commands
+}
+
+fn tmux_server_options(config: &TmuxConfig) -> Vec<(&'static str, String)> {
     let mut opts = vec![
         ("focus-events", tmux_bool(config.focus_events)),
         ("set-clipboard", config.set_clipboard.as_str().to_owned()),
@@ -198,7 +227,7 @@ pub(super) fn tmux_server_options(config: &TmuxConfig) -> Vec<(&'static str, Str
 
 /// Idempotent `terminal-features` writes plus repair commands for entries
 /// leaked by RimZ's former append path.
-pub(super) fn tmux_terminal_features_commands(
+fn tmux_terminal_features_commands(
     config: &TmuxConfig,
     current: &[(u32, String)],
 ) -> Vec<Vec<String>> {
@@ -247,7 +276,7 @@ pub(super) fn tmux_terminal_features_commands(
     commands
 }
 
-pub(super) fn tmux_extended_key_bindings(config: &TmuxConfig) -> Vec<Vec<String>> {
+fn tmux_extended_key_bindings(config: &TmuxConfig) -> Vec<Vec<String>> {
     if !config.extended_keys {
         return Vec::new();
     }
@@ -282,7 +311,7 @@ pub(super) fn tmux_extended_key_bindings(config: &TmuxConfig) -> Vec<Vec<String>
     bindings
 }
 
-pub(super) fn tmux_session_options(config: &TmuxConfig) -> Vec<(&'static str, String)> {
+fn tmux_session_options(config: &TmuxConfig) -> Vec<(&'static str, String)> {
     let mut opts = vec![("mouse", tmux_bool(config.mouse))];
     if config.history_limit <= TmuxConfig::INT_MAX {
         opts.push(("history-limit", config.history_limit.to_string()));
