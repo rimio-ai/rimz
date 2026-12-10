@@ -49,6 +49,13 @@ struct ScriptOutput {
     stderr: String,
 }
 
+fn output_error(reason: impl std::fmt::Display) -> MuxErr {
+    MuxErr::Output {
+        program: "tmux".to_owned(),
+        reason: reason.to_string(),
+    }
+}
+
 fn quote_word(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\\''"))
 }
@@ -478,20 +485,16 @@ impl TmuxBackend {
         let Some(parent) = self.socket.parent() else {
             return Ok(());
         };
-        crate::disk::paths::ensure_private_runtime_dir(parent).map_err(|err| MuxErr::Output {
-            program: "tmux".to_owned(),
-            reason: format!(
+        crate::disk::paths::ensure_private_runtime_dir(parent).map_err(|err| {
+            output_error(format!(
                 "cannot prepare the RimZ tmux socket directory {}: {err}",
                 parent.display()
-            ),
+            ))
         })?;
         // tmux previously opted out of an AF_UNIX budget check because its own
         // socket directory is short and RimZ did not choose the path. RimZ owns
         // this path now, so a long runtime root can overflow the limit.
-        crate::sock::validate_socket_path(&self.socket).map_err(|err| MuxErr::Output {
-            program: "tmux".to_owned(),
-            reason: err.to_string(),
-        })?;
+        crate::sock::validate_socket_path(&self.socket).map_err(output_error)?;
         Ok(())
     }
 
@@ -575,10 +578,7 @@ impl TmuxBackend {
             for command in commands {
                 for (word_index, word) in command.iter().enumerate() {
                     if word.contains(['\n', '\r']) {
-                        return Err(MuxErr::Output {
-                            program: "tmux".into(),
-                            reason: "script word contains a line break".into(),
-                        });
+                        return Err(output_error("script word contains a line break"));
                     }
                     if word_index > 0 {
                         script.push(' ');
@@ -729,10 +729,7 @@ impl TmuxBackend {
             .iter()
             .any(|fields| fields.len() != window_keys.len() + 2 || !fields[0].starts_with('@'))
         {
-            return Err(MuxErr::Output {
-                program: "tmux".into(),
-                reason: "invalid window options listing".into(),
-            });
+            return Err(output_error("invalid window options listing"));
         }
         let read_script: Vec<_> = windows
             .iter()
@@ -807,10 +804,7 @@ impl TmuxBackend {
                     && applied == 0
                     && !output.lines.iter().any(|line| line.completed) =>
             {
-                Err(MuxErr::Output {
-                    program: "tmux".into(),
-                    reason: format!("{}{}", read.stderr, output.stderr),
-                })
+                Err(output_error(format!("{}{}", read.stderr, output.stderr)))
             }
             Err(err) if applied == 0 => Err(err),
             _ => Ok(()),

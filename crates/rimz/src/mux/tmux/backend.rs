@@ -5,7 +5,6 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::super::mount_proof::{MountProof, prove_sidebar_mount, sidebar_build_identity};
-use super::TmuxBackend;
 use super::layout::{Layout, Refusal};
 use super::options::{
     after_new_window_hook_set_cmd, birth_shell_cleanup_hook_set_cmd, birth_split_commands,
@@ -14,6 +13,7 @@ use super::options::{
 };
 use super::parse::{parse_client_view, parse_floating_pane_ids, parse_pane_line};
 use super::window::{SplitAxis, TmuxPaneGeometry};
+use super::{TmuxBackend, output_error};
 use crate::ids::{MuxName, PaneId, WorkspaceId};
 use crate::mux::LayoutPanes;
 use crate::mux::popup::PopupSize;
@@ -42,16 +42,9 @@ struct StackLayoutRead {
 impl StackLayoutRead {
     fn layout(&self) -> Result<Layout> {
         if self.has_floating {
-            return Err(stack_layout_error(Refusal::Floating));
+            return Err(output_error(Refusal::Floating));
         }
-        Layout::parse(&self.raw).ok_or_else(|| stack_layout_error("window layout does not parse"))
-    }
-}
-
-fn stack_layout_error(reason: impl ToString) -> MuxErr {
-    MuxErr::Output {
-        program: "tmux".into(),
-        reason: reason.to_string(),
+        Layout::parse(&self.raw).ok_or_else(|| output_error("window layout does not parse"))
     }
 }
 
@@ -154,10 +147,7 @@ impl TmuxBackend {
         for line in listing.lines() {
             let fields = line.splitn(5, ',').collect::<Vec<_>>();
             let [pane, exited, command, title, spawn] = fields.as_slice() else {
-                return Err(MuxErr::Output {
-                    program: "tmux".to_owned(),
-                    reason: "invalid daemon pane listing".to_owned(),
-                });
+                return Err(output_error("invalid daemon pane listing"));
             };
             if *exited == "1" {
                 dead.push(*pane);
@@ -253,7 +243,7 @@ impl TmuxBackend {
                         match read.layout().and_then(|layout| {
                             layout
                                 .check_stack(&read.order, &members, read.open.as_deref(), direction)
-                                .map_err(stack_layout_error)
+                                .map_err(output_error)
                         }) {
                             Ok(()) => beside = Some((read, direction)),
                             Err(err) => warn_stack_join(target, &err),
@@ -353,10 +343,9 @@ impl TmuxBackend {
         let output = spec.run().map_err(CompanionAppendErr::Spawn)?;
         let pane_id = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         if pane_id.is_empty() {
-            return Err(CompanionAppendErr::Spawn(MuxErr::Output {
-                program: "tmux".to_owned(),
-                reason: "split-window did not print a pane id".to_owned(),
-            }));
+            return Err(CompanionAppendErr::Spawn(output_error(
+                "split-window did not print a pane id",
+            )));
         }
         let pane = PaneId::from_parts(MuxName::Tmux, &pane_id);
         if opts.close_on_exit
@@ -587,10 +576,7 @@ impl MuxBackend for TmuxBackend {
             .output()?;
         let refusal = String::from_utf8_lossy(&output.stderr);
         if !output.status.success() && !refusal.trim().is_empty() {
-            return Err(MuxErr::Output {
-                program: "tmux".to_owned(),
-                reason: refusal.trim().to_owned(),
-            });
+            return Err(output_error(refusal.trim()));
         }
         if !output.status.success() {
             tracing::debug!(status = %output.status, "palette popup job exited unsuccessfully");
@@ -663,10 +649,9 @@ impl MuxBackend for TmuxBackend {
         let rows = fields.next().and_then(|value| value.parse::<u16>().ok());
         let cols = fields.next().and_then(|value| value.parse::<u16>().ok());
         let (Some(rows), Some(cols), None) = (rows, cols, fields.next()) else {
-            return Err(MuxErr::Output {
-                program: "tmux".to_owned(),
-                reason: format!("invalid pane content geometry: {text:?}"),
-            });
+            return Err(output_error(format!(
+                "invalid pane content geometry: {text:?}"
+            )));
         };
         Ok(Some(crate::mux::PaneContentSize { rows, cols }))
     }
@@ -926,10 +911,8 @@ impl MuxBackend for TmuxBackend {
     }
 
     fn record_sidebar_width_default(&self, session: &str, cols: u16) -> Result<()> {
-        let cols = std::num::NonZeroU16::new(cols).ok_or_else(|| MuxErr::Output {
-            program: "tmux".to_owned(),
-            reason: "sidebar width must be greater than zero".to_owned(),
-        })?;
+        let cols = std::num::NonZeroU16::new(cols)
+            .ok_or_else(|| output_error("sidebar width must be greater than zero"))?;
         self.cmd()
             .args(sidebar_width_option_set_cmd(session, cols))
             .run()
@@ -1308,10 +1291,7 @@ impl MuxBackend for TmuxBackend {
         // left, so the window is born `sidebar | pane_0 | pane_1 | ...`.
         // The window pin covers every pane in the view, including later splits.
         let Some((first_pane, rest_panes)) = opts.view.panes.split_first() else {
-            return Err(MuxErr::Output {
-                program: "tmux".to_owned(),
-                reason: "background view has no panes".to_owned(),
-            });
+            return Err(output_error("background view has no panes"));
         };
         // Anchor non-leading views (`rimzd`) after the session's last window so
         // `new-window -a` appends at `max_index + 1` even when index 0 is free
@@ -1637,7 +1617,7 @@ impl TmuxBackend {
         let mut lines = output.lines();
         let raw = lines
             .next()
-            .ok_or_else(|| stack_layout_error("window layout is missing"))?
+            .ok_or_else(|| output_error("window layout is missing"))?
             .to_owned();
         let mut order = Vec::new();
         let mut members = Vec::new();
@@ -1646,14 +1626,14 @@ impl TmuxBackend {
         for line in lines {
             let fields = line.split('|').collect::<Vec<_>>();
             let [id, floating, mark, expanded] = fields.as_slice() else {
-                return Err(stack_layout_error("invalid pane-list snapshot"));
+                return Err(output_error("invalid pane-list snapshot"));
             };
             has_floating |= !floating.is_empty() && *floating != "0";
             order.push((*id).to_owned());
             if *mark == stack {
                 members.push((*id).to_owned());
                 if *expanded == "1" && open.replace((*id).to_owned()).is_some() {
-                    return Err(stack_layout_error("stack has multiple open members"));
+                    return Err(output_error("stack has multiple open members"));
                 }
             }
         }
@@ -1676,9 +1656,7 @@ impl TmuxBackend {
     ) -> Result<()> {
         let after = self.read_stack_layout(target, stack)?;
         if after.members != before.members {
-            return Err(stack_layout_error(
-                "stack membership changed during the split",
-            ));
+            return Err(output_error("stack membership changed during the split"));
         }
         let after_layout = after.layout()?;
         after_layout
@@ -1689,11 +1667,11 @@ impl TmuxBackend {
                 newcomer,
                 direction == SplitDirection::Left,
             )
-            .map_err(stack_layout_error)?;
+            .map_err(output_error)?;
         let before_layout = before.layout()?;
         after_layout
             .check_split_geometry(&before_layout, target, newcomer)
-            .map_err(stack_layout_error)?;
+            .map_err(output_error)?;
         let layout = before_layout
             .beside_stack(
                 &before.order,
@@ -1702,7 +1680,7 @@ impl TmuxBackend {
                 newcomer,
                 direction,
             )
-            .map_err(stack_layout_error)?
+            .map_err(output_error)?
             .legacy();
         let applied = "rimz-stack-layout-applied";
         let guard = "@rimz_stack_layout_guard";
@@ -1750,7 +1728,7 @@ impl TmuxBackend {
             .lines()
             .any(|line| line == applied)
         {
-            return Err(stack_layout_error(
+            return Err(output_error(
                 "window layout changed before the guarded apply",
             ));
         }

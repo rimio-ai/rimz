@@ -2,10 +2,11 @@
 
 use crate::ids::{MuxClientId, MuxName, PaneId};
 use crate::mux::tab_name::{TabOwnerRecord, ViewNaming};
-use crate::mux::{ClientPresence, ClientView, MuxErr, Result};
+use crate::mux::{ClientPresence, ClientView, Result};
 use crate::pane::{ClientPaneView, PaneRef, RoomMode, SIDEBAR_CHROME_TITLE};
 
 use super::options::spawn_command_is_sidebar_serve;
+use super::output_error;
 
 /// Parse one comma-separated `list-panes -F` row into a pane and its view naming. Returns
 /// `None` for a row missing the three load-bearing leading columns (session,
@@ -202,10 +203,9 @@ pub(super) fn parse_new_window_ids(stdout: &[u8]) -> Result<(String, String)> {
     let window = cols.next().unwrap_or_default().trim();
     let pane = cols.next().unwrap_or_default().trim();
     if window.is_empty() || pane.is_empty() {
-        return Err(MuxErr::Output {
-            program: "tmux".to_owned(),
-            reason: format!("new-window did not print window and pane ids: {raw:?}"),
-        });
+        return Err(output_error(format!(
+            "new-window did not print window and pane ids: {raw:?}"
+        )));
     }
     Ok((window.to_owned(), pane.to_owned()))
 }

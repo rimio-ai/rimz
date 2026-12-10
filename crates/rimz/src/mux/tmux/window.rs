@@ -18,7 +18,7 @@ use super::options::{
 };
 use super::parse::parse_new_window_ids;
 use super::status::swap_window_commands;
-use super::{TmuxBackend, join_commands};
+use super::{TmuxBackend, join_commands, output_error};
 
 /// Window options that carry a compare-and-set rename's two names into one
 /// tmux command list; see [`TmuxBackend::window_name_guarded_command`].
@@ -745,10 +745,9 @@ impl TmuxBackend {
         {
             return Ok(window_id.to_owned());
         }
-        Err(MuxErr::Output {
-            program: "tmux".to_owned(),
-            reason: format!("pane `{pane}` did not resolve to a window in session `{session}`"),
-        })
+        Err(output_error(format!(
+            "pane `{pane}` did not resolve to a window in session `{session}`"
+        )))
     }
 
     /// Close a single pane by id (`kill-pane -t %N`), terminating its process.
@@ -818,10 +817,9 @@ impl TmuxBackend {
             .run()?;
         let raw = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         if !raw.starts_with('%') {
-            return Err(MuxErr::Output {
-                program: "tmux".to_owned(),
-                reason: format!("split-window returned invalid sidebar pane id `{raw}`"),
-            });
+            return Err(output_error(format!(
+                "split-window returned invalid sidebar pane id `{raw}`"
+            )));
         }
         Ok(PaneId::from_parts(MuxName::Tmux, raw))
     }
@@ -1396,12 +1394,11 @@ impl TmuxBackend {
             .args(["display-message", "-p", "-t", pane, axis.extent_format()])
             .run()?;
         let raw = String::from_utf8_lossy(&output.stdout);
-        raw.trim().parse().map_err(|_| MuxErr::Output {
-            program: "tmux".to_owned(),
-            reason: format!(
+        raw.trim().parse().map_err(|_| {
+            output_error(format!(
                 "display-message returned an invalid pane extent `{}`",
                 raw.trim()
-            ),
+            ))
         })
     }
 
@@ -1462,10 +1459,7 @@ impl TmuxBackend {
         let output = self.cmd().args(args).args(argv.iter().cloned()).run()?;
         let pane_id = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         if pane_id.is_empty() {
-            return Err(MuxErr::Output {
-                program: "tmux".to_owned(),
-                reason: empty_reason.to_owned(),
-            });
+            return Err(output_error(empty_reason));
         }
         Ok(pane_id)
     }
@@ -1538,10 +1532,7 @@ struct WindowGeometry {
 }
 
 fn geometry_error() -> MuxErr {
-    MuxErr::Output {
-        program: "tmux".to_owned(),
-        reason: "invalid hidden-window geometry".to_owned(),
-    }
+    output_error("invalid hidden-window geometry")
 }
 
 struct DetachedGeometry<'a> {
