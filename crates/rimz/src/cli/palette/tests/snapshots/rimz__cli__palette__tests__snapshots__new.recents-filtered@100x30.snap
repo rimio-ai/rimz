@@ -5,24 +5,24 @@ expression: buffer_text(&buffer)
   Agents  [+ New]  > Commands                                                             rimz-7552
  + neon█                                                                                          9
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
- RECENT                                                2  │ brainstormer · claude
-▶  brainstormer · neon · high      antigravity   ×9   2h  │ Talks a fuzzy problem, hunch, or
-   coder-slim · neon · xhigh       antigravity   ×4   3d  │ direction through with the user,
- PROFILES                                              7  │ arguing its own view, until they can
-   neon            antigravity · neon · high              │ say what they want and what to do next.
-   coder-slim      antigravity · neon · xhigh             │ For a question not yet a defined…
-   conductor       antigravity · neon · high              │ ───────────────────────────────────────
-   perf            antigravity · neon · xhigh             │   model   neon  → antigravity    ← opus
-   prompter        antigravity · neon · high              │   effort  high
-   sprint          antigravity · neon · medium            │   where   main  current checkout
-   ui              antigravity · neon · high              │   open    new tab
-                                                          │   mode    profile default
-                                                          │   fast    not on antigravity
-                                                          │   name    generated
-                                                          │   prompt  none
-                                                          │ ───────────────────────────────────────
-                                                          │ 9 launches · 6 palette, 3 shell
-                                                          │ last 2h ago
+ PROFILES                                              1  │ neon · antigravity
+▶  neon            antigravity · neon · high              │ Antigravity Neon profile.
+ RECENT                                                2  │ ───────────────────────────────────────
+   brainstormer · neon · high      antigravity   ×9   2h  │   model   neon
+   coder-slim · neon · xhigh       antigravity   ×4   3d  │   effort  high
+ PROFILES                                              6  │   where   main  current checkout
+   coder-slim      antigravity · neon · xhigh             │   open    new tab
+   conductor       antigravity · neon · high              │   mode    profile default
+   perf            antigravity · neon · xhigh             │   fast    not on antigravity
+   prompter        antigravity · neon · high              │   name    generated
+   sprint          antigravity · neon · medium            │   prompt  none
+   ui              antigravity · neon · high              │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
                                                           │
                                                           │
                                                           │
@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents launch brainstormer --model neon  ⏎ launch  ⇥ options  ⇧⇥ prompt  ^s pin  esc for j/k
+ $ rimz agents launch neon                      ⏎ launch  ⇥ options  ⇧⇥ prompt  ^s pin  esc for j/k

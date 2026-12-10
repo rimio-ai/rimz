@@ -3291,8 +3291,8 @@ fn new_query_filters_only_first_bare_word_ranks_exact_profile_and_selects_first_
     state.set_query("+coder".to_owned());
     let entries = state.entries();
     assert_eq!(entries[0].label, "coder · fable · high");
-    assert_eq!(entries[1].label, "coder-slim · neon · high");
-    assert_eq!(entries[2].label, "coder");
+    assert_eq!(entries[1].label, "coder");
+    assert_eq!(entries[2].label, "coder-slim · neon · high");
     assert_eq!(entries[3].label, "coder-slim");
 
     // Only the first bare word filters; typing selects row 0 (the matching recent).
