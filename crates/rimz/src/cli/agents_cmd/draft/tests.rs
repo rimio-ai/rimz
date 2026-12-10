@@ -1,10 +1,15 @@
 use super::*;
+use std::path::{Path, PathBuf};
+
 use proptest::prelude::*;
+use rimz::agents::{PermissionMode, Runtime, resolve_harness};
 use rimz::config::MachineConfig;
 use rimz::config::effective::LaunchAgents;
+use rimz::config::tiers::ModelTier;
 use rimz::harness::plan::LaunchFinalizeWarning;
 use rimz::harness::spec::TuningSource;
 use rimz::ids::AgentKind;
+use rimz::launcher::placement::Placement;
 use rimz::{RuntimePaths, StatePaths, WorkspaceId};
 
 #[track_caller]
@@ -843,4 +848,1540 @@ fn modeled_arg_ids_exist_on_real_launch_command() {
         missing.is_empty(),
         "MODELED_ARG_IDS contains ids absent from `rimz agents launch`: {missing:?}"
     );
+    let unmapped: Vec<&str> = MODELED_ARG_IDS
+        .iter()
+        .copied()
+        .filter(|id| !matches!(*id, "spec" | "passthrough") && Slot::from_arg_id(id).is_none())
+        .collect();
+    assert!(
+        unmapped.is_empty(),
+        "MODELED_ARG_IDS contains slot ids unmapped by Slot::from_arg_id: {unmapped:?}"
+    );
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum OwnedPlace {
+    Worktree { name: String, from_trunk: bool },
+    Cwd(PathBuf),
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct OwnedSlots {
+    spec: String,
+    model: Option<String>,
+    tier: Option<ModelTier>,
+    harness: Option<Runtime>,
+    effort: Option<String>,
+    fast: Option<bool>,
+    mode: Option<PermissionMode>,
+    place: Option<OwnedPlace>,
+    placement: Option<Placement>,
+    bg: bool,
+    name: Option<String>,
+    prompt: Option<String>,
+    extras: Vec<String>,
+}
+
+impl OwnedSlots {
+    fn from_borrowed(slots: DraftSlots<'_>) -> Self {
+        Self {
+            spec: slots.spec.to_owned(),
+            model: slots.model.map(str::to_owned),
+            tier: slots.tier,
+            harness: slots.harness,
+            effort: slots.effort.map(str::to_owned),
+            fast: slots.fast,
+            mode: slots.mode,
+            place: slots.place.map(|place| match place {
+                DraftPlace::Worktree { name, from_trunk } => OwnedPlace::Worktree {
+                    name: name.to_owned(),
+                    from_trunk,
+                },
+                DraftPlace::Cwd(path) => OwnedPlace::Cwd(path.to_path_buf()),
+            }),
+            placement: slots.placement,
+            bg: slots.bg,
+            name: slots.name.map(str::to_owned),
+            prompt: slots.prompt.map(str::to_owned),
+            extras: slots.extras.to_vec(),
+        }
+    }
+
+    fn brainstormer() -> Self {
+        Self {
+            spec: "brainstormer".to_owned(),
+            ..Self::default()
+        }
+    }
+}
+
+#[test]
+fn slots_read_back_every_canonical_rendering_input() {
+    // Pending::Flag is declared as part of the public draft contract.
+    assert_eq!(
+        DraftParse::Pending(Pending::Flag("--mod".to_owned())),
+        DraftParse::Pending(Pending::Flag("--mod".to_owned()))
+    );
+
+    let claude = resolve_harness("claude").unwrap();
+    let antigravity = resolve_harness("antigravity").unwrap();
+
+    let cases: Vec<(&str, OwnedSlots)> = vec![
+        ("brainstormer", OwnedSlots::brainstormer()),
+        (
+            "brainstormer 'fix auth' --bg --new-tab -n lead --from-trunk -w palette-m \
+             --yolo --fast --effort high --harness claude --model opus \
+             --description 'check #1' --budget 5.123 -- --verbose 'two words'",
+            OwnedSlots {
+                model: Some("opus".to_owned()),
+                harness: Some(claude),
+                effort: Some("high".to_owned()),
+                fast: Some(true),
+                mode: Some(PermissionMode::Yolo),
+                place: Some(OwnedPlace::Worktree {
+                    name: "palette-m".to_owned(),
+                    from_trunk: true,
+                }),
+                placement: Some(Placement::NewTab),
+                bg: true,
+                name: Some("lead".to_owned()),
+                prompt: Some("fix auth".to_owned()),
+                extras: vec![
+                    "--description".to_owned(),
+                    "check #1".to_owned(),
+                    "--budget".to_owned(),
+                    "5.123".to_owned(),
+                ],
+                ..OwnedSlots::brainstormer()
+            },
+        ),
+        (
+            "brainstormer --bg --new-pane --cwd '/tmp/my dir' --ask --no-fast --tier senior",
+            OwnedSlots {
+                tier: Some(ModelTier::Senior),
+                fast: Some(false),
+                mode: Some(PermissionMode::Ask),
+                place: Some(OwnedPlace::Cwd(PathBuf::from("/tmp/my dir"))),
+                placement: Some(Placement::NewPane),
+                bg: true,
+                ..OwnedSlots::brainstormer()
+            },
+        ),
+        (
+            "brainstormer --auto-approve -w --from-trunk",
+            OwnedSlots {
+                mode: Some(PermissionMode::AutoApprove),
+                place: Some(OwnedPlace::Worktree {
+                    name: String::new(),
+                    from_trunk: true,
+                }),
+                ..OwnedSlots::brainstormer()
+            },
+        ),
+        (
+            "brainstormer -w",
+            OwnedSlots {
+                place: Some(OwnedPlace::Worktree {
+                    name: String::new(),
+                    from_trunk: false,
+                }),
+                ..OwnedSlots::brainstormer()
+            },
+        ),
+        (
+            "brainstormer --worktree feat --name lead",
+            OwnedSlots {
+                place: Some(OwnedPlace::Worktree {
+                    name: "feat".to_owned(),
+                    from_trunk: false,
+                }),
+                name: Some("lead".to_owned()),
+                ..OwnedSlots::brainstormer()
+            },
+        ),
+        (
+            "brainstormer --model ''",
+            OwnedSlots {
+                model: Some(String::new()),
+                ..OwnedSlots::brainstormer()
+            },
+        ),
+        (
+            "brainstormer --effort ''",
+            OwnedSlots {
+                effort: Some(String::new()),
+                ..OwnedSlots::brainstormer()
+            },
+        ),
+        (
+            "brainstormer --prompt ''",
+            OwnedSlots {
+                prompt: Some(String::new()),
+                ..OwnedSlots::brainstormer()
+            },
+        ),
+        (
+            "brainstormer --prompt '-x is broken'",
+            OwnedSlots {
+                prompt: Some("-x is broken".to_owned()),
+                ..OwnedSlots::brainstormer()
+            },
+        ),
+        (
+            "brainstormer --model=-x --effort=-y",
+            OwnedSlots {
+                model: Some("-x".to_owned()),
+                effort: Some("-y".to_owned()),
+                ..OwnedSlots::brainstormer()
+            },
+        ),
+        (
+            "brainstormer --description='-a b'",
+            OwnedSlots {
+                extras: vec!["--description=-a b".to_owned()],
+                ..OwnedSlots::brainstormer()
+            },
+        ),
+        (
+            "brainstormer --model 'opus[1m]' --prompt '#auth'",
+            OwnedSlots {
+                model: Some("opus[1m]".to_owned()),
+                prompt: Some("#auth".to_owned()),
+                ..OwnedSlots::brainstormer()
+            },
+        ),
+        (
+            "brainstormer --prompt '~home'",
+            OwnedSlots {
+                prompt: Some("~home".to_owned()),
+                ..OwnedSlots::brainstormer()
+            },
+        ),
+        (
+            "brainstormer --prompt $'line one\\nline two'",
+            OwnedSlots {
+                prompt: Some("line one\nline two".to_owned()),
+                ..OwnedSlots::brainstormer()
+            },
+        ),
+        (
+            "brainstormer --prompt $'a\\\\b\\nc\\'d'",
+            OwnedSlots {
+                prompt: Some("a\\b\nc'd".to_owned()),
+                ..OwnedSlots::brainstormer()
+            },
+        ),
+        (
+            "brainstormer --budget 5.123 --account work --existing",
+            OwnedSlots {
+                extras: vec![
+                    "--budget".to_owned(),
+                    "5.123".to_owned(),
+                    "--account".to_owned(),
+                    "work".to_owned(),
+                    "--existing".to_owned(),
+                ],
+                ..OwnedSlots::brainstormer()
+            },
+        ),
+        (
+            "brainstormer --existing --account work --budget 5.123",
+            OwnedSlots {
+                extras: vec![
+                    "--existing".to_owned(),
+                    "--account".to_owned(),
+                    "work".to_owned(),
+                    "--budget".to_owned(),
+                    "5.123".to_owned(),
+                ],
+                ..OwnedSlots::brainstormer()
+            },
+        ),
+        (
+            "brainstormer --append-system-prompt-file a.md --budget 5.123 --append-system-prompt-file b.md",
+            OwnedSlots {
+                extras: vec![
+                    "--append-system-prompt-file".to_owned(),
+                    "a.md".to_owned(),
+                    "--budget".to_owned(),
+                    "5.123".to_owned(),
+                    "--append-system-prompt-file".to_owned(),
+                    "b.md".to_owned(),
+                ],
+                ..OwnedSlots::brainstormer()
+            },
+        ),
+        (
+            "brainstormer --stay true --timeout 10m --isolation scoped --channel docs --subagent-profile",
+            OwnedSlots {
+                extras: vec![
+                    "--stay".to_owned(),
+                    "true".to_owned(),
+                    "--timeout".to_owned(),
+                    "10m".to_owned(),
+                    "--isolation".to_owned(),
+                    "scoped".to_owned(),
+                    "--channel".to_owned(),
+                    "docs".to_owned(),
+                    "--subagent-profile".to_owned(),
+                ],
+                ..OwnedSlots::brainstormer()
+            },
+        ),
+        (
+            "brainstormer --stay 15m --report=false --schema string",
+            OwnedSlots {
+                extras: vec![
+                    "--stay".to_owned(),
+                    "15m".to_owned(),
+                    "--report=false".to_owned(),
+                    "--schema".to_owned(),
+                    "string".to_owned(),
+                ],
+                ..OwnedSlots::brainstormer()
+            },
+        ),
+        (
+            "brainstormer --harness agy --model neon",
+            OwnedSlots {
+                model: Some("neon".to_owned()),
+                harness: Some(antigravity),
+                ..OwnedSlots::brainstormer()
+            },
+        ),
+        (
+            "brainstormer --worktree=-x",
+            OwnedSlots {
+                place: Some(OwnedPlace::Worktree {
+                    name: "-x".to_owned(),
+                    from_trunk: false,
+                }),
+                ..OwnedSlots::brainstormer()
+            },
+        ),
+        (
+            "brainstormer --name=-x",
+            OwnedSlots {
+                name: Some("-x".to_owned()),
+                ..OwnedSlots::brainstormer()
+            },
+        ),
+        (
+            "brainstormer --report",
+            OwnedSlots {
+                extras: vec!["--report=true".to_owned()],
+                ..OwnedSlots::brainstormer()
+            },
+        ),
+        ("brainstormer -- -- -v", OwnedSlots::brainstormer()),
+        (
+            "rimz agents launch brainstormer --model opus --prompt 'fix auth'",
+            OwnedSlots {
+                model: Some("opus".to_owned()),
+                prompt: Some("fix auth".to_owned()),
+                ..OwnedSlots::brainstormer()
+            },
+        ),
+    ];
+
+    let actual: Vec<(&str, OwnedSlots)> = cases
+        .iter()
+        .map(|(query, _)| {
+            (
+                *query,
+                OwnedSlots::from_borrowed(parse_ready(query).slots()),
+            )
+        })
+        .collect();
+    assert_eq!(actual, cases);
+}
+
+#[test]
+fn set_flag_replaces_appends_removes_and_preserves_other_bytes() {
+    let cases: &[(&str, &str, Slot, Option<&str>, &str)] = &[
+        // Append on empty, whitespace-only, spec-only, trailing space, and flagged queries.
+        (
+            "empty append",
+            "",
+            Slot::Model,
+            Some("neon"),
+            "--model neon",
+        ),
+        (
+            "whitespace-only append",
+            "  ",
+            Slot::Model,
+            Some("neon"),
+            "  --model neon",
+        ),
+        (
+            "spec-only append",
+            "brain",
+            Slot::Model,
+            Some("neon"),
+            "brain --model neon",
+        ),
+        (
+            "trailing space preserved on append",
+            "brain ",
+            Slot::Model,
+            Some("neon"),
+            "brain --model neon ",
+        ),
+        (
+            "append after flags",
+            "brain --effort high",
+            Slot::Model,
+            Some("neon"),
+            "brain --effort high --model neon",
+        ),
+        // Append before `--`; nothing after `--` is ever a slot token.
+        (
+            "append before passthrough",
+            "brain -- --verbose",
+            Slot::Model,
+            Some("neon"),
+            "brain --model neon -- --verbose",
+        ),
+        (
+            "append before leading passthrough",
+            "-- --verbose",
+            Slot::Model,
+            Some("neon"),
+            "--model neon -- --verbose",
+        ),
+        (
+            "passthrough decoy flag untouched on set",
+            "brain --effort high -- --model opus",
+            Slot::Model,
+            Some("neon"),
+            "brain --effort high --model neon -- --model opus",
+        ),
+        (
+            "passthrough decoy flag untouched on remove",
+            "brain -- --model opus",
+            Slot::Model,
+            None,
+            "brain -- --model opus",
+        ),
+        // Replace in place keeping exact spacing and outside bytes.
+        (
+            "replace middle keeps surrounding spacing",
+            "brain  --model  opus   --effort  high",
+            Slot::Model,
+            Some("neon"),
+            "brain  --model neon   --effort  high",
+        ),
+        (
+            "replace equals spelling",
+            "brain --model=opus --effort high",
+            Slot::Model,
+            Some("neon"),
+            "brain --model neon --effort high",
+        ),
+        (
+            "replace leading flag",
+            "--model opus --effort high",
+            Slot::Model,
+            Some("neon"),
+            "--model neon --effort high",
+        ),
+        // Remove (`None`) at start, middle, end, sole token, and absent.
+        (
+            "remove middle",
+            "brain --model opus --effort high",
+            Slot::Model,
+            None,
+            "brain --effort high",
+        ),
+        (
+            "remove end",
+            "brain --model opus",
+            Slot::Model,
+            None,
+            "brain",
+        ),
+        (
+            "remove start",
+            "--model opus --effort high",
+            Slot::Model,
+            None,
+            "--effort high",
+        ),
+        ("remove sole token", "--model opus", Slot::Model, None, ""),
+        (
+            "remove absent is no-op",
+            "brain  --effort  high",
+            Slot::Model,
+            None,
+            "brain  --effort  high",
+        ),
+        // Tier, Harness, Effort spellings.
+        (
+            "tier equals replace",
+            "brain --tier=junior --bg",
+            Slot::Tier,
+            Some("senior"),
+            "brain --tier senior --bg",
+        ),
+        (
+            "harness replace",
+            "brain --harness agy",
+            Slot::Harness,
+            Some("claude"),
+            "brain --harness claude",
+        ),
+        (
+            "effort equals remove",
+            "brain --effort=high --bg",
+            Slot::Effort,
+            None,
+            "brain --bg",
+        ),
+        // Fast flag slot (`--fast`, `--no-fast`).
+        (
+            "fast switch to no-fast",
+            "brain --fast --effort high",
+            Slot::Fast,
+            Some("--no-fast"),
+            "brain --no-fast --effort high",
+        ),
+        (
+            "no-fast remove",
+            "brain --no-fast",
+            Slot::Fast,
+            None,
+            "brain",
+        ),
+        // Mode flag slot (`--ask`, `--auto-approve`, `--yolo`).
+        (
+            "mode switch ask to yolo",
+            "brain --ask --bg",
+            Slot::Mode,
+            Some("--yolo"),
+            "brain --yolo --bg",
+        ),
+        (
+            "mode switch auto-approve to ask",
+            "brain --auto-approve",
+            Slot::Mode,
+            Some("--ask"),
+            "brain --ask",
+        ),
+        (
+            "mode remove yolo",
+            "brain --yolo --bg",
+            Slot::Mode,
+            None,
+            "brain --bg",
+        ),
+        // Place flag slot (`-w`, `--worktree`, `--from-trunk`, `--cwd`).
+        (
+            "place bare -w to named with from-trunk",
+            "brain -w --bg",
+            Slot::Place,
+            Some("-w palette-m --from-trunk"),
+            "brain -w palette-m --from-trunk --bg",
+        ),
+        (
+            "place -w named and from-trunk to cwd",
+            "brain -w palette-m --from-trunk --bg",
+            Slot::Place,
+            Some("--cwd '/tmp/my dir'"),
+            "brain --cwd '/tmp/my dir' --bg",
+        ),
+        (
+            "place separated from-trunk and -w replaced once",
+            "brain --from-trunk --bg -w feat",
+            Slot::Place,
+            Some("-w next --from-trunk"),
+            "brain -w next --from-trunk --bg",
+        ),
+        (
+            "place separated from-trunk and -w removed",
+            "brain --from-trunk --bg -w feat",
+            Slot::Place,
+            None,
+            "brain --bg",
+        ),
+        (
+            "place --worktree=feat to bare -w",
+            "brain --worktree=feat --bg",
+            Slot::Place,
+            Some("-w"),
+            "brain -w --bg",
+        ),
+        (
+            "place attached -wfeat remove",
+            "brain -wfeat --bg",
+            Slot::Place,
+            None,
+            "brain --bg",
+        ),
+        (
+            "place -w=feat replace",
+            "brain -w=feat --bg",
+            Slot::Place,
+            Some("--cwd /tmp"),
+            "brain --cwd /tmp --bg",
+        ),
+        (
+            "place --cwd=/tmp remove",
+            "brain --cwd=/tmp --bg",
+            Slot::Place,
+            None,
+            "brain --bg",
+        ),
+        (
+            "place bare -w before positional prompt avoids eating prompt",
+            "brain -w feat --from-trunk 'fix auth'",
+            Slot::Place,
+            Some("-w"),
+            "brain --worktree= 'fix auth'",
+        ),
+        (
+            "place bare -w guard is idempotent on --worktree=",
+            "brain --worktree= 'fix auth'",
+            Slot::Place,
+            Some("-w"),
+            "brain --worktree= 'fix auth'",
+        ),
+        (
+            "place -w consumes lone hyphen value like clap",
+            "brain -w - --bg",
+            Slot::Place,
+            Some("-w feat"),
+            "brain -w feat --bg",
+        ),
+        (
+            "place empty flag string removes slot cleanly",
+            "brain -w feat --bg",
+            Slot::Place,
+            Some(""),
+            "brain --bg",
+        ),
+        (
+            "place empty flag string on absent slot is no-op",
+            "brain",
+            Slot::Place,
+            Some("   "),
+            "brain",
+        ),
+        // Placement flag slot (`--new-tab`, `--new-pane`).
+        (
+            "placement switch new-tab to new-pane",
+            "brain --new-tab --bg",
+            Slot::Placement,
+            Some("--new-pane"),
+            "brain --new-pane --bg",
+        ),
+        (
+            "placement remove new-pane",
+            "brain --new-pane",
+            Slot::Placement,
+            None,
+            "brain",
+        ),
+        // Background flag slot (`--bg`).
+        (
+            "background append",
+            "brain --model opus",
+            Slot::Background,
+            Some("--bg"),
+            "brain --model opus --bg",
+        ),
+        (
+            "background remove",
+            "brain --bg --model opus",
+            Slot::Background,
+            None,
+            "brain --model opus",
+        ),
+        // Name value slot (`-n`, `--name`, attached, equals, quoting).
+        (
+            "name -n replace",
+            "brain -n old --bg",
+            Slot::Name,
+            Some("lead"),
+            "brain -n lead --bg",
+        ),
+        (
+            "name --name=old replace with spaces",
+            "brain --name=old --bg",
+            Slot::Name,
+            Some("my agent"),
+            "brain -n 'my agent' --bg",
+        ),
+        (
+            "name attached -nold replace with hyphen value",
+            "brain -nold --bg",
+            Slot::Name,
+            Some("-x"),
+            "brain --name=-x --bg",
+        ),
+        (
+            "name -n=old remove",
+            "brain -n=old --bg",
+            Slot::Name,
+            None,
+            "brain --bg",
+        ),
+        // Prompt value slot and the filter-word rule (`--model neon fix` vs `brain fix`).
+        (
+            "positional prompt after filter word replaced in place",
+            "brain fix --bg",
+            Slot::Prompt,
+            Some("fix auth"),
+            "brain --prompt 'fix auth' --bg",
+        ),
+        (
+            "quoted positional prompt replaced in place",
+            "brain 'fix auth' --bg",
+            Slot::Prompt,
+            Some("new task"),
+            "brain --prompt 'new task' --bg",
+        ),
+        (
+            "filter word alone is never a prompt on set",
+            "brain",
+            Slot::Prompt,
+            Some("fix auth"),
+            "brain --prompt 'fix auth'",
+        ),
+        (
+            "filter word alone is never a prompt on remove",
+            "brain",
+            Slot::Prompt,
+            None,
+            "brain",
+        ),
+        (
+            "flag-first query treats trailing bare word as positional prompt on set",
+            "--model neon fix",
+            Slot::Prompt,
+            Some("new task"),
+            "--model neon --prompt 'new task'",
+        ),
+        (
+            "flag-first query treats trailing bare word as positional prompt on remove",
+            "--model neon fix",
+            Slot::Prompt,
+            None,
+            "--model neon",
+        ),
+        (
+            "prompt flag with hyphen value consumed as prompt value",
+            "brain --prompt -x --model opus",
+            Slot::Prompt,
+            Some("hi"),
+            "brain --prompt hi --model opus",
+        ),
+        (
+            "prompt flag consumes -- as value, not passthrough separator",
+            "brain --prompt -- --model opus",
+            Slot::Model,
+            Some("neon"),
+            "brain --prompt -- --model neon",
+        ),
+        (
+            "prompt flag consumes --model as value, not Model slot",
+            "brain --prompt --model",
+            Slot::Model,
+            Some("neon"),
+            "brain --prompt --model --model neon",
+        ),
+        (
+            "prompt equals replace with leading hyphen",
+            "brain --prompt=old",
+            Slot::Prompt,
+            Some("-x is broken"),
+            "brain --prompt='-x is broken'",
+        ),
+        // Optional `rimz agents [launch]` prefix.
+        (
+            "full prefix replace model",
+            "rimz agents launch brain --model opus",
+            Slot::Model,
+            Some("neon"),
+            "rimz agents launch brain --model neon",
+        ),
+        (
+            "short prefix replace positional prompt",
+            "rimz agents brain fix",
+            Slot::Prompt,
+            Some("new"),
+            "rimz agents brain --prompt new",
+        ),
+        (
+            "full prefix flag-first positional prompt",
+            "rimz agents launch --model opus fix",
+            Slot::Prompt,
+            Some("new"),
+            "rimz agents launch --model opus --prompt new",
+        ),
+        (
+            "full prefix remove model leaves prefix intact",
+            "rimz agents launch --model opus",
+            Slot::Model,
+            None,
+            "rimz agents launch",
+        ),
+        (
+            "full prefix spec named launch is never a prompt",
+            "rimz agents launch launch",
+            Slot::Prompt,
+            None,
+            "rimz agents launch launch",
+        ),
+        // Pending queries (value pending, open quote, trailing flag prefix).
+        (
+            "pending value flag replaced in place",
+            "brain --model",
+            Slot::Model,
+            Some("neon"),
+            "brain --model neon",
+        ),
+        (
+            "pending value flag removed",
+            "brain --model",
+            Slot::Model,
+            None,
+            "brain",
+        ),
+        (
+            "pending value flag kept at tail when appending another slot",
+            "brain --model",
+            Slot::Effort,
+            Some("high"),
+            "brain --effort high --model",
+        ),
+        (
+            "pending prompt flag kept at tail so it does not swallow appended flag",
+            "brain --prompt",
+            Slot::Model,
+            Some("neon"),
+            "brain --model neon --prompt",
+        ),
+        (
+            "pending equals value flag replaced in place",
+            "brain --model=",
+            Slot::Model,
+            Some("neon"),
+            "brain --model neon",
+        ),
+        (
+            "open quote elsewhere preserved on replace",
+            "brain --model opus --prompt 'unclosed",
+            Slot::Model,
+            Some("neon"),
+            "brain --model neon --prompt 'unclosed",
+        ),
+        (
+            "open quote kept at tail when appending another slot",
+            "brain --prompt 'unclosed",
+            Slot::Model,
+            Some("neon"),
+            "brain --model neon --prompt 'unclosed",
+        ),
+        (
+            "open quote on target slot replaced cleanly",
+            "brain --model 'unclosed",
+            Slot::Model,
+            Some("neon"),
+            "brain --model neon",
+        ),
+        (
+            "strict flag prefix preserved when appending",
+            "brain --mod",
+            Slot::Model,
+            Some("neon"),
+            "brain --mod --model neon",
+        ),
+        (
+            "lone hyphen is not treated as positional prompt",
+            "brain -",
+            Slot::Prompt,
+            Some("hi"),
+            "brain - --prompt hi",
+        ),
+        // Erroring queries (unknown flag, conflicts, missing req, trailing backslash, missing
+        // val).
+        (
+            "unknown flag preserved on append",
+            "brain --modle neon",
+            Slot::Model,
+            Some("opus"),
+            "brain --modle neon --model opus",
+        ),
+        (
+            "conflicting mode flags collapsed into first position",
+            "brain --ask --effort high --yolo",
+            Slot::Mode,
+            Some("--auto-approve"),
+            "brain --auto-approve --effort high",
+        ),
+        (
+            "conflicting fast flags collapsed",
+            "brain --fast --no-fast",
+            Slot::Fast,
+            Some("--fast"),
+            "brain --fast",
+        ),
+        (
+            "lonely --from-trunk replaced with full place",
+            "brain --from-trunk",
+            Slot::Place,
+            Some("-w feat --from-trunk"),
+            "brain -w feat --from-trunk",
+        ),
+        (
+            "trailing backslash preserved on replace",
+            "brain --model opus \\",
+            Slot::Model,
+            Some("neon"),
+            "brain --model neon \\",
+        ),
+        (
+            "standalone trailing backslash preserved on append",
+            "brain \\",
+            Slot::Model,
+            Some("neon"),
+            "brain --model neon \\",
+        ),
+        (
+            "standalone trailing backslash is not mistaken for positional prompt",
+            "brain \\",
+            Slot::Prompt,
+            None,
+            "brain \\",
+        ),
+        (
+            "missing value before passthrough replaced cleanly",
+            "brain --model -- --model opus",
+            Slot::Model,
+            Some("neon"),
+            "brain --model neon -- --model opus",
+        ),
+        // Duplicates: first replaced in place, rest removed; all removed on None.
+        (
+            "duplicate model replaced at first and second removed",
+            "brain --model opus --effort high --model sonnet",
+            Slot::Model,
+            Some("neon"),
+            "brain --model neon --effort high",
+        ),
+        (
+            "duplicate model all removed",
+            "brain --model opus --effort high --model sonnet",
+            Slot::Model,
+            None,
+            "brain --effort high",
+        ),
+        (
+            "positional and flag prompt collapsed at first",
+            "brain fix --effort high --prompt hi",
+            Slot::Prompt,
+            Some("new"),
+            "brain --prompt new --effort high",
+        ),
+        (
+            "extra bare words untouched when editing another slot",
+            "brain fix the footer",
+            Slot::Model,
+            Some("neon"),
+            "brain fix the footer --model neon",
+        ),
+        (
+            "extra bare words collapsed when setting prompt",
+            "brain fix the footer",
+            Slot::Prompt,
+            Some("fix the footer"),
+            "brain --prompt 'fix the footer'",
+        ),
+        (
+            "line continuation before flag preserved on replace",
+            "brain \\\n--model opus",
+            Slot::Model,
+            Some("neon"),
+            "brain \\\n--model neon",
+        ),
+        (
+            "line continuation before flag removed cleanly without dangling backslash",
+            "brain \\\n--model opus",
+            Slot::Model,
+            None,
+            "brain",
+        ),
+        (
+            "multibyte UTF-8 outside slot preserved verbatim",
+            "brain 'café' --model opus",
+            Slot::Model,
+            Some("neon"),
+            "brain 'café' --model neon",
+        ),
+        // Quoting: brackets, leading hyphen, multiline control chars, empty value.
+        (
+            "model quoting brackets",
+            "brain",
+            Slot::Model,
+            Some("opus[1m]"),
+            "brain --model 'opus[1m]'",
+        ),
+        (
+            "model quoting leading hyphen",
+            "brain",
+            Slot::Model,
+            Some("-x"),
+            "brain --model=-x",
+        ),
+        (
+            "prompt quoting multiline and apostrophe",
+            "brain",
+            Slot::Prompt,
+            Some("it's\nmultiline"),
+            "brain --prompt $'it\\'s\\nmultiline'",
+        ),
+        (
+            "prompt quoting empty value",
+            "brain",
+            Slot::Prompt,
+            Some(""),
+            "brain --prompt ''",
+        ),
+        // Unmodelled flags taking values are not mistaken for positional prompt, while
+        // require_equals flags like `--report` do not consume the following positional prompt.
+        (
+            "unmodelled value flags skipped and prompt after --report replaced",
+            "brain --budget 5.123 --description 'check #1' --report fix",
+            Slot::Prompt,
+            Some("new"),
+            "brain --budget 5.123 --description 'check #1' --report --prompt new",
+        ),
+        (
+            "global flag value is not mistaken for positional prompt",
+            "brain --root /other",
+            Slot::Prompt,
+            None,
+            "brain --root /other",
+        ),
+    ];
+
+    let actual: Vec<(&str, String)> = cases
+        .iter()
+        .map(|(label, query, slot, value, _)| (*label, set_flag(query, *slot, *value)))
+        .collect();
+    let expected: Vec<(&str, String)> = cases
+        .iter()
+        .map(|(label, _, _, _, expected)| (*label, (*expected).to_owned()))
+        .collect();
+    assert_eq!(actual, expected);
+
+    // Pin that the `--worktree=` guard parses back as generated worktree + preserved prompt.
+    let guarded = parse_ready(&set_flag(
+        "brain -w feat --from-trunk 'fix auth'",
+        Slot::Place,
+        Some("-w"),
+    ));
+    let guarded_slots = guarded.slots();
+    assert_eq!(
+        guarded_slots.place,
+        Some(DraftPlace::Worktree {
+            name: "",
+            from_trunk: false,
+        })
+    );
+    assert_eq!(guarded_slots.prompt, Some("fix auth"));
+}
+
+#[derive(Clone, Debug)]
+struct PropChunk {
+    raw: &'static str,
+    slot: Option<Slot>,
+    is_bare_worktree: bool,
+    is_positional: bool,
+}
+
+const PROP_CHUNKS: &[PropChunk] = &[
+    PropChunk {
+        raw: "--model opus",
+        slot: Some(Slot::Model),
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "--model=sonnet",
+        slot: Some(Slot::Model),
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "--model 'opus[1m]'",
+        slot: Some(Slot::Model),
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "--tier senior",
+        slot: Some(Slot::Tier),
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "--harness claude",
+        slot: Some(Slot::Harness),
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "--effort high",
+        slot: Some(Slot::Effort),
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "--effort=low",
+        slot: Some(Slot::Effort),
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "--fast",
+        slot: Some(Slot::Fast),
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "--no-fast",
+        slot: Some(Slot::Fast),
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "--ask",
+        slot: Some(Slot::Mode),
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "--auto-approve",
+        slot: Some(Slot::Mode),
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "--yolo",
+        slot: Some(Slot::Mode),
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "-w",
+        slot: Some(Slot::Place),
+        is_bare_worktree: true,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "-w feat",
+        slot: Some(Slot::Place),
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "--worktree=alt",
+        slot: Some(Slot::Place),
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "--from-trunk",
+        slot: Some(Slot::Place),
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "--cwd '/tmp/my dir'",
+        slot: Some(Slot::Place),
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "--new-tab",
+        slot: Some(Slot::Placement),
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "--new-pane",
+        slot: Some(Slot::Placement),
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "--bg",
+        slot: Some(Slot::Background),
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "-n lead",
+        slot: Some(Slot::Name),
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "--name=scout",
+        slot: Some(Slot::Name),
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "--prompt 'fix auth'",
+        slot: Some(Slot::Prompt),
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "--prompt=-x",
+        slot: Some(Slot::Prompt),
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "'hello world'",
+        slot: Some(Slot::Prompt),
+        is_bare_worktree: false,
+        is_positional: true,
+    },
+    PropChunk {
+        raw: "--budget 5.123",
+        slot: None,
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "--existing",
+        slot: None,
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "--description 'check #1'",
+        slot: None,
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "--report",
+        slot: None,
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+    PropChunk {
+        raw: "--modle",
+        slot: None,
+        is_bare_worktree: false,
+        is_positional: false,
+    },
+];
+
+fn arb_slot_and_value() -> impl Strategy<Value = (Slot, Option<&'static str>)> {
+    prop_oneof![
+        Just((Slot::Model, None)),
+        Just((Slot::Model, Some("neon"))),
+        Just((Slot::Model, Some("opus[1m]"))),
+        Just((Slot::Model, Some("-x"))),
+        Just((Slot::Tier, None)),
+        Just((Slot::Tier, Some("senior"))),
+        Just((Slot::Harness, None)),
+        Just((Slot::Harness, Some("claude"))),
+        Just((Slot::Harness, Some("agy"))),
+        Just((Slot::Effort, None)),
+        Just((Slot::Effort, Some("high"))),
+        Just((Slot::Effort, Some("-y"))),
+        Just((Slot::Fast, None)),
+        Just((Slot::Fast, Some("--fast"))),
+        Just((Slot::Fast, Some("--no-fast"))),
+        Just((Slot::Mode, None)),
+        Just((Slot::Mode, Some("--ask"))),
+        Just((Slot::Mode, Some("--auto-approve"))),
+        Just((Slot::Mode, Some("--yolo"))),
+        Just((Slot::Place, None)),
+        Just((Slot::Place, Some("-w"))),
+        Just((Slot::Place, Some("-w palette-m --from-trunk"))),
+        Just((Slot::Place, Some("--cwd '/tmp/my dir'"))),
+        Just((Slot::Placement, None)),
+        Just((Slot::Placement, Some("--new-tab"))),
+        Just((Slot::Placement, Some("--new-pane"))),
+        Just((Slot::Background, None)),
+        Just((Slot::Background, Some("--bg"))),
+        Just((Slot::Name, None)),
+        Just((Slot::Name, Some("lead"))),
+        Just((Slot::Name, Some("my agent"))),
+        Just((Slot::Name, Some("-x"))),
+        Just((Slot::Prompt, None)),
+        Just((Slot::Prompt, Some("fix auth"))),
+        Just((Slot::Prompt, Some("-x is broken"))),
+        Just((Slot::Prompt, Some("line1\nline2"))),
+    ]
+}
+
+fn expected_set_flag_text(slot: Slot, value: &str, followed_by_value: bool) -> String {
+    match slot {
+        Slot::Model => {
+            if value.starts_with('-') {
+                quote_word(&format!("--model={value}"))
+            } else {
+                format!("--model {}", quote_word(value))
+            }
+        }
+        Slot::Tier => format!("--tier {}", quote_word(value)),
+        Slot::Harness => format!("--harness {}", quote_word(value)),
+        Slot::Effort => {
+            if value.starts_with('-') {
+                quote_word(&format!("--effort={value}"))
+            } else {
+                format!("--effort {}", quote_word(value))
+            }
+        }
+        Slot::Name => {
+            if value.starts_with('-') {
+                quote_word(&format!("--name={value}"))
+            } else {
+                format!("-n {}", quote_word(value))
+            }
+        }
+        Slot::Prompt => {
+            if value.starts_with('-') {
+                quote_word(&format!("--prompt={value}"))
+            } else {
+                format!("--prompt {}", quote_word(value))
+            }
+        }
+        Slot::Place if followed_by_value && value == "-w" => "--worktree=".to_owned(),
+        Slot::Fast | Slot::Mode | Slot::Place | Slot::Placement | Slot::Background => {
+            value.to_owned()
+        }
+    }
+}
+
+fn assert_slot_reads_back(slots: DraftSlots<'_>, slot: Slot, value: Option<&str>) {
+    match (slot, value) {
+        (Slot::Model, expected) => assert_eq!(slots.model, expected),
+        (Slot::Tier, None) => assert_eq!(slots.tier, None),
+        (Slot::Tier, Some("senior")) => assert_eq!(slots.tier, Some(ModelTier::Senior)),
+        (Slot::Harness, None) => assert_eq!(slots.harness, None),
+        (Slot::Harness, Some(raw)) => {
+            assert_eq!(slots.harness, Some(resolve_harness(raw).unwrap()))
+        }
+        (Slot::Effort, expected) => assert_eq!(slots.effort, expected),
+        (Slot::Fast, None) => assert_eq!(slots.fast, None),
+        (Slot::Fast, Some("--fast")) => assert_eq!(slots.fast, Some(true)),
+        (Slot::Fast, Some("--no-fast")) => assert_eq!(slots.fast, Some(false)),
+        (Slot::Mode, None) => assert_eq!(slots.mode, None),
+        (Slot::Mode, Some("--ask")) => assert_eq!(slots.mode, Some(PermissionMode::Ask)),
+        (Slot::Mode, Some("--auto-approve")) => {
+            assert_eq!(slots.mode, Some(PermissionMode::AutoApprove))
+        }
+        (Slot::Mode, Some("--yolo")) => assert_eq!(slots.mode, Some(PermissionMode::Yolo)),
+        (Slot::Place, None) => assert_eq!(slots.place, None),
+        (Slot::Place, Some("-w")) => assert_eq!(
+            slots.place,
+            Some(DraftPlace::Worktree {
+                name: "",
+                from_trunk: false,
+            })
+        ),
+        (Slot::Place, Some("-w palette-m --from-trunk")) => assert_eq!(
+            slots.place,
+            Some(DraftPlace::Worktree {
+                name: "palette-m",
+                from_trunk: true,
+            })
+        ),
+        (Slot::Place, Some("--cwd '/tmp/my dir'")) => {
+            assert_eq!(slots.place, Some(DraftPlace::Cwd(Path::new("/tmp/my dir"))))
+        }
+        (Slot::Placement, None) => assert_eq!(slots.placement, None),
+        (Slot::Placement, Some("--new-tab")) => {
+            assert_eq!(slots.placement, Some(Placement::NewTab))
+        }
+        (Slot::Placement, Some("--new-pane")) => {
+            assert_eq!(slots.placement, Some(Placement::NewPane))
+        }
+        (Slot::Background, None) => assert!(!slots.bg),
+        (Slot::Background, Some("--bg")) => assert!(slots.bg),
+        (Slot::Name, expected) => assert_eq!(slots.name, expected),
+        (Slot::Prompt, expected) => assert_eq!(slots.prompt, expected),
+        other => panic!("unexpected (slot, value) in test generator: {other:?}"),
+    }
+}
+
+proptest! {
+    #[test]
+    fn set_flag_preserves_outside_bytes_is_idempotent_and_round_trips_slots(
+        lead_ws in prop_oneof![Just(""), Just(" "), Just("  ")],
+        prefix in prop_oneof![Just(None), Just(Some("rimz agents")), Just(Some("rimz agents launch"))],
+        spec in prop_oneof![Just(None), Just(Some("brainstormer")), Just(Some("lead"))],
+        body_indices in proptest::collection::vec(0..PROP_CHUNKS.len(), 0..=7),
+        seps in proptest::collection::vec(prop_oneof![Just(" "), Just("  "), Just("\t")], 10..=12),
+        passthrough in prop_oneof![
+            Just(None),
+            Just(Some("-- --model decoy --bg 'two words'")),
+            Just(Some("-- -v")),
+        ],
+        trail_ws in prop_oneof![Just(""), Just(" ")],
+        (slot, value) in arb_slot_and_value(),
+    ) {
+        // Assemble ground-truth tokens so every chunk has an unambiguous role in the query:
+        // - no positional chunk in slot 0 when spec is absent (it would be the filter word),
+        // - no positional chunk immediately after bare `-w` (clap would read it as `-w`'s name).
+        let mut units: Vec<(Option<Slot>, bool, &'static str)> = Vec::new();
+        if let Some(p) = prefix {
+            units.push((None, false, p));
+        }
+        if let Some(s) = spec {
+            units.push((None, false, s));
+        }
+        let mut prev_bare_worktree = false;
+        for idx in body_indices {
+            let chunk = &PROP_CHUNKS[idx];
+            if chunk.is_positional && (spec.is_none() && units.len() == usize::from(prefix.is_some())) {
+                continue;
+            }
+            if chunk.is_positional && prev_bare_worktree {
+                continue;
+            }
+            units.push((chunk.slot, chunk.is_positional, chunk.raw));
+            prev_bare_worktree = chunk.is_bare_worktree;
+        }
+        let passthrough_unit_idx = passthrough.map(|pt| {
+            let idx = units.len();
+            units.push((None, false, pt));
+            idx
+        });
+
+        let mut query = String::from(lead_ws);
+        let mut unit_spans: Vec<(usize, usize)> = Vec::with_capacity(units.len());
+        for (i, (_, _, raw)) in units.iter().enumerate() {
+            if i > 0 {
+                query.push_str(seps[i % seps.len()]);
+            }
+            let start = query.len();
+            query.push_str(raw);
+            unit_spans.push((start, query.len()));
+        }
+        query.push_str(trail_ws);
+
+        let actual = set_flag(&query, slot, value);
+
+        // 1. Exact byte preservation outside `slot`'s own tokens.
+        let matching: Vec<usize> = units
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (s, _, _))| (*s == Some(slot)).then_some(i))
+            .collect();
+
+        let expected = if matching.is_empty() {
+            match value {
+                None => query.clone(),
+                Some(val) => {
+                    let insert_before = passthrough_unit_idx.unwrap_or(units.len());
+                    let rendered = expected_set_flag_text(slot, val, false);
+                    if insert_before > 0 {
+                        let pos = unit_spans[insert_before - 1].1;
+                        format!("{} {rendered}{}", &query[..pos], &query[pos..])
+                    } else if !units.is_empty() {
+                        let pos = unit_spans[0].0;
+                        format!("{}{rendered} {}", &query[..pos], &query[pos..])
+                    } else {
+                        format!("{query}{rendered}")
+                    }
+                }
+            }
+        } else {
+            let mut survives = vec![true; units.len()];
+            let remove_start = usize::from(value.is_some());
+            for &idx in &matching[remove_start..] {
+                survives[idx] = false;
+            }
+            let mut edits: Vec<(usize, usize, String)> = Vec::new();
+            if let Some(val) = value {
+                let first = matching[0];
+                let next_is_positional = ((first + 1)..units.len())
+                    .find(|&k| survives[k])
+                    .is_some_and(|k| units[k].1);
+                let rendered = expected_set_flag_text(slot, val, next_is_positional);
+                edits.push((unit_spans[first].0, unit_spans[first].1, rendered));
+            }
+            for &idx in &matching[remove_start..] {
+                let has_surviving_before = survives[..idx].iter().any(|&s| s);
+                if has_surviving_before {
+                    edits.push((unit_spans[idx - 1].1, unit_spans[idx].1, String::new()));
+                } else if idx + 1 < units.len() {
+                    edits.push((unit_spans[idx].0, unit_spans[idx + 1].0, String::new()));
+                } else {
+                    edits.push((unit_spans[idx].0, unit_spans[idx].1, String::new()));
+                }
+            }
+            let mut out = String::new();
+            let mut cursor = 0;
+            for (start, end, repl) in edits {
+                out.push_str(&query[cursor..start]);
+                out.push_str(&repl);
+                cursor = end;
+            }
+            out.push_str(&query[cursor..]);
+            out
+        };
+        prop_assert_eq!(&actual, &expected, "query={:?} slot={:?} value={:?}", query, slot, value);
+
+        // 2. Idempotence.
+        let twice = set_flag(&actual, slot, value);
+        prop_assert_eq!(&twice, &actual, "not idempotent for query={:?} slot={:?} value={:?}", query, slot, value);
+
+        // 3. Where a draft parses before and after, `slots()` reads back the value set.
+        if let (DraftParse::Ready(_), DraftParse::Ready(after)) =
+            (LaunchDraft::parse(&query), LaunchDraft::parse(&actual))
+        {
+            assert_slot_reads_back(after.slots(), slot, value);
+        }
+    }
+
+    #[test]
+    fn set_flag_value_slots_round_trip_arbitrary_strings(
+        slot in prop_oneof![
+            Just(Slot::Model),
+            Just(Slot::Effort),
+            Just(Slot::Name),
+            Just(Slot::Prompt),
+        ],
+        value in proptest::string::string_regex("[\\x00-\\x1f\\x7fa-zA-Z0-9 _'\"\\\\$#~\\[\\]\\-=:./é]{0,24}")
+            .unwrap(),
+    ) {
+        let query = "brainstormer  --budget 5.123  --bg  -- --model decoy";
+        let edited = set_flag(query, slot, Some(&value));
+        prop_assert!(
+            edited.starts_with("brainstormer  --budget 5.123  --bg "),
+            "prefix changed: edited={edited:?}"
+        );
+        prop_assert!(
+            edited.ends_with("  -- --model decoy"),
+            "passthrough changed: edited={edited:?}"
+        );
+        prop_assert_eq!(set_flag(&edited, slot, Some(&value)), edited.clone());
+        let DraftParse::Ready(draft) = LaunchDraft::parse(&edited) else {
+            prop_assert!(false, "edited query failed to parse: edited={:?}", edited);
+            unreachable!();
+        };
+        let slots = draft.slots();
+        match slot {
+            Slot::Model => prop_assert_eq!(slots.model, Some(value.as_str())),
+            Slot::Effort => prop_assert_eq!(slots.effort, Some(value.as_str())),
+            Slot::Name => prop_assert_eq!(slots.name, Some(value.as_str())),
+            Slot::Prompt => prop_assert_eq!(slots.prompt, Some(value.as_str())),
+            _ => unreachable!(),
+        }
+        // Removing the slot restores the original query byte-for-byte.
+        prop_assert_eq!(set_flag(&edited, slot, None), query);
+    }
 }
