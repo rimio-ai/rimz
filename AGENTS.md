@@ -90,8 +90,8 @@ Runtime shape and the single-binary rationale live in [ARCHITECTURE.md](./ARCHIT
 
 **Top-level modules** in `crates/rimz/src/`:
 
-- `launcher/`: launch orchestration, checkouts, session swaps/molt, agent stops, joins, recipient-miss recovery, workflow host and waits, loop task firing and strike-out notices (`task_fire`).
-- `hook_drain`: elected per-workspace hook drainer, apply child pool, sandbox path mapping, owner and pane binding, and lifecycle frame processing.
+- `launcher/`: launch orchestration, checkouts, session swaps/molt, agent stops, joins, recipient-miss recovery, workflow host and waits, loop task firing.
+- `hook_drain`: per-workspace hook drainer, apply pool, and lifecycle frame processing.
 - `launch_history`: machine-wide launch history, frecency ranking, and pins.
 - `disk`: atomic publish, paths, JSONL append, locks/leases, usage measurement.
 - `address` (address grammar, pane binding, `agents list` selector), `workspace` (resolution, room identity pin), `web`, `worktree`, `forge` (PR state).
