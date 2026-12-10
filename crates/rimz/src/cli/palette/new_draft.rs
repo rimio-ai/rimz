@@ -1624,22 +1624,19 @@ fn project_where(
                     .find(|tree| tree.name == *tree_name)
                     .is_some_and(|tree| same_path(path, &tree.path)),
             };
-            let (display, short, detail) = if same_path(path, &setup.root) {
+            let is_root = same_path(path, &setup.root);
+            let (display, short) = if is_root {
                 let root_name = root_checkout_name(&setup.root);
-                let detail = if same_as_opener {
-                    "current checkout"
-                } else {
-                    "root checkout"
-                };
-                (root_name.clone(), root_name, detail)
+                (root_name.clone(), root_name)
             } else {
-                let (display, short) = cwd_launch_place_labels(path);
-                let detail = if same_as_opener {
-                    "current checkout"
-                } else {
-                    "directory"
-                };
-                (display, short, detail)
+                cwd_launch_place_labels(path)
+            };
+            let detail = if same_as_opener {
+                "current checkout"
+            } else if is_root {
+                "root checkout"
+            } else {
+                "directory"
             };
             (
                 vec![
