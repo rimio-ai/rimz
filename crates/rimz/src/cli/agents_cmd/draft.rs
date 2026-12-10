@@ -1506,7 +1506,9 @@ fn guard_bare_worktree(text: &mut String) {
 }
 
 /// Replace, append, or remove `slot`'s tokens in `query` while preserving every byte outside
-/// `slot`'s own tokens (except the one separator added on append or taken on removal).
+/// `slot`'s own tokens, with two exceptions: the one separator added on append or taken on
+/// removal, and a surviving bare `-w`/`--worktree` that a removal leaves next to a value-shaped
+/// word, which is respelled `--worktree=` so it does not take that word as its name.
 ///
 /// Works on any query, including pending, erroring, and `rimz agents [launch]`-prefixed queries.
 /// With `Some`, replaces the first occurrence of `slot` in place and removes duplicates, or
