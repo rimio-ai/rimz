@@ -614,12 +614,13 @@ subscribe = [{ signal = "ci.failed", match = { branch = "feature" }, prompt = "r
     fn stored_rows_compile_alike_through_all_four_readers() {
         let shared = [
             "args = ['cargo', 'test']\ntimeout = '1h'\ncron = '0 * * * *'\noverlap = 'queue'",
+            "args = ['true']\ntimeout = '5m'\neach-worktree = true\ncron = '0 * * * *'",
+            "args = ['true']\ntimeout = '5m'\nwhen = ['ci=passed']\nfor = '5m'\nrepeat = true",
             "args = ['true']\ntimeout = '5m'\nsignal = 'ci.failed'\nrepeat = true",
             "args = ['true']\ntimeout = '5m'\nevery = '1h'",
             "agent = 'claude'\nprompt = 'fix'\ncron = '0 * * * *'",
         ];
         let machine_only = [
-            "args = ['true']\ntimeout = '5m'\neach-worktree = true\ncron = '0 * * * *'",
             "args = ['true']\ntimeout = '5m'\ncron = '*/10 * * * *'\ndeadline = '2030-01-01T00:00:00Z'",
             "args = ['true']\ntimeout = '5m'\nwhen = ['ci=passed']\nfor = '5m'",
             "once = true\nwait = { kind = 'claude', session = 's', handle = '@c' }\ncron = '0 * * * *'",

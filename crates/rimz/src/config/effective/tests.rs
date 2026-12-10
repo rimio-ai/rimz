@@ -2178,14 +2178,6 @@ fn untrusted_project_tasks_stay_visible_with_state() {
 fn project_tasks_reject_machine_local_fields() {
     let cases = [
         (
-            "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\nwhen = [\"team.stage=Done\"]\n",
-            "when",
-        ),
-        (
-            "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 * * * *\"\nfor = \"30m\"\n",
-            "for",
-        ),
-        (
             "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\ndir = \"/tmp/linked\"\ncron = \"0 8 * * *\"\n",
             "dir",
         ),
@@ -2202,8 +2194,16 @@ fn project_tasks_reject_machine_local_fields() {
             "deadline",
         ),
         (
+            "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\nwhen = [\"team.stage=Done\"]\nrepeat = true\nexpires = \"2026-07-01T12:00:00Z\"\n",
+            "expires",
+        ),
+        (
             "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\nsignal = \"ci.failed\"\nwait-meta = { armed_by = { kind = \"human\" }, armed_at = \"2026-07-01T12:00:00Z\" }\n",
             "wait-meta",
+        ),
+        (
+            "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 8 * * *\"\nloop-task = \"other\"\n",
+            "loop-task",
         ),
         (
             "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 8 * * *\"\nbooked-by = [{ kind = \"claude\", agent_id = \"launch_lead\" }]\n",
@@ -2249,21 +2249,140 @@ fn project_tasks_validate_schedule_shape() {
 
 #[test]
 fn project_tasks_must_repeat() {
+    for text in [
+        "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\nfire-at = \"2030-01-01T00:00:00Z\"\n",
+        "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\nwhen = [\"team.stage=Done\"]\n",
+    ] {
+        let project = tempdir().expect("project");
+        let config = tempdir().expect("config");
+        write_project_config(&project, text);
+
+        let err = project_tasks(project.path(), config.path()).expect_err("one-shot project task");
+
+        assert!(
+            matches!(
+                err,
+                EffectiveConfigErr::Tasks {
+                    source: ProjectTasksErr::MustRepeat { ref task },
+                    ..
+                } if task == "wait"
+            ),
+            "{text}: {err:?}"
+        );
+        let rendered = err.to_string();
+        assert!(
+            rendered.contains("a repository cannot delete its own one-shot row"),
+            "{text}: {rendered}"
+        );
+    }
+}
+
+#[test]
+fn project_tasks_accept_repeating_conditions_hold_and_each_worktree() {
     let project = tempdir().expect("project");
     let config = tempdir().expect("config");
     write_project_config(
         &project,
-        "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\nfire-at = \"2030-01-01T00:00:00Z\"\n",
+        r#"
+[tasks.pr_watch]
+args = ["true"]
+timeout = "1m"
+when = ["pr=open"]
+repeat = true
+
+[tasks.fanout]
+args = ["true"]
+timeout = "1m"
+when = ["ci=passed && team.stage=Done"]
+for = "5m"
+repeat = true
+each-worktree = true
+
+[tasks.cron_fanout]
+args = ["true"]
+timeout = "1m"
+cron = "0 * * * *"
+each-worktree = true
+
+[tasks.window_watch]
+args = ["true"]
+timeout = "1m"
+when = ["window.5h.left>=40"]
+repeat = true
+provider = "claude"
+account = "work"
+"#,
     );
 
-    let err = project_tasks(project.path(), config.path()).expect_err("one-shot project task");
+    let loaded = load_project_tasks(project.path(), config.path()).expect("project tasks");
+    let pr_watch = &loaded.tasks.0["pr_watch"];
+    assert_eq!(pr_watch.when.as_deref(), Some(&["pr=open".to_owned()][..]));
+    assert!(pr_watch.repeat);
+    assert!(!pr_watch.each_worktree);
 
+    let fanout = &loaded.tasks.0["fanout"];
+    assert_eq!(
+        fanout.when.as_deref(),
+        Some(&["ci=passed && team.stage=Done".to_owned()][..])
+    );
+    assert_eq!(fanout.hold.as_deref(), Some("5m"));
+    assert!(fanout.repeat);
+    assert!(fanout.each_worktree);
+
+    let cron_fanout = &loaded.tasks.0["cron_fanout"];
+    assert_eq!(cron_fanout.cron.as_deref(), Some("0 * * * *"));
+    assert!(cron_fanout.each_worktree);
+
+    let window_watch = &loaded.tasks.0["window_watch"];
+    assert_eq!(window_watch.provider.as_deref(), Some("claude"));
+    assert_eq!(
+        window_watch
+            .account
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
+        Some("work")
+    );
+
+    // Invalid schedule shapes still fail through `schedule::parse_trigger`.
+    write_project_config(
+        &project,
+        "[tasks.bad]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 * * * *\"\nfor = \"30m\"\n",
+    );
     assert!(matches!(
-        err,
+        project_tasks(project.path(), config.path()).expect_err("for without when"),
         EffectiveConfigErr::Tasks {
-            source: ProjectTasksErr::MustRepeat { ref task },
+            source: ProjectTasksErr::Schedule(
+                crate::harness::schedule::ScheduleErr::ForWithoutWhen { .. }
+            ),
             ..
-        } if task == "wait"
+        }
+    ));
+
+    write_project_config(
+        &project,
+        "[tasks.bad]\nargs = [\"true\"]\ntimeout = \"1m\"\nwhen = [\"pr=open\"]\nrepeat = true\nfor = \"0s\"\n",
+    );
+    assert!(matches!(
+        project_tasks(project.path(), config.path()).expect_err("zero hold"),
+        EffectiveConfigErr::Tasks {
+            source: ProjectTasksErr::Schedule(crate::harness::schedule::ScheduleErr::BadFor { .. }),
+            ..
+        }
+    ));
+
+    write_project_config(
+        &project,
+        "[tasks.bad]\nargs = [\"true\"]\ntimeout = \"1m\"\nwhen = [\"window.5h.left>=40\"]\nrepeat = true\n",
+    );
+    assert!(matches!(
+        project_tasks(project.path(), config.path()).expect_err("window without provider"),
+        EffectiveConfigErr::Tasks {
+            source: ProjectTasksErr::Schedule(
+                crate::harness::schedule::ScheduleErr::WindowWithoutProvider { .. }
+            ),
+            ..
+        }
     ));
 }
 
@@ -2286,22 +2405,18 @@ fn project_tasks_refuse_signals_and_reject_machine_only_trigger_fields() {
         )
     );
 
-    for (field, value) in [("watch", "\"cargo test\""), ("each-worktree", "true")] {
-        write_project_config(
-            &project,
-            &format!(
-                "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 * * * *\"\n{field} = {value}\n"
-            ),
-        );
-        let err = project_tasks(project.path(), config.path()).expect_err(field);
-        assert!(matches!(
-            err,
-            EffectiveConfigErr::Tasks {
-                source: ProjectTasksErr::UnsupportedField { field: actual, .. },
-                ..
-            } if actual == field
-        ));
-    }
+    write_project_config(
+        &project,
+        "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 * * * *\"\nwatch = \"cargo test\"\n",
+    );
+    let err = project_tasks(project.path(), config.path()).expect_err("watch");
+    assert!(matches!(
+        err,
+        EffectiveConfigErr::Tasks {
+            source: ProjectTasksErr::UnsupportedField { field: "watch", .. },
+            ..
+        }
+    ));
 }
 
 #[test]
