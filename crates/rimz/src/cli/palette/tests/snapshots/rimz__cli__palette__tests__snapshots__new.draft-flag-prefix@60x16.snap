@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
 
 
 
- ✗ --mod is not a launch flag: did you mean --model?
- $ rimz agents lau…-model neon --mod  fix the flag to launch
+ ⇥ main · new tab
+ $ rimz agents launch…er --model neon --mod  finish the flag

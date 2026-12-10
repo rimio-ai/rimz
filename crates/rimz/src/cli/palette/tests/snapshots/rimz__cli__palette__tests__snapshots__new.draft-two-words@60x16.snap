@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
 
 
 
- ✗ unexpected argument 'the' found
+ ✗ quote a prompt of several words, or press ⇧⇥
  $ rimz agents lau…er fix the footer  fix the flag to launch
