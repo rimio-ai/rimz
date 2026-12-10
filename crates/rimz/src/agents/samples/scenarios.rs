@@ -186,8 +186,8 @@ pub(crate) const SCENARIOS: &[ScenarioSpec] = &[
     // History scenarios
     ScenarioSpec {
         slug: "outside_rimz_spend",
-        provider_action: "Run a standalone turn directly in the provider CLI outside RimZ (no RimZ hooks, statusline, or session registration) and capture the saved native session transcript or store file.",
-        expected_native_events: "Provider-home session transcript or storage file (JSONL, SQLite, or compressed archive) written without any RimZ hook/statusline step, discoverable solely via SpendingCapability::spending_sources.",
+        provider_action: "Run a standalone turn directly in the provider CLI outside RimZ (no RimZ hooks, statusline, or session registration) in a working directory other than the sample workspace and capture the saved native session transcript or store file.",
+        expected_native_events: "Provider-home session transcript or storage file (JSONL, SQLite, or compressed archive) written from a working directory other than `sample.workspace` without any RimZ hook/statusline step, discoverable solely via SpendingCapability::spending_sources without binding to the synthetic pane.",
     },
     ScenarioSpec {
         slug: "spend_project_origin",

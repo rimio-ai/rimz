@@ -8,8 +8,8 @@
 //! library projection; and `cargo xtask invariants` rejects `crate::sidebar` here despite
 //! `#[cfg(test)]` (only `tests.rs`, `*_tests.rs`, and `tests/` paths are exempt).
 
-use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,11 +28,15 @@ use crate::agents::pricing;
 use crate::agents::registry::definition_by_kind;
 use crate::agents::samples::{
     ChannelInput, Checkpoint, CheckpointAccountCapacity, CheckpointAccountPlan,
-    CheckpointAccountWindow, CheckpointCompactionScale, CheckpointPostCompactionEstimate,
+    CheckpointAccountWindow, CheckpointCompactionScale, CheckpointHistoryEffort,
+    CheckpointHistoryFastPricing, CheckpointHistoryMessage, CheckpointHistoryModel,
+    CheckpointHistoryProvider, CheckpointHistorySpend, CheckpointHistorySpendDedup,
+    CheckpointHistorySubagentSpend, CheckpointPostCompactionEstimate,
     CheckpointReportedContextWindow, CheckpointSessionElapsed, CheckpointSessionLinesChanged,
     CheckpointSessionUsage, CheckpointToolRepeat, Provenance, Sample, Step, replay_prices_path,
     resolve_provider_home, validate_relative_provider_path,
 };
+use crate::agents::spending;
 use crate::agents::state::{AgentState, AgentStatus};
 use crate::agents::{
     AgentHookClass, AgentLifecycleObservation, ContextObservation, HookOutput,
@@ -49,6 +53,10 @@ use crate::store::snapshot::{AgentCard, RollupCursor, SidebarRow, SidebarSnapsho
 
 const SYNTHETIC_SESSION_NAME: &str = "support-report-sample";
 const SYNTHETIC_PANE_RAW_ID: &str = "%1";
+
+/// Adapters whose `spending_sources` ignores `login_env` and reads ambient host directories.
+/// Replay refuses history walks for these adapters instead of reading the host machine's home.
+const AMBIENT_SPEND_SOURCE_ADAPTERS: &[&str] = &["copilot", "kimi"];
 
 /// Projected card values observed at one checkpoint.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -91,6 +99,33 @@ pub(super) struct CheckpointProjected {
     pub(super) account_plan: Option<CheckpointAccountPlan>,
     pub(super) account_windows: Option<Vec<CheckpointAccountWindow>>,
     pub(super) account_capacity: Option<CheckpointAccountCapacity>,
+    pub(super) history_effort: Option<CheckpointHistoryEffort>,
+    pub(super) history_transcript_path: Option<String>,
+    pub(super) history_messages: Option<Vec<CheckpointHistoryMessage>>,
+    pub(super) history_outside_rimz: Option<bool>,
+    pub(super) history_stats: Option<CheckpointHistorySpend>,
+    pub(super) history_workspace_stats: Option<CheckpointHistorySpend>,
+    pub(super) history_models: Option<BTreeMap<String, CheckpointHistoryModel>>,
+    pub(super) history_providers: Option<BTreeMap<String, CheckpointHistoryProvider>>,
+    pub(super) history_fast_pricing: Option<CheckpointHistoryFastPricing>,
+    pub(super) history_spend_dedup: Option<CheckpointHistorySpendDedup>,
+    pub(super) history_subagent_spend: Option<CheckpointHistorySubagentSpend>,
+}
+
+/// History fields projected through the production spending and transcript library seams.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ProjectedHistory {
+    effort: Option<CheckpointHistoryEffort>,
+    transcript_path: Option<String>,
+    messages: Option<Vec<CheckpointHistoryMessage>>,
+    outside_rimz: Option<bool>,
+    stats: Option<CheckpointHistorySpend>,
+    workspace_stats: Option<CheckpointHistorySpend>,
+    models: Option<BTreeMap<String, CheckpointHistoryModel>>,
+    providers: Option<BTreeMap<String, CheckpointHistoryProvider>>,
+    fast_pricing: Option<CheckpointHistoryFastPricing>,
+    spend_dedup: Option<CheckpointHistorySpendDedup>,
+    subagent_spend: Option<CheckpointHistorySubagentSpend>,
 }
 
 /// A sample checkpoint whose asserted fields did not match the projected card.
@@ -115,29 +150,19 @@ pub(super) fn admit_decoded_hook(native_ask_ui: bool, decoded: &HookOutput) -> b
     !(decoded.class() == AgentHookClass::AwaitingUser && !native_ask_ui)
 }
 
-/// Seed a fresh temporary SQLite price cache from the pinned replay price book and verify it
-/// opens as a live table rather than falling back to the build-embedded snapshot.
-pub(super) fn seed_replay_pricing_cache(cache_path: &Path) -> Result<(), String> {
-    let prices_path = replay_prices_path();
-    let raw = fs::read_to_string(&prices_path).map_err(|err| {
-        format!(
-            "reading replay price book `{}`: {err}",
-            prices_path.display()
-        )
-    })?;
-    let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|err| {
-        format!(
-            "parsing replay price book `{}`: {err}",
-            prices_path.display()
-        )
-    })?;
+/// Seed a fresh temporary SQLite price cache from LiteLLM-shaped JSON and verify it opens as a
+/// live table rather than falling back to the build-embedded snapshot.
+fn seed_replay_pricing_cache_from_json(
+    cache_path: &Path,
+    raw: &str,
+    label: &str,
+) -> Result<(), String> {
+    let parsed: serde_json::Value =
+        serde_json::from_str(raw).map_err(|err| format!("parsing {label}: {err}"))?;
     if !parsed.as_object().is_some_and(|map| !map.is_empty()) {
-        return Err(format!(
-            "replay price book `{}` must be a non-empty JSON object",
-            prices_path.display()
-        ));
+        return Err(format!("{label} must be a non-empty JSON object"));
     }
-    pricing::testkit::seed_cache_at(cache_path, &raw);
+    pricing::testkit::seed_cache_at(cache_path, raw);
     let (_, fingerprint) = pricing::cached_book_with_fingerprint(cache_path);
     if fingerprint.is_none() {
         return Err(format!(
@@ -148,9 +173,36 @@ pub(super) fn seed_replay_pricing_cache(cache_path: &Path) -> Result<(), String>
     Ok(())
 }
 
+/// Seed a fresh temporary SQLite price cache from the pinned replay price book and verify it
+/// opens as a live table rather than falling back to the build-embedded snapshot.
+pub(super) fn seed_replay_pricing_cache(cache_path: &Path) -> Result<(), String> {
+    let prices_path = replay_prices_path();
+    let raw = fs::read_to_string(&prices_path).map_err(|err| {
+        format!(
+            "reading replay price book `{}`: {err}",
+            prices_path.display()
+        )
+    })?;
+    seed_replay_pricing_cache_from_json(
+        cache_path,
+        &raw,
+        &format!("replay price book `{}`", prices_path.display()),
+    )
+}
+
 /// Replay one sample from a fresh provider home and temporary event log, evaluating every
 /// checkpoint against the projected card at sample time.
 pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
+    replay_sample_with_prices_json(sample, None)
+}
+
+/// Replay one sample using an explicit LiteLLM JSON price book when `prices_json` is `Some`, or
+/// the checked-in pinned replay book otherwise.
+pub(super) fn replay_sample_with_prices_json(
+    sample: &Sample,
+    prices_json: Option<&str>,
+) -> Result<ReplayedSample, String> {
+    let _managed_pricing = pricing::managed_pricing_isolation::ignore_host();
     let agent = definition_by_kind(&sample.adapter)
         .map_err(|err| format!("resolving adapter `{}`: {err}", sample.adapter))?;
     let provider_home = TempDir::new().map_err(|err| format!("creating provider home: {err}"))?;
@@ -167,7 +219,14 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
         .ensure_dirs()
         .map_err(|err| format!("creating runtime dirs: {err}"))?;
     let pricing_cache_path = state_root.path().join("pricing.sqlite");
-    seed_replay_pricing_cache(&pricing_cache_path)?;
+    match prices_json {
+        Some(raw) => seed_replay_pricing_cache_from_json(
+            &pricing_cache_path,
+            raw,
+            "inline replay price book",
+        )?,
+        None => seed_replay_pricing_cache(&pricing_cache_path)?,
+    }
 
     let login_env = provider_login_env(agent, provider_home.path());
     let kind_id = agent.spec().kind_id();
@@ -176,6 +235,7 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
     let mut context_records: BTreeMap<(AgentKind, AgentSessionId), AgentContextRecord> =
         BTreeMap::new();
     let mut probe_captures = super::account_tests::ReplayProbeCapture::default();
+    let mut saw_rimz_ingress = false;
     let mut last_step_time: Option<Timestamp> = None;
     let mut checkpoint_index = 0usize;
     let mut unmet = Vec::new();
@@ -188,7 +248,7 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                 match &input.channel {
                     ChannelInput::Transcript { path, rows }
                     | ChannelInput::SessionFile { path, rows } => {
-                        append_jsonl_rows(provider_home.path(), path, rows)?;
+                        append_jsonl_rows(provider_home.path(), path, rows, step_time)?;
                     }
                     ChannelInput::File { path, content } => {
                         write_staged_file(provider_home.path(), path, content, step_time)?;
@@ -197,6 +257,7 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                         probe_captures.record(response);
                     }
                     ChannelInput::Hook { event, payload } => {
+                        saw_rimz_ingress = true;
                         let resolved = resolve_provider_home(payload, provider_home.path());
                         let wall_before = Timestamp::now();
                         let mut decoded = agent
@@ -378,6 +439,7 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                         }
                     }
                     ChannelInput::Statusline { payload } => {
+                        saw_rimz_ingress = true;
                         let resolved = resolve_provider_home(payload, provider_home.path());
                         let _clock = crate::utils::time::pin_clock(step_time);
                         if let Some(mut obs) = agent.observe_context(agent.spec().kind, &resolved) {
@@ -474,11 +536,33 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                     None
                 };
 
+                let projected_history = if checkpoint.has_history_assertion() {
+                    Some(project_history_for_replay(
+                        agent,
+                        sample,
+                        provider_home.path(),
+                        state_root.path(),
+                        &runtime_paths,
+                        &login_env,
+                        &pricing_cache_path,
+                        &snapshot,
+                        &synthetic_pane_id(),
+                        rollup.iter().next().is_none(),
+                        saw_rimz_ingress,
+                        checkpoint,
+                        checkpoint_index,
+                        checkpoint_time,
+                    )?)
+                } else {
+                    None
+                };
+
                 let projected = project_checkpoint(
                     &snapshot,
                     &synthetic_pane_id(),
                     sample.clock_epoch,
                     projected_account,
+                    projected_history,
                 );
                 if !checkpoint_met(checkpoint, &projected) {
                     unmet.push(UnmetCheckpoint {
@@ -504,6 +588,7 @@ fn project_checkpoint(
     pane_id: &PaneId,
     clock_epoch: Timestamp,
     account: Option<super::account_tests::ProjectedAccount>,
+    history: Option<ProjectedHistory>,
 ) -> CheckpointProjected {
     let agent_row_count = snapshot.rows().filter(|row| row.is_agent()).count();
     let row = snapshot.rows().find(|row| {
@@ -638,6 +723,21 @@ fn project_checkpoint(
         account_capacity: account
             .as_ref()
             .and_then(|acct| acct.account_capacity.clone()),
+        history_effort: history.as_ref().and_then(|hist| hist.effort),
+        history_transcript_path: history
+            .as_ref()
+            .and_then(|hist| hist.transcript_path.clone()),
+        history_messages: history.as_ref().and_then(|hist| hist.messages.clone()),
+        history_outside_rimz: history.as_ref().and_then(|hist| hist.outside_rimz),
+        history_stats: history.as_ref().and_then(|hist| hist.stats.clone()),
+        history_workspace_stats: history
+            .as_ref()
+            .and_then(|hist| hist.workspace_stats.clone()),
+        history_models: history.as_ref().and_then(|hist| hist.models.clone()),
+        history_providers: history.as_ref().and_then(|hist| hist.providers.clone()),
+        history_fast_pricing: history.as_ref().and_then(|hist| hist.fast_pricing),
+        history_spend_dedup: history.as_ref().and_then(|hist| hist.spend_dedup),
+        history_subagent_spend: history.as_ref().and_then(|hist| hist.subagent_spend),
     }
 }
 
@@ -795,6 +895,7 @@ fn append_jsonl_rows(
     provider_home: &Path,
     relative_path: &str,
     rows: &[serde_json::Value],
+    step_time: Timestamp,
 ) -> Result<(), String> {
     let rel = validate_relative_provider_path(relative_path)?;
     let full = provider_home.join(rel);
@@ -813,7 +914,7 @@ fn append_jsonl_rows(
         writeln!(file, "{encoded}")
             .map_err(|err| format!("writing staged JSONL row for `{relative_path}`: {err}"))?;
     }
-    Ok(())
+    set_staged_mtime(&file, &full, step_time)
 }
 
 fn write_staged_file(
@@ -836,10 +937,443 @@ fn write_staged_file(
         .map_err(|err| format!("opening staged file `{}`: {err}", full.display()))?;
     file.write_all(content.as_bytes())
         .map_err(|err| format!("writing staged file `{}`: {err}", full.display()))?;
+    set_staged_mtime(&file, &full, step_time)
+}
+
+fn set_staged_mtime(file: &File, full: &Path, step_time: Timestamp) -> Result<(), String> {
     let modified = UNIX_EPOCH + Duration::from_millis(step_time.as_millisecond().max(0) as u64);
     file.set_modified(modified)
-        .map_err(|err| format!("stamping mtime on staged file `{}`: {err}", full.display()))?;
-    Ok(())
+        .map_err(|err| format!("stamping mtime on staged file `{}`: {err}", full.display()))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn project_history_for_replay(
+    agent: &'static AgentDefinition,
+    sample: &Sample,
+    provider_home: &Path,
+    state_root: &Path,
+    runtime_paths: &RuntimePaths,
+    login_env: &BTreeMap<String, String>,
+    pricing_cache_path: &Path,
+    snapshot: &SidebarSnapshot,
+    pane_id: &PaneId,
+    rollup_empty: bool,
+    saw_rimz_ingress: bool,
+    checkpoint: &Checkpoint,
+    checkpoint_index: usize,
+    checkpoint_time: Timestamp,
+) -> Result<ProjectedHistory, String> {
+    let _clock = crate::utils::time::pin_clock(checkpoint_time);
+    let prices = pricing::cached_book(pricing_cache_path);
+    let row = snapshot.rows().find(|row| {
+        row.is_agent()
+            && row
+                .pane
+                .as_ref()
+                .is_some_and(|pane| pane.pane_id == *pane_id)
+    });
+    let agent_state = row.and_then(|row| {
+        snapshot
+            .agents
+            .iter()
+            .find(|state| state.kind.as_str() == row.name && state.agent_id.as_str() == row.id)
+    });
+
+    let mut projected = ProjectedHistory::default();
+
+    if checkpoint.history_transcript_path.is_some() {
+        projected.transcript_path = agent_state
+            .and_then(|state| agent.session_transcript(state.agent_id.as_str(), None, login_env))
+            .filter(|path| path.is_file())
+            .as_deref()
+            .map(|path| relative_provider_path(provider_home, path))
+            .transpose()?;
+    }
+
+    if checkpoint.history_messages.is_some()
+        && let Some(state) = agent_state
+        && let Some(transcript) = state
+            .transcript_path
+            .as_deref()
+            .filter(|path| !path.is_empty())
+    {
+        let path = Path::new(transcript);
+        let messages = agent
+            .read_transcript_messages(path, Some(&state.agent_id))
+            .map_err(|err| {
+                format!(
+                    "reading transcript messages from `{}`: {err}",
+                    path.display()
+                )
+            })?;
+        projected.messages = Some(
+            messages
+                .into_iter()
+                .map(|message| CheckpointHistoryMessage {
+                    role: message.role,
+                    text: message.text,
+                })
+                .collect(),
+        );
+    }
+
+    let breakdown =
+        if checkpoint.history_effort.is_some() || checkpoint.history_subagent_spend.is_some() {
+            agent_state.map(|state| {
+                spending::slot_effort_breakdown_with_env(
+                    &[spending::EffortSessionRef::from_state(state)],
+                    login_env,
+                    &prices,
+                )
+            })
+        } else {
+            None
+        };
+
+    if let Some(breakdown) = breakdown.as_ref()
+        && breakdown.total.tokens.display_total() > 0
+    {
+        let cache_write_usd_micros = if breakdown.total.tokens.cache_write > 0
+            && let Some(total_usd) = breakdown.total.cost_usd.filter(|&usd| usd > 0.0)
+            && let Some(state) = agent_state
+        {
+            let _without_cw = pricing::managed_pricing_isolation::exclude_cache_write_cost();
+            let without = spending::slot_effort_breakdown_with_env(
+                &[spending::EffortSessionRef::from_state(state)],
+                login_env,
+                &prices,
+            );
+            let without_usd = without.total.cost_usd.unwrap_or(0.0);
+            usd_to_micros((total_usd - without_usd).max(0.0)).unwrap_or(0)
+        } else {
+            0
+        };
+        projected.effort = Some(CheckpointHistoryEffort {
+            input: breakdown.total.tokens.input,
+            output: breakdown.total.tokens.output,
+            cache_write: breakdown.total.tokens.cache_write,
+            cache_read: breakdown.total.tokens.cache_read,
+            display_total: breakdown.total.tokens.display_total(),
+            cost_usd_micros: breakdown.total.cost_usd.and_then(usd_to_micros),
+            cache_write_usd_micros,
+        });
+    }
+
+    if !checkpoint.has_history_walk_assertion() {
+        return Ok(projected);
+    }
+
+    if AMBIENT_SPEND_SOURCE_ADAPTERS.contains(&agent.spec().kind) {
+        return Err(format!(
+            "adapter `{}` spending_sources ignores login_env and reads ambient host paths; cannot run isolated history walk in replay",
+            agent.spec().kind
+        ));
+    }
+
+    let now_secs = u64::try_from(checkpoint_time.as_second().max(0)).unwrap_or(0);
+    let year_start = spending::WindowStarts::new(now_secs, "UTC").year;
+    let mut walker = spending::SpendingWalker::new();
+    let files = walker.discover_login_spending_files(agent, login_env, now_secs);
+    let origin_overrides = HashMap::new();
+    let scope = spending::SpendScope::from_roots(Some(Path::new(&sample.workspace)), &[]);
+    let spec = spending::HeadlineSpec {
+        mode: spending::SpendWindowMode::Trailing24h,
+        timezone: Some("UTC".to_owned()),
+    };
+    let walked = walker.walk_local(
+        &state_root.join(format!("spending-{checkpoint_index}.json")),
+        &spending::WalkRequest {
+            history: &runtime_paths.spending_history,
+            files: &files,
+            prices: &prices,
+            now_secs,
+            origin_overrides: &origin_overrides,
+            user_inputs: &[],
+            scope: Some(&scope),
+            spec: &spec,
+        },
+        &mut spending::SilentWalk,
+    );
+
+    let (stats_cache_write_usd_micros, workspace_cache_write_usd_micros) =
+        if walked.spending.total.year.cache_write > 0 && walked.spending.total.year.usd > 0.0 {
+            let _without_cw = pricing::managed_pricing_isolation::exclude_cache_write_cost();
+            let mut without_walker = spending::SpendingWalker::new();
+            let without = without_walker.walk_local(
+                &state_root.join(format!("spending-{checkpoint_index}-no-cache-write.json")),
+                &spending::WalkRequest {
+                    history: &runtime_paths.spending_history,
+                    files: &files,
+                    prices: &prices,
+                    now_secs,
+                    origin_overrides: &origin_overrides,
+                    user_inputs: &[],
+                    scope: Some(&scope),
+                    spec: &spec,
+                },
+                &mut spending::SilentWalk,
+            );
+            (
+                usd_to_micros(
+                    (walked.spending.total.year.usd - without.spending.total.year.usd).max(0.0),
+                )
+                .unwrap_or(0),
+                usd_to_micros(
+                    (walked.workspace.tally.year.usd - without.workspace.tally.year.usd).max(0.0),
+                )
+                .unwrap_or(0),
+            )
+        } else {
+            (0, 0)
+        };
+
+    projected.outside_rimz =
+        Some(rollup_empty && !saw_rimz_ingress && !snapshot.rows().any(SidebarRow::is_agent));
+    projected.stats = Some(project_history_spend(
+        &walked.spending.total.year,
+        stats_cache_write_usd_micros,
+    ));
+    projected.workspace_stats = Some(project_history_spend(
+        &walked.workspace.tally.year,
+        workspace_cache_write_usd_micros,
+    ));
+    projected.models = Some(
+        walked
+            .models
+            .iter()
+            .filter(|(_, model)| model.tally.year.usd > 0.0 || model.tally.year.tokens > 0)
+            .map(|(id, model)| {
+                (
+                    id.clone(),
+                    CheckpointHistoryModel {
+                        tokens: model.tally.year.display_tokens(),
+                        usd_micros: usd_to_micros(model.tally.year.usd).unwrap_or(0),
+                        tokens_per_sec: model.tally.year.tokens_per_sec(),
+                        tool_calls: model.tally.year.tool_calls,
+                        tools: model.tally.year.tools.clone(),
+                    },
+                )
+            })
+            .collect(),
+    );
+    projected.providers = Some(
+        walked
+            .spending
+            .by_provider
+            .iter()
+            .filter(|(_, tally)| tally.year.usd > 0.0 || tally.year.tokens > 0)
+            .map(|(kind, tally)| {
+                (
+                    kind.clone(),
+                    CheckpointHistoryProvider {
+                        sessions: tally.year.sessions,
+                        tokens: tally.year.display_tokens(),
+                        usd_micros: usd_to_micros(tally.year.usd).unwrap_or(0),
+                        tokens_per_sec: tally.year.tokens_per_sec(),
+                        tool_calls: tally.year.tool_calls,
+                        tools: tally.year.tools.clone(),
+                    },
+                )
+            })
+            .collect(),
+    );
+
+    let need_counted = checkpoint.history_fast_pricing.is_some()
+        || checkpoint.history_spend_dedup.is_some()
+        || checkpoint.history_subagent_spend.is_some();
+    let counted: Vec<(&Path, &spending::CachedEntry)> = if need_counted {
+        walker
+            .counted_entries_with_paths(&files)
+            .into_iter()
+            .filter(|(_, entry)| entry.ts_secs >= year_start)
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    if checkpoint.history_fast_pricing.is_some() {
+        let mut fast_entries = 0usize;
+        let mut standard_entries = 0usize;
+        let mut fast_usd = 0.0f64;
+        let mut standard_usd = 0.0f64;
+        for (_, entry) in &counted {
+            if entry.fast {
+                fast_entries += 1;
+                fast_usd += entry.cost_usd;
+            } else {
+                standard_entries += 1;
+                standard_usd += entry.cost_usd;
+            }
+        }
+        let fast_as_standard_usd = if fast_entries > 0 {
+            let _standard_speed = pricing::managed_pricing_isolation::force_standard_speed();
+            let mut standard_walker = spending::SpendingWalker::new();
+            let _ = standard_walker.walk_local(
+                &state_root.join(format!("spending-{checkpoint_index}-standard.json")),
+                &spending::WalkRequest {
+                    history: &runtime_paths.spending_history,
+                    files: &files,
+                    prices: &prices,
+                    now_secs,
+                    origin_overrides: &origin_overrides,
+                    user_inputs: &[],
+                    scope: Some(&scope),
+                    spec: &spec,
+                },
+                &mut spending::SilentWalk,
+            );
+            standard_walker
+                .counted_entries_with_paths(&files)
+                .into_iter()
+                .filter(|(_, entry)| entry.ts_secs >= year_start && entry.fast)
+                .map(|(_, entry)| entry.cost_usd)
+                .sum()
+        } else {
+            0.0
+        };
+        projected.fast_pricing = Some(CheckpointHistoryFastPricing {
+            fast_entries,
+            standard_entries,
+            fast_usd_micros: usd_to_micros(fast_usd).unwrap_or(0),
+            fast_as_standard_usd_micros: usd_to_micros(fast_as_standard_usd).unwrap_or(0),
+            standard_usd_micros: usd_to_micros(standard_usd).unwrap_or(0),
+        });
+    }
+
+    if checkpoint.history_spend_dedup.is_some() {
+        let mut raw_entries = 0usize;
+        let mut raw_tokens = 0u64;
+        for file in &files {
+            let parsed = file.adapter.parse_spend(&file.path, None, &prices);
+            for entry in parsed
+                .entries
+                .iter()
+                .filter(|entry| entry.ts_secs >= year_start)
+            {
+                raw_entries += 1;
+                raw_tokens = raw_tokens.saturating_add(entry_display_tokens(entry));
+            }
+        }
+        let counted_tokens = counted.iter().fold(0u64, |acc, (_, entry)| {
+            acc.saturating_add(entry_display_tokens(entry))
+        });
+        projected.spend_dedup = Some(CheckpointHistorySpendDedup {
+            raw_entries,
+            counted_entries: counted.len(),
+            raw_tokens,
+            counted_tokens,
+        });
+    }
+
+    if checkpoint.history_subagent_spend.is_some() {
+        let companion_paths: BTreeSet<PathBuf> = agent_state
+            .map(|state| {
+                let prior = state.transcript_path.as_deref().map(Path::new);
+                let main_path = agent.session_transcript(state.agent_id.as_str(), prior, login_env);
+                agent
+                    .session_spend_transcripts(state.agent_id.as_str(), prior, login_env)
+                    .into_iter()
+                    .filter(|path| main_path.as_ref() != Some(path))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let subagent_child_ids: BTreeSet<&str> = breakdown
+            .as_ref()
+            .map(|b| b.subagents.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        let mut stats_entries = 0usize;
+        let mut stats_tokens = 0u64;
+        let mut stats_usd = 0.0f64;
+        for (path, entry) in &counted {
+            let is_subagent = spending::subagent_child_id(path).is_some()
+                || companion_paths.contains(*path)
+                || entry
+                    .thread_id
+                    .as_deref()
+                    .is_some_and(|tid| subagent_child_ids.contains(tid));
+            if is_subagent {
+                stats_entries += 1;
+                stats_tokens = stats_tokens.saturating_add(entry_display_tokens(entry));
+                stats_usd += entry.cost_usd;
+            }
+        }
+        let effort_subagents = breakdown.as_ref().map_or(0, |b| b.subagents.len());
+        let effort_tokens = breakdown.as_ref().map_or(0, |b| {
+            b.subagents
+                .values()
+                .map(|slot| slot.tokens.display_total())
+                .sum()
+        });
+        projected.subagent_spend = Some(CheckpointHistorySubagentSpend {
+            stats_entries,
+            stats_tokens,
+            stats_usd_micros: usd_to_micros(stats_usd).unwrap_or(0),
+            effort_subagents,
+            effort_tokens,
+        });
+    }
+
+    Ok(projected)
+}
+
+fn project_history_spend(
+    window: &spending::SpendWindow,
+    cache_write_usd_micros: u64,
+) -> CheckpointHistorySpend {
+    CheckpointHistorySpend {
+        sessions: window.sessions,
+        input: window.input,
+        output: window.output,
+        cache_write: window.cache_write,
+        cache_read: window.cache_read,
+        cache_hit_pct: window.cache_hit_percent(),
+        usd_micros: usd_to_micros(window.usd).unwrap_or(0),
+        cache_write_usd_micros,
+        tool_calls: window.tool_calls,
+        tools: window.tools.clone(),
+    }
+}
+
+fn entry_display_tokens(entry: &spending::CachedEntry) -> u64 {
+    entry
+        .input
+        .saturating_add(entry.cache_write)
+        .saturating_add(entry.output)
+        .saturating_add(entry.cache_read)
+}
+
+fn relative_provider_path(provider_home: &Path, path: &Path) -> Result<String, String> {
+    let rel = path
+        .strip_prefix(provider_home)
+        .map(Path::to_path_buf)
+        .or_else(|_| {
+            let canon_home = fs::canonicalize(provider_home).map_err(|_| ())?;
+            let canon_path = fs::canonicalize(path).map_err(|_| ())?;
+            canon_path
+                .strip_prefix(&canon_home)
+                .map(Path::to_path_buf)
+                .map_err(|_| ())
+        })
+        .map_err(|()| {
+            format!(
+                "session_transcript returned path `{}` outside isolated provider home `{}`",
+                path.display(),
+                provider_home.display()
+            )
+        })?;
+    let parts: Vec<&str> = rel
+        .components()
+        .map(|component| match component {
+            std::path::Component::Normal(part) => part
+                .to_str()
+                .ok_or_else(|| format!("non-UTF-8 path component in `{}`", rel.display())),
+            _ => Err(format!(
+                "unexpected path component in relative transcript path `{}`",
+                rel.display()
+            )),
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(parts.join("/"))
 }
 
 /// Move a decoder-stamped hook turn-error marker from the wall clock onto the replay clock while
@@ -1141,4 +1675,43 @@ fn checkpoint_met(checkpoint: &Checkpoint, projected: &CheckpointProjected) -> b
             .account_capacity
             .as_ref()
             .is_none_or(|expected| projected.account_capacity.as_ref() == Some(expected))
+        && checkpoint
+            .history_effort
+            .is_none_or(|expected| projected.history_effort == Some(expected))
+        && checkpoint
+            .history_transcript_path
+            .as_ref()
+            .is_none_or(|expected| projected.history_transcript_path.as_ref() == Some(expected))
+        && checkpoint
+            .history_messages
+            .as_ref()
+            .is_none_or(|expected| projected.history_messages.as_ref() == Some(expected))
+        && checkpoint
+            .history_outside_rimz
+            .is_none_or(|expected| projected.history_outside_rimz == Some(expected))
+        && checkpoint
+            .history_stats
+            .as_ref()
+            .is_none_or(|expected| projected.history_stats.as_ref() == Some(expected))
+        && checkpoint
+            .history_workspace_stats
+            .as_ref()
+            .is_none_or(|expected| projected.history_workspace_stats.as_ref() == Some(expected))
+        && checkpoint
+            .history_models
+            .as_ref()
+            .is_none_or(|expected| projected.history_models.as_ref() == Some(expected))
+        && checkpoint
+            .history_providers
+            .as_ref()
+            .is_none_or(|expected| projected.history_providers.as_ref() == Some(expected))
+        && checkpoint
+            .history_fast_pricing
+            .is_none_or(|expected| projected.history_fast_pricing == Some(expected))
+        && checkpoint
+            .history_spend_dedup
+            .is_none_or(|expected| projected.history_spend_dedup == Some(expected))
+        && checkpoint
+            .history_subagent_spend
+            .is_none_or(|expected| projected.history_subagent_spend == Some(expected))
 }

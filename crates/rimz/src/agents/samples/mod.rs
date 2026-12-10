@@ -101,6 +101,43 @@
 //!   instants expressed as `resets_at - clock_epoch` in milliseconds.
 //! - `account_capacity` (`{ key, units, unit }`, non-empty `key` and `unit`): plan weekly allowance
 //!   resolved through `resolve_plan_capacity` for the projected plan.
+//! - `history_effort` (`{ input, output, cache_write, cache_read, display_total, cost_usd_micros?,
+//!   cache_write_usd_micros? }`): transcript effort fold behind `rimz agents show`
+//!   (`slot_effort_breakdown_with_env` over the synthetic pane's session with the replay login env
+//!   and pinned price book), with `cache_write_usd_micros` recording the priced share contributed
+//!   by cache-write tokens.
+//! - `history_transcript_path` (`String`, relative path under the staged home): existing transcript
+//!   file on disk discovered through `SpendingCapability::session_transcript` with no prior path,
+//!   projected relative to the temporary provider home.
+//! - `history_messages` (`[{ role, text }]`): readable `TranscriptMessage` turns returned by
+//!   `TranscriptCapability::read_transcript_messages` on the session's transcript.
+//! - `history_outside_rimz` (`bool`): true when the replay has no RimZ lifecycle records, no
+//!   context records, and no agent row on the synthetic pane.
+//! - `history_stats` (`{ sessions, input, output, cache_write, cache_read, cache_hit_pct?,
+//!   usd_micros, cache_write_usd_micros?, tool_calls?, tools? }`):
+//!   `SpendingWalkResult::spending.total.year` from `SpendingWalker::walk_local` over files
+//!   discovered from `spending_sources` in UTC (`year` covers 364 UTC days so window contents never
+//!   move with host timezone or UTC midnight), with `cache_write_usd_micros` recording the priced
+//!   share contributed by cache-write tokens.
+//! - `history_workspace_stats` (same shape as `history_stats`):
+//!   `SpendingWalkResult::workspace.year` scoped to `sample.workspace`.
+//! - `history_models` (`BTreeMap<String, { tokens, usd_micros, tokens_per_sec?, tool_calls?, tools?
+//!   }>`): per-model `SpendingWalkResult::models` entries for the UTC `year` window (`tokens` is
+//!   `SpendWindow::display_tokens()`, `usd_micros` is `usd * 1e6` rounded, `tokens_per_sec` is
+//!   `SpendWindow::tokens_per_sec()`, `tool_calls`/`tools` are named tool counts on the model).
+//! - `history_providers` (`BTreeMap<String, { sessions, tokens, usd_micros, tokens_per_sec?,
+//!   tool_calls?, tools? }>`): per-provider `Spending::by_provider` entries for the UTC `year`
+//!   window matching `rimz stats --json` `providers[]`.
+//! - `history_fast_pricing` (`{ fast_entries, standard_entries, fast_usd_micros,
+//!   fast_as_standard_usd_micros, standard_usd_micros }`): counted in-window entries partitioned by
+//!   `CachedEntry::fast`, pairing fast entries' billed dollars with standard-tier pricing of the
+//!   same tokens via `lookup_split_price`.
+//! - `history_spend_dedup` (`{ raw_entries, counted_entries, raw_tokens, counted_tokens }`):
+//!   in-window entries parsed across discovered spending files compared against the post-dedup
+//!   entries counted by `SpendingWalker::walk_local`.
+//! - `history_subagent_spend` (`{ stats_entries, stats_tokens, stats_usd_micros, effort_subagents,
+//!   effort_tokens }`): counted in-window subagent transcript entries from `walk_local` paired with
+//!   `SlotEffortBreakdown::subagents` from the effort fold.
 //!
 //! # Replay Pricing
 //!
@@ -154,6 +191,7 @@ use crate::agents::context::AgentSessionUsage;
 use crate::agents::lifecycle::TurnPhase;
 use crate::agents::registry::BUILTINS;
 use crate::agents::state::AgentStatus;
+use crate::agents::transcript::TranscriptRole;
 use crate::ids::AgentSessionId;
 
 mod scenarios;
@@ -369,6 +407,129 @@ pub(crate) struct CheckpointSessionLinesChanged {
     pub total_lines_removed: u64,
 }
 
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
+/// Expected transcript effort fold behind `rimz agents show` (`SlotEffortBreakdown::total`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointHistoryEffort {
+    pub input: u64,
+    pub output: u64,
+    pub cache_write: u64,
+    pub cache_read: u64,
+    pub display_total: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd_micros: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub cache_write_usd_micros: u64,
+}
+
+/// One expected readable transcript message from `TranscriptCapability::read_transcript_messages`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointHistoryMessage {
+    pub role: TranscriptRole,
+    pub text: String,
+}
+
+/// Expected historical spend window projected from `SpendingWalker::walk_local` in UTC (`year`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointHistorySpend {
+    pub sessions: u32,
+    pub input: u64,
+    pub output: u64,
+    pub cache_write: u64,
+    pub cache_read: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_hit_pct: Option<u8>,
+    pub usd_micros: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub cache_write_usd_micros: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub tool_calls: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tools: BTreeMap<String, u64>,
+}
+
+impl CheckpointHistorySpend {
+    /// Total tokens across the window (`input`, which folds cache writes, plus `output` and
+    /// `cache_read`, matching `SpendWindow::display_tokens`).
+    pub(crate) fn display_tokens(&self) -> u64 {
+        self.input
+            .saturating_add(self.output)
+            .saturating_add(self.cache_read)
+    }
+
+    /// Whether the window counted any nonzero tokens or dollars.
+    pub(crate) fn has_spend(&self) -> bool {
+        self.display_tokens() > 0 || self.usd_micros > 0
+    }
+}
+
+/// Expected per-model historical spend entry projected from `SpendingWalkResult::models`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointHistoryModel {
+    pub tokens: u64,
+    pub usd_micros: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_per_sec: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub tool_calls: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tools: BTreeMap<String, u64>,
+}
+
+/// Expected per-provider historical spend entry projected from `Spending::by_provider`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointHistoryProvider {
+    pub sessions: u32,
+    pub tokens: u64,
+    pub usd_micros: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_per_sec: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub tool_calls: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tools: BTreeMap<String, u64>,
+}
+
+/// Expected fast-tier vs standard-tier historical pricing split over counted walk entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointHistoryFastPricing {
+    pub fast_entries: usize,
+    pub standard_entries: usize,
+    pub fast_usd_micros: u64,
+    pub fast_as_standard_usd_micros: u64,
+    pub standard_usd_micros: u64,
+}
+
+/// Expected raw parsed vs post-dedup counted spend entries across discovered spending files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointHistorySpendDedup {
+    pub raw_entries: usize,
+    pub counted_entries: usize,
+    pub raw_tokens: u64,
+    pub counted_tokens: u64,
+}
+
+/// Expected historical subagent spend counted by both `walk_local` and `slot_effort_breakdown`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointHistorySubagentSpend {
+    pub stats_entries: usize,
+    pub stats_tokens: u64,
+    pub stats_usd_micros: u64,
+    pub effort_subagents: usize,
+    pub effort_tokens: u64,
+}
+
 /// Expected projected card outcome after applying all preceding inputs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -453,6 +614,28 @@ pub(crate) struct Checkpoint {
     pub account_windows: Option<Vec<CheckpointAccountWindow>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_capacity: Option<CheckpointAccountCapacity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_effort: Option<CheckpointHistoryEffort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_transcript_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_messages: Option<Vec<CheckpointHistoryMessage>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_outside_rimz: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_stats: Option<CheckpointHistorySpend>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_workspace_stats: Option<CheckpointHistorySpend>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_models: Option<BTreeMap<String, CheckpointHistoryModel>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_providers: Option<BTreeMap<String, CheckpointHistoryProvider>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_fast_pricing: Option<CheckpointHistoryFastPricing>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_spend_dedup: Option<CheckpointHistorySpendDedup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_subagent_spend: Option<CheckpointHistorySubagentSpend>,
 }
 
 impl Checkpoint {
@@ -471,6 +654,27 @@ impl Checkpoint {
             || self.account_plan.is_some()
             || self.account_windows.is_some()
             || self.account_capacity.is_some()
+    }
+
+    /// Whether this checkpoint asserts any historical spend, effort, or transcript field.
+    pub(crate) fn has_history_assertion(&self) -> bool {
+        self.history_effort.is_some()
+            || self.history_transcript_path.is_some()
+            || self.history_messages.is_some()
+            || self.has_history_walk_assertion()
+    }
+
+    /// Whether this checkpoint asserts a field requiring `SpendingWalker::walk_local` over
+    /// `spending_sources`.
+    pub(crate) fn has_history_walk_assertion(&self) -> bool {
+        self.history_outside_rimz.is_some()
+            || self.history_stats.is_some()
+            || self.history_workspace_stats.is_some()
+            || self.history_models.is_some()
+            || self.history_providers.is_some()
+            || self.history_fast_pricing.is_some()
+            || self.history_spend_dedup.is_some()
+            || self.history_subagent_spend.is_some()
     }
 }
 
@@ -902,6 +1106,58 @@ pub(super) fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
                         return Err(SampleErr::Invalid(format!(
                             "step {index}: checkpoint `tool_repeat.count` must be nonzero"
                         )));
+                    }
+                }
+                if let Some(path) = checkpoint.history_transcript_path.as_deref() {
+                    validate_relative_provider_path(path).map_err(|reason| {
+                        SampleErr::Invalid(format!(
+                            "step {index}: checkpoint `history_transcript_path`: {reason}"
+                        ))
+                    })?;
+                }
+                for (field, spend) in [
+                    ("history_stats", checkpoint.history_stats.as_ref()),
+                    (
+                        "history_workspace_stats",
+                        checkpoint.history_workspace_stats.as_ref(),
+                    ),
+                ] {
+                    if let Some(spend) = spend {
+                        if let Some(pct) = spend.cache_hit_pct
+                            && pct > 100
+                        {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `{field}.cache_hit_pct` must be <= 100, got {pct}"
+                            )));
+                        }
+                        if spend.tools.keys().any(|tool| tool.trim().is_empty()) {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `{field}.tools` must not contain an empty tool name"
+                            )));
+                        }
+                    }
+                }
+                if let Some(models) = &checkpoint.history_models {
+                    for (model, row) in models {
+                        if row.tools.keys().any(|tool| tool.trim().is_empty()) {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `history_models[{model}].tools` must not contain an empty tool name"
+                            )));
+                        }
+                    }
+                }
+                if let Some(providers) = &checkpoint.history_providers {
+                    for (kind, row) in providers {
+                        if kind.trim().is_empty() {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `history_providers` must not contain an empty provider kind"
+                            )));
+                        }
+                        if row.tools.keys().any(|tool| tool.trim().is_empty()) {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `history_providers[{kind}].tools` must not contain an empty tool name"
+                            )));
+                        }
                     }
                 }
             }
