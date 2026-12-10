@@ -724,6 +724,7 @@ pub struct AgentWorktreeGroup<'a> {
     pub key: String,
     pub label: String,
     pub kind: SidebarWorktreeKind,
+    pub root_lane: bool,
     pub place: Option<SidebarPlace>,
     /// The published group's live branch, else the one its agents reported.
     pub branch: Option<String>,
@@ -767,30 +768,25 @@ pub fn group_live_agents_by_worktree<'a>(
         .filter_map(|row| Some(((row.name.as_str(), row.id.as_str()), row.attention_at_ms?)))
         .collect();
     let resolver = GroupResolver::new(snapshot, agents.iter().map(|agent| agent_entry(agent)));
-    let mut by_key: BTreeMap<String, (bool, AgentWorktreeGroup<'a>)> = BTreeMap::new();
+    let mut by_key: BTreeMap<String, AgentWorktreeGroup<'a>> = BTreeMap::new();
     for &agent in agents {
         let identity = resolver.resolve(agent_entry(agent));
         by_key
             .entry(identity.key.clone())
-            .or_insert_with(|| {
-                (
-                    identity.root_lane,
-                    AgentWorktreeGroup {
-                        key: identity.key,
-                        label: identity.label,
-                        kind: identity.kind,
-                        place: identity.place,
-                        branch: None,
-                        agents: Vec::new(),
-                    },
-                )
+            .or_insert_with(|| AgentWorktreeGroup {
+                key: identity.key,
+                label: identity.label,
+                kind: identity.kind,
+                root_lane: identity.root_lane,
+                place: identity.place,
+                branch: None,
+                agents: Vec::new(),
             })
-            .1
             .agents
             .push(agent);
     }
     let mut groups: Vec<_> = by_key.into_values().collect();
-    for (_, group) in &mut groups {
+    for group in &mut groups {
         group.agents.sort_by_cached_key(|agent| {
             rank_key(agent_rank_facts(
                 agent,
@@ -817,7 +813,7 @@ pub fn group_live_agents_by_worktree<'a>(
                 )
             });
     }
-    groups.sort_by_cached_key(|(root_lane, group)| {
+    groups.sort_by_cached_key(|group| {
         group_sort_key(
             group
                 .agents
@@ -827,12 +823,12 @@ pub fn group_live_agents_by_worktree<'a>(
             group.kind,
             false,
             landed_keys.contains(group.key.as_str()),
-            *root_lane,
+            group.root_lane,
             &group.label,
             None,
         )
     });
-    groups.into_iter().map(|(_, group)| group).collect()
+    groups
 }
 
 /// What the listing groups an agent by, as the sidebar groups its row.

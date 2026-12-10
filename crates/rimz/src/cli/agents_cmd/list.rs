@@ -298,24 +298,35 @@ fn group_header_cells(
         return vec![render::cell("external").fg(render::palette::faint())];
     }
 
-    let label = match group.kind {
-        SidebarWorktreeKind::Worktree => {
-            format!("{} {}", glyph(GlyphRole::WorktreeBranch), group.label)
-        }
+    let prefix = match group.kind {
+        SidebarWorktreeKind::Worktree => Some(glyph(GlyphRole::WorktreeBranch)),
         SidebarWorktreeKind::Channel if group.place.is_some() => {
-            format!("{} {}", glyph(GlyphRole::WorktreeBranch), group.label)
+            Some(glyph(GlyphRole::WorktreeBranch))
         }
-        SidebarWorktreeKind::Channel => {
-            format!("{} {}", glyph(GlyphRole::ChannelHash), group.label)
-        }
-        SidebarWorktreeKind::Root => group.label.clone(),
+        SidebarWorktreeKind::Channel => Some(glyph(GlyphRole::ChannelHash)),
+        SidebarWorktreeKind::Root => None,
         SidebarWorktreeKind::External => {
             unreachable!("external returned above")
         }
     };
-    let mut cells = vec![render::cell(label).fg(render::palette::header())];
-    if let Some(branch) = group.header_branch() {
-        cells.push(render::cell(format!("· {branch}")).fg(render::palette::meta()));
+    let mut cells = Vec::new();
+    if group.root_lane
+        && let Some(branch) = group.header_branch()
+    {
+        if let Some(glyph) = prefix {
+            cells.push(render::cell(glyph).fg(render::palette::header()));
+        }
+        cells.push(render::cell(format!("{} ·", group.label)).fg(render::palette::muted()));
+        cells.push(render::cell(branch).fg(render::palette::header()));
+    } else {
+        let label = match prefix {
+            Some(glyph) => format!("{glyph} {}", group.label),
+            None => group.label.clone(),
+        };
+        cells.push(render::cell(label).fg(render::palette::header()));
+        if let Some(branch) = group.header_branch() {
+            cells.push(render::cell(format!("· {branch}")).fg(render::palette::meta()));
+        }
     }
     // The published qualifier deepens colliding labels; a snapshot that skipped
     // enrichment (the message-miss table) still names a foreign repo's folder,
