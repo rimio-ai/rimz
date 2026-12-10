@@ -210,14 +210,7 @@ pub(crate) fn tmux_cmd(socket: &Path) -> CommandSpec {
         .redact_arg_in_errors(1, "server")
         .cwd(MANAGED_SERVER_CWD)
         .env_remove("TMUX")
-        .restore_user_tmpdir(
-            crate::utils::env::var(crate::child_process::USER_TMPDIR_ENV)
-                .ok()
-                .as_deref(),
-            crate::utils::env::var(crate::child_process::TEMP_ROOT_KEYS_ENV)
-                .ok()
-                .as_deref(),
-        )
+        .restore_process_user_tmpdir()
 }
 
 /// Base command addressing the managed server, for the readers outside the

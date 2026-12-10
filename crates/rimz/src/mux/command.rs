@@ -12,7 +12,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use super::{MuxErr, Result};
-use crate::child_process::user_temp_env;
+use crate::child_process::{TEMP_ROOT_KEYS_ENV, USER_TMPDIR_ENV, user_temp_env};
 use crate::proc::{KillScope, pump_child};
 
 /// Upper bound on a single control-command round-trip ([`CommandSpec::run`]).
@@ -161,6 +161,12 @@ impl CommandSpec {
             Some(tmpdir) => spec.env("TMPDIR", tmpdir),
             None => spec.env_remove("TMPDIR"),
         }
+    }
+
+    pub(super) fn restore_process_user_tmpdir(self) -> Self {
+        let saved = crate::utils::env::var(USER_TMPDIR_ENV).ok();
+        let temp_root_keys = crate::utils::env::var(TEMP_ROOT_KEYS_ENV).ok();
+        self.restore_user_tmpdir(saved.as_deref(), temp_root_keys.as_deref())
     }
 
     pub(super) fn cwd(mut self, dir: impl Into<PathBuf>) -> Self {
