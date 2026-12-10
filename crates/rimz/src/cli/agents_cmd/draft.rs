@@ -4,6 +4,7 @@
 //! grammar (`cli/AGENTS.md`, "Command boundaries").
 
 use std::fmt::Write as _;
+use std::path::Path;
 use std::sync::OnceLock;
 
 use anyhow::Result;
@@ -42,14 +43,7 @@ const MODELED_ARG_IDS: &[&str] = &[
 #[derive(Debug, PartialEq)]
 pub(in crate::cli) struct LaunchDraft {
     args: Box<AgentLaunchArgs>,
-    extras: Vec<ExtraFlag>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct ExtraFlag {
-    flag: String,
-    values: Vec<String>,
-    require_equals: bool,
+    extras: Vec<String>,
 }
 
 /// Outcome of parsing a launch query through the real `rimz agents launch` grammar.
@@ -65,8 +59,108 @@ pub(in crate::cli) enum DraftParse {
 pub(in crate::cli) enum Pending {
     /// The last token is a value-taking flag still waiting for its value, spelled as typed.
     Value(String),
+    /// The last token is a strict prefix of a launch flag, spelled as typed.
+    Flag(String),
     /// A single, double, or `$'…'` quote is still open.
     Quote,
+}
+
+/// Explicit checkout slot on a [`LaunchDraft`]: `-w [NAME]` (with optional `--from-trunk`) or
+/// `--cwd <DIR>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::cli) enum DraftPlace<'a> {
+    /// `-w` / `--worktree`; an empty `name` requests a generated worktree name.
+    Worktree { name: &'a str, from_trunk: bool },
+    /// `--cwd <DIR>`.
+    Cwd(&'a Path),
+}
+
+/// Typed borrowed view of a [`LaunchDraft`]'s modelled slots and unmodelled extra flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::cli) struct DraftSlots<'a> {
+    pub(in crate::cli) spec: &'a str,
+    pub(in crate::cli) model: Option<&'a str>,
+    pub(in crate::cli) tier: Option<rimz::config::tiers::ModelTier>,
+    pub(in crate::cli) harness: Option<rimz::agents::Runtime>,
+    pub(in crate::cli) effort: Option<&'a str>,
+    pub(in crate::cli) fast: Option<bool>,
+    pub(in crate::cli) mode: Option<rimz::agents::PermissionMode>,
+    pub(in crate::cli) place: Option<DraftPlace<'a>>,
+    pub(in crate::cli) placement: Option<rimz::launcher::placement::Placement>,
+    pub(in crate::cli) bg: bool,
+    pub(in crate::cli) name: Option<&'a str>,
+    pub(in crate::cli) prompt: Option<&'a str>,
+    pub(in crate::cli) extras: &'a [String],
+}
+
+/// One editable launch slot targeted by [`set_flag`].
+///
+/// Value slots (`Model`, `Tier`, `Harness`, `Effort`, `Name`, `Prompt`) take the raw value string
+/// and [`set_flag`] quotes it with [`quote_word`] (using `--flag=value` for a leading hyphen).
+/// Flag slots (`Fast`, `Mode`, `Place`, `Placement`, `Background`) take the slot's flags as query
+/// text, written as given; callers quote any names or paths inside them with [`quote_word`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::cli) enum Slot {
+    /// Tokens: `--model`. Raw value string (for example `"opus"`, `"opus[1m]"`).
+    Model,
+    /// Tokens: `--tier`. Raw tier name (for example `"senior"`).
+    Tier,
+    /// Tokens: `--harness`. Raw harness name or alias (for example `"claude"`).
+    Harness,
+    /// Tokens: `--effort`. Raw effort level (for example `"high"`).
+    Effort,
+    /// Tokens: `--fast`, `--no-fast`. Query flag text (`"--fast"` or `"--no-fast"`).
+    Fast,
+    /// Tokens: `--ask`, `--auto-approve`, `--yolo`. Query flag text (`"--ask"`, `"--auto-approve"`,
+    /// or `"--yolo"`).
+    Mode,
+    /// Tokens: `-w` / `--worktree`, `--from-trunk`, `--cwd`. Query flag text (for example `"-w"`,
+    /// `"-w palette-m --from-trunk"`, or `"--cwd /path"`).
+    Place,
+    /// Tokens: `--new-tab`, `--new-pane`. Query flag text (`"--new-tab"` or `"--new-pane"`).
+    Placement,
+    /// Tokens: `--bg`. Query flag text (`"--bg"`).
+    Background,
+    /// Tokens: `-n` / `--name`. Raw agent name (for example `"lead"`); rendered as `-n` or
+    /// `--name=…` for a leading hyphen.
+    Name,
+    /// Tokens: `--prompt` and any positional `PROMPT` bare word. Raw prompt text; rendered as
+    /// `--prompt …` (or `--prompt=…` for a leading hyphen).
+    Prompt,
+}
+
+impl Slot {
+    fn from_arg_id(id: &str) -> Option<Self> {
+        match id {
+            "model" => Some(Self::Model),
+            "tier" => Some(Self::Tier),
+            "harness" => Some(Self::Harness),
+            "effort" => Some(Self::Effort),
+            "fast" | "no_fast" => Some(Self::Fast),
+            "ask" | "auto_approve" | "yolo" => Some(Self::Mode),
+            "worktree" | "from_trunk" | "cwd" => Some(Self::Place),
+            "new_tab" | "new_pane" => Some(Self::Placement),
+            "bg" => Some(Self::Background),
+            "name" => Some(Self::Name),
+            "prompt" | "prompt_flag" => Some(Self::Prompt),
+            _ => None,
+        }
+    }
+
+    fn format_value(self, raw: &str) -> Option<String> {
+        match self {
+            Self::Model => Some(format_flag_value("--model", "--model", raw)),
+            Self::Tier => Some(format_flag_value("--tier", "--tier", raw)),
+            Self::Harness => Some(format_flag_value("--harness", "--harness", raw)),
+            Self::Effort => Some(format_flag_value("--effort", "--effort", raw)),
+            Self::Name => Some(format_flag_value("-n", "--name", raw)),
+            Self::Prompt => Some(format_flag_value("--prompt", "--prompt", raw)),
+            Self::Fast | Self::Mode | Self::Place | Self::Placement | Self::Background => {
+                let trimmed = raw.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            }
+        }
+    }
 }
 
 /// Already-loaded inputs for [`LaunchDraft::preview`].
@@ -152,6 +246,52 @@ impl LaunchDraft {
         DraftParse::Ready(Self { args, extras })
     }
 
+    /// Typed borrowed view of every modelled slot and the unmodelled extra flags.
+    pub(in crate::cli) fn slots(&self) -> DraftSlots<'_> {
+        let model = self.args.overrides.model.as_deref();
+        let tier = self.args.overrides.tier.filter(|_| model.is_none());
+        let mode = if self.args.overrides.ask {
+            Some(rimz::agents::PermissionMode::Ask)
+        } else if self.args.overrides.auto_approve {
+            Some(rimz::agents::PermissionMode::AutoApprove)
+        } else if self.args.overrides.yolo {
+            Some(rimz::agents::PermissionMode::Yolo)
+        } else {
+            None
+        };
+        let place = if let Some(name) = self.args.cohort.worktree.as_deref() {
+            Some(DraftPlace::Worktree {
+                name,
+                from_trunk: self.args.from_trunk,
+            })
+        } else {
+            self.args.cwd.as_deref().map(DraftPlace::Cwd)
+        };
+        let placement = if self.args.cohort.new_tab {
+            Some(rimz::launcher::placement::Placement::NewTab)
+        } else if self.args.new_pane {
+            Some(rimz::launcher::placement::Placement::NewPane)
+        } else {
+            None
+        };
+
+        DraftSlots {
+            spec: self.spec(),
+            model,
+            tier,
+            harness: self.args.overrides.harness,
+            effort: self.args.overrides.effort.as_deref(),
+            fast: self.args.overrides.fast_override(),
+            mode,
+            place,
+            placement,
+            bg: self.args.cohort.bg,
+            name: self.args.name.as_deref(),
+            prompt: self.args.prompt(),
+            extras: &self.extras,
+        }
+    }
+
     /// Canonical argv starting at `agents`, unquoted. The order is fixed so the same draft
     /// always reads the same: spec, `--model` or `--tier`, `--harness`, `--effort`, fast,
     /// permission mode, where (`-w` then `--from-trunk`, or `--cwd`), `-n`, placement then
@@ -159,89 +299,91 @@ impl LaunchDraft {
     /// when the line is cut, then the `--` passthrough. A value starting with `-` takes the `=`
     /// form so the grammar reads it back as a value.
     pub(in crate::cli) fn argv(&self) -> Vec<String> {
+        let slots = self.slots();
         let mut argv = vec![
             "agents".to_owned(),
             "launch".to_owned(),
-            self.spec().to_owned(),
+            slots.spec.to_owned(),
         ];
 
-        if let Some(model) = &self.args.overrides.model {
+        if let Some(model) = slots.model {
             push_flag_value(&mut argv, "--model", model, false);
-        } else if let Some(tier) = self.args.overrides.tier {
+        } else if let Some(tier) = slots.tier {
             argv.push("--tier".to_owned());
             argv.push(tier.to_string());
         }
 
         // The typed value keeps no alias, so an alias renders as the runtime's own name.
-        if let Some(harness) = self.args.overrides.harness {
+        if let Some(harness) = slots.harness {
             argv.push("--harness".to_owned());
             argv.push(harness.name().to_owned());
         }
 
-        if let Some(effort) = &self.args.overrides.effort {
+        if let Some(effort) = slots.effort {
             push_flag_value(&mut argv, "--effort", effort, false);
         }
 
-        match self.args.overrides.fast_override() {
+        match slots.fast {
             Some(true) => argv.push("--fast".to_owned()),
             Some(false) => argv.push("--no-fast".to_owned()),
             None => {}
         }
 
-        if self.args.overrides.ask {
-            argv.push("--ask".to_owned());
-        } else if self.args.overrides.auto_approve {
-            argv.push("--auto-approve".to_owned());
-        } else if self.args.overrides.yolo {
-            argv.push("--yolo".to_owned());
+        match slots.mode {
+            Some(rimz::agents::PermissionMode::Ask) => argv.push("--ask".to_owned()),
+            Some(rimz::agents::PermissionMode::AutoApprove) => {
+                argv.push("--auto-approve".to_owned());
+            }
+            Some(rimz::agents::PermissionMode::Yolo) => argv.push("--yolo".to_owned()),
+            Some(rimz::agents::PermissionMode::Auto | rimz::agents::PermissionMode::Plan)
+            | None => {}
         }
 
-        if let Some(worktree) = &self.args.cohort.worktree {
-            if worktree.is_empty() {
-                argv.push("-w".to_owned());
-            } else if worktree.starts_with('-') {
-                argv.push(format!("--worktree={worktree}"));
-            } else {
-                argv.push("-w".to_owned());
-                argv.push(worktree.clone());
+        match slots.place {
+            Some(DraftPlace::Worktree { name, from_trunk }) => {
+                if name.is_empty() {
+                    argv.push("-w".to_owned());
+                } else if name.starts_with('-') {
+                    argv.push(format!("--worktree={name}"));
+                } else {
+                    argv.push("-w".to_owned());
+                    argv.push(name.to_owned());
+                }
+                if from_trunk {
+                    argv.push("--from-trunk".to_owned());
+                }
             }
-            if self.args.from_trunk {
-                argv.push("--from-trunk".to_owned());
+            Some(DraftPlace::Cwd(cwd)) => {
+                push_flag_value(&mut argv, "--cwd", &cwd.to_string_lossy(), false);
             }
-        } else if let Some(cwd) = &self.args.cwd {
-            push_flag_value(&mut argv, "--cwd", &cwd.to_string_lossy(), false);
+            None => {}
         }
 
-        if let Some(name) = &self.args.name {
+        if let Some(name) = slots.name {
             if name.starts_with('-') {
                 argv.push(format!("--name={name}"));
             } else {
                 argv.push("-n".to_owned());
-                argv.push(name.clone());
+                argv.push(name.to_owned());
             }
         }
 
-        if self.args.cohort.new_tab {
-            argv.push("--new-tab".to_owned());
-        } else if self.args.new_pane {
-            argv.push("--new-pane".to_owned());
+        match slots.placement {
+            Some(rimz::launcher::placement::Placement::NewTab) => {
+                argv.push("--new-tab".to_owned());
+            }
+            Some(rimz::launcher::placement::Placement::NewPane) => {
+                argv.push("--new-pane".to_owned());
+            }
+            Some(rimz::launcher::placement::Placement::SamePane) | None => {}
         }
-        if self.args.cohort.bg {
+        if slots.bg {
             argv.push("--bg".to_owned());
         }
 
-        for extra in &self.extras {
-            match extra.values.as_slice() {
-                [] => argv.push(extra.flag.clone()),
-                [value] => push_flag_value(&mut argv, &extra.flag, value, extra.require_equals),
-                [first, rest @ ..] => {
-                    push_flag_value(&mut argv, &extra.flag, first, extra.require_equals);
-                    argv.extend(rest.iter().cloned());
-                }
-            }
-        }
+        argv.extend(slots.extras.iter().cloned());
 
-        if let Some(prompt) = self.args.prompt() {
+        if let Some(prompt) = slots.prompt {
             push_flag_value(&mut argv, "--prompt", prompt, false);
         }
 
@@ -343,16 +485,22 @@ fn launch_subcommand(cli: &clap::Command) -> &clap::Command {
         .expect("Cli defines `agents launch`")
 }
 
-fn strip_launch_prefix(words: &[String]) -> &[String] {
+fn launch_prefix_len<T: AsRef<str>>(words: &[T]) -> usize {
     match words {
-        [first, second, third, rest @ ..]
-            if first == "rimz" && second == "agents" && third == "launch" =>
+        [first, second, third, ..]
+            if first.as_ref() == "rimz"
+                && second.as_ref() == "agents"
+                && third.as_ref() == "launch" =>
         {
-            rest
+            3
         }
-        [first, second, rest @ ..] if first == "rimz" && second == "agents" => rest,
-        other => other,
+        [first, second, ..] if first.as_ref() == "rimz" && second.as_ref() == "agents" => 2,
+        _ => 0,
     }
+}
+
+fn strip_launch_prefix(words: &[String]) -> &[String] {
+    &words[launch_prefix_len(words)..]
 }
 
 fn popup_refusal(args: &AgentLaunchArgs) -> Option<&'static str> {
@@ -392,11 +540,19 @@ fn push_flag_value(argv: &mut Vec<String>, flag: &str, value: &str, require_equa
     }
 }
 
+fn format_flag_value(flag: &str, long_flag: &str, value: &str) -> String {
+    if value.starts_with('-') {
+        quote_word(&format!("{long_flag}={value}"))
+    } else {
+        format!("{flag} {}", quote_word(value))
+    }
+}
+
 fn extract_unmodelled_flags(
     launch_cmd: &clap::Command,
     launch_matches: &clap::ArgMatches,
-) -> Vec<ExtraFlag> {
-    let mut entries: Vec<(usize, ExtraFlag)> = Vec::new();
+) -> Vec<String> {
+    let mut entries: Vec<(usize, Vec<String>)> = Vec::new();
     for id in launch_matches.ids() {
         if launch_matches.value_source(id.as_str()) != Some(clap::parser::ValueSource::CommandLine)
         {
@@ -419,14 +575,7 @@ fn extract_unmodelled_flags(
         match arg.get_action() {
             ArgAction::SetTrue | ArgAction::SetFalse => {
                 let index = launch_matches.index_of(id.as_str()).unwrap_or(usize::MAX);
-                entries.push((
-                    index,
-                    ExtraFlag {
-                        flag,
-                        values: Vec::new(),
-                        require_equals: false,
-                    },
-                ));
+                entries.push((index, vec![flag]));
             }
             ArgAction::Count => {
                 let indices: Vec<usize> = launch_matches
@@ -435,14 +584,7 @@ fn extract_unmodelled_flags(
                     .flatten()
                     .collect();
                 for index in indices {
-                    entries.push((
-                        index,
-                        ExtraFlag {
-                            flag: flag.clone(),
-                            values: Vec::new(),
-                            require_equals: false,
-                        },
-                    ));
+                    entries.push((index, vec![flag.clone()]));
                 }
             }
             ArgAction::Set | ArgAction::Append => {
@@ -458,21 +600,23 @@ fn extract_unmodelled_flags(
                     for _ in 1..values.len() {
                         let _ = indices.next();
                     }
-                    entries.push((
-                        first_index,
-                        ExtraFlag {
-                            flag: flag.clone(),
-                            values,
-                            require_equals,
-                        },
-                    ));
+                    let mut words = Vec::with_capacity(values.len() + 1);
+                    match values.as_slice() {
+                        [] => words.push(flag.clone()),
+                        [value] => push_flag_value(&mut words, &flag, value, require_equals),
+                        [first, rest @ ..] => {
+                            push_flag_value(&mut words, &flag, first, require_equals);
+                            words.extend(rest.iter().cloned());
+                        }
+                    }
+                    entries.push((first_index, words));
                 }
             }
             _ => {}
         }
     }
     entries.sort_by_key(|(index, _)| *index);
-    entries.into_iter().map(|(_, extra)| extra).collect()
+    entries.into_iter().flat_map(|(_, words)| words).collect()
 }
 
 fn classify_clap_error(
@@ -734,8 +878,31 @@ fn flatten_clap_error(err: &clap::Error) -> String {
     }
 }
 
-/// POSIX shell word lexer with `$'…'` ANSI-C quoting and literal word-leading `#`.
-fn lex(input: &str) -> std::result::Result<Vec<String>, LexError> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SpannedWord {
+    word: String,
+    start: usize,
+    end: usize,
+    /// True only when a standalone trailing `\` (not attached to a word) ended the input.
+    standalone_backslash: bool,
+}
+
+impl AsRef<str> for SpannedWord {
+    fn as_ref(&self) -> &str {
+        &self.word
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SpannedLex {
+    words: Vec<SpannedWord>,
+    error: Option<LexError>,
+}
+
+/// POSIX shell word lexer with `$'…'` ANSI-C quoting and literal word-leading `#`, returning each
+/// word with its byte span in `input`. On an open quote or trailing backslash, the unterminated
+/// trailing piece is recorded as the final entry with `end == input.len()` alongside `error`.
+fn lex_spanned(input: &str) -> SpannedLex {
     enum State {
         Unquoted,
         SingleQuote,
@@ -745,46 +912,74 @@ fn lex(input: &str) -> std::result::Result<Vec<String>, LexError> {
 
     let mut words = Vec::new();
     let mut current = String::new();
-    let mut in_word = false;
+    let mut word_start: Option<usize> = None;
+    let mut word_end = 0;
     let mut state = State::Unquoted;
-    let mut chars = input.chars().peekable();
+    let mut chars = input.char_indices().peekable();
 
-    while let Some(ch) = chars.next() {
+    while let Some((idx, ch)) = chars.next() {
         match state {
             State::Unquoted => match ch {
                 ' ' | '\t' | '\n' | '\r' => {
-                    if in_word {
-                        words.push(std::mem::take(&mut current));
-                        in_word = false;
+                    if let Some(start) = word_start.take() {
+                        words.push(SpannedWord {
+                            word: std::mem::take(&mut current),
+                            start,
+                            end: word_end,
+                            standalone_backslash: false,
+                        });
                     }
                 }
                 '\'' => {
-                    in_word = true;
+                    word_start.get_or_insert(idx);
+                    word_end = idx + 1;
                     state = State::SingleQuote;
                 }
                 '"' => {
-                    in_word = true;
+                    word_start.get_or_insert(idx);
+                    word_end = idx + 1;
                     state = State::DoubleQuote;
                 }
-                '$' if chars.peek() == Some(&'\'') => {
-                    let _ = chars.next();
-                    in_word = true;
+                '$' if chars.peek().is_some_and(|&(_, next)| next == '\'') => {
+                    let (quote_idx, _) = chars.next().expect("peeked single quote");
+                    word_start.get_or_insert(idx);
+                    word_end = quote_idx + 1;
                     state = State::AnsiCQuote;
                 }
                 '\\' => match chars.next() {
-                    Some('\n') => {}
-                    Some(escaped) => {
-                        in_word = true;
+                    Some((nl_idx, '\n')) => {
+                        if word_start.is_some() {
+                            word_end = nl_idx + 1;
+                        }
+                    }
+                    Some((esc_idx, escaped)) => {
+                        word_start.get_or_insert(idx);
+                        word_end = esc_idx + escaped.len_utf8();
                         current.push(escaped);
                     }
-                    None => return Err(LexError::TrailingBackslash),
+                    None => {
+                        let standalone_backslash = word_start.is_none();
+                        let start = word_start.unwrap_or(idx);
+                        words.push(SpannedWord {
+                            word: std::mem::take(&mut current),
+                            start,
+                            end: input.len(),
+                            standalone_backslash,
+                        });
+                        return SpannedLex {
+                            words,
+                            error: Some(LexError::TrailingBackslash),
+                        };
+                    }
                 },
                 other => {
-                    in_word = true;
+                    word_start.get_or_insert(idx);
+                    word_end = idx + other.len_utf8();
                     current.push(other);
                 }
             },
             State::SingleQuote => {
+                word_end = idx + ch.len_utf8();
                 if ch == '\'' {
                     state = State::Unquoted;
                 } else {
@@ -792,44 +987,71 @@ fn lex(input: &str) -> std::result::Result<Vec<String>, LexError> {
                 }
             }
             State::DoubleQuote => match ch {
-                '"' => state = State::Unquoted,
+                '"' => {
+                    word_end = idx + 1;
+                    state = State::Unquoted;
+                }
                 '\\' => match chars.next() {
-                    Some('\n') => {}
-                    Some(escaped @ ('"' | '\\' | '$' | '`')) => current.push(escaped),
-                    Some(other) => {
+                    Some((nl_idx, '\n')) => {
+                        word_end = nl_idx + 1;
+                    }
+                    Some((esc_idx, escaped @ ('"' | '\\' | '$' | '`'))) => {
+                        word_end = esc_idx + escaped.len_utf8();
+                        current.push(escaped);
+                    }
+                    Some((esc_idx, other)) => {
+                        word_end = esc_idx + other.len_utf8();
                         current.push('\\');
                         current.push(other);
                     }
-                    None => return Err(LexError::UnclosedQuote),
+                    None => {
+                        let start = word_start.expect("double quote sets word_start");
+                        words.push(SpannedWord {
+                            word: std::mem::take(&mut current),
+                            start,
+                            end: input.len(),
+                            standalone_backslash: false,
+                        });
+                        return SpannedLex {
+                            words,
+                            error: Some(LexError::UnclosedQuote),
+                        };
+                    }
                 },
-                other => current.push(other),
+                other => {
+                    word_end = idx + other.len_utf8();
+                    current.push(other);
+                }
             },
             State::AnsiCQuote => match ch {
-                '\'' => state = State::Unquoted,
+                '\'' => {
+                    word_end = idx + 1;
+                    state = State::Unquoted;
+                }
                 '\\' => match chars.next() {
-                    Some('\\') => current.push('\\'),
-                    Some('\'') => current.push('\''),
-                    Some('"') => current.push('"'),
-                    Some('?') => current.push('?'),
-                    Some('a') => current.push('\x07'),
-                    Some('b') => current.push('\x08'),
-                    Some('e' | 'E') => current.push('\x1b'),
-                    Some('f') => current.push('\x0c'),
-                    Some('n') => current.push('\n'),
-                    Some('r') => current.push('\r'),
-                    Some('t') => current.push('\t'),
-                    Some('v') => current.push('\x0b'),
-                    Some('x') => match take_radix_digits(&mut chars, 16, 2) {
+                    Some((_, '\\')) => current.push('\\'),
+                    Some((_, '\'')) => current.push('\''),
+                    Some((_, '"')) => current.push('"'),
+                    Some((_, '?')) => current.push('?'),
+                    Some((_, 'a')) => current.push('\x07'),
+                    Some((_, 'b')) => current.push('\x08'),
+                    Some((_, 'e' | 'E')) => current.push('\x1b'),
+                    Some((_, 'f')) => current.push('\x0c'),
+                    Some((_, 'n')) => current.push('\n'),
+                    Some((_, 'r')) => current.push('\r'),
+                    Some((_, 't')) => current.push('\t'),
+                    Some((_, 'v')) => current.push('\x0b'),
+                    Some((_, 'x')) => match take_radix_digits(&mut chars, 16, 2) {
                         Some(byte) => current.push(char::from(byte as u8)),
                         None => {
                             current.push('\\');
                             current.push('x');
                         }
                     },
-                    Some(d @ '0'..='7') => {
+                    Some((_, d @ '0'..='7')) => {
                         let mut value = u32::from(d as u8 - b'0');
                         for _ in 0..2 {
-                            let Some(&next @ '0'..='7') = chars.peek() else {
+                            let Some(&(_, next @ '0'..='7')) = chars.peek() else {
                                 break;
                             };
                             let _ = chars.next();
@@ -837,7 +1059,7 @@ fn lex(input: &str) -> std::result::Result<Vec<String>, LexError> {
                         }
                         current.push(char::from((value & 0xff) as u8));
                     }
-                    Some(esc @ ('u' | 'U')) => {
+                    Some((_, esc @ ('u' | 'U'))) => {
                         let max = if esc == 'u' { 4 } else { 8 };
                         match take_radix_digits(&mut chars, 16, max) {
                             Some(code) => {
@@ -851,15 +1073,27 @@ fn lex(input: &str) -> std::result::Result<Vec<String>, LexError> {
                             }
                         }
                     }
-                    Some('c') => match chars.peek().copied() {
-                        None => return Err(LexError::UnclosedQuote),
-                        Some('\'') => {
+                    Some((_, 'c')) => match chars.peek().copied() {
+                        None => {
+                            let start = word_start.expect("ANSI-C quote sets word_start");
+                            words.push(SpannedWord {
+                                word: std::mem::take(&mut current),
+                                start,
+                                end: input.len(),
+                                standalone_backslash: false,
+                            });
+                            return SpannedLex {
+                                words,
+                                error: Some(LexError::UnclosedQuote),
+                            };
+                        }
+                        Some((_, '\'')) => {
                             current.push('\\');
                             current.push('c');
                         }
-                        Some(next) => {
+                        Some((_, next)) => {
                             let _ = chars.next();
-                            if next == '\\' && chars.peek() == Some(&'\\') {
+                            if next == '\\' && chars.peek().is_some_and(|&(_, ch)| ch == '\\') {
                                 let _ = chars.next();
                             }
                             let byte = if next == '?' {
@@ -870,11 +1104,23 @@ fn lex(input: &str) -> std::result::Result<Vec<String>, LexError> {
                             current.push(char::from(byte));
                         }
                     },
-                    Some(other) => {
+                    Some((_, other)) => {
                         current.push('\\');
                         current.push(other);
                     }
-                    None => return Err(LexError::UnclosedQuote),
+                    None => {
+                        let start = word_start.expect("ANSI-C quote sets word_start");
+                        words.push(SpannedWord {
+                            word: std::mem::take(&mut current),
+                            start,
+                            end: input.len(),
+                            standalone_backslash: false,
+                        });
+                        return SpannedLex {
+                            words,
+                            error: Some(LexError::UnclosedQuote),
+                        };
+                    }
                 },
                 other => current.push(other),
             },
@@ -883,24 +1129,50 @@ fn lex(input: &str) -> std::result::Result<Vec<String>, LexError> {
 
     match state {
         State::Unquoted => {
-            if in_word {
-                words.push(current);
+            if let Some(start) = word_start {
+                words.push(SpannedWord {
+                    word: current,
+                    start,
+                    end: word_end,
+                    standalone_backslash: false,
+                });
             }
-            Ok(words)
+            SpannedLex { words, error: None }
         }
-        State::SingleQuote | State::DoubleQuote | State::AnsiCQuote => Err(LexError::UnclosedQuote),
+        State::SingleQuote | State::DoubleQuote | State::AnsiCQuote => {
+            let start = word_start.expect("quote state sets word_start");
+            words.push(SpannedWord {
+                word: current,
+                start,
+                end: input.len(),
+                standalone_backslash: false,
+            });
+            SpannedLex {
+                words,
+                error: Some(LexError::UnclosedQuote),
+            }
+        }
     }
 }
 
+/// POSIX shell word lexer with `$'…'` ANSI-C quoting and literal word-leading `#`.
+fn lex(input: &str) -> std::result::Result<Vec<String>, LexError> {
+    let lexed = lex_spanned(input);
+    if let Some(err) = lexed.error {
+        return Err(err);
+    }
+    Ok(lexed.words.into_iter().map(|token| token.word).collect())
+}
+
 fn take_radix_digits(
-    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
     radix: u32,
     max: usize,
 ) -> Option<u32> {
     let mut value = 0u32;
     let mut count = 0;
     while count < max {
-        let Some(&ch) = chars.peek() else {
+        let Some(&(_, ch)) = chars.peek() else {
             break;
         };
         let Some(digit) = ch.to_digit(radix) else {
@@ -911,6 +1183,282 @@ fn take_radix_digits(
         count += 1;
     }
     (count > 0).then_some(value)
+}
+
+fn is_value_token(word: &str) -> bool {
+    word == "-" || !word.starts_with('-')
+}
+
+fn arg_value_bounds(arg: &clap::Arg) -> (usize, usize) {
+    if let Some(range) = arg.get_num_args() {
+        (range.min_values(), range.max_values())
+    } else if arg.get_action().takes_values() {
+        (1, 1)
+    } else {
+        (0, 0)
+    }
+}
+
+fn match_flag_token<'a>(cmd: &'a clap::Command, word: &str) -> Option<(&'a clap::Arg, bool)> {
+    if word.starts_with("--") {
+        let (flag, inline) = match word.split_once('=') {
+            Some((flag, _)) => (flag, true),
+            None => (word, false),
+        };
+        return find_arg_by_flag(cmd, flag).map(|arg| (arg, inline));
+    }
+    let rest = word.strip_prefix('-')?;
+    let short = rest.chars().next()?;
+    let arg = cmd
+        .get_arguments()
+        .find(|arg| arg.get_short() == Some(short))?;
+    let tail = &rest[short.len_utf8()..];
+    if tail.is_empty() {
+        return Some((arg, false));
+    }
+    let (_, max_values) = arg_value_bounds(arg);
+    if max_values > 0 && (!arg.is_require_equals_set() || tail.starts_with('=')) {
+        return Some((arg, true));
+    }
+    None
+}
+
+struct ScannedItem {
+    first_idx: usize,
+    last_idx: usize,
+    slot: Option<Slot>,
+    dangling_value_flag: bool,
+    unterminated: bool,
+}
+
+struct ScannedLaunch {
+    items: Vec<ScannedItem>,
+    passthrough_idx: Option<usize>,
+}
+
+/// Partition the launch tail (after any `rimz agents [launch]` prefix and before any `--`
+/// separator) into logical flag/positional items using `launch_cmd`'s argument table.
+fn scan_launch_tokens(
+    words: &[SpannedWord],
+    has_lex_error: bool,
+    launch_cmd: &clap::Command,
+) -> ScannedLaunch {
+    let prefix_len = launch_prefix_len(words);
+    let last_word_idx = words.len().saturating_sub(1);
+    let is_unterminated = |idx: usize| has_lex_error && idx == last_word_idx;
+
+    let mut items = Vec::new();
+    let mut passthrough_idx = None;
+    let mut i = prefix_len;
+
+    while i < words.len() {
+        let token = &words[i];
+        let word = token.word.as_str();
+
+        if i == prefix_len && !word.starts_with('-') && !token.standalone_backslash {
+            items.push(ScannedItem {
+                first_idx: i,
+                last_idx: i,
+                slot: None,
+                dangling_value_flag: false,
+                unterminated: is_unterminated(i),
+            });
+            i += 1;
+            continue;
+        }
+
+        if word == "--" {
+            passthrough_idx = Some(i);
+            break;
+        }
+
+        if word == "-" {
+            items.push(ScannedItem {
+                first_idx: i,
+                last_idx: i,
+                slot: None,
+                dangling_value_flag: false,
+                unterminated: is_unterminated(i),
+            });
+            i += 1;
+            continue;
+        }
+
+        if word.starts_with('-') {
+            if let Some((arg, has_inline_value)) = match_flag_token(launch_cmd, word) {
+                let slot = Slot::from_arg_id(arg.get_id().as_str());
+                let (min_values, max_values) = arg_value_bounds(arg);
+                let mut consumed = 0;
+                if !has_inline_value && !arg.is_require_equals_set() {
+                    while consumed < max_values
+                        && i + 1 + consumed < words.len()
+                        && !words[i + 1 + consumed].standalone_backslash
+                        && (arg.is_allow_hyphen_values_set()
+                            || is_value_token(&words[i + 1 + consumed].word))
+                    {
+                        consumed += 1;
+                    }
+                }
+                let last_idx = i + consumed;
+                let dangling_value_flag =
+                    !has_inline_value && consumed < min_values && !arg.is_require_equals_set();
+                items.push(ScannedItem {
+                    first_idx: i,
+                    last_idx,
+                    slot,
+                    dangling_value_flag,
+                    unterminated: is_unterminated(last_idx),
+                });
+                i = last_idx + 1;
+            } else {
+                items.push(ScannedItem {
+                    first_idx: i,
+                    last_idx: i,
+                    slot: None,
+                    dangling_value_flag: false,
+                    unterminated: is_unterminated(i),
+                });
+                i += 1;
+            }
+            continue;
+        }
+
+        let slot = (!token.standalone_backslash).then_some(Slot::Prompt);
+        items.push(ScannedItem {
+            first_idx: i,
+            last_idx: i,
+            slot,
+            dangling_value_flag: false,
+            unterminated: is_unterminated(i),
+        });
+        i += 1;
+    }
+
+    ScannedLaunch {
+        items,
+        passthrough_idx,
+    }
+}
+
+/// When `Slot::Place` ends on a bare `-w` or `--worktree` immediately before a value-shaped token
+/// (for example a positional prompt), spell it `--worktree=` so clap does not swallow that token
+/// as the worktree name.
+fn guard_bare_worktree(text: &mut String) {
+    let lexed = lex_spanned(text);
+    if lexed.error.is_some() {
+        return;
+    }
+    let Some(last) = lexed.words.last() else {
+        return;
+    };
+    if last.word == "-w" || last.word == "--worktree" {
+        text.replace_range(last.start..last.end, "--worktree=");
+    }
+}
+
+/// Replace, append, or remove `slot`'s tokens in `query` while preserving every byte outside
+/// `slot`'s own tokens (except the one separator added on append or taken on removal).
+///
+/// Works on any query, including pending, erroring, and `rimz agents [launch]`-prefixed queries.
+/// With `Some`, replaces the first occurrence of `slot` in place and removes duplicates, or
+/// appends before any `--` passthrough separator (and before any trailing unterminated token or
+/// dangling value-taking flag). With `None`, removes all occurrences of `slot`.
+pub(in crate::cli) fn set_flag(query: &str, slot: Slot, value: Option<&str>) -> String {
+    let lexed = lex_spanned(query);
+    let words = &lexed.words;
+    let launch_cmd = launch_subcommand(cli_command());
+    let scanned = scan_launch_tokens(words, lexed.error.is_some(), launch_cmd);
+
+    let replacement = value.and_then(|raw| slot.format_value(raw));
+    let matched: Vec<usize> = scanned
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, item)| (item.slot == Some(slot)).then_some(idx))
+        .collect();
+
+    if matched.is_empty() {
+        let Some(mut text) = replacement else {
+            return query.to_owned();
+        };
+        let mut item_end = scanned.items.len();
+        while item_end > 0
+            && (scanned.items[item_end - 1].unterminated
+                || scanned.items[item_end - 1].dangling_value_flag)
+        {
+            item_end -= 1;
+        }
+        let insert_before = if item_end < scanned.items.len() {
+            scanned.items[item_end].first_idx
+        } else {
+            scanned.passthrough_idx.unwrap_or(words.len())
+        };
+        if slot == Slot::Place
+            && insert_before < words.len()
+            && !words[insert_before].standalone_backslash
+            && is_value_token(&words[insert_before].word)
+        {
+            guard_bare_worktree(&mut text);
+        }
+        return if insert_before > 0 {
+            let pos = words[insert_before - 1].end;
+            format!("{} {text}{}", &query[..pos], &query[pos..])
+        } else if !words.is_empty() {
+            let pos = words[0].start;
+            format!("{}{text} {}", &query[..pos], &query[pos..])
+        } else {
+            format!("{query}{text}")
+        };
+    }
+
+    let remove_start = usize::from(replacement.is_some());
+    let mut survives = vec![true; words.len()];
+    for &item_idx in &matched[remove_start..] {
+        let item = &scanned.items[item_idx];
+        for slot_survives in &mut survives[item.first_idx..=item.last_idx] {
+            *slot_survives = false;
+        }
+    }
+
+    let mut edits: Vec<(usize, usize, String)> = Vec::with_capacity(matched.len());
+    if let Some(mut text) = replacement {
+        let first = &scanned.items[matched[0]];
+        if slot == Slot::Place
+            && let Some(next_idx) = ((first.last_idx + 1)..words.len()).find(|&idx| survives[idx])
+            && !words[next_idx].standalone_backslash
+            && is_value_token(&words[next_idx].word)
+        {
+            guard_bare_worktree(&mut text);
+        }
+        edits.push((
+            words[first.first_idx].start,
+            words[first.last_idx].end,
+            text,
+        ));
+    }
+
+    for &item_idx in &matched[remove_start..] {
+        let item = &scanned.items[item_idx];
+        let has_surviving_before = survives[..item.first_idx].iter().any(|&s| s);
+        let (cut_start, cut_end) = if has_surviving_before {
+            (words[item.first_idx - 1].end, words[item.last_idx].end)
+        } else if item.last_idx + 1 < words.len() {
+            (words[item.first_idx].start, words[item.last_idx + 1].start)
+        } else {
+            (words[item.first_idx].start, words[item.last_idx].end)
+        };
+        edits.push((cut_start, cut_end, String::new()));
+    }
+
+    let mut out = String::with_capacity(query.len());
+    let mut cursor = 0;
+    for (start, end, text) in edits {
+        out.push_str(&query[cursor..start]);
+        out.push_str(&text);
+        cursor = end;
+    }
+    out.push_str(&query[cursor..]);
+    out
 }
 
 fn is_bare_byte(byte: u8) -> bool {
@@ -956,7 +1504,7 @@ fn is_flag_prefix(prefix: &str) -> bool {
 /// Quote one argv word so the line pastes into bash and zsh: bare where no shell would change
 /// it, single-quoted otherwise, and `$'…'` when it holds an ASCII control character so the line
 /// stays one line and carries no raw control bytes.
-fn quote_word(word: &str) -> String {
+pub(in crate::cli) fn quote_word(word: &str) -> String {
     if let Some((flag, value)) = word.split_once('=')
         && is_flag_prefix(flag)
     {
