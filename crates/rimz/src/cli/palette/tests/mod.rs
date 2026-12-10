@@ -3688,17 +3688,40 @@ fn new_draft_pending_and_errors_block_enter_with_muted_footer_and_hints() {
     assert!(!state.footer_command().1);
     assert!(footer_row(&mut state, 100, 30).contains("fix the name"));
 
-    // Invalid new worktree name (`-w main --from-trunk` and `-w 'bad name'`) -> alarm, `fix the
-    // name`.
-    for query in ["+brain -w main --from-trunk", "+brain -w 'bad name'"] {
+    // Invalid new worktree name (`-w root`, `-w root --from-trunk`, and `-w 'bad name'`) -> alarm,
+    // `fix the name`.
+    let trunk_refusal = rimz::worktree::admit_fresh_name(rimz::ids::LaneName::TRUNK)
+        .unwrap_err()
+        .to_string();
+    for query in [
+        "+brain -w root",
+        "+brain -w root --from-trunk",
+        "+brain -w 'bad name'",
+    ] {
         state.set_query(query.to_owned());
         let wt_notice = state.active_notice().expect(query);
         assert_eq!(wt_notice.tone, NoticeTone::Alarm, "{query}");
+        if query.contains("-w root") {
+            assert_eq!(wt_notice.text, trunk_refusal, "{query}");
+        }
         assert!(state.selected_action().is_none(), "{query}");
+        assert!(!state.footer_command().1, "{query}");
         assert!(
             footer_row(&mut state, 100, 30).contains("fix the name"),
             "{query}"
         );
+    }
+
+    // `main` is now an ordinary worktree name when no tree of that name exists.
+    for query in ["+brain -w main", "+brain -w main --from-trunk"] {
+        state.set_query(query.to_owned());
+        assert!(
+            state.active_notice().is_none(),
+            "{query}: {:?}",
+            state.active_notice()
+        );
+        assert!(state.selected_action().is_some(), "{query}");
+        assert!(state.footer_command().1, "{query}");
     }
 
     // `--new-pane` is unavailable from a popup whether or not the opener is known -> alarm notice,
@@ -4131,10 +4154,10 @@ fn form_values_drop_mark_first_and_wrap_at_most_three_lines_with_ellipsis() {
 
 #[test]
 fn footer_narrow_cut_keeps_command_verb_and_cuts_end_of_target() {
-    // 32x8 Commands target: keep `$ rimz agents restart`, cut end of `@level-kernel#main`,
+    // 32x8 Commands target: keep `$ rimz agents restart`, cut end of `@level-kernel#root`,
     // and protect `⏎ run` at the 24-column command floor.
     let (cmd, hints, pad) = ui::fit_footer(
-        "$ rimz agents restart @level-kernel#main",
+        "$ rimz agents restart @level-kernel#root",
         None,
         vec![("⏎", "run")],
         32,
@@ -4145,7 +4168,7 @@ fn footer_narrow_cut_keeps_command_verb_and_cuts_end_of_target() {
 
     // 32x8 Agents target: keep `$ rimz pane focus`, cut end of target.
     let (focus_cmd, focus_hints, _) = ui::fit_footer(
-        "$ rimz pane focus @level-kernel#main",
+        "$ rimz pane focus @level-kernel#root",
         None,
         vec![("⏎", "go to pane")],
         32,
@@ -6273,4 +6296,175 @@ fn launch_result_blocks_keep_tail_and_mark_top_cut_when_overflowing() {
         .position(|(_, _, text)| text == "LAUNCH FAILED · exit 1")
         .expect("short LAUNCH FAILED header");
     assert_eq!(short_lines[short_hdr + 1].2, "error: opening agent tab");
+}
+
+#[test]
+fn root_lane_cards_and_reserved_root_name_follow_trunk_rename() {
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
+    let root_path = PathBuf::from("/workspace/project");
+    let tree = |name: &str| Tree {
+        name: name.to_owned(),
+        path: PathBuf::from(format!("/workspace/worktrees/{name}")),
+        branch: name.to_owned(),
+    };
+    let make_card =
+        |id: &str, pane_num: usize, worktree: &str, checkout: Option<PathBuf>| Candidate {
+            id: id.to_owned(),
+            pane: Some(PaneId::from_parts(
+                rimz::MuxName::Tmux,
+                format!("%{pane_num}"),
+            )),
+            target: format!("@agent-{pane_num}#{worktree}"),
+            agent: true,
+            compact: true,
+            label: format!("@agent-{pane_num}"),
+            name: String::new(),
+            kind: "claude".to_owned(),
+            status: "running".to_owned(),
+            description: String::new(),
+            worktree: worktree.to_owned(),
+            branch: if worktree == rimz::ids::LaneName::TRUNK {
+                "main".to_owned()
+            } else {
+                worktree.to_owned()
+            },
+            pr: None,
+            group_key: if worktree == rimz::ids::LaneName::TRUNK {
+                root_path.display().to_string()
+            } else {
+                format!("channel:{worktree}")
+            },
+            checkout,
+        };
+
+    // 1. Root card with directory name `project` (not `main` and not `root`) resolves through
+    // `opener_place` as `Place::Root` labeled `project` in form, strip, and where picker; a
+    // checkout-less root card never counts toward a managed worktree named `root` or `main`,
+    // while a checkout-less card on a `main` worktree counts toward `main`.
+    let mut with_named_trees = setup();
+    with_named_trees.root = root_path.clone();
+    with_named_trees.trees = Some(vec![tree("main"), tree("root")]);
+    assert_eq!(
+        opener_place(&with_named_trees, Some(&root_path)),
+        PlaceOption {
+            place: Place::Root,
+            label: "project".to_owned(),
+            branch: String::new(),
+        }
+    );
+    assert_eq!(
+        opener_place(&with_named_trees, None),
+        PlaceOption {
+            place: Place::Root,
+            label: "project".to_owned(),
+            branch: String::new(),
+        }
+    );
+
+    let mut state = PaletteState::new(Mode::New, opener.clone(), "room")
+        .with_launch_state(LaunchDataState::Ready(Box::new(with_named_trees.clone())));
+    state.refresh(
+        vec![
+            make_card("r1", 2, rimz::ids::LaneName::TRUNK, Some(root_path.clone())),
+            make_card("r2", 3, rimz::ids::LaneName::TRUNK, None),
+            make_card("m1", 4, "main", None),
+        ],
+        true,
+    );
+    type_text(&mut state, "coder");
+
+    let form = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        form.contains("project  current checkout"),
+        "form must keep root checkout directory name:\n{form}"
+    );
+    let strip = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(
+        strip.contains("project"),
+        "narrow strip must keep root checkout directory name:\n{strip}"
+    );
+
+    // Open where picker: root opener keeps directory name `project`, `main` tree counts only `m1`
+    // (1 agent), and `root` tree has 0 agents (sits under OTHER WORKTREES, not AGENTS HERE).
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // model
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // effort
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // where
+    let where_buf =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        where_buf.contains("project") && where_buf.contains("current checkout · root"),
+        "where picker opener must keep directory name `project`:\n{where_buf}"
+    );
+    let agents_here_pos = where_buf.find("AGENTS HERE").expect("AGENTS HERE header");
+    let other_pos = where_buf
+        .find("OTHER WORKTREES")
+        .expect("OTHER WORKTREES header");
+    let main_row = where_buf.find("main").expect("main worktree row");
+    let root_tree_row = where_buf[other_pos..].find("root");
+    assert!(
+        main_row > agents_here_pos && main_row < other_pos,
+        "worktree `main` must sit in AGENTS HERE with 1 agent:\n{where_buf}"
+    );
+    assert!(
+        where_buf[agents_here_pos..other_pos].contains("1 agent"),
+        "root card must not inflate `main` tree count:\n{where_buf}"
+    );
+    assert!(
+        root_tree_row.is_some(),
+        "checkout-less root card must not count toward `root` worktree:\n{where_buf}"
+    );
+
+    // 2. Without existing `main`/`root` trees: typing `root` in the where picker refuses with the
+    // launcher's sentence and blocks Enter; typing `main` offers `+ new worktree main`.
+    with_named_trees.trees = Some(vec![tree("engine-dedup")]);
+    let mut fresh = PaletteState::new(Mode::New, opener, "room")
+        .with_launch_state(LaunchDataState::Ready(Box::new(with_named_trees)));
+    fresh.refresh(
+        vec![make_card("r1", 2, rimz::ids::LaneName::TRUNK, None)],
+        true,
+    );
+    type_text(&mut fresh, "coder");
+    fresh.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // model
+    fresh.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // effort
+    fresh.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10); // where
+
+    press_text(&mut fresh, "root");
+    let expected_err = rimz::worktree::admit_fresh_name(rimz::ids::LaneName::TRUNK)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        fresh.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Alarm,
+            text: expected_err,
+        })
+    );
+    assert!(!fresh.footer_command().1, "`root` in where mutes footer");
+    assert!(footer_row(&mut fresh, 100, 30).contains("fix the name"));
+    assert_eq!(
+        fresh.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(input_row(&mut fresh, 100, 30).contains("› where:"));
+
+    fresh.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL, 10);
+    press_text(&mut fresh, "main");
+    assert!(
+        fresh.active_notice().is_none(),
+        "`main` is an ordinary worktree name: {:?}",
+        fresh.active_notice()
+    );
+    let main_picker =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut fresh, 100, 30, true));
+    assert!(
+        main_picker.contains("+ new worktree main"),
+        "typing `main` must offer `+ new worktree main`:\n{main_picker}"
+    );
+    assert_eq!(
+        fresh.footer_command(),
+        (
+            "$ rimz agents launch coder -w main --from-trunk".to_owned(),
+            true
+        )
+    );
 }
