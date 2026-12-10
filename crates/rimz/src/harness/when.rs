@@ -490,8 +490,8 @@ impl<'a> WindowReadings<'a> {
 
     /// When each window a refill can satisfy next resets: each `window.*` term of `expr` that
     /// waits for room (a `>`/`>=`, or a negated `<`/`<=`) and that `readings` read false, on
-    /// the window [`evaluate`] reads for it on `account` of `provider`. A lifted, undated, or
-    /// longer-window-blocked window has none.
+    /// the window [`evaluate`] reads for it on `account` of `provider`. A lifted, undated, lapsed
+    /// sliding, or longer-window-blocked window has none.
     pub fn resets(
         &self,
         expr: &WhenExpr,
@@ -511,15 +511,7 @@ impl<'a> WindowReadings<'a> {
                 let span = window_span(&term.key)?;
                 let capacity = self.capacity(kind, account)?;
                 let reading = capacity.window_reading(span, self.now)?;
-                let resets_at = if reading.resets_at.is_some() {
-                    reading.resets_at
-                } else if reading.remaining_percentage == Some(100) && !reading.lifted {
-                    // A synthetic short reading against a lapsed window still rolls its reset.
-                    capacity.window_of_span(span, self.now)?.resets_at
-                } else {
-                    None
-                }
-                .filter(|at| *at > self.now)?;
+                let resets_at = reading.resets_at.filter(|at| *at > self.now)?;
                 Some((term.key.clone(), resets_at))
             })
             .collect()

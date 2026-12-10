@@ -1103,12 +1103,12 @@ fn window_resets_name_each_dated_window_key_projected_to_now() {
         None,
     );
     assert_eq!(read.get("window.5h.left"), Some(&at(3_600)));
-    let week = read["window.7d.left"];
-    assert!(
-        week > now && week <= at(7 * 86_400),
-        "a passed reset rolls forward to the next one: {week}"
+    assert_eq!(
+        read.get("window.7d.left"),
+        None,
+        "a lapsed sliding window reads full and names no reset"
     );
-    assert_eq!(read.len(), 2, "only window keys reset: {read:?}");
+    assert_eq!(read.len(), 1, "only dated window keys reset: {read:?}");
     for refill in [
         "window.5h.left>8",
         "!window.5h.left<50",
