@@ -358,3 +358,22 @@ fn binary_flags_include_src_bin_but_not_the_crate_root() {
     assert!(flags["bin"]);
     assert!(!flags["(root)"]);
 }
+
+#[test]
+fn rows_by_succeeds_without_metrics() {
+    let mut facts = binary_rank_facts();
+    facts.metrics = None;
+
+    let rows = rows_by(&facts, Path::new("a/src"), RankBy::Code).unwrap();
+
+    assert!(!rows.is_empty());
+    assert!(rows.iter().all(|row| row.cx == 0.0));
+    assert!(rows.iter().all(|row| !row.flags.contains(&"cx")));
+    assert!(
+        rows.iter()
+            .find(|row| row.module == "tool")
+            .unwrap()
+            .flags
+            .contains(&"bin")
+    );
+}
