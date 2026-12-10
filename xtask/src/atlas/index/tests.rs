@@ -20,34 +20,42 @@ fn write_fake_rust_analyzer(dir: &Path, body: &str) -> String {
     path.to_str().unwrap().to_owned()
 }
 
+fn git(root: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn commit_all(root: &Path, message: &str) {
+    git(root, &["add", "-A"]);
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=Atlas Test",
+            "-c",
+            "user.email=atlas@example.invalid",
+            "commit",
+            "--quiet",
+            "-m",
+            message,
+        ],
+    );
+}
+
 fn init_git_repo(root: &Path) {
-    let git = |args: &[&str]| {
-        let output = Command::new("git")
-            .args(args)
-            .current_dir(root)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    };
-    git(&["init", "--quiet"]);
+    git(root, &["init", "--quiet"]);
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
     fs::write(root.join("src/lib.rs"), "pub fn entry() {}\n").unwrap();
-    git(&["add", "-A"]);
-    git(&[
-        "-c",
-        "user.name=Atlas Test",
-        "-c",
-        "user.email=atlas@example.invalid",
-        "commit",
-        "--quiet",
-        "-m",
-        "base",
-    ]);
+    commit_all(root, "base");
 }
 
 #[cfg(unix)]
@@ -99,7 +107,7 @@ exec sleep 3
     );
     let overrun = err
         .downcast_ref::<crate::runner::BudgetOverrun>()
-        .unwrap_or_else(|| panic!("expected BudgetOverrun directly, got: {err:#}"));
+        .unwrap_or_else(|| panic!("expected BudgetOverrun, got: {err:#}"));
     assert!(
         overrun
             .summary
@@ -107,7 +115,10 @@ exec sleep 3
         "{}",
         overrun.summary
     );
-    assert!(err.to_string().contains("RIMZ_XTASK_TIMEOUT="), "{err}");
+    assert!(
+        format!("{err:#}").contains("RIMZ_XTASK_TIMEOUT="),
+        "{err:#}"
+    );
     let cache_dir = target_dir.path().join(CACHE_DIRECTORY);
     let remaining: Vec<_> = fs::read_dir(&cache_dir)
         .unwrap()
@@ -322,19 +333,7 @@ fn revision_cache_key_uses_the_base_lockfile_not_the_working_tree() {
 #[test]
 fn manifests_follow_each_tree_skip_cargo_config_and_allow_minimal_roots() {
     let repo = tempfile::tempdir().unwrap();
-    let git = |args: &[&str]| {
-        let output = Command::new("git")
-            .args(args)
-            .current_dir(repo.path())
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    };
-    git(&["init", "--quiet"]);
+    git(repo.path(), &["init", "--quiet"]);
     for (relative, body) in [
         ("Cargo.toml", "[workspace]\nmembers = [\"crates/a\"]\n"),
         ("crates/a/Cargo.toml", "[package]\nname = \"a\"\n"),
@@ -346,17 +345,7 @@ fn manifests_follow_each_tree_skip_cargo_config_and_allow_minimal_roots() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, body).unwrap();
     }
-    git(&["add", "-A"]);
-    git(&[
-        "-c",
-        "user.name=Atlas Test",
-        "-c",
-        "user.email=atlas@example.invalid",
-        "commit",
-        "--quiet",
-        "-m",
-        "base",
-    ]);
+    commit_all(repo.path(), "base");
 
     let target_dir = repo.path().join("target");
     let base_manifests = sources::revision_manifests(repo.path(), "HEAD").unwrap();
@@ -407,7 +396,7 @@ fn manifests_follow_each_tree_skip_cargo_config_and_allow_minimal_roots() {
 
 #[cfg(unix)]
 #[test]
-fn rust_analyzer_version_runs_once_per_run_and_keys_manifests() {
+fn a_clean_tree_reuses_the_head_index_and_a_manifest_edit_rekeys_it() {
     let repo = tempfile::tempdir().unwrap();
     init_git_repo(repo.path());
     fs::write(
@@ -415,40 +404,16 @@ fn rust_analyzer_version_runs_once_per_run_and_keys_manifests() {
         "[package]\nname = \"probe\"\nversion = \"0.0.0\"\n",
     )
     .unwrap();
-    let git = |args: &[&str]| {
-        let output = Command::new("git")
-            .args(args)
-            .current_dir(repo.path())
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    };
-    git(&["add", "Cargo.toml"]);
-    git(&[
-        "-c",
-        "user.name=Atlas Test",
-        "-c",
-        "user.email=atlas@example.invalid",
-        "commit",
-        "--quiet",
-        "-m",
-        "add manifest",
-    ]);
+    commit_all(repo.path(), "add manifest");
 
     let target_dir = tempfile::tempdir().unwrap();
     let bin_dir = tempfile::tempdir().unwrap();
-    let version_log = bin_dir.path().join("version.log");
     let scip_log = bin_dir.path().join("scip.log");
     let program = write_fake_rust_analyzer(
         bin_dir.path(),
         &format!(
             r#"
 if [ "${{1:-}}" = "--version" ]; then
-    printf 'version\n' >> "{version_log}"
     printf 'rust-analyzer 1.97.1 (test)\n'
     exit 0
 fi
@@ -464,7 +429,6 @@ for arg in "$@"; do
 done
 printf 'index' > "$out"
 "#,
-            version_log = version_log.display(),
             scip_log = scip_log.display(),
         ),
     );
@@ -510,12 +474,6 @@ printf 'index' > "$out"
         "editing Cargo.toml must produce a new cache key"
     );
 
-    let version_calls = fs::read_to_string(&version_log).unwrap();
-    assert_eq!(
-        version_calls.lines().count(),
-        1,
-        "rust-analyzer --version must run once per run, got:\n{version_calls}"
-    );
     let scip_calls = fs::read_to_string(&scip_log).unwrap();
     assert_eq!(
         scip_calls.lines().count(),

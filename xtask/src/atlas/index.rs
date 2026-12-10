@@ -1,10 +1,8 @@
-use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
-use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
@@ -234,9 +232,6 @@ fn ensure_keyed(
         Ok(output) => output,
         Err(error) => {
             let _ = files::remove_stale_file(&staged);
-            if error.is::<runner::BudgetOverrun>() {
-                return Err(error);
-            }
             return Err(error).context("running rust-analyzer scip");
         }
     };
@@ -257,9 +252,6 @@ fn ensure_keyed(
             Ok(output) => output,
             Err(error) => {
                 let _ = files::remove_stale_file(&staged);
-                if error.is::<runner::BudgetOverrun>() {
-                    return Err(error);
-                }
                 return Err(error).context(format!(
                     "retrying rust-analyzer scip after an internal panic:\n{excerpt}\n\n{guidance}"
                 ));
@@ -386,30 +378,8 @@ fn hash_field(hasher: &mut Sha256, bytes: &[u8]) {
     hasher.update(bytes);
 }
 
-/// Queries `rust-analyzer --version` once per `(program, root)` in this process
-/// so both base-revision and working-tree keys share one version probe and
-/// installation check.
+/// The `rust-analyzer --version` line, which also proves the program is installed.
 fn rust_analyzer_version(program: &str, root: &Path) -> Result<String> {
-    static CACHE: OnceLock<Mutex<BTreeMap<(String, PathBuf), String>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
-    let key = (program.to_owned(), root.to_path_buf());
-    if let Some(version) = cache
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&key)
-        .cloned()
-    {
-        return Ok(version);
-    }
-    let version = check_rust_analyzer(program, root)?;
-    cache
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert(key, version.clone());
-    Ok(version)
-}
-
-fn check_rust_analyzer(program: &str, root: &Path) -> Result<String> {
     let output = match Command::new(program)
         .arg("--version")
         .current_dir(root)
