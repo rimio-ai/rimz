@@ -1849,7 +1849,7 @@ fn boot_token() -> Option<String> {
 
 #[cfg(target_os = "macos")]
 fn sysctl_value(name: &str) -> Option<String> {
-    std::process::Command::new("sysctl")
+    crate::child_process::command("sysctl")
         .args(["-n", name])
         .output()
         .ok()

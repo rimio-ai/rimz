@@ -9,7 +9,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use crate::RuntimePaths;
@@ -1706,7 +1705,7 @@ fn probe_github_repo_group(
     prior: &BTreeMap<String, PrLink>,
 ) -> RepoGroupProbe {
     probe_github_repo_group_with(repo_key, group, prior, |worktree, args| {
-        let mut command = Command::new("gh");
+        let mut command = crate::child_process::command("gh");
         command.current_dir(worktree).args(args);
         crate::proc::run_bounded_output(&mut command, PR_STATE_COMMAND_TIMEOUT)
     })
@@ -2311,7 +2310,7 @@ fn run_gt_command(
     program: &str,
     args: &[&str],
 ) -> Result<String, ProbeFailureReason> {
-    let mut command = Command::new(program);
+    let mut command = crate::child_process::command(program);
     command.current_dir(worktree).args(args);
     classify_gt_output(crate::proc::run_bounded_output(
         &mut command,

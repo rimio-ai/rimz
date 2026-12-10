@@ -2,7 +2,7 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -309,7 +309,7 @@ fn run_json_diagnostic<T: Serialize>(
         });
     };
     let executable = resolve_executable(plugin_dir, executable_arg);
-    let mut command = Command::new(&executable);
+    let mut command = crate::child_process::command(&executable);
     command
         .args(&argv[1..])
         .current_dir(plugin_dir)

@@ -264,7 +264,7 @@ pub fn restore_parent_env() {
         let err = crate::utils::env::process::current_exe().map_or_else(
             |err| err,
             |exe| {
-                std::process::Command::new(exe)
+                crate::child_process::command(exe)
                     .args(crate::utils::env::process::args_os().skip(1))
                     .envs(lacking)
                     .exec()

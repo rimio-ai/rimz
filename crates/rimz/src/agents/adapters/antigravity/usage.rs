@@ -404,7 +404,7 @@ fn bwrap_command(
 }
 
 fn base_command(program: PathBuf, login_home: Option<&str>) -> Command {
-    let mut command = Command::new(program);
+    let mut command = crate::child_process::command(program);
     command
         .env(SSH_SESSION_VAR, SSH_SESSION_VALUE)
         .env_remove(crate::mcp::launch_env::ENV_SERVE)

@@ -159,7 +159,7 @@ fn probe_login_status(login_env: &BTreeMap<String, String>) -> AccountProbe {
 }
 
 fn login_status_command(bin: &Path, login_env: &BTreeMap<String, String>) -> Command {
-    let mut command = Command::new(bin);
+    let mut command = crate::child_process::command(bin);
     command.args(["login", "status"]).stdin(Stdio::null());
     super::forward_login_env(&mut command, login_env);
     command

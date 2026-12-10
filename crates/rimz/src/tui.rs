@@ -8,7 +8,7 @@ pub(crate) use self::ansi::write_row_ansi;
 use std::io;
 use std::io::Write;
 use std::panic::{self, PanicHookInfo};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use ratatui::crossterm::execute;
@@ -227,7 +227,7 @@ fn tput_capability(
     params: &[&str],
     extended: bool,
 ) -> bool {
-    let mut command = Command::new("tput");
+    let mut command = crate::child_process::command("tput");
     if extended {
         command.arg("-x");
     }
@@ -362,14 +362,13 @@ fn restore_terminal_modes(mouse: MouseCapture, screen: Screen) {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Arc, Command, MouseCapture, Screen, TerminalModeGuard, io, log_capture, panic, terminal,
-    };
+    use super::{Arc, MouseCapture, Screen, TerminalModeGuard, io, log_capture, panic, terminal};
     use super::{
         DISABLE_CLICK_WHEEL_CAPTURE, ENABLE_CLICK_WHEEL_CAPTURE, LOG_CAPTURE_CAP, TruecolorSignals,
         TuiLogWriter, begin_log_capture, end_log_capture, replace_frame, write_crlf,
     };
     use std::io::Write;
+    use std::process::Command;
     use tracing_subscriber::fmt::MakeWriter;
 
     #[derive(Default)]

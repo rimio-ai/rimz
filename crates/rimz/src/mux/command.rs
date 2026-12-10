@@ -186,7 +186,7 @@ impl CommandSpec {
     }
 
     pub fn to_command(&self) -> Command {
-        let mut command = Command::new(&self.program);
+        let mut command = crate::child_process::command(&self.program);
         command.args(&self.args);
         for key in &self.env_remove {
             command.env_remove(key);

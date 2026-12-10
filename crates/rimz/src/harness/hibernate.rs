@@ -1447,7 +1447,7 @@ impl Host for SystemHost {
         crate::utils::env::which("systemd-run").is_ok()
     }
     fn manager(&self) -> bool {
-        let mut command = std::process::Command::new("systemctl");
+        let mut command = crate::child_process::command("systemctl");
         command.args(["--user", "show-environment"]);
         crate::proc::run_bounded_output(&mut command, std::time::Duration::from_secs(3))
             .is_ok_and(|output| !output.timed_out && output.status.success())

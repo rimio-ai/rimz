@@ -102,7 +102,7 @@ struct ReaperHandle {
 impl ReaperHandle {
     fn spawn(reaper_bin: &Path, spec: &SandboxSpec) -> Result<Self, SandboxError> {
         let encoded = serde_json::to_string(spec)?;
-        let mut command = Command::new(reaper_bin);
+        let mut command = crate::child_process::command(reaper_bin);
         command
             .arg(encoded)
             .stdin(Stdio::piped())
@@ -231,7 +231,7 @@ pub fn reap(spec: &SandboxSpec) {
     }
 
     if spec.runtime_root.join("zellij").exists() {
-        let mut command = Command::new("zellij");
+        let mut command = crate::child_process::command("zellij");
         scrub_session_env(&mut command);
         pin_zellij_env(&mut command, spec);
         command.args(["kill-all-sessions", "--yes"]);

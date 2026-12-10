@@ -104,7 +104,7 @@ fn child_frame(store: &Store, frame: &HookIngress) -> Result<HookIngress> {
 /// drainer log.
 fn apply_command(store: &Store, frame: &HookIngress) -> Result<std::process::Command> {
     let binary = crate::proc::rimz_exe();
-    let mut command = std::process::Command::new(if binary.is_file() {
+    let mut command = crate::child_process::command(if binary.is_file() {
         binary
     } else {
         crate::utils::env::process::current_exe()?

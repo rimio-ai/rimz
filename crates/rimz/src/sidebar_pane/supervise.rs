@@ -10,7 +10,6 @@ use crate::utils::env;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 #[cfg(feature = "testkit")]
 use std::process::Stdio;
 use std::sync::Arc;
@@ -478,7 +477,7 @@ fn exec_supervisor(
 ) -> Result<()> {
     use std::os::unix::process::CommandExt;
 
-    let mut command = Command::new(exe);
+    let mut command = crate::child_process::command(exe);
     command
         .args(args)
         .env(INSTANCE_ENV, config.instance_id.as_str());
@@ -1058,7 +1057,7 @@ fn spawn_test_stray_if_requested() {
         return;
     };
     let path = std::path::PathBuf::from(path);
-    let result = Command::new("/bin/sh")
+    let result = crate::child_process::command("/bin/sh")
         .arg("-c")
         .arg("exit 0")
         .stdin(Stdio::null())

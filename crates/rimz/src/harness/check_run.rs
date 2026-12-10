@@ -160,7 +160,7 @@ pub(crate) enum WatchDeadline<'a> {
 
 #[cfg(not(test))]
 fn check_command(command: &str) -> Command {
-    let mut child = Command::new(crate::proc::rimz_exe());
+    let mut child = crate::child_process::command(crate::proc::rimz_exe());
     child.args(["loop", "check-exec", "--command", command]);
     child
 }
@@ -185,7 +185,7 @@ fn hosted_command(
     let Some(argv) = argv else {
         return Ok(check_command(cmd));
     };
-    let mut child = Command::new(crate::proc::rimz_exe());
+    let mut child = crate::child_process::command(crate::proc::rimz_exe());
     child.args(["loop", "check-exec", "--"]).args(argv);
     Ok(child)
 }
@@ -431,7 +431,7 @@ pub(crate) fn run_command(
             Some(*timeout),
         ),
         WatchDeadline::Watch => {
-            let mut command = Command::new("sh");
+            let mut command = crate::child_process::command("sh");
             command.args(["-c", cmd]);
             (command, None, None)
         }

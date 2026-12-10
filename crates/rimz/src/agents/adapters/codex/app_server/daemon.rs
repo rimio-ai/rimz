@@ -459,7 +459,7 @@ fn control_command(
     login_env: &BTreeMap<String, String>,
 ) -> Option<Command> {
     let (program, args) = argv.split_first()?;
-    let mut command = Command::new(program);
+    let mut command = crate::child_process::command(program);
     configure_control_command(&mut command, args, home, login_env);
     Some(command)
 }
@@ -675,7 +675,7 @@ fn pid_record_matches(record: &PidRecord) -> bool {
         }
     }
     let pid = record.pid.to_string();
-    let mut command = Command::new("ps");
+    let mut command = crate::child_process::command("ps");
     command
         .args(["-p", &pid, "-o", "lstart="])
         .stdin(Stdio::null());

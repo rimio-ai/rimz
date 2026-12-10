@@ -5,7 +5,7 @@ use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::json;
 use std::io::{BufRead, Read};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     mpsc,
@@ -354,7 +354,7 @@ struct Helper {
 
 impl Helper {
     fn spawn(program: &str, cwd: &Path, env: &BTreeMap<String, String>) -> CheckResult<Self> {
-        let mut command = Command::new(program);
+        let mut command = crate::child_process::command(program);
         command
             .args(["serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0"])
             .current_dir(cwd)

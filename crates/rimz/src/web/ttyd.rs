@@ -254,7 +254,7 @@ pub(super) fn program() -> Result<PathBuf> {
 }
 
 pub(super) fn version_at(program: &Path) -> Result<String> {
-    let output = std::process::Command::new(program)
+    let output = crate::child_process::command(program)
         .arg("--version")
         .output()
         .map_err(|source| WebErr::Io {

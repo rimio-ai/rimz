@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -181,7 +181,7 @@ pub fn arm_delivery(
             // The output file holds only what the watch writes; the watcher's
             // own diagnostics go to the room's shared watcher log.
             let log = crate::disk::capped_log::open(&paths, &paths.wait_watch_log())?;
-            let mut command = Command::new(crate::proc::rimz_exe());
+            let mut command = crate::child_process::command(crate::proc::rimz_exe());
             command
                 .arg("--root")
                 .arg(&workspace.project_root)

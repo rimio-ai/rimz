@@ -100,7 +100,7 @@ pub(super) fn spawn_rimz(
     }
     #[cfg(not(test))]
     {
-        let mut command = Command::new(crate::proc::rimz_exe());
+        let mut command = crate::child_process::command(crate::proc::rimz_exe());
         crate::child_process::anchor_detached_command(&mut command, runtime).args(argv);
         run_reporting(command, wake, report);
     }

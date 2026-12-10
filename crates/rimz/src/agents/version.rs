@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::str::FromStr;
 use std::sync::{LazyLock, Mutex};
 
@@ -133,7 +133,7 @@ pub(super) fn probe_cli_version_with(
         return parse(&stdout, &stderr);
     }
 
-    let mut command = Command::new(binary);
+    let mut command = crate::child_process::command(binary);
     command.arg("--version").stdin(Stdio::null());
     let output = crate::proc::run_bounded_output(
         &mut command,

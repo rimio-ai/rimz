@@ -64,7 +64,7 @@ pub(crate) fn model_sub_cap_window(
 }
 
 fn auth_status_command(login_env: &BTreeMap<String, String>) -> Command {
-    let mut command = Command::new("claude");
+    let mut command = crate::child_process::command("claude");
     command.args(["auth", "status"]).stdin(Stdio::null());
     for key in [
         "CLAUDE_CONFIG_DIR",

@@ -510,7 +510,7 @@ fn serve_accept_loop(
 ) {
     use std::os::fd::{AsFd as _, OwnedFd};
     use std::os::unix::process::CommandExt as _;
-    use std::process::{Child, Command, Stdio};
+    use std::process::{Child, Stdio};
 
     use nix::errno::Errno;
     use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -549,7 +549,7 @@ fn serve_accept_loop(
             match listener.accept() {
                 Ok((stream, _)) => {
                     let _ = stream.set_nonblocking(false);
-                    let mut cmd = Command::new(&helper);
+                    let mut cmd = crate::child_process::command(&helper);
                     cmd.args([
                         "agents",
                         "host-relay",

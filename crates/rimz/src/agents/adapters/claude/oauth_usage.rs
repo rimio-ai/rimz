@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 #[cfg(target_os = "macos")]
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 #[cfg(target_os = "macos")]
 use std::time::Duration;
 
@@ -594,7 +594,7 @@ fn names_config_dir(login_env: &BTreeMap<String, String>) -> bool {
 fn read_keychain_credentials_bytes() -> Result<Vec<u8>> {
     #[cfg(target_os = "macos")]
     {
-        let mut command = Command::new("/usr/bin/security");
+        let mut command = crate::child_process::command("/usr/bin/security");
         command
             .args([
                 "find-generic-password",

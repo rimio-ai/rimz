@@ -1,7 +1,7 @@
 //! Bubblewrap availability and mount-namespace admission probe.
 
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use super::{SandboxDiagnostic, SandboxErr};
 
@@ -24,7 +24,7 @@ pub(super) fn probe() -> Result<PathBuf, SandboxErr> {
 }
 
 fn probe_at(path: &std::path::Path) -> Result<(), SandboxErr> {
-    let output = Command::new(path)
+    let output = crate::child_process::command(path)
         .args(PROBE_ARGV)
         .stdin(Stdio::null())
         .output()
@@ -56,7 +56,7 @@ pub(super) fn diagnose() -> SandboxDiagnostic {
             };
         }
     };
-    let version = Command::new(&path)
+    let version = crate::child_process::command(&path)
         .arg("--version")
         .stdin(Stdio::null())
         .output()
