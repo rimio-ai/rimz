@@ -7,7 +7,7 @@ expression: buffer_text(&buffer)
  EFFORT on neon                                antigravity
    low
    medium
-▶✓ high      default
+▶✓ high
    xhigh
    max       runs as xhigh, with a warning
 
@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
 
 
  ⇥ neon → antigravity · [effort high] · main · new tab
- $ rimz agents launch brainstormer --model neon      ⏎ pick
+ $ rimz agents launch brai…-model neon --effort high  ⏎ pick

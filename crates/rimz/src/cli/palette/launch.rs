@@ -559,6 +559,16 @@ impl LaunchSetup {
     pub(super) fn profile(&self, name: &str) -> Option<&Profile> {
         self.profiles.iter().find(|profile| profile.name == name)
     }
+
+    pub(super) fn tree_for(&self, name: &str) -> Option<&Tree> {
+        let trees = self.trees.as_deref()?;
+        let dashed = rimz::worktree::parse_requested_name(name)
+            .ok()
+            .map(|req| req.name);
+        trees
+            .iter()
+            .find(|tree| tree.name == name || dashed.as_deref() == Some(tree.name.as_str()))
+    }
 }
 
 /// Typed loading and availability state for `+` mode's launch inputs.

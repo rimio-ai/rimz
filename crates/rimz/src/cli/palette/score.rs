@@ -67,7 +67,6 @@ pub(super) enum RecentField {
     Profile,
     Model,
     ModelAlias,
-    Effort,
     Extra(usize),
 }
 
@@ -430,11 +429,6 @@ pub(super) fn score_recent(
                 display.model.as_str(),
             ),
             (RecentField::ModelAlias, FieldKind::Identity, best_alias),
-            (
-                RecentField::Effort,
-                FieldKind::Identity,
-                display.effort.as_str(),
-            ),
             (
                 RecentField::Extra(best_extra_idx),
                 FieldKind::Identity,

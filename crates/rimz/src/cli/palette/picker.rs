@@ -110,6 +110,8 @@ pub(super) struct ActiveField {
     pub(super) input_scroll: usize,
     /// List `InputMode` to restore when `Enter` or empty-filter `Backspace` closes the field.
     pub(super) return_input_mode: InputMode,
+    /// Whether the user moved selection or typed a filter since opening this picker.
+    pub(super) touched: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -769,7 +771,11 @@ fn is_checked_where(ctx: &PickerContext<'_>, choice: &PickerChoice) -> bool {
                 matches!(choice, PickerChoice::WhereNewNamed(n) if n == name)
                     || matches!(choice, PickerChoice::WhereNewUnnamed)
             } else {
-                matches!(choice, PickerChoice::WhereTree(t) if t == name)
+                let matched = ctx
+                    .setup
+                    .tree_for(name)
+                    .map_or(name.as_str(), |tree| tree.name.as_str());
+                matches!(choice, PickerChoice::WhereTree(t) if t == matched)
             }
         }
         Some(OwnedPlace::Cwd(path)) => match choice {
@@ -943,12 +949,9 @@ fn build_where_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
     } else {
         // Non-empty filter: check exact match against existing places first.
         let parsed_new = rimz::worktree::parse_requested_name(filter);
-        let parsed_dashed = parsed_new.as_ref().ok().map(|req| req.name.as_str());
         let is_exact_existing = opener.label == filter
             || (opener.place != Place::Root && root_name == filter)
-            || trees
-                .iter()
-                .any(|tree| tree.name == filter || parsed_dashed == Some(tree.name.as_str()));
+            || ctx.setup.tree_for(filter).is_some();
 
         struct WhereGroupItem {
             choice: PickerChoice,
@@ -1220,6 +1223,9 @@ fn build_open_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) 
 }
 
 fn build_mode_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) -> PickerView {
+    let show_default = row_key_of(ctx.selected_row)
+        .and_then(|key| key.mode())
+        .is_none();
     let items = [
         (None, "profile default", "", false),
         (
@@ -1251,6 +1257,9 @@ fn build_mode_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) 
     let mut checked_index = None;
 
     for (mode, label, detail, warn) in items {
+        if mode.is_none() && !show_default {
+            continue;
+        }
         let (label_indices, right_indices) = if filter.is_empty() {
             (Vec::new(), Vec::new())
         } else if let Some(m) = score_option(filter, label, detail) {
@@ -1294,6 +1303,9 @@ fn build_mode_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) 
 }
 
 fn build_fast_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) -> PickerView {
+    let show_default = row_key_of(ctx.selected_row)
+        .and_then(|key| key.fast())
+        .is_none();
     let items = [
         (None, "profile default", ""),
         (Some(true), "on", "--fast"),
@@ -1309,6 +1321,9 @@ fn build_fast_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) 
     let mut checked_index = None;
 
     for (fast, label, flag) in items {
+        if fast.is_none() && !show_default {
+            continue;
+        }
         let (label_indices, right_indices) = if filter.is_empty() {
             (Vec::new(), Vec::new())
         } else if let Some(m) = score_option(filter, label, flag) {

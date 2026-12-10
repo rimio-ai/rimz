@@ -1422,6 +1422,7 @@ impl PaletteState {
             scroll: 0,
             input_scroll: 0,
             return_input_mode,
+            touched: false,
         };
         if !kind.is_text()
             && let (Some(setup), Some(selected), Some(opener_place)) = (
@@ -1520,6 +1521,7 @@ impl PaletteState {
             let next = active.selected.saturating_add_signed(delta).min(count - 1);
             if next != active.selected {
                 active.selected = next;
+                active.touched = true;
                 self.notice = None;
             }
         }
@@ -1531,7 +1533,7 @@ impl PaletteState {
         };
         if active.kind.is_text() {
             self.commit_active_text_field();
-        } else {
+        } else if active.touched {
             let _ = self.commit_active_picker_choice();
         }
         let entries = self.entries();
@@ -1762,6 +1764,7 @@ impl PaletteState {
                     active.selected = 0;
                     active.scroll = 0;
                     active.input_scroll = 0;
+                    active.touched = true;
                 }
                 self.notice = None;
                 KeyOutcome::Continue

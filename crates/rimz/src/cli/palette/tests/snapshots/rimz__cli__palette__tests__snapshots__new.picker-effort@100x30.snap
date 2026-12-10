@@ -8,7 +8,7 @@ expression: buffer_text(&buffer)
  EFFORT on neon                              antigravity  │ brainstormer · claude
    low                                                    │ Talks a fuzzy problem, hunch, or
    medium                                                 │ direction through with the user,
-▶✓ high      default                                      │ arguing its own view, until they can
+▶✓ high                                                   │ arguing its own view, until they can
    xhigh                                                  │ say what they want and what to do next.
    max       runs as xhigh, with a warning                │ For a question not yet a defined…
                                                           │ ───────────────────────────────────────
@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents launch brainstormer --model neon                ⏎ pick  ⇥ next  ⇧⇥ back  esc for j/k
+ $ rimz agents launch brainstormer --model neon --effort high  ⏎ pick  ⇥ next  ⇧⇥ back  esc for j/k
