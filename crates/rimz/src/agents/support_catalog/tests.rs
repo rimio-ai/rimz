@@ -62,7 +62,9 @@ fn validate_element_classification(
                 check.scenario
             ));
         }
-        if matches!(obs.area, Area::State | Area::History) && check.witnesses.is_empty() {
+        if !matches!(obs.area, Area::Asks | Area::Subagents | Area::Control)
+            && check.witnesses.is_empty()
+        {
             return Err(format!(
                 "{:?} observation `{id}` cannot use empty witnesses",
                 obs.area
@@ -310,33 +312,66 @@ fn with_scenario_is_allowed_only_outside_state_and_never_paired_with_not_replay_
             .contains("must carry a check or `not_replay_provable`")
     );
 
-    let non_state = ObservationElement::new(
-        "live_figures.pending_witness",
-        "T1",
-        Area::LiveFigures,
-        "Non-state element awaiting later witness kinds.",
-    )
-    .with_scenario("context_fill");
-    assert!(
-        validate_element_classification(&non_state, &registered).is_ok(),
-        "empty witnesses must be allowed outside Area::State"
-    );
-    assert_eq!(non_state.check.unwrap().witnesses, &[]);
+    for (id, area, scenario) in [
+        ("asks.pending_witness", Area::Asks, "permission_waiting"),
+        (
+            "subagents.pending_witness",
+            Area::Subagents,
+            "native_subagent",
+        ),
+        (
+            "control.pending_witness",
+            Area::Control,
+            "denial_vs_interrupt",
+        ),
+    ] {
+        let allowed = ObservationElement::new(
+            id,
+            "T1",
+            area,
+            "Remaining area element awaiting later witness kinds.",
+        )
+        .with_scenario(scenario);
+        assert!(
+            validate_element_classification(&allowed, &registered).is_ok(),
+            "empty witnesses must stay allowed in {area:?}"
+        );
+        assert_eq!(allowed.check.unwrap().witnesses, &[]);
+    }
 
-    let state_empty = ObservationElement::new(
-        "state.pending_witness",
-        "T2",
-        Area::State,
-        "State element must not omit witnesses.",
-    )
-    .with_scenario("turn_starts");
-    assert!(
-        validate_element_classification(&state_empty, &registered)
-            .unwrap_err()
-            .contains("cannot use empty witnesses")
-    );
+    for (id, area, scenario) in [
+        ("state.pending_witness", Area::State, "turn_starts"),
+        (
+            "live_figures.pending_witness",
+            Area::LiveFigures,
+            "context_fill",
+        ),
+        ("history.pending_witness", Area::History, "context_fill"),
+        ("account.pending_witness", Area::Account, "account_status"),
+    ] {
+        let disallowed = ObservationElement::new(
+            id,
+            "T2",
+            area,
+            "Wired area element must not omit witnesses.",
+        )
+        .with_scenario(scenario);
+        assert!(
+            validate_element_classification(&disallowed, &registered)
+                .unwrap_err()
+                .contains("cannot use empty witnesses"),
+            "empty witnesses must be rejected in {area:?}"
+        );
+    }
 
-    let both = non_state.not_replay_provable(NotReplayProvableReason::NeedsLiveLaunch);
+    let both = ObservationElement::new(
+        "asks.both",
+        "T3",
+        Area::Asks,
+        "Cannot carry both scenario and not_replay_provable.",
+    )
+    .with_scenario("permission_waiting")
+    .not_replay_provable(NotReplayProvableReason::NeedsLiveLaunch);
     assert!(
         validate_element_classification(&both, &registered)
             .unwrap_err()
@@ -1003,7 +1038,10 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
             Checkpoint {
                 account_windows: Some(vec![samples::CheckpointAccountWindow {
                     duration_mins: Some(300),
-                    scope: Some("model:opus".to_owned()),
+                    scope: Some(samples::CheckpointAccountWindowScope {
+                        id: "model:opus".to_owned(),
+                        label: "Opus".to_owned(),
+                    }),
                     used_percentage: Some(22),
                     resets_at_offset_ms: Some(10_800_000),
                 }]),
@@ -1076,7 +1114,10 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
             Checkpoint {
                 account_windows: Some(vec![samples::CheckpointAccountWindow {
                     duration_mins: Some(10_080),
-                    scope: Some("model:sonnet".to_owned()),
+                    scope: Some(samples::CheckpointAccountWindowScope {
+                        id: "model:sonnet".to_owned(),
+                        label: "Sonnet".to_owned(),
+                    }),
                     used_percentage: Some(41),
                     resets_at_offset_ms: Some(432_000_000),
                 }]),
@@ -1788,6 +1829,588 @@ fn history_witnesses_match_and_serialize() {
         (
             CheckWitness::HistoryModelTokensPerSec,
             json!({ "history_model_tokens_per_sec": true }),
+        ),
+    ] {
+        assert_eq!(serde_json::to_value(witness).unwrap(), expected_json);
+    }
+}
+
+#[test]
+fn remaining_account_and_cache_clock_witnesses_match_and_serialize() {
+    let model_window = samples::CheckpointAccountWindow {
+        duration_mins: Some(10_080),
+        scope: Some(samples::CheckpointAccountWindowScope {
+            id: "model:sonnet".to_owned(),
+            label: "Sonnet".to_owned(),
+        }),
+        used_percentage: Some(38),
+        resets_at_offset_ms: Some(432_000_000),
+    };
+    let spend_window = samples::CheckpointAccountWindow {
+        duration_mins: None,
+        scope: Some(samples::CheckpointAccountWindowScope {
+            id: "spend".to_owned(),
+            label: "$".to_owned(),
+        }),
+        used_percentage: Some(64),
+        resets_at_offset_ms: None,
+    };
+    let daily_window = samples::CheckpointAccountWindow {
+        duration_mins: Some(1_440),
+        scope: None,
+        used_percentage: Some(18),
+        resets_at_offset_ms: Some(86_400_000),
+    };
+
+    let positives: [(CheckWitness, Checkpoint); 9] = [
+        (
+            CheckWitness::PromptCacheClock,
+            Checkpoint {
+                prompt_cache_clock: Some(samples::CheckpointPromptCacheClock {
+                    ceiling_secs: 3_600,
+                    last_request_offset_ms: Some(1_000),
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountMetered(false),
+            Checkpoint {
+                account_metered: Some(false),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountMetered(true),
+            Checkpoint {
+                account_metered: Some(true),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountOtherDurationWindow,
+            Checkpoint {
+                account_windows: Some(vec![daily_window.clone()]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountModelSubLimit,
+            Checkpoint {
+                account_windows: Some(vec![model_window.clone()]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountExtraCredits,
+            Checkpoint {
+                account_extra_credits: Some(samples::CheckpointAccountExtraCredits::Known {
+                    used_usd_micros: Some(12_500_000),
+                    remaining_usd_micros: None,
+                    limit_usd_micros: Some(50_000_000),
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountExtraCredits,
+            Checkpoint {
+                account_extra_credits: Some(samples::CheckpointAccountExtraCredits::Unlimited),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountGatewaySpendLimit,
+            Checkpoint {
+                account_windows: Some(vec![spend_window.clone()]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountLapsedSubscription,
+            Checkpoint {
+                account_entitlement: Some(samples::CheckpointAccountEntitlement::Lapsed),
+                account_login: Some(samples::CheckpointAccountLogin {
+                    status: samples::CheckpointAccountStatus::LoggedIn,
+                    panel_present: true,
+                    panel_logged_in: true,
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+    ];
+    for (witness, checkpoint) in positives {
+        assert!(
+            witness.matches(&checkpoint, Some(0)),
+            "proving checkpoint {checkpoint:?} must match {witness:?}"
+        );
+        assert!(
+            !witness.matches(&Checkpoint::default(), Some(0)),
+            "empty checkpoint must not match {witness:?}"
+        );
+    }
+
+    let negatives: [(CheckWitness, Checkpoint); 22] = [
+        (
+            CheckWitness::PromptCacheClock,
+            Checkpoint {
+                prompt_cache_clock: Some(samples::CheckpointPromptCacheClock {
+                    ceiling_secs: 3_600,
+                    last_request_offset_ms: None,
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::PromptCacheClock,
+            Checkpoint {
+                prompt_cache_clock: Some(samples::CheckpointPromptCacheClock {
+                    ceiling_secs: 0,
+                    last_request_offset_ms: Some(1_000),
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::PromptCacheClock,
+            Checkpoint {
+                prompt_cache_clock: Some(samples::CheckpointPromptCacheClock {
+                    ceiling_secs: u32::MAX,
+                    last_request_offset_ms: Some(1_000),
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountMetered(false),
+            Checkpoint {
+                account_metered: Some(true),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountSignedOut,
+            Checkpoint {
+                account_login: Some(samples::CheckpointAccountLogin {
+                    status: samples::CheckpointAccountStatus::LoggedOut,
+                    panel_present: true,
+                    panel_logged_in: false,
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountSignedOut,
+            Checkpoint {
+                account_login: Some(samples::CheckpointAccountLogin {
+                    status: samples::CheckpointAccountStatus::LoggedOut,
+                    panel_present: false,
+                    panel_logged_in: false,
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountSignedOut,
+            Checkpoint {
+                account_login: Some(samples::CheckpointAccountLogin {
+                    status: samples::CheckpointAccountStatus::Unavailable,
+                    panel_present: true,
+                    panel_logged_in: false,
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountSignedOut,
+            Checkpoint {
+                account_login: Some(samples::CheckpointAccountLogin {
+                    status: samples::CheckpointAccountStatus::LoggedOut,
+                    panel_present: true,
+                    panel_logged_in: true,
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountOtherDurationWindow,
+            Checkpoint {
+                account_windows: Some(vec![samples::CheckpointAccountWindow {
+                    duration_mins: Some(300),
+                    scope: None,
+                    used_percentage: Some(20),
+                    resets_at_offset_ms: Some(10_800_000),
+                }]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountOtherDurationWindow,
+            Checkpoint {
+                account_windows: Some(vec![samples::CheckpointAccountWindow {
+                    duration_mins: Some(10_080),
+                    scope: None,
+                    used_percentage: Some(20),
+                    resets_at_offset_ms: Some(432_000_000),
+                }]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountOtherDurationWindow,
+            Checkpoint {
+                account_windows: Some(vec![samples::CheckpointAccountWindow {
+                    duration_mins: Some(0),
+                    scope: None,
+                    used_percentage: Some(20),
+                    resets_at_offset_ms: Some(10_800_000),
+                }]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountOtherDurationWindow,
+            Checkpoint {
+                account_windows: Some(vec![spend_window.clone()]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountModelSubLimit,
+            Checkpoint {
+                account_windows: Some(vec![spend_window]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountModelSubLimit,
+            Checkpoint {
+                account_windows: Some(vec![samples::CheckpointAccountWindow {
+                    duration_mins: Some(10_080),
+                    scope: Some(samples::CheckpointAccountWindowScope {
+                        id: "premium".to_owned(),
+                        label: "Prm".to_owned(),
+                    }),
+                    used_percentage: Some(25),
+                    resets_at_offset_ms: Some(432_000_000),
+                }]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountModelSubLimit,
+            Checkpoint {
+                account_windows: Some(vec![samples::CheckpointAccountWindow {
+                    duration_mins: Some(10_080),
+                    scope: Some(samples::CheckpointAccountWindowScope {
+                        id: "model:sonnet".to_owned(),
+                        label: " ".to_owned(),
+                    }),
+                    used_percentage: Some(38),
+                    resets_at_offset_ms: Some(432_000_000),
+                }]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountExtraCredits,
+            Checkpoint {
+                account_extra_credits: Some(samples::CheckpointAccountExtraCredits::Disabled),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountExtraCredits,
+            Checkpoint {
+                account_extra_credits: Some(samples::CheckpointAccountExtraCredits::Known {
+                    used_usd_micros: None,
+                    remaining_usd_micros: None,
+                    limit_usd_micros: Some(50_000_000),
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountGatewaySpendLimit,
+            Checkpoint {
+                account_windows: Some(vec![samples::CheckpointAccountWindow {
+                    duration_mins: Some(300),
+                    scope: Some(samples::CheckpointAccountWindowScope {
+                        id: "spend".to_owned(),
+                        label: "$".to_owned(),
+                    }),
+                    used_percentage: Some(64),
+                    resets_at_offset_ms: Some(10_800_000),
+                }]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountGatewaySpendLimit,
+            Checkpoint {
+                account_windows: Some(vec![samples::CheckpointAccountWindow {
+                    duration_mins: None,
+                    scope: Some(samples::CheckpointAccountWindowScope {
+                        id: "quota".to_owned(),
+                        label: "Q".to_owned(),
+                    }),
+                    used_percentage: Some(64),
+                    resets_at_offset_ms: None,
+                }]),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountLapsedSubscription,
+            Checkpoint {
+                account_entitlement: Some(samples::CheckpointAccountEntitlement::Ok),
+                account_login: Some(samples::CheckpointAccountLogin {
+                    status: samples::CheckpointAccountStatus::LoggedIn,
+                    panel_present: true,
+                    panel_logged_in: true,
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountLapsedSubscription,
+            Checkpoint {
+                account_entitlement: Some(samples::CheckpointAccountEntitlement::Lapsed),
+                account_login: Some(samples::CheckpointAccountLogin {
+                    status: samples::CheckpointAccountStatus::LoggedOut,
+                    panel_present: true,
+                    panel_logged_in: false,
+                }),
+                ..Checkpoint::default()
+            },
+        ),
+        (
+            CheckWitness::AccountCredentialSwitch,
+            Checkpoint {
+                account_key_ordinal: Some(2),
+                account_windows: Some(vec![daily_window]),
+                ..Checkpoint::default()
+            },
+        ),
+    ];
+    for (witness, checkpoint) in negatives {
+        assert!(
+            !witness.matches(&checkpoint, Some(0)),
+            "non-proving checkpoint {checkpoint:?} must not match {witness:?}"
+        );
+    }
+
+    // Multi-checkpoint ordered transition tests for `AccountSignedOut`.
+    let login_ckpt = |status, panel_present, panel_logged_in| {
+        samples::Step::Checkpoint(Box::new(Checkpoint {
+            account_login: Some(samples::CheckpointAccountLogin {
+                status,
+                panel_present,
+                panel_logged_in,
+            }),
+            ..Checkpoint::default()
+        }))
+    };
+    let logged_in_step = || login_ckpt(samples::CheckpointAccountStatus::LoggedIn, true, true);
+    let logged_out_step = || login_ckpt(samples::CheckpointAccountStatus::LoggedOut, true, false);
+    assert!(
+        CheckWitness::AccountSignedOut.matches_steps(&[logged_in_step(), logged_out_step()]),
+        "signed-in checkpoint followed by explicit logged-out checkpoint must match"
+    );
+    assert!(
+        !CheckWitness::AccountSignedOut.matches_steps(&[logged_out_step()]),
+        "single logged-out checkpoint without prior signed-in checkpoint must not match"
+    );
+    assert!(
+        !CheckWitness::AccountSignedOut.matches_steps(&[logged_out_step(), logged_in_step()]),
+        "reversed logged-out then signed-in order must not match"
+    );
+    assert!(
+        !CheckWitness::AccountSignedOut.matches_steps(&[
+            logged_in_step(),
+            login_ckpt(samples::CheckpointAccountStatus::Unavailable, true, false),
+        ]),
+        "signed-in followed by unavailable must not match"
+    );
+    assert!(
+        !CheckWitness::AccountSignedOut.matches_steps(&[
+            logged_in_step(),
+            login_ckpt(samples::CheckpointAccountStatus::LoggedOut, false, false),
+        ]),
+        "logged-out checkpoint without a panel must not match"
+    );
+    assert!(
+        !CheckWitness::AccountSignedOut.matches_steps(&[
+            logged_in_step(),
+            login_ckpt(samples::CheckpointAccountStatus::LoggedOut, true, true),
+        ]),
+        "logged-out checkpoint whose panel still reports logged_in=true must not match"
+    );
+    assert!(
+        !CheckWitness::AccountSignedOut.matches_steps(&[
+            login_ckpt(samples::CheckpointAccountStatus::LoggedIn, false, true),
+            logged_out_step(),
+        ]),
+        "prior signed-in checkpoint without a panel must not satisfy the transition"
+    );
+
+    // Multi-checkpoint ordered transition tests for `AccountCredentialSwitch`.
+    let win_a = samples::CheckpointAccountWindow {
+        duration_mins: Some(300),
+        scope: None,
+        used_percentage: Some(80),
+        resets_at_offset_ms: Some(10_800_000),
+    };
+    let win_b = samples::CheckpointAccountWindow {
+        duration_mins: Some(300),
+        scope: None,
+        used_percentage: Some(15),
+        resets_at_offset_ms: Some(14_400_000),
+    };
+    let ckpt = |offset_ms, key_ordinal, windows| {
+        samples::Step::Checkpoint(Box::new(Checkpoint {
+            offset_ms: Some(offset_ms),
+            account_key_ordinal: key_ordinal,
+            account_windows: windows,
+            ..Checkpoint::default()
+        }))
+    };
+
+    assert!(
+        !CheckWitness::AccountCredentialSwitch.matches_steps(&[
+            ckpt(10_000, Some(1), Some(vec![win_a.clone()])),
+            ckpt(30_000, Some(2), Some(vec![win_b.clone()])),
+        ]),
+        "overwrite-only switch with every earlier slot refilled must not match"
+    );
+    assert!(
+        CheckWitness::AccountCredentialSwitch.matches_steps(&[
+            ckpt(10_000, Some(1), Some(vec![win_a.clone()])),
+            ckpt(30_000, Some(2), Some(Vec::new())),
+        ]),
+        "distinct key with cleared windows after unexpired prior readings must match"
+    );
+    assert!(
+        CheckWitness::AccountCredentialSwitch.matches_steps(&[
+            ckpt(10_000, Some(1), Some(vec![win_a.clone()])),
+            ckpt(20_000, Some(2), Some(Vec::new())),
+            ckpt(30_000, Some(2), Some(vec![win_b.clone()])),
+        ]),
+        "cleared slot followed by a fresh reading under the new key must match"
+    );
+    assert!(
+        !CheckWitness::AccountCredentialSwitch.matches_steps(&[
+            ckpt(10_000, Some(1), Some(vec![win_a.clone()])),
+            ckpt(20_000, Some(2), Some(vec![win_a.clone()])),
+            ckpt(30_000, Some(2), Some(vec![win_b.clone()])),
+        ]),
+        "carried reading in an intermediate checkpoint must fail even if a later probe replaces it"
+    );
+    assert!(
+        !CheckWitness::AccountCredentialSwitch.matches_steps(&[
+            ckpt(10_000, Some(1), Some(vec![win_a.clone()])),
+            ckpt(20_000, Some(2), Some(vec![win_a.clone()])),
+            ckpt(30_000, Some(2), Some(Vec::new())),
+        ]),
+        "carried reading in an intermediate checkpoint must fail even if a later checkpoint clears the slot"
+    );
+    assert!(
+        !CheckWitness::AccountCredentialSwitch.matches_steps(&[ckpt(
+            10_000,
+            Some(1),
+            Some(vec![win_a.clone()])
+        )]),
+        "single checkpoint cannot prove a credential switch"
+    );
+    assert!(
+        !CheckWitness::AccountCredentialSwitch.matches_steps(&[
+            ckpt(10_000, Some(1), Some(vec![win_a.clone()])),
+            ckpt(30_000, Some(1), Some(vec![win_b.clone()])),
+        ]),
+        "unchanged account_key_ordinal must not match"
+    );
+    assert!(
+        !CheckWitness::AccountCredentialSwitch.matches_steps(&[
+            ckpt(10_000, Some(1), Some(vec![win_a.clone()])),
+            ckpt(30_000, Some(2), Some(vec![win_a.clone()])),
+        ]),
+        "carried-over prior window must not match"
+    );
+    assert!(
+        !CheckWitness::AccountCredentialSwitch.matches_steps(&[
+            ckpt(
+                10_000,
+                Some(1),
+                Some(vec![win_a.clone(), model_window.clone()])
+            ),
+            ckpt(30_000, Some(2), Some(vec![win_b.clone(), model_window])),
+        ]),
+        "partially carried-over prior window must not match"
+    );
+    assert!(
+        !CheckWitness::AccountCredentialSwitch.matches_steps(&[
+            ckpt(10_000, Some(1), Some(Vec::new())),
+            ckpt(30_000, Some(2), Some(vec![win_b.clone()])),
+        ]),
+        "earlier checkpoint with no carryable readings must not match"
+    );
+    assert!(
+        !CheckWitness::AccountCredentialSwitch.matches_steps(&[
+            ckpt(
+                10_000,
+                Some(1),
+                Some(vec![samples::CheckpointAccountWindow {
+                    duration_mins: Some(300),
+                    scope: None,
+                    used_percentage: Some(80),
+                    resets_at_offset_ms: Some(20_000),
+                }]),
+            ),
+            ckpt(30_000, Some(2), Some(vec![win_b])),
+        ]),
+        "prior window already expired before later checkpoint must not prove isolation"
+    );
+
+    for (witness, expected_json) in [
+        (
+            CheckWitness::PromptCacheClock,
+            json!({ "prompt_cache_clock": true }),
+        ),
+        (
+            CheckWitness::AccountMetered(false),
+            json!({ "account_metered": false }),
+        ),
+        (
+            CheckWitness::AccountMetered(true),
+            json!({ "account_metered": true }),
+        ),
+        (
+            CheckWitness::AccountSignedOut,
+            json!({ "account_signed_out": true }),
+        ),
+        (
+            CheckWitness::AccountOtherDurationWindow,
+            json!({ "account_other_duration_window": true }),
+        ),
+        (
+            CheckWitness::AccountModelSubLimit,
+            json!({ "account_model_sub_limit": true }),
+        ),
+        (
+            CheckWitness::AccountExtraCredits,
+            json!({ "account_extra_credits": true }),
+        ),
+        (
+            CheckWitness::AccountGatewaySpendLimit,
+            json!({ "account_gateway_spend_limit": true }),
+        ),
+        (
+            CheckWitness::AccountLapsedSubscription,
+            json!({ "account_lapsed_subscription": true }),
+        ),
+        (
+            CheckWitness::AccountCredentialSwitch,
+            json!({ "account_credential_switch": true }),
         ),
     ] {
         assert_eq!(serde_json::to_value(witness).unwrap(), expected_json);

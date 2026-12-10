@@ -936,7 +936,11 @@
       "predicate": "Projected card cache clock (AgentCard::cache) carries a non-assumed (assumed == false) finite ceiling_secs and last_request_at for the prompt-cache expiry countdown.",
       "check": {
         "scenario": "context_fill",
-        "witnesses": []
+        "witnesses": [
+          {
+            "prompt_cache_clock": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1289,7 +1293,14 @@
       "predicate": "Projected provider panel (SidebarProviderPanel::metered) and rimz accounts (ProviderReport::metered) distinguish subscription metering from API-key billing.",
       "check": {
         "scenario": "billing_mode",
-        "witnesses": []
+        "witnesses": [
+          {
+            "account_metered": false
+          },
+          {
+            "account_metered": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1302,7 +1313,11 @@
       "predicate": "rimz accounts (ProviderReport::status) reports logged_out and SidebarProviderPanel::logged_in is false when the provider login is signed out.",
       "check": {
         "scenario": "signed_out",
-        "witnesses": []
+        "witnesses": [
+          {
+            "account_signed_out": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1349,7 +1364,11 @@
       "predicate": "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts carry timed RateLimitWindow entries for monthly or other non-standard durations.",
       "check": {
         "scenario": "other_rate_window",
-        "witnesses": []
+        "witnesses": [
+          {
+            "account_other_duration_window": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1362,7 +1381,11 @@
       "predicate": "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts expose model-specific sub-limit windows carrying RateLimitWindow::scope.",
       "check": {
         "scenario": "model_sub_limit",
-        "witnesses": []
+        "witnesses": [
+          {
+            "account_model_sub_limit": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1375,7 +1398,11 @@
       "predicate": "Projected provider panel (SidebarProviderPanel::extra_credits) and rimz accounts (ProviderReport::extra_credits) show paid extra usage or prepaid credits.",
       "check": {
         "scenario": "extra_credits",
-        "witnesses": []
+        "witnesses": [
+          {
+            "account_extra_credits": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1388,7 +1415,11 @@
       "predicate": "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts show a durationless scoped RateLimitWindow for gateway spend limits apart from quota.",
       "check": {
         "scenario": "gateway_spend_limit",
-        "witnesses": []
+        "witnesses": [
+          {
+            "account_gateway_spend_limit": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1418,7 +1449,11 @@
       "predicate": "Projected provider panel (SidebarProviderPanel::entitlement) and rimz accounts (ProviderReport::entitlement) report Entitlement::Lapsed separately from signed-out status.",
       "check": {
         "scenario": "lapsed_subscription",
-        "witnesses": []
+        "witnesses": [
+          {
+            "account_lapsed_subscription": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1431,7 +1466,11 @@
       "predicate": "Projected provider panel (SidebarProviderPanel::account_key and SidebarProviderPanel::windows) excludes readings from a prior account_key or before the credential-change floor.",
       "check": {
         "scenario": "credential_switch",
-        "witnesses": []
+        "witnesses": [
+          {
+            "account_credential_switch": true
+          }
+        ]
       },
       "not_replay_provable": null
     },

@@ -10,7 +10,10 @@ use serde::{Serialize, Serializer};
 use super::action_report::{ActionFamily, ActionVariant};
 use super::definition::{AgentSpec, RequestStartRecord};
 use super::lifecycle::TurnPhase;
-use super::samples::Checkpoint;
+use super::samples::{
+    Checkpoint, CheckpointAccountEntitlement, CheckpointAccountExtraCredits,
+    CheckpointAccountStatus, Step,
+};
 use super::state::AgentStatus;
 use super::transcript::TranscriptRole;
 
@@ -168,19 +171,53 @@ pub(super) enum CheckWitness {
     /// One checkpoint in the scenario asserts nonzero `default_context_window` paired with nonzero
     /// `context_fill_pct` before the agent reports a window.
     DefaultWindowFill,
+    /// A checkpoint in the scenario asserts `prompt_cache_clock` with a finite `ceiling_secs` and
+    /// a `last_request_offset_ms` against the sample clock.
+    PromptCacheClock,
     /// A checkpoint in the scenario asserts a non-empty `account_id`.
     AccountId,
     /// A checkpoint in the scenario asserts `account_plan` with non-empty `tier` and `label`.
     AccountPlan,
+    /// A checkpoint in the scenario asserts `account_metered` equal to the carried boolean for a
+    /// signed-in, decided login.
+    AccountMetered(bool),
+    /// Ordered checkpoints in the scenario assert an earlier signed-in `account_login`
+    /// (`status == LoggedIn`, present panel with `panel_logged_in == true`) followed by a later
+    /// signed-out `account_login` (`status == LoggedOut`, present panel with
+    /// `panel_logged_in == false`).
+    AccountSignedOut,
     /// A checkpoint in the scenario asserts an unscoped 5-hour (`duration_mins == 300`) window
     /// with both usage percentage (`0..=100`) and reset offset in `account_windows`.
     AccountFiveHourWindow,
     /// A checkpoint in the scenario asserts an unscoped weekly (`duration_mins == 10_080`) window
     /// with both usage percentage (`0..=100`) and reset offset in `account_windows`.
     AccountWeeklyWindow,
+    /// A checkpoint in the scenario asserts an unscoped timed window with positive duration other
+    /// than 5 hours (`300`) or a week (`10_080`), with usage percentage (`0..=100`) and reset
+    /// offset in `account_windows`.
+    AccountOtherDurationWindow,
+    /// A checkpoint in the scenario asserts a model-scoped (`model:<name>` with non-empty label,
+    /// never `spend`) window with usage percentage (`0..=100`) and reset offset in
+    /// `account_windows`.
+    AccountModelSubLimit,
+    /// A checkpoint in the scenario asserts provider-backed `account_extra_credits` carrying a
+    /// used or remaining micro-USD amount or `unlimited`, never `disabled` or a bare ceiling.
+    AccountExtraCredits,
+    /// A checkpoint in the scenario asserts a durationless window in the spend scope (`id ==
+    /// "spend"`, `label == "$"`) with known usage percentage (`0..=100`) in `account_windows`.
+    AccountGatewaySpendLimit,
     /// A checkpoint in the scenario asserts `account_capacity` with non-empty `key` and `unit`
     /// and positive `units`.
     AccountCapacity,
+    /// One checkpoint in the scenario asserts `account_entitlement == Lapsed` paired with
+    /// `account_login` showing a signed-in login and a present panel with `panel_logged_in ==
+    /// true`.
+    AccountLapsedSubscription,
+    /// Ordered checkpoints in the scenario switch to a distinct positive `account_key_ordinal`
+    /// where no later distinct-key checkpoint carries any unexpired earlier window reading and at
+    /// least one distinct-key pair leaves an unexpired earlier window's `(duration_mins, scope)`
+    /// slot empty on the later checkpoint, proving exclusion rather than overwrite.
+    AccountCredentialSwitch,
     /// A checkpoint in the scenario asserts `history_effort` with nonzero `display_total`.
     HistoryEffortTokens,
     /// A checkpoint in the scenario asserts a non-empty relative `history_transcript_path`.
@@ -323,6 +360,70 @@ impl CheckWitness {
                     .is_some_and(|window| window > 0)
                     && checkpoint.context_fill_pct.is_some_and(|pct| pct > 0)
             }
+            Self::PromptCacheClock => checkpoint.prompt_cache_clock.is_some_and(|clock| {
+                clock.ceiling_secs > 0
+                    && clock.ceiling_secs < u32::MAX
+                    && clock.last_request_offset_ms.is_some()
+            }),
+            Self::AccountMetered(expected) => checkpoint.account_metered == Some(expected),
+            Self::AccountSignedOut => false,
+            Self::AccountOtherDurationWindow => {
+                checkpoint.account_windows.as_ref().is_some_and(|ws| {
+                    ws.iter().any(|w| {
+                        w.scope.is_none()
+                            && w.duration_mins
+                                .is_some_and(|mins| mins > 0 && mins != 300 && mins != 10_080)
+                            && w.used_percentage.is_some_and(|pct| pct <= 100)
+                            && w.resets_at_offset_ms.is_some()
+                    })
+                })
+            }
+            Self::AccountModelSubLimit => checkpoint.account_windows.as_ref().is_some_and(|ws| {
+                ws.iter().any(|w| {
+                    w.scope.as_ref().is_some_and(|scope| {
+                        scope.id != "spend"
+                            && scope
+                                .id
+                                .strip_prefix("model:")
+                                .is_some_and(|model| !model.trim().is_empty())
+                            && !scope.label.trim().is_empty()
+                    }) && w.used_percentage.is_some_and(|pct| pct <= 100)
+                        && w.resets_at_offset_ms.is_some()
+                })
+            }),
+            Self::AccountExtraCredits => {
+                checkpoint
+                    .account_extra_credits
+                    .is_some_and(|credits| match credits {
+                        CheckpointAccountExtraCredits::Disabled => false,
+                        CheckpointAccountExtraCredits::Unlimited => true,
+                        CheckpointAccountExtraCredits::Known {
+                            used_usd_micros,
+                            remaining_usd_micros,
+                            ..
+                        } => used_usd_micros.is_some() || remaining_usd_micros.is_some(),
+                    })
+            }
+            Self::AccountGatewaySpendLimit => {
+                checkpoint.account_windows.as_ref().is_some_and(|ws| {
+                    ws.iter().any(|w| {
+                        w.duration_mins.is_none()
+                            && w.scope
+                                .as_ref()
+                                .is_some_and(|scope| scope.id == "spend" && scope.label == "$")
+                            && w.used_percentage.is_some_and(|pct| pct <= 100)
+                    })
+                })
+            }
+            Self::AccountLapsedSubscription => {
+                checkpoint.account_entitlement == Some(CheckpointAccountEntitlement::Lapsed)
+                    && checkpoint.account_login.is_some_and(|login| {
+                        login.status == CheckpointAccountStatus::LoggedIn
+                            && login.panel_present
+                            && login.panel_logged_in
+                    })
+            }
+            Self::AccountCredentialSwitch => false,
             Self::AccountId => checkpoint
                 .account_id
                 .as_deref()
@@ -478,6 +579,108 @@ impl CheckWitness {
             }
         }
     }
+
+    /// Whether an ordered sequence of sample `steps` witnesses this requirement.
+    pub(super) fn matches_steps(self, steps: &[Step]) -> bool {
+        if self == Self::AccountSignedOut {
+            let mut saw_logged_in = false;
+            for step in steps {
+                let Step::Checkpoint(checkpoint) = step else {
+                    continue;
+                };
+                let Some(login) = checkpoint.account_login else {
+                    continue;
+                };
+                if login.status == CheckpointAccountStatus::LoggedIn
+                    && login.panel_present
+                    && login.panel_logged_in
+                {
+                    saw_logged_in = true;
+                } else if saw_logged_in
+                    && login.status == CheckpointAccountStatus::LoggedOut
+                    && login.panel_present
+                    && !login.panel_logged_in
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if self == Self::AccountCredentialSwitch {
+            let mut last_offset_ms: Option<u32> = None;
+            let mut checkpoints: Vec<(i64, &Checkpoint)> = Vec::new();
+            for step in steps {
+                match step {
+                    Step::Input(input) => {
+                        last_offset_ms = Some(input.offset_ms);
+                    }
+                    Step::Checkpoint(checkpoint) => {
+                        let offset_ms = checkpoint
+                            .offset_ms
+                            .unwrap_or_else(|| last_offset_ms.unwrap_or(0));
+                        last_offset_ms = Some(offset_ms);
+                        checkpoints.push((i64::from(offset_ms), checkpoint));
+                    }
+                }
+            }
+            let mut saw_excluded_slot = false;
+            for (earlier_idx, &(_, earlier)) in checkpoints.iter().enumerate() {
+                let Some(earlier_key) = earlier.account_key_ordinal.filter(|&key| key > 0) else {
+                    continue;
+                };
+                let Some(earlier_windows) = earlier.account_windows.as_deref() else {
+                    continue;
+                };
+                for &(later_offset_ms, later) in &checkpoints[earlier_idx + 1..] {
+                    let Some(later_key) = later.account_key_ordinal.filter(|&key| key > 0) else {
+                        continue;
+                    };
+                    if later_key == earlier_key {
+                        continue;
+                    }
+                    let Some(later_windows) = later.account_windows.as_deref() else {
+                        continue;
+                    };
+                    for window in earlier_windows {
+                        let carryable = window.used_percentage.is_some_and(|pct| pct <= 100)
+                            && window
+                                .resets_at_offset_ms
+                                .is_some_and(|reset| reset > later_offset_ms);
+                        if !carryable {
+                            continue;
+                        }
+                        if later_windows.contains(window) {
+                            return false;
+                        }
+                        let slot_filled = later_windows.iter().any(|later_window| {
+                            later_window.duration_mins == window.duration_mins
+                                && later_window.scope == window.scope
+                        });
+                        if !slot_filled {
+                            saw_excluded_slot = true;
+                        }
+                    }
+                }
+            }
+            return saw_excluded_slot;
+        }
+        let mut prior_input_offset_ms = None;
+        let mut latest_input_offset_ms = None;
+        for step in steps {
+            match step {
+                Step::Input(input) => {
+                    prior_input_offset_ms = latest_input_offset_ms;
+                    latest_input_offset_ms = Some(input.offset_ms);
+                }
+                Step::Checkpoint(checkpoint) => {
+                    if self.matches(checkpoint, prior_input_offset_ms) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
 }
 
 fn has_valid_tool_counts(tool_calls: u64, tools: &std::collections::BTreeMap<String, u64>) -> bool {
@@ -539,13 +742,30 @@ impl Serialize for CheckWitness {
             Self::SessionLinesChanged => map.serialize_entry("session_lines_changed", &true)?,
             Self::RunningSessionCost => map.serialize_entry("running_session_cost", &true)?,
             Self::DefaultWindowFill => map.serialize_entry("default_window_fill", &true)?,
+            Self::PromptCacheClock => map.serialize_entry("prompt_cache_clock", &true)?,
             Self::AccountId => map.serialize_entry("account_id", &true)?,
             Self::AccountPlan => map.serialize_entry("account_plan", &true)?,
+            Self::AccountMetered(metered) => map.serialize_entry("account_metered", metered)?,
+            Self::AccountSignedOut => map.serialize_entry("account_signed_out", &true)?,
             Self::AccountFiveHourWindow => {
                 map.serialize_entry("account_five_hour_window", &true)?
             }
             Self::AccountWeeklyWindow => map.serialize_entry("account_weekly_window", &true)?,
+            Self::AccountOtherDurationWindow => {
+                map.serialize_entry("account_other_duration_window", &true)?
+            }
+            Self::AccountModelSubLimit => map.serialize_entry("account_model_sub_limit", &true)?,
+            Self::AccountExtraCredits => map.serialize_entry("account_extra_credits", &true)?,
+            Self::AccountGatewaySpendLimit => {
+                map.serialize_entry("account_gateway_spend_limit", &true)?
+            }
             Self::AccountCapacity => map.serialize_entry("account_capacity", &true)?,
+            Self::AccountLapsedSubscription => {
+                map.serialize_entry("account_lapsed_subscription", &true)?
+            }
+            Self::AccountCredentialSwitch => {
+                map.serialize_entry("account_credential_switch", &true)?
+            }
             Self::HistoryEffortTokens => map.serialize_entry("history_effort_tokens", &true)?,
             Self::HistoryTranscriptPath => map.serialize_entry("history_transcript_path", &true)?,
             Self::HistoryReadableMessages => {
@@ -1343,7 +1563,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::LiveFigures,
         "Projected card cache clock (AgentCard::cache) carries a non-assumed (assumed == false) finite ceiling_secs and last_request_at for the prompt-cache expiry countdown.",
     )
-    .with_scenario("context_fill"),
+    .with_check("context_fill", &[CheckWitness::PromptCacheClock]),
     ObservationElement::new(
         "live_figures.session_elapsed_times",
         "F17",
@@ -1493,14 +1713,20 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::metered) and rimz accounts (ProviderReport::metered) distinguish subscription metering from API-key billing.",
     )
-    .with_scenario("billing_mode"),
+    .with_check(
+        "billing_mode",
+        &[
+            CheckWitness::AccountMetered(false),
+            CheckWitness::AccountMetered(true),
+        ],
+    ),
     ObservationElement::new(
         "account.signed_out_status",
         "F51",
         Area::Account,
         "rimz accounts (ProviderReport::status) reports logged_out and SidebarProviderPanel::logged_in is false when the provider login is signed out.",
     )
-    .with_scenario("signed_out"),
+    .with_check("signed_out", &[CheckWitness::AccountSignedOut]),
     ObservationElement::new(
         "account.five_hour_window",
         "F52",
@@ -1521,28 +1747,34 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts carry timed RateLimitWindow entries for monthly or other non-standard durations.",
     )
-    .with_scenario("other_rate_window"),
+    .with_check(
+        "other_rate_window",
+        &[CheckWitness::AccountOtherDurationWindow],
+    ),
     ObservationElement::new(
         "account.model_sub_limit",
         "F56",
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts expose model-specific sub-limit windows carrying RateLimitWindow::scope.",
     )
-    .with_scenario("model_sub_limit"),
+    .with_check("model_sub_limit", &[CheckWitness::AccountModelSubLimit]),
     ObservationElement::new(
         "account.extra_credits",
         "F60",
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::extra_credits) and rimz accounts (ProviderReport::extra_credits) show paid extra usage or prepaid credits.",
     )
-    .with_scenario("extra_credits"),
+    .with_check("extra_credits", &[CheckWitness::AccountExtraCredits]),
     ObservationElement::new(
         "account.gateway_spend_limit",
         "F61",
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts show a durationless scoped RateLimitWindow for gateway spend limits apart from quota.",
     )
-    .with_scenario("gateway_spend_limit"),
+    .with_check(
+        "gateway_spend_limit",
+        &[CheckWitness::AccountGatewaySpendLimit],
+    ),
     ObservationElement::new(
         "account.weekly_allowance_size",
         "F63",
@@ -1557,14 +1789,17 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::entitlement) and rimz accounts (ProviderReport::entitlement) report Entitlement::Lapsed separately from signed-out status.",
     )
-    .with_scenario("lapsed_subscription"),
+    .with_check(
+        "lapsed_subscription",
+        &[CheckWitness::AccountLapsedSubscription],
+    ),
     ObservationElement::new(
         "account.credential_change_isolation",
         "F69",
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::account_key and SidebarProviderPanel::windows) excludes readings from a prior account_key or before the credential-change floor.",
     )
-    .with_scenario("credential_switch"),
+    .with_check("credential_switch", &[CheckWitness::AccountCredentialSwitch]),
     // Asks (24)
     ObservationElement::new(
         "asks.waiting_clears",

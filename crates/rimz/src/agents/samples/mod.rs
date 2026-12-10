@@ -31,7 +31,12 @@
 //! under that home, replacing any earlier content and stamping its modified time to the step's
 //! timestamp. `probe_response` stages a captured external probe answer (`transport`: `subprocess`
 //! with bare `program`, `args`, `exit_code`, `stdout`, `stderr`, or `http` with `url`, `status`,
-//! `body`) keyed by `(program, args)` or `url`, with later responses superseding earlier ones.
+//! `body`) keyed by `(program, args)` or `url`, with later responses superseding earlier ones. A
+//! staged response answers every matching request from its step onward, so a read that fails
+//! after an earlier answer is staged as the failing response; a request with no staged response
+//! fails as the transport does offline. Every root session lands on the one synthetic pane, where
+//! a second session that starts fresh ends an earlier one holding no open turn; a sample that
+//! needs both alive starts the second as a resume.
 //! Hook or statusline provider-file fields (`transcript_path`, `transcriptPath`,
 //! `agent_transcript_path`) referencing a staged file start with [`PROVIDER_HOME_TOKEN`]
 //! (`{{provider_home}}`), expanded via [`resolve_provider_home`], and must match a `transcript`,
@@ -92,15 +97,35 @@
 //!   rounded).
 //! - `default_context_window` (`u64`): descriptor fallback `AgentCard::usage.context_window`,
 //!   projected only when neither the sidecar nor lifecycle state reported a window.
+//! - `prompt_cache_clock` (`{ ceiling_secs, last_request_offset_ms? }`): prompt-cache expiry clock
+//!   projected on `AgentCard::cache` via `project_cache_clocks`, with `last_request_at` expressed
+//!   as `last_request_at - clock_epoch` in milliseconds. A display-only assumed clock
+//!   (`CacheClock::assumed`) projects nothing.
 //! - `account_id` (`String`, non-empty): active provider login identifier projected from the folded
 //!   `ProviderRecord::account.account_id`.
 //! - `account_plan` (`{ tier, name?, label }`, non-empty `tier` and `label`): subscription plan
 //!   projected from `SidebarProviderPanel::plan` together with the adapter's formatted plan label.
-//! - `account_windows` (`[{ duration_mins?, scope?, used_percentage?, resets_at_offset_ms? }]`):
-//!   non-lifted rate-limit windows projected from `SidebarProviderPanel::windows`, with reset
-//!   instants expressed as `resets_at - clock_epoch` in milliseconds.
+//! - `account_metered` (`bool`): `SidebarProviderPanel::metered`, projected only when the folded
+//!   login is signed in, the panel is decided and logged in, and `ProviderAccount::metered`
+//!   explicitly matches.
+//! - `account_login` (`{ status, panel_present, panel_logged_in }`): `ProviderStatus` from the
+//!   folded `ProviderRecord` paired with whether a `SidebarProviderPanel` is present and its
+//!   `logged_in` flag.
+//! - `account_windows` (`[{ duration_mins?, scope?: { id, label }, used_percentage?,
+//!   resets_at_offset_ms? }]`): non-lifted rate-limit windows projected from
+//!   `SidebarProviderPanel::windows`, with reset instants expressed as `resets_at - clock_epoch` in
+//!   milliseconds.
+//! - `account_extra_credits` (`{ kind: "disabled" | "unlimited" | "known", used_usd_micros?,
+//!   remaining_usd_micros?, limit_usd_micros? }`): provider-backed
+//!   `SidebarProviderPanel::extra_credits` for metered logins, scaled to micro-dollars.
 //! - `account_capacity` (`{ key, units, unit }`, non-empty `key` and `unit`): plan weekly allowance
 //!   resolved through `resolve_plan_capacity` for the projected plan.
+//! - `account_entitlement` (`"ok" | "lapsed"`): subscription entitlement projected from
+//!   `SidebarProviderPanel::entitlement`.
+//! - `account_key_ordinal` (`u32`, nonzero): 1-based first-seen ordinal across checkpoints in one
+//!   replay when a panel is projected, read from `SidebarProviderPanel::account_key` (falling back
+//!   to the folded record's `account_key` for non-delegated adapters whose hooks do not stamp
+//!   session keys; never stores raw credential fingerprints).
 //! - `history_effort` (`{ input, output, cache_write, cache_read, display_total, cost_usd_micros?,
 //!   cache_write_usd_micros? }`): transcript effort fold behind `rimz agents show`
 //!   (`slot_effort_breakdown_with_env` over the synthetic pane's session with the replay login env
@@ -110,7 +135,9 @@
 //!   file on disk discovered through `SpendingCapability::session_transcript` with no prior path,
 //!   projected relative to the temporary provider home.
 //! - `history_messages` (`[{ role, text }]`): readable `TranscriptMessage` turns returned by
-//!   `TranscriptCapability::read_transcript_messages` on the session's transcript.
+//!   `TranscriptCapability::read_transcript_messages` on the session's recorded non-empty
+//!   `AgentState::transcript_path` (absent when no transcript path was recorded, matching `rimz
+//!   agents history`).
 //! - `history_outside_rimz` (`bool`): true when the replay has no RimZ lifecycle records, no
 //!   context records, and no agent row on the synthetic pane.
 //! - `history_stats` (`{ sessions, input, output, cache_write, cache_read, cache_hit_pct?,
@@ -130,8 +157,9 @@
 //!   window matching `rimz stats --json` `providers[]`.
 //! - `history_fast_pricing` (`{ fast_entries, standard_entries, fast_usd_micros,
 //!   fast_as_standard_usd_micros, standard_usd_micros }`): counted in-window entries partitioned by
-//!   `CachedEntry::fast`, pairing fast entries' billed dollars with standard-tier pricing of the
-//!   same tokens via `lookup_split_price`.
+//!   `CachedEntry::fast`, pairing fast entries' billed dollars with standard-speed pricing of the
+//!   same entries re-walked through the adapter's spend parser with fast multipliers forced to
+//!   `1.0x` (preserving 1-hour cache tiers and provider billing rules).
 //! - `history_spend_dedup` (`{ raw_entries, counted_entries, raw_tokens, counted_tokens }`):
 //!   in-window entries parsed across discovered spending files compared against the post-dedup
 //!   entries counted by `SpendingWalker::walk_local`.
@@ -151,6 +179,10 @@
 //! and its rates and limits match the downloaded price data for that model verbatim. A model the
 //! downloaded price data does not carry stays unpriced and its dollar elements stay untested; a
 //! new capture copies the row its model resolves to and never writes one by hand.
+//!
+//! A corpus sample asserts a field that only a dollar witness reads (`cost_usd_micros`, a
+//! `history_models` row) only when its payload names the model the tokens are priced as. A figure
+//! priced on a parser's fallback model proves no dollar element for that release.
 //!
 //! # Scenarios
 //!
@@ -291,6 +323,14 @@ pub(crate) struct CheckpointAccountPlan {
     pub label: String,
 }
 
+/// Expected projected rate-limit window scope asserted by a checkpoint.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointAccountWindowScope {
+    pub id: String,
+    pub label: String,
+}
+
 /// Expected projected rate-limit window asserted by a checkpoint.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -298,11 +338,63 @@ pub(crate) struct CheckpointAccountWindow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_mins: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<String>,
+    pub scope: Option<CheckpointAccountWindowScope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used_percentage: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at_offset_ms: Option<i64>,
+}
+
+/// Expected provider account login status mirrored from `ProviderStatus`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CheckpointAccountStatus {
+    LoggedIn,
+    LoggedOut,
+    Unavailable,
+}
+
+/// Expected provider login status and panel login flag paired at one checkpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointAccountLogin {
+    pub status: CheckpointAccountStatus,
+    pub panel_present: bool,
+    pub panel_logged_in: bool,
+}
+
+/// Expected provider-backed extra-credit state projected from
+/// `SidebarProviderPanel::extra_credits`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum CheckpointAccountExtraCredits {
+    Disabled,
+    Unlimited,
+    Known {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        used_usd_micros: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remaining_usd_micros: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit_usd_micros: Option<u64>,
+    },
+}
+
+/// Expected subscription entitlement state projected from `SidebarProviderPanel::entitlement`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CheckpointAccountEntitlement {
+    Ok,
+    Lapsed,
+}
+
+/// Expected prompt-cache countdown clock projected from `AgentCard::cache`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointPromptCacheClock {
+    pub ceiling_secs: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_request_offset_ms: Option<i64>,
 }
 
 /// Expected resolved plan weekly allowance asserted by a checkpoint.
@@ -607,13 +699,25 @@ pub(crate) struct Checkpoint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_context_window: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_clock: Option<CheckpointPromptCacheClock>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_plan: Option<CheckpointAccountPlan>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_metered: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_login: Option<CheckpointAccountLogin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_windows: Option<Vec<CheckpointAccountWindow>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_extra_credits: Option<CheckpointAccountExtraCredits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_capacity: Option<CheckpointAccountCapacity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_entitlement: Option<CheckpointAccountEntitlement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_key_ordinal: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_effort: Option<CheckpointHistoryEffort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -652,8 +756,18 @@ impl Checkpoint {
     pub(crate) fn has_account_assertion(&self) -> bool {
         self.account_id.is_some()
             || self.account_plan.is_some()
+            || self.account_metered.is_some()
+            || self.account_login.is_some()
             || self.account_windows.is_some()
+            || self.account_extra_credits.is_some()
             || self.account_capacity.is_some()
+            || self.account_entitlement.is_some()
+            || self.account_key_ordinal.is_some()
+    }
+
+    /// Whether this checkpoint asserts the projected prompt-cache countdown clock.
+    pub(crate) fn has_cache_clock_assertion(&self) -> bool {
+        self.prompt_cache_clock.is_some()
     }
 
     /// Whether this checkpoint asserts any historical spend, effort, or transcript field.
@@ -1069,17 +1183,30 @@ pub(super) fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
                         }
                         if window
                             .scope
-                            .as_deref()
-                            .is_some_and(|scope| scope.trim().is_empty())
+                            .as_ref()
+                            .is_some_and(|scope| scope.id.trim().is_empty())
                         {
                             return Err(SampleErr::Invalid(format!(
-                                "step {index}: checkpoint `account_windows[{window_index}].scope` must not be empty"
+                                "step {index}: checkpoint `account_windows[{window_index}].scope.id` must not be empty"
                             )));
                         }
-                        if !selectors.insert((window.duration_mins, window.scope.as_deref())) {
+                        if window
+                            .scope
+                            .as_ref()
+                            .is_some_and(|scope| scope.label.trim().is_empty())
+                        {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `account_windows[{window_index}].scope.label` must not be empty"
+                            )));
+                        }
+                        if !selectors.insert((
+                            window.duration_mins,
+                            window.scope.as_ref().map(|scope| scope.id.as_str()),
+                        )) {
                             return Err(SampleErr::Invalid(format!(
                                 "step {index}: duplicate `account_windows` selector ({:?}, {:?})",
-                                window.duration_mins, window.scope
+                                window.duration_mins,
+                                window.scope.as_ref().map(|scope| scope.id.as_str())
                             )));
                         }
                     }
@@ -1095,6 +1222,11 @@ pub(super) fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
                             )));
                         }
                     }
+                }
+                if checkpoint.account_key_ordinal == Some(0) {
+                    return Err(SampleErr::Invalid(format!(
+                        "step {index}: checkpoint `account_key_ordinal` must be >= 1"
+                    )));
                 }
                 if let Some(repeat) = &checkpoint.tool_repeat {
                     if repeat.tool.trim().is_empty() {

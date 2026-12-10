@@ -197,48 +197,48 @@ pub(crate) const SCENARIOS: &[ScenarioSpec] = &[
     // Account scenarios
     ScenarioSpec {
         slug: "account_status",
-        provider_action: "Run a session on an active subscription login and capture the provider's identity, plan, and standard rate-limit telemetry (statusline, local auth/probe output, and OAuth/account usage response).",
-        expected_native_events: "Statusline, auth file or CLI auth status probe, and usage response reporting login identifier, subscription plan tier/name, metered=true, 5-hour and weekly RateLimitWindow entries with reset timestamps, and a plan key matching plan_capacities where defined.",
+        provider_action: "Run a session on an active subscription login and record the provider's local auth/credentials files, CLI auth status or account-usage probe responses, and statusline telemetry.",
+        expected_native_events: "Staged `file` auth/credentials fixtures, `probe_response` CLI auth status or account-usage HTTP/subprocess answers (e.g. `claude auth status` + `oauth/usage`, Codex `auth.json` + `wham/usage`, Antigravity `antigravity-oauth-token` + `agy -p /usage`), and optional `statusline` reporting login identifier, subscription plan tier/name, metered=true, 5-hour and weekly RateLimitWindow entries with reset timestamps, and a plan key matching plan_capacities where defined.",
     },
     ScenarioSpec {
         slug: "billing_mode",
-        provider_action: "Authenticate the provider with an API key rather than a subscription login (or capture both modes separately) and capture its auth file, CLI auth probe, or statusline output.",
-        expected_native_events: "Local auth/credentials payload (e.g. Codex auth.json OPENAI_API_KEY, Claude auth status apiKeySource, Pi/OpenCode/Grok/DeepSeek API-key config) or statusline reporting metered=false distinctly from subscription metering.",
+        provider_action: "Capture both an API-key login and a subscription login for the provider so checkpoints observe metered=false and metered=true distinctly.",
+        expected_native_events: "Staged `file` credentials and `probe_response` auth outputs covering both API-key billing (`metered=false`, e.g. Codex `auth.json` `auth_mode=apikey`, `claude auth status` `authMethod` `apiKey`/`api_key`/`api_key_helper` or Console `oauth_token`, Pi/Grok/DeepSeek API-key config) and subscription metering (`metered=true`, e.g. Codex `auth_mode=chatgpt`, `claude auth status` `authMethod=claude.ai`) with signed-in, decided panels.",
     },
     ScenarioSpec {
         slug: "signed_out",
-        provider_action: "Sign out of the provider account (leaving the provider home present) and capture the explicit logged-out auth file or CLI auth status probe alongside an active session card.",
-        expected_native_events: "Explicit signed-out auth file or auth-probe output (e.g. Claude loggedIn=false, Codex unauthenticated auth.json/status, Antigravity/Grok/Pi/OpenCode/DeepSeek logged-out state) yielding AccountStatus::LoggedOut and SidebarProviderPanel::logged_in=false.",
+        provider_action: "Start signed into the provider account alongside an active session card, then sign out (leaving the provider home present) and record the explicit logged-out auth file or CLI auth status probe response.",
+        expected_native_events: "Earlier signed-in `file` credentials or `probe_response` auth-probe output yielding ProviderStatus::LoggedIn and SidebarProviderPanel::logged_in=true, followed by explicit signed-out `file` credentials or `probe_response` output (e.g. `claude auth status` `loggedIn=false`, Codex unauthenticated `auth.json`, Antigravity/Grok/Pi/DeepSeek logged-out state) yielding ProviderStatus::LoggedOut and a SidebarProviderPanel with logged_in=false.",
     },
     ScenarioSpec {
         slug: "other_rate_window",
-        provider_action: "Capture a statusline push or account usage response on a provider or plan exposing a timed quota window with a non-5h, non-7d duration (such as hourly, daily, or monthly).",
-        expected_native_events: "Statusline rate-limit entry (e.g. Pi PiRateLimitWindow) or captured usage response carrying a timed RateLimitWindow whose duration differs from 5 hours and 7 days.",
+        provider_action: "Record a provider account-usage probe response or statusline push exposing an unscoped timed quota window whose duration differs from 5 hours and 7 days (such as hourly, daily, or monthly).",
+        expected_native_events: "Staged `file` credentials plus `probe_response` usage answer (e.g. Codex `wham/usage` with non-18000s/604800s `limit_window_seconds`) or `statusline` rate-limit entry carrying an unscoped timed RateLimitWindow with positive duration_mins other than 300 or 10080, usage percentage, and reset timestamp.",
     },
     ScenarioSpec {
         slug: "model_sub_limit",
-        provider_action: "Capture a provider account usage response carrying a model-scoped quota sub-limit alongside overall quota windows.",
-        expected_native_events: "Captured usage response containing a scoped model RateLimitWindow (e.g. Claude OAuth seven_day_sonnet/seven_day_opus or Codex additional_rate_limits) decoded with RateLimitWindow::scope.",
+        provider_action: "Record a provider account-usage probe response carrying a model-scoped quota sub-limit alongside overall quota windows.",
+        expected_native_events: "Staged `file` credentials plus `probe_response` usage answer containing a model-scoped RateLimitWindow (e.g. Claude `oauth/usage` `limits[]` entry with `kind=\"weekly_scoped\"` and `scope.model.display_name`) decoded with `RateLimitWindow::scope` (`id=\"model:<name>\"`, non-empty `label`), usage percentage, and reset timestamp.",
     },
     ScenarioSpec {
         slug: "extra_credits",
-        provider_action: "On an account with paid extra usage or prepaid credits enabled, capture the provider's account usage response.",
-        expected_native_events: "Captured usage response carrying extra-usage/credit fields (e.g. Claude extra_usage, Codex credits balance/has_credits, Antigravity/Grok/DeepSeek prepaid credit balance) projected into extra_credits.",
+        provider_action: "On a metered subscription account with paid extra usage or prepaid credits enabled, record the provider's credentials and account-usage probe response.",
+        expected_native_events: "Staged `file` credentials plus `probe_response` usage answer carrying provider extra-usage/credit fields (e.g. Claude `oauth/usage` `extra_usage`, Codex `wham/usage` `credits`) projected into `SidebarProviderPanel::extra_credits` as `Unlimited` or `Known` with a used or remaining USD amount.",
     },
     ScenarioSpec {
         slug: "gateway_spend_limit",
-        provider_action: "Run a session against a spend-capped enterprise gateway or proxy that reports spend-limit utilization without a fixed quota duration.",
-        expected_native_events: "Statusline or usage reading carrying a durationless scoped spend-limit window (e.g. Claude statusline spend_limit rate_window) separate from timed quota windows.",
+        provider_action: "Run a session against a spend-capped gateway or proxy that reports spend-limit utilization without a fixed quota duration and record its statusline or usage telemetry.",
+        expected_native_events: "Staged `file`/auth context plus `statusline` push (e.g. Claude `rate_limits.spend_limit` carrying `used_percentage`) or `probe_response` decoding a durationless scoped spend-limit RateLimitWindow (`duration_mins=None`, `scope={id:\"spend\", label:\"$\"}`) apart from timed quota windows.",
     },
     ScenarioSpec {
         slug: "lapsed_subscription",
-        provider_action: "While signed into an account whose paid subscription has lapsed or is not entitled, capture the provider's account usage probe response.",
-        expected_native_events: "Signed-in account identity paired with a captured usage HTTP error or not-entitled response (e.g. Claude OAuth HTTP 403 NotEntitled, Codex inactive plan status) projecting Entitlement::Lapsed without reporting LoggedOut.",
+        provider_action: "While signed into an account whose subscription is not entitled, record the signed-in auth probe/files alongside the not-entitled account-usage probe response.",
+        expected_native_events: "Signed-in `file` credentials and `probe_response` auth probe paired with a not-entitled `probe_response` usage HTTP 403 (e.g. Claude `oauth/usage` `oauth_not_allowed_for_organization`) projecting `Entitlement::Lapsed` while `ProviderStatus` remains `LoggedIn` and `SidebarProviderPanel::logged_in=true`.",
     },
     ScenarioSpec {
         slug: "credential_switch",
-        provider_action: "Record rate-limit telemetry under one account identity, then switch credentials to a second account (or re-authenticate after a credential-change floor) under the same login home and record new telemetry.",
-        expected_native_events: "First identity's auth/credentials and dated rate-limit window, followed by a second account_key credential fixture (or post-floor timestamp) and new rate-limit window so prior-key and pre-floor readings are excluded.",
+        provider_action: "Record credentials and unexpired rate-limit telemetry under one account identity, then replace the credentials with a second account identity under the same login home, checkpointing before any fresh usage probe succeeds and confirming any late stale old-key reading after a new probe stays excluded.",
+        expected_native_events: "Earlier checkpoint from first identity's `file` credentials and `probe_response` (or `statusline`) carrying unexpired RateLimitWindow readings, followed by replacement `file` credentials and auth `probe_response` for a distinct `account_key` at a checkpoint with no fresh usage probe where at least one earlier window's `(duration_mins, scope)` slot is empty, and no distinct-key later checkpoint carrying any unexpired reading from an earlier identity.",
     },
     // Asks scenarios
     ScenarioSpec {
