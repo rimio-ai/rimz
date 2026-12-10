@@ -46,7 +46,10 @@
     },
     {
       "kind": "checkpoint",
-      "status": "success"
+      "status": "success",
+      "open_ask": {
+        "state": "absent"
+      }
     }
   ]
 }

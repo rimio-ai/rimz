@@ -223,6 +223,20 @@ fn history_witness_fixture_cases_observe_all_fourteen_elements() {
                     "offset_ms": 0,
                     "channel": {
                         "type": "hook",
+                        "event": "SessionStart",
+                        "payload": {
+                            "session_id": "00000000-0000-4000-8000-000000003002",
+                            "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000003002.jsonl",
+                            "cwd": "/workspace/sample",
+                            "source": "startup"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
+                    "channel": {
+                        "type": "hook",
                         "event": "UserPromptSubmit",
                         "payload": {
                             "session_id": "00000000-0000-4000-8000-000000003002",
@@ -769,6 +783,20 @@ fn history_witness_negative_fixture_cases_leave_elements_untested() {
                 {
                     "kind": "input",
                     "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "SessionStart",
+                        "payload": {
+                            "session_id": "00000000-0000-4000-8000-000000003101",
+                            "transcript_path": "{{provider_home}}/projects/sample/00000000-0000-4000-8000-000000003101.jsonl",
+                            "cwd": "/workspace/sample",
+                            "source": "startup"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 500,
                     "channel": {
                         "type": "hook",
                         "event": "UserPromptSubmit",
@@ -1926,6 +1954,19 @@ fn readable_messages_rejects_session_without_recorded_transcript_path() {
             {
                 "kind": "input",
                 "offset_ms": 0,
+                "channel": {
+                    "type": "hook",
+                    "event": "SessionStart",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000003403",
+                        "cwd": "/workspace/sample",
+                        "source": "startup"
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 500,
                 "channel": {
                     "type": "hook",
                     "event": "UserPromptSubmit",

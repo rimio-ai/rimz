@@ -9,12 +9,13 @@ use serde::{Serialize, Serializer};
 
 use super::action_report::{ActionFamily, ActionVariant};
 use super::definition::{AgentSpec, RequestStartRecord};
-use super::lifecycle::TurnPhase;
+use super::lifecycle::{AskKind, TurnPhase};
 use super::samples::{
     Checkpoint, CheckpointAccountEntitlement, CheckpointAccountExtraCredits,
-    CheckpointAccountStatus, Step,
+    CheckpointAccountStatus, CheckpointAskDelivery, CheckpointAskOwner, CheckpointDelegatedWait,
+    CheckpointFolderTrust, CheckpointHookTrust, CheckpointOpenAsk, CheckpointOpenAskEvent, Step,
 };
-use super::state::AgentStatus;
+use super::state::{AgentStatus, degraded_subagent_label};
 use super::transcript::TranscriptRole;
 
 /// Functional area grouping catalog elements, in serialized report order.
@@ -261,6 +262,148 @@ pub(super) enum CheckWitness {
     /// One checkpoint in the scenario asserts positive `tokens_per_sec` on both a named
     /// `history_models` row and a named `history_providers` row.
     HistoryModelTokensPerSec,
+    /// An ordered pair of checkpoints: an earlier checkpoint asserts `status: waiting` with a
+    /// present `open_ask` (`ordinal >= 1`), and a later checkpoint asserts a non-waiting `status`,
+    /// `open_ask: absent`, a retired `open_ask_event`, and `retired_ask_ordinal` matching that
+    /// earlier waited ask's ordinal.
+    WaitingAskCleared,
+    /// A single checkpoint asserts `status: waiting` together with a listed blocking ask of this
+    /// [`AskKind`] (`ordinal >= 1`).
+    WaitingWithListedBlockingAsk(AskKind),
+    /// A single checkpoint asserts a present question `open_ask` (`ordinal >= 1`) together with
+    /// `extra_questions >= 1`.
+    QuestionExtraCount,
+    /// A single checkpoint asserts `status: running`, non-empty `queued_asks` (each with
+    /// `ordinal >= 1` and non-empty `detail`), and every queued ask listed in `listed_asks` with
+    /// `delivery: async`, `kind: question`, and matching ordinal and detail.
+    RunningWithQueuedAsks,
+    /// A single checkpoint asserts `status: success` together with `open_ask: absent`.
+    SuccessWithoutOpenAsk,
+    /// A single checkpoint asserts `status: waiting`, a present `open_ask` (`ordinal >= 1`), and
+    /// `open_ask_event: kept_unrelated_tool` (a kept `ToolUsed` for another tool left this keyed
+    /// ask intact).
+    WaitingAskKeptAfterUnrelatedTool,
+    /// A single checkpoint asserts a `status` in the allowed set, `open_ask: absent`, and
+    /// `open_ask_event: retired_error_turn_end`.
+    AskRetiredByErrorWithStatusIn(&'static [AgentStatus]),
+    /// A single checkpoint asserts `status: idle`, `open_ask: absent`, and
+    /// `open_ask_event: retired_resume`.
+    AskRetiredByResume,
+    /// A single checkpoint asserts `status: waiting`, a present `open_ask` (`ordinal >= 1`), and
+    /// `open_ask_event: kept_parked_turn_end`.
+    WaitingAskKeptAfterParkedTurnEnd,
+    /// A single checkpoint asserts `status: waiting`, a present question `open_ask`
+    /// (`ordinal >= 1`), and `ask_detail_present: false`.
+    WaitingDetailFreeQuestion,
+    /// A single checkpoint asserts a listed question ask (`ordinal >= 1`, `kind: question`) with a
+    /// non-empty preceding-assistant `context` and a non-empty question text, both joined from the
+    /// RimZ transcript (never satisfied by the synthetic fallback).
+    ListedQuestionWithContext,
+    /// A single checkpoint asserts a listed question ask (`ordinal >= 1`, `kind: question`) with
+    /// at least one option carrying both a non-empty `label` and a non-empty `description`.
+    ListedQuestionWithDescribedOption,
+    /// A single checkpoint asserts a listed question ask (`ordinal >= 1`, `kind: question`) with
+    /// at least one question marked `multi_select: true`.
+    ListedQuestionMultiSelect,
+    /// A single checkpoint asserts a non-empty answer recorded in the RimZ transcript
+    /// (`recorded_answers`) for an ask opened earlier in the replay (`ask_ordinal >= 1`).
+    RecordedAskAnswer,
+    /// A single checkpoint asserts `status: running` (out of waiting without ending the turn) and
+    /// `permission_settled: true` (`AgentState::permission_settled`, proof matched to the current
+    /// open permission ask).
+    AutoReviewPermissionSettled,
+    /// A single checkpoint asserts `folder_trust` is `undecided` or `restricted` with a non-empty
+    /// `answer_location`.
+    UntrustedFolderGuidance,
+    /// A single checkpoint asserts `hook_trust` is `hooks_untrusted` with non-empty `hooks`,
+    /// `fix`, and consent `choice` remedy.
+    HooksUntrustedWithRemedy,
+    /// A single checkpoint asserts a provider-native child in `sub_agents` with `status` in
+    /// `{success, failed}`.
+    NativeChildSettled,
+    /// A single checkpoint asserts a provider-native child in `sub_agents` whose `name` is
+    /// non-empty and differs from [`degraded_subagent_label`] for its `id`.
+    NativeChildNamed,
+    /// A single checkpoint asserts a provider-native child in `sub_agents` with a non-empty
+    /// `model`.
+    NativeChildModel,
+    /// A single checkpoint asserts a provider-native child in `sub_agents` with a non-empty
+    /// `effort`.
+    NativeChildEffort,
+    /// A single checkpoint asserts a provider-native child in `sub_agents` with nonzero `tokens`.
+    NativeChildTokens,
+    /// A single checkpoint asserts a provider-native child in `sub_agents` actively working
+    /// (`status: running`, `compacting: false`, `phase` in `{reasoning, acting}`).
+    NativeChildWorking,
+    /// A single checkpoint asserts a provider-native child in `sub_agents` with `compacting: true`.
+    NativeChildCompacting,
+    /// A single checkpoint asserts a provider-native child in `sub_agents` parked on background
+    /// work (`status: running`, `phase: parked`, `compacting: false`).
+    NativeChildParked,
+    /// A single checkpoint asserts a provider-native child in `sub_agents` with this exact
+    /// [`AgentStatus`].
+    NativeChildStatus(AgentStatus),
+    /// A single checkpoint asserts a provider-native child advancing `last_activity_offset_ms`
+    /// past `prior_input_offset_ms` while running in `{reasoning, acting}`, nonzero
+    /// `child_tool_calls`, and parent `tool_calls` asserted without counting at least one child
+    /// tool.
+    NativeChildToolActivity,
+    /// A single checkpoint asserts a provider-native child with `compacting: true` while parent
+    /// `compacting` is `false`.
+    NativeChildCompactingIsolated,
+    /// A single checkpoint asserts a provider-native child with `status: running` and
+    /// `compaction_count >= 1`.
+    NativeChildCompactionCount,
+    /// A single checkpoint asserts parent `status: running` with `phase: parked`.
+    ParentParkedRunning,
+    /// A single checkpoint asserts parent `phase != parked` and `parent_left_parked: true` on the
+    /// edge leaving Parked once background children, shells, and scripts empty (either a
+    /// `<task-notification>` `TurnStarted` or a non-excluded leaving edge, never `AwaitingInput`).
+    ParentLeftParked,
+    /// A single checkpoint asserts a listed entry in `background_shells` with a non-empty `label`
+    /// and its `started_at_offset_ms`.
+    BackgroundShellListed,
+    /// A single checkpoint asserts `background_shells: []` with
+    /// `background_shell_removed_by_report: true` (removed by a `Finished` or authoritative
+    /// `Snapshot` report).
+    BackgroundShellRemoved,
+    /// A single checkpoint asserts at least one entry in `shown_scripts` with a non-empty `label`
+    /// and its `started_at_offset_ms`.
+    BackgroundScriptShown,
+    /// A single checkpoint asserts `status: waiting`, a present `open_ask` (`ordinal >= 1`),
+    /// `shown_scripts: []`, and `yielding_scripts >= 1`.
+    BackgroundScriptYieldsToOpenAsk,
+    /// A single checkpoint asserts `delegated_wait: present` naming a provider-native child in
+    /// `sub_agents` whose `status` is `waiting`, together with a child-owned permission entry in
+    /// `listed_asks` for that same `child_id` (`ordinal >= 1`, `kind: permission`).
+    ChildWaitingDelegated,
+    /// A single checkpoint asserts a listed question ask in `listed_asks` owned by a child
+    /// (`owner: { scope: "child", child_id }`, `ordinal >= 1`, `kind: question`).
+    ChildQuestionListed,
+    /// A single checkpoint asserts parent `status != waiting`, `open_ask: absent`,
+    /// `open_ask_event: retired_subagent_ask_answered`, and a provider-native child present in
+    /// `sub_agents`.
+    ParentWaitClearedByChild,
+    /// A single checkpoint asserts non-empty `interrupted_native_children` matching a
+    /// provider-native child in `sub_agents` whose `status` is neither `running` nor `waiting`.
+    InterruptedNativeChildStopped,
+    /// A single checkpoint asserts a provider-native child in `sub_agents` with a non-empty
+    /// `description`.
+    NativeChildDescription,
+    /// A single checkpoint asserts `subagent_turn_dedup` proving both `rimz stats` and `rimz
+    /// agents show` effort deduplicated a replayed parent turn out of companion child / sidechain
+    /// work (strict token and priced-dollar reduction) while retaining positive parent and child
+    /// own spend.
+    SubagentTurnDedup,
+    /// A single checkpoint asserts a provider-native child in `sub_agents` with nonzero
+    /// `cost_micro_usd`.
+    NativeChildCost,
+    /// A single checkpoint asserts `subagent_heading` with `count >= 1` paired with nonzero summed
+    /// `cost_micro_usd`.
+    SubagentHeadingCountAndCost,
+    /// A single checkpoint asserts `status: idle` with `turn_interrupted: true`, proving the
+    /// current started turn settled via an interrupt rather than a startup or resume reset.
+    IdleAfterTurnInterrupted,
 }
 
 impl CheckWitness {
@@ -577,11 +720,473 @@ impl CheckWitness {
                         })
                     })
             }
+            Self::WaitingAskCleared => false,
+            Self::WaitingWithListedBlockingAsk(expected) => {
+                checkpoint.status == Some(AgentStatus::Waiting)
+                    && checkpoint.listed_asks.as_ref().is_some_and(|asks| {
+                        asks.iter().any(|ask| {
+                            ask.owner.is_parent()
+                                && ask.ordinal >= 1
+                                && ask.kind == expected
+                                && ask.delivery == CheckpointAskDelivery::Blocking
+                        })
+                    })
+            }
+            Self::QuestionExtraCount => {
+                matches!(
+                    checkpoint.open_ask,
+                    Some(CheckpointOpenAsk::Present {
+                        kind: AskKind::Question,
+                        ordinal,
+                    }) if ordinal >= 1
+                ) && checkpoint.extra_questions.is_some_and(|extra| extra >= 1)
+            }
+            Self::RunningWithQueuedAsks => {
+                checkpoint.status == Some(AgentStatus::Running)
+                    && checkpoint
+                        .queued_asks
+                        .as_ref()
+                        .zip(checkpoint.listed_asks.as_ref())
+                        .is_some_and(|(queued, listed)| {
+                            !queued.is_empty()
+                                && queued.iter().all(|item| {
+                                    item.ordinal >= 1
+                                        && !item.detail.trim().is_empty()
+                                        && listed.iter().any(|listed_ask| {
+                                            listed_ask.owner.is_parent()
+                                                && listed_ask.ordinal == item.ordinal
+                                                && listed_ask.delivery
+                                                    == CheckpointAskDelivery::Async
+                                                && listed_ask.kind == AskKind::Question
+                                                && listed_ask.detail.as_deref()
+                                                    == Some(item.detail.as_str())
+                                        })
+                                })
+                        })
+            }
+            Self::SuccessWithoutOpenAsk => {
+                checkpoint.status == Some(AgentStatus::Success)
+                    && matches!(checkpoint.open_ask, Some(CheckpointOpenAsk::Absent))
+            }
+            Self::WaitingAskKeptAfterUnrelatedTool => {
+                checkpoint.status == Some(AgentStatus::Waiting)
+                    && matches!(
+                        checkpoint.open_ask,
+                        Some(CheckpointOpenAsk::Present { ordinal, .. }) if ordinal >= 1
+                    )
+                    && checkpoint.open_ask_event == Some(CheckpointOpenAskEvent::KeptUnrelatedTool)
+            }
+            Self::AskRetiredByErrorWithStatusIn(allowed) => {
+                checkpoint
+                    .status
+                    .is_some_and(|status| allowed.contains(&status))
+                    && matches!(checkpoint.open_ask, Some(CheckpointOpenAsk::Absent))
+                    && checkpoint.open_ask_event
+                        == Some(CheckpointOpenAskEvent::RetiredErrorTurnEnd)
+            }
+            Self::AskRetiredByResume => {
+                checkpoint.status == Some(AgentStatus::Idle)
+                    && matches!(checkpoint.open_ask, Some(CheckpointOpenAsk::Absent))
+                    && checkpoint.open_ask_event == Some(CheckpointOpenAskEvent::RetiredResume)
+            }
+            Self::WaitingAskKeptAfterParkedTurnEnd => {
+                checkpoint.status == Some(AgentStatus::Waiting)
+                    && matches!(
+                        checkpoint.open_ask,
+                        Some(CheckpointOpenAsk::Present { ordinal, .. }) if ordinal >= 1
+                    )
+                    && checkpoint.open_ask_event == Some(CheckpointOpenAskEvent::KeptParkedTurnEnd)
+            }
+            Self::WaitingDetailFreeQuestion => {
+                checkpoint.status == Some(AgentStatus::Waiting)
+                    && matches!(
+                        checkpoint.open_ask,
+                        Some(CheckpointOpenAsk::Present {
+                            kind: AskKind::Question,
+                            ordinal,
+                        }) if ordinal >= 1
+                    )
+                    && checkpoint.ask_detail_present == Some(false)
+            }
+            Self::ListedQuestionWithContext => {
+                checkpoint.listed_asks.as_ref().is_some_and(|asks| {
+                    asks.iter().any(|ask| {
+                        ask.ordinal >= 1
+                            && ask.kind == AskKind::Question
+                            && ask
+                                .context
+                                .as_deref()
+                                .is_some_and(|text| !text.trim().is_empty())
+                            && ask.questions.as_ref().is_some_and(|questions| {
+                                questions
+                                    .iter()
+                                    .any(|question| !question.question.trim().is_empty())
+                            })
+                    })
+                })
+            }
+            Self::ListedQuestionWithDescribedOption => {
+                checkpoint.listed_asks.as_ref().is_some_and(|asks| {
+                    asks.iter().any(|ask| {
+                        ask.ordinal >= 1
+                            && ask.kind == AskKind::Question
+                            && ask.questions.as_ref().is_some_and(|questions| {
+                                questions.iter().any(|question| {
+                                    question.options.iter().any(|option| {
+                                        !option.label.trim().is_empty()
+                                            && option
+                                                .description
+                                                .as_deref()
+                                                .is_some_and(|desc| !desc.trim().is_empty())
+                                    })
+                                })
+                            })
+                    })
+                })
+            }
+            Self::ListedQuestionMultiSelect => {
+                checkpoint.listed_asks.as_ref().is_some_and(|asks| {
+                    asks.iter().any(|ask| {
+                        ask.ordinal >= 1
+                            && ask.kind == AskKind::Question
+                            && ask.questions.as_ref().is_some_and(|questions| {
+                                questions.iter().any(|question| question.multi_select)
+                            })
+                    })
+                })
+            }
+            Self::RecordedAskAnswer => {
+                checkpoint
+                    .recorded_answers
+                    .as_ref()
+                    .is_some_and(|recorded| {
+                        recorded.iter().any(|entry| {
+                            entry.ask_ordinal >= 1
+                                && entry.answers.iter().any(|answer| {
+                                    answer.chosen.iter().any(|choice| !choice.trim().is_empty())
+                                        || answer
+                                            .note
+                                            .as_deref()
+                                            .is_some_and(|note| !note.trim().is_empty())
+                                })
+                        })
+                    })
+            }
+            Self::AutoReviewPermissionSettled => {
+                checkpoint.status == Some(AgentStatus::Running)
+                    && checkpoint.permission_settled == Some(true)
+            }
+            Self::UntrustedFolderGuidance => matches!(
+                checkpoint.folder_trust,
+                Some(
+                    CheckpointFolderTrust::Restricted {
+                        ref answer_location,
+                    } | CheckpointFolderTrust::Undecided {
+                        ref answer_location,
+                    }
+                ) if !answer_location.trim().is_empty()
+            ),
+            Self::HooksUntrustedWithRemedy => matches!(
+                checkpoint.hook_trust,
+                Some(CheckpointHookTrust::HooksUntrusted {
+                    ref hooks,
+                    ref fix,
+                    choice: Some(ref choice),
+                }) if !hooks.trim().is_empty() && !fix.trim().is_empty() && !choice.trim().is_empty()
+            ),
+            Self::NativeChildSettled => checkpoint.sub_agents.as_ref().is_some_and(|children| {
+                children.iter().any(|child| {
+                    child.provider_native
+                        && matches!(child.status, AgentStatus::Success | AgentStatus::Failed)
+                })
+            }),
+            Self::NativeChildNamed => checkpoint.sub_agents.as_ref().is_some_and(|children| {
+                children.iter().any(|child| {
+                    child.provider_native
+                        && !child.name.trim().is_empty()
+                        && child.name != degraded_subagent_label(&child.id)
+                })
+            }),
+            Self::NativeChildModel => checkpoint.sub_agents.as_ref().is_some_and(|children| {
+                children.iter().any(|child| {
+                    child.provider_native
+                        && child
+                            .model
+                            .as_deref()
+                            .is_some_and(|model| !model.trim().is_empty())
+                })
+            }),
+            Self::NativeChildEffort => checkpoint.sub_agents.as_ref().is_some_and(|children| {
+                children.iter().any(|child| {
+                    child.provider_native
+                        && child
+                            .effort
+                            .as_deref()
+                            .is_some_and(|effort| !effort.trim().is_empty())
+                })
+            }),
+            Self::NativeChildTokens => checkpoint.sub_agents.as_ref().is_some_and(|children| {
+                children.iter().any(|child| {
+                    child.provider_native && child.tokens.is_some_and(|tokens| tokens.count() > 0)
+                })
+            }),
+            Self::NativeChildWorking => checkpoint.sub_agents.as_ref().is_some_and(|children| {
+                children.iter().any(|child| {
+                    child.provider_native
+                        && child.status == AgentStatus::Running
+                        && !child.compacting
+                        && matches!(child.phase, TurnPhase::Reasoning | TurnPhase::Acting)
+                })
+            }),
+            Self::NativeChildCompacting => checkpoint.sub_agents.as_ref().is_some_and(|children| {
+                children
+                    .iter()
+                    .any(|child| child.provider_native && child.compacting)
+            }),
+            Self::NativeChildParked => checkpoint.sub_agents.as_ref().is_some_and(|children| {
+                children.iter().any(|child| {
+                    child.provider_native
+                        && child.status == AgentStatus::Running
+                        && child.phase == TurnPhase::Parked
+                        && !child.compacting
+                })
+            }),
+            Self::NativeChildStatus(expected) => {
+                checkpoint.sub_agents.as_ref().is_some_and(|children| {
+                    children
+                        .iter()
+                        .any(|child| child.provider_native && child.status == expected)
+                })
+            }
+            Self::NativeChildToolActivity => {
+                let Some(parent_calls) = checkpoint.tool_calls.as_ref() else {
+                    return false;
+                };
+                let Some(child_calls) = checkpoint.child_tool_calls.as_ref() else {
+                    return false;
+                };
+                let child_tool_isolated = !child_calls.is_empty()
+                    && child_calls.values().all(|&count| count > 0)
+                    && child_calls
+                        .keys()
+                        .any(|tool| !parent_calls.contains_key(tool));
+                child_tool_isolated
+                    && checkpoint.sub_agents.as_ref().is_some_and(|children| {
+                        children.iter().any(|child| {
+                            child.provider_native
+                                && child.status == AgentStatus::Running
+                                && matches!(child.phase, TurnPhase::Reasoning | TurnPhase::Acting)
+                                && child
+                                    .last_activity_offset_ms
+                                    .zip(prior_input_offset_ms)
+                                    .is_some_and(|(actual, prior)| actual > i64::from(prior))
+                        })
+                    })
+            }
+            Self::NativeChildCompactingIsolated => {
+                checkpoint.compacting == Some(false)
+                    && checkpoint.sub_agents.as_ref().is_some_and(|children| {
+                        children
+                            .iter()
+                            .any(|child| child.provider_native && child.compacting)
+                    })
+            }
+            Self::NativeChildCompactionCount => {
+                checkpoint.sub_agents.as_ref().is_some_and(|children| {
+                    children.iter().any(|child| {
+                        child.provider_native
+                            && child.status == AgentStatus::Running
+                            && child.compaction_count >= 1
+                    })
+                })
+            }
+            Self::ParentParkedRunning => {
+                checkpoint.status == Some(AgentStatus::Running)
+                    && checkpoint.phase == Some(TurnPhase::Parked)
+            }
+            Self::ParentLeftParked => {
+                checkpoint
+                    .phase
+                    .is_some_and(|phase| phase != TurnPhase::Parked)
+                    && checkpoint.parent_left_parked == Some(true)
+            }
+            Self::BackgroundShellListed => {
+                checkpoint.background_shells.as_ref().is_some_and(|shells| {
+                    shells.iter().any(|shell| {
+                        shell
+                            .label
+                            .as_deref()
+                            .is_some_and(|label| !label.trim().is_empty())
+                    })
+                })
+            }
+            Self::BackgroundShellRemoved => {
+                checkpoint
+                    .background_shells
+                    .as_ref()
+                    .is_some_and(Vec::is_empty)
+                    && checkpoint.background_shell_removed_by_report == Some(true)
+            }
+            Self::BackgroundScriptShown => {
+                checkpoint.shown_scripts.as_ref().is_some_and(|scripts| {
+                    scripts.iter().any(|script| !script.label.trim().is_empty())
+                })
+            }
+            Self::BackgroundScriptYieldsToOpenAsk => {
+                checkpoint.status == Some(AgentStatus::Waiting)
+                    && matches!(
+                        checkpoint.open_ask,
+                        Some(CheckpointOpenAsk::Present { ordinal, .. }) if ordinal >= 1
+                    )
+                    && checkpoint.shown_scripts.as_ref().is_some_and(Vec::is_empty)
+                    && checkpoint
+                        .yielding_scripts
+                        .is_some_and(|yielding| yielding >= 1)
+            }
+            Self::ChildWaitingDelegated => {
+                let Some(CheckpointDelegatedWait::Present {
+                    child_id, handle, ..
+                }) = checkpoint.delegated_wait.as_ref()
+                else {
+                    return false;
+                };
+                !child_id.trim().is_empty()
+                    && !handle.trim().is_empty()
+                    && checkpoint.sub_agents.as_ref().is_some_and(|children| {
+                        children.iter().any(|child| {
+                            child.provider_native
+                                && child.id == *child_id
+                                && child.status == AgentStatus::Waiting
+                        })
+                    })
+                    && checkpoint.listed_asks.as_ref().is_some_and(|asks| {
+                        asks.iter().any(|ask| {
+                            matches!(
+                                &ask.owner,
+                                CheckpointAskOwner::Child { child_id: owner_id }
+                                    if owner_id == child_id
+                            ) && ask.ordinal >= 1
+                                && ask.kind == AskKind::Permission
+                        })
+                    })
+            }
+            Self::ChildQuestionListed => checkpoint.listed_asks.as_ref().is_some_and(|asks| {
+                asks.iter().any(|ask| {
+                    matches!(
+                        &ask.owner,
+                        CheckpointAskOwner::Child { child_id } if !child_id.trim().is_empty()
+                    ) && ask.ordinal >= 1
+                        && ask.kind == AskKind::Question
+                })
+            }),
+            Self::ParentWaitClearedByChild => {
+                checkpoint
+                    .status
+                    .is_some_and(|status| status != AgentStatus::Waiting)
+                    && checkpoint.open_ask == Some(CheckpointOpenAsk::Absent)
+                    && checkpoint.open_ask_event
+                        == Some(CheckpointOpenAskEvent::RetiredSubagentAskAnswered)
+                    && checkpoint
+                        .sub_agents
+                        .as_ref()
+                        .is_some_and(|children| children.iter().any(|child| child.provider_native))
+            }
+            Self::InterruptedNativeChildStopped => checkpoint
+                .interrupted_native_children
+                .as_ref()
+                .is_some_and(|interrupted| {
+                    !interrupted.is_empty()
+                        && checkpoint.sub_agents.as_ref().is_some_and(|children| {
+                            interrupted.iter().any(|child_id| {
+                                children.iter().any(|child| {
+                                    child.provider_native
+                                        && child.id == *child_id
+                                        && !matches!(
+                                            child.status,
+                                            AgentStatus::Running | AgentStatus::Waiting
+                                        )
+                                })
+                            })
+                        })
+                }),
+            Self::NativeChildDescription => {
+                checkpoint.sub_agents.as_ref().is_some_and(|children| {
+                    children.iter().any(|child| {
+                        child.provider_native
+                            && child
+                                .description
+                                .as_deref()
+                                .is_some_and(|desc| !desc.trim().is_empty())
+                    })
+                })
+            }
+            Self::SubagentTurnDedup => checkpoint.subagent_turn_dedup.is_some_and(|dedup| {
+                dedup.raw_child_tokens > 0
+                    && dedup.raw_tokens > dedup.raw_child_tokens
+                    && dedup.raw_child_usd_micros > 0
+                    && dedup.raw_usd_micros > dedup.raw_child_usd_micros
+                    && dedup.stats_child_tokens > 0
+                    && dedup.stats_child_tokens < dedup.raw_child_tokens
+                    && dedup.stats_tokens > dedup.stats_child_tokens
+                    && dedup.stats_tokens < dedup.raw_tokens
+                    && dedup.stats_child_usd_micros > 0
+                    && dedup.stats_child_usd_micros < dedup.raw_child_usd_micros
+                    && dedup.stats_usd_micros > dedup.stats_child_usd_micros
+                    && dedup.stats_usd_micros < dedup.raw_usd_micros
+                    && dedup.effort_tokens > dedup.raw_tokens - dedup.raw_child_tokens
+                    && dedup.effort_tokens > dedup.effort_subagent_tokens
+                    && dedup.effort_tokens < dedup.raw_tokens
+                    && dedup.effort_usd_micros > dedup.raw_usd_micros - dedup.raw_child_usd_micros
+                    && dedup.effort_usd_micros > dedup.effort_subagent_usd_micros
+                    && dedup.effort_usd_micros < dedup.raw_usd_micros
+                    && dedup.effort_subagent_tokens < dedup.raw_child_tokens
+                    && dedup.effort_subagent_usd_micros < dedup.raw_child_usd_micros
+            }),
+            Self::NativeChildCost => checkpoint.sub_agents.as_ref().is_some_and(|children| {
+                children.iter().any(|child| {
+                    child.provider_native && child.cost_micro_usd.is_some_and(|cost| cost > 0)
+                })
+            }),
+            Self::SubagentHeadingCountAndCost => {
+                checkpoint.subagent_heading.is_some_and(|heading| {
+                    heading.count >= 1 && heading.cost_micro_usd.is_some_and(|cost| cost > 0)
+                })
+            }
+            Self::IdleAfterTurnInterrupted => {
+                checkpoint.status == Some(AgentStatus::Idle)
+                    && checkpoint.turn_interrupted == Some(true)
+            }
         }
     }
 
     /// Whether an ordered sequence of sample `steps` witnesses this requirement.
     pub(super) fn matches_steps(self, steps: &[Step]) -> bool {
+        if self == Self::WaitingAskCleared {
+            let mut waited_ordinals = std::collections::BTreeSet::new();
+            for step in steps {
+                let Step::Checkpoint(checkpoint) = step else {
+                    continue;
+                };
+                if checkpoint.status == Some(AgentStatus::Waiting)
+                    && let Some(CheckpointOpenAsk::Present { ordinal, .. }) = checkpoint.open_ask
+                    && ordinal >= 1
+                {
+                    waited_ordinals.insert(ordinal);
+                } else if checkpoint
+                    .status
+                    .is_some_and(|status| status != AgentStatus::Waiting)
+                    && matches!(checkpoint.open_ask, Some(CheckpointOpenAsk::Absent))
+                    && checkpoint
+                        .open_ask_event
+                        .is_some_and(CheckpointOpenAskEvent::is_retired)
+                    && let Some(ordinal) = checkpoint.retired_ask_ordinal
+                    && waited_ordinals.contains(&ordinal)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
         if self == Self::AccountSignedOut {
             let mut saw_logged_in = false;
             for step in steps {
@@ -790,7 +1395,107 @@ impl Serialize for CheckWitness {
                 map.serialize_entry("history_stats_tool_counts", &true)?
             }
             Self::HistoryModelTokensPerSec => {
-                map.serialize_entry("history_model_tokens_per_sec", &true)?
+                map.serialize_entry("history_model_tokens_per_sec", &true)?;
+            }
+            Self::WaitingAskCleared => map.serialize_entry("waiting_ask_cleared", &true)?,
+            Self::WaitingWithListedBlockingAsk(kind) => {
+                map.serialize_entry("waiting_with_listed_blocking_ask", kind)?;
+            }
+            Self::QuestionExtraCount => map.serialize_entry("question_extra_count", &true)?,
+            Self::RunningWithQueuedAsks => {
+                map.serialize_entry("running_with_queued_asks", &true)?
+            }
+            Self::SuccessWithoutOpenAsk => {
+                map.serialize_entry("success_without_open_ask", &true)?
+            }
+            Self::WaitingAskKeptAfterUnrelatedTool => {
+                map.serialize_entry("waiting_ask_kept_after_unrelated_tool", &true)?;
+            }
+            Self::AskRetiredByErrorWithStatusIn(statuses) => {
+                map.serialize_entry("ask_retired_by_error_with_status_in", statuses)?;
+            }
+            Self::AskRetiredByResume => {
+                map.serialize_entry("ask_retired_by_resume", &true)?;
+            }
+            Self::WaitingAskKeptAfterParkedTurnEnd => {
+                map.serialize_entry("waiting_ask_kept_after_parked_turn_end", &true)?;
+            }
+            Self::WaitingDetailFreeQuestion => {
+                map.serialize_entry("waiting_detail_free_question", &true)?;
+            }
+            Self::ListedQuestionWithContext => {
+                map.serialize_entry("listed_question_with_context", &true)?;
+            }
+            Self::ListedQuestionWithDescribedOption => {
+                map.serialize_entry("listed_question_with_described_option", &true)?;
+            }
+            Self::ListedQuestionMultiSelect => {
+                map.serialize_entry("listed_question_multi_select", &true)?;
+            }
+            Self::RecordedAskAnswer => {
+                map.serialize_entry("recorded_ask_answer", &true)?;
+            }
+            Self::AutoReviewPermissionSettled => {
+                map.serialize_entry("auto_review_permission_settled", &true)?;
+            }
+            Self::UntrustedFolderGuidance => {
+                map.serialize_entry("untrusted_folder_guidance", &true)?;
+            }
+            Self::HooksUntrustedWithRemedy => {
+                map.serialize_entry("hooks_untrusted_with_remedy", &true)?;
+            }
+            Self::NativeChildSettled => map.serialize_entry("native_child_settled", &true)?,
+            Self::NativeChildNamed => map.serialize_entry("native_child_named", &true)?,
+            Self::NativeChildModel => map.serialize_entry("native_child_model", &true)?,
+            Self::NativeChildEffort => map.serialize_entry("native_child_effort", &true)?,
+            Self::NativeChildTokens => map.serialize_entry("native_child_tokens", &true)?,
+            Self::NativeChildWorking => map.serialize_entry("native_child_working", &true)?,
+            Self::NativeChildCompacting => map.serialize_entry("native_child_compacting", &true)?,
+            Self::NativeChildParked => map.serialize_entry("native_child_parked", &true)?,
+            Self::NativeChildStatus(status) => {
+                map.serialize_entry("native_child_status", status)?
+            }
+            Self::NativeChildToolActivity => {
+                map.serialize_entry("native_child_tool_activity", &true)?;
+            }
+            Self::NativeChildCompactingIsolated => {
+                map.serialize_entry("native_child_compacting_isolated", &true)?;
+            }
+            Self::NativeChildCompactionCount => {
+                map.serialize_entry("native_child_compaction_count", &true)?;
+            }
+            Self::ParentParkedRunning => map.serialize_entry("parent_parked_running", &true)?,
+            Self::ParentLeftParked => map.serialize_entry("parent_left_parked", &true)?,
+            Self::BackgroundShellListed => map.serialize_entry("background_shell_listed", &true)?,
+            Self::BackgroundShellRemoved => {
+                map.serialize_entry("background_shell_removed", &true)?;
+            }
+            Self::BackgroundScriptShown => map.serialize_entry("background_script_shown", &true)?,
+            Self::BackgroundScriptYieldsToOpenAsk => {
+                map.serialize_entry("background_script_yields_to_open_ask", &true)?;
+            }
+            Self::ChildWaitingDelegated => map.serialize_entry("child_waiting_delegated", &true)?,
+            Self::ChildQuestionListed => map.serialize_entry("child_question_listed", &true)?,
+            Self::ParentWaitClearedByChild => {
+                map.serialize_entry("parent_wait_cleared_by_child", &true)?;
+            }
+            Self::InterruptedNativeChildStopped => {
+                map.serialize_entry("interrupted_native_child_stopped", &true)?;
+            }
+            Self::NativeChildDescription => {
+                map.serialize_entry("native_child_description", &true)?;
+            }
+            Self::SubagentTurnDedup => {
+                map.serialize_entry("subagent_turn_dedup", &true)?;
+            }
+            Self::NativeChildCost => {
+                map.serialize_entry("native_child_cost", &true)?;
+            }
+            Self::SubagentHeadingCountAndCost => {
+                map.serialize_entry("subagent_heading_count_and_cost", &true)?;
+            }
+            Self::IdleAfterTurnInterrupted => {
+                map.serialize_entry("idle_after_turn_interrupted", &true)?;
             }
         }
         map.end()
@@ -941,16 +1646,6 @@ impl ObservationElement {
         self.check = Some(ElementCheck {
             scenario,
             witnesses,
-        });
-        self
-    }
-
-    /// Bind a non-State element to a scenario slug before its witness kinds land (empty witnesses
-    /// never observe in replay).
-    pub(super) const fn with_scenario(mut self, scenario: &'static str) -> Self {
-        self.check = Some(ElementCheck {
-            scenario,
-            witnesses: &[],
         });
         self
     }
@@ -1807,7 +2502,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Asks,
         "Projected card status (AgentCard::status) leaves waiting and AgentCard::open_ask becomes none once the native prompt is gone.",
     )
-    .with_scenario("ask_answered"),
+    .with_check("ask_answered", &[CheckWitness::WaitingAskCleared]),
     ObservationElement::new(
         "asks.permission_waiting",
         "A1",
@@ -1824,21 +2519,36 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Asks,
         "A shell-command permission prompt appears in rimz asks (AskJsonView with kind permission) and sets AgentCard::status to waiting.",
     )
-    .with_scenario("permission_waiting"),
+    .with_check(
+        "permission_waiting",
+        &[CheckWitness::WaitingWithListedBlockingAsk(
+            AskKind::Permission,
+        )],
+    ),
     ObservationElement::new(
         "asks.edit_permission_listed",
         "A3",
         Area::Asks,
         "A file-edit permission prompt appears in rimz asks (AskJsonView with kind permission) and sets AgentCard::status to waiting.",
     )
-    .with_scenario("edit_permission"),
+    .with_check(
+        "edit_permission",
+        &[CheckWitness::WaitingWithListedBlockingAsk(
+            AskKind::Permission,
+        )],
+    ),
     ObservationElement::new(
         "asks.network_permission_listed",
         "A4",
         Area::Asks,
         "A network-access permission prompt appears in rimz asks (AskJsonView with kind permission) and sets AgentCard::status to waiting.",
     )
-    .with_scenario("network_permission"),
+    .with_check(
+        "network_permission",
+        &[CheckWitness::WaitingWithListedBlockingAsk(
+            AskKind::Permission,
+        )],
+    ),
     ObservationElement::new(
         "asks.auto_review_settles",
         "A11",
@@ -1846,7 +2556,10 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         "Matching AgentContext::permission_settle clears a pending auto-reviewed approval so AgentCard::status leaves waiting without ending the turn.",
     )
     .except(&["claude", "antigravity"])
-    .with_scenario("auto_review_permission")
+    .with_check(
+        "auto_review_permission",
+        &[CheckWitness::AutoReviewPermissionSettled],
+    )
     .unsupported_if(ObservationUnsupportedReason::NoAutoReviewPermission),
     ObservationElement::new(
         "asks.plan_approval_waiting",
@@ -1854,7 +2567,12 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Asks,
         "A plan-approval prompt sets AgentCard::status to waiting and appears in rimz asks with kind plan_approval.",
     )
-    .with_scenario("plan_approval"),
+    .with_check(
+        "plan_approval",
+        &[CheckWitness::WaitingWithListedBlockingAsk(
+            AskKind::PlanApproval,
+        )],
+    ),
     ObservationElement::new(
         "asks.question_waiting",
         "A17",
@@ -1871,98 +2589,119 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Asks,
         "rimz asks show (OpenAskDetail::context and questions) presents the full question and preceding assistant message.",
     )
-    .with_scenario("question_waiting"),
+    .with_check(
+        "question_waiting",
+        &[CheckWitness::ListedQuestionWithContext],
+    ),
     ObservationElement::new(
         "asks.question_options_shown",
         "A19",
         Area::Asks,
         "rimz asks show (AskQuestion::options) presents each option's label and description outside the pane.",
     )
-    .with_scenario("question_waiting"),
+    .with_check(
+        "question_waiting",
+        &[CheckWitness::ListedQuestionWithDescribedOption],
+    ),
     ObservationElement::new(
         "asks.multi_select_marked",
         "A21",
         Area::Asks,
         "rimz asks show --json (AskQuestionJson::multi_select from AskQuestion::multi_select) marks a multi-select question.",
     )
-    .with_scenario("multi_question"),
+    .with_check(
+        "multi_question",
+        &[CheckWitness::ListedQuestionMultiSelect],
+    ),
     ObservationElement::new(
         "asks.extra_questions_count",
         "A22",
         Area::Asks,
         "Projected card extra-question count (AgentCard::extra_questions) reports the additional questions when several are asked at once.",
     )
-    .with_scenario("multi_question"),
+    .with_check("multi_question", &[CheckWitness::QuestionExtraCount]),
     ObservationElement::new(
         "asks.queued_questions_listed",
         "A23",
         Area::Asks,
         "Projected card queued asks (AgentCard::queued_asks) and rimz asks (delivery async) list non-blocking questions while work continues.",
     )
-    .with_scenario("queued_questions"),
+    .with_check("queued_questions", &[CheckWitness::RunningWithQueuedAsks]),
     ObservationElement::new(
         "asks.plain_reply_not_ask",
         "A25",
         Area::Asks,
         "A plain final reply settles AgentCard::status to success with AgentCard::open_ask none rather than opening a question.",
     )
-    .with_scenario("turn_ends"),
+    .with_check("turn_ends", &[CheckWitness::SuccessWithoutOpenAsk]),
     ObservationElement::new(
         "asks.unrelated_tool_keeps_ask",
         "A45",
         Area::Asks,
         "Projected card status (AgentCard::status) stays waiting with AgentCard::open_ask intact when a tool with a different native_key completes.",
     )
-    .with_scenario("unrelated_tool_wait"),
+    .with_check(
+        "unrelated_tool_wait",
+        &[CheckWitness::WaitingAskKeptAfterUnrelatedTool],
+    ),
     ObservationElement::new(
         "asks.pane_answers_recorded",
         "A47",
         Area::Asks,
         "Conversation history (rimz transcript reading TranscriptEntry::answers) records answers given to native prompts in the pane.",
     )
-    .with_scenario("ask_answered"),
+    .with_check("ask_answered", &[CheckWitness::RecordedAskAnswer]),
     ObservationElement::new(
         "asks.error_retires_ask",
         "A50",
         Area::Asks,
         "Projected card status (AgentCard::status) leaves waiting for failed or paused and clears AgentCard::open_ask when a provider error ends the turn.",
     )
-    .with_scenario("error_retires_ask"),
+    .with_check(
+        "error_retires_ask",
+        &[CheckWitness::AskRetiredByErrorWithStatusIn(&[
+            AgentStatus::Failed,
+            AgentStatus::Paused,
+        ])],
+    ),
     ObservationElement::new(
         "asks.parked_keeps_ask",
         "A51",
         Area::Asks,
         "Projected card status (AgentCard::status) stays waiting with AgentCard::open_ask intact when a turn parks on background work.",
     )
-    .with_scenario("parked_keeps_ask"),
+    .with_check(
+        "parked_keeps_ask",
+        &[CheckWitness::WaitingAskKeptAfterParkedTurnEnd],
+    ),
     ObservationElement::new(
         "asks.resume_clears_stale_ask",
         "A55",
         Area::Asks,
         "Resuming a session clears any prior native ask so AgentCard::status is idle and AgentCard::open_ask is none.",
     )
-    .with_scenario("resume_clears_ask"),
+    .with_check("resume_clears_ask", &[CheckWitness::AskRetiredByResume]),
     ObservationElement::new(
         "asks.child_permission_attributed",
         "A57",
         Area::Asks,
         "A child permission sets SidebarSubAgent::status to waiting on the child row and attaches AgentCard::delegated_wait to the parent card.",
     )
-    .with_scenario("child_permission"),
+    .with_check("child_permission", &[CheckWitness::ChildWaitingDelegated]),
     ObservationElement::new(
         "asks.child_question_ask_id",
         "A58",
         Area::Asks,
         "A child's open question is listed and resolvable in rimz asks by its own OpenAsk::id (AskJsonView::ask_id).",
     )
-    .with_scenario("child_question"),
+    .with_check("child_question", &[CheckWitness::ChildQuestionListed]),
     ObservationElement::new(
         "asks.untrusted_folder_guidance",
         "A65",
         Area::Asks,
         "Folder-trust inspection (rimz trust and launcher::trust::preflight from FolderTrust) reports undecided or restricted trust and where to answer.",
     )
-    .with_scenario("untrusted_folder"),
+    .with_check("untrusted_folder", &[CheckWitness::UntrustedFolderGuidance]),
     ObservationElement::new(
         "asks.hook_trust_consent",
         "A67",
@@ -1970,14 +2709,17 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         "Untrusted hooks (BirthLoginErr::HooksUntrusted) surface in launcher::trust::preflight_hooks, rimz accounts, and rimz doctor with the consent prompt remedy.",
     )
     .except(&["claude", "antigravity"])
-    .with_scenario("untrusted_hooks"),
+    .with_check("untrusted_hooks", &[CheckWitness::HooksUntrustedWithRemedy]),
     ObservationElement::new(
         "asks.detail_free_question_waits",
         "A72",
         Area::Asks,
         "Projected card status (AgentCard::status) becomes waiting on a question AwaitingInput even when AgentCard::ask_detail is none.",
     )
-    .with_scenario("detail_free_question"),
+    .with_check(
+        "detail_free_question",
+        &[CheckWitness::WaitingDetailFreeQuestion],
+    ),
     // Subagents (22; B10, B21, B30 reach no surface)
     ObservationElement::new(
         "subagents.child_appears_at_start",
@@ -1985,154 +2727,190 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Subagents,
         "Starting a native child adds a SidebarSubAgent entry (provider_native: true) under the parent's AgentCard::sub_agents.",
     )
-    .with_scenario("native_subagent"),
+    .with_check(
+        "native_subagent",
+        &[CheckWitness::NativeChildStatus(AgentStatus::Running)],
+    ),
     ObservationElement::new(
         "subagents.child_settles_on_stop",
         "B2",
         Area::Subagents,
         "Stopping a native child moves its SidebarSubAgent::status out of running to success or failed.",
     )
-    .with_scenario("native_subagent"),
+    .with_check("native_subagent", &[CheckWitness::NativeChildSettled]),
     ObservationElement::new(
         "subagents.interrupted_child_stops",
         "B3",
         Area::Subagents,
         "An interrupted native child leaves SidebarSubAgent::status running rather than staying active on the parent card.",
     )
-    .with_scenario("interrupted_subagent"),
+    .with_check(
+        "interrupted_subagent",
+        &[CheckWitness::InterruptedNativeChildStopped],
+    ),
     ObservationElement::new(
         "subagents.child_name_or_type",
         "B4",
         Area::Subagents,
         "Nested child row (SidebarSubAgent::name) shows the adapter-reported child name or type rather than a degraded id placeholder.",
     )
-    .with_scenario("native_subagent"),
+    .with_check("native_subagent", &[CheckWitness::NativeChildNamed]),
     ObservationElement::new(
         "subagents.child_task_description",
         "B5",
         Area::Subagents,
         "Nested child row (SidebarSubAgent::description) displays the brief or task description the child was asked to run.",
     )
-    .with_scenario("native_subagent"),
+    .with_check("native_subagent", &[CheckWitness::NativeChildDescription]),
     ObservationElement::new(
         "subagents.child_model",
         "B6",
         Area::Subagents,
         "Nested child row (SidebarSubAgent::model) displays the child's active model.",
     )
-    .with_scenario("native_subagent"),
+    .with_check("native_subagent", &[CheckWitness::NativeChildModel]),
     ObservationElement::new(
         "subagents.child_effort",
         "B7",
         Area::Subagents,
         "Nested child row (SidebarSubAgent::effort) displays the child's reasoning effort.",
     )
-    .with_scenario("native_subagent"),
+    .with_check("native_subagent", &[CheckWitness::NativeChildEffort]),
     ObservationElement::new(
         "subagents.child_own_tokens",
         "B9",
         Area::Subagents,
         "Nested child row (SidebarSubAgent::tokens) reports the child's own window or run tokens separately from the parent card.",
     )
-    .with_scenario("native_subagent"),
+    .with_check("native_subagent", &[CheckWitness::NativeChildTokens]),
     ObservationElement::new(
         "subagents.child_lifecycle_states",
         "B12",
         Area::Subagents,
         "Nested child row (SidebarSubAgent::{status, phase, compacting}) reflects working, waiting, compacting, parked, and finished states.",
     )
-    .with_scenario("child_lifecycle_states"),
+    .with_check(
+        "child_lifecycle_states",
+        &[
+            CheckWitness::NativeChildWorking,
+            CheckWitness::NativeChildStatus(AgentStatus::Waiting),
+            CheckWitness::NativeChildCompacting,
+            CheckWitness::NativeChildParked,
+            CheckWitness::NativeChildSettled,
+        ],
+    ),
     ObservationElement::new(
         "subagents.child_stop_outcome",
         "B13",
         Area::Subagents,
         "Nested child row (SidebarSubAgent::status) distinguishes failed from success according to SubagentStopped::errored.",
     )
-    .with_scenario("child_stop_outcome"),
+    .with_check(
+        "child_stop_outcome",
+        &[
+            CheckWitness::NativeChildStatus(AgentStatus::Success),
+            CheckWitness::NativeChildStatus(AgentStatus::Failed),
+        ],
+    ),
     ObservationElement::new(
         "subagents.child_tool_credit",
         "B18",
         Area::Subagents,
         "Child tool events advance SidebarSubAgent::last_activity and phase on the child without adding to the parent's AgentCard::tool_calls.",
     )
-    .with_scenario("native_subagent"),
+    .with_check("native_subagent", &[CheckWitness::NativeChildToolActivity]),
     ObservationElement::new(
         "subagents.child_compacting_isolated",
         "B20",
         Area::Subagents,
         "Child compaction sets SidebarSubAgent::compacting to true on the child row while leaving the parent's AgentCard::compacting false.",
     )
-    .with_scenario("child_compaction"),
+    .with_check(
+        "child_compaction",
+        &[CheckWitness::NativeChildCompactingIsolated],
+    ),
     ObservationElement::new(
         "subagents.replayed_turn_deduped",
         "B24",
         Area::Subagents,
         "Spend aggregation (rimz stats and rimz agents show effort via CachedEntry::dedup_key) deduplicates replayed parent turns instead of billing them again as child work.",
     )
-    .with_scenario("subagent_turn_dedup"),
+    .with_check("subagent_turn_dedup", &[CheckWitness::SubagentTurnDedup]),
     ObservationElement::new(
         "subagents.child_dollar_cost",
         "B25",
         Area::Subagents,
         "Nested child row (SidebarSubAgent::cost_usd) reports the native child's own cumulative dollar cost.",
     )
-    .with_scenario("native_subagent"),
+    .with_check("native_subagent", &[CheckWitness::NativeChildCost]),
     ObservationElement::new(
         "subagents.parent_parked_on_child",
         "B26",
         Area::Subagents,
         "Parent card projects AgentCard::status running with AgentCard::phase parked when TurnEnded parks on running background work.",
     )
-    .with_scenario("parent_parked_child"),
+    .with_check("parent_parked_child", &[CheckWitness::ParentParkedRunning]),
     ObservationElement::new(
         "subagents.parked_parent_settles",
         "B27",
         Area::Subagents,
         "A parked parent card leaves AgentCard::phase parked to resume active work or settle out of running when background work finishes.",
     )
-    .with_scenario("parent_parked_child"),
+    .with_check("parent_parked_child", &[CheckWitness::ParentLeftParked]),
     ObservationElement::new(
         "subagents.background_shells_listed",
         "B29",
         Area::Subagents,
         "Projected card background shells (AgentCard::background_shells) list each running command with its label and started_at timestamp.",
     )
-    .with_scenario("background_shells"),
+    .with_check("background_shells", &[CheckWitness::BackgroundShellListed]),
     ObservationElement::new(
         "subagents.background_shell_removed",
         "B31",
         Area::Subagents,
         "Exiting or killed background commands are removed from AgentCard::background_shells on Finished or authoritative Snapshot reports.",
     )
-    .with_scenario("background_shells"),
+    .with_check("background_shells", &[CheckWitness::BackgroundShellRemoved]),
     ObservationElement::new(
         "subagents.background_script_shown",
         "B35",
         Area::Subagents,
         "Long-running code-mode scripts appear in AgentCard::shown_scripts and yield to AgentCard::open_ask when held by a script ask.",
     )
-    .with_scenario("background_script"),
+    .with_check(
+        "background_script",
+        &[
+            CheckWitness::BackgroundScriptShown,
+            CheckWitness::BackgroundScriptYieldsToOpenAsk,
+        ],
+    ),
     ObservationElement::new(
         "subagents.heading_count_and_cost",
         "B46",
         Area::Subagents,
         "Parent card subagent list (AgentCard::sub_agents) supplies both the heading's child count and summed SidebarSubAgent::cost_usd.",
     )
-    .with_scenario("native_subagent"),
+    .with_check("native_subagent", &[CheckWitness::SubagentHeadingCountAndCost]),
     ObservationElement::new(
         "subagents.child_compaction_count",
         "B47",
         Area::Subagents,
         "Nested child row (SidebarSubAgent::compaction_count) increments on each completed child compaction while the child works.",
     )
-    .with_scenario("child_compaction"),
+    .with_check(
+        "child_compaction",
+        &[CheckWitness::NativeChildCompactionCount],
+    ),
     ObservationElement::new(
         "subagents.child_clears_parent_wait",
         "B48",
         Area::Subagents,
         "A child ToolUsed carrying the parent open ask's native_key clears the parent's AgentCard::open_ask and moves AgentCard::status out of waiting.",
     )
-    .with_scenario("child_clears_wait"),
+    .with_check(
+        "child_clears_wait",
+        &[CheckWitness::ParentWaitClearedByChild],
+    ),
     // Control (1)
     ObservationElement::new(
         "control.interrupt_confirmed",
@@ -2140,7 +2918,10 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Control,
         "Projected card status (AgentCard::status) settles to idle when LifecycleSignal::TurnInterrupted or TurnSettleOutcome::Interrupted confirms an interrupt.",
     )
-    .with_scenario("denial_vs_interrupt"),
+    .with_check(
+        "denial_vs_interrupt",
+        &[CheckWitness::IdleAfterTurnInterrupted],
+    ),
 ];
 
 /// Every action element, derived from [`ActionVariant::ALL`] in canonical order.

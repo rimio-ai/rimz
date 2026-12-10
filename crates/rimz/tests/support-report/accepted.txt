@@ -3,7 +3,9 @@
 # Deleting a line by hand is the named, reviewable acceptance of that loss.
 # Keep `#` comments in this header only.
 antigravity 1.5.25 element asks.permission_waiting
+antigravity 1.5.25 element asks.plain_reply_not_ask
 antigravity 1.5.25 element asks.question_waiting
+antigravity 1.5.25 element asks.shell_permission_listed
 antigravity 1.5.25 element history.details_effort_tokens
 antigravity 1.5.25 element history.historical_cache_reads
 antigravity 1.5.25 element history.historical_input_output
@@ -22,7 +24,10 @@ antigravity 1.5.25 scenario question_waiting
 antigravity 1.5.25 scenario turn_ends
 antigravity 1.5.25 scenario turn_starts
 claude 2.1.296 element asks.permission_waiting
+claude 2.1.296 element asks.plain_reply_not_ask
+claude 2.1.296 element asks.question_options_shown
 claude 2.1.296 element asks.question_waiting
+claude 2.1.296 element asks.shell_permission_listed
 claude 2.1.296 element live_figures.context_fill
 claude 2.1.296 element live_figures.context_window_size
 claude 2.1.296 element live_figures.latest_cache_read
@@ -38,7 +43,10 @@ claude 2.1.296 scenario question_waiting
 claude 2.1.296 scenario turn_ends
 claude 2.1.296 scenario turn_starts
 codex 0.163.0 element asks.permission_waiting
+codex 0.163.0 element asks.plain_reply_not_ask
+codex 0.163.0 element asks.question_options_shown
 codex 0.163.0 element asks.question_waiting
+codex 0.163.0 element asks.shell_permission_listed
 codex 0.163.0 element history.details_effort_tokens
 codex 0.163.0 element history.historical_cache_reads
 codex 0.163.0 element history.historical_input_output

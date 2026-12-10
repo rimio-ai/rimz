@@ -1483,7 +1483,11 @@
       "predicate": "Projected card status (AgentCard::status) leaves waiting and AgentCard::open_ask becomes none once the native prompt is gone.",
       "check": {
         "scenario": "ask_answered",
-        "witnesses": []
+        "witnesses": [
+          {
+            "waiting_ask_cleared": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1513,7 +1517,11 @@
       "predicate": "A shell-command permission prompt appears in rimz asks (AskJsonView with kind permission) and sets AgentCard::status to waiting.",
       "check": {
         "scenario": "permission_waiting",
-        "witnesses": []
+        "witnesses": [
+          {
+            "waiting_with_listed_blocking_ask": "permission"
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1526,7 +1534,11 @@
       "predicate": "A file-edit permission prompt appears in rimz asks (AskJsonView with kind permission) and sets AgentCard::status to waiting.",
       "check": {
         "scenario": "edit_permission",
-        "witnesses": []
+        "witnesses": [
+          {
+            "waiting_with_listed_blocking_ask": "permission"
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1539,7 +1551,11 @@
       "predicate": "A network-access permission prompt appears in rimz asks (AskJsonView with kind permission) and sets AgentCard::status to waiting.",
       "check": {
         "scenario": "network_permission",
-        "witnesses": []
+        "witnesses": [
+          {
+            "waiting_with_listed_blocking_ask": "permission"
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1557,7 +1573,11 @@
       "predicate": "Matching AgentContext::permission_settle clears a pending auto-reviewed approval so AgentCard::status leaves waiting without ending the turn.",
       "check": {
         "scenario": "auto_review_permission",
-        "witnesses": []
+        "witnesses": [
+          {
+            "auto_review_permission_settled": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1570,7 +1590,11 @@
       "predicate": "A plan-approval prompt sets AgentCard::status to waiting and appears in rimz asks with kind plan_approval.",
       "check": {
         "scenario": "plan_approval",
-        "witnesses": []
+        "witnesses": [
+          {
+            "waiting_with_listed_blocking_ask": "plan_approval"
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1600,7 +1624,11 @@
       "predicate": "rimz asks show (OpenAskDetail::context and questions) presents the full question and preceding assistant message.",
       "check": {
         "scenario": "question_waiting",
-        "witnesses": []
+        "witnesses": [
+          {
+            "listed_question_with_context": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1613,7 +1641,11 @@
       "predicate": "rimz asks show (AskQuestion::options) presents each option's label and description outside the pane.",
       "check": {
         "scenario": "question_waiting",
-        "witnesses": []
+        "witnesses": [
+          {
+            "listed_question_with_described_option": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1626,7 +1658,11 @@
       "predicate": "rimz asks show --json (AskQuestionJson::multi_select from AskQuestion::multi_select) marks a multi-select question.",
       "check": {
         "scenario": "multi_question",
-        "witnesses": []
+        "witnesses": [
+          {
+            "listed_question_multi_select": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1639,7 +1675,11 @@
       "predicate": "Projected card extra-question count (AgentCard::extra_questions) reports the additional questions when several are asked at once.",
       "check": {
         "scenario": "multi_question",
-        "witnesses": []
+        "witnesses": [
+          {
+            "question_extra_count": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1652,7 +1692,11 @@
       "predicate": "Projected card queued asks (AgentCard::queued_asks) and rimz asks (delivery async) list non-blocking questions while work continues.",
       "check": {
         "scenario": "queued_questions",
-        "witnesses": []
+        "witnesses": [
+          {
+            "running_with_queued_asks": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1665,7 +1709,11 @@
       "predicate": "A plain final reply settles AgentCard::status to success with AgentCard::open_ask none rather than opening a question.",
       "check": {
         "scenario": "turn_ends",
-        "witnesses": []
+        "witnesses": [
+          {
+            "success_without_open_ask": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1678,7 +1726,11 @@
       "predicate": "Projected card status (AgentCard::status) stays waiting with AgentCard::open_ask intact when a tool with a different native_key completes.",
       "check": {
         "scenario": "unrelated_tool_wait",
-        "witnesses": []
+        "witnesses": [
+          {
+            "waiting_ask_kept_after_unrelated_tool": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1691,7 +1743,11 @@
       "predicate": "Conversation history (rimz transcript reading TranscriptEntry::answers) records answers given to native prompts in the pane.",
       "check": {
         "scenario": "ask_answered",
-        "witnesses": []
+        "witnesses": [
+          {
+            "recorded_ask_answer": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1704,7 +1760,14 @@
       "predicate": "Projected card status (AgentCard::status) leaves waiting for failed or paused and clears AgentCard::open_ask when a provider error ends the turn.",
       "check": {
         "scenario": "error_retires_ask",
-        "witnesses": []
+        "witnesses": [
+          {
+            "ask_retired_by_error_with_status_in": [
+              "failed",
+              "paused"
+            ]
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1717,7 +1780,11 @@
       "predicate": "Projected card status (AgentCard::status) stays waiting with AgentCard::open_ask intact when a turn parks on background work.",
       "check": {
         "scenario": "parked_keeps_ask",
-        "witnesses": []
+        "witnesses": [
+          {
+            "waiting_ask_kept_after_parked_turn_end": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1730,7 +1797,11 @@
       "predicate": "Resuming a session clears any prior native ask so AgentCard::status is idle and AgentCard::open_ask is none.",
       "check": {
         "scenario": "resume_clears_ask",
-        "witnesses": []
+        "witnesses": [
+          {
+            "ask_retired_by_resume": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1743,7 +1814,11 @@
       "predicate": "A child permission sets SidebarSubAgent::status to waiting on the child row and attaches AgentCard::delegated_wait to the parent card.",
       "check": {
         "scenario": "child_permission",
-        "witnesses": []
+        "witnesses": [
+          {
+            "child_waiting_delegated": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1756,7 +1831,11 @@
       "predicate": "A child's open question is listed and resolvable in rimz asks by its own OpenAsk::id (AskJsonView::ask_id).",
       "check": {
         "scenario": "child_question",
-        "witnesses": []
+        "witnesses": [
+          {
+            "child_question_listed": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1769,7 +1848,11 @@
       "predicate": "Folder-trust inspection (rimz trust and launcher::trust::preflight from FolderTrust) reports undecided or restricted trust and where to answer.",
       "check": {
         "scenario": "untrusted_folder",
-        "witnesses": []
+        "witnesses": [
+          {
+            "untrusted_folder_guidance": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1787,7 +1870,11 @@
       "predicate": "Untrusted hooks (BirthLoginErr::HooksUntrusted) surface in launcher::trust::preflight_hooks, rimz accounts, and rimz doctor with the consent prompt remedy.",
       "check": {
         "scenario": "untrusted_hooks",
-        "witnesses": []
+        "witnesses": [
+          {
+            "hooks_untrusted_with_remedy": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1800,7 +1887,11 @@
       "predicate": "Projected card status (AgentCard::status) becomes waiting on a question AwaitingInput even when AgentCard::ask_detail is none.",
       "check": {
         "scenario": "detail_free_question",
-        "witnesses": []
+        "witnesses": [
+          {
+            "waiting_detail_free_question": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1813,7 +1904,11 @@
       "predicate": "Starting a native child adds a SidebarSubAgent entry (provider_native: true) under the parent's AgentCard::sub_agents.",
       "check": {
         "scenario": "native_subagent",
-        "witnesses": []
+        "witnesses": [
+          {
+            "native_child_status": "running"
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1826,7 +1921,11 @@
       "predicate": "Stopping a native child moves its SidebarSubAgent::status out of running to success or failed.",
       "check": {
         "scenario": "native_subagent",
-        "witnesses": []
+        "witnesses": [
+          {
+            "native_child_settled": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1839,7 +1938,11 @@
       "predicate": "An interrupted native child leaves SidebarSubAgent::status running rather than staying active on the parent card.",
       "check": {
         "scenario": "interrupted_subagent",
-        "witnesses": []
+        "witnesses": [
+          {
+            "interrupted_native_child_stopped": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1852,7 +1955,11 @@
       "predicate": "Nested child row (SidebarSubAgent::name) shows the adapter-reported child name or type rather than a degraded id placeholder.",
       "check": {
         "scenario": "native_subagent",
-        "witnesses": []
+        "witnesses": [
+          {
+            "native_child_named": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1865,7 +1972,11 @@
       "predicate": "Nested child row (SidebarSubAgent::description) displays the brief or task description the child was asked to run.",
       "check": {
         "scenario": "native_subagent",
-        "witnesses": []
+        "witnesses": [
+          {
+            "native_child_description": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1878,7 +1989,11 @@
       "predicate": "Nested child row (SidebarSubAgent::model) displays the child's active model.",
       "check": {
         "scenario": "native_subagent",
-        "witnesses": []
+        "witnesses": [
+          {
+            "native_child_model": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1891,7 +2006,11 @@
       "predicate": "Nested child row (SidebarSubAgent::effort) displays the child's reasoning effort.",
       "check": {
         "scenario": "native_subagent",
-        "witnesses": []
+        "witnesses": [
+          {
+            "native_child_effort": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1904,7 +2023,11 @@
       "predicate": "Nested child row (SidebarSubAgent::tokens) reports the child's own window or run tokens separately from the parent card.",
       "check": {
         "scenario": "native_subagent",
-        "witnesses": []
+        "witnesses": [
+          {
+            "native_child_tokens": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1917,7 +2040,23 @@
       "predicate": "Nested child row (SidebarSubAgent::{status, phase, compacting}) reflects working, waiting, compacting, parked, and finished states.",
       "check": {
         "scenario": "child_lifecycle_states",
-        "witnesses": []
+        "witnesses": [
+          {
+            "native_child_working": true
+          },
+          {
+            "native_child_status": "waiting"
+          },
+          {
+            "native_child_compacting": true
+          },
+          {
+            "native_child_parked": true
+          },
+          {
+            "native_child_settled": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1930,7 +2069,14 @@
       "predicate": "Nested child row (SidebarSubAgent::status) distinguishes failed from success according to SubagentStopped::errored.",
       "check": {
         "scenario": "child_stop_outcome",
-        "witnesses": []
+        "witnesses": [
+          {
+            "native_child_status": "success"
+          },
+          {
+            "native_child_status": "failed"
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1943,7 +2089,11 @@
       "predicate": "Child tool events advance SidebarSubAgent::last_activity and phase on the child without adding to the parent's AgentCard::tool_calls.",
       "check": {
         "scenario": "native_subagent",
-        "witnesses": []
+        "witnesses": [
+          {
+            "native_child_tool_activity": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1956,7 +2106,11 @@
       "predicate": "Child compaction sets SidebarSubAgent::compacting to true on the child row while leaving the parent's AgentCard::compacting false.",
       "check": {
         "scenario": "child_compaction",
-        "witnesses": []
+        "witnesses": [
+          {
+            "native_child_compacting_isolated": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1969,7 +2123,11 @@
       "predicate": "Spend aggregation (rimz stats and rimz agents show effort via CachedEntry::dedup_key) deduplicates replayed parent turns instead of billing them again as child work.",
       "check": {
         "scenario": "subagent_turn_dedup",
-        "witnesses": []
+        "witnesses": [
+          {
+            "subagent_turn_dedup": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1982,7 +2140,11 @@
       "predicate": "Nested child row (SidebarSubAgent::cost_usd) reports the native child's own cumulative dollar cost.",
       "check": {
         "scenario": "native_subagent",
-        "witnesses": []
+        "witnesses": [
+          {
+            "native_child_cost": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -1995,7 +2157,11 @@
       "predicate": "Parent card projects AgentCard::status running with AgentCard::phase parked when TurnEnded parks on running background work.",
       "check": {
         "scenario": "parent_parked_child",
-        "witnesses": []
+        "witnesses": [
+          {
+            "parent_parked_running": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -2008,7 +2174,11 @@
       "predicate": "A parked parent card leaves AgentCard::phase parked to resume active work or settle out of running when background work finishes.",
       "check": {
         "scenario": "parent_parked_child",
-        "witnesses": []
+        "witnesses": [
+          {
+            "parent_left_parked": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -2021,7 +2191,11 @@
       "predicate": "Projected card background shells (AgentCard::background_shells) list each running command with its label and started_at timestamp.",
       "check": {
         "scenario": "background_shells",
-        "witnesses": []
+        "witnesses": [
+          {
+            "background_shell_listed": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -2034,7 +2208,11 @@
       "predicate": "Exiting or killed background commands are removed from AgentCard::background_shells on Finished or authoritative Snapshot reports.",
       "check": {
         "scenario": "background_shells",
-        "witnesses": []
+        "witnesses": [
+          {
+            "background_shell_removed": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -2047,7 +2225,14 @@
       "predicate": "Long-running code-mode scripts appear in AgentCard::shown_scripts and yield to AgentCard::open_ask when held by a script ask.",
       "check": {
         "scenario": "background_script",
-        "witnesses": []
+        "witnesses": [
+          {
+            "background_script_shown": true
+          },
+          {
+            "background_script_yields_to_open_ask": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -2060,7 +2245,11 @@
       "predicate": "Parent card subagent list (AgentCard::sub_agents) supplies both the heading's child count and summed SidebarSubAgent::cost_usd.",
       "check": {
         "scenario": "native_subagent",
-        "witnesses": []
+        "witnesses": [
+          {
+            "subagent_heading_count_and_cost": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -2073,7 +2262,11 @@
       "predicate": "Nested child row (SidebarSubAgent::compaction_count) increments on each completed child compaction while the child works.",
       "check": {
         "scenario": "child_compaction",
-        "witnesses": []
+        "witnesses": [
+          {
+            "native_child_compaction_count": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -2086,7 +2279,11 @@
       "predicate": "A child ToolUsed carrying the parent open ask's native_key clears the parent's AgentCard::open_ask and moves AgentCard::status out of waiting.",
       "check": {
         "scenario": "child_clears_wait",
-        "witnesses": []
+        "witnesses": [
+          {
+            "parent_wait_cleared_by_child": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -2099,7 +2296,11 @@
       "predicate": "Projected card status (AgentCard::status) settles to idle when LifecycleSignal::TurnInterrupted or TurnSettleOutcome::Interrupted confirms an interrupt.",
       "check": {
         "scenario": "denial_vs_interrupt",
-        "witnesses": []
+        "witnesses": [
+          {
+            "idle_after_turn_interrupted": true
+          }
+        ]
       },
       "not_replay_provable": null
     },
@@ -2356,7 +2557,7 @@
           "applicable": 14
         },
         "asks": {
-          "supplied": 5,
+          "supplied": 8,
           "applicable": 25
         },
         "subagents": {
@@ -2835,7 +3036,9 @@
               "provenance": "source-derived"
             },
             "asks.shell_permission_listed": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "permission_waiting",
+              "provenance": "source-derived"
             },
             "asks.edit_permission_listed": {
               "state": "untested"
@@ -2858,7 +3061,9 @@
               "state": "untested"
             },
             "asks.question_options_shown": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "question_waiting",
+              "provenance": "source-derived"
             },
             "asks.multi_select_marked": {
               "state": "untested"
@@ -2870,7 +3075,9 @@
               "state": "untested"
             },
             "asks.plain_reply_not_ask": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "turn_ends",
+              "provenance": "source-derived"
             },
             "asks.unrelated_tool_keeps_ask": {
               "state": "untested"
@@ -2998,7 +3205,7 @@
           "applicable": 14
         },
         "asks": {
-          "supplied": 4,
+          "supplied": 7,
           "applicable": 27
         },
         "subagents": {
@@ -3493,7 +3700,9 @@
               "provenance": "source-derived"
             },
             "asks.shell_permission_listed": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "permission_waiting",
+              "provenance": "source-derived"
             },
             "asks.edit_permission_listed": {
               "state": "untested"
@@ -3516,7 +3725,9 @@
               "state": "untested"
             },
             "asks.question_options_shown": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "question_waiting",
+              "provenance": "source-derived"
             },
             "asks.multi_select_marked": {
               "state": "untested"
@@ -3528,7 +3739,9 @@
               "state": "untested"
             },
             "asks.plain_reply_not_ask": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "turn_ends",
+              "provenance": "source-derived"
             },
             "asks.unrelated_tool_keeps_ask": {
               "state": "untested"
@@ -4922,7 +5135,7 @@
           "applicable": 14
         },
         "asks": {
-          "supplied": 3,
+          "supplied": 5,
           "applicable": 25
         },
         "subagents": {
@@ -5422,7 +5635,9 @@
               "provenance": "captured"
             },
             "asks.shell_permission_listed": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "permission_waiting",
+              "provenance": "captured"
             },
             "asks.edit_permission_listed": {
               "state": "untested"
@@ -5457,7 +5672,9 @@
               "state": "untested"
             },
             "asks.plain_reply_not_ask": {
-              "state": "untested"
+              "state": "observed",
+              "scenario": "turn_ends",
+              "provenance": "captured"
             },
             "asks.unrelated_tool_keeps_ask": {
               "state": "untested"

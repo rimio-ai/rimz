@@ -21,27 +21,34 @@
 //!   stays unverified at `version` for `synthetic` samples).
 //! - `clock_epoch`: fixed UTC origin (RFC 3339). Inputs fire at `clock_epoch + offset_ms`.
 //! - `workspace`: synthetic absolute workspace path used inside payloads (`cwd`, `workspacePaths`).
+//! - `permission_mode` (optional [`PermissionMode`]): launch permission mode (`auto`,
+//!   `auto-approve`, `ask`, `yolo`, `plan`) staged as capture metadata through the launch event
+//!   constructor when present.
 //! - `steps`: ordered `input` (`offset_ms: u32`, `channel`) and `checkpoint` entries from a fresh
 //!   agent, with at least one of each and non-decreasing `offset_ms`.
 //!
-//! Channels: `hook` (`event`, `payload`), `statusline` (`payload`), `transcript` (`path`, `rows`),
-//! `session_file` (`path`, `rows`), `file` (`path`, `content`), and `probe_response` (`response`).
-//! `transcript` and `session_file` steps append JSONL `rows` relative to the staged temporary
-//! provider home, creating the file when absent; `file` writes one whole file at a relative path
-//! under that home, replacing any earlier content and stamping its modified time to the step's
-//! timestamp. `probe_response` stages a captured external probe answer (`transport`: `subprocess`
-//! with bare `program`, `args`, `exit_code`, `stdout`, `stderr`, or `http` with `url`, `status`,
-//! `body`) keyed by `(program, args)` or `url`, with later responses superseding earlier ones. A
-//! staged response answers every matching request from its step onward, so a read that fails
-//! after an earlier answer is staged as the failing response; a request with no staged response
-//! fails as the transport does offline. Every root session lands on the one synthetic pane, where
-//! a second session that starts fresh ends an earlier one holding no open turn; a sample that
-//! needs both alive starts the second as a resume.
-//! Hook or statusline provider-file fields (`transcript_path`, `transcriptPath`,
+//! Channels: `hook` (`event`, `payload`), `statusline` (`payload`), `subagent_statusline`
+//! (`payload`), `transcript` (`path`, `rows`), `session_file` (`path`, `rows`), `file` (`root`
+//! optional — `provider_home` [default], `home`, or `workspace` — `path`, `content`), and
+//! `probe_response` (`response`). `transcript` and `session_file` steps append JSONL `rows`
+//! relative to the staged temporary provider home, creating the file when absent; `file` writes
+//! one whole UTF-8 file relative to the chosen isolated temporary directory, replacing any
+//! earlier content and stamping its modified time to the step's timestamp. `probe_response`
+//! stages a captured external probe answer (`transport`: `subprocess` with bare `program`,
+//! `args`, `exit_code`, `stdout`, `stderr`, or `http` with `url`, `status`, `body`) keyed by
+//! `(program, args)` or `url`, with later responses superseding earlier ones. A staged response
+//! answers every matching request from its step onward, so a read that fails after an earlier
+//! answer is staged as the failing response; a request with no staged response fails as the
+//! transport does offline. Every root session lands on the one synthetic pane, where a second
+//! session that starts fresh ends an earlier one holding no open turn; a sample that needs both
+//! alive starts the second as a resume.
+//! All channels and checkpoint expectations expand [`PROVIDER_HOME_TOKEN`] (`{{provider_home}}`),
+//! [`HOME_TOKEN`] (`{{home}}`), and [`WORKSPACE_TOKEN`] (`{{workspace}}`) in JSON string keys and
+//! values (via [`resolve_sample_tokens`] and [`resolve_sample_tokens_str`]). Hook, statusline, or
+//! subagent-statusline provider-file fields (`transcript_path`, `transcriptPath`,
 //! `agent_transcript_path`) referencing a staged file start with [`PROVIDER_HOME_TOKEN`]
-//! (`{{provider_home}}`), expanded via [`resolve_provider_home`], and must match a `transcript`,
-//! `session_file`, or `file` step in the same sample; literal absolute paths without that prefix
-//! are rejected.
+//! (`{{provider_home}}`) and must match a `transcript`, `session_file`, or `provider_home` `file`
+//! step in the same sample; literal absolute paths without that prefix are rejected.
 //!
 //! Checkpoints express expected displayed card outcomes at optional `offset_ms` (defaulting to
 //! the preceding step's `offset_ms`, or `0`) via at least one optional assertion field:
@@ -166,6 +173,94 @@
 //! - `history_subagent_spend` (`{ stats_entries, stats_tokens, stats_usd_micros, effort_subagents,
 //!   effort_tokens }`): counted in-window subagent transcript entries from `walk_local` paired with
 //!   `SlotEffortBreakdown::subagents` from the effort fold.
+//! - `open_ask` (`{ state: "absent" }` or `{ state: "present", kind, ordinal }`, `ordinal >= 1`):
+//!   durable `AgentState::open_ask` presence, [`AskKind`], and 1-based replay ordinal on the
+//!   checkpoint pane.
+//! - `open_ask_event` (`"none"`, `"kept_unrelated_tool"`, `"kept_parked_turn_end"`, `"kept_other"`,
+//!   `"retired_error_turn_end"`, `"retired_resume"`, `"retired_subagent_ask_answered"`, or
+//!   `"retired_other"`): what the checkpointed agent's latest kept non-snapshot lifecycle input did
+//!   to its own blocking `open_ask` (left a keyed ask in place on an unrelated tool completion or
+//!   parked turn end, retired it via an errored turn end, a resumed `Registered` event, derived
+//!   `SubagentAskAnswered`, or another clearing edge, or `none` when no blocking ask was kept or
+//!   retired by that input).
+//! - `retired_ask_ordinal` (`u32`, `>= 1`): replay ordinal of the blocking `open_ask` retired by
+//!   the checkpointed agent's latest kept non-snapshot lifecycle input (present only when
+//!   `open_ask_event` is a `retired_*` variant).
+//! - `listed_asks` (`[{ owner?, ordinal, kind, delivery, detail?, context?, questions? }]`, `owner`
+//!   optional `{ scope: "parent" }` [default] or `{ scope: "child", child_id }`, `ordinal >= 1`,
+//!   `detail` optional, omitted when the adapter supplies none and non-empty when present,
+//!   `context` optional non-empty preceding-assistant message from the RimZ transcript join,
+//!   `questions` optional `[{ question, options?: [{ label, description? }], multi_select? }]`
+//!   compared when asserted): actionable asks `rimz asks` lists for the checkpoint pane (parent
+//!   plus its nested native children) from `AgentState::actionable_asks` (filtered by
+//!   `AgentState::attention_ask` for blocking asks) resolved through
+//!   [`read_open_ask_at`](crate::agents::open_ask::read_open_ask_at).
+//! - `ask_detail_present` (`bool`): whether `AgentCard::ask_detail` is `Some`.
+//! - `extra_questions` (`usize`): `AgentCard::extra_questions`.
+//! - `queued_asks` (`[{ ordinal, detail }]`, `ordinal >= 1`, non-empty `detail`): async queued
+//!   questions projected from `AgentCard::queued_asks`.
+//! - `recorded_answers` (`[{ ask_ordinal, answers: [{ question?, chosen?, note? }] }]`,
+//!   `ask_ordinal >= 1`): non-empty answers recorded in the RimZ transcript
+//!   (`TranscriptKind::Answer`) for asks opened in this replay, bounded relative to the checkpoint
+//!   clock.
+//! - `permission_settled` (`bool`): whether the checkpointed agent's current open permission ask is
+//!   answered by a matching `AgentContext::permission_settle` proof
+//!   ([`AgentState::permission_settled`](crate::agents::state::AgentState::permission_settled)).
+//! - `folder_trust` (`{ state: "absent" }`, `{ state: "decided" }`, `{ state: "restricted",
+//!   answer_location }`, or `{ state: "undecided", answer_location }`): folder-trust inspection
+//!   projected from `InstallationCapability::folder_trust` for the staged workspace (`absent` when
+//!   the adapter has no reader or no trust file was staged; `answer_location` normalized back to
+//!   `workspace`).
+//! - `hook_trust` (`{ state: "absent" | "trusted" | "hooks_missing" | "hooks_disabled" }` or `{
+//!   state: "hooks_untrusted", hooks, fix, choice? }`): hook-trust preflight projected from
+//!   [`ProviderLogin::health`](crate::agents::ProviderLogin::health) for adapters with hook-trust
+//!   consent (`absent` when the adapter has no hook-trust consent check).
+//! - `sub_agents` (`[{ id, provider_native, name, description?, model?, effort?, tokens?, status,
+//!   phase?, compacting?, compaction_count?, cost_micro_usd?, last_activity_offset_ms? }]`): nested
+//!   children projected from `AgentCard::sub_agents` (`SidebarSubAgent`), with `tokens` as `{ kind:
+//!   "window" | "total", count }` (`count > 0`), `cost_micro_usd` as integer micro-USD, and
+//!   `last_activity_offset_ms` relative to `clock_epoch`. Core identity and lifecycle fields (`id`,
+//!   `provider_native`, `name`, `status`, `phase`, `compacting`, `compaction_count`) compare exact;
+//!   optional metadata fields compare when asserted.
+//! - `subagent_heading` (`{ count, cost_micro_usd? }`): parent-card delegation heading summary
+//!   projected from `AgentCard::sub_agents` (`count` = `sub_agents.len()`, `cost_micro_usd` =
+//!   summed `SidebarSubAgent::cost_usd` through `sum_optional_cost` in integer micro-USD, exact
+//!   comparison including `None` vs `Some`).
+//! - `subagent_turn_dedup` (`{ raw_tokens, raw_usd_micros, raw_child_tokens, raw_child_usd_micros,
+//!   stats_tokens, stats_usd_micros, stats_child_tokens, stats_child_usd_micros, effort_tokens,
+//!   effort_usd_micros, effort_subagent_tokens?, effort_subagent_usd_micros? }`): within-chain
+//!   deduplicated in-window baseline across the seat's `session_spend_transcripts` (total and
+//!   companion child / sidechain subset) compared against cross-chain deduplicated
+//!   `SpendingWalker::walk_local` (`rimz stats`, scoped to the same files) and
+//!   `slot_effort_breakdown_with_env` (`rimz agents show` effort) totals.
+//! - `child_tool_calls` (`BTreeMap<String, u32>`): named tool call totals summed across current
+//!   provider-native children of the checkpoint pane's root agent (`AgentState::tool_calls`).
+//! - `delegated_wait` (`{ state: "absent" }` or `{ state: "present", child_id, handle, detail? }`):
+//!   `AgentCard::delegated_wait` on the parent card.
+//! - `parent_left_parked` (`bool`): whether the checkpoint pane's parent agent's latest kept
+//!   non-snapshot lifecycle event moved it out of `status: running, phase: parked` once its tracked
+//!   running children, background shells, and background scripts had emptied, either on a
+//!   `<task-notification>` `TurnStarted` or on a non-excluded leaving edge (never set by
+//!   `Registered`, `Ended`, a human `TurnStarted`, `TurnInterrupted`, compaction, `AwaitingInput`,
+//!   or while a child, shell, or script still runs).
+//! - `background_shells` (`[{ label?, started_at_offset_ms }]`): running background commands
+//!   projected from `AgentCard::background_shells`, with display label matching `waits.rs` and
+//!   `started_at_offset_ms` relative to `clock_epoch`.
+//! - `background_shell_removed_by_report` (`bool`): whether a `Finished` or authoritative
+//!   `Snapshot` background-shell report removed an active background shell on the checkpoint pane's
+//!   parent agent (cleared by a later shell start, non-report clear, or `Registered`/`Ended`).
+//! - `shown_scripts` (`[{ label, started_at_offset_ms }]`): long-running scripts projected from
+//!   `AgentCard::shown_scripts` evaluated at the checkpoint instant.
+//! - `yielding_scripts` (`usize`): count of running scripts on `AgentState::background_scripts`
+//!   past `BACKGROUND_SCRIPT_SHOWN_AFTER` that are currently held behind (yielding to) the card's
+//!   open script ask.
+//! - `interrupted_native_children` (`[String]`, non-empty child ids): sorted ids of provider-native
+//!   children of the checkpoint pane's parent agent that were running and then stopped by an
+//!   interrupt cause (an interrupted reconciliation, a child `TurnInterrupted` carrying an
+//!   affirmative interrupt cause, or a Grok child cancel stop carrying `user_interrupt`).
+//! - `turn_interrupted` (`bool`): whether the checkpoint pane's current started turn was settled by
+//!   `LifecycleSignal::TurnInterrupted` or `TurnSettleOutcome::Interrupted`; Grok counts only
+//!   `reason: user_interrupt`. A later `Registered`, turn start, or non-interrupt event clears it.
 //!
 //! # Replay Pricing
 //!
@@ -180,9 +275,10 @@
 //! downloaded price data does not carry stays unpriced and its dollar elements stay untested; a
 //! new capture copies the row its model resolves to and never writes one by hand.
 //!
-//! A corpus sample asserts a field that only a dollar witness reads (`cost_usd_micros`, a
-//! `history_models` row) only when its payload names the model the tokens are priced as. A figure
-//! priced on a parser's fallback model proves no dollar element for that release.
+//! A corpus sample asserts a field that only a dollar witness reads (`cost_usd_micros`,
+//! `sub_agents[].cost_micro_usd`, `subagent_heading`, `subagent_turn_dedup`, or a `history_models`
+//! row) only when its payload names the model the tokens are priced as. A figure priced on a
+//! parser's fallback model proves no dollar element for that release.
 //!
 //! # Scenarios
 //!
@@ -220,7 +316,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agents::context::AgentSessionUsage;
-use crate::agents::lifecycle::TurnPhase;
+use crate::agents::definition::PermissionMode;
+use crate::agents::lifecycle::{AskKind, TurnPhase};
 use crate::agents::registry::BUILTINS;
 use crate::agents::state::AgentStatus;
 use crate::agents::transcript::TranscriptRole;
@@ -232,6 +329,8 @@ pub(crate) use scenarios::SCENARIOS;
 
 /// Placeholder replaced with the staged temporary provider home directory during replay.
 pub(crate) const PROVIDER_HOME_TOKEN: &str = "{{provider_home}}";
+pub(crate) const HOME_TOKEN: &str = "{{home}}";
+pub(crate) const WORKSPACE_TOKEN: &str = "{{workspace}}";
 
 /// How a sample's native payloads were grounded at [`Sample::version`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -253,6 +352,8 @@ pub(crate) struct Sample {
     pub citation: String,
     pub clock_epoch: Timestamp,
     pub workspace: String,
+    #[serde(default)]
+    pub permission_mode: Option<PermissionMode>,
     pub steps: Vec<Step>,
 }
 
@@ -279,16 +380,46 @@ pub(crate) struct InputStep {
     pub channel: ChannelInput,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FileRoot {
+    #[default]
+    ProviderHome,
+    Home,
+    Workspace,
+}
+
 /// Transport channel and native payload for one [`InputStep`].
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ChannelInput {
-    Hook { event: String, payload: Value },
-    Statusline { payload: Value },
-    Transcript { path: String, rows: Vec<Value> },
-    SessionFile { path: String, rows: Vec<Value> },
-    File { path: String, content: String },
-    ProbeResponse { response: CapturedProbe },
+    Hook {
+        event: String,
+        payload: Value,
+    },
+    Statusline {
+        payload: Value,
+    },
+    SubagentStatusline {
+        payload: Value,
+    },
+    Transcript {
+        path: String,
+        rows: Vec<Value>,
+    },
+    SessionFile {
+        path: String,
+        rows: Vec<Value>,
+    },
+    File {
+        #[serde(default)]
+        root: FileRoot,
+        path: String,
+        content: String,
+    },
+    ProbeResponse {
+        response: CapturedProbe,
+    },
 }
 
 /// Captured external probe response delivered through [`ChannelInput::ProbeResponse`].
@@ -622,6 +753,255 @@ pub(crate) struct CheckpointHistorySubagentSpend {
     pub effort_tokens: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum CheckpointOpenAsk {
+    Absent,
+    Present { kind: AskKind, ordinal: u32 },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CheckpointOpenAskEvent {
+    #[default]
+    None,
+    KeptUnrelatedTool,
+    KeptParkedTurnEnd,
+    KeptOther,
+    RetiredErrorTurnEnd,
+    RetiredResume,
+    RetiredSubagentAskAnswered,
+    RetiredOther,
+}
+
+impl CheckpointOpenAskEvent {
+    pub(crate) const fn is_retired(self) -> bool {
+        matches!(
+            self,
+            Self::RetiredErrorTurnEnd
+                | Self::RetiredResume
+                | Self::RetiredSubagentAskAnswered
+                | Self::RetiredOther
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CheckpointAskDelivery {
+    Blocking,
+    Async,
+    Raised,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointAskOption {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointAskQuestion {
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<CheckpointAskOption>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multi_select: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "scope", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum CheckpointAskOwner {
+    #[default]
+    Parent,
+    Child {
+        child_id: String,
+    },
+}
+
+impl CheckpointAskOwner {
+    pub(crate) fn is_parent(&self) -> bool {
+        matches!(self, Self::Parent)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointListedAsk {
+    #[serde(default, skip_serializing_if = "CheckpointAskOwner::is_parent")]
+    pub owner: CheckpointAskOwner,
+    pub ordinal: u32,
+    pub kind: AskKind,
+    pub delivery: CheckpointAskDelivery,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub questions: Option<Vec<CheckpointAskQuestion>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointQueuedAsk {
+    pub ordinal: u32,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointAskAnswer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chosen: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointRecordedAnswer {
+    pub ask_ordinal: u32,
+    pub answers: Vec<CheckpointAskAnswer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum CheckpointFolderTrust {
+    Absent,
+    Decided,
+    Restricted { answer_location: String },
+    Undecided { answer_location: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum CheckpointHookTrust {
+    Absent,
+    Trusted,
+    HooksMissing,
+    HooksDisabled,
+    HooksUntrusted {
+        hooks: String,
+        fix: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        choice: Option<String>,
+    },
+}
+
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
+fn turn_phase_is_idle(phase: &TurnPhase) -> bool {
+    *phase == TurnPhase::Idle
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(
+    tag = "kind",
+    content = "count",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub(crate) enum CheckpointSubAgentTokens {
+    Window(u64),
+    Total(u64),
+}
+
+impl CheckpointSubAgentTokens {
+    pub(crate) const fn count(self) -> u64 {
+        match self {
+            Self::Window(count) | Self::Total(count) => count,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointSubAgent {
+    pub id: String,
+    pub provider_native: bool,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<CheckpointSubAgentTokens>,
+    pub status: AgentStatus,
+    #[serde(default, skip_serializing_if = "turn_phase_is_idle")]
+    pub phase: TurnPhase,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compacting: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub compaction_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_micro_usd: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_offset_ms: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointSubAgentHeading {
+    pub count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_micro_usd: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointSubagentTurnDedup {
+    pub raw_tokens: u64,
+    pub raw_usd_micros: u64,
+    pub raw_child_tokens: u64,
+    pub raw_child_usd_micros: u64,
+    pub stats_tokens: u64,
+    pub stats_usd_micros: u64,
+    pub stats_child_tokens: u64,
+    pub stats_child_usd_micros: u64,
+    pub effort_tokens: u64,
+    pub effort_usd_micros: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub effort_subagent_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub effort_subagent_usd_micros: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum CheckpointDelegatedWait {
+    Absent,
+    Present {
+        child_id: String,
+        handle: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointBackgroundShell {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub started_at_offset_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointShownScript {
+    pub label: String,
+    pub started_at_offset_ms: i64,
+}
+
 /// Expected projected card outcome after applying all preceding inputs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -740,6 +1120,52 @@ pub(crate) struct Checkpoint {
     pub history_spend_dedup: Option<CheckpointHistorySpendDedup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_subagent_spend: Option<CheckpointHistorySubagentSpend>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_ask: Option<CheckpointOpenAsk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_ask_event: Option<CheckpointOpenAskEvent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_ask_ordinal: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed_asks: Option<Vec<CheckpointListedAsk>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_detail_present: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_questions: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued_asks: Option<Vec<CheckpointQueuedAsk>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded_answers: Option<Vec<CheckpointRecordedAnswer>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_settled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_trust: Option<CheckpointFolderTrust>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook_trust: Option<CheckpointHookTrust>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_agents: Option<Vec<CheckpointSubAgent>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_heading: Option<CheckpointSubAgentHeading>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_turn_dedup: Option<CheckpointSubagentTurnDedup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_tool_calls: Option<BTreeMap<String, u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegated_wait: Option<CheckpointDelegatedWait>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_left_parked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_shells: Option<Vec<CheckpointBackgroundShell>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_shell_removed_by_report: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown_scripts: Option<Vec<CheckpointShownScript>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yielding_scripts: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupted_native_children: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_interrupted: Option<bool>,
 }
 
 impl Checkpoint {
@@ -789,6 +1215,7 @@ impl Checkpoint {
             || self.history_fast_pricing.is_some()
             || self.history_spend_dedup.is_some()
             || self.history_subagent_spend.is_some()
+            || self.subagent_turn_dedup.is_some()
     }
 }
 
@@ -882,38 +1309,115 @@ pub(crate) fn corpus_from(root: &Path) -> Result<Vec<LoadedSample>, SampleErr> {
     Ok(loaded)
 }
 
-/// Replace leading [`PROVIDER_HOME_TOKEN`] markers in JSON string values with `provider_home`.
-pub(crate) fn resolve_provider_home(value: &Value, provider_home: &Path) -> Value {
-    let root = provider_home.to_string_lossy();
-    let root = root.trim_end_matches('/');
-    match value {
-        Value::String(text) => {
-            if text == PROVIDER_HOME_TOKEN {
-                Value::String(root.to_owned())
-            } else if let Some(rest) = text.strip_prefix(PROVIDER_HOME_TOKEN)
-                && rest.starts_with('/')
-            {
-                Value::String(format!("{root}{rest}"))
-            } else {
-                value.clone()
+pub(crate) fn resolve_sample_tokens_str(
+    text: &str,
+    provider_home: &Path,
+    fake_home: &Path,
+    workspace: &Path,
+) -> String {
+    let pairs = sample_token_roots(provider_home, fake_home, workspace);
+    replace_sample_tokens_str(text, &pairs)
+}
+
+fn sample_token_roots(
+    provider_home: &Path,
+    fake_home: &Path,
+    workspace: &Path,
+) -> [(String, &'static str); 3] {
+    let clean = |path: &Path| path.to_string_lossy().trim_end_matches('/').to_owned();
+    [
+        (clean(provider_home), PROVIDER_HOME_TOKEN),
+        (clean(fake_home), HOME_TOKEN),
+        (clean(workspace), WORKSPACE_TOKEN),
+    ]
+}
+
+fn restore_token_pairs(
+    provider_home: &Path,
+    fake_home: &Path,
+    workspace: &Path,
+) -> Vec<(String, &'static str)> {
+    let mut pairs = Vec::new();
+    for (path, token) in [
+        (provider_home, PROVIDER_HOME_TOKEN),
+        (fake_home, HOME_TOKEN),
+        (workspace, WORKSPACE_TOKEN),
+    ] {
+        let raw = path.to_string_lossy().trim_end_matches('/').to_owned();
+        if !raw.is_empty() {
+            pairs.push((raw.clone(), token));
+        }
+        if let Ok(canon) = fs::canonicalize(path) {
+            let canon = canon.to_string_lossy().trim_end_matches('/').to_owned();
+            if !canon.is_empty() && canon != raw {
+                pairs.push((canon, token));
             }
         }
+    }
+    pairs.sort_by_key(|(root, _)| std::cmp::Reverse(root.len()));
+    pairs
+}
+
+fn replace_sample_tokens_str(text: &str, pairs: &[(String, &'static str)]) -> String {
+    if !pairs.iter().any(|(_, token)| text.contains(token)) {
+        return text.to_owned();
+    }
+    let mut out = text.to_owned();
+    for (root, token) in pairs {
+        out = out.replace(token, root);
+    }
+    out
+}
+
+fn restore_sample_tokens_str(text: &str, pairs: &[(String, &'static str)]) -> String {
+    if !pairs.iter().any(|(root, _)| text.contains(root.as_str())) {
+        return text.to_owned();
+    }
+    let mut out = text.to_owned();
+    for (root, token) in pairs {
+        out = out.replace(root.as_str(), token);
+    }
+    out
+}
+
+pub(crate) fn resolve_sample_tokens(
+    value: &Value,
+    provider_home: &Path,
+    fake_home: &Path,
+    workspace: &Path,
+) -> Value {
+    let pairs = sample_token_roots(provider_home, fake_home, workspace);
+    map_json_strings(value, &|text| replace_sample_tokens_str(text, &pairs))
+}
+
+pub(crate) fn restore_sample_tokens(
+    value: &Value,
+    provider_home: &Path,
+    fake_home: &Path,
+    workspace: &Path,
+) -> Value {
+    let pairs = restore_token_pairs(provider_home, fake_home, workspace);
+    map_json_strings(value, &|text| restore_sample_tokens_str(text, &pairs))
+}
+
+fn map_json_strings(value: &Value, transform: &impl Fn(&str) -> String) -> Value {
+    match value {
+        Value::String(text) => Value::String(transform(text)),
         Value::Array(items) => Value::Array(
             items
                 .iter()
-                .map(|item| resolve_provider_home(item, provider_home))
+                .map(|item| map_json_strings(item, transform))
                 .collect(),
         ),
         Value::Object(map) => Value::Object(
             map.iter()
-                .map(|(k, v)| (k.clone(), resolve_provider_home(v, provider_home)))
+                .map(|(k, v)| (transform(k), map_json_strings(v, transform)))
                 .collect(),
         ),
         Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
     }
 }
 
-/// Validate that a staged file path stays relative inside the temporary provider home.
 pub(crate) fn validate_relative_provider_path(relative_path: &str) -> Result<&Path, String> {
     let rel = Path::new(relative_path);
     let mut has_normal = false;
@@ -990,7 +1494,9 @@ pub(super) fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
                 }
                 prev_offset = Some(input.offset_ms);
                 match &input.channel {
-                    ChannelInput::Hook { payload, .. } | ChannelInput::Statusline { payload } => {
+                    ChannelInput::Hook { payload, .. }
+                    | ChannelInput::Statusline { payload }
+                    | ChannelInput::SubagentStatusline { payload } => {
                         for field in PROVIDER_FILE_PATH_FIELDS {
                             let Some(raw) = payload.get(field).and_then(Value::as_str) else {
                                 continue;
@@ -1010,12 +1516,19 @@ pub(super) fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
                         }
                     }
                     ChannelInput::Transcript { path, .. }
-                    | ChannelInput::SessionFile { path, .. }
-                    | ChannelInput::File { path, .. } => {
+                    | ChannelInput::SessionFile { path, .. } => {
                         validate_relative_provider_path(path).map_err(|reason| {
                             SampleErr::Invalid(format!("step {index}: {reason}"))
                         })?;
                         materialized.insert(path.as_str());
+                    }
+                    ChannelInput::File { root, path, .. } => {
+                        validate_relative_provider_path(path).map_err(|reason| {
+                            SampleErr::Invalid(format!("step {index}: {reason}"))
+                        })?;
+                        if *root == FileRoot::ProviderHome {
+                            materialized.insert(path.as_str());
+                        }
                     }
                     ChannelInput::ProbeResponse { response } => match response {
                         CapturedProbe::Subprocess {
@@ -1288,6 +1801,254 @@ pub(super) fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
                         if row.tools.keys().any(|tool| tool.trim().is_empty()) {
                             return Err(SampleErr::Invalid(format!(
                                 "step {index}: checkpoint `history_providers[{kind}].tools` must not contain an empty tool name"
+                            )));
+                        }
+                    }
+                }
+                if let Some(CheckpointOpenAsk::Present { ordinal: 0, .. }) = &checkpoint.open_ask {
+                    return Err(SampleErr::Invalid(format!(
+                        "step {index}: checkpoint `open_ask.ordinal` must be >= 1"
+                    )));
+                }
+                if checkpoint.retired_ask_ordinal == Some(0) {
+                    return Err(SampleErr::Invalid(format!(
+                        "step {index}: checkpoint `retired_ask_ordinal` must be >= 1"
+                    )));
+                }
+                if let Some(listed) = &checkpoint.listed_asks {
+                    for ask in listed {
+                        if let CheckpointAskOwner::Child { child_id } = &ask.owner
+                            && child_id.trim().is_empty()
+                        {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `listed_asks[].owner.child_id` must not be empty"
+                            )));
+                        }
+                        if ask.ordinal == 0 {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `listed_asks[].ordinal` must be >= 1"
+                            )));
+                        }
+                        if ask
+                            .detail
+                            .as_deref()
+                            .is_some_and(|text| text.trim().is_empty())
+                        {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `listed_asks[].detail` must not be empty"
+                            )));
+                        }
+                        if ask
+                            .context
+                            .as_deref()
+                            .is_some_and(|text| text.trim().is_empty())
+                        {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `listed_asks[].context` must not be empty"
+                            )));
+                        }
+                        if let Some(questions) = &ask.questions {
+                            for question in questions {
+                                if question.question.trim().is_empty() {
+                                    return Err(SampleErr::Invalid(format!(
+                                        "step {index}: checkpoint `listed_asks[].questions[].question` must not be empty"
+                                    )));
+                                }
+                                for option in &question.options {
+                                    if option.label.trim().is_empty() {
+                                        return Err(SampleErr::Invalid(format!(
+                                            "step {index}: checkpoint `listed_asks[].questions[].options[].label` must not be empty"
+                                        )));
+                                    }
+                                    if option
+                                        .description
+                                        .as_deref()
+                                        .is_some_and(|text| text.trim().is_empty())
+                                    {
+                                        return Err(SampleErr::Invalid(format!(
+                                            "step {index}: checkpoint `listed_asks[].questions[].options[].description` must not be empty"
+                                        )));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(queued) = &checkpoint.queued_asks {
+                    for ask in queued {
+                        if ask.ordinal == 0 {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `queued_asks[].ordinal` must be >= 1"
+                            )));
+                        }
+                        if ask.detail.trim().is_empty() {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `queued_asks[].detail` must not be empty"
+                            )));
+                        }
+                    }
+                }
+                if let Some(recorded) = &checkpoint.recorded_answers {
+                    for entry in recorded {
+                        if entry.ask_ordinal == 0 {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `recorded_answers[].ask_ordinal` must be >= 1"
+                            )));
+                        }
+                        if entry.answers.is_empty() {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `recorded_answers[].answers` must not be empty"
+                            )));
+                        }
+                        for answer in &entry.answers {
+                            if answer
+                                .question
+                                .as_deref()
+                                .is_some_and(|text| text.trim().is_empty())
+                            {
+                                return Err(SampleErr::Invalid(format!(
+                                    "step {index}: checkpoint `recorded_answers[].answers[].question` must not be empty"
+                                )));
+                            }
+                            if answer.chosen.iter().any(|choice| choice.trim().is_empty()) {
+                                return Err(SampleErr::Invalid(format!(
+                                    "step {index}: checkpoint `recorded_answers[].answers[].chosen[]` must not be empty"
+                                )));
+                            }
+                            if answer
+                                .note
+                                .as_deref()
+                                .is_some_and(|text| text.trim().is_empty())
+                            {
+                                return Err(SampleErr::Invalid(format!(
+                                    "step {index}: checkpoint `recorded_answers[].answers[].note` must not be empty"
+                                )));
+                            }
+                        }
+                    }
+                }
+                if let Some(
+                    CheckpointFolderTrust::Restricted { answer_location }
+                    | CheckpointFolderTrust::Undecided { answer_location },
+                ) = &checkpoint.folder_trust
+                    && answer_location.trim().is_empty()
+                {
+                    return Err(SampleErr::Invalid(format!(
+                        "step {index}: checkpoint `folder_trust.answer_location` must not be empty"
+                    )));
+                }
+                if let Some(CheckpointHookTrust::HooksUntrusted { hooks, fix, choice }) =
+                    &checkpoint.hook_trust
+                {
+                    if hooks.trim().is_empty() {
+                        return Err(SampleErr::Invalid(format!(
+                            "step {index}: checkpoint `hook_trust.hooks` must not be empty"
+                        )));
+                    }
+                    if fix.trim().is_empty() {
+                        return Err(SampleErr::Invalid(format!(
+                            "step {index}: checkpoint `hook_trust.fix` must not be empty"
+                        )));
+                    }
+                    if choice.as_deref().is_some_and(|text| text.trim().is_empty()) {
+                        return Err(SampleErr::Invalid(format!(
+                            "step {index}: checkpoint `hook_trust.choice` must not be empty"
+                        )));
+                    }
+                }
+                if let Some(sub_agents) = &checkpoint.sub_agents {
+                    for child in sub_agents {
+                        if child.id.trim().is_empty() {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `sub_agents[].id` must not be empty"
+                            )));
+                        }
+                        if child.name.trim().is_empty() {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `sub_agents[].name` must not be empty"
+                            )));
+                        }
+                        for (field, value) in [
+                            ("sub_agents[].description", child.description.as_deref()),
+                            ("sub_agents[].model", child.model.as_deref()),
+                            ("sub_agents[].effort", child.effort.as_deref()),
+                        ] {
+                            if value.is_some_and(|text| text.trim().is_empty()) {
+                                return Err(SampleErr::Invalid(format!(
+                                    "step {index}: checkpoint `{field}` must not be empty"
+                                )));
+                            }
+                        }
+                        if child.tokens.is_some_and(|tokens| tokens.count() == 0) {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `sub_agents[].tokens.count` must be nonzero"
+                            )));
+                        }
+                    }
+                }
+                if let Some(calls) = &checkpoint.child_tool_calls {
+                    for (tool, &count) in calls {
+                        if tool.trim().is_empty() {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `child_tool_calls` tool name must not be empty"
+                            )));
+                        }
+                        if count == 0 {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `child_tool_calls[{tool}]` must be nonzero"
+                            )));
+                        }
+                    }
+                }
+                if let Some(CheckpointDelegatedWait::Present {
+                    child_id,
+                    handle,
+                    detail,
+                }) = &checkpoint.delegated_wait
+                {
+                    if child_id.trim().is_empty() {
+                        return Err(SampleErr::Invalid(format!(
+                            "step {index}: checkpoint `delegated_wait.child_id` must not be empty"
+                        )));
+                    }
+                    if handle.trim().is_empty() {
+                        return Err(SampleErr::Invalid(format!(
+                            "step {index}: checkpoint `delegated_wait.handle` must not be empty"
+                        )));
+                    }
+                    if detail.as_deref().is_some_and(|text| text.trim().is_empty()) {
+                        return Err(SampleErr::Invalid(format!(
+                            "step {index}: checkpoint `delegated_wait.detail` must not be empty"
+                        )));
+                    }
+                }
+                if let Some(shells) = &checkpoint.background_shells {
+                    for shell in shells {
+                        if shell
+                            .label
+                            .as_deref()
+                            .is_some_and(|text| text.trim().is_empty())
+                        {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `background_shells[].label` must not be empty"
+                            )));
+                        }
+                    }
+                }
+                if let Some(scripts) = &checkpoint.shown_scripts {
+                    for script in scripts {
+                        if script.label.trim().is_empty() {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `shown_scripts[].label` must not be empty"
+                            )));
+                        }
+                    }
+                }
+                if let Some(children) = &checkpoint.interrupted_native_children {
+                    for child_id in children {
+                        if child_id.trim().is_empty() {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `interrupted_native_children[]` must not be empty"
                             )));
                         }
                     }
