@@ -77,7 +77,6 @@ fn renderer_hidden_tabs_follow_one_client_without_reveal() {
                 focused_pane: 0,
             },
             focus: false,
-            dock_sidebar: true,
             after: None,
             sidebar: sidebar.clone(),
         })
@@ -289,7 +288,6 @@ fn renderer_manual_resize_is_kept_pinned_and_spreads_quietly() {
                 focused_pane: 0,
             },
             focus: false,
-            dock_sidebar: true,
             after: None,
             sidebar: fixture.sidebar.clone(),
         })
@@ -948,7 +946,6 @@ fn sidebar_width_steps_resize_birth_and_explicit_layout_panes() {
                 focused_pane: 0,
             },
             focus: true,
-            dock_sidebar: true,
             after: None,
             sidebar: sidebar.clone(),
         })
@@ -1157,7 +1154,6 @@ fn sidebar_widths_agree_across_tabs_after_a_pinned_retarget() {
                 focused_pane: 0,
             },
             focus: true,
-            dock_sidebar: true,
             after: None,
             sidebar: sidebar.clone(),
         })

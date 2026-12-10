@@ -324,7 +324,6 @@ pub fn split_into_subagent_zone(
             focused_pane: 0,
         },
         focus: false,
-        dock_sidebar: true,
         after,
         sidebar: sidebar.clone(),
     }) {

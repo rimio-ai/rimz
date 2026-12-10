@@ -72,7 +72,6 @@ fn tab_injects_env_into_every_column_and_row() {
                 focused_pane: 0,
             },
             focus: false,
-            dock_sidebar: false,
             after: None,
             sidebar,
         })
@@ -204,7 +203,6 @@ fn companion_stack_preserves_processes_sidebar_and_focus_until_full() {
                 focused_pane: 0,
             },
             focus: false,
-            dock_sidebar: true,
             after: None,
             sidebar,
         })
@@ -873,7 +871,6 @@ fn open_tab_unfocused_routes_input_back_to_source() {
                 focused_pane: 0,
             },
             focus: true,
-            dock_sidebar: true,
             after: None,
             sidebar: sidebar.clone(),
         })
@@ -912,7 +909,6 @@ fn open_tab_unfocused_routes_input_back_to_source() {
                 focused_pane: 1,
             },
             focus: false,
-            dock_sidebar: true,
             after: None,
             sidebar,
         })
@@ -1013,7 +1009,6 @@ fn open_tab_after_anchor_inserts_next_to_it() {
                     focused_pane: 0,
                 },
                 focus: true,
-                dock_sidebar: true,
                 after: None,
                 sidebar: sidebar.clone(),
             })
@@ -1033,7 +1028,6 @@ fn open_tab_after_anchor_inserts_next_to_it() {
                 focused_pane: 0,
             },
             focus: false,
-            dock_sidebar: true,
             after: Some(anchor),
             sidebar,
         })
@@ -1053,82 +1047,6 @@ fn open_tab_after_anchor_inserts_next_to_it() {
     assert_eq!(position("inserted"), anchor_position + 1, "{snapshot:?}");
     assert_eq!(position("middle"), anchor_position + 2, "{snapshot:?}");
     assert_eq!(position("tail"), anchor_position + 3, "{snapshot:?}");
-}
-
-#[test]
-fn open_tab_can_omit_sidebar_for_gallery_layout() {
-    require_zellij!();
-
-    let room = LiveZellijSession::new("gallery");
-    let xdg = room.path();
-    let name = room.name().to_owned();
-    let cwd = TempDir::new().expect("cwd tempdir");
-    let (_stub_dir, stub) = sidebar_stub_alive_for(600);
-    let sidebar = SidebarPaneOptions {
-        runtime: rimz::RuntimePaths::for_state_under(
-            &rimz::StatePaths::under(
-                WorkspaceId::from_project_root(Path::new("/tmp/rimz-gallery")),
-                cwd.path(),
-            )
-            .expect("fixture state"),
-            cwd.path(),
-        ),
-        session_name: name.clone(),
-        workspace_id: WorkspaceId::from_project_root(Path::new("/tmp/rimz-gallery")),
-        project_root: cwd.path().to_path_buf(),
-        extra_env: Default::default(),
-        cwd: cwd.path().to_path_buf(),
-        target: rimz::mux::SidebarTarget {
-            share: rimz::mux::WidthPermille::from_percent(25),
-            max_cols: std::num::NonZeroU16::new(55).expect("nonzero test width"),
-            pinned: false,
-        },
-        max_percent: 50,
-        detected_view_size: None,
-        rimz_bin: stub,
-        pristine_birth: false,
-        config: rimz::config::MultiplexerConfig::default(),
-        resume_tabs: Vec::new(),
-        refresh_ms: None,
-    };
-    let backend = ZellijBackend::with_runtime_dir(xdg);
-    publish_room_bin(xdg, &sidebar);
-    backend.open_sidebar(&sidebar, &[]).expect("open_sidebar");
-    wait_for_pane_count(xdg, &name, 2);
-    let _client = AttachedClient::attach(&room, 220, 40);
-
-    let tab_name = "sidebar gallery";
-    let work_pane = || PaneCmd {
-        argv: vec!["sleep".to_owned(), "600".to_owned()],
-        name: None,
-    };
-    backend
-        .open_tab(&TabOptions {
-            env: Default::default(),
-            title: tab_name.to_owned(),
-            panes: LayoutPanes {
-                columns: vec![tiled_column(vec![work_pane()])],
-                focused_pane: 0,
-            },
-            focus: true,
-            dock_sidebar: false,
-            after: None,
-            sidebar,
-        })
-        .expect("open gallery tab");
-
-    assert_eq!(
-        wait_for_named_work_pane_count(xdg, &name, tab_name, 1).len(),
-        1,
-        "gallery tab should hold one work pane",
-    );
-    assert_eq!(
-        named_sidebar_pane_geometry(xdg, &name, tab_name)
-            .expect("list gallery sidebar panes")
-            .map(|pane| pane.id),
-        None,
-        "gallery tab should not carry a rimz-sidebar pane",
-    );
 }
 
 /// A native no-direction pane open splits the focused work pane without
@@ -1202,7 +1120,6 @@ fn native_focused_split_preserves_docked_sidebar() {
                 focused_pane: 0,
             },
             focus: true,
-            dock_sidebar: true,
             after: None,
             sidebar: sidebar.clone(),
         })
@@ -1357,7 +1274,6 @@ fn open_tab_serial_same_name_opens_distinct_tabs() {
                     focused_pane: 0,
                 },
                 focus: true,
-                dock_sidebar: true,
                 after: None,
                 sidebar: sidebar.clone(),
             })

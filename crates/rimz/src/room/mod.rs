@@ -505,7 +505,6 @@ impl RoomContext {
             title: tab.label,
             panes: tab.layout,
             focus,
-            dock_sidebar: true,
             after: None,
             sidebar,
         })

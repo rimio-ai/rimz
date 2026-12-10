@@ -1029,60 +1029,6 @@ impl TmuxBackend {
             .run();
     }
 
-    pub(super) fn remove_sidebar_from_tab(
-        &self,
-        window_id: &str,
-        first_pane: &str,
-        rebalance_even: bool,
-    ) -> Result<()> {
-        if let Some(sidebar_pane) = self.pane_left_of_first_work(window_id, first_pane) {
-            self.kill_pane(&PaneId::from_parts(MuxName::Tmux, sidebar_pane))?;
-        }
-        if !rebalance_even {
-            return Ok(());
-        }
-        self.cmd()
-            .args([
-                "select-layout".to_owned(),
-                "-t".to_owned(),
-                window_id.to_owned(),
-                "even-horizontal".to_owned(),
-            ])
-            .run()
-            .map(|_| ())
-    }
-
-    /// The hook-docked sidebar is born before the first work pane. Use geometry
-    /// instead of the sidebar title, which the renderer sets asynchronously.
-    fn pane_left_of_first_work(&self, window_id: &str, first_pane: &str) -> Option<String> {
-        let output = self
-            .cmd()
-            .args([
-                "list-panes",
-                "-t",
-                window_id,
-                "-F",
-                "#{pane_id} #{pane_left}",
-            ])
-            .run()
-            .ok()?;
-        let mut first_left = None;
-        let mut leftmost: Option<(u64, String)> = None;
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            let (pane_id, left) = line.split_once(' ')?;
-            let left: u64 = left.parse().ok()?;
-            if pane_id == first_pane {
-                first_left = Some(left);
-            }
-            if leftmost.as_ref().is_none_or(|(min, _)| left < *min) {
-                leftmost = Some((left, pane_id.to_owned()));
-            }
-        }
-        let first_left = first_left?;
-        let (left, pane_id) = leftmost?;
-        (left < first_left).then_some(pane_id)
-    }
-
     /// The `(cols, rows)` of the widest attached client of `session` that
     /// counts toward window sizing. Control-mode `ignore-size` clients are
     /// skipped because they are observers, not display surfaces.

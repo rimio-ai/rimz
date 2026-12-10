@@ -107,7 +107,6 @@ fn tab_injects_env_into_every_column_and_row() {
                 focused_pane: 0,
             },
             focus: false,
-            dock_sidebar: false,
             after: None,
             sidebar,
         })
@@ -152,7 +151,6 @@ fn companion_stack_preserves_processes_sidebar_and_focus_until_full() {
                 focused_pane: 0,
             },
             focus: false,
-            dock_sidebar: true,
             after: None,
             sidebar,
         })
@@ -1321,7 +1319,6 @@ fn open_tab_builds_multi_column_layout() {
                     focused_pane: rows_per_column.iter().sum::<usize>() - 1,
                 },
                 focus: true,
-                dock_sidebar: true,
                 after: None,
                 sidebar: sidebar.clone(),
             })
@@ -1367,7 +1364,6 @@ fn open_tab_builds_multi_column_layout() {
                 focused_pane: 0,
             },
             focus: false,
-            dock_sidebar: true,
             after: None,
             sidebar,
         })
@@ -1443,7 +1439,6 @@ fn stacked_splits_collapse_the_column() {
                 focused_pane: 0,
             },
             focus: true,
-            dock_sidebar: true,
             after: None,
             sidebar,
         })
@@ -2610,7 +2605,6 @@ fn stacked_layout_birth_opens_focus_or_last_in_each_column() {
                 focused_pane: 4,
             },
             focus: true,
-            dock_sidebar: true,
             after: None,
             sidebar,
         })
@@ -2682,7 +2676,6 @@ fn open_tab_after_anchor_inserts_next_to_it() {
                 focused_pane: 0,
             },
             focus: false,
-            dock_sidebar: true,
             after: Some(anchor),
             sidebar,
         })
@@ -2705,80 +2698,6 @@ fn open_tab_after_anchor_inserts_next_to_it() {
         server.display(session, "#{window_name}"),
         "tail",
         "anchored focus: false must preserve the active window, not focus the anchor",
-    );
-}
-
-#[test]
-fn open_tab_can_suppress_hook_docked_sidebar() {
-    require_tmux!();
-    let server = TmuxServer::new();
-    let cwd = TempDir::new().expect("cwd tempdir");
-    server
-        .backend
-        .ensure_session(&session_opts(
-            "rimz-gallery",
-            WorkspaceId::from_project_root(cwd.path()),
-            cwd.path(),
-            cwd.path(),
-            Some((240, 40)),
-        ))
-        .expect("ensure_session");
-    // Dock suppression must not depend on the renderer's async title escape.
-    let (_stub_dir, stub) = delayed_sidebar_title_command_stub();
-    let sidebar = SidebarPaneOptions {
-        runtime: rimz::RuntimePaths::for_state_under(
-            &rimz::StatePaths::under(WorkspaceId::from_project_root(cwd.path()), cwd.path())
-                .expect("fixture state"),
-            cwd.path(),
-        ),
-        workspace_id: WorkspaceId::from_project_root(cwd.path()),
-        project_root: cwd.path().to_path_buf(),
-        cwd: cwd.path().to_path_buf(),
-        ..sidebar_opts(server._tempdir.path(), "rimz-gallery", stub, Some(240))
-    };
-    server
-        .backend
-        .open_sidebar(&sidebar, &[])
-        .expect("open_sidebar");
-    let work_pane = || PaneCmd {
-        argv: vec!["sleep".to_owned(), "600".to_owned()],
-        name: None,
-    };
-    server
-        .backend
-        .open_tab(&TabOptions {
-            env: Default::default(),
-            title: "gallery".to_owned(),
-            panes: LayoutPanes {
-                columns: vec![tiled_column(vec![work_pane()])],
-                focused_pane: 0,
-            },
-            focus: true,
-            dock_sidebar: false,
-            after: None,
-            sidebar,
-        })
-        .expect("open_tab");
-    let panes = server.wait_for_panes("rimz-gallery:gallery", 1);
-    assert_eq!(
-        panes.len(),
-        1,
-        "undocked tab should carry one work pane and no sidebar: {panes:?}",
-    );
-    let listed = server
-        .backend
-        .list_panes(PaneListOptions {
-            session_name: Some("rimz-gallery".to_owned()),
-            ..Default::default()
-        })
-        .expect("list panes")
-        .panes;
-    assert!(
-        listed.iter().all(|pane| {
-            pane.view_name.as_deref() != Some("gallery")
-                || pane.command.as_deref() != Some("rimz-sidebar")
-        }),
-        "gallery window should not retain the hook-docked sidebar: {listed:?}",
     );
 }
 
@@ -2857,7 +2776,6 @@ fn open_tab_from_narrow_client_normalizes_to_full_width() {
                 focused_pane: 0,
             },
             focus: false,
-            dock_sidebar: true,
             after: None,
             sidebar: sidebar.clone(),
         })

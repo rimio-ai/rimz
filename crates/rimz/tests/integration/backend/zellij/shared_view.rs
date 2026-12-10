@@ -103,7 +103,6 @@ fn hidden_sidebar_mirrors_a_new_card_before_native_switch() {
             title: "agents".to_owned(),
             panes: agent_layout(room.path()),
             focus: false,
-            dock_sidebar: true,
             after: None,
             sidebar: opts.clone(),
         })
@@ -191,7 +190,6 @@ fn two_clients_split_join_and_carry_the_sidebar_view() {
             title: "agents".to_owned(),
             panes: agent_layout(room.path()),
             focus: false,
-            dock_sidebar: true,
             after: None,
             sidebar: opts.clone(),
         })

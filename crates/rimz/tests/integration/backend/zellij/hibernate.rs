@@ -103,7 +103,6 @@ fn manual_hibernate_finds_the_wrapper_by_the_plugins_root_pid() {
                     focused_pane: 0,
                 },
                 focus: false,
-                dock_sidebar: false,
                 after: None,
                 sidebar: sidebar.clone(),
             })

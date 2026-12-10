@@ -63,7 +63,6 @@ fn steer_and_self_wait_reach_the_live_consumer_among_two_sessions() {
                     focused_pane: 0,
                 },
                 focus: true,
-                dock_sidebar: true,
                 after: None,
                 sidebar,
             })
@@ -269,7 +268,6 @@ fn closing_agent_pane_records_end_trace_when_session_survives_without_sidebar() 
                 focused_pane: 0,
             },
             focus: true,
-            dock_sidebar: true,
             after: None,
             sidebar,
         })
@@ -456,7 +454,6 @@ fn wrapper_launched_agent_binds_by_its_owner_chain_from_the_plugins_root_pid() {
                 focused_pane: 0,
             },
             focus: true,
-            dock_sidebar: false,
             after: None,
             sidebar: sidebar_opts(room.name(), &env.project_root, stub, 160),
         })

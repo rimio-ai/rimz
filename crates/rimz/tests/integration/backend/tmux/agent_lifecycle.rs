@@ -202,7 +202,6 @@ fn parked_wrapper_memory_budget(isolation: rimz::config::Isolation) {
                     focused_pane: 0,
                 },
                 focus: false,
-                dock_sidebar: false,
                 after: None,
                 sidebar: SidebarPaneOptions {
                     runtime: env.runtime_paths(),
@@ -1389,7 +1388,6 @@ fn self_wait_steers_to_live_consumer_when_idle_and_working() {
                     focused_pane: 0,
                 },
                 focus: false,
-                dock_sidebar: false,
                 after: None,
                 sidebar: SidebarPaneOptions {
                     runtime: env.runtime_paths(),
@@ -1631,7 +1629,6 @@ fn resumed_lazy_agent_is_addressable_before_provider_registration() {
                 focused_pane: 0,
             },
             focus: false,
-            dock_sidebar: false,
             after: None,
             sidebar: SidebarPaneOptions {
                 runtime: env.runtime_paths(),
@@ -3558,7 +3555,6 @@ fn closing_agent_tab_records_end_and_disposes_clean_worktree() {
                 focused_pane: 0,
             },
             focus: false,
-            dock_sidebar: true,
             after: None,
             sidebar: SidebarPaneOptions {
                 runtime: env.runtime_paths(),
@@ -3637,7 +3633,6 @@ fn failing_close_pane_agent_drops_to_shell() {
                 focused_pane: 0,
             },
             focus: false,
-            dock_sidebar: true,
             after: None,
             sidebar: SidebarPaneOptions {
                 runtime: env.runtime_paths(),

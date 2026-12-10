@@ -109,7 +109,6 @@ impl RoomContext {
                     focused_pane: 0,
                 },
                 focus: true,
-                dock_sidebar: true,
                 after: None,
                 sidebar: self.sidebar_options(cwd),
             })

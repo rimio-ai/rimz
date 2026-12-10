@@ -402,7 +402,6 @@ fn status_bar_off_births_barless_template_and_rimz_tabs() {
                 focused_pane: 0,
             },
             focus: true,
-            dock_sidebar: true,
             after: None,
             sidebar: opts,
         })

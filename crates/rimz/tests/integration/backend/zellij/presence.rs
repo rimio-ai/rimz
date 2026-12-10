@@ -312,7 +312,6 @@ fn live_work_boundary_resize_is_audited() {
                 focused_pane: 0,
             },
             focus: true,
-            dock_sidebar: true,
             after: None,
             sidebar: sidebar.clone(),
         })
@@ -1531,7 +1530,6 @@ fn tab_switch_repairs_sidebar_focus_from_attached_client_views() {
                 focused_pane: 0,
             },
             focus: true,
-            dock_sidebar: true,
             after: None,
             sidebar: sidebar.clone(),
         })
@@ -2309,7 +2307,6 @@ fn keyless_reattach_cross_tab_sidebar_focus_lands_via_presence_pipe() {
             title: "target".to_owned(),
             panes: crate::backend::shared_view::agent_layout(room.path()),
             focus: false,
-            dock_sidebar: true,
             after: None,
             sidebar: opts.clone(),
         })
@@ -2446,7 +2443,6 @@ fn two_clients_focus_pane_from_moves_only_client_on_source_sidebar() {
             title: "target".to_owned(),
             panes: crate::backend::shared_view::agent_layout(room.path()),
             focus: false,
-            dock_sidebar: true,
             after: None,
             sidebar: opts.clone(),
         })

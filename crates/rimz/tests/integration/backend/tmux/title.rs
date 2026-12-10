@@ -36,7 +36,6 @@ fn window_names_keep_literal_hashes() {
                 focused_pane: 0,
             },
             focus: true,
-            dock_sidebar: true,
             after: None,
             sidebar: sidebar_opts(
                 server._tempdir.path(),
@@ -363,7 +362,6 @@ fn named_layout_pane_drives_the_terminal_title_format() {
                 focused_pane: 0,
             },
             focus: true,
-            dock_sidebar: true,
             after: None,
             sidebar: sidebar_opts(
                 server._tempdir.path(),

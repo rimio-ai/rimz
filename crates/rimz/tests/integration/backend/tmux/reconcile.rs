@@ -160,7 +160,6 @@ fn hook_sidebar_starts_in_session_directory() {
                 focused_pane: 0,
             },
             focus: false,
-            dock_sidebar: true,
             after: None,
             sidebar: opts.clone(),
         })
@@ -291,7 +290,6 @@ fn reconcile_without_client_or_probe_seeds_an_absent_width_option_for_new_window
                     focused_pane: 0,
                 },
                 focus: false,
-                dock_sidebar: true,
                 after: None,
                 sidebar: opts.clone(),
             })

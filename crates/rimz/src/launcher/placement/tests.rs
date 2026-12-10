@@ -170,7 +170,6 @@ fn prepares_new_tab_options() {
             assert_eq!(options.sidebar.cwd, Path::new("/work"));
             assert_eq!(options.panes.columns[0].panes[0].argv, ["rimz", "agents"]);
             assert_eq!(options.focus, focus == LaunchFocus::Take);
-            assert!(options.dock_sidebar);
             assert_eq!(options.sidebar.session_name, "room");
         }
     }

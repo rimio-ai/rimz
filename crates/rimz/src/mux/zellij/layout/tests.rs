@@ -183,22 +183,6 @@ fn assert_work_area_template(layout: &str, visible_compact_bars: usize, focused:
     );
 }
 
-fn assert_undocked_work_area_template(layout: &str, visible_compact_bars: usize, focused: usize) {
-    assert!(layout.contains("compact-bar"), "{layout}");
-    assert!(
-        !layout.contains("swap_tiled_layout"),
-        "undocked layouts must not reintroduce a swap layout:\n{layout}",
-    );
-    assert_eq!(layout.matches("focus=true").count(), focused, "{layout}");
-    assert_eq!(
-        layout
-            .matches(r#"plugin location="zellij:compact-bar""#)
-            .count(),
-        visible_compact_bars,
-        "every visible tab/template carries compact-bar:\n{layout}",
-    );
-}
-
 fn resume_tab(label: &str, panes: &[&[&str]], cwd: &str) -> ResumeTab {
     resume_tab_with_columns(label, &[panes], cwd)
 }
@@ -276,7 +260,7 @@ fn session_layout_renders_terminal_template_bar_and_runtime_args() {
     }
 }
 
-fn status_bar_layouts(mode: crate::config::MuxStatusBar) -> [String; 4] {
+fn status_bar_layouts(mode: crate::config::MuxStatusBar) -> [String; 3] {
     let mut background = background_view_opts(dashboard_view());
     background.sidebar.config.status_bar = mode;
     let session = render_session_layout(
@@ -287,7 +271,7 @@ fn status_bar_layouts(mode: crate::config::MuxStatusBar) -> [String; 4] {
         BirthTabOrder::DaemonFirst,
     )
     .unwrap();
-    let mut tab = TabOptions {
+    let tab = TabOptions {
         env: Default::default(),
         title: "test".to_owned(),
         panes: crate::mux::LayoutPanes {
@@ -295,17 +279,14 @@ fn status_bar_layouts(mode: crate::config::MuxStatusBar) -> [String; 4] {
             focused_pane: 0,
         },
         focus: true,
-        dock_sidebar: true,
         after: None,
         sidebar: background.sidebar.clone(),
     };
     let docked = render_tab_layout(&tab, 30).unwrap();
-    tab.dock_sidebar = false;
     [
         session,
         render_background_view_layout(&background).unwrap(),
         docked,
-        render_tab_layout(&tab, 30).unwrap(),
     ]
 }
 
@@ -320,7 +301,7 @@ fn status_bar_off_omits_every_bar_and_keeps_all_layouts_valid() {
             layout.parse::<kdl::KdlDocument>().is_ok(),
         )
     });
-    assert_eq!(observations, [(0, true); 4], "{layouts:#?}");
+    assert_eq!(observations, [(0, true); 3], "{layouts:#?}");
 }
 
 #[test]
@@ -329,7 +310,7 @@ fn status_bar_compact_is_identical_to_on_in_every_layout() {
     assert_eq!(
         on.each_ref()
             .map(|layout| layout.matches("zellij:compact-bar").count()),
-        [4, 1, 1, 1],
+        [4, 1, 1],
         "{on:#?}",
     );
     assert_eq!(on, status_bar_layouts(crate::config::MuxStatusBar::Compact));
@@ -538,40 +519,37 @@ fn background_view_layout_renders_flat_side_by_side_panes() {
 
 #[test]
 fn tab_layout_injects_env_into_every_pane_without_renaming() {
-    for dock_sidebar in [false, true] {
-        let opts = TabOptions {
-            env: std::collections::BTreeMap::from([(
-                "RIMZ_TEST_VAR".into(),
-                "marker with spaces".into(),
-            )]),
-            title: "env".into(),
-            panes: crate::mux::LayoutPanes {
-                columns: vec![
-                    layout_column(&[&["/bin/sh", "-l"], &["codex"]], false),
-                    layout_column(&[&["bash"], &["fish"]], true),
-                ],
-                focused_pane: 0,
-            },
-            focus: false,
-            dock_sidebar,
-            after: None,
-            sidebar: sidebar_opts("rimz-bg", None, None),
-        };
-        let layout = render_tab_layout(&opts, 25).unwrap();
-        assert_eq!(layout.matches(r#"command "env""#).count(), 4, "{layout}");
-        for argv in [r#""/bin/sh" "-l""#, r#""codex""#, r#""bash""#, r#""fish""#] {
-            assert!(
-                layout.contains(&format!(
-                    r#"args "RIMZ_TEST_VAR=marker with spaces" {argv}"#
-                )),
-                "{layout}"
-            );
-        }
-        for name in ["sh", "codex", "bash", "fish"] {
-            assert!(layout.contains(&format!(r#"name="{name}""#)), "{layout}");
-        }
-        assert!(!layout.contains(r#"name="env""#), "{layout}");
+    let opts = TabOptions {
+        env: std::collections::BTreeMap::from([(
+            "RIMZ_TEST_VAR".into(),
+            "marker with spaces".into(),
+        )]),
+        title: "env".into(),
+        panes: crate::mux::LayoutPanes {
+            columns: vec![
+                layout_column(&[&["/bin/sh", "-l"], &["codex"]], false),
+                layout_column(&[&["bash"], &["fish"]], true),
+            ],
+            focused_pane: 0,
+        },
+        focus: false,
+        after: None,
+        sidebar: sidebar_opts("rimz-bg", None, None),
+    };
+    let layout = render_tab_layout(&opts, 25).unwrap();
+    assert_eq!(layout.matches(r#"command "env""#).count(), 4, "{layout}");
+    for argv in [r#""/bin/sh" "-l""#, r#""codex""#, r#""bash""#, r#""fish""#] {
+        assert!(
+            layout.contains(&format!(
+                r#"args "RIMZ_TEST_VAR=marker with spaces" {argv}"#
+            )),
+            "{layout}"
+        );
     }
+    for name in ["sh", "codex", "bash", "fish"] {
+        assert!(layout.contains(&format!(r#"name="{name}""#)), "{layout}");
+    }
+    assert!(!layout.contains(r#"name="env""#), "{layout}");
 }
 
 #[test]
@@ -588,7 +566,6 @@ fn tab_layout_derives_percent_from_an_explicit_live_width() {
             focused_pane: 0,
         },
         focus: true,
-        dock_sidebar: true,
         after: None,
         sidebar,
     };
@@ -644,7 +621,6 @@ fn tab_layout_prefers_the_callers_pane_name_over_the_argv_wrapper() {
             focused_pane: 0,
         },
         focus: true,
-        dock_sidebar: true,
         after: None,
         sidebar: sidebar_opts("rimz-bg", None, None),
     };
@@ -669,7 +645,6 @@ fn tab_layout_renders_tiled_and_stacked_columns() {
             focused_pane: 0,
         },
         focus: true,
-        dock_sidebar: true,
         after: None,
         sidebar,
     };
@@ -690,53 +665,6 @@ fn tab_layout_renders_tiled_and_stacked_columns() {
     assert!(layout.contains(r#"name="coder""#), "{layout}");
     assert!(layout.contains(r#"name="reviewer""#), "{layout}");
     assert_eq!(layout.matches("focus=true").count(), 1, "{layout}");
-}
-
-#[test]
-fn undocked_tab_layout_renders_stacked_columns() {
-    let sidebar = sidebar_opts("rimz-bg", None, None);
-    let opts = TabOptions {
-        env: Default::default(),
-        title: "review".to_owned(),
-        panes: crate::mux::LayoutPanes {
-            columns: vec![layout_column(&[&["coder"], &["reviewer"]], true)],
-            focused_pane: 0,
-        },
-        focus: true,
-        dock_sidebar: false,
-        after: None,
-        sidebar,
-    };
-
-    let layout = render_tab_layout(&opts, 30).expect("render tab layout");
-
-    assert!(!layout.contains("rimz-sidebar"), "{layout}");
-    assert!(
-        layout.contains("pane stacked=true"),
-        "undocked layout should preserve native stack:\n{layout}",
-    );
-    assert_eq!(layout.matches("focus=true").count(), 1, "{layout}");
-    assert_undocked_work_area_template(&layout, 1, 1);
-}
-
-#[test]
-fn tab_layout_can_omit_sidebar_for_gallery_columns() {
-    let sidebar = sidebar_opts("rimz-bg", None, None);
-    let opts = TabOptions {
-        env: Default::default(),
-        title: "sidebar gallery".to_owned(),
-        panes: crate::mux::LayoutPanes {
-            columns: vec![layout_column(&[&["rimz", "sidebar"]], false)],
-            focused_pane: 0,
-        },
-        focus: true,
-        dock_sidebar: false,
-        after: None,
-        sidebar,
-    };
-    let layout = render_tab_layout(&opts, 30).expect("render gallery layout");
-    assert!(!layout.contains("rimz-sidebar"), "{layout}");
-    assert_undocked_work_area_template(&layout, 1, 1);
 }
 
 #[test]
