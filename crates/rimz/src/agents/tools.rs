@@ -175,18 +175,25 @@ pub fn definition_model_kind(model: &str) -> Option<&'static str> {
                 .any(|entry| entry.name == name || entry.id == name)
         })
     };
-    exact(model)
-        .or_else(|| split_variant(model).and_then(|(base, _)| exact(base)))
-        .or_else(|| {
-            all_definitions().find(|definition| {
-                definition
-                    .spec()
-                    .launch
-                    .definitions
-                    .prefixes
-                    .iter()
-                    .any(|prefix| model.starts_with(prefix))
-            })
+    let mut candidate = model;
+    loop {
+        if let Some(definition) = exact(candidate) {
+            return Some(definition.spec().kind);
+        }
+        let Some((base, _)) = split_variant(candidate) else {
+            break;
+        };
+        candidate = base;
+    }
+    all_definitions()
+        .find(|definition| {
+            definition
+                .spec()
+                .launch
+                .definitions
+                .prefixes
+                .iter()
+                .any(|prefix| model.starts_with(prefix))
         })
         .map(|definition| definition.spec().kind)
 }
