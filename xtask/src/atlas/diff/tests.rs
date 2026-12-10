@@ -929,6 +929,7 @@ fn contract_assembly_treats_a_base_only_missing_endpoint_as_zero() {
     let facts = Facts {
         root: root.path().to_path_buf(),
         scope: PathBuf::from("."),
+        revision: None,
         mod_index: super::super::syntax::ModIndex::new(&syntax.files),
         known_modules: syntax
             .files
@@ -1014,7 +1015,7 @@ fn diff_reports_boundary_esc_not_leaf_sums() {
         "pub fn helper() {}\n",
     )
     .unwrap();
-    let facts = Facts::load(root.path(), Path::new("."), Facets::default()).unwrap();
+    let facts = Facts::load(root.path(), Path::new(".")).unwrap();
 
     let boundary = boundary_surfaces(&facts, &[PathBuf::from("src/domain")]);
     let leaf = escaping_items_for_boundary(
@@ -1248,6 +1249,7 @@ fn facts_for_sources(sources: Vec<Source>, references: References) -> Facts {
     Facts {
         root: PathBuf::from("."),
         scope: PathBuf::from("."),
+        revision: None,
         mod_index: super::super::syntax::ModIndex::new(&syntax.files),
         known_modules: syntax
             .files
@@ -1351,6 +1353,7 @@ fn contract_assembly_from_an_ancestor_skips_the_targets_own_functions() {
     let facts = Facts {
         root: root.path().to_path_buf(),
         scope: PathBuf::from("."),
+        revision: None,
         mod_index: super::super::syntax::ModIndex::new(&syntax.files),
         known_modules: syntax
             .files

@@ -19,17 +19,11 @@ pub(super) struct FileSize {
     pub(super) tests: u64,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Facets {
-    pub(super) history: bool,
-    pub(super) metrics: bool,
-    pub(super) references: bool,
-}
-
 #[derive(Debug)]
 pub(super) struct Facts {
     pub(super) root: PathBuf,
     pub(super) scope: PathBuf,
+    pub(super) revision: Option<String>,
     pub(super) sources: Vec<Source>,
     pub(super) syntax: SyntaxReport,
     pub(super) mod_index: ModIndex,
@@ -56,7 +50,7 @@ pub(super) struct Facts {
 }
 
 impl Facts {
-    pub(super) fn load(root: &Path, scope: &Path, facets: Facets) -> Result<Self> {
+    pub(super) fn load(root: &Path, scope: &Path) -> Result<Self> {
         let sources = sources::working_tree_rust_sources(root)?;
         if !sources
             .iter()
@@ -64,15 +58,10 @@ impl Facts {
         {
             bail!("no tracked Rust files under `{}`", scope.display());
         }
-        Self::from_sources(root, scope, sources, facets, None)
+        Self::from_sources(root, scope, sources, None)
     }
 
-    pub(super) fn load_at(
-        root: &Path,
-        scope: &Path,
-        reference: &str,
-        references: bool,
-    ) -> Result<Self> {
+    pub(super) fn load_at(root: &Path, scope: &Path, reference: &str) -> Result<Self> {
         let sources = sources::revision_sources(root, reference)?;
         if !sources
             .iter()
@@ -83,24 +72,14 @@ impl Facts {
                 scope.display()
             );
         }
-        Self::from_sources(
-            root,
-            scope,
-            sources,
-            Facets {
-                references,
-                ..Facets::default()
-            },
-            Some(reference),
-        )
+        Self::from_sources(root, scope, sources, Some(reference))
     }
 
     fn from_sources(
         root: &Path,
         scope: &Path,
         sources: Vec<Source>,
-        facets: Facets,
-        reference: Option<&str>,
+        revision: Option<&str>,
     ) -> Result<Self> {
         let crate_names = workspace_crate_names(root)?;
         let syntax = syntax::analyze_sources(&sources, &crate_names);
@@ -115,37 +94,10 @@ impl Facts {
         let unique_fields = unique_fields(&syntax);
         let binaries = BinaryTargets::new(&syntax.files);
         let sizes = file_sizes(&sources, &syntax);
-        let scoped_sources = sources
-            .iter()
-            .filter(|source| path_in_scope(&source.path, scope))
-            .cloned()
-            .collect::<Vec<_>>();
-        let scoped_syntax = syntax
-            .files
-            .iter()
-            .filter(|file| path_in_scope(&file.path, scope))
-            .cloned()
-            .collect::<Vec<_>>();
-        let history = facets.history.then(|| Log::read(root, scope)).transpose()?;
-        let metrics = facets
-            .metrics
-            .then(|| metrics::analyze(root, scope, &scoped_sources, &scoped_syntax))
-            .transpose()?;
-        let references = facets
-            .references
-            .then(|| {
-                if let Some(reference) = reference {
-                    index::ensure_revision(root, reference, &sources)
-                } else {
-                    index::ensure(root, &sources)
-                }
-            })
-            .transpose()?
-            .map(|path| References::load(&path, &syntax, &sources))
-            .transpose()?;
         Ok(Self {
             root: root.to_path_buf(),
             scope: scope.to_path_buf(),
+            revision: revision.map(str::to_owned),
             sources,
             syntax,
             mod_index,
@@ -156,10 +108,51 @@ impl Facts {
             binaries,
             crate_names,
             sizes,
-            history,
-            metrics,
-            references,
+            history: None,
+            metrics: None,
+            references: None,
         })
+    }
+
+    pub(super) fn attach_history(&mut self) -> Result<()> {
+        self.history = Some(Log::read(&self.root, &self.scope)?);
+        Ok(())
+    }
+
+    pub(super) fn attach_metrics(&mut self) -> Result<()> {
+        let scoped_sources = self.sources_in(&self.scope);
+        let scoped_syntax = self
+            .syntax
+            .files
+            .iter()
+            .filter(|file| path_in_scope(&file.path, &self.scope))
+            .cloned()
+            .collect::<Vec<_>>();
+        self.metrics = Some(metrics::analyze(
+            &self.root,
+            &self.scope,
+            &scoped_sources,
+            &scoped_syntax,
+        )?);
+        Ok(())
+    }
+
+    pub(super) fn attach_snapshot_metrics(&mut self, paths: &[PathBuf]) -> Result<()> {
+        self.metrics = Some(metrics::analyze_snapshot(
+            &self.sources,
+            &self.syntax.files,
+            paths,
+        )?);
+        Ok(())
+    }
+
+    pub(super) fn attach_references(&mut self) -> Result<()> {
+        let path = match self.revision.as_deref() {
+            Some(revision) => index::ensure_revision(&self.root, revision, &self.sources)?,
+            None => index::ensure(&self.root, &self.sources)?,
+        };
+        self.references = Some(References::load(&path, &self.syntax, &self.sources)?);
+        Ok(())
     }
 
     pub(super) fn sources_in(&self, scope: &Path) -> Vec<Source> {

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use scip::types::Index;
 
-use super::super::super::facts::{Facets, Facts};
+use super::super::super::facts::Facts;
 use super::super::super::references::References;
 use super::super::testkit::{commit, crate_with_files, occurrence, run, selector};
 use super::*;
@@ -21,7 +21,7 @@ fn testkit_fixture() -> (tempfile::TempDir, Facts) {
         ),
         ("src/app/demo.rs", "fn demo() { crate::render::cap(); }\n"),
     ]);
-    let mut facts = Facts::load(root.path(), Path::new("."), Facets::default()).unwrap();
+    let mut facts = Facts::load(root.path(), Path::new(".")).unwrap();
     let cap = "rust-analyzer cargo probe 0.0.0 cap().";
     let render = "rust-analyzer cargo probe 0.0.0 render().";
     let index = Index {
@@ -120,7 +120,7 @@ fn surface_measures_outside_reach_and_the_unreferenced_rest() {
             "introduce fixture",
         ],
     );
-    let mut facts = Facts::load(root.path(), Path::new("."), Facets::default()).unwrap();
+    let mut facts = Facts::load(root.path(), Path::new(".")).unwrap();
     let open = "rust-analyzer cargo probe 0.0.0 open().";
     let dead = "rust-analyzer cargo probe 0.0.0 dead().";
     let helper = "rust-analyzer cargo probe 0.0.0 inner/helper().";
@@ -343,7 +343,7 @@ fn alias_declaration_reach_floors_rhs_types_beyond_alias_readers() {
                 "fn run() -> super::app::Result<()> { Ok(()) }\n",
             ),
         ]);
-        let mut facts = Facts::load(root.path(), Path::new("."), Facets::default()).unwrap();
+        let mut facts = Facts::load(root.path(), Path::new(".")).unwrap();
         let error = "rust-analyzer cargo probe 0.0.0 AppErr#";
         let alias = "rust-analyzer cargo probe 0.0.0 Result#";
         let index = Index {
@@ -452,7 +452,7 @@ fn cross_target_readers_keep_visibility_for_every_site_class() {
     files.extend(sites.iter().map(|(_, path, text, _)| (*path, *text)));
     let root = crate_with_files(&files);
     fs::write(root.path().join("src/cli.rs"), "fn run() { probe::render::bin(); }\n#[cfg(test)]\nmod tests;\n#[cfg(feature = \"testkit\")]\nmod demo;\n").unwrap();
-    let mut facts = Facts::load(root.path(), Path::new("."), Facets::default()).unwrap();
+    let mut facts = Facts::load(root.path(), Path::new(".")).unwrap();
     let mut definitions = Vec::new();
     let mut documents = Vec::new();
     for (line, (name, path, _, site_line)) in sites.iter().enumerate() {
@@ -510,7 +510,7 @@ fn surface_measures_reexports_at_their_definitions_and_pins_tests_past_the_narro
     ]);
     run(root.path(), &["init", "--quiet"]);
     run(root.path(), &["add", "-A"]);
-    let mut facts = Facts::load(root.path(), Path::new("."), Facets::default()).unwrap();
+    let mut facts = Facts::load(root.path(), Path::new(".")).unwrap();
     let row = "rust-analyzer cargo probe 0.0.0 store/row/Row#";
     let hidden = "rust-analyzer cargo probe 0.0.0 store/row/Hidden#";
     let index = Index {
