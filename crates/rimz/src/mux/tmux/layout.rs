@@ -4,17 +4,19 @@ use serde::Deserialize;
 
 use crate::mux::SplitDirection;
 
+pub(super) type TiledGeometry = (u64, Vec<(String, u64, u64)>);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Layout {
-    pub(super) root: Cell,
+    root: Cell,
     floating: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Cell {
-    pub(super) width: u64,
+struct Cell {
+    width: u64,
     height: u64,
-    pub(super) x: i64,
+    x: i64,
     y: i64,
     content: Content,
 }
@@ -86,7 +88,22 @@ impl Layout {
         (reader.pos == reader.input.len()).then_some(Self { root, floating })
     }
 
-    pub(super) fn leaves(&self) -> Vec<&Cell> {
+    pub(super) fn tiled_geometry(&self) -> Option<TiledGeometry> {
+        let panes = self
+            .leaves()
+            .into_iter()
+            .map(|cell| {
+                Some((
+                    cell.pane_id()?.to_owned(),
+                    u64::try_from(cell.x).ok()?,
+                    cell.width,
+                ))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some((self.root.width, panes))
+    }
+
+    fn leaves(&self) -> Vec<&Cell> {
         let mut leaves = Vec::new();
         self.root.leaves(&mut leaves);
         leaves.retain(|cell| {
@@ -195,7 +212,7 @@ impl Layout {
 }
 
 impl Cell {
-    pub(super) fn pane_id(&self) -> Option<&str> {
+    fn pane_id(&self) -> Option<&str> {
         match &self.content {
             Content::Pane(id) => Some(id),
             Content::Columns(_) | Content::Rows(_) => None,
@@ -284,37 +301,35 @@ impl Cell {
         if self.width < 3 {
             return Err(Refusal::Width);
         }
-        let extent = match direction {
-            SplitDirection::Left | SplitDirection::Right => self.width,
-            SplitDirection::Down => self.height,
-        };
-        let minimum = match direction {
-            SplitDirection::Left | SplitDirection::Right => Refusal::Width,
-            SplitDirection::Down => Refusal::Height,
-        };
-        let new = extent.checked_sub(1).ok_or(minimum)? / 2;
-        if new == 0 {
-            return Err(minimum);
-        }
-        let keep = extent - 1 - new;
-        if direction == SplitDirection::Down {
-            let expanded = Self::open_or_tallest(rows, open).ok_or(Refusal::Members)?;
-            let collapsed = rows
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| *index != expanded)
-                .map(|(_, cell)| cell.height)
-                .max()
-                .unwrap_or(0);
-            if rows[expanded]
-                .height
-                .checked_sub(extent - keep)
-                .is_none_or(|height| height <= collapsed)
-            {
-                return Err(Refusal::Height);
+        match direction {
+            SplitDirection::Left | SplitDirection::Right => {
+                let new = (self.width - 1) / 2;
+                Ok((self.width - 1 - new, new))
+            }
+            SplitDirection::Down => {
+                let new = self.height.checked_sub(1).ok_or(Refusal::Height)? / 2;
+                if new == 0 {
+                    return Err(Refusal::Height);
+                }
+                let keep = self.height - 1 - new;
+                let expanded = Self::open_or_tallest(rows, open).ok_or(Refusal::Members)?;
+                let collapsed = rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| *index != expanded)
+                    .map(|(_, cell)| cell.height)
+                    .max()
+                    .unwrap_or(0);
+                if rows[expanded]
+                    .height
+                    .checked_sub(self.height - keep)
+                    .is_none_or(|height| height <= collapsed)
+                {
+                    return Err(Refusal::Height);
+                }
+                Ok((keep, new))
             }
         }
-        Ok((keep, new))
     }
 
     fn split_run(

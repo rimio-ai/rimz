@@ -305,19 +305,12 @@ fn parse_layout_change(line: &str) -> Option<ControlLine> {
 }
 
 fn layout_geometry(layout: &str) -> Option<LayoutGeometry> {
-    let layout = super::layout::Layout::parse(layout)?;
-    let panes = layout
-        .leaves()
+    let (window_width, panes) = super::layout::Layout::parse(layout)?.tiled_geometry()?;
+    let panes = panes
         .into_iter()
-        .map(|cell| {
-            Some(TmuxLayoutPane {
-                id: cell.pane_id()?.to_owned(),
-                x: u64::try_from(cell.x).ok()?,
-                width: cell.width,
-            })
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some((layout.root.width, panes))
+        .map(|(id, x, width)| TmuxLayoutPane { id, x, width })
+        .collect();
+    Some((window_width, panes))
 }
 
 #[cfg(test)]
