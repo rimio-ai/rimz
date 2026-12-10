@@ -11,15 +11,15 @@ Write for the reader of the tree you are in. A page that serves two of these ser
 | `guide/` | A developer who found RimZ an hour ago and will not read source to fill a gap. | The daily path, taught front to back, every feature carrying its why. |
 | `interface/` | The same reader, at the screen. | Every drawing exactly as it renders. |
 | `reference/` | Someone already running RimZ who needs one flag, field, or exit code. | Complete facts in a fixed order. Nothing taught. |
-| `internals/` | Someone who reads the code. | The invariants, traps, and reasons the code cannot carry, anchored by path and symbol. |
-| `externals/` | The same reader, at an upstream surface. | Protocol facts pinned to an upstream source URL. |
+| `internals/` | Someone who reads the code. | What code and tests cannot carry: design rationale, accepted gaps, and cross-module rules, anchored by path and symbol ([Where knowledge lives](../AGENTS.md#where-knowledge-lives)). |
+| `externals/` | The same reader, at an upstream surface. | Protocol facts pinned to an upstream version and source. |
 | `contributing/` | Someone about to change RimZ. | The workflow, the gates, and what a change must keep true. |
 
 ## One home per fact
 
 Each fact has one owning page. Every other page links to it with a half-line of orientation. When a section accumulates detail another page owns, move the detail and retarget every inbound link.
 
-Every `AGENTS.md` is in its reader's window on every turn, so each holds only what all work under its directory needs, and the root [AGENTS.md](../AGENTS.md) only what work of every kind needs. A trap tied to one function or type goes in that item's doc comment. A rule for one tree goes in that tree's `AGENTS.md`. A rule for one kind of change goes in the contributing page that owns that kind, and the `AGENTS.md` of the tree where such a change is made routes to it.
+Every `AGENTS.md` is in its reader's window on every turn, so each holds only what all work under its directory needs, and the root [AGENTS.md](../AGENTS.md) only what work of every kind needs. A trap tied to one function or type goes in a test, not an `AGENTS.md` or a doc comment ([Where knowledge lives](../AGENTS.md#where-knowledge-lives)). A rule for one tree goes in that tree's `AGENTS.md`. A rule for one kind of change goes in the contributing page that owns that kind, and the `AGENTS.md` of the tree where such a change is made routes to it.
 
 ## Mechanics
 

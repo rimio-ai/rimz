@@ -1,6 +1,6 @@
 # RimZ internals
 
-These pages document how RimZ works, one subsystem at a time, for contributors who read the code. Each page points into `crates/rimz/src/` by path and symbol, and each module's `//!` header stays the authority for its own file. To use RimZ rather than change it, start at the [user documentation](../README.md). To write or change one of these pages, follow the [documentation contract](../AGENTS.md).
+These pages hold what RimZ's code and tests cannot carry, one subsystem at a time, for contributors who read the code: design rationale, accepted gaps, and cross-module rules, anchored into `crates/rimz/src/` by path and symbol. To use RimZ rather than change it, start at the [user documentation](../README.md). To write or change one of these pages, follow the [documentation contract](../AGENTS.md).
 
 Read the shape before a subsystem. [DESIGN.md](../../DESIGN.md) states the attention problem, the design pillars, and the invariants, and [ARCHITECTURE.md](../../ARCHITECTURE.md) gives the runtime shape and the on-disk state. The tables below find a page by topic. Each row names the page's subject and the topics a contributor most often opens it for, and the page's own headings list the rest. When you start from a file instead of a topic, [from source code to its page](#from-source-code-to-its-page) names the page that documents it.
 
@@ -80,7 +80,7 @@ These pages cut across every subsystem above: where the evidence lands when some
 
 ## From source code to its page
 
-Thirteen trees under `crates/rimz/src/` carry their own `AGENTS.md` contract, which states the tree's boundaries and rules. The table links each contract from the tree's name. A top-level module without a row has no page of its own: its `//!` header is its documentation, the pages that use it cite it by path, and the root [AGENTS.md code map](../../AGENTS.md#code-map) places it.
+Thirteen trees under `crates/rimz/src/` carry their own `AGENTS.md` contract, which states the tree's boundaries and rules. The table links each contract from the tree's name. A top-level module without a row has no page of its own: read its source directly; the pages that use it cite it by path, and the root [AGENTS.md code map](../../AGENTS.md#code-map) places it.
 
 | Source | Page |
 | --- | --- |
