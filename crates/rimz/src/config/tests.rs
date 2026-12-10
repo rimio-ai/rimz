@@ -467,11 +467,11 @@ fn load_lenient_no_fragments(path: &Path) -> MachineConfig {
 }
 
 fn expire_load_memo() {
-    if let Ok(mut memo) = LOAD_MEMO.get_or_init(|| Mutex::new(None)).lock()
-        && let Some(memo) = memo.as_mut()
-    {
-        memo.last_verified =
-            Instant::now() - CONFIG_STAMP_TTL - std::time::Duration::from_millis(1);
+    if let Ok(mut memo) = LOAD_MEMO.lock() {
+        let expired = Instant::now() - CONFIG_STAMP_TTL - std::time::Duration::from_millis(1);
+        for entry in memo.values_mut() {
+            entry.last_verified = expired;
+        }
     }
 }
 
@@ -1077,11 +1077,13 @@ fn narrow_file_memo_reuses_parses_and_revalidates_stamps() {
     let dir = tempdir().unwrap();
     let path = write(&dir, "[sidebar]\nfocus_key = 'Alt+x'\n");
     set_modified_time(&path, SystemTime::now() - Duration::from_secs(1));
-    let memo = Mutex::new(None);
-    let read = |path: &Path| read_file_lenient(path, &memo, parse);
+    let memo = Mutex::new(HashMap::new());
+    let read = |path: &Path| read_file_lenient(path.to_path_buf(), path, &memo, parse);
     let expire = || {
-        memo.lock().unwrap().as_mut().unwrap().last_verified =
-            Instant::now() - CONFIG_STAMP_TTL - Duration::from_millis(1);
+        let expired = Instant::now() - CONFIG_STAMP_TTL - Duration::from_millis(1);
+        for entry in memo.lock().unwrap().values_mut() {
+            entry.last_verified = expired;
+        }
     };
 
     assert_eq!(read(&path).sidebar.focus_key, "Alt+x");
@@ -1111,15 +1113,17 @@ fn narrow_file_memo_keeps_last_quiet_value_during_rewrite() {
     let dir = tempdir().unwrap();
     let path = write(&dir, "[sidebar]\nfocus_key = 'Alt+x'\n");
     set_modified_time(&path, SystemTime::now() - Duration::from_secs(1));
-    let memo = Mutex::new(None);
-    let read = || read_file_lenient(&path, &memo, parse_core_text_collecting);
+    let memo = Mutex::new(HashMap::new());
+    let read = || read_file_lenient(path.clone(), &path, &memo, parse_core_text_collecting);
     let expire = || {
-        memo.lock().unwrap().as_mut().unwrap().last_verified =
-            Instant::now() - CONFIG_STAMP_TTL - Duration::from_millis(1);
+        let expired = Instant::now() - CONFIG_STAMP_TTL - Duration::from_millis(1);
+        for entry in memo.lock().unwrap().values_mut() {
+            entry.last_verified = expired;
+        }
     };
     assert_eq!(read().sidebar.focus_key, "Alt+x");
     assert!(
-        memo.lock().unwrap().is_some(),
+        !memo.lock().unwrap().is_empty(),
         "a quiet read must populate the memo"
     );
 
@@ -1130,7 +1134,7 @@ fn narrow_file_memo_keeps_last_quiet_value_during_rewrite() {
     std::fs::write(&other, "[sidebar]\nfocus_key = 'Alt+z'\n").unwrap();
     set_modified_time(&other, SystemTime::now() + Duration::from_secs(1));
     assert_eq!(
-        read_file_lenient(&other, &memo, parse_core_text_collecting)
+        read_file_lenient(other.clone(), &other, &memo, parse_core_text_collecting)
             .sidebar
             .focus_key,
         "Alt+z"
@@ -4332,4 +4336,64 @@ fn load_settings_lenient_reads_core_and_theme_without_definitions() {
     assert_eq!(loaded.timezone.as_deref(), Some("UTC"));
     assert_eq!(loaded.theme.mode, ThemeMode::Truecolor);
     assert!(loaded.agents.profiles.0.is_empty());
+}
+
+#[test]
+fn load_memo_isolates_frames_with_differing_skill_homes_and_paths() {
+    let dir = tempdir().expect("tempdir");
+    let agents_home = dir.path().join("agents-home");
+    std::fs::create_dir_all(agents_home.join("agents")).unwrap();
+    std::fs::write(
+        agents_home.join("agents/scout.md"),
+        "---\ndescription: Scout\nharness: claude\nskills:\n  - review\n---\nReview code.\n",
+    )
+    .unwrap();
+
+    let claude_a = dir.path().join("claude-a");
+    let claude_b = dir.path().join("claude-b");
+    std::fs::create_dir_all(claude_a.join("skills/review")).unwrap();
+    std::fs::write(
+        claude_a.join("skills/review/SKILL.md"),
+        "---\nname: review\ndescription: Review skill\n---\nInstructions.\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(claude_b.join("skills/review")).unwrap();
+
+    let dir_a = tempdir().expect("config a");
+    let dir_b = tempdir().expect("config b");
+    let config_a = write(&dir_a, "[sidebar]\nfocus_key = \"Alt+a\"\n");
+    let config_b = write(&dir_b, "[sidebar]\nfocus_key = \"Alt+b\"\n");
+
+    let env_a = BTreeMap::from([(
+        "CLAUDE_CONFIG_DIR".to_owned(),
+        claude_a.display().to_string(),
+    )]);
+    let env_b = BTreeMap::from([(
+        "CLAUDE_CONFIG_DIR".to_owned(),
+        claude_b.display().to_string(),
+    )]);
+
+    let loaded_a = crate::utils::env::with_frame(env_a.clone(), dir.path().to_path_buf(), || {
+        MachineConfig::load_with_memo(&config_a, &agents_home)
+    });
+    assert!(
+        loaded_a.agents.profiles.0.contains_key("scout"),
+        "frame A has the review skill: {:?}",
+        loaded_a.notices.definition_errors
+    );
+    assert_eq!(loaded_a.sidebar.focus_key, "Alt+a");
+
+    let loaded_b = crate::utils::env::with_frame(env_b, dir.path().to_path_buf(), || {
+        MachineConfig::load_with_memo(&config_a, &agents_home)
+    });
+    assert!(
+        !loaded_b.agents.profiles.0.contains_key("scout"),
+        "frame B lacks the review skill and must not reuse frame A's memo"
+    );
+    assert!(loaded_b.notices.failed_definitions.contains_key("scout"));
+
+    let loaded_other_path = crate::utils::env::with_frame(env_a, dir.path().to_path_buf(), || {
+        MachineConfig::load_with_memo(&config_b, &agents_home)
+    });
+    assert_eq!(loaded_other_path.sidebar.focus_key, "Alt+b");
 }

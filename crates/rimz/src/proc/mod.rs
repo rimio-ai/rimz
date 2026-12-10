@@ -241,9 +241,8 @@ pub(crate) use macos::{
     cmdline, environ, exe_path, io_bytes, process_start, real_uid, stat_metrics,
 };
 
-fn git_binary() -> &'static Path {
-    static GIT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    GIT.get_or_init(|| crate::utils::env::which("git").unwrap_or_else(|_| "git".into()))
+fn git_binary() -> PathBuf {
+    crate::utils::env::which_cached("git")
 }
 
 /// `git -C <worktree>` with the binary resolved once, so repeated hot-path

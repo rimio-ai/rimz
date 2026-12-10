@@ -491,6 +491,11 @@ pub struct ZellijBackend {
     ambient_session: Option<String>,
 }
 
+fn zellij_binary() -> String {
+    let program = env::var("RIMZ_ZELLIJ_BIN").unwrap_or_else(|_| "zellij".to_owned());
+    env::which_cached(&program).to_string_lossy().into_owned()
+}
+
 impl ZellijBackend {
     fn health_probe_timeout(&self) -> Duration {
         #[cfg(test)]
@@ -566,21 +571,9 @@ impl ZellijBackend {
             .program
             .as_ref()
             .map(|path| path.to_string_lossy().into_owned())
-            .or_else(|| env::var("RIMZ_ZELLIJ_BIN").ok())
-            .unwrap_or_else(|| "zellij".to_owned());
+            .unwrap_or_else(zellij_binary);
         #[cfg(not(test))]
-        let program = {
-            static ZELLIJ: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-            ZELLIJ
-                .get_or_init(|| {
-                    let program =
-                        env::var("RIMZ_ZELLIJ_BIN").unwrap_or_else(|_| "zellij".to_owned());
-                    env::which(&program)
-                        .map(|path| path.to_string_lossy().into_owned())
-                        .unwrap_or(program)
-                })
-                .as_str()
-        };
+        let program = zellij_binary();
         let mut spec = CommandSpec::new(program)
             .restore_user_tmpdir(
                 env::var(crate::child_process::USER_TMPDIR_ENV)

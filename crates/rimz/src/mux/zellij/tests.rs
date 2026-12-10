@@ -7246,3 +7246,46 @@ fn confirm_resume_tab_shapes_confirms_namesakes_all_or_nothing() {
         "1 of 2 tabs of that name opened whole"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn zellij_cmd_resolves_per_frame_path_and_override() {
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir_a = temp.path().join("bin-a");
+    let dir_b = temp.path().join("bin-b");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+    let zellij_a = dir_a.join("zellij");
+    let zellij_b = dir_b.join("zellij");
+    let custom = dir_b.join("custom-zellij");
+    for bin in [&zellij_a, &zellij_b, &custom] {
+        std::fs::write(bin, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let first = crate::utils::env::with_frame(
+        BTreeMap::from([("PATH".to_owned(), dir_a.display().to_string())]),
+        temp.path().to_path_buf(),
+        || ZellijBackend::default().cmd().program,
+    );
+    let second = crate::utils::env::with_frame(
+        BTreeMap::from([("PATH".to_owned(), dir_b.display().to_string())]),
+        temp.path().to_path_buf(),
+        || ZellijBackend::default().cmd().program,
+    );
+    let third = crate::utils::env::with_frame(
+        BTreeMap::from([
+            ("PATH".to_owned(), dir_b.display().to_string()),
+            ("RIMZ_ZELLIJ_BIN".to_owned(), "custom-zellij".to_owned()),
+        ]),
+        temp.path().to_path_buf(),
+        || ZellijBackend::default().cmd().program,
+    );
+
+    assert_eq!(PathBuf::from(first), zellij_a);
+    assert_eq!(PathBuf::from(second), zellij_b);
+    assert_eq!(PathBuf::from(third), custom);
+}

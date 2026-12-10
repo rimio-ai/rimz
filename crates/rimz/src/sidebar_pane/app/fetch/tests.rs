@@ -5019,8 +5019,15 @@ fn fetch_fixture_refuses_producer_mux_subprocesses() {
         .map(String::as_str)
         .or_else(|| payload.downcast_ref::<&str>().copied())
         .unwrap_or("<non-string panic>");
-    assert!(
-        message.starts_with("a unit test must not ask a multiplexer: zellij"),
+    let program = message
+        .strip_prefix(crate::mux::FORBIDDEN_MUX_COMMAND_PREFIX)
+        .and_then(|rest| rest.strip_prefix(": "))
+        .and_then(|command| command.split_whitespace().next())
+        .map(std::path::Path::new)
+        .and_then(std::path::Path::file_name);
+    assert_eq!(
+        program,
+        Some(std::ffi::OsStr::new("zellij")),
         "unexpected panic message: {message}"
     );
 }

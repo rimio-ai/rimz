@@ -21,10 +21,11 @@
 //! config inspection and reports precise errors. Room judgment checks [`broken_machine_files`] and
 //! records warnings; commands that consume a broken launch setting still refuse it.
 
-use std::collections::{BTreeMap, BTreeSet, hash_map::DefaultHasher};
+use std::collections::{BTreeMap, BTreeSet, HashMap, hash_map::DefaultHasher};
+use std::ffi::OsString;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -295,30 +296,83 @@ const STABLE_READ_ATTEMPTS: u8 = 3;
 // ponytail: mtime quiescence; require atomic writes if config gains a RimZ writer.
 const STABLE_READ_QUIET: Duration = Duration::from_millis(50);
 
-static LOAD_MEMO: OnceLock<Mutex<Option<LoadMemo>>> = OnceLock::new();
-// Each narrow memo retains only the most recently requested path.
-static CORE_MEMO: OnceLock<Mutex<Option<FileMemo<CoreConfig>>>> = OnceLock::new();
-static LOOP_MEMO: OnceLock<Mutex<Option<FileMemo<LoopConfig>>>> = OnceLock::new();
+type FileMemoCache<K, T> = Mutex<HashMap<K, FileMemo<T>>>;
+
+static LOAD_MEMO: LazyLock<Mutex<HashMap<LoadMemoKey, LoadMemo>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static CORE_MEMO: LazyLock<FileMemoCache<(PathBuf, PathBuf), CoreConfig>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static LOOP_MEMO: LazyLock<FileMemoCache<(PathBuf, Option<OsString>), LoopConfig>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Drop the memos that hold `config.toml`, the core memo and the full machine load, so a read
 /// after this process's own write of it sees the write within their TTL too.
 pub(crate) fn forget_core_memos() {
-    if let Ok(mut memo) = CORE_MEMO.get_or_init(|| Mutex::new(None)).lock() {
-        *memo = None;
+    if let Ok(mut memo) = CORE_MEMO.lock() {
+        memo.clear();
     }
-    if let Ok(mut memo) = LOAD_MEMO.get_or_init(|| Mutex::new(None)).lock() {
-        *memo = None;
+    if let Ok(mut memo) = LOAD_MEMO.lock() {
+        memo.clear();
     }
 }
 
 /// Drop the memos that hold `loop.toml`, the loop memo and the full machine load, so a read
 /// after this process's own write of it sees the write within their TTL too.
 pub(crate) fn forget_loop_memos() {
-    if let Ok(mut memo) = LOOP_MEMO.get_or_init(|| Mutex::new(None)).lock() {
-        *memo = None;
+    if let Ok(mut memo) = LOOP_MEMO.lock() {
+        memo.clear();
     }
-    if let Ok(mut memo) = LOAD_MEMO.get_or_init(|| Mutex::new(None)).lock() {
-        *memo = None;
+    if let Ok(mut memo) = LOAD_MEMO.lock() {
+        memo.clear();
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct LoadMemoKey {
+    config_path: PathBuf,
+    agents_home: PathBuf,
+    rimz_home: PathBuf,
+    home: Option<OsString>,
+    tmpdir: Option<OsString>,
+    xdg_roots: [Option<OsString>; 4],
+    in_mount_view: bool,
+    provider_skill_homes: Vec<(String, Option<PathBuf>)>,
+}
+
+impl LoadMemoKey {
+    fn current(
+        config_path: &Path,
+        agents_home: &Path,
+        env: &BTreeMap<String, String>,
+        in_mount_view: bool,
+    ) -> Self {
+        let provider_skill_homes = if in_mount_view {
+            Vec::new()
+        } else {
+            crate::agents::all_definitions()
+                .map(|definition| {
+                    let path = definition
+                        .skills_home(env)
+                        .map(|home| crate::utils::env::absolute_path(&home).unwrap_or(home));
+                    (definition.spec().kind.to_owned(), path)
+                })
+                .collect()
+        };
+        Self {
+            config_path: config_path.to_path_buf(),
+            agents_home: agents_home.to_path_buf(),
+            rimz_home: paths::rimz_home(),
+            home: crate::utils::env::var_os("HOME"),
+            tmpdir: crate::utils::env::var_os("TMPDIR"),
+            xdg_roots: [
+                crate::utils::env::var_os("XDG_CONFIG_HOME"),
+                crate::utils::env::var_os("XDG_STATE_HOME"),
+                crate::utils::env::var_os("XDG_DATA_HOME"),
+                crate::utils::env::var_os("XDG_CACHE_HOME"),
+            ],
+            in_mount_view,
+            provider_skill_homes,
+        }
     }
 }
 
@@ -1232,15 +1286,34 @@ impl MachineConfig {
 
     #[cfg(test)]
     fn load_with_memo(config_path: &Path, agents_home: &Path) -> Self {
-        Self::load_lenient_with_memo(config_path, agents_home)
-            .as_ref()
-            .clone()
+        let env = crate::agents::ambient_env();
+        Self::load_lenient_with_memo_in_view(
+            config_path,
+            agents_home,
+            Isolation::in_mount_view(&env),
+        )
+        .as_ref()
+        .clone()
     }
 
     fn load_lenient_with_memo(config_path: &Path, agents_home: &Path) -> Arc<Self> {
+        Self::load_lenient_with_memo_in_view(
+            config_path,
+            agents_home,
+            Isolation::process_in_mount_view(),
+        )
+    }
+
+    fn load_lenient_with_memo_in_view(
+        config_path: &Path,
+        agents_home: &Path,
+        in_mount_view: bool,
+    ) -> Arc<Self> {
+        let env = crate::agents::ambient_env();
+        let key = LoadMemoKey::current(config_path, agents_home, &env, in_mount_view);
         let now = Instant::now();
-        if let Ok(memo) = LOAD_MEMO.get_or_init(|| Mutex::new(None)).lock()
-            && let Some(cached) = memo.as_ref()
+        if let Ok(memo) = LOAD_MEMO.lock()
+            && let Some(cached) = memo.get(&key)
             && now.duration_since(cached.last_verified) <= CONFIG_STAMP_TTL
         {
             return cached.config.clone();
@@ -1248,16 +1321,14 @@ impl MachineConfig {
 
         let stamp = ConfigStamp::from_inputs(config_path, agents_home);
 
-        if let Ok(mut memo) = LOAD_MEMO.get_or_init(|| Mutex::new(None)).lock()
-            && let Some(cached) = memo.as_mut()
+        if let Ok(mut memo) = LOAD_MEMO.lock()
+            && let Some(cached) = memo.get_mut(&key)
             && cached.stamp == stamp
         {
             cached.last_verified = now;
             return cached.config.clone();
         }
 
-        let env = crate::agents::ambient_env();
-        let in_mount_view = Isolation::process_in_mount_view();
         let read = || {
             Arc::new(Self::load_lenient_from_in_view(
                 config_path,
@@ -1277,18 +1348,21 @@ impl MachineConfig {
             ConfigStamp::modified_within,
             read,
         ) {
-            if let Ok(mut memo) = LOAD_MEMO.get_or_init(|| Mutex::new(None)).lock() {
-                *memo = Some(LoadMemo {
-                    stamp,
-                    config: config.clone(),
-                    last_verified: now,
-                });
+            if let Ok(mut memo) = LOAD_MEMO.lock() {
+                memo.insert(
+                    key,
+                    LoadMemo {
+                        stamp,
+                        config: config.clone(),
+                        last_verified: now,
+                    },
+                );
             }
             return config;
         }
 
-        if let Ok(memo) = LOAD_MEMO.get_or_init(|| Mutex::new(None)).lock()
-            && let Some(cached) = memo.as_ref()
+        if let Ok(memo) = LOAD_MEMO.lock()
+            && let Some(cached) = memo.get(&key)
         {
             return cached.config.clone();
         }
@@ -1296,16 +1370,18 @@ impl MachineConfig {
     }
 
     pub(crate) fn load_stamp_generation() -> u64 {
-        let _ = Self::load_lenient();
-        if let Ok(memo) = LOAD_MEMO.get_or_init(|| Mutex::new(None)).lock()
-            && let Some(cached) = memo.as_ref()
+        let config_path = Self::config_path();
+        let agents_home = paths::agents_home();
+        let _ = Self::load_lenient_with_memo(&config_path, &agents_home);
+        let env = crate::agents::ambient_env();
+        let in_mount_view = Isolation::process_in_mount_view();
+        let key = LoadMemoKey::current(&config_path, &agents_home, &env, in_mount_view);
+        if let Ok(memo) = LOAD_MEMO.lock()
+            && let Some(cached) = memo.get(&key)
         {
             return hash_config_stamp(&cached.stamp);
         }
-        hash_config_stamp(&ConfigStamp::from_inputs(
-            &Self::config_path(),
-            &paths::agents_home(),
-        ))
+        hash_config_stamp(&ConfigStamp::from_inputs(&config_path, &agents_home))
     }
 }
 
@@ -1669,14 +1745,15 @@ fn recover_parsed<T: Default>(
     recover(load_optional(path, parse), notices).unwrap_or_default()
 }
 
-fn read_file_lenient<T: Default>(
+fn read_file_lenient<K: Eq + Hash, T: Default>(
+    key: K,
     path: &Path,
-    memo: &Mutex<Option<FileMemo<T>>>,
+    memo: &Mutex<HashMap<K, FileMemo<T>>>,
     parse: fn(&Path, &str) -> Result<Parsed<T>>,
 ) -> Arc<T> {
     let now = Instant::now();
     if let Ok(memo) = memo.lock()
-        && let Some(cached) = memo.as_ref()
+        && let Some(cached) = memo.get(&key)
         && cached.stamp.path == path
         && now.duration_since(cached.last_verified) <= CONFIG_STAMP_TTL
     {
@@ -1685,7 +1762,7 @@ fn read_file_lenient<T: Default>(
 
     let stamp = StampedPath::of(path);
     if let Ok(mut memo) = memo.lock()
-        && let Some(cached) = memo.as_mut()
+        && let Some(cached) = memo.get_mut(&key)
         && cached.stamp == stamp
     {
         cached.last_verified = now;
@@ -1705,17 +1782,20 @@ fn read_file_lenient<T: Default>(
         read,
     ) {
         if let Ok(mut memo) = memo.lock() {
-            *memo = Some(FileMemo {
-                stamp,
-                value: value.clone(),
-                last_verified: now,
-            });
+            memo.insert(
+                key,
+                FileMemo {
+                    stamp,
+                    value: value.clone(),
+                    last_verified: now,
+                },
+            );
         }
         return value;
     }
 
     if let Ok(memo) = memo.lock()
-        && let Some(cached) = memo.as_ref()
+        && let Some(cached) = memo.get(&key)
         && cached.stamp.path == path
     {
         return cached.value.clone();
@@ -1726,8 +1806,9 @@ fn read_file_lenient<T: Default>(
 /// The core file alone, shared under the full lenient load's TTL and quiet-stamp guard.
 fn read_core_lenient(path: &Path) -> Arc<CoreConfig> {
     read_file_lenient(
+        (path.to_path_buf(), paths::rimz_home()),
         path,
-        CORE_MEMO.get_or_init(|| Mutex::new(None)),
+        &CORE_MEMO,
         parse_core_text_collecting,
     )
 }

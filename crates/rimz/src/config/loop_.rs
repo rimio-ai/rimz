@@ -39,8 +39,9 @@ impl LoopConfig {
 
     fn load_lenient_from(path: &Path) -> Self {
         super::read_file_lenient(
+            (path.to_path_buf(), crate::utils::env::var_os("HOME")),
             path,
-            super::LOOP_MEMO.get_or_init(|| std::sync::Mutex::new(None)),
+            &super::LOOP_MEMO,
             super::parse_loop_text_collecting,
         )
         .as_ref()

@@ -3,9 +3,10 @@
 //! Configuration probes use an exact-stamp memo. The host compares against its last successful
 //! publication in memory; retained and passive folds share the same input-intersection filter.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::Hash;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::UNIX_EPOCH;
 
 use jiff::Timestamp;
@@ -229,19 +230,33 @@ struct MemoizedProjection {
     projection: WiredAgentProjection,
 }
 
-static WIRING_MEMO: Mutex<Option<MemoizedProjection>> = Mutex::new(None);
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct WiringMemoKey {
+    kinds: Vec<&'static str>,
+    login_env: BTreeMap<String, String>,
+}
+
+static WIRING_MEMO: LazyLock<Mutex<HashMap<WiringMemoKey, MemoizedProjection>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Probe the current wiring projection. Unchanged provider inputs pay only
 /// metadata checks; a raced edit keeps the last stable projection and retries
 /// on the next call.
 pub(super) fn probe_current() -> WiredAgentProjection {
     let login_env = crate::agents::ambient_env();
-    let mut paths = crate::agents::all_definitions()
-        .flat_map(|adapter| adapter.wiring_input_paths(&login_env))
-        .collect::<Vec<_>>();
+    let mut kinds = Vec::new();
+    let mut paths = Vec::new();
+    for adapter in crate::agents::all_definitions() {
+        kinds.push(adapter.spec().kind);
+        paths.extend(adapter.wiring_input_paths(&login_env));
+    }
     paths.sort();
     paths.dedup();
-    probe_with(&WIRING_MEMO, &paths, || probe_adapters(&login_env))
+    let key = WiringMemoKey {
+        kinds,
+        login_env: login_env.clone(),
+    };
+    probe_with(&WIRING_MEMO, key, &paths, || probe_adapters(&login_env))
 }
 
 fn probe_adapters(login_env: &BTreeMap<String, String>) -> WiredAgentProjection {
@@ -269,26 +284,30 @@ fn probe_adapters(login_env: &BTreeMap<String, String>) -> WiredAgentProjection 
     projection
 }
 
-fn probe_with(
-    memo: &Mutex<Option<MemoizedProjection>>,
+fn probe_with<K: Eq + Hash>(
+    memo: &Mutex<HashMap<K, MemoizedProjection>>,
+    key: K,
     paths: &[PathBuf],
     probe: impl FnOnce() -> WiredAgentProjection,
 ) -> WiredAgentProjection {
     let mut memo = memo.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let before = stamp_inputs(paths);
-    if let Some(cached) = memo.as_ref().filter(|cached| cached.inputs == before) {
+    if let Some(cached) = memo.get(&key).filter(|cached| cached.inputs == before) {
         return cached.projection.clone();
     }
     let projection = probe();
     let after = stamp_inputs(paths);
     if before == after {
-        *memo = Some(MemoizedProjection {
-            inputs: after,
-            projection: projection.clone(),
-        });
+        memo.insert(
+            key,
+            MemoizedProjection {
+                inputs: after,
+                projection: projection.clone(),
+            },
+        );
         return projection;
     }
-    memo.as_ref()
+    memo.get(&key)
         .map(|cached| cached.projection.clone())
         .unwrap_or_default()
 }
@@ -756,10 +775,10 @@ mod tests {
     fn unchanged_and_missing_to_present_inputs_control_probes() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.json");
-        let memo = Mutex::new(None);
+        let memo = Mutex::new(HashMap::new());
         let calls = Cell::new(0);
         let run = || {
-            probe_with(&memo, std::slice::from_ref(&path), || {
+            probe_with(&memo, (), std::slice::from_ref(&path), || {
                 calls.set(calls.get() + 1);
                 projection("codex")
             })
@@ -777,19 +796,19 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.json");
         std::fs::write(&path, "old").unwrap();
-        let memo = Mutex::new(None);
+        let memo = Mutex::new(HashMap::new());
         assert_eq!(
-            probe_with(&memo, std::slice::from_ref(&path), || projection("old")),
+            probe_with(&memo, (), std::slice::from_ref(&path), || projection("old")),
             projection("old")
         );
         std::fs::write(&path, "changed-before").unwrap();
-        let raced = probe_with(&memo, std::slice::from_ref(&path), || {
+        let raced = probe_with(&memo, (), std::slice::from_ref(&path), || {
             std::fs::write(&path, "changed-during-probe-and-longer").unwrap();
             projection("mixed")
         });
         assert_eq!(raced, projection("old"));
         assert_eq!(
-            probe_with(&memo, std::slice::from_ref(&path), || projection("new")),
+            probe_with(&memo, (), std::slice::from_ref(&path), || projection("new")),
             projection("new")
         );
     }
@@ -1129,5 +1148,48 @@ mod tests {
             !publish_with(&path, &second_pub, &mut last_published).unwrap(),
             "permuted equivalent observations must normalize identically and skip publish"
         );
+    }
+
+    #[test]
+    fn wiring_memo_isolates_frames_with_differing_provider_env() {
+        let home = tempfile::tempdir().unwrap();
+        let base_env = BTreeMap::from([("HOME".to_owned(), home.path().display().to_string())]);
+        let mut relocated_env = base_env.clone();
+        relocated_env.insert("OMP_PROFILE".to_owned(), "work".to_owned());
+
+        let first =
+            crate::utils::env::with_frame(base_env, home.path().to_path_buf(), probe_current);
+        let second =
+            crate::utils::env::with_frame(relocated_env, home.path().to_path_buf(), probe_current);
+
+        assert_eq!(
+            first.untracked.get("omp").map(|entry| entry.reason),
+            Some(crate::agents::NotTrackedReason::HooksMissing)
+        );
+        assert_eq!(
+            second.untracked.get("omp").map(|entry| entry.reason),
+            Some(crate::agents::NotTrackedReason::HooksBlocked)
+        );
+    }
+
+    #[test]
+    fn raced_probe_does_not_leak_another_keys_projection() {
+        let temp = tempfile::tempdir().unwrap();
+        let path_a = temp.path().join("a.json");
+        let path_b = temp.path().join("b.json");
+        std::fs::write(&path_a, "a").unwrap();
+        std::fs::write(&path_b, "b").unwrap();
+        let memo = Mutex::new(HashMap::new());
+        assert_eq!(
+            probe_with(&memo, "frame-a", std::slice::from_ref(&path_a), || {
+                projection("codex")
+            }),
+            projection("codex")
+        );
+        let raced = probe_with(&memo, "frame-b", std::slice::from_ref(&path_b), || {
+            std::fs::write(&path_b, "changed-during-probe").unwrap();
+            projection("mixed")
+        });
+        assert_eq!(raced, WiredAgentProjection::default());
     }
 }

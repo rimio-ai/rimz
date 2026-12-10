@@ -1,10 +1,10 @@
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 pub use std::env::{JoinPathsError, VarError, consts, join_paths, split_paths};
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 
 const OFF_VALUES: &[&str] = &["", "0", "false"];
 
@@ -222,6 +222,58 @@ impl which::sys::Sys for FrameWhichSys {
     fn is_valid_executable(&self, path: &Path) -> io::Result<bool> {
         which::sys::RealSys.is_valid_executable(path)
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct WhichCacheKey {
+    program: OsString,
+    path: Option<OsString>,
+    home: Option<OsString>,
+    cwd: Option<PathBuf>,
+}
+
+static WHICH_CACHE: LazyLock<Mutex<HashMap<WhichCacheKey, PathBuf>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+impl WhichCacheKey {
+    fn current(program: &OsStr) -> Self {
+        let path = var_os("PATH");
+        let home = var_os("HOME");
+        let program_path = Path::new(program);
+        let needs_cwd = (program_path.is_relative() && program_path.components().count() > 1)
+            || path.as_deref().is_some_and(|raw| {
+                split_paths(raw).any(|entry| {
+                    !entry.is_absolute()
+                        && !entry
+                            .to_str()
+                            .is_some_and(|text| text == "~" || text.starts_with("~/"))
+                })
+            });
+        let cwd = needs_cwd.then(|| current_dir().ok()).flatten();
+        Self {
+            program: program.to_os_string(),
+            path,
+            home,
+            cwd,
+        }
+    }
+}
+
+pub(crate) fn which_cached(program: impl AsRef<OsStr>) -> PathBuf {
+    let program = program.as_ref();
+    let key = WhichCacheKey::current(program);
+    if let Ok(cache) = WHICH_CACHE.lock()
+        && let Some(resolved) = cache.get(&key)
+    {
+        return resolved.clone();
+    }
+    let Ok(resolved) = which(program) else {
+        return PathBuf::from(program);
+    };
+    if let Ok(mut cache) = WHICH_CACHE.lock() {
+        cache.insert(key, resolved.clone());
+    }
+    resolved
 }
 
 pub fn which(binary: impl AsRef<OsStr>) -> Result<PathBuf, which::Error> {
@@ -477,6 +529,9 @@ mod tests {
             assert_eq!(which("framed-tool").unwrap(), framed_tool);
             assert_eq!(which("tilde-tool").unwrap(), tilde_tool);
             assert_eq!(which("local/rel-tool").unwrap(), rel_tool);
+            assert_eq!(which_cached("framed-tool"), framed_tool);
+            assert_eq!(which_cached("tilde-tool"), tilde_tool);
+            assert_eq!(which_cached("local/rel-tool"), rel_tool);
             assert_eq!(
                 which_all("framed-tool").unwrap().collect::<Vec<_>>(),
                 vec![framed_tool.clone()]
