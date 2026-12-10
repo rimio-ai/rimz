@@ -16,6 +16,25 @@ fn before(text: &str, first: &str, second: &str) -> bool {
 }
 
 #[test]
+fn cell_art_reason_names_each_fallback_and_none_under_truecolor() {
+    use crate::config::ThemeMode;
+    assert_eq!(cell_art_reason(false, ThemeMode::Auto, true), None);
+    assert_eq!(cell_art_reason(false, ThemeMode::Truecolor, false), None);
+    assert_eq!(
+        cell_art_reason(true, ThemeMode::Truecolor, true),
+        Some("NO_COLOR is set")
+    );
+    assert_eq!(
+        cell_art_reason(false, ThemeMode::Indexed, true),
+        Some("the theme mode is 256")
+    );
+    assert_eq!(
+        cell_art_reason(false, ThemeMode::Auto, false),
+        Some("the environment reports no truecolor; set COLORTERM=truecolor")
+    );
+}
+
+#[test]
 fn a_still_player_keeps_width_control_idle() {
     let scenario = Scenario::parse("still", "scenario still length 8s pets off").unwrap();
     let mut column = Column::build(&scenario, None, None, Surface::Text).unwrap();
