@@ -392,3 +392,60 @@ fn supervised_preflight_admits_full_trio_plugin_and_refuses_without_trio() {
         "workflow refusal must not suggest hooks install: {workflow_text}"
     );
 }
+
+#[test]
+fn resolve_subagent_request_picks_admitted_tier_and_admission() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut launch = crate::config::effective::load_with_roots(
+        &crate::config::MachineConfig::default(),
+        dir.path(),
+        dir.path(),
+    )
+    .expect("load launch agents");
+    launch.profiles.0.insert(
+        "~r".to_owned(),
+        crate::config::Profile {
+            agent: "codex".to_owned(),
+            subagents: Some(vec!["scout".to_owned()]),
+            ..Default::default()
+        },
+    );
+    launch.profiles.0.insert(
+        "~rplus".to_owned(),
+        crate::config::Profile {
+            agent: "codex".to_owned(),
+            subagents: Some(vec!["scout".to_owned(), "~scout".to_owned()]),
+            ..Default::default()
+        },
+    );
+    for (key, agent) in [("scout", "codex"), ("~scout", "claude")] {
+        launch.subagent_profiles.0.insert(
+            key.to_owned(),
+            crate::config::Profile {
+                agent: agent.to_owned(),
+                ..Default::default()
+            },
+        );
+    }
+    let commands = crate::config::CommandsConfig::default();
+
+    let mut caller =
+        crate::agents::AgentState::stub("codex", "parent", crate::agents::AgentStatus::Running);
+    caller.profile = Some("~r".to_owned());
+    let machine_pick =
+        resolve_subagent_request("scout", Some(&caller), &launch, &commands).expect("machine tier");
+    assert_eq!(machine_pick.spec.as_ref(), "scout");
+    assert!(matches!(
+        machine_pick.embedded,
+        crate::harness::plan::EmbeddedAdmission::Machine
+    ));
+
+    caller.profile = Some("~rplus".to_owned());
+    let repo_pick =
+        resolve_subagent_request("scout", Some(&caller), &launch, &commands).expect("repo tier");
+    assert_eq!(repo_pick.spec.as_ref(), "~scout");
+    assert!(matches!(
+        repo_pick.embedded,
+        crate::harness::plan::EmbeddedAdmission::Any
+    ));
+}

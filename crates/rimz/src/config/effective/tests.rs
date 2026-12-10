@@ -7421,3 +7421,211 @@ fn repo_cross_namespace_agent_and_team_collision_fails_both_without_touching_hom
     assert_eq!(launch.profiles.0["homechild"].agent, "claude");
     assert!(launch.profiles.failed("dup").is_none());
 }
+
+#[test]
+fn repo_caller_inheriting_machine_subagents_list_lists_and_launches_admitted_tier() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    write_test_file(
+        home.path(),
+        "agents/claude.md",
+        "---\ndescription: Home claude base\ntools: [Read, Skill]\nsubagents: [scout]\n---\nClaude base.\n",
+    );
+    write_test_file(
+        home.path(),
+        "agents/lead.md",
+        "---\ndescription: Home lead\nharness: codex\nsubagents: [scout]\n---\nHome lead.\n",
+    );
+    write_test_file(
+        home.path(),
+        "subagents/scout.md",
+        "---\ndescription: Home scout\nharness: codex\n---\nHome scout.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/subagents/scout.md",
+        "---\ndescription: Repo scout\nharness: claude\n---\nRepo scout.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/r.md",
+        "---\ndescription: Repo child inheriting home lead\nextends: lead\n---\nRepo child.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/rbase.md",
+        "---\ndescription: Repo child inheriting home base\nharness: claude\n---\nRepo base child.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/rplus.md",
+        "---\ndescription: Repo child adding repo scout\nextends: lead\nsubagents: [+scout]\n---\nRepo plus child.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/rteam.md",
+        "---\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: lead, owns: [Build]}\n---\nBuild.\n",
+    );
+    write_test_file(project.path(), ".rimz/workflows/ship/workflow.js", "");
+    write_test_file(
+        project.path(),
+        ".rimz/workflows/ship/agents/wlead.md",
+        "---\ndescription: Repo workflow child inheriting home lead\nextends: lead\n---\nWF lead.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/workflows/ship/subagents/scout.md",
+        "---\ndescription: Workflow scout\nharness: pi\n---\nWF scout.\n",
+    );
+
+    let (machine, launch) = load_trusted_project(home.path(), project.path(), "", "");
+    assert!(
+        launch.project_definition_errors.is_empty(),
+        "unexpected errors: {:?}",
+        launch.project_definition_errors
+    );
+    assert_eq!(
+        launch.profiles.0["~r"].subagents.as_deref(),
+        Some(&["scout".to_owned()][..])
+    );
+    assert_eq!(
+        launch.profiles.0["~rplus"].subagents.as_deref(),
+        Some(&["scout".to_owned(), "~scout".to_owned()][..])
+    );
+
+    let cat_for = |profile: &str, kind: &str| {
+        crate::harness::subagent_policy::catalog(
+            Some(profile),
+            Some(kind),
+            ProfileScope::Agents,
+            &launch.profiles,
+            &launch.subagent_profiles,
+            |k| launch.has_profile_failure(k),
+            |w| launch.is_repo_workflow(w),
+        )
+    };
+    for (profile, kind, expected_key, expected_agent) in [
+        ("~r", "codex", "scout", "codex"),
+        ("~rbase", "claude", "scout", "codex"),
+        ("~rteam.lead", "codex", "scout", "codex"),
+        ("ship~wlead", "codex", "scout", "codex"),
+        ("~rplus", "codex", "~scout", "claude"),
+    ] {
+        let crate::harness::subagent_policy::SubagentCatalog::Available(rows) =
+            cat_for(profile, kind)
+        else {
+            panic!("expected available catalog for {profile}");
+        };
+        let found = rows
+            .iter()
+            .find(|row| row.name == "scout")
+            .unwrap_or_else(|| panic!("expected scout in catalog for {profile}, got: {rows:?}"));
+        assert_eq!(found.key, expected_key, "wrong catalog key for {profile}");
+        assert_eq!(
+            found.agent.as_deref(),
+            Some(expected_agent),
+            "wrong catalog agent for {profile}"
+        );
+    }
+
+    for (caller_profile, caller_kind, expected_spec, expected_agent) in [
+        ("~r", "codex", "scout", "codex"),
+        ("~rbase", "claude", "scout", "codex"),
+        ("~rteam.lead", "codex", "scout", "codex"),
+        ("ship~wlead", "codex", "scout", "codex"),
+        ("~rplus", "codex", "~scout", "claude"),
+    ] {
+        let mut caller = crate::agents::AgentState::stub(
+            caller_kind,
+            "parent",
+            crate::agents::AgentStatus::Running,
+        );
+        caller.profile = Some(caller_profile.to_owned());
+        let referrer = crate::config::ProfileReferrer::for_caller(
+            caller.profile.as_deref(),
+            Some(caller.kind.as_str()),
+            |workflow| launch.is_repo_workflow(workflow),
+        );
+        let resolved_spec = crate::harness::subagent_policy::admitted_request_spec(
+            referrer,
+            "scout",
+            Some(&caller),
+            &launch,
+            &machine.agents.commands,
+        )
+        .unwrap_or_else(|| panic!("expected admitted_request_spec for {caller_profile}"));
+        assert_eq!(
+            resolved_spec.as_ref(),
+            expected_spec,
+            "wrong launch spec for {caller_profile}"
+        );
+        crate::harness::subagent_policy::check_allowed(
+            &caller,
+            &launch.profiles,
+            &launch.subagent_profiles,
+            resolved_spec.as_ref(),
+        )
+        .unwrap_or_else(|err| panic!("allow check failed for {caller_profile}: {err}"));
+        let embedded = match crate::config::split_profile_key(resolved_spec.as_ref()) {
+            crate::config::ProfileKey::Workflow { workflow, .. } => {
+                crate::harness::plan::EmbeddedAdmission::Workflow(workflow)
+            }
+            crate::config::ProfileKey::Repo(_) => crate::harness::plan::EmbeddedAdmission::Any,
+            crate::config::ProfileKey::Machine(_) => {
+                crate::harness::plan::EmbeddedAdmission::Machine
+            }
+        };
+        let plan = crate::harness::plan::resolve_launch(
+            &launch,
+            ProfileScope::Subagents,
+            &machine.agents.commands,
+            Some(resolved_spec.as_ref()),
+            &crate::config::Selection::default(),
+            embedded,
+        )
+        .unwrap_or_else(|err| panic!("launch plan failed for {caller_profile}: {err}"));
+        let cell = plan.layout.agent_cells().next().expect("subagent cell");
+        assert_eq!(
+            cell.kind.as_str(),
+            expected_agent,
+            "wrong launched agent for {caller_profile}"
+        );
+    }
+
+    let mut blocked =
+        crate::agents::AgentState::stub("codex", "parent", crate::agents::AgentStatus::Running);
+    blocked.profile = Some("~r".to_owned());
+    let blocked_referrer = crate::config::ProfileReferrer::for_caller(
+        blocked.profile.as_deref(),
+        Some(blocked.kind.as_str()),
+        |workflow| launch.is_repo_workflow(workflow),
+    );
+    assert!(
+        crate::harness::subagent_policy::admitted_request_spec(
+            blocked_referrer,
+            "claude",
+            Some(&blocked),
+            &launch,
+            &machine.agents.commands,
+        )
+        .is_none(),
+        "unlisted subagent must not resolve as admitted"
+    );
+    let unallowed_spec = crate::config::qualify_profile_spec(
+        blocked_referrer,
+        ProfileScope::Subagents,
+        "claude",
+        &launch,
+        &machine.agents.commands,
+    );
+    assert!(
+        crate::harness::subagent_policy::check_allowed(
+            &blocked,
+            &launch.profiles,
+            &launch.subagent_profiles,
+            unallowed_spec.as_ref(),
+        )
+        .is_err(),
+        "unlisted subagent must still be refused"
+    );
+}

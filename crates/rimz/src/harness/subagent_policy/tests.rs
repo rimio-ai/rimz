@@ -590,7 +590,7 @@ fn embedded_caller_catalog_shows_own_subagents_bare_and_hides_embedded_from_othe
         .iter()
         .map(|spec| (spec.name.as_str(), spec.key.as_str()))
         .collect();
-    assert_eq!(inherited_keys, [("scout", "scout")]);
+    assert_eq!(inherited_keys, [("helper", "helper"), ("scout", "scout")]);
 
     let outsider = entries(None);
     let outsider_keys: Vec<(&str, &str)> = outsider
