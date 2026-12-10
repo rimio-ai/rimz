@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
   asks
   teams list                                               ↓
  @level-kernel · closes the palette when it succeeds
- $ rimz agents restart @level-kernel#main             ⏎ run
+ $ rimz agents restart @level-kernel#root             ⏎ run

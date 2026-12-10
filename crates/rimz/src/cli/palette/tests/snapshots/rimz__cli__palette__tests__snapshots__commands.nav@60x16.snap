@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
   asks
   teams list                                               ↓
  @level-kernel · prints its output in this terminal
- $ rimz pane capture @level-kernel#main           esc close
+ $ rimz pane capture @level-kernel#root           esc close

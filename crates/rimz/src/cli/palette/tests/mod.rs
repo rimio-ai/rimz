@@ -143,7 +143,6 @@ fn cards() -> Vec<Candidate> {
             branch: "feature/keyboard".to_owned(),
             pr: Some(42),
             group_key: "feature".to_owned(),
-            root_lane: false,
             checkout: None,
         })
         .collect()
@@ -674,6 +673,59 @@ fn a_child_at_the_root_joins_the_root_group_under_its_branch_label() {
         2,
         "feature and master, no second root"
     );
+}
+
+#[test]
+fn root_worktree_entry_without_pr_has_no_meta_and_matches_by_label_or_branch() {
+    let mut lead_row = row(1, Some("lead"));
+    lead_row.channel = None;
+    lead_row.worktree_path = Some("/project".to_owned());
+    lead_row.worktree_branch = Some("main".to_owned());
+    let mut root = group(vec![lead_row]);
+    root.key = "/project".to_owned();
+    root.label = rimz::ids::LaneName::TRUNK.to_owned();
+    root.root_lane = true;
+    root.pr_number = None;
+
+    let mut snap = snapshot(vec![agent(1, Some("lead"), None)], Vec::new());
+    snap.worktree_groups = std::sync::Arc::new(vec![root]);
+
+    let mut state = PaletteState::new(Mode::Worktrees, None, "room");
+    state.refresh(candidates(&snap), true);
+    let entries = state.entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].label, "#root");
+    assert_eq!(entries[0].meta, "");
+
+    let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        !rendered.contains("#root · root"),
+        "root details title must not repeat root meta: {rendered:?}"
+    );
+    assert!(
+        rendered.contains("branch main"),
+        "root details must still show checked-out branch: {rendered:?}"
+    );
+
+    // Filtering matches `#root` by label and `main` by branch without any `root` meta.
+    state.set_query("#rt".to_owned());
+    assert_eq!(state.entries().len(), 1);
+    assert_eq!(
+        state.entries()[0].highlight.as_ref().map(|hl| hl.field),
+        Some(MatchField::Worktree(super::score::WorktreeField::Label))
+    );
+    state.set_query("#main".to_owned());
+    assert_eq!(state.entries().len(), 1);
+    assert_eq!(
+        state.entries()[0].highlight.as_ref().map(|hl| hl.field),
+        Some(MatchField::Worktree(super::score::WorktreeField::Branch))
+    );
+
+    // When the root group has a PR, PR meta still renders as `PR #N`.
+    std::sync::Arc::make_mut(&mut snap.worktree_groups)[0].pr_number = Some(7);
+    let mut with_pr = PaletteState::new(Mode::Worktrees, None, "room");
+    with_pr.refresh(candidates(&snap), true);
+    assert_eq!(with_pr.entries()[0].meta, "PR #7");
 }
 
 #[test]
@@ -2236,7 +2288,7 @@ fn match_classes_rank_word_hit_before_contiguous_before_scattered_and_keep_ties(
     // Within a single card, a description word hit beats a higher-priority scattered label hit.
     let mut mixed = cards().remove(0);
     mixed.label = "@carbon-bot".to_owned();
-    mixed.worktree = "main".to_owned();
+    mixed.worktree = "root".to_owned();
     mixed.branch = "main".to_owned();
     mixed.pr = None;
     mixed.description = "runs cron jobs".to_owned();
@@ -2260,7 +2312,7 @@ fn match_classes_rank_word_hit_before_contiguous_before_scattered_and_keep_ties(
         let mut card = cards().remove(0);
         card.id = id.to_owned();
         card.label = label.to_owned();
-        card.worktree = "main".to_owned();
+        card.worktree = "root".to_owned();
         card.branch = "main".to_owned();
         card.pr = None;
         card.description = desc.to_owned();
@@ -2361,9 +2413,9 @@ fn scattered_matches_are_excluded_in_prose_and_allowed_in_identity_fields() {
         ProfileField::Model
     );
 
-    // Worktree meta (`root` / `PR #N`) is identity; where detail label is prose.
+    // Worktree label and PR meta (`PR #N`) are identity; where detail label is prose.
     assert!(score_worktree("p46", "#stage-file", "PR #2146", "stage-file").is_some());
-    assert!(score_worktree("rt", "#main", "root", "main").is_some());
+    assert!(score_worktree("rt", "#root", "", "main").is_some());
     assert!(score_where("crck", "main", "current checkout", "main").is_none());
     assert!(score_where("ftnn", "+ new worktree", "from trunk · name next", "").is_none());
     assert!(score_where("checkout", "main", "current checkout", "main").is_some());

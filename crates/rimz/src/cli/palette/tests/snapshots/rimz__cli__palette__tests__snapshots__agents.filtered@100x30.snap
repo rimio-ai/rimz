@@ -10,7 +10,7 @@ expression: buffer_text(&buffer)
   @early-flare    claude  palette pop-up brief   success  │ ───────────────────────────────────────
   @simple-trace   codex   palette launch feasib… success  │ palette UX round 1
   @prompt-mirror  claude  palette capture + lat… success  │ ───────────────────────────────────────
-  @novel-cobalt   codex   palette find/commands… success  │   where   #main · branch main
+  @novel-cobalt   codex   palette find/commands… success  │   where   #root · branch main
                                                           │
                                                           │
                                                           │
@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz pane focus @ux-palette-r1#main                                    ⏎ go to pane  esc for j/k
+ $ rimz pane focus @ux-palette-r1#root                                    ⏎ go to pane  esc for j/k

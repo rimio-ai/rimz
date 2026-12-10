@@ -6,7 +6,7 @@ expression: buffer_text(&buffer)
  # █                                                                                              6
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  WORKTREES                                                │ #stage-file · PR #2146
-  #main                root                     11 cards  │ branch stage-file
+  #root                                         11 cards  │ branch stage-file
   #engine-dedup                                   1 card  │ ───────────────────────────────────────
   #account-facts                                  1 card  │   cards   @open-river · claude · idle
 ▶ #stage-file          PR #2146                   1 card  │

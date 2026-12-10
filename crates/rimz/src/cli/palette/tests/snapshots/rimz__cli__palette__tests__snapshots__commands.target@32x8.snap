@@ -9,4 +9,4 @@ expression: buffer_text(&buffer)
 ▶ agents restart
   agents stop                  ↓
  @level-kernel · closes the pal…
- $ rimz agen…-kernel#main  ⏎ run
+ $ rimz agen…-kernel#root  ⏎ run

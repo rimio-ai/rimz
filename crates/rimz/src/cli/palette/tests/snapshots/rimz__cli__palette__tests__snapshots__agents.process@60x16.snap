@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
 
 
 
- process · #main · idle
+ process · #root · idle
  $ rimz pane focus tmux:%16       ⏎ go to pane  esc for j/k

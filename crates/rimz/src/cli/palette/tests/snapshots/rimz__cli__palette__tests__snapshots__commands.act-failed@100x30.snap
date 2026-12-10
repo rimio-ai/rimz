@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
   sidebar slot 6                                          │
   sidebar slot 7                                         ↓│
  ✗ exit status: 1: agent pane did not accept compact
- $ rimz agents compact @level-kernel#main                                        ⏎ run  esc for j/k
+ $ rimz agents compact @level-kernel#root                                        ⏎ run  esc for j/k

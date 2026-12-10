@@ -10,7 +10,7 @@ expression: buffer_text(&buffer)
   @sure-vista     codex   m2 anchors             success  │ ───────────────────────────────────────
   @even-glyph     codex   m1 anchors             success  │ palette pop-up brief
 ▶ @early-flare    claude  palette pop-up brief   success  │ ───────────────────────────────────────
-  @simple-trace   codex   palette launch feasib… success  │   where   #main · branch main
+  @simple-trace   codex   palette launch feasib… success  │   where   #root · branch main
   @prompt-mirror  claude  palette capture + lat… success  │
   @novel-cobalt   codex   palette find/commands… success  │
   @tidy-valley    claude  cli engine debt        running  │
@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz pane focus @early-flare#main                      esc close  ⏎ go to pane  / type  j k move
+ $ rimz pane focus @early-flare#root                      esc close  ⏎ go to pane  / type  j k move
