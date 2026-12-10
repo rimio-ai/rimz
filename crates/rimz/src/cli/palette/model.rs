@@ -2330,7 +2330,7 @@ impl PaletteState {
         self.apply_query_edit(query, prev);
     }
 
-    fn current_checkout(&self) -> Option<PathBuf> {
+    pub(super) fn current_checkout(&self) -> Option<PathBuf> {
         let opener = self.opener.as_ref()?;
         self.cards
             .iter()

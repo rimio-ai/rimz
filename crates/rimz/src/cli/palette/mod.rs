@@ -44,6 +44,7 @@ use super::usage::UsageError;
 use super::{Ctx, GlobalFlags};
 use launch::{
     FoldedHistory, LaunchDataState, LaunchSetup, Place, place_flag_text, root_checkout_name,
+    same_path,
 };
 use model::{
     Action, ChildOutcome, Effect, KeyOutcome, LaunchChildOutcome, PaletteState, candidates,
@@ -450,10 +451,24 @@ fn run_terminal(
     let mut state = PaletteState::new(mode, opener, &ctx.workspace.session_name);
     let last_launch = ctx.runtime().palette_last_launch_path();
     let mut running_launch: Option<RunningLaunch> = None;
+    let mut reader =
+        PublishedSnapshotReader::new(ctx.runtime().clone(), &ctx.workspace.session_name, None);
+    let mut launch_loader = LaunchLoader::new();
+    let mut preview_worker = PreviewWorker::new();
+    let mut next_refresh = Instant::now();
     if repeat {
-        let root_name = root_checkout_name(&ctx.workspace.project_root);
-        let prepared = read_last_launch(&last_launch)
-            .and_then(|recorded| prepare_repeat(&recorded, &root_name));
+        if let Some(snapshot) = refresh(&mut state, &mut reader, ctx) {
+            preview_worker.set_snapshot(Some(snapshot));
+        }
+        next_refresh = Instant::now() + REFRESH_INTERVAL;
+        let opener_checkout = state.current_checkout();
+        let prepared = read_last_launch(&last_launch).and_then(|recorded| {
+            prepare_repeat(
+                &recorded,
+                &ctx.workspace.project_root,
+                opener_checkout.as_deref(),
+            )
+        });
         match prepared {
             Some(replay) => {
                 state.set_repeat_query(replay.query, replay.args.clone());
@@ -465,14 +480,9 @@ fn run_terminal(
     } else if mode == Mode::New && new_worktree {
         state.seed_new_worktree();
     }
-    let mut reader =
-        PublishedSnapshotReader::new(ctx.runtime().clone(), &ctx.workspace.session_name, None);
-    let mut launch_loader = LaunchLoader::new();
-    let mut preview_worker = PreviewWorker::new();
-    let mut next_refresh = Instant::now();
     // Opening in `+` draws the empty launch frame before reading the room snapshot or waiting
     // on profiles, overlapping the first snapshot read with the launch worker.
-    let mut defer_first_refresh = mode == Mode::New;
+    let mut defer_first_refresh = mode == Mode::New && !repeat;
     loop {
         if let Some(running) = running_launch.as_mut() {
             if let Some(outcome) = running.poll() {
@@ -751,7 +761,11 @@ struct RepeatLaunch {
 /// Rewrites a recorded `last-launch.json` argv through `draft::set_flag`: drops `-n NAME` (so a
 /// replay never collides with the live agent's name) and drops `--from-trunk` on a named worktree
 /// (so `-w NAME --from-trunk` re-enters `NAME`).
-fn prepare_repeat(recorded: &[String], root_name: &str) -> Option<RepeatLaunch> {
+fn prepare_repeat(
+    recorded: &[String],
+    project_root: &Path,
+    opener_checkout: Option<&Path>,
+) -> Option<RepeatLaunch> {
     let raw = command_line(recorded);
     let without_name = set_flag(&raw, Slot::Name, None);
     let DraftParse::Ready(mut draft) = LaunchDraft::parse(&without_name) else {
@@ -768,11 +782,25 @@ fn prepare_repeat(recorded: &[String], root_name: &str) -> Option<RepeatLaunch> 
         if let DraftParse::Ready(reparsed) = LaunchDraft::parse(&without_trunk) {
             draft = reparsed;
         }
+    } else if draft.slots().place.is_none()
+        && !draft
+            .slots()
+            .extras
+            .iter()
+            .any(|tok| tok == "--channel" || tok.starts_with("--channel="))
+        && opener_checkout.is_some_and(|checkout| !same_path(checkout, project_root))
+        && let Some(place_flag) = place_flag_text(&Place::Cwd(project_root.to_owned()))
+    {
+        let with_root = set_flag(&without_name, Slot::Place, Some(&place_flag));
+        if let DraftParse::Ready(reparsed) = LaunchDraft::parse(&with_root) {
+            draft = reparsed;
+        }
     }
     let args = draft.argv();
     let cmd_line = draft.command_line();
     let body = cmd_line.strip_prefix("rimz agents launch ")?;
-    let summary = LaunchingSummary::from_draft(&draft, root_name);
+    let root_name = root_checkout_name(project_root);
+    let summary = LaunchingSummary::from_draft(&draft, &root_name);
     Some(RepeatLaunch {
         query: format!("+{body}"),
         args,
