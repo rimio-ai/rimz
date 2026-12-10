@@ -33,7 +33,9 @@ use super::assist_log::{self, Assist, AssistRecord};
 use super::board::{BoardErr, LockedBoard, rewrite_board, stamp};
 use super::run::report::ReportErr;
 use super::run::{TeamReportOutcome, team_report_on_flip};
-use super::schedule::signal::{fire_signal, lifecycle_signal, team_lifecycle_signals};
+use super::schedule::signal::{
+    fire_signal, fire_signal_after_retirement, lifecycle_signal, team_lifecycle_signals,
+};
 use super::schedule::{arm, catalog::TaskCatalog, pending::pending_waits_by_session, team};
 use super::scratch::{parse_board_run, parse_board_stage};
 use super::signal::Signal;
@@ -454,7 +456,7 @@ pub fn flip(request: FlipRequest<'_>) -> Result<FlipReceipt, FlipErr> {
         rewake: false,
         premises: visit.into_iter().collect(),
     };
-    let (signal_event, delivery) = open_stage(&opening, "board")?;
+    let (signal_event, delivery) = open_stage(&opening, "board", false)?;
     let compaction = compact_flipper(&request, from.as_deref(), owner);
     Ok(FlipReceipt {
         board,
@@ -776,7 +778,7 @@ pub fn rewake_resumed(
             last_prompt_at,
         },
         |opening, completed| {
-            let (signal_event, delivery) = open_stage(opening, completed)?;
+            let (signal_event, delivery) = open_stage(opening, completed, false)?;
             Ok(FlipReceipt {
                 board: opening.board.to_path_buf(),
                 from: opening.from.map(str::to_owned),
@@ -979,10 +981,13 @@ fn react_lifecycle(
                     }
                 }
             }
+            let fire: fn(&_, &_, &_) -> _ = if rows.is_some() {
+                fire_signal_after_retirement
+            } else {
+                fire_signal
+            };
             for signal in signals {
-                if let Err(err) =
-                    fire_signal(store.runtime_paths(), &workspace.project_root, &signal)
-                {
+                if let Err(err) = fire(store.runtime_paths(), &workspace.project_root, &signal) {
                     warn!(
                         signal = %signal.name,
                         error = %err,
@@ -1015,7 +1020,7 @@ fn react_lifecycle(
                     if replay {
                         return deliver_stage(opening, completed);
                     }
-                    open_stage(opening, completed).map(|(_, delivery)| delivery)
+                    open_stage(opening, completed, rows.is_some()).map(|(_, delivery)| delivery)
                 },
             ) {
                 Ok(Rewake::Woken(delivery)) => {
@@ -1123,6 +1128,7 @@ struct StageOpening<'a> {
 fn open_stage(
     opening: &StageOpening<'_>,
     completed: &'static str,
+    already_retired: bool,
 ) -> Result<(EventId, Delivery), FlipErr> {
     let stage = StageSignal {
         team: opening.instance.team().to_owned(),
@@ -1146,7 +1152,12 @@ fn open_stage(
         .store
         .append_signal(&opening.workspace.session_name, (&signal).into())
         .map_err(|err| FlipErr::from(err).after(completed, opening))?;
-    if let Err(err) = fire_signal(
+    let fire: fn(&_, &_, &_) -> _ = if already_retired {
+        fire_signal_after_retirement
+    } else {
+        fire_signal
+    };
+    if let Err(err) = fire(
         opening.store.runtime_paths(),
         &opening.workspace.project_root,
         &signal,

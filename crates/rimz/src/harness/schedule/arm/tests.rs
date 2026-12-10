@@ -574,6 +574,92 @@ fn a_tool_frame_retires_a_session_another_producer_ended() {
     assert!(crate::store::idle_stop::read(&state).is_empty());
 }
 
+#[test]
+fn react_to_lifecycle_retires_once_even_when_firing_a_signal() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = crate::StatePaths::for_project_root(temp.path()).unwrap();
+    let runtime = crate::RuntimePaths::for_state(&state).unwrap();
+    let store = crate::Store::open(state.clone(), runtime.clone()).unwrap();
+    let workspace = crate::workspace::ResolvedWorkspace {
+        workspace_id: state.workspace_id.clone(),
+        project_root: temp.path().to_path_buf(),
+        cwd_project_root: None,
+        root_class: crate::workspace::RootClass::Directory,
+        worktree_root: temp.path().to_path_buf(),
+        worktree_branch: None,
+        session_name: "test".into(),
+        mux_hint: None,
+    };
+    let kind = crate::ids::AgentKind::new_unchecked("claude");
+    let append = |session: &str, signal: crate::agents::LifecycleSignal| {
+        let observation =
+            crate::agents::AgentLifecycleObservation::new(Some(session.into()), signal);
+        store
+            .for_hook_ingress(crate::EventId::new(), Timestamp::now())
+            .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+                session_name: "test",
+                agent_kind: kind.clone(),
+                event_name: "test",
+                observation: &observation,
+                spawned_subagents: &[],
+            })
+            .unwrap()
+    };
+    for session in ["ended", "worker"] {
+        append(session, crate::agents::LifecycleSignal::Registered);
+    }
+    append("ended", crate::agents::LifecycleSignal::Ended);
+    crate::store::idle_stop::arm(
+        &state,
+        crate::store::idle_stop::IdleStopRequest {
+            kind: kind.clone(),
+            agent_id: "ended".into(),
+            stop: crate::agents::state::IdleStop {
+                after_secs: 180,
+                requested_at: Timestamp::now(),
+                requested_by: None,
+            },
+        },
+    )
+    .unwrap();
+    append(
+        "worker",
+        crate::agents::LifecycleSignal::TurnStarted { turn_id: None },
+    );
+    let done = append(
+        "worker",
+        crate::agents::LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        },
+    );
+
+    let before = retire_pass_count();
+    crate::harness::team_stage::react_to_lifecycle(&workspace, &store, &done, None);
+    assert_eq!(
+        retire_pass_count() - before,
+        1,
+        "a lifecycle frame that fires a signal must run retirement once"
+    );
+    assert!(crate::store::idle_stop::read(&state).is_empty());
+
+    let before_direct = retire_pass_count();
+    let signal = crate::harness::signal::Signal {
+        name: "deploy.done".parse().unwrap(),
+        payload: serde_json::Map::new(),
+        source: crate::store::event::SignalSource::Cli,
+        watch: None,
+    };
+    crate::harness::schedule::signal::fire_signal(&runtime, &workspace.project_root, &signal)
+        .unwrap();
+    assert_eq!(
+        retire_pass_count() - before_direct,
+        1,
+        "direct fire_signal callers must still run retirement"
+    );
+}
+
 /// The retirement predicate: a pinned session is retired on positive
 /// evidence of its own durable end, and on nothing else.
 #[test]
@@ -598,6 +684,11 @@ fn ended_pinned_sessions_selects_only_durably_ended_pinned_targets() {
         "launch-held",
         "aliased",
         "launch-prior",
+        "hand-root",
+        "hand-molted",
+        "launch_hand_failed",
+        "shared-session",
+        "launch-shared",
         "no-row",
     ]
     .map(|id| (kind("claude"), session(id)))
@@ -649,8 +740,19 @@ fn ended_pinned_sessions_selects_only_durably_ended_pinned_targets() {
             agent.prior_launch_ids = vec![session("launch-prior")];
             agent
         },
+        agent("claude", "hand-root", true),
+        member("claude", "hand-molted", "hand-root", 1, false),
+        agent("claude", "hand-live-root", false),
+        {
+            let mut agent = failed_reservation("launch_hand_failed", "hand-live-root", false);
+            agent.ended_at = Some(now);
+            agent
+        },
+        member("claude", "shared-session", "launch-shared", 0, true),
+        member("codex", "shared-holder", "launch-shared", 1, true),
     ];
 
+    assert!(ended_pinned_sessions(&agents, &std::collections::BTreeSet::new()).is_empty());
     let selected = ended_pinned_sessions(&agents, &pinned);
     let per_pin = pinned
         .iter()
@@ -679,10 +781,14 @@ fn ended_pinned_sessions_selects_only_durably_ended_pinned_targets() {
         vec![
             ("claude", "aliased", true),
             ("claude", "ended", true),
+            ("claude", "hand-root", false),
             ("claude", "launch-failed", true),
             ("claude", "launch-gone", true),
             ("claude", "launch-prior", true),
+            ("claude", "launch-shared", true),
+            ("claude", "launch_hand_failed", false),
             ("claude", "molted", false),
+            ("claude", "shared-session", true),
         ]
     );
 }

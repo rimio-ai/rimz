@@ -482,12 +482,24 @@ pub fn retire_ended_sessions(
     retire_ended_sessions_in(&paths, &runtime, project_root, agents)
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static RETIRE_PASSES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn retire_pass_count() -> u64 {
+    RETIRE_PASSES.with(std::cell::Cell::get)
+}
+
 fn retire_ended_sessions_in(
     paths: &crate::disk::paths::StatePaths,
     runtime: &crate::disk::paths::RuntimePaths,
     project_root: &Path,
     agents: impl FnOnce() -> crate::store::runtime::AuditRows,
 ) -> Result<usize, RetireFailure> {
+    #[cfg(test)]
+    RETIRE_PASSES.with(|passes| passes.set(passes.get() + 1));
     retire_legacy_waits(paths, runtime, project_root);
     let mut pinned = super::instances::pinned_sessions(&paths.root);
     let raised = crate::store::raised::read(paths);
@@ -565,42 +577,113 @@ fn retire_ended_sessions_in(
     Ok(dropped)
 }
 
-/// The retirement predicate: which of the `pinned` targets `agents` proves
-/// durably ended, each with whether its agent ended too
-/// ([`crate::agents::state::agent_end`]). A session another swap replaced can
-/// end while its agent lives on in the holder; a launch id ends with its agent.
-/// One pass indexes the launch rule, so the cost is rows plus pins, not their
-/// product.
 fn ended_pinned_sessions<'a, 'agents>(
-    agents: impl IntoIterator<Item = &'agents AgentState>,
+    agents: impl IntoIterator<Item = &'agents AgentState> + Clone,
     pinned: &'a std::collections::BTreeSet<(crate::ids::AgentKind, crate::ids::AgentSessionId)>,
 ) -> Vec<(
     &'a (crate::ids::AgentKind, crate::ids::AgentSessionId),
     bool,
 )> {
-    let agents = agents.into_iter().collect::<Vec<_>>();
-    let launch_rows = crate::harness::fleet::LaunchRows::new(agents.iter().copied());
-    let ended = agents
-        .iter()
-        .filter(|agent| agent.ended_at.is_some() && !agent.is_provider_subagent())
-        .map(|agent| (&agent.kind, &agent.agent_id))
-        .collect::<std::collections::BTreeSet<_>>();
-    pinned
-        .iter()
-        .filter_map(|key| {
-            let members = launch_rows
-                .members(&key.0, &key.1)
-                .into_iter()
-                .map(|index| agents[index])
-                .collect::<Vec<_>>();
-            // The rule over its own members selects them all again, so this
-            // reads what it would over every row.
-            let end = crate::agents::state::agent_end(members, &key.0, &key.1);
-            let session_ended = ended.contains(&(&key.0, &key.1));
-            // A launch pin goes with its agent, even while a session its
-            // failed replacement replaced is still open.
+    if pinned.is_empty() {
+        return Vec::new();
+    }
+    let pins: Vec<_> = pinned.iter().collect();
+    let mut by_kind_id: std::collections::HashMap<
+        (&crate::ids::AgentKind, &crate::ids::AgentSessionId),
+        usize,
+    > = std::collections::HashMap::with_capacity(pins.len());
+    let mut by_launch: std::collections::HashMap<&crate::ids::AgentSessionId, Vec<usize>> =
+        std::collections::HashMap::with_capacity(pins.len());
+    for (index, (kind, id)) in pins.iter().copied().enumerate() {
+        by_kind_id.insert((kind, id), index);
+        by_launch.entry(id).or_default().push(index);
+    }
+
+    let push_unique = |slot: &mut Vec<&'agents AgentState>, agent: &'agents AgentState| {
+        if !slot.iter().any(|prev| std::ptr::eq(*prev, agent)) {
+            slot.push(agent);
+        }
+    };
+
+    let mut session_ended = vec![false; pins.len()];
+    let mut alias_seen = vec![false; pins.len()];
+    let mut members: Vec<Vec<&'agents AgentState>> = vec![Vec::new(); pins.len()];
+    let mut by_alias_launch: std::collections::HashMap<
+        &'agents crate::ids::AgentSessionId,
+        Vec<usize>,
+    > = std::collections::HashMap::new();
+    let mut by_kind_alias: std::collections::HashMap<
+        (
+            &'a crate::ids::AgentKind,
+            &'agents crate::ids::AgentSessionId,
+        ),
+        Vec<usize>,
+    > = std::collections::HashMap::new();
+
+    for agent in agents
+        .clone()
+        .into_iter()
+        .filter(|agent| !agent.is_provider_subagent())
+    {
+        if let Some(&index) = by_kind_id.get(&(&agent.kind, &agent.agent_id)) {
+            if agent.ended_at.is_some() {
+                session_ended[index] = true;
+            }
+            if !alias_seen[index] {
+                alias_seen[index] = true;
+                if let Some(alias) = agent
+                    .launch_id
+                    .as_ref()
+                    .filter(|alias| *alias != &pins[index].1)
+                {
+                    by_alias_launch.entry(alias).or_default().push(index);
+                    by_kind_alias
+                        .entry((&pins[index].0, alias))
+                        .or_default()
+                        .push(index);
+                }
+            }
+        }
+        for id in agent.identity_ids() {
+            if let Some(&index) = by_kind_id.get(&(&agent.kind, id)) {
+                push_unique(&mut members[index], agent);
+            }
+        }
+        if let Some(launch) = agent.launch_id.as_ref()
+            && let Some(indices) = by_launch.get(launch)
+        {
+            for &index in indices {
+                push_unique(&mut members[index], agent);
+            }
+        }
+    }
+
+    if !by_alias_launch.is_empty() {
+        for agent in agents
+            .into_iter()
+            .filter(|agent| !agent.is_provider_subagent())
+        {
+            if let Some(launch) = agent.launch_id.as_ref() {
+                if let Some(indices) = by_alias_launch.get(launch) {
+                    for &index in indices {
+                        push_unique(&mut members[index], agent);
+                    }
+                }
+            } else if let Some(indices) = by_kind_alias.get(&(&agent.kind, &agent.agent_id)) {
+                for &index in indices {
+                    push_unique(&mut members[index], agent);
+                }
+            }
+        }
+    }
+
+    pins.into_iter()
+        .enumerate()
+        .filter_map(|(index, key)| {
+            let end =
+                crate::agents::state::agent_end(members[index].iter().copied(), &key.0, &key.1);
             let agent_over = end == crate::agents::state::AgentEnd::Ended;
-            (session_ended || agent_over)
+            (session_ended[index] || agent_over)
                 .then_some((key, end != crate::agents::state::AgentEnd::Live))
         })
         .collect()
