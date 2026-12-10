@@ -131,18 +131,7 @@ impl Catalog {
                     } else if kind == ItemType::Traits {
                         stem
                     } else {
-                        #[derive(serde::Deserialize)]
-                        struct Name {
-                            name: Option<String>,
-                        }
-                        texts
-                            .read_text(&path)
-                            .ok()
-                            .and_then(|text| {
-                                let (yaml, _) = super::frontmatter::split(&path, &text).ok()?;
-                                super::frontmatter::from_yaml::<Name>(yaml).ok()?.name
-                            })
-                            .unwrap_or(stem)
+                        super::frontmatter::probe_name(&path, |p| texts.read_text(p), stem)
                     };
                     let fate = pack.map(|pack| {
                         if pack.excluded.types.contains(&kind) {

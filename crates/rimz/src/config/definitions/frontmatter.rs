@@ -1152,6 +1152,24 @@ fn strip_hidden_expected_fields(detail: &str, hidden: &[&str]) -> String {
     format!("{head}{MARKER}{}", kept.join(", "))
 }
 
+pub(super) fn probe_name(
+    path: &Path,
+    read_text: impl FnOnce(&Path) -> super::TextRead,
+    stem: String,
+) -> String {
+    #[derive(Deserialize)]
+    struct FrontmatterName {
+        name: Option<String>,
+    }
+    read_text(path)
+        .ok()
+        .and_then(|text| {
+            let (yaml, _) = split(path, &text).ok()?;
+            from_yaml::<FrontmatterName>(yaml).ok()?.name
+        })
+        .unwrap_or(stem)
+}
+
 pub(super) fn description(path: &Path, text: Option<&str>) -> Result<String, DefinitionErr> {
     let text = text.unwrap_or("").trim();
     if text.is_empty() {

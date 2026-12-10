@@ -980,16 +980,12 @@ pub(crate) fn validate_repo_team_name(
     subagents: &ProfilesConfig,
     commands: &CommandsConfig,
 ) -> Result<()> {
-    validate_team_names(std::iter::once(name))?;
+    validate_team_name(name, &ProfilesConfig::default(), commands)?;
     let repo_key = crate::config::repo_profile_key(name);
-    if commands.0.contains_key(name)
-        || profiles.0.contains_key(&repo_key)
+    if profiles.0.contains_key(&repo_key)
         || profiles.failed(&repo_key).is_some()
         || subagents.0.contains_key(&repo_key)
         || subagents.failed(&repo_key).is_some()
-        || name == "term"
-        || crate::agents::find_runtime(name).is_some()
-        || virtual_agent_shape(name)
     {
         return Err(LayoutErr::ReservedTeamName(name.to_owned()));
     }
@@ -1222,15 +1218,7 @@ pub(super) fn resolve_spec_in_scope(
             {
                 return Err(LayoutErr::FailedProfile(detail.to_owned()));
             }
-            if commands.0.contains_key(raw)
-                || profiles.0.contains_key(&repo_key)
-                || profiles.failed(&repo_key).is_some()
-                || raw == "term"
-                || crate::agents::find_runtime(raw).is_some()
-                || virtual_agent_shape(raw)
-            {
-                return Err(LayoutErr::ReservedTeamName(raw.to_owned()));
-            }
+            validate_repo_team_name(raw, profiles, &ProfilesConfig::default(), commands)?;
         } else {
             if !commands.0.contains_key(raw)
                 && let Some(detail) = profiles.failed(raw)
@@ -1601,44 +1589,61 @@ fn compile_team(
     })
 }
 
+pub(crate) fn qualify_cell<'a>(
+    referrer: crate::config::ProfileReferrer<'_>,
+    cell: &'a str,
+    profiles: &ProfilesConfig,
+    commands: &CommandsConfig,
+    mut claims: impl FnMut(&str) -> bool,
+) -> Cow<'a, str> {
+    if matches!(referrer, crate::config::ProfileReferrer::Machine)
+        || cell.is_empty()
+        || cell.contains('~')
+        || commands.0.contains_key(cell)
+    {
+        return Cow::Borrowed(cell);
+    }
+    let mut qualify_word = |word: &str| -> Option<String> {
+        if word.is_empty() || word.contains('~') {
+            return None;
+        }
+        if let Cow::Owned(qualified) =
+            crate::config::resolve_profile_name(referrer, word, false, &mut claims)
+        {
+            return Some(qualified);
+        }
+        let base = fast_suffix_base(word)?;
+        if let Cow::Owned(qualified) =
+            crate::config::resolve_profile_name(referrer, base, false, &mut claims)
+        {
+            return Some(format!("{qualified}-fast"));
+        }
+        None
+    };
+    if let Some(qualified) = qualify_word(cell) {
+        return Cow::Owned(qualified);
+    }
+    let (word, role) = split_inline_role(cell, profiles, commands);
+    if let Some(role) = role
+        && let Some(qualified) = qualify_word(word)
+    {
+        return Cow::Owned(format!("{qualified}:{role}"));
+    }
+    Cow::Borrowed(cell)
+}
+
 fn qualify_repo_layout_cell<'a>(
     cell_name: &'a str,
     profiles: &ProfilesConfig,
     commands: &CommandsConfig,
 ) -> Cow<'a, str> {
-    if commands.0.contains_key(cell_name) {
-        return Cow::Borrowed(cell_name);
-    }
-    let claims = |key: &str| profiles.0.contains_key(key) || profiles.failed(key).is_some();
-    let qualify_word = |word: &str| -> Option<String> {
-        if let Cow::Owned(qualified) = crate::config::resolve_profile_name(
-            crate::config::ProfileReferrer::Repo,
-            word,
-            false,
-            claims,
-        ) {
-            return Some(qualified);
-        }
-        let base = fast_suffix_base(word)?;
-        if let Cow::Owned(qualified) = crate::config::resolve_profile_name(
-            crate::config::ProfileReferrer::Repo,
-            base,
-            false,
-            claims,
-        ) {
-            return Some(format!("{qualified}-fast"));
-        }
-        None
-    };
-    if let Some(qualified) = qualify_word(cell_name) {
-        return Cow::Owned(qualified);
-    }
-    if let Some((word, role)) = cell_name.split_once(':')
-        && let Some(qualified) = qualify_word(word)
-    {
-        return Cow::Owned(format!("{qualified}:{role}"));
-    }
-    Cow::Borrowed(cell_name)
+    qualify_cell(
+        crate::config::ProfileReferrer::Repo,
+        cell_name,
+        profiles,
+        commands,
+        |key| profiles.0.contains_key(key) || profiles.failed(key).is_some(),
+    )
 }
 
 fn compile_team_layout(

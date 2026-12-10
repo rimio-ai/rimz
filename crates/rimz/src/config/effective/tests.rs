@@ -537,7 +537,7 @@ fn a_failed_kind_base_is_read_on_every_bare_path_and_refuses_ahead_of_a_tier_err
     );
 
     // With no written home base for the kind either, the walk and bare launches land on its
-    // built-in base because a repository harness base claims nothing (D4).
+    // built-in base because a repository harness base claims nothing.
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     write(home.path(), &[]);
@@ -1696,15 +1696,10 @@ fn prompt_fields_reject_inline_text() {
     ] {
         assert!(toml::from_str::<Profile>(&format!("agent = 'claude'\n{field}")).is_err());
     }
-    for declaration in [
-        "append-system-prompt-files = [{ origin = 'x', text = 'y' }]",
-        "[[roles]]\nrole = 'planner'\nprofile = 'claude'\nsystem-prompt-file = { origin = 'x', text = 'y' }",
-    ] {
-        assert!(
-            toml::from_str::<Team>(declaration).is_err(),
-            "{declaration}"
-        );
-    }
+    assert!(
+        toml::from_str::<Team>("append-system-prompt-files = [{ origin = 'x', text = 'y' }]")
+            .is_err()
+    );
 }
 
 fn load(machine: &AgentsConfig, project_root: &Path, config_root: &Path) -> Result<LaunchAgents> {
@@ -1809,9 +1804,6 @@ fn role(role: &str, profile: &str) -> RoleBinding {
         fast: None,
         budget: None,
         auto_compact: None,
-        system_prompt_file: None,
-        append_system_prompt_files: Vec::new(),
-        args: None,
     }
 }
 
@@ -2805,8 +2797,6 @@ fn trusted_repo_team_overlays_machine_team_and_resolves_prompt_paths() {
             keep_warm: None,
             leader: None,
             layout: None,
-            scratch_files: None,
-            consensus_file: None,
             consensus: Vec::new(),
             append_system_prompt_files: Vec::new(),
             stages: Vec::new(),
@@ -2867,7 +2857,6 @@ fn repo_teams_compose_consensus_pieces_from_the_machine_trait_claims() {
             },
         ]
     );
-    // Repo trait overrides home trait for repo teams.
     write_test_file(project.path(), ".rimz/traits/house.md", "Repo house.");
     crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
     let launch = load_with_roots(&machine, project.path(), config.path()).unwrap();
@@ -2881,7 +2870,6 @@ fn repo_teams_compose_consensus_pieces_from_the_machine_trait_claims() {
                     if origin == &project.path().join(".rimz/traits/house.md") && text == "Repo house."
             ))
     );
-    // Dropping Reflect stage fails only `crew`, never the whole project.
     write_test_file(
         project.path(),
         ".rimz/teams/crew.md",
@@ -2966,16 +2954,12 @@ fn untrusted_repo_profile_inside_machine_team_layout_is_not_blocked() {
             keep_warm: None,
             leader: None,
             layout: Some("coder,planner".to_owned()),
-            scratch_files: None,
-            consensus_file: None,
             consensus: Vec::new(),
             append_system_prompt_files: Vec::new(),
             stages: Vec::new(),
         },
     )]));
 
-    // Under D3, machine teams never resolve repository profiles, so an untrusted repository
-    // `.rimz/agents/planner.md` does not block launching machine team `review`.
     block_untrusted_profile_reference(
         Some("review"),
         &machine_profiles,
@@ -3249,7 +3233,7 @@ fn load_trusted_project(
 }
 
 #[test]
-fn project_rows_5_7_16_17_18_and_tier_resolve_as_definitions() {
+fn repo_markdown_profiles_resolve_inheritance_defaults_and_tiers() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     seed_definition_home(home.path());
@@ -3523,8 +3507,6 @@ fn failed_project_row_shadows_machine_namesake_and_kind_row_keeps_machine_defs_w
         shared_err.contains("shared.md") && shared_err.contains("description"),
         "{shared_err}"
     );
-    // D4: repo harness base is refused with a notice and claims nothing, so bare `claude`,
-    // `claude-yolo`, and machine definitions on `claude` all keep working.
     assert!(
         launch
             .project_definition_errors()
@@ -3542,7 +3524,7 @@ fn failed_project_row_shadows_machine_namesake_and_kind_row_keeps_machine_defs_w
             &crate::config::Selection::default(),
             crate::harness::plan::EmbeddedAdmission::None,
         )
-        .unwrap_or_else(|err| panic!("spec={spec:?} stays unaffected under D4: {err}"));
+        .unwrap_or_else(|err| panic!("spec={spec:?} stays unaffected: {err}"));
     }
 }
 
@@ -3753,7 +3735,7 @@ fn failed_project_row_and_team_never_fall_through_to_other_readings() {
         ("git", "description"),
         ("git,ok", "description"),
         ("git:lead", "description"),
-        ("peer", "description"),
+        ("peer", "reserved for an inline profile/command cell"),
         ("foo", "description"),
         ("foo.lead", "description"),
         ("sh", "layout token `ghost`"),
@@ -3774,8 +3756,6 @@ fn failed_project_row_and_team_never_fall_through_to_other_readings() {
             "{spec} must report `{expected}`, got: {msg}"
         );
     }
-    // D4: `.rimz/agents/agy.md` refuses with a notice and claims nothing, so `agy` variants keep
-    // launching on home `antigravity.md`. D3: home team `mteam` stays on home `shared.md`.
     assert!(
         launch
             .project_definition_errors()
@@ -3793,7 +3773,7 @@ fn failed_project_row_and_team_never_fall_through_to_other_readings() {
             &crate::config::Selection::default(),
             crate::harness::plan::EmbeddedAdmission::None,
         )
-        .unwrap_or_else(|err| panic!("{spec} stays unaffected under D3/D4: {err}"));
+        .unwrap_or_else(|err| panic!("{spec} stays unaffected: {err}"));
     }
 
     // An `[agents.commands]` entry keeps winning over a same-named failed repo definition.
@@ -3966,7 +3946,7 @@ fn failed_subagent_kind_named_and_override_never_bypass_guard_on_replay_or_seat_
     let (machine, launch) = load_trusted_project(home.path(), project.path(), "", "");
 
     // 1. Failing `.rimz/subagents/worker.md` (`~worker`) with machine `agents/worker.md` must NOT
-    //    resolve to machine worker on replay or seat settings. D4: `.rimz/agents/codex.md` claims
+    //    resolve to machine worker on replay or seat settings. `.rimz/agents/codex.md` claims
     //    nothing, so bare `codex` stays healthy.
     let mut sub_worker =
         crate::testkit::agent_state("claude", "sub-worker", jiff::Timestamp::UNIX_EPOCH);
@@ -4044,7 +4024,7 @@ fn failed_subagent_kind_named_and_override_never_bypass_guard_on_replay_or_seat_
         }
     }
 
-    // Child resume gate refuses failing `~worker`, leaves D4-refused `claude` healthy, and ignores
+    // Child resume gate refuses failing `~worker`, leaves refused `claude` healthy, and ignores
     // legacy `record.agent`.
     for (label, kind, profile, record_agent, expected) in [
         (
@@ -4136,7 +4116,9 @@ fn subagent_launch_with_harness_ignores_refused_repo_kind_named_subagent() {
             .model(Some("sonnet")),
         crate::harness::plan::EmbeddedAdmission::None,
     )
-    .expect("D4: repo .rimz/subagents/claude.md claims nothing, so home ok_sub --harness claude succeeds");
+    .expect(
+        "repo .rimz/subagents/claude.md claims nothing, so home ok_sub --harness claude succeeds",
+    );
 }
 
 #[test]
@@ -4275,7 +4257,6 @@ fn advisory_project_subagent_shadow_and_kind_named_cause_chain() {
         detail_dup.contains("description") && !detail_dup.contains("frontmatter"),
         "caller_dup must trace to repo dup's error, not machine dup's problem: {detail_dup}"
     );
-    // D4: repo `.rimz/subagents/codex.md` claims nothing, so `~caller_k` allowing `codex` succeeds.
     assert!(launch.profiles.0.contains_key("~caller_k"));
     assert!(
         launch
@@ -4287,10 +4268,10 @@ fn advisory_project_subagent_shadow_and_kind_named_cause_chain() {
     );
 }
 
-/// Under D3, machine definitions whose `subagents:` list allows `shd` stay on home
-/// `subagents/shd.md` even when the trusted repository carries a broken `.rimz/subagents/shd.md`,
-/// while repository definitions, repository teams, and the `rimz subagents shd` doorway refuse with
-/// the repo failure.
+/// Machine definitions whose `subagents:` list allows `shd` stay on home `subagents/shd.md` even
+/// when the trusted repository carries a broken `.rimz/subagents/shd.md`, while repository
+/// definitions, repository teams, and the `rimz subagents shd` doorway refuse with the repo
+/// failure.
 #[test]
 fn machine_definition_allowing_a_failed_project_subagent_stays_on_home_while_repo_referrers_fail() {
     let home = tempdir().unwrap();
@@ -4355,11 +4336,9 @@ fn machine_definition_allowing_a_failed_project_subagent_stays_on_home_while_rep
         .map(drop)
         .map_err(|err| err.to_string())
     };
-    // D3: home definitions and home teams keep launching cleanly on home `shd`.
     for spec in ["m1", "m2", "both", "codex", "on_codex", "crew", "peer", "x"] {
         assert_eq!(resolve(ProfileScope::Agents, spec), Ok(()), "{spec}");
     }
-    // Repo referrers and the `rimz subagents shd` doorway refuse with `.rimz/subagents/shd.md`.
     let shd_path = project
         .path()
         .join(".rimz/subagents/shd.md")
@@ -4594,8 +4573,8 @@ fn a_launch_reads_failures_only_from_the_tables_its_scope_resolves_from() {
     );
 }
 
-/// Under D3 + D4, a repository `.rimz/subagents/antigravity.md` refuses with a notice and claims
-/// nothing, so machine agents allowing `agy` or `antigravity` keep launching cleanly.
+/// A repository `.rimz/subagents/antigravity.md` refuses with a notice and claims nothing, so
+/// machine agents allowing `agy` or `antigravity` keep launching cleanly.
 #[test]
 fn a_subagents_alias_entry_ignores_refused_repo_kind_named_subagent() {
     let home = tempdir().unwrap();
@@ -4641,7 +4620,7 @@ fn a_subagents_alias_entry_ignores_refused_repo_kind_named_subagent() {
             &crate::config::Selection::new(&machine.tiers),
             crate::harness::plan::EmbeddedAdmission::None,
         )
-        .unwrap_or_else(|err| panic!("{spec} stays unaffected under D3/D4: {err}"));
+        .unwrap_or_else(|err| panic!("{spec} stays unaffected: {err}"));
     }
 }
 
@@ -5042,8 +5021,6 @@ fn repo_key_helpers_and_referrer_resolution() {
     let nameable: Vec<&str> = table.nameable().map(|(k, _)| k.as_str()).collect();
     assert_eq!(nameable, ["planner"]);
 
-    // Referrer lookup table: RepoWorkflow > Repo > Machine; MachineWorkflow > Machine; Machine
-    // only.
     let claims = |keys: &[&'static str]| {
         let set: std::collections::BTreeSet<&'static str> = keys.iter().copied().collect();
         move |candidate: &str| set.contains(candidate)
@@ -5100,7 +5077,6 @@ fn repo_key_helpers_and_referrer_resolution() {
         resolve_profile_name(ProfileReferrer::Machine, "x", false, claims(&["~x", "x"])),
         "x"
     );
-    // Pack-qualified names pass straight through; `<team>.<role>` seats follow the repo tier.
     assert_eq!(
         resolve_profile_name(ProfileReferrer::Repo, "crew:x", false, claims(&["~crew:x"])),
         "crew:x"
@@ -5128,7 +5104,6 @@ fn repo_key_helpers_and_referrer_resolution() {
         "crew.x"
     );
 
-    // Multi-cell, `-fast`, and `:role` spec qualification at doorways and workflows.
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     let (_, mut launch) = load_definitions_in_project(
@@ -5223,7 +5198,7 @@ fn repo_key_helpers_and_referrer_resolution() {
 }
 
 #[test]
-fn project_toml_refuses_written_tilde_references() {
+fn repo_markdown_refuses_written_tilde_references() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("workflows/land")).unwrap();
@@ -5332,7 +5307,7 @@ fn project_profiles_reject_commands_in_subagent_allowlists() {
 }
 
 #[test]
-fn trusted_toml_profile_keeps_portable_settings_on_unpinned_role_model_move() {
+fn trusted_repo_profile_keeps_portable_settings_on_unpinned_role_model_move() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     seed_definition_home(home.path());
@@ -5393,7 +5368,7 @@ fn trusted_toml_profile_keeps_portable_settings_on_unpinned_role_model_move() {
 }
 
 #[test]
-fn trusted_toml_profile_keeps_portable_settings_on_unpinned_tier_climb() {
+fn trusted_repo_profile_keeps_portable_settings_on_unpinned_tier_climb() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     seed_definition_home(home.path());
@@ -6147,8 +6122,6 @@ fn repo_workflow_embedded_definitions_obey_repo_profile_rules() {
         "---\ndescription: Repo sub base\nharness: claude\n---\n",
     );
     write(project.path(), ".rimz/workflows/ship/workflow.js", "");
-    // Accepted repository workflow definitions (under D5+D6: isolation, auto-approve, and machine
-    // extends are all admitted in trusted repo workflows).
     write(
         project.path(),
         ".rimz/workflows/ship/agents/base.md",
@@ -6199,7 +6172,6 @@ fn repo_workflow_embedded_definitions_obey_repo_profile_rules() {
         ".rimz/workflows/ship/subagents/sub_priv.md",
         "---\ndescription: Sub with privilege and machine extends\nextends: shared_sub\nisolation: host\nmode: auto-approve\n---\nSub priv.\n",
     );
-    // Refused under D6: `env:` is home-only, and children of a refused definition chain its cause.
     write(
         project.path(),
         ".rimz/workflows/ship/agents/bad_env.md",
@@ -6235,7 +6207,6 @@ fn repo_workflow_embedded_definitions_obey_repo_profile_rules() {
         Some(crate::agents::PermissionMode::AutoApprove)
     );
 
-    // Accepted repository workflow definitions load (D5 + D6).
     let base = &launch.profiles.0["ship~base"];
     assert_eq!(
         base.allowed_tools
@@ -6285,7 +6256,6 @@ fn repo_workflow_embedded_definitions_obey_repo_profile_rules() {
         Some(crate::agents::PermissionMode::AutoApprove)
     );
 
-    // `env:` is still refused in repo workflow embedded definitions, and children chain its cause.
     let failures = launch.workflow_embedded_failures("ship");
     for (scope, key, rel) in [
         (ProfileScope::Agents, "ship~bad_env", "agents/bad_env.md"),
@@ -6503,7 +6473,7 @@ fn write_test_file(root: &Path, rel: &str, text: &str) {
 }
 
 #[test]
-fn repo_markdown_d1_definitions_only_loads_all_four_namespaces_and_isolates_refused_links() {
+fn repo_markdown_loads_all_four_namespaces_and_isolates_refused_links() {
     use std::os::unix::fs::symlink;
 
     let home = tempdir().unwrap();
@@ -6517,7 +6487,6 @@ fn repo_markdown_d1_definitions_only_loads_all_four_namespaces_and_isolates_refu
         "---\ndescription: Local\nharness: codex\n---\nLocal.\n",
     );
 
-    // Definitions-only repo: no .rimz/config.toml and no .rimz/workflows/.
     write_test_file(project.path(), ".rimz/traits/style.md", "Repo style trait.");
     write_test_file(
         project.path(),
@@ -6545,7 +6514,6 @@ fn repo_markdown_d1_definitions_only_loads_all_four_namespaces_and_isolates_refu
         MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
     let launch = load_with_roots(&machine, project.path(), home.path()).unwrap();
 
-    // All four namespaces loaded under repo-qualified keys (teams stay bare with ~team.role seats).
     assert!(launch.profiles.0.contains_key("~worker"));
     assert!(!launch.profiles.0.contains_key("worker"));
     assert!(launch.subagent_profiles.0.contains_key("~helper"));
@@ -6559,7 +6527,6 @@ fn repo_markdown_d1_definitions_only_loads_all_four_namespaces_and_isolates_refu
         Some(project.path().join(".rimz/teams/crew.md").as_path())
     );
 
-    // Trait rendered into both repo agent craft and repo team consensus.
     let worker_prompt: String = launch.profiles.0["~worker"]
         .append_system_prompt_files
         .iter()
@@ -6584,7 +6551,6 @@ fn repo_markdown_d1_definitions_only_loads_all_four_namespaces_and_isolates_refu
         .join("\n");
     assert!(team_prompt.contains("Repo style trait."), "{team_prompt}");
 
-    // Escaping symlink failed only ~escaped; provenance carries DefinitionOrigin::Project.
     assert!(launch.profiles.failed("~escaped").is_some());
     assert!(
         launch
@@ -6607,7 +6573,6 @@ fn repo_markdown_d1_definitions_only_loads_all_four_namespaces_and_isolates_refu
         Some(project.path().join(".rimz/subagents/helper.md").as_path())
     );
 
-    // Single-role doorway launch `crew.lead` keeps team identity, leader, and team prompt.
     let role_launch = launch_under(
         &launch,
         &machine.tiers,
@@ -6626,7 +6591,6 @@ fn repo_markdown_d1_definitions_only_loads_all_four_namespaces_and_isolates_refu
     assert!(cell.leads_team);
     assert!(cell.team_prompt.is_some());
 
-    // Refused namespace directory symlink records error without crashing load or dropping home.
     let dir_repo = tempdir().unwrap();
     std::fs::create_dir_all(dir_repo.path().join(".rimz")).unwrap();
     symlink(outside.path(), dir_repo.path().join(".rimz/subagents")).unwrap();
@@ -6640,7 +6604,6 @@ fn repo_markdown_d1_definitions_only_loads_all_four_namespaces_and_isolates_refu
             .any(|err| err.contains("subagents") && err.contains("links outside"))
     );
 
-    // Checkout whose `.rimz` holds the RimZ home loads no repo definitions.
     let home_repo = tempdir().unwrap();
     let rimz_dir = home_repo.path().join(".rimz");
     write_test_file(
@@ -6656,7 +6619,7 @@ fn repo_markdown_d1_definitions_only_loads_all_four_namespaces_and_isolates_refu
 }
 
 #[test]
-fn repo_markdown_d2_old_toml_rows_refuse_per_name_in_trusted_and_held_rooms() {
+fn repo_old_toml_rows_refuse_per_name_in_trusted_and_held_rooms() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
 
@@ -6670,7 +6633,6 @@ fn repo_markdown_d2_old_toml_rows_refuse_per_name_in_trusted_and_held_rooms() {
         ".rimz/agents/migrated.md",
         "---\ndescription: Migrated\nharness: claude\n---\nMigrated.\n",
     );
-    // Old TOML rows include retired and unknown keys; room still opens without parse/trust error.
     write_project_config(
         &project,
         r#"
@@ -6699,8 +6661,6 @@ profile = "legacy"
     let machine =
         MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
 
-    // Held (untrusted) room: old TOML rows refuse with D2 message when no machine namesake exists,
-    // step aside for home namesake `legacy`, and held Markdown `migrated` returns Blocked.
     let held = load_with_roots(&machine, project.path(), home.path()).unwrap();
     assert_eq!(held.state, TrustState::Untrusted);
     held.block_untrusted_reference(
@@ -6747,7 +6707,6 @@ profile = "legacy"
         "{held_team_err}"
     );
 
-    // Held definitions-only repo (no .rimz/config.toml) also blocks held Markdown names.
     let defs_only = tempdir().unwrap();
     write_test_file(
         defs_only.path(),
@@ -6768,8 +6727,6 @@ profile = "legacy"
         })
     ));
 
-    // Trusted room: unclaimed old TOML rows are failed repo claims shadowing home at doorways,
-    // never affecting machine referrers; `migrated` loads from Markdown.
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
     let trusted = load_with_roots(&machine, project.path(), home.path()).unwrap();
     assert!(trusted.profiles.0.contains_key("~migrated"));
@@ -6793,7 +6750,6 @@ profile = "legacy"
         "{doorway_legacy}"
     );
 
-    // Machine referrer still launches home `legacy` untouched.
     let machine_legacy = crate::harness::plan::resolve_launch(
         &trusted,
         ProfileScope::Agents,
@@ -6843,12 +6799,11 @@ profile = "legacy"
 }
 
 #[test]
-fn repo_markdown_d3_all_seven_one_way_edges_keep_home_referrers_on_home() {
+fn repo_one_way_edges_keep_home_referrers_on_home() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     let pack_src = tempdir().unwrap();
 
-    // Install one local pack with `pbase` -> extends `pdep` (both in pack) + `traits: [style]`.
     write_test_file(
         pack_src.path(),
         "rimz-packs.toml",
@@ -6866,7 +6821,6 @@ fn repo_markdown_d3_all_seven_one_way_edges_keep_home_referrers_on_home() {
     );
     crate::packs::install(home.path(), pack_src.path()).unwrap();
 
-    // Home definitions across all namespaces.
     write_test_file(home.path(), "traits/style.md", "Home style trait.");
     write_test_file(
         home.path(),
@@ -6904,7 +6858,6 @@ fn repo_markdown_d3_all_seven_one_way_edges_keep_home_referrers_on_home() {
         "---\nstages: [Plan]\nconsensus: [style]\nleader: lead\nlayout: lead,extra,other.lead\nroles:\n  - role: lead\n    profile: shared\n    owns: [Plan]\n---\nHome team pipeline.\n",
     );
 
-    // Repo definitions sharing names with home + pack items, plus broken & colliding repo files.
     write_test_file(project.path(), ".rimz/traits/style.md", "Repo style trait.");
     write_test_file(
         project.path(),
@@ -6946,7 +6899,6 @@ fn repo_markdown_d3_all_seven_one_way_edges_keep_home_referrers_on_home() {
         ".rimz/teams/rteam.md",
         "---\nstages: [Plan]\nconsensus: [style]\nleader: lead\nlayout: lead,extra,other.lead\nroles:\n  - role: lead\n    profile: shared\n    owns: [Plan]\n---\nRepo team pipeline.\n",
     );
-    // Intra-repo collision on `dup`, plus broken repo subagent/agent/team files.
     write_test_file(
         project.path(),
         ".rimz/agents/dup1.md",
@@ -6968,9 +6920,6 @@ fn repo_markdown_d3_all_seven_one_way_edges_keep_home_referrers_on_home() {
         MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
     let launch = load_with_roots(&machine, project.path(), home.path()).unwrap();
 
-    // Edge 1: home `hchild` still extends home `shared` (codex); repo `rpack` extends
-    // `mypack:pbase` whose bare `pdep` stays pack/home (codex) and whose craft keeps home
-    // trait, while repo child craft uses repo trait.
     assert_eq!(launch.profiles.0["hchild"].agent, "codex");
     assert_eq!(launch.profiles.0["~rpack"].agent, "codex");
     let rpack_prompts: String = launch.profiles.0["~rpack"]
@@ -6987,8 +6936,6 @@ fn repo_markdown_d3_all_seven_one_way_edges_keep_home_referrers_on_home() {
         "{rpack_prompts}"
     );
 
-    // Edge 2: explicit `subagents:` on home profile and harness base keep bare `helper` (codex),
-    // while repo profile `~rchild` qualifies to `~helper` (claude).
     assert_eq!(
         launch.profiles.0["hchild"].subagents.as_deref(),
         Some(&["helper".to_owned()][..])
@@ -7012,8 +6959,6 @@ fn repo_markdown_d3_all_seven_one_way_edges_keep_home_referrers_on_home() {
     .expect("home caller launches home helper");
     assert_eq!(first_cell(home_child_launch).kind.as_str(), "codex");
 
-    // Edge 3: implicit subagent catalog — home caller sees only home `helper` (codex); repo caller
-    // sees repo `~helper` (claude) under bare display name `helper`.
     let home_cat = crate::harness::subagent_policy::catalog(
         Some("shared"),
         Some("codex"),
@@ -7061,7 +7006,6 @@ fn repo_markdown_d3_all_seven_one_way_edges_keep_home_referrers_on_home() {
     assert_eq!(repo_helper.key, "~helper");
     assert_eq!(repo_helper.agent.as_deref(), Some("claude"));
 
-    // Edge 4: traits and consensus stay tier-isolated.
     let home_team_prompt: String = launch.teams.0["hteam"]
         .append_system_prompt_files
         .iter()
@@ -7089,9 +7033,6 @@ fn repo_markdown_d3_all_seven_one_way_edges_keep_home_referrers_on_home() {
             && !repo_team_prompt.contains("Home style trait.")
     );
 
-    // Edge 5: home team's role binding, plain layout cell, and `other.lead` cell ALL hit home
-    // (codex); repo team's role binding, plain layout cell, and `other.lead` cell ALL hit repo
-    // (claude).
     let home_team_resolved = launch_under(
         &launch,
         &machine.tiers,
@@ -7128,14 +7069,12 @@ fn repo_markdown_d3_all_seven_one_way_edges_keep_home_referrers_on_home() {
         .collect();
     assert_eq!(repo_kinds, vec!["claude", "claude", "claude"]);
 
-    // Edge 6: broken repo `hchild` and colliding `dup` never fail or drop home items; `~dup` fails.
     assert!(launch.profiles.0.contains_key("hchild"));
     assert!(launch.profiles.failed("~hchild").is_some());
     assert!(launch.profiles.failed("hchild").is_none());
     assert!(launch.profiles.failed("~dup").is_some());
     assert!(!launch.profiles.0.contains_key("~dup"));
 
-    // Edge 7: doorway lookups pick repo first (`shared`, `other`, subagent `helper`).
     let doorway_agent = launch_under(
         &launch,
         &machine.tiers,
@@ -7177,7 +7116,7 @@ fn repo_markdown_d3_all_seven_one_way_edges_keep_home_referrers_on_home() {
 }
 
 #[test]
-fn repo_markdown_d4_harness_base_refused_and_claims_nothing() {
+fn repo_harness_base_refused_and_claims_nothing() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
 
@@ -7209,7 +7148,6 @@ fn repo_markdown_d4_harness_base_refused_and_claims_nothing() {
     assert!(launch.profiles.failed("claude").is_none());
     assert!(!launch.profiles.0.contains_key("~claude"));
 
-    // Launching `claude` still reaches the home base untouched.
     let resolved = launch_under(
         &launch,
         &machine.tiers,
@@ -7230,7 +7168,7 @@ fn repo_markdown_d4_harness_base_refused_and_claims_nothing() {
 }
 
 #[test]
-fn repo_markdown_d5_d6_d7_reaches_machine_allows_privilege_refuses_env_and_resolves_workflows() {
+fn repo_definitions_reach_machine_allow_privilege_refuse_env_and_resolve_workflows() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     let pack_src = tempdir().unwrap();
@@ -7262,32 +7200,26 @@ fn repo_markdown_d5_d6_d7_reaches_machine_allows_privilege_refuses_env_and_resol
         "---\ndescription: Home shared\nharness: codex\n---\nHome shared.\n",
     );
 
-    // D5 + D6: repo profile extends home (inherits env) and sets isolation, auto-approve,
-    // allowed-tools.
     write_test_file(
         project.path(),
         ".rimz/agents/priv.md",
         "---\ndescription: Privileged repo agent\nextends: homebase\nisolation: host\nmode: auto-approve\nallowed-tools: [Bash(git:*)]\n---\nPriv.\n",
     );
-    // D6: repo subagent sets yolo and extends pack subagent profile.
     write_test_file(
         project.path(),
         ".rimz/subagents/subpriv.md",
         "---\ndescription: Privileged sub\nextends: ops:packsub\nmode: yolo\n---\nSub.\n",
     );
-    // D6: written `env:` in repo file refuses via refuse_non_home_env naming `repo`.
     write_test_file(
         project.path(),
         ".rimz/agents/badenv.md",
         "---\ndescription: Bad env\nharness: claude\nenv:\n  LEAK: nope\n---\nBad.\n",
     );
-    // D5 + D6: repo team binds home profile and pack-qualified seat, with auto-approve on role.
     write_test_file(
         project.path(),
         ".rimz/teams/mixed.md",
         "---\nstages: [Plan, Review]\nleader: lead\nroles:\n  - role: lead\n    profile: homebase\n    mode: auto-approve\n    owns: [Plan]\n  - role: rev\n    profile: packworker\n    owns: [Review]\n---\nMixed team.\n",
     );
-    // D7: repo workflow `ship` resolves own > repo > home > pack and allows privilege.
     write_test_file(project.path(), ".rimz/workflows/ship/workflow.js", "");
     write_test_file(
         project.path(),
@@ -7307,7 +7239,7 @@ fn repo_markdown_d5_d6_d7_reaches_machine_allows_privilege_refuses_env_and_resol
     write_test_file(
         project.path(),
         ".rimz/workflows/ship/agents/from_pack.md",
-        "---\ndescription: WF extends pack\nextends: packworker\n---\nWF pack.\n",
+        "---\ndescription: WF extends pack\nextends: ops:packworker\n---\nWF pack.\n",
     );
 
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
@@ -7315,7 +7247,6 @@ fn repo_markdown_d5_d6_d7_reaches_machine_allows_privilege_refuses_env_and_resol
         MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
     let launch = load_with_roots(&machine, project.path(), home.path()).unwrap();
 
-    // D5 + D6 checks.
     let priv_row = &launch.profiles.0["~priv"];
     assert_eq!(priv_row.isolation, Some(crate::config::Isolation::Host));
     assert_eq!(priv_row.mode, Some(PermissionMode::AutoApprove));
@@ -7353,7 +7284,6 @@ fn repo_markdown_d5_d6_d7_reaches_machine_allows_privilege_refuses_env_and_resol
     );
     assert_eq!(launch.profiles.0["~mixed.rev"].agent, "codex");
 
-    // D7 checks.
     let wf_repo = &launch.profiles.0["ship~from_repo"];
     assert_eq!(wf_repo.agent, "claude");
     assert_eq!(wf_repo.isolation, Some(crate::config::Isolation::Host));
@@ -7397,7 +7327,6 @@ fn repo_cross_namespace_agent_and_team_collision_fails_both_without_touching_hom
         MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
     let launch = load_with_roots(&machine, project.path(), home.path()).unwrap();
 
-    // Neither repo item loads; both fail each other naming both files.
     assert!(!launch.profiles.0.contains_key("~dup"));
     assert!(!launch.teams.0.contains_key("dup"));
     let agent_err = launch
@@ -7416,10 +7345,42 @@ fn repo_cross_namespace_agent_and_team_collision_fails_both_without_touching_hom
         "{team_err}"
     );
 
-    // Home profile and its home child stay healthy and unaffected.
     assert_eq!(launch.profiles.0["dup"].agent, "claude");
     assert_eq!(launch.profiles.0["homechild"].agent, "claude");
     assert!(launch.profiles.failed("dup").is_none());
+}
+
+#[test]
+fn repo_agent_named_peer_is_refused_like_home_equivalent() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    seed_definition_home(home.path());
+    write_test_file(
+        project.path(),
+        ".rimz/agents/peer.md",
+        "---\ndescription: Repo peer agent\nharness: claude\n---\nRepo peer.\n",
+    );
+    let (_machine, launch) = load_trusted_project(home.path(), project.path(), "", "");
+    assert!(
+        !launch.profiles.0.contains_key("~peer"),
+        "repo agent named `peer` must not load"
+    );
+    let detail = launch
+        .profiles
+        .failed("~peer")
+        .expect("repo agent named `peer` must record a failure");
+    assert!(
+        detail.contains("reserved for an inline profile/command cell"),
+        "unexpected refusal for .rimz/agents/peer.md: {detail}"
+    );
+    assert!(
+        launch
+            .project_definition_errors
+            .iter()
+            .any(|msg| msg.contains("peer.md")),
+        "missing diagnostic: {:?}",
+        launch.project_definition_errors
+    );
 }
 
 #[test]
@@ -7628,4 +7589,223 @@ fn repo_caller_inheriting_machine_subagents_list_lists_and_launches_admitted_tie
         .is_err(),
         "unlisted subagent must still be refused"
     );
+}
+
+#[test]
+fn failed_repo_team_never_blocks_harness_kind_or_reserved_cell_word() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    seed_definition_home(home.path());
+    write_test_file(
+        outside.path(),
+        "codex.md",
+        "---\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: claude, owns: [Build]}\n---\nOutside.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/claude.md",
+        "---\n: [broken\n---\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/term.md",
+        "---\n: [broken\n---\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/claude-yolo.md",
+        "---\n: [broken\n---\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/claude-fast.md",
+        "---\n: [broken\n---\n",
+    );
+    std::os::unix::fs::symlink(
+        outside.path().join("codex.md"),
+        project.path().join(".rimz/teams/codex.md"),
+    )
+    .unwrap();
+
+    let (machine, launch) = load_trusted_project(
+        home.path(),
+        project.path(),
+        "",
+        "[agents.teams.pi]\nlayout = \"claude\"\n",
+    );
+
+    assert!(
+        !launch.project_definition_errors.is_empty(),
+        "broken/refused/legacy repo teams must still surface diagnostics"
+    );
+    for spec in [
+        "claude",
+        "codex",
+        "pi",
+        "term",
+        "claude-yolo",
+        "claude-fast",
+    ] {
+        crate::harness::plan::resolve_launch(
+            &launch,
+            ProfileScope::Agents,
+            &machine.agents.commands,
+            Some(spec),
+            &crate::config::Selection::default(),
+            crate::harness::plan::EmbeddedAdmission::None,
+        )
+        .unwrap_or_else(|err| panic!("failed repo team must not block `{spec}`: {err}"));
+    }
+}
+
+#[test]
+fn refused_repo_symlink_collides_with_regular_file_across_namespaces() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    seed_definition_home(home.path());
+    write_test_file(
+        home.path(),
+        "agents/collide_a.md",
+        "---\ndescription: Home collide_a\nharness: codex\n---\nHome.\n",
+    );
+    write_test_file(
+        outside.path(),
+        "escape.md",
+        "---\ndescription: Outside\nharness: claude\n---\n",
+    );
+
+    std::fs::create_dir_all(project.path().join(".rimz/agents")).unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/subagents")).unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/teams")).unwrap();
+
+    std::os::unix::fs::symlink(
+        outside.path().join("escape.md"),
+        project.path().join(".rimz/agents/collide_a.md"),
+    )
+    .unwrap();
+    write_test_file(
+        project.path(),
+        ".rimz/subagents/collide_a.md",
+        "---\ndescription: Repo subagent collide_a\nharness: claude\n---\nSub.\n",
+    );
+
+    write_test_file(
+        project.path(),
+        ".rimz/agents/collide_b.md",
+        "---\ndescription: Repo agent collide_b\nharness: claude\n---\nAgent.\n",
+    );
+    std::os::unix::fs::symlink(
+        outside.path().join("escape.md"),
+        project.path().join(".rimz/subagents/collide_b.md"),
+    )
+    .unwrap();
+
+    std::os::unix::fs::symlink(
+        outside.path().join("escape.md"),
+        project.path().join(".rimz/agents/collide_t.md"),
+    )
+    .unwrap();
+    write_test_file(
+        project.path(),
+        ".rimz/teams/collide_t.md",
+        "---\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: claude, owns: [Build]}\n---\nTeam.\n",
+    );
+
+    std::os::unix::fs::symlink(
+        outside.path().join("escape.md"),
+        project.path().join(".rimz/teams/collide_t2.md"),
+    )
+    .unwrap();
+    write_test_file(
+        project.path(),
+        ".rimz/agents/collide_t2.md",
+        "---\ndescription: Repo agent collide_t2\nharness: claude\n---\nAgent.\n",
+    );
+
+    let (_machine, launch) = load_trusted_project(home.path(), project.path(), "", "");
+
+    assert!(
+        !launch.subagent_profiles.0.contains_key("~collide_a"),
+        "regular subagent must fail when agents/ has a refused symlink of the same name"
+    );
+    assert!(
+        launch.subagent_profiles.failed("~collide_a").is_some(),
+        "subagent collide_a must record failure"
+    );
+    assert!(
+        !launch.profiles.0.contains_key("~collide_b"),
+        "regular agent must fail when subagents/ has a refused symlink of the same name"
+    );
+    assert!(
+        launch.profiles.failed("~collide_b").is_some(),
+        "agent collide_b must record failure"
+    );
+    assert!(
+        !launch.teams.0.contains_key("collide_t"),
+        "regular team must fail when agents/ has a refused symlink of the same name"
+    );
+    assert!(
+        !launch.profiles.0.contains_key("~collide_t2"),
+        "regular agent must fail when teams/ has a refused symlink of the same name"
+    );
+    assert!(
+        launch.profiles.failed("~collide_t2").is_some(),
+        "agent collide_t2 must record failure"
+    );
+    assert_eq!(launch.profiles.0["collide_a"].agent, "codex");
+}
+
+#[test]
+fn cross_namespace_repo_collision_reports_one_finding_per_collision() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    seed_definition_home(home.path());
+    write_test_file(
+        project.path(),
+        ".rimz/agents/dup.md",
+        "---\ndescription: Repo agent dup\nharness: claude\n---\nAgent dup.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/subagents/dup.md",
+        "---\ndescription: Repo subagent dup\nharness: claude\n---\nSubagent dup.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/dup2.md",
+        "---\ndescription: Repo agent dup2\nharness: claude\n---\nAgent dup2.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/dup2.md",
+        "---\ndescription: Repo team dup2\nlayout: dev\nleader: dev\nstages: [Build]\nroles:\n  - {role: dev, profile: claude, owns: [Build]}\n---\nTeam dup2.\n",
+    );
+
+    let (_machine, launch) = load_trusted_project(home.path(), project.path(), "", "");
+    let dup_errors: Vec<_> = launch
+        .project_definition_errors()
+        .iter()
+        .filter(|err| err.message.contains("'dup'"))
+        .collect();
+    assert_eq!(
+        dup_errors.len(),
+        1,
+        "agents/dup.md + subagents/dup.md must report one finding: {dup_errors:?}"
+    );
+    let dup2_errors: Vec<_> = launch
+        .project_definition_errors()
+        .iter()
+        .filter(|err| err.message.contains("'dup2'"))
+        .collect();
+    assert_eq!(
+        dup2_errors.len(),
+        1,
+        "agents/dup2.md + teams/dup2.md must report one finding: {dup2_errors:?}"
+    );
+    assert!(launch.profiles.failed("~dup").is_some());
+    assert!(launch.subagent_profiles.failed("~dup").is_some());
+    assert!(launch.profiles.failed("~dup2").is_some());
+    assert!(launch.definition_failure_for("dup2").is_some());
 }
