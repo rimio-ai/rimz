@@ -10,6 +10,7 @@
 //! and no session-name or environment-domain guard.
 
 use std::collections::{HashMap, HashSet};
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use crate::ids::{MuxName, PaneId};
@@ -18,7 +19,8 @@ use crate::proc::ProcInfo;
 
 /// Grace between SIGTERM and SIGKILL in the process sweep — long enough for a
 /// well-behaved process to exit on its own, short enough not to stall `reset`.
-pub(crate) const SWEEP_GRACE: Duration = Duration::from_millis(300);
+#[cfg(unix)]
+const SWEEP_GRACE: Duration = Duration::from_millis(300);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct KillOutcome {
@@ -177,7 +179,7 @@ pub(crate) fn sweep_orphan_processes(
     let own_domain = ProcessDomain::current();
     let targets = select_sweep_targets(
         &procs,
-        current_uid(),
+        crate::proc::own_uid().unwrap_or(u32::MAX),
         SweepTarget {
             workspace_id,
             session_name,
@@ -201,7 +203,7 @@ pub(crate) fn sweep_orphan_processes(
         if matches { Some(pid) } else { None }
     })
     .collect::<Vec<_>>();
-    kill_pids(&targets, SWEEP_GRACE)
+    kill_pids(&targets)
 }
 
 #[cfg(not(unix))]
@@ -251,16 +253,22 @@ pub(crate) fn temp_unit_holders(units: &[std::path::PathBuf]) -> Vec<ProcInfo> {
     }
     let procs = crate::proc::list_processes();
     let protected = protected_pids(&procs, me);
-    select_temp_unit_holders(procs, current_uid(), &protected, &units, |pid| {
-        let identity = crate::proc::root_path_identity(pid, tmp);
-        if identity.is_none() {
-            tracing::debug!(
-                pid,
-                "cannot read the process root; not a scoped view holder"
-            );
-        }
-        identity
-    })
+    select_temp_unit_holders(
+        procs,
+        crate::proc::own_uid().unwrap_or(u32::MAX),
+        &protected,
+        &units,
+        |pid| {
+            let identity = crate::proc::root_path_identity(pid, tmp);
+            if identity.is_none() {
+                tracing::debug!(
+                    pid,
+                    "cannot read the process root; not a scoped view holder"
+                );
+            }
+            identity
+        },
+    )
 }
 
 /// SIGUSR1 every `rimz stats --refresh` dashboard this user owns in this state
@@ -280,7 +288,7 @@ pub(crate) fn reload_stats_dashboards() -> Vec<u32> {
     }
     let procs = crate::proc::list_processes();
     let protected = protected_pids(&procs, std::process::id());
-    let my_uid = current_uid();
+    let my_uid = crate::proc::own_uid().unwrap_or(u32::MAX);
     let own_domain = ProcessDomain::current();
     let targets: Vec<u32> = procs
         .iter()
@@ -385,7 +393,7 @@ pub(super) fn kill_sidebar_serve_for_pane(
 ) -> usize {
     let procs = crate::proc::list_processes();
     let protected = protected_pids(&procs, std::process::id());
-    let my_uid = current_uid();
+    let my_uid = crate::proc::own_uid().unwrap_or(u32::MAX);
     let own_domain = ProcessDomain::current();
     let targets: Vec<u32> = procs
         .iter()
@@ -396,17 +404,7 @@ pub(super) fn kill_sidebar_serve_for_pane(
         .filter(|proc| own_domain.same_mux_endpoint_as_process(proc.pid, mux))
         .map(|proc| proc.pid)
         .collect();
-    kill_pids(&targets, SWEEP_GRACE).signalled.len()
-}
-
-#[cfg(unix)]
-pub(crate) fn current_uid() -> u32 {
-    nix::unistd::getuid().as_raw()
-}
-
-#[cfg(not(unix))]
-pub(crate) fn current_uid() -> u32 {
-    u32::MAX
+    kill_pids(&targets).signalled.len()
 }
 
 /// SIGTERM each pid, allow `grace` for exit, then SIGKILL any still alive and
@@ -415,7 +413,7 @@ pub(crate) fn current_uid() -> u32 {
 /// graceful-then-forceful kill path for the `rimz reset` orphan sweep and
 /// `rimz reload`'s zombie-sidebar reaping.
 #[cfg(unix)]
-pub(crate) fn kill_pids(targets: &[u32], grace: Duration) -> KillOutcome {
+pub(crate) fn kill_pids(targets: &[u32]) -> KillOutcome {
     use nix::sys::signal::{Signal, kill};
     use nix::unistd::Pid;
 
@@ -437,7 +435,7 @@ pub(crate) fn kill_pids(targets: &[u32], grace: Duration) -> KillOutcome {
         }
         signal(pid, Signal::SIGTERM);
     }
-    wait_for_exit(&mut live, grace);
+    wait_for_exit(&mut live, SWEEP_GRACE);
     let sigkilled = live.iter().map(|(pid, _)| *pid).collect::<Vec<_>>();
     for &pid in &sigkilled {
         signal(pid, Signal::SIGKILL);
@@ -471,7 +469,7 @@ fn wait_for_exit(targets: &mut Vec<(u32, Option<String>)>, timeout: Duration) {
 }
 
 #[cfg(not(unix))]
-pub(crate) fn kill_pids(_targets: &[u32], _grace: Duration) -> KillOutcome {
+pub(crate) fn kill_pids(_targets: &[u32]) -> KillOutcome {
     KillOutcome::default()
 }
 

@@ -1556,7 +1556,7 @@ fn reap_orphan_sidebars(backend: &dyn MuxBackend, mux: MuxName, ws: &KnownWorksp
     let candidates = assemble_reap_candidates(
         ReapCandidateInputs {
             procs: &procs,
-            my_uid: recovery::current_uid(),
+            my_uid: crate::proc::own_uid().unwrap_or(u32::MAX),
             protected: &protected,
             mux,
             workspace: ws,
@@ -1616,7 +1616,7 @@ fn reap_orphan_sidebars(backend: &dyn MuxBackend, mux: MuxName, ws: &KnownWorksp
         .iter()
         .map(|candidate| candidate.pid)
         .collect::<Vec<_>>();
-    let outcome = recovery::kill_pids(&confirmed_pids, recovery::SWEEP_GRACE);
+    let outcome = recovery::kill_pids(&confirmed_pids);
     for event in sidebar_orphan_reaped_events(
         &confirmation.confirmed,
         &outcome,

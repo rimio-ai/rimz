@@ -656,7 +656,7 @@ impl RoomContext {
             end_view_holders_then(
                 || crate::mux::recovery::temp_unit_holders(units),
                 |pids| {
-                    crate::mux::recovery::kill_pids(pids, crate::mux::recovery::SWEEP_GRACE);
+                    crate::mux::recovery::kill_pids(pids);
                 },
                 reset_store,
             )?
