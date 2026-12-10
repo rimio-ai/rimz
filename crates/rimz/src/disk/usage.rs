@@ -1,5 +1,3 @@
-//! Symlink-safe, hardlink-aware disk usage for `doctor`, `uninstall`, and `gc`.
-
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,7 +12,6 @@ pub(crate) struct DiskSpace {
     pub(crate) total: u64,
 }
 
-/// Available (unprivileged) space and capacity on the filesystem holding `path`.
 #[allow(
     clippy::useless_conversion,
     reason = "statvfs field widths differ by platform"
@@ -41,7 +38,6 @@ pub(crate) fn disk_space(path: &Path) -> std::io::Result<DiskSpace> {
     })
 }
 
-/// Best-effort recursive size for a path without following symlinks.
 pub(crate) fn dir_size(path: &Path) -> u64 {
     dir_size_inner(
         path,
@@ -52,7 +48,6 @@ pub(crate) fn dir_size(path: &Path) -> u64 {
     .bytes
 }
 
-/// Best-effort allocated size, counting hardlinked files once and not following symlinks.
 pub(crate) fn dir_allocated_size(path: &Path) -> u64 {
     dir_size_inner(
         path,
@@ -155,7 +150,6 @@ pub struct RuntimeStorage {
     pub room: Option<RoomStorage>,
 }
 
-/// Room totals, including root identity files, attributed during the home walk.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomStorage {
     pub path: PathBuf,
@@ -206,7 +200,6 @@ impl RoomStorage {
     }
 }
 
-/// Entries exclude the folder; apparent bytes include it and deduplicate files home-wide.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FolderStorage {
     pub class: paths::Class,
@@ -217,7 +210,6 @@ pub struct FolderStorage {
     pub largest: Option<LargestDirectory>,
 }
 
-/// A direct child directory, counted with its own name and every name below it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LargestDirectory {
     pub name: std::ffi::OsString,
@@ -281,8 +273,6 @@ fn measure_under(
     RuntimeStorage { roots, room }
 }
 
-/// Walks a storage root, following the root itself when it is a symlink (a `~/.rimz` linked
-/// into a dotfiles checkout) so its entries keep the configured path; links below stay unfollowed.
 fn measure_root(path: &Path, visit: &mut impl FnMut(&Path, &fs::Metadata, &TreeUsage)) -> u64 {
     let Ok(meta) = fs::metadata(path) else {
         return 0;

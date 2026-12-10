@@ -1,5 +1,3 @@
-//! Shared date windows for append-only audit logs.
-
 use jiff::Timestamp;
 use std::io;
 use std::path::{Path, PathBuf};

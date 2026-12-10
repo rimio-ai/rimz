@@ -57,7 +57,7 @@ Four boundaries decide where new code goes:
 | [`notes.rs`](../../crates/rimz/src/store/notes.rs) | The `run.json` manifest of a `team-notes/` run, dated run-folder allocation, legacy flat-run migration, and the archive reader that lists dated and legacy runs together. |
 | [`gc.rs`](../../crates/rimz/src/store/gc.rs) | Room and machine maintenance: `gc/classes.rs` the per-class state sweeps, `gc/collect.rs` runtime hints, `gc/tmp.rs` the temp-unit inventory and owner holds, `gc/temp_sweep.rs` orphan write temps, `gc/prune.rs` machine-only dead workspaces. |
 
-The file primitives sit one level down, in `disk/`, which imports nothing from the store.
+The file primitives sit one level down, in `disk/`, which imports nothing from the store. Every module under `crates/rimz/src/disk/` has a row in this table.
 
 | Disk module | What it owns |
 | --- | --- |
@@ -65,13 +65,13 @@ The file primitives sit one level down, in `disk/`, which imports nothing from t
 | [`disk/atomic.rs`](../../crates/rimz/src/disk/atomic.rs) | The write shapes of every [write class](#write-classes). |
 | [`disk/lock.rs`](../../crates/rimz/src/disk/lock.rs) | Advisory flock guards: `WorkspaceLock` (the exclusive flock for `locks/workspace.lock` and path-scoped state or cache read-modify-write locks), `SharedAppendLock`, and `RoomLock`. `LOCK_TIMEOUT` equals `crates/rimz/src/mux/command.rs::COMMAND_TIMEOUT`, bounding a wedged holder without interrupting a cold snapshot rebuild. `WorkspaceLock::acquire` creates missing parent directories, so a caller that can run before room birth checks that the room root exists, or the acquire creates it. |
 | [`disk/lease.rs`](../../crates/rimz/src/disk/lease.rs) | Single-flight leases (the loop watch and run locks, and wrapper hook-drainer outage records). A released `Lease` tries to remove its file, keeping it when a later claimant holds it; the attempt is best-effort, so a busy gate or an I/O error also leaves a free file, as does a killed holder, for its [class](#what-is-on-disk) to reclaim. Claim, probe, and free-file removal (on release or GC) each run under the directory's `lease-gate.lock`, held for one attempt and its body write, read, or unlink, so a probe or removal never defeats a claim. The gate wait is bounded at five seconds, and a timeout is an error. |
-| [`disk/retention.rs`](../../crates/rimz/src/disk/retention.rs) | The retention figures that state writers and the class sweeps share: archive retention, the rotation threshold, the owned and temp-unit graces, the audit age and size caps, and the transcript bucket width. |
+| [`disk/retention.rs`](../../crates/rimz/src/disk/retention.rs) | Retention figures shared by state writers and the class sweeps; protocol liveness deadlines stay with the protocols that define them. |
 | [`disk/buckets.rs`](../../crates/rimz/src/disk/buckets.rs) | Date-bucket file names and listing for the append-only `audit/transcript/` and `audit/messages/` logs. |
-| [`disk/rotating.rs`](../../crates/rimz/src/disk/rotating.rs) | Best-effort rotating JSONL append and decoded visits. |
-| [`disk/capped_log.rs`](../../crates/rimz/src/disk/capped_log.rs) | The daemon stderr logs of `log/`: the open that hands a child its stderr, the trim at the cap into the one previous file, and the interval check a daemon runs on its own stderr file ([Daemon logs](./diagnostics.md#daemon-logs)). |
-| [`disk/parse_cache.rs`](../../crates/rimz/src/disk/parse_cache.rs) | The per-thread parse memo ([Truth and cache](#truth-and-cache)). |
+| [`disk/rotating.rs`](../../crates/rimz/src/disk/rotating.rs) | Best-effort rotating JSONL append, with no per-record fsync and a parent-directory sync only when an append creates the file, and decoded visits. |
+| [`disk/capped_log.rs`](../../crates/rimz/src/disk/capped_log.rs) | Daemon stderr logs ([Daemon logs](./diagnostics.md#daemon-logs)). |
+| [`disk/parse_cache.rs`](../../crates/rimz/src/disk/parse_cache.rs) | Stat-gated parse caches ([Truth and cache](#truth-and-cache)). |
 | [`disk/single_flight.rs`](../../crates/rimz/src/disk/single_flight.rs) | Cross-process election: shared reuse, exclusive production, or local-only fallback. Callers own freshness and publication. A caller handed `Coalesced::ProduceLocal` may produce locally but never writes the shared cache, so a wedged producer cannot strand it and its late result cannot overwrite the elected producer's publication. `single_flight::coordinate` maps an OS lock error on an opened lock file to `Coordination::Unavailable`, so a platform that cannot coordinate falls back locally instead of reading the error as a live producer. |
-| [`disk/usage.rs`](../../crates/rimz/src/disk/usage.rs), [`disk/summary.rs`](../../crates/rimz/src/disk/summary.rs) | Symlink-safe, hardlink-aware byte walks for `doctor --audit`, `uninstall`, and `gc`, with entry counts and the room's per-folder breakdown in the home walk, and text-file measurement. |
+| [`disk/usage.rs`](../../crates/rimz/src/disk/usage.rs), [`disk/summary.rs`](../../crates/rimz/src/disk/summary.rs) | Symlink-safe, hardlink-aware byte walks (`usage.rs`) and output-file byte, line and token counts (`summary.rs`). |
 
 Start at `writer.rs` for how a fact gets in, at `snapshot/fold.rs` for how it comes back out, and at `disk/atomic.rs` for what durability costs.
 

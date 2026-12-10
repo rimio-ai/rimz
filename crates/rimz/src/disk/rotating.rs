@@ -1,7 +1,3 @@
-//! Best-effort rotating JSONL mechanics; the caller owns the record schema,
-//! path, and cap. Incremental folds retain only their state and generation
-//! cursors, reading complete appended lines and rebuilding after rotation.
-
 use std::fs::OpenOptions;
 use std::io::{BufRead, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
@@ -62,7 +58,6 @@ impl<S: Default> IncrementalFold<S> {
             .each_ref()
             .map(|path| path.metadata().ok().map(|meta| Generation::of(&meta)));
         let reset = self.generations.is_none_or(|previous| {
-            // A late append to the rotated handle must precede current records.
             observed[0] != previous[0]
                 || (0..2).any(|i| match (observed[i], previous[i]) {
                     (Some(next), Some(old)) => !next.continues(old, self.offsets[i]),
@@ -115,14 +110,12 @@ impl<S: Default> IncrementalFold<S> {
     }
 }
 
-/// Appends best-effort; failures log at debug with the path.
 pub(crate) fn append<T: Serialize>(path: &Path, max_bytes: u64, record: &T) {
     if let Err(err) = append_rotating_jsonl(path, max_bytes, record) {
         tracing::debug!(path = %path.display(), error = %err, "rotating log append failed");
     }
 }
 
-/// Visit decodable records oldest generation first, best-effort per file and line.
 pub(crate) fn visit_records<T: DeserializeOwned>(path: &Path, mut visit: impl FnMut(T)) {
     let rotated = rotated_path(path);
     for path in [rotated.as_path(), path] {
