@@ -3551,10 +3551,6 @@ fn new_draft_merges_recent_row_with_typed_flags_and_launches_draft_argv() {
 
 #[test]
 fn new_draft_pending_and_errors_block_enter_with_muted_footer_and_hints() {
-    use std::sync::Arc;
-
-    use crate::cli::agents_cmd::draft::{DraftParse, Pending};
-
     let make_state = |opener: Option<PaneId>| {
         let mut s = setup();
         s.profiles = vec![Profile {
@@ -3600,16 +3596,12 @@ fn new_draft_pending_and_errors_block_enter_with_muted_footer_and_hints() {
         "pending quote footer: {quote_footer:?}"
     );
 
-    // Pending flag prefix (`Pending::Flag`): tested via parser double so it works before PR-B item
-    // 2.
-    let mut flag_state = make_state(Some(pane(1))).with_draft_parser(Arc::new(|_| {
-        DraftParse::Pending(Pending::Flag("--mod".to_owned()))
-    }));
-    flag_state.set_query("+brain --mod".to_owned());
-    assert_eq!(flag_state.active_notice(), None);
-    assert!(flag_state.selected_action().is_none());
-    assert!(!flag_state.footer_command().1);
-    let flag_footer = footer_row(&mut flag_state, 100, 30);
+    // Pending flag prefix (`Pending::Flag`): driven through the real `LaunchDraft::parse`.
+    state.set_query("+brain --mod".to_owned());
+    assert_eq!(state.active_notice(), None);
+    assert!(state.selected_action().is_none());
+    assert!(!state.footer_command().1);
+    let flag_footer = footer_row(&mut state, 100, 30);
     assert!(
         flag_footer.contains("finish the flag"),
         "pending flag footer: {flag_footer:?}"
