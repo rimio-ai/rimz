@@ -3432,47 +3432,24 @@ fn repo_workflow_embedded_escaping_symlink_refused_at_validate_and_load_after_ta
 #[cfg(unix)]
 #[test]
 fn workflow_run_worktree_unattended_refusals_exit_3() {
-    let env = room();
-    install(&env, "echo", "return 1");
-    let init_repo = |dir: &Path| {
-        fs::create_dir_all(dir).unwrap();
-        for args in [
-            vec!["init", "-b", "main"],
-            vec![
-                "-c",
-                "user.name=RimZ Test",
-                "-c",
-                "user.email=rimz@example.test",
-                "commit",
-                "--allow-empty",
-                "-m",
-                "init",
-            ],
-        ] {
-            let status = std::process::Command::new("git")
-                .current_dir(dir)
-                .args(&args)
-                .status();
-            let Ok(status) = status else { return false };
-            assert!(status.success(), "git {args:?}");
-        }
-        true
-    };
-    if !init_repo(&env.project_root) {
-        crate::common::skip("git unavailable");
+    if crate::common::git::git_missing() {
         return;
     }
+    let env = room();
+    install(&env, "echo", "return 1");
+    crate::common::git::init_repo(&env.project_root);
 
     // 1. Unmanaged existing worktree refuses non-interactive `workflow run -w` with exit 3.
     let unmanaged = env.home_root.join("project-worktrees/review");
-    assert!(
-        std::process::Command::new("git")
-            .current_dir(&env.project_root)
-            .args(["worktree", "add", "-b", "review"])
-            .arg(&unmanaged)
-            .status()
-            .expect("add worktree")
-            .success()
+    crate::common::git::git(
+        &env.project_root,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "review",
+            unmanaged.to_str().expect("utf8 worktree path"),
+        ],
     );
     let unmanaged_out = env
         .rimz()
@@ -3496,7 +3473,8 @@ fn workflow_run_worktree_unattended_refusals_exit_3() {
 
     // 2. Cross-repository root refuses non-interactive `workflow run -w` with exit 3.
     let other_root = env.home_root.join("other");
-    assert!(init_repo(&other_root));
+    fs::create_dir_all(&other_root).unwrap();
+    crate::common::git::init_repo(&other_root);
     let room_root = fs::canonicalize(&env.project_root).unwrap();
     let other_root = fs::canonicalize(&other_root).unwrap();
     let workspace_id = rimz::WorkspaceId::from_project_root(&room_root);
