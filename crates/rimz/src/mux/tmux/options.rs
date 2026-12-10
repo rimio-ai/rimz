@@ -6,7 +6,7 @@ use std::path::Path;
 
 use crate::config::{ThemeConfig, TmuxConfig, TmuxExtendedKeysFormat, TmuxPaneBorderStatus};
 use crate::ids::MuxName;
-use crate::mux::{SidebarPaneOptions, sidebar_serve_args};
+use crate::mux::{SidebarPaneOptions, sidebar_serve_argv};
 use crate::pane::SIDEBAR_CHROME_TITLE;
 use crate::theme::{Palette, Tone, resolve_provider_brand};
 
@@ -55,16 +55,6 @@ pub(super) fn spawn_command_is_sidebar_serve(spawn: &str) -> bool {
         })
 }
 
-/// The `rimz sidebar serve …` argv a tmux sidebar pane runs. Shared by every
-/// site that creates one (the pristine-birth `respawn-pane`, the
-/// non-destructive open split, the `after-new-window` hook, and the reconcile
-/// re-dock) so they cannot drift.
-pub(super) fn sidebar_serve_command(opts: &SidebarPaneOptions) -> Vec<String> {
-    let mut command = vec![opts.rimz_bin.to_string_lossy().into_owned()];
-    command.extend(sidebar_serve_args(MuxName::Tmux, opts));
-    command
-}
-
 /// Fresh tmux birth path: repurpose the session's pristine first pane as the
 /// sidebar, then create the work shell to its right at its final width.
 pub(super) fn birth_split_commands(
@@ -100,7 +90,7 @@ pub(super) fn birth_split_commands(
 /// The session-scoped hook that docks the sidebar into every tmux window opened
 /// after birth. Shared by launch and reconcile so the template cannot drift.
 pub(super) fn after_new_window_hook_set_cmd(opts: &SidebarPaneOptions) -> Vec<String> {
-    let serve = sidebar_serve_command(opts).join(" ");
+    let serve = sidebar_serve_argv(MuxName::Tmux, opts).join(" ");
     let split = format!(
         "split-window -h -b -d -c '#{{session_path}}' -l '#{{{SIDEBAR_WIDTH_OPTION}}}' '{serve}'"
     );
@@ -614,13 +604,13 @@ mod tests {
 
     #[test]
     fn sidebar_command_threads_refresh_override() {
-        let command = sidebar_serve_command(&sidebar_opts(Some(75)));
+        let command = sidebar_serve_argv(MuxName::Tmux, &sidebar_opts(Some(75)));
         assert_eq!(
             &command[command.len() - 2..],
             ["--refresh-ms".to_owned(), "75".to_owned()],
         );
 
-        let without = sidebar_serve_command(&sidebar_opts(None));
+        let without = sidebar_serve_argv(MuxName::Tmux, &sidebar_opts(None));
         assert!(
             !without.iter().any(|arg| arg == "--refresh-ms"),
             "default launch leaves refresh cadence config-driven: {without:?}",
@@ -629,7 +619,7 @@ mod tests {
 
     #[test]
     fn birth_split_respawns_sidebar_then_splits_work_shell_at_final_width() {
-        let sidebar_argv = sidebar_serve_command(&sidebar_opts(None));
+        let sidebar_argv = sidebar_serve_argv(MuxName::Tmux, &sidebar_opts(None));
         let commands = birth_split_commands(
             "%0",
             NonZeroU16::new(24).expect("nonzero"),
@@ -680,7 +670,7 @@ mod tests {
     fn after_new_window_hook_threads_refresh_override_width_option_and_options() {
         let mut opts = sidebar_opts(Some(75));
         let command = after_new_window_hook_set_cmd(&opts);
-        let serve = sidebar_serve_command(&opts).join(" ");
+        let serve = sidebar_serve_argv(MuxName::Tmux, &opts).join(" ");
         let shell = crate::proc::user_shell_program();
 
         assert_eq!(

@@ -9,8 +9,8 @@ use super::TmuxBackend;
 use super::layout::{Layout, Refusal};
 use super::options::{
     after_new_window_hook_set_cmd, birth_shell_cleanup_hook_set_cmd, birth_split_commands,
-    sidebar_serve_command, sidebar_width_option_seed_cmd, sidebar_width_option_set_cmd,
-    spawn_command_is_sidebar_serve, stack_hook_commands,
+    sidebar_width_option_seed_cmd, sidebar_width_option_set_cmd, spawn_command_is_sidebar_serve,
+    stack_hook_commands,
 };
 use super::parse::{parse_client_view, parse_floating_pane_ids, parse_pane_line};
 use super::window::{SplitAxis, TmuxPaneGeometry, sanitize_window_name};
@@ -28,6 +28,7 @@ use crate::mux::{
     SplitDirection, SplitPaneOptions, SplitPlacement, SplitTarget, TabOptions, ViewShown,
     ViewSidebars, WidthSyncOptions, confirm_resume_tab_shapes, ensure_pane_backend,
     execute_close_plan, execute_reconcile_plan, group_reconcile_panes, memoized_version,
+    sidebar_serve_argv,
 };
 use crate::pane::keys::{BRACKET_PASTE_CLOSE, BRACKET_PASTE_OPEN, NamedKey, paste_payload};
 
@@ -1050,7 +1051,7 @@ impl MuxBackend for TmuxBackend {
         // is passed directly to the spawned renderer command.
         // The initial split uses the resolved room target. The renderer
         // refreshes the hook's session option as the shared target or view changes.
-        let command = sidebar_serve_command(opts);
+        let command = sidebar_serve_argv(MuxName::Tmux, opts);
         // Cross-backend parity (DESIGN.md): a Zellij session's layout doubles
         // as its tab template, so every new tab is born with the same
         // sidebar+terminal split. tmux has no tab template, so we install a
