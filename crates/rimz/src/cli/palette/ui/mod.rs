@@ -18,7 +18,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::Mode;
 use super::model::{
-    Effect, Entry, InputMode, LaunchingStatus, NewRowRef, NoticeTone, PaletteState,
+    Effect, Entry, InputMode, LaunchingStatus, ListMessage, NewRowRef, NoticeTone, PaletteState,
 };
 use super::new_draft::{NewDraftView, PreviewRequest};
 use super::picker::{ENABLE_SHIFT_TAB, FormField, PickerView};
@@ -197,6 +197,13 @@ pub(super) fn body_height(area: Rect) -> usize {
         .max(1)
 }
 
+pub(super) struct FrameView<'a> {
+    pub(super) entries: &'a [Entry],
+    pub(super) new_draft: Option<&'a NewDraftView>,
+    pub(super) picker_view: Option<&'a PickerView>,
+    pub(super) list_message: Option<&'a ListMessage>,
+}
+
 pub(super) fn render(
     frame: &mut Frame<'_>,
     state: &mut PaletteState,
@@ -215,8 +222,14 @@ pub(super) fn render(
     let entries = state.entries();
     let (new_draft, picker_view) = state.resolve_new_draft_and_picker(&entries);
     let list_message = state.list_message_for(entries.is_empty(), picker_view.as_ref());
+    let view = FrameView {
+        entries: &entries,
+        new_draft: new_draft.as_ref(),
+        picker_view: picker_view.as_ref(),
+        list_message: list_message.as_ref(),
+    };
     render_tabs(buf, area, state, theme);
-    render_input(buf, area, state, &entries, picker_view.as_ref(), theme);
+    render_input(buf, area, state, &view, theme);
 
     if layout.has_top_rule
         && let Some(sep_x) = layout.sep_x
@@ -224,35 +237,18 @@ pub(super) fn render(
         render_horizontal_rule(buf, area.x, area.y + 2, area.width, sep_x, '┬', theme);
     }
 
-    list::render_list(
-        buf,
-        layout.list_area,
-        state,
-        &entries,
-        picker_view.as_ref(),
-        list_message.as_ref(),
-        theme,
-    );
+    list::render_list(buf, layout.list_area, state, &view, theme);
 
     if let (Some(sep_x), Some(details_area)) = (layout.sep_x, layout.details_area) {
         let rule_style = theme.rule();
         for y in layout.list_area.y..layout.bottom_y {
             put_char(buf, sep_x, y, '│', rule_style);
         }
-        details::render_details_pane(
-            buf,
-            details_area,
-            state,
-            &entries,
-            new_draft.as_ref(),
-            picker_view.as_ref(),
-            list_message.as_ref(),
-            theme,
-        );
+        details::render_details_pane(buf, details_area, state, &view, theme);
     }
 
     if let Some(notice) =
-        state.active_notice_with_draft_and_picker(new_draft.as_ref(), picker_view.as_ref())
+        state.active_notice_with_draft_and_picker(view.new_draft, view.picker_view)
     {
         render_notice(buf, area.x, layout.bottom_y, area.width, &notice, theme);
     } else if layout.large
@@ -264,10 +260,7 @@ pub(super) fn render(
             buf,
             Rect::new(area.x, layout.bottom_y, area.width, 1),
             state,
-            &entries,
-            new_draft.as_ref(),
-            picker_view.as_ref(),
-            list_message.as_ref(),
+            &view,
             theme,
         );
     }
@@ -278,9 +271,7 @@ pub(super) fn render(
         layout.footer_y,
         area.width,
         state,
-        &entries,
-        new_draft.as_ref(),
-        picker_view.as_ref(),
+        &view,
         theme,
     );
     new_draft.and_then(|draft| draft.preview_needed)
@@ -334,8 +325,7 @@ fn render_input(
     buf: &mut Buffer,
     area: Rect,
     state: &mut PaletteState,
-    entries: &[Entry],
-    picker_view: Option<&PickerView>,
+    view: &FrameView<'_>,
     theme: &PaletteTheme,
 ) {
     let y = area.y + 1;
@@ -343,13 +333,13 @@ fn render_input(
     let launching = state.is_launching();
     let count_text = if let Some(kind) = active_kind {
         (!kind.is_text()).then(|| {
-            picker_view
+            view.picker_view
                 .map_or(0, PickerView::selectable_count)
                 .to_string()
         })
     } else {
         let show_count = !(state.mode() == Mode::New && state.launch_state().is_loading());
-        show_count.then(|| entries.len().to_string())
+        show_count.then(|| view.entries.len().to_string())
     };
     let navigating = !launching
         && !active_kind.is_some_and(FormField::is_text)
@@ -564,32 +554,26 @@ fn render_notice(
     );
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "draws the single footer row from the frame coordinates and resolved draft"
-)]
 fn render_footer(
     buf: &mut Buffer,
     x: u16,
     y: u16,
     width: u16,
     state: &PaletteState,
-    entries: &[Entry],
-    new_draft: Option<&NewDraftView>,
-    picker_view: Option<&PickerView>,
+    view: &FrameView<'_>,
     theme: &PaletteTheme,
 ) {
     if let Some(status) = state.launching_status() {
         render_launching_footer(buf, x, y, width, status, theme);
         return;
     }
-    let footer = state.footer_display_with_draft(entries, new_draft);
+    let footer = state.footer_display_with_draft(view.entries, view.new_draft);
     let cmd_style = if footer.enabled {
         theme.accent()
     } else {
         theme.muted()
     };
-    let all_hints = footer_hints(state, entries, new_draft, picker_view);
+    let all_hints = footer_hints(state, view.entries, view.new_draft, view.picker_view);
     let prompt = footer
         .prompt
         .as_ref()
