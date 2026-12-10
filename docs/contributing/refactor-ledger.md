@@ -1,6 +1,6 @@
 # Refactor ledger
 
-The memory between passes of the [refactor program](./refactor-program.md): where the program stands, what has been reviewed, and which upward edges are intended. A pass reads it first and edits it last. `cargo xtask atlas survey` parses the tables under `## Module verdicts` and `## Admission intents` (`xtask/src/atlas/ledger.rs`), so their column shapes are a contract; the other sections are prose. The ledger holds state, not history: each pass rewrites Status whole, and its figures go in its PR and record commit. Keep every note to one clause.
+The memory between passes of the [refactor program](./refactor-program.md): where the program stands, what has been reviewed, and which upward edges are intended. A pass reads it first and edits it last. `cargo xtask atlas survey` parses the tables under `## Module verdicts` and `## Admission intents` (`xtask/src/atlas/ledger.rs`), so their column shapes are a contract; the other sections are prose. The ledger holds state, not history: each pass (or, in a [full round](./refactor-program.md#full-rounds), each batch's closing piece) rewrites Status whole, and pass figures go in their PR and record commit. Keep every note to one clause.
 
 ## Status
 
