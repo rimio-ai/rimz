@@ -100,7 +100,7 @@ States with no list rows explain themselves wrapped in the list area (with an em
 
 ## Startup
 
-The palette clears its alternate screen directly without sending an `ESC[6n]` cursor-position query, so startup never stalls waiting for a terminal reply. Agents, Commands, Worktrees, and `--popup` read only `config.toml` and `theme.toml` rather than scanning Markdown agent, team, pack, workflow, or skill definitions, and probe `tput` for truecolor only when `NO_COLOR` is unset and `[theme] mode` resolves to `auto`.
+The palette clears its alternate screen directly without sending an `ESC[6n` cursor-position query, so startup never stalls waiting for a terminal reply. Agents, Commands, Worktrees, and `--popup` read only `config.toml` and `theme.toml` rather than scanning Markdown agent, team, pack, workflow, or skill definitions, and probe `tput` for truecolor only when `NO_COLOR` is unset and `[theme] mode` resolves to `auto`.
 
 Opening in `+` mode (`--mode new`) starts loading the live-room check, strict machine config and definitions, profiles, and owned worktrees on a background thread and draws the initial launch frame immediately before reading the room snapshot or waiting on profiles. Typed filter text is kept while loading, `Enter` and movement keys stay inert until data lands, `loading profiles…` appears only if loading takes at least 150 ms, and the first matching profile is selected on arrival.
 

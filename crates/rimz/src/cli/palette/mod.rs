@@ -411,7 +411,7 @@ fn run_terminal(
     )?);
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     // Clear directly instead of calling `terminal.clear()`, which queries cursor position with
-    // ESC[6n] and blocks startup on a terminal round-trip (or times out on non-answering PTYs).
+    // ESC[6n and blocks startup on a terminal round-trip (or times out on non-answering PTYs).
     execute!(
         io::stdout(),
         terminal::Clear(ClearType::All),

@@ -43,7 +43,7 @@ fn palette_footer(env: &Env, query: &str) -> String {
             let output = terminal.output();
             assert!(
                 !output.windows(4).any(|bytes| bytes == b"\x1b[6n"),
-                "palette emitted ESC[6n] cursor-position query"
+                "palette emitted ESC[6n cursor-position query"
             );
             let mut parser = vt100::Parser::new(
                 NonZeroU16::new(24).unwrap(),
@@ -475,7 +475,7 @@ fn palette_draws_without_cursor_position_query() {
         let assert_no_cpr = |output: &[u8]| {
             assert!(
                 !output.windows(4).any(|bytes| bytes == b"\x1b[6n"),
-                "mode {mode}: palette emitted ESC[6n] cursor-position query"
+                "mode {mode}: palette emitted ESC[6n cursor-position query"
             );
         };
         let output = run_palette_pty_until_footer(

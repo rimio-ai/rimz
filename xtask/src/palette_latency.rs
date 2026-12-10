@@ -3,7 +3,7 @@
 //! Spawns one isolated home and private tmux room (reusing [`crate::sandbox::HostSandbox`] and its
 //! keepalive reaper), seeds ~40 agent definitions and 31 live cards (or copies a definitions home
 //! via `--seed-from`), then times spawn to first complete frame across `cards`, `commands`, and
-//! `new` for each `--bin`. Answers `ESC[6n]` if emitted so baseline binaries can be compared on
+//! `new` for each `--bin`. Answers `ESC[6n` if emitted so baseline binaries can be compared on
 //! the same seeded room without stalling.
 
 use std::collections::BTreeMap;
@@ -1202,7 +1202,7 @@ fn print_report(report: &ProbeReport, json: bool) -> Result<()> {
     }
     println!();
     println!(
-        "| Binary | Mode | N | Alt-screen med (ms) | Frame med (ms) | Frame p90 (ms) | Min / Max (ms) | ESC[6n] |"
+        "| Binary | Mode | N | Alt-screen med (ms) | Frame med (ms) | Frame p90 (ms) | Min / Max (ms) | ESC[6n |"
     );
     println!("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |");
     for row in &report.results {

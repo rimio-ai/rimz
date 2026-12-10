@@ -18,7 +18,7 @@ What a probe or live check you build by hand needs so that it measures the thing
 
 - `cargo xtask palette-latency` measures `rimz palette` spawn-to-first-frame latency on a PTY across `cards`, `commands`, and `new` in a fresh isolated sandbox room (by default 40 synthetic profiles, 8 synthetic skills, 31 live tmux cards, 100x30 PTY, 10 runs per mode) and prints median and p90 milliseconds beside host load average.
 - Pass `--bin <path>` repeatedly to compare a baseline binary and a branch build (`cargo build --release -p rimz --bin rimz --locked`) sequentially against the same seeded room, `--seed-from <dir>` to copy an existing RimZ home's definitions instead of synthetic profiles, `--runs N` / `--mode <name>` to narrow a run, and `--json` for raw per-run samples.
-- The probe replies `ESC[1;1R` when a binary emits `ESC[6n]` and prints the total `ESC[6n]` count, so older binaries that query cursor position can be timed alongside newer ones that emit zero queries.
+- The probe replies `ESC[1;1R` when a binary emits `ESC[6n` and prints the total `ESC[6n` count, so older binaries that query cursor position can be timed alongside newer ones that emit zero queries.
 
 ## Multiplexers
 
