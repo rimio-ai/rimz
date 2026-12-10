@@ -6,8 +6,8 @@ Local contract for `crates/rimz/src/cli/`: argv to typed requests, the process e
 
 - A handler parses, calls the domain, and presents. Put multi-step workflows (decisions, retries, settlement, recovery) in the owning library module; straight-line library call sequences stay here. Existing handlers that orchestrate are debt, not a shape to copy.
 - Domain code returns warnings as values and the handler prints them: the CLI owns every write to stdout and stderr.
-- Use concrete typed structs and functions by default; introduce a generic service trait only when a second real caller needs the seam.
-- Do not register binary callbacks into the library; pass dependencies from a library caller instead. The one admitted exception is `cli::loop_cmd::register_project_task_auto_approve_check` in `cli::dispatch`, which registers `cli::loop_launch::task_entry_uses_auto_approve` with `config::effective::on_project_task_auto_approve_check` because validating persisted project-task tails requires the binary's clap parser (`cli::try_parse_cli_from`).
+- Use concrete types and functions by default; introduce a generic service trait only when a second real caller needs the seam.
+- Do not register binary callbacks into the library; pass dependencies from a library caller instead. `loop_cmd::register_project_task_auto_approve_check` is the sole exception, not a shape to copy.
 
 ## Stores
 
@@ -17,7 +17,7 @@ Local contract for `crates/rimz/src/cli/`: argv to typed requests, the process e
 ## Command boundaries
 
 - Keep each command module's internals private: one command never imports another command's functions or types. Move shared logic to the owning domain module, or to a shared CLI-layer module when it is pure presentation.
-- Cross-command entries are a closed list; add no other. Only `loop_launch.rs`, `supervised` run rendering, and `agents_cmd::draft` are admitted; any other existing cross-command import is migration debt, not a shape to copy.
+- Cross-command entries are a closed list (`loop_launch.rs`, `supervised` run rendering, `agents_cmd::draft`); add no other, and treat any other existing cross-command import as debt, not a shape to copy.
 
 ## Before a CLI change
 
