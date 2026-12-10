@@ -1,9 +1,9 @@
 //! Machine-tier plugin discovery and one-shot registry loading.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use tracing::warn;
 
@@ -12,7 +12,8 @@ use super::probes::resolve_executable;
 use super::{PluginAdapter, build_adapter};
 use crate::agents::AgentDefinition;
 
-static PLUGINS: OnceLock<LoadedPlugins> = OnceLock::new();
+static PLUGINS: LazyLock<Mutex<HashMap<PathBuf, &'static LoadedPlugins>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[derive(Clone, Debug)]
 pub struct PluginLoadError {
@@ -53,13 +54,23 @@ pub struct LoadedPlugins {
 }
 
 pub fn loaded() -> &'static LoadedPlugins {
-    PLUGINS.get_or_init(|| {
-        let loaded = load_from_root(&plugins_root());
-        for error in &loaded.errors {
-            warn!(path = %error.path.display(), error = %error.error, "agent plugin skipped");
-        }
-        loaded
-    })
+    loaded_for_root(&plugins_root())
+}
+
+fn loaded_for_root(root: &Path) -> &'static LoadedPlugins {
+    if let Ok(cache) = PLUGINS.lock()
+        && let Some(loaded) = cache.get(root)
+    {
+        return loaded;
+    }
+    let loaded = load_from_root(root);
+    for error in &loaded.errors {
+        warn!(path = %error.path.display(), error = %error.error, "agent plugin skipped");
+    }
+    let mut cache = PLUGINS.lock().unwrap_or_else(PoisonError::into_inner);
+    cache
+        .entry(root.to_path_buf())
+        .or_insert_with(|| Box::leak(Box::new(loaded)))
 }
 
 pub fn plugins_root() -> PathBuf {
@@ -214,5 +225,50 @@ fn valid_diagnostic(path: &Path, plugin_dir: &Path, manifest: &PluginManifest) -
         error: None,
         setup_doc: Some(resolve_path(plugin_dir, &manifest.setup_doc)),
         probes,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_plugin(root: &Path, kind: &str) {
+        let dir = root.join(kind);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("README.md"), "setup").unwrap();
+        fs::write(
+            dir.join("agent.toml"),
+            format!(
+                "protocol = 1\n\
+                 kind = \"{kind}\"\n\
+                 display-name = \"{kind}\"\n\
+                 process-names = [\"{kind}\"]\n\
+                 emits = [\"session_start\"]\n\
+                 setup-doc = \"README.md\"\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn loaded_for_root_isolates_distinct_plugin_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let root_a = dir.path().join("home-a/agents.d");
+        let root_b = dir.path().join("home-b/agents.d");
+        write_plugin(&root_a, "alphabot");
+        write_plugin(&root_b, "betabot");
+
+        let first = loaded_for_root(&root_a);
+        let second = loaded_for_root(&root_b);
+
+        let kinds = |loaded: &LoadedPlugins| -> Vec<&str> {
+            loaded
+                .definitions
+                .iter()
+                .map(|def| def.spec().kind)
+                .collect()
+        };
+        assert_eq!(kinds(first), ["alphabot"]);
+        assert_eq!(kinds(second), ["betabot"]);
     }
 }

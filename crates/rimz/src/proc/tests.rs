@@ -1260,3 +1260,44 @@ fn parse_nspid_innermost_and_process_liveness_in_skip_foreign_scan_in_steady_sta
         ProcessLiveness::Dead,
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn git_command_resolves_per_frame_path() {
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir_a = temp.path().join("bin-a");
+    let dir_b = temp.path().join("bin-b");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+    let git_a = dir_a.join("git");
+    let git_b = dir_b.join("git");
+    for bin in [&git_a, &git_b] {
+        std::fs::write(bin, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let first = crate::utils::env::with_frame(
+        BTreeMap::from([("PATH".to_owned(), dir_a.display().to_string())]),
+        temp.path().to_path_buf(),
+        || {
+            git_command_uncounted(temp.path())
+                .get_program()
+                .to_os_string()
+        },
+    );
+    let second = crate::utils::env::with_frame(
+        BTreeMap::from([("PATH".to_owned(), dir_b.display().to_string())]),
+        temp.path().to_path_buf(),
+        || {
+            git_command_uncounted(temp.path())
+                .get_program()
+                .to_os_string()
+        },
+    );
+
+    assert_eq!(PathBuf::from(first), git_a);
+    assert_eq!(PathBuf::from(second), git_b);
+}

@@ -2350,3 +2350,37 @@ exit 0
         ]
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn tmux_cmd_resolves_per_frame_path() {
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir_a = temp.path().join("bin-a");
+    let dir_b = temp.path().join("bin-b");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+    let tmux_a = dir_a.join("tmux");
+    let tmux_b = dir_b.join("tmux");
+    for bin in [&tmux_a, &tmux_b] {
+        std::fs::write(bin, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let socket = temp.path().join("server");
+
+    let first = crate::utils::env::with_frame(
+        BTreeMap::from([("PATH".to_owned(), dir_a.display().to_string())]),
+        temp.path().to_path_buf(),
+        || tmux_cmd(&socket).program,
+    );
+    let second = crate::utils::env::with_frame(
+        BTreeMap::from([("PATH".to_owned(), dir_b.display().to_string())]),
+        temp.path().to_path_buf(),
+        || tmux_cmd(&socket).program,
+    );
+
+    assert_eq!(PathBuf::from(first), tmux_a);
+    assert_eq!(PathBuf::from(second), tmux_b);
+}

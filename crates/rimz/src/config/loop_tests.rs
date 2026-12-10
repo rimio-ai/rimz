@@ -317,3 +317,30 @@ fn only_a_team_bindings_shape_fires_on_a_signal() {
         );
     }
 }
+
+#[test]
+fn loop_memo_isolates_frames_with_differing_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("loop.toml");
+    std::fs::write(
+        &path,
+        "[tasks.tilde]\nroot = '~/repo'\nargs = ['true']\ntimeout = '1m'\ncron = '0 * * * *'\n",
+    )
+    .unwrap();
+
+    let abs_home = crate::utils::env::with_frame(
+        BTreeMap::from([("HOME".to_owned(), "/home/alice".to_owned())]),
+        dir.path().to_path_buf(),
+        || LoopConfig::load_lenient_from(&path),
+    );
+    assert!(abs_home.tasks.0.contains_key("tilde"));
+    assert!(abs_home.skipped_tasks.0.is_empty());
+
+    let rel_home = crate::utils::env::with_frame(
+        BTreeMap::from([("HOME".to_owned(), "relative/home".to_owned())]),
+        dir.path().to_path_buf(),
+        || LoopConfig::load_lenient_from(&path),
+    );
+    assert!(!rel_home.tasks.0.contains_key("tilde"));
+    assert!(rel_home.skipped_tasks.0.contains_key("tilde"));
+}

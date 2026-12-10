@@ -201,18 +201,9 @@ pub fn legacy_session_conflict(session: &str) -> Option<LegacySessionConflict> {
 /// `$TMUX` cleared and the user's `TMPDIR` restored. The one place a managed
 /// tmux argv is built.
 pub(crate) fn tmux_cmd(socket: &Path) -> CommandSpec {
-    #[cfg(test)]
-    let program = "tmux";
-    #[cfg(not(test))]
-    let program = {
-        static TMUX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-        TMUX.get_or_init(|| {
-            crate::utils::env::which("tmux")
-                .map(|path| path.to_string_lossy().into_owned())
-                .unwrap_or_else(|_| "tmux".to_owned())
-        })
-        .as_str()
-    };
+    let program = crate::utils::env::which_cached("tmux")
+        .to_string_lossy()
+        .into_owned();
     CommandSpec::new(program)
         .args(["-S".to_owned(), socket.to_string_lossy().into_owned()])
         .args(["-u"])
