@@ -5,7 +5,7 @@
 
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::lock::{self, WorkspaceLock};
@@ -15,11 +15,13 @@ const GATE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) struct Lease {
     file: File,
+    path: PathBuf,
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
         let _ = self.file.unlock();
+        let _ = remove_if_free(&self.path);
     }
 }
 
@@ -62,7 +64,10 @@ fn claim_with_timeout(
             file.set_len(0)?;
             write_body(&mut file)?;
             file.flush()?;
-            Ok(LeaseAttempt::Acquired(Lease { file }))
+            Ok(LeaseAttempt::Acquired(Lease {
+                file,
+                path: path.to_path_buf(),
+            }))
         }
         Err(std::fs::TryLockError::WouldBlock) => Ok(LeaseAttempt::Held(read_body(&mut file)?)),
         Err(error) => Err(io::Error::from(error)),
@@ -207,7 +212,46 @@ mod tests {
         ));
         assert_eq!(remove_if_free(&path).unwrap(), None);
         drop(guard);
+        assert!(
+            !path.exists(),
+            "dropping a released lease must remove its file"
+        );
+        assert!(
+            dir.path().join(GATE_NAME).is_file(),
+            "dropping a lease must keep the directory gate"
+        );
         assert_eq!(probe(&path).unwrap(), LeaseState::Free);
+    }
+
+    #[test]
+    fn releasing_a_lease_keeps_a_successors_claim() {
+        const SUCCESSOR_BODY: &[u8] = br#"{"pid":99,"started_at":"2026-10-22T00:01:00Z"}"#;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lease.lock");
+        let LeaseAttempt::Acquired(first) = claim(&path, |file| file.write_all(BODY)).unwrap()
+        else {
+            panic!("a free lease must be claimed");
+        };
+        let mut successor = File::options().read(true).write(true).open(&path).unwrap();
+        let gate = acquire_gate(&path, GATE_TIMEOUT).unwrap();
+        std::thread::scope(|scope| {
+            let releaser = scope.spawn(move || drop(first));
+            successor.lock().unwrap();
+            assert!(
+                path.is_file(),
+                "removal must wait for the directory gate before unlinking"
+            );
+            successor.set_len(0).unwrap();
+            successor.write_all(SUCCESSOR_BODY).unwrap();
+            drop(gate);
+            releaser.join().unwrap();
+        });
+        assert!(path.is_file(), "a successor's lease file must stay on disk");
+        assert_eq!(
+            probe(&path).unwrap(),
+            LeaseState::Held(SUCCESSOR_BODY.to_vec())
+        );
+        drop(successor);
     }
 
     #[test]

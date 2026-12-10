@@ -268,13 +268,21 @@ fn run_lock_reports_holder_metadata_and_accepts_empty_legacy_file() {
     }
 
     drop(guard);
-    let before_probe = std::fs::read(&path).expect("read lock before probe");
+    assert!(!path.exists(), "releasing a run lock must remove its file");
     assert!(matches!(
-        probe_run_lock_path(&path).expect("probe available lock"),
+        probe_run_lock_path(&path).expect("probe released lock"),
+        RunLockState::Available
+    ));
+
+    let stale_path = dir.path().join("stale.lock");
+    let before_probe = serde_json::to_vec(&written).expect("encode stale metadata");
+    std::fs::write(&stale_path, &before_probe).expect("write stale lock");
+    assert!(matches!(
+        probe_run_lock_path(&stale_path).expect("probe stale free lock"),
         RunLockState::Available
     ));
     assert_eq!(
-        std::fs::read(&path).expect("read lock after probe"),
+        std::fs::read(&stale_path).expect("read stale lock after probe"),
         before_probe,
         "probing an available lock should not rewrite its metadata"
     );

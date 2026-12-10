@@ -579,8 +579,13 @@ mod tests {
         let runtime =
             RuntimePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path()).unwrap();
         std::fs::create_dir_all(&runtime.locks_dir).unwrap();
-        drop(acquire_watch_lock(&runtime, "race").unwrap().unwrap());
         let path = watch_lock_path(&runtime, "race");
+        drop(acquire_watch_lock(&runtime, "race").unwrap().unwrap());
+        assert!(
+            !path.exists(),
+            "releasing a watch lock must remove its file"
+        );
+        std::fs::write(&path, b"").unwrap();
         let info = lease::assert_waits_for_gate(&path, || watcher_info(&runtime, "race")).unwrap();
         assert!(info.is_none());
         let claim =
