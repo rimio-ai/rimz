@@ -21,17 +21,17 @@ expression: review
 {"frame":16,"t_ms":24000,"beat":16,"label":"24s @coder idle","changed":["","@coder#root","@planner#root","cockpit"],"key":true,"text":"0016.txt","ansi":"0016.ansi"}
 
 == 0ms: 0s @coder idle ==
-cockpit       │  ⌘ query-engine                /srv/code/query-engine
+cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                  ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                            $0.00
-cockpit       │  ────────────────────────────────────────────────────
-cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                ⢿ 0   ☾ 0   ○ 1
+cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
+cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ──────────────────────────────────────────────────────────
+cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 0   ☾ 0   ○ 1
 cockpit       │
 #root         │  ⑂ root · main
 @planner#root │  ✓ planner
 @planner#root │    plan approved
-@planner#root │    ▢ ────────────────────────────────────  0.0%
+@planner#root │    ▢ ──────────────────────────────────────────  0.0%
 @coder#root   │  ○ coder
               │
               │
@@ -50,27 +50,53 @@ cockpit       │
               │
               │
               │
-chrome        │  ────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+chrome        │  ──────────────────────────────────────────────────────────
+chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
 chrome        │
-chrome        │                                            ? for help
+chrome        │                                                  ? for help
 
 == 1000ms: 1s @coder runs "implement the sidebar story" ==
-cockpit       │  ⌘ query-engine                /srv/code/query-engine
+cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                  ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                            $0.00
-cockpit       │  ────────────────────────────────────────────────────
-cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                ⢿ 1   ☾ 0   ○ 0
+cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
+cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ──────────────────────────────────────────────────────────
+cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 1   ☾ 0   ○ 0
 cockpit       │
 #root         │  ⑂ root · main
 @planner#root │  ✓ planner
 @planner#root │    plan approved
-@planner#root │    ▢ ────────────────────────────────────  0.0%
+@planner#root │    ▢ ──────────────────────────────────────────  0.0%
 @coder#root   │  ⠁ coder
 @coder#root   │    implement the sidebar story
-@coder#root   │    ▢ ────────────────────────────────────  0.0%
+@coder#root   │    ▢ ──────────────────────────────────────────  0.0%
               │
               │
               │
@@ -86,27 +112,53 @@ cockpit       │
               │
               │
               │
-chrome        │  ────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+chrome        │  ──────────────────────────────────────────────────────────
+chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
 chrome        │
-chrome        │                                            ? for help
+chrome        │                                                  ? for help
 
 == 3000ms: 3s @coder spawns @otter codex "check the model" ==
-cockpit       │  ⌘ query-engine                /srv/code/query-engine
+cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                  ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                            $0.00
-cockpit       │  ────────────────────────────────────────────────────
-cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                ⢿ 1   ☾ 0   ○ 0
+cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
+cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ──────────────────────────────────────────────────────────
+cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 1   ☾ 0   ○ 0
 cockpit       │
 #root         │  ⑂ root · main
 @planner#root │  ✓ planner
 @planner#root │    plan approved
-@planner#root │    ▢ ────────────────────────────────────  0.0%
+@planner#root │    ▢ ──────────────────────────────────────────  0.0%
 @coder#root   │  ⢄ coder
 @coder#root   │    implement the sidebar story
-@coder#root   │    ▢ ────────────────────────────────────  0.0%
+@coder#root   │    ▢ ──────────────────────────────────────────  0.0%
 @coder#root   │    ⧉ subagents (1)
               │
               │
@@ -122,27 +174,53 @@ cockpit       │
               │
               │
               │
-chrome        │  ────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+chrome        │  ──────────────────────────────────────────────────────────
+chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
 chrome        │
-chrome        │                                            ? for help
+chrome        │                                                  ? for help
 
 == 4000ms: 4s @coder spawns @fox claude "review the renderer" ==
-cockpit       │  ⌘ query-engine                /srv/code/query-engine
+cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                  ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                            $0.00
-cockpit       │  ────────────────────────────────────────────────────
-cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                ⢿ 1   ☾ 0   ○ 0
+cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
+cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ──────────────────────────────────────────────────────────
+cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 1   ☾ 0   ○ 0
 cockpit       │
 #root         │  ⑂ root · main
 @planner#root │  ✓ planner
 @planner#root │    plan approved
-@planner#root │    ▢ ────────────────────────────────────  0.0%
+@planner#root │    ▢ ──────────────────────────────────────────  0.0%
 @coder#root   │  ⢄ coder
 @coder#root   │    implement the sidebar story
-@coder#root   │    ▢ ────────────────────────────────────  0.0%
+@coder#root   │    ▢ ──────────────────────────────────────────  0.0%
 @coder#root   │    ⧉ subagents (2)
               │
               │
@@ -158,33 +236,59 @@ cockpit       │
               │
               │
               │
-chrome        │  ────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+chrome        │  ──────────────────────────────────────────────────────────
+chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
 chrome        │
-chrome        │                                            ? for help
+chrome        │                                                  ? for help
 
 == 5000ms: show the nested reviewers ==
-cockpit       │  ⌘ query-engine                /srv/code/query-engine
+cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                  ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                            $0.00
-cockpit       │  ────────────────────────────────────────────────────
-cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                ⢿ 1   ☾ 0   ○ 0
+cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
+cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ──────────────────────────────────────────────────────────
+cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 1   ☾ 0   ○ 0
 cockpit       │
-#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@planner#root │ ▎✓ planner                                           🮇
-@planner#root │ ▎  plan approved                                     🮇
-@planner#root │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
-@coder#root   │ ▌⢄ coder                                             ▐
-@coder#root   │ ▌  implement the sidebar story                       ▐
-@coder#root   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
-@coder#root   │ ▌  ▤ 0                                               ▐
-@coder#root   │ ▌  ⧉ subagents (2)                                   ▐
-@coder#root   │ ▌    ⠁ codex · check the model                       ▐
-@coder#root   │ ▌      xhigh                                      <1m▐
-@coder#root   │ ▌    ⠁ claude · review the renderer                  ▐
-@coder#root   │ ▌      xhigh                                      <1m▐
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@planner#root │ ▎✓ planner                                                 🮇
+@planner#root │ ▎  plan approved                                           🮇
+@planner#root │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
+@coder#root   │ ▌⢄ coder                                                   ▐
+@coder#root   │ ▌  implement the sidebar story                             ▐
+@coder#root   │ ▌  ▢ ──────────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▤ 0                                                     ▐
+@coder#root   │ ▌  ⧉ subagents (2)                                         ▐
+@coder#root   │ ▌    ⠁ codex · check the model                             ▐
+@coder#root   │ ▌      xhigh                                            <1m▐
+@coder#root   │ ▌    ⠁ claude · review the renderer                        ▐
+@coder#root   │ ▌      xhigh                                            <1m▐
               │
               │
               │
@@ -194,32 +298,58 @@ cockpit       │
               │
               │
               │
-chrome        │  ────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+chrome        │  ──────────────────────────────────────────────────────────
+chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
 chrome        │
-chrome        │                                            ? for help
+chrome        │                                                  ? for help
 
 == 6000ms: 6s @fox done "renderer reviewed" ==
-cockpit       │  ⌘ query-engine                /srv/code/query-engine
+cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                  ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                            $0.00
-cockpit       │  ────────────────────────────────────────────────────
-cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                ⢿ 1   ☾ 0   ○ 0
+cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
+cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ──────────────────────────────────────────────────────────
+cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 1   ☾ 0   ○ 0
 cockpit       │
-#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@planner#root │ ▎✓ planner                                           🮇
-@planner#root │ ▎  plan approved                                     🮇
-@planner#root │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
-@coder#root   │ ▌⢄ coder                                             ▐
-@coder#root   │ ▌  implement the sidebar story                       ▐
-@coder#root   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
-@coder#root   │ ▌  ▤ 0                                               ▐
-@coder#root   │ ▌  ⧉ subagents (2)                         ✓ done (1)▐
-@coder#root   │ ▌    ⠁ codex · check the model                       ▐
-@coder#root   │ ▌      xhigh                                      <1m▐
-@coder#root   │ ▌    ✓ claude · renderer reviewed                    ▐
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@planner#root │ ▎✓ planner                                                 🮇
+@planner#root │ ▎  plan approved                                           🮇
+@planner#root │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
+@coder#root   │ ▌⢄ coder                                                   ▐
+@coder#root   │ ▌  implement the sidebar story                             ▐
+@coder#root   │ ▌  ▢ ──────────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▤ 0                                                     ▐
+@coder#root   │ ▌  ⧉ subagents (2)                               ✓ done (1)▐
+@coder#root   │ ▌    ⠁ codex · check the model                             ▐
+@coder#root   │ ▌      xhigh                                            <1m▐
+@coder#root   │ ▌    ✓ claude · renderer reviewed                          ▐
               │
               │
               │
@@ -230,33 +360,59 @@ cockpit       │
               │
               │
               │
-chrome        │  ────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+chrome        │  ──────────────────────────────────────────────────────────
+chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
 chrome        │
-chrome        │                                            ? for help
+chrome        │                                                  ? for help
 
 == 7000ms: 7s @coder waits 5s "child reviews" ==
-cockpit       │  ⌘ query-engine                /srv/code/query-engine
+cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                  ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                            $0.00
-cockpit       │  ────────────────────────────────────────────────────
-cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                ⢿ 0   ☾ 1   ○ 0
+cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
+cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ──────────────────────────────────────────────────────────
+cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 0   ☾ 1   ○ 0
 cockpit       │
-#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@planner#root │ ▎✓ planner                                           🮇
-@planner#root │ ▎  plan approved                                     🮇
-@planner#root │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
-@coder#root   │ ▌☾ coder                                             ▐
-@coder#root   │ ▌  wakes in 1m                                       ▐
-@coder#root   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
-@coder#root   │ ▌  ▤ 0                                               ▐
-@coder#root   │ ▌  ⧉ subagents (2) · ⧖ waits (1)           ✓ done (1)▐
-@coder#root   │ ▌    ⠁ codex · check the model                       ▐
-@coder#root   │ ▌      xhigh                                      <1m▐
-@coder#root   │ ▌    ◷ timer · in 1m                            ◔ <1m▐
-@coder#root   │ ▌    ✓ claude · renderer reviewed                    ▐
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@planner#root │ ▎✓ planner                                                 🮇
+@planner#root │ ▎  plan approved                                           🮇
+@planner#root │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
+@coder#root   │ ▌☾ coder                                                   ▐
+@coder#root   │ ▌  wakes in 1m                                             ▐
+@coder#root   │ ▌  ▢ ──────────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▤ 0                                                     ▐
+@coder#root   │ ▌  ⧉ subagents (2) · ⧖ waits (1)                 ✓ done (1)▐
+@coder#root   │ ▌    ⠁ codex · check the model                             ▐
+@coder#root   │ ▌      xhigh                                            <1m▐
+@coder#root   │ ▌    ◷ timer · in 1m                                  ◔ <1m▐
+@coder#root   │ ▌    ✓ claude · renderer reviewed                          ▐
               │
               │
               │
@@ -266,32 +422,58 @@ cockpit       │
               │
               │
               │
-chrome        │  ────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+chrome        │  ──────────────────────────────────────────────────────────
+chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
 chrome        │
-chrome        │                                            ? for help
+chrome        │                                                  ? for help
 
 == 10000ms: 10s @otter done "model checked" ==
-cockpit       │  ⌘ query-engine                /srv/code/query-engine
+cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                  ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                            $0.00
-cockpit       │  ────────────────────────────────────────────────────
-cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                ⢿ 0   ☾ 1   ○ 0
+cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
+cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ──────────────────────────────────────────────────────────
+cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 0   ☾ 1   ○ 0
 cockpit       │
-#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@planner#root │ ▎✓ planner                                           🮇
-@planner#root │ ▎  plan approved                                     🮇
-@planner#root │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
-@coder#root   │ ▌☾ coder                                             ▐
-@coder#root   │ ▌  wakes in 1m                                       ▐
-@coder#root   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
-@coder#root   │ ▌  ▤ 0                                               ▐
-@coder#root   │ ▌  ⧉ subagents (2) · ⧖ waits (1)           ✓ done (2)▐
-@coder#root   │ ▌    ◷ timer · in 1m                            ◔ <1m▐
-@coder#root   │ ▌    ✓ codex · model checked                         ▐
-@coder#root   │ ▌    ✓ claude · renderer reviewed                    ▐
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@planner#root │ ▎✓ planner                                                 🮇
+@planner#root │ ▎  plan approved                                           🮇
+@planner#root │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
+@coder#root   │ ▌☾ coder                                                   ▐
+@coder#root   │ ▌  wakes in 1m                                             ▐
+@coder#root   │ ▌  ▢ ──────────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▤ 0                                                     ▐
+@coder#root   │ ▌  ⧉ subagents (2) · ⧖ waits (1)                 ✓ done (2)▐
+@coder#root   │ ▌    ◷ timer · in 1m                                  ◔ <1m▐
+@coder#root   │ ▌    ✓ codex · model checked                               ▐
+@coder#root   │ ▌    ✓ claude · renderer reviewed                          ▐
               │
               │
               │
@@ -302,33 +484,59 @@ cockpit       │
               │
               │
               │
-chrome        │  ────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+chrome        │  ──────────────────────────────────────────────────────────
+chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
 chrome        │
-chrome        │                                            ? for help
+chrome        │                                                  ? for help
 
 == 12000ms: hold the current layout ==
-cockpit       │  ⌘ query-engine                /srv/code/query-engine
+cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                  ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                            $0.00
-cockpit       │  ────────────────────────────────────────────────────
-cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                ⢿ 0   ☾ 1   ○ 0
+cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
+cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ──────────────────────────────────────────────────────────
+cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 0   ☾ 1   ○ 0
 cockpit       │
-#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@planner#root │ ▌✓ planner                                           ▐
-@planner#root │ ▌  plan approved                                     ▐
-@planner#root │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
-@planner#root │ ▌  ▤ 0                                               ▐
-@coder#root   │ ▎☾ coder                                             🮇
-@coder#root   │ ▎  wakes now                                         🮇
-@coder#root   │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
-@coder#root   │ ▎  ▤ 0                                               🮇
-@coder#root   │ ▎  ⧉ subagents (2) · ⧖ waits (1)           ✓ done (2)🮇
-@coder#root   │ ▎    ◷ timer · due                              ◔ <1m🮇
-@coder#root   │ ▎    ✓ codex · model checked                         🮇
-@coder#root   │ ▎    ✓ claude · renderer reviewed                    🮇
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@planner#root │ ▌✓ planner                                                 ▐
+@planner#root │ ▌  plan approved                                           ▐
+@planner#root │ ▌  ▢ ──────────────────────────────────────────  0.0%      ▐
+@planner#root │ ▌  ▤ 0                                                     ▐
+@coder#root   │ ▎☾ coder                                                   🮇
+@coder#root   │ ▎  wakes now                                               🮇
+@coder#root   │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
+@coder#root   │ ▎  ▤ 0                                                     🮇
+@coder#root   │ ▎  ⧉ subagents (2) · ⧖ waits (1)                 ✓ done (2)🮇
+@coder#root   │ ▎    ◷ timer · due                                    ◔ <1m🮇
+@coder#root   │ ▎    ✓ codex · model checked                               🮇
+@coder#root   │ ▎    ✓ claude · renderer reviewed                          🮇
               │
               │
               │
@@ -338,32 +546,58 @@ cockpit       │
               │
               │
               │
-chrome        │  ────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+chrome        │  ──────────────────────────────────────────────────────────
+chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
 chrome        │
-chrome        │                                            ? for help
+chrome        │                                                  ? for help
 
 == 12500ms: ask during the layout freeze ==
-cockpit       │  ⌘ query-engine                /srv/code/query-engine
+cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                  ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                            $0.00
-cockpit       │  ────────────────────────────────────────────────────
-cockpit       │  ? 1   ! 0   ⏸︎ 0   ✓ 1                ⢿ 0   ☾ 0   ○ 0
+cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
+cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ──────────────────────────────────────────────────────────
+cockpit       │  ? 1   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 0   ☾ 0   ○ 0
 cockpit       │
-#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@planner#root │ ▌✓ planner                                           ▐
-@planner#root │ ▌  plan approved                                     ▐
-@planner#root │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
-@planner#root │ ▌  ▤ 0                                               ▐
-@coder#root   │ ▎? coder                                             🮇
-@coder#root   │ ▎  Ship the sidebar story?                           🮇
-@coder#root   │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
-@coder#root   │ ▎  ▤ 0                                               🮇
-@coder#root   │ ▎  ⧉ subagents (2)                         ✓ done (2)🮇
-@coder#root   │ ▎    ✓ codex · model checked                         🮇
-@coder#root   │ ▎    ✓ claude · renderer reviewed                    🮇
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@planner#root │ ▌✓ planner                                                 ▐
+@planner#root │ ▌  plan approved                                           ▐
+@planner#root │ ▌  ▢ ──────────────────────────────────────────  0.0%      ▐
+@planner#root │ ▌  ▤ 0                                                     ▐
+@coder#root   │ ▎? coder                                                   🮇
+@coder#root   │ ▎  Ship the sidebar story?                                 🮇
+@coder#root   │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
+@coder#root   │ ▎  ▤ 0                                                     🮇
+@coder#root   │ ▎  ⧉ subagents (2)                               ✓ done (2)🮇
+@coder#root   │ ▎    ✓ codex · model checked                               🮇
+@coder#root   │ ▎    ✓ claude · renderer reviewed                          🮇
               │
               │
               │
@@ -374,29 +608,55 @@ cockpit       │
               │
               │
               │
-chrome        │  ────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+chrome        │  ──────────────────────────────────────────────────────────
+chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
 chrome        │
-chrome        │                                            ? for help
+chrome        │                                                  ? for help
 
 == 17060ms: ask during the layout freeze ==
-cockpit       │  ⌘ query-engine                /srv/code/query-engine
+cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                  ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                            $0.00
-cockpit       │  ────────────────────────────────────────────────────
-cockpit       │  ? 1   ! 0   ⏸︎ 0   ✓ 1                ⢿ 0   ☾ 0   ○ 0
+cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
+cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ──────────────────────────────────────────────────────────
+cockpit       │  ? 1   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 0   ☾ 0   ○ 0
 cockpit       │
-#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@coder#root   │ ▎? coder                                             🮇
-@coder#root   │ ▎  Ship the sidebar story?                           🮇
-@coder#root   │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
-@coder#root   │ ▎  ⧉ subagents (2)                         ✓ done (2)🮇
-@planner#root │ ▌✓ planner                                           ▐
-@planner#root │ ▌  plan approved                                     ▐
-@planner#root │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
-@planner#root │ ▌  ▤ 0                                               ▐
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@coder#root   │ ▎? coder                                                   🮇
+@coder#root   │ ▎  Ship the sidebar story?                                 🮇
+@coder#root   │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
+@coder#root   │ ▎  ⧉ subagents (2)                               ✓ done (2)🮇
+@planner#root │ ▌✓ planner                                                 ▐
+@planner#root │ ▌  plan approved                                           ▐
+@planner#root │ ▌  ▢ ──────────────────────────────────────────  0.0%      ▐
+@planner#root │ ▌  ▤ 0                                                     ▐
               │
               │
               │
@@ -410,32 +670,58 @@ cockpit       │
               │
               │
               │
-chrome        │  ────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+chrome        │  ──────────────────────────────────────────────────────────
+chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
 chrome        │
-chrome        │                                            ? for help
+chrome        │                                                  ? for help
 
 == 17500ms: 17.5s ui expand @coder ==
-cockpit       │  ⌘ query-engine                /srv/code/query-engine
+cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                  ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                            $0.00
-cockpit       │  ────────────────────────────────────────────────────
-cockpit       │  ? 1   ! 0   ⏸︎ 0   ✓ 1                ⢿ 0   ☾ 0   ○ 0
+cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
+cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ──────────────────────────────────────────────────────────
+cockpit       │  ? 1   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 0   ☾ 0   ○ 0
 cockpit       │
-#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@coder#root   │ ▌? coder                                             ▐
-@coder#root   │ ▌  Ship the sidebar story?                           ▐
-@coder#root   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
-@coder#root   │ ▌  ▤ 0                                               ▐
-@coder#root   │ ▌  ⧉ subagents (2)                         ✓ done (2)▐
-@coder#root   │ ▌    ✓ codex · model checked                         ▐
-@coder#root   │ ▌    ✓ claude · renderer reviewed                    ▐
-@planner#root │ ▎✓ planner                                           🮇
-@planner#root │ ▎  plan approved                                     🮇
-@planner#root │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
-@planner#root │ ▎  ▤ 0                                               🮇
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@coder#root   │ ▌? coder                                                   ▐
+@coder#root   │ ▌  Ship the sidebar story?                                 ▐
+@coder#root   │ ▌  ▢ ──────────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▤ 0                                                     ▐
+@coder#root   │ ▌  ⧉ subagents (2)                               ✓ done (2)▐
+@coder#root   │ ▌    ✓ codex · model checked                               ▐
+@coder#root   │ ▌    ✓ claude · renderer reviewed                          ▐
+@planner#root │ ▎✓ planner                                                 🮇
+@planner#root │ ▎  plan approved                                           🮇
+@planner#root │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
+@planner#root │ ▎  ▤ 0                                                     🮇
               │
               │
               │
@@ -446,32 +732,58 @@ cockpit       │
               │
               │
               │
-chrome        │  ────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+chrome        │  ──────────────────────────────────────────────────────────
+chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
 chrome        │
-chrome        │                                            ? for help
+chrome        │                                                  ? for help
 
 == 19100ms: 19s @coder answered ==
-cockpit       │  ⌘ query-engine                /srv/code/query-engine
+cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                  ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                            $0.00
-cockpit       │  ────────────────────────────────────────────────────
-cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                ⢿ 1   ☾ 0   ○ 0
+cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
+cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ──────────────────────────────────────────────────────────
+cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 1   ☾ 0   ○ 0
 cockpit       │
-#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@coder#root   │ ▌⠁ coder                                             ▐
-@coder#root   │ ▌  implement the sidebar story                       ▐
-@coder#root   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
-@coder#root   │ ▌  ▤ 0                                               ▐
-@coder#root   │ ▌  ⧉ subagents (2)                         ✓ done (2)▐
-@coder#root   │ ▌    ✓ codex · model checked                         ▐
-@coder#root   │ ▌    ✓ claude · renderer reviewed                    ▐
-@planner#root │ ▎✓ planner                                           🮇
-@planner#root │ ▎  plan approved                                     🮇
-@planner#root │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
-@planner#root │ ▎  ▤ 0                                               🮇
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@coder#root   │ ▌⠁ coder                                                   ▐
+@coder#root   │ ▌  implement the sidebar story                             ▐
+@coder#root   │ ▌  ▢ ──────────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▤ 0                                                     ▐
+@coder#root   │ ▌  ⧉ subagents (2)                               ✓ done (2)▐
+@coder#root   │ ▌    ✓ codex · model checked                               ▐
+@coder#root   │ ▌    ✓ claude · renderer reviewed                          ▐
+@planner#root │ ▎✓ planner                                                 🮇
+@planner#root │ ▎  plan approved                                           🮇
+@planner#root │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
+@planner#root │ ▎  ▤ 0                                                     🮇
               │
               │
               │
@@ -482,32 +794,58 @@ cockpit       │
               │
               │
               │
-chrome        │  ────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+chrome        │  ──────────────────────────────────────────────────────────
+chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
 chrome        │
-chrome        │                                            ? for help
+chrome        │                                                  ? for help
 
 == 21000ms: 21s @coder done "sidebar story shipped" ==
-cockpit       │  ⌘ query-engine                /srv/code/query-engine
+cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                  ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                            $0.00
-cockpit       │  ────────────────────────────────────────────────────
-cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 2                ⢿ 0   ☾ 0   ○ 0
+cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
+cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ──────────────────────────────────────────────────────────
+cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 2                      ⢿ 0   ☾ 0   ○ 0
 cockpit       │
-#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@coder#root   │ ▌✓ coder                                             ▐
-@coder#root   │ ▌  sidebar story shipped                             ▐
-@coder#root   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
-@coder#root   │ ▌  ▤ 0                                               ▐
-@coder#root   │ ▌  ⧉ subagents (2)                         ✓ done (2)▐
-@coder#root   │ ▌    ✓ codex · model checked                         ▐
-@coder#root   │ ▌    ✓ claude · renderer reviewed                    ▐
-@planner#root │ ▎✓ planner                                           🮇
-@planner#root │ ▎  plan approved                                     🮇
-@planner#root │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
-@planner#root │ ▎  ▤ 0                                               🮇
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@coder#root   │ ▌✓ coder                                                   ▐
+@coder#root   │ ▌  sidebar story shipped                                   ▐
+@coder#root   │ ▌  ▢ ──────────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▤ 0                                                     ▐
+@coder#root   │ ▌  ⧉ subagents (2)                               ✓ done (2)▐
+@coder#root   │ ▌    ✓ codex · model checked                               ▐
+@coder#root   │ ▌    ✓ claude · renderer reviewed                          ▐
+@planner#root │ ▎✓ planner                                                 🮇
+@planner#root │ ▎  plan approved                                           🮇
+@planner#root │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
+@planner#root │ ▎  ▤ 0                                                     🮇
               │
               │
               │
@@ -518,31 +856,57 @@ cockpit       │
               │
               │
               │
-chrome        │  ────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+chrome        │  ──────────────────────────────────────────────────────────
+chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
 chrome        │
-chrome        │                                            ? for help
+chrome        │                                                  ? for help
 
 == 22600ms: 21s @coder done "sidebar story shipped" ==
-cockpit       │  ⌘ query-engine                /srv/code/query-engine
+cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                  ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                            $0.00
-cockpit       │  ────────────────────────────────────────────────────
-cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 2                ⢿ 0   ☾ 0   ○ 0
+cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
+cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ──────────────────────────────────────────────────────────
+cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 2                      ⢿ 0   ☾ 0   ○ 0
 cockpit       │
-#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@coder#root   │ ▌✓ coder                                             ▐
-@coder#root   │ ▌  sidebar story shipped                             ▐
-@coder#root   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
-@coder#root   │ ▌  ▤ 0                                               ▐
-@coder#root   │ ▌  ⧉ subagents (2)                         ✓ done (2)▐
-@coder#root   │ ▌    ✓ codex · model checked                         ▐
-@coder#root   │ ▌    ✓ claude · renderer reviewed                    ▐
-@planner#root │ ▎✓ planner                                           🮇
-@planner#root │ ▎  plan approved                                     🮇
-@planner#root │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@coder#root   │ ▌✓ coder                                                   ▐
+@coder#root   │ ▌  sidebar story shipped                                   ▐
+@coder#root   │ ▌  ▢ ──────────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▤ 0                                                     ▐
+@coder#root   │ ▌  ⧉ subagents (2)                               ✓ done (2)▐
+@coder#root   │ ▌    ✓ codex · model checked                               ▐
+@coder#root   │ ▌    ✓ claude · renderer reviewed                          ▐
+@planner#root │ ▎✓ planner                                                 🮇
+@planner#root │ ▎  plan approved                                           🮇
+@planner#root │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
               │
               │
               │
@@ -554,28 +918,54 @@ cockpit       │
               │
               │
               │
-chrome        │  ────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+chrome        │  ──────────────────────────────────────────────────────────
+chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
 chrome        │
-chrome        │                                            ? for help
+chrome        │                                                  ? for help
 
 == 23000ms: 23s @fox leaves ==
-cockpit       │  ⌘ query-engine                /srv/code/query-engine
+cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                  ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                            $0.00
-cockpit       │  ────────────────────────────────────────────────────
-cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 2                ⢿ 0   ☾ 0   ○ 0
+cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
+cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ──────────────────────────────────────────────────────────
+cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 2                      ⢿ 0   ☾ 0   ○ 0
 cockpit       │
-#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@coder#root   │ ▌✓ coder                                             ▐
-@coder#root   │ ▌  sidebar story shipped                             ▐
-@coder#root   │ ▌  ▢ ────────────────────────────────────  0.0%      ▐
-@coder#root   │ ▌  ▤ 0                                               ▐
-@planner#root │ ▎✓ planner                                           🮇
-@planner#root │ ▎  plan approved                                     🮇
-@planner#root │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@coder#root   │ ▌✓ coder                                                   ▐
+@coder#root   │ ▌  sidebar story shipped                                   ▐
+@coder#root   │ ▌  ▢ ──────────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▤ 0                                                     ▐
+@planner#root │ ▎✓ planner                                                 🮇
+@planner#root │ ▎  plan approved                                           🮇
+@planner#root │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
               │
               │
               │
@@ -590,25 +980,51 @@ cockpit       │
               │
               │
               │
-chrome        │  ────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+chrome        │  ──────────────────────────────────────────────────────────
+chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
 chrome        │
-chrome        │                                            ? for help
+chrome        │                                                  ? for help
 
 == 24000ms: 24s @coder idle ==
-cockpit       │  ⌘ query-engine                /srv/code/query-engine
+cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                  ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                            $0.00
-cockpit       │  ────────────────────────────────────────────────────
-cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                ⢿ 0   ☾ 0   ○ 1
+cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
+cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ──────────────────────────────────────────────────────────
+cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 0   ☾ 0   ○ 1
 cockpit       │
-#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@coder#root   │ ▌○ coder                                             ▐
-@planner#root │ ▎✓ planner                                           🮇
-@planner#root │ ▎  plan approved                                     🮇
-@planner#root │ ▎  ▢ ────────────────────────────────────  0.0%      🮇
+#root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
+@coder#root   │ ▌○ coder                                                   ▐
+@planner#root │ ▎✓ planner                                                 🮇
+@planner#root │ ▎  plan approved                                           🮇
+@planner#root │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
               │
               │
               │
@@ -626,8 +1042,34 @@ cockpit       │
               │
               │
               │
-chrome        │  ────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                       $0.00
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+              │
+chrome        │  ──────────────────────────────────────────────────────────
+chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
 chrome        │
-chrome        │                                            ? for help
+chrome        │                                                  ? for help

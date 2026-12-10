@@ -154,8 +154,8 @@ enum Phase {
 pub(super) fn parse(name: &str, source: &str) -> Result<Scenario, ScenarioError> {
     let mut scenario = Scenario {
         name: name.to_owned(),
-        width: 54,
-        height: 34,
+        width: 60,
+        height: 60,
         length: Duration::ZERO,
         beats: Vec::new(),
         initial: Room::new(Preset::Empty),

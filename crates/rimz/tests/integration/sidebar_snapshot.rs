@@ -250,7 +250,7 @@ fn play_exports_repeatable_frames_and_seeks_through_the_same_loop() {
     }
     for frame in &frames {
         let text = std::fs::read_to_string(first.join(frame["text"].as_str().unwrap())).unwrap();
-        assert_eq!(text.lines().count(), 34);
+        assert_eq!(text.lines().count(), 60);
         assert!(!text.contains('\x1b'));
     }
     let frame = &frames[frames.len() / 2];
@@ -297,7 +297,7 @@ fn play_exports_repeatable_frames_and_seeks_through_the_same_loop() {
         .unwrap();
     assert!(output.status.success());
     assert!(output.stdout.contains(&0x1b));
-    assert_eq!(String::from_utf8_lossy(&output.stdout).lines().count(), 34);
+    assert_eq!(String::from_utf8_lossy(&output.stdout).lines().count(), 60);
     assert!(!String::from_utf8_lossy(&output.stdout).contains("== pilot"));
 }
 

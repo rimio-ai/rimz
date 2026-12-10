@@ -268,6 +268,7 @@ mod tests {
 
     #[test]
     fn frame_size_matches_the_retina_integer_cell_grid() {
+        assert_eq!(frame_size(60, 60), (908, 1928));
         assert_eq!(frame_size(54, 34), (818, 1096));
         assert_eq!(frame_size(40, 10), (608, 328));
     }

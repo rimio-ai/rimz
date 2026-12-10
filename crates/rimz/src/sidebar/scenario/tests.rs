@@ -359,7 +359,7 @@ fn defaults_and_malformed_boundaries() {
     let empty = parse("");
     assert_eq!(
         (empty.name.as_str(), empty.width, empty.height, empty.length),
-        ("test", 54, 34, Duration::from_secs(3))
+        ("test", 60, 60, Duration::from_secs(3))
     );
     assert_eq!(
         parse("agent @a claude\n1m30s @a idle").length,
