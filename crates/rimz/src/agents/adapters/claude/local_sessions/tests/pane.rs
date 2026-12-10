@@ -23,6 +23,7 @@ fn demand(own: &[&str], named: &[&str], since: Option<&str>) -> PaneSessionDeman
             named: names(named),
             fresh_since: since.map(|at| at.parse().unwrap()),
         }],
+        recorded: Vec::new(),
     }
 }
 

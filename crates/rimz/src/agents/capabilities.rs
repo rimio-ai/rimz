@@ -1370,8 +1370,8 @@ pub trait SessionCapability: CoreCapability {
         Vec::new()
     }
 
-    /// Discover only the named sessions and unsettled windows live panes can
-    /// bind. `now` supplies the clock for date-bounded discovery windows so
+    /// Discover only the sessions and unsettled windows the demand names.
+    /// `now` supplies the clock for date-bounded discovery windows so
     /// replay stays independent of the wall clock. `None` means this adapter
     /// has no per-pane discovery.
     fn discover_pane_sessions(
