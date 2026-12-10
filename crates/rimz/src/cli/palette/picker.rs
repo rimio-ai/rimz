@@ -1530,29 +1530,36 @@ fn apply_resolved_pick_removals(
     model_name: &str,
     model_written: bool,
 ) {
-    if let Some(effort) = ctx.summary.effort.as_deref() {
+    let row_key = ctx.selected_row.row_key();
+    let row_effort = row_key.and_then(|key| key.effort());
+    let effort_in_draft = ctx.summary.effort.is_some();
+    if let Some(effort) = ctx.summary.effort.as_deref().or(row_effort) {
         let mut removed = false;
         if let Some(described) = resolved.described.as_ref() {
             match described.effort.status {
                 EffortAuthority::None => {
-                    *raw = set_flag(raw, Slot::Effort, None);
-                    notices.push(format!(
-                        "{model_name} takes no effort; --effort {effort} removed"
-                    ));
+                    if effort_in_draft {
+                        *raw = set_flag(raw, Slot::Effort, None);
+                        notices.push(format!(
+                            "{model_name} takes no effort; --effort {effort} removed"
+                        ));
+                    }
                     removed = true;
                 }
                 EffortAuthority::Authoritative => {
                     let accepted = described.effort.levels.iter().any(|l| l == effort)
                         || (effort == "max" && described.effort.max_runs_as.is_some());
                     if !accepted {
-                        *raw = set_flag(raw, Slot::Effort, None);
-                        match described.effort.default.as_deref() {
-                            Some(def) => notices.push(format!(
-                                "{model_name} does not take {effort}; effort is its default, {def}"
-                            )),
-                            None => notices.push(format!(
-                                "{model_name} does not take {effort}; --effort {effort} removed"
-                            )),
+                        if effort_in_draft {
+                            *raw = set_flag(raw, Slot::Effort, None);
+                            match described.effort.default.as_deref() {
+                                Some(def) => notices.push(format!(
+                                    "{model_name} does not take {effort}; effort is its default, {def}"
+                                )),
+                                None => notices.push(format!(
+                                    "{model_name} does not take {effort}; --effort {effort} removed"
+                                )),
+                            }
                         }
                         removed = true;
                     }
@@ -1560,23 +1567,36 @@ fn apply_resolved_pick_removals(
                 EffortAuthority::Unchecked => {}
             }
         }
-        if !removed && model_written && ctx.summary.query_slots.effort.is_none() {
-            *raw = set_flag(raw, Slot::Effort, Some(effort));
+        if !removed {
+            if model_written && ctx.summary.query_slots.effort.is_none() {
+                *raw = set_flag(raw, Slot::Effort, Some(effort));
+            } else if !model_written
+                && row_effort.is_some()
+                && ctx.summary.query_slots.effort.as_deref() == row_effort
+            {
+                *raw = set_flag(raw, Slot::Effort, None);
+            }
         }
     }
 
-    if let Some(fast_on) = ctx.summary.fast {
+    let row_fast = row_key.and_then(|key| key.fast());
+    let fast_in_draft = ctx.summary.fast.is_some();
+    if let Some(fast_on) = ctx.summary.fast.or(row_fast) {
         if !resolved.supports_fast {
-            *raw = set_flag(raw, Slot::Fast, None);
-            let flag = fast_flag(fast_on);
-            let prov = if resolved.provider.is_empty() {
-                "this provider"
-            } else {
-                resolved.provider.as_str()
-            };
-            notices.push(format!("{prov} has no fast mode; {flag} removed"));
+            if fast_in_draft {
+                *raw = set_flag(raw, Slot::Fast, None);
+                let flag = fast_flag(fast_on);
+                let prov = if resolved.provider.is_empty() {
+                    "this provider"
+                } else {
+                    resolved.provider.as_str()
+                };
+                notices.push(format!("{prov} has no fast mode; {flag} removed"));
+            }
         } else if model_written && ctx.summary.query_slots.fast.is_none() {
             *raw = set_flag(raw, Slot::Fast, Some(fast_flag(fast_on)));
+        } else if !model_written && row_fast.is_some() && ctx.summary.query_slots.fast == row_fast {
+            *raw = set_flag(raw, Slot::Fast, None);
         }
     }
 }
