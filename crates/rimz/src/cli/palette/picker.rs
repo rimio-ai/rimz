@@ -22,10 +22,6 @@ use super::score::{
     ModelField, OptionField, WhereField, fuzzy_match, score_model, score_option, score_where,
 };
 
-/// Single switch for Shift-Tab (`BackTab`) binding and `⇧⇥` hints. Flipping this removes the
-/// binding and hints in one edit if a live mux probe fails.
-pub(super) const ENABLE_SHIFT_TAB: bool = true;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FormField {
     Model,
