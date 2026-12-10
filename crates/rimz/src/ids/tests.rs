@@ -315,7 +315,9 @@ fn a_fire_id_names_its_task_and_parses_only_its_own_shape() {
     assert_eq!(fire.task(), task);
     assert_eq!(FireId::parse(fire.as_str()), Ok(fire.clone()));
     let json = serde_json::to_string(&fire).unwrap();
+    assert_eq!(json, format!("\"{}\"", fire.as_str()));
     assert_eq!(serde_json::from_str::<FireId>(&json).unwrap(), fire);
+    assert!(serde_json::from_str::<FireId>("\"not-a-fire-id\"").is_err());
     assert_ne!(FireId::new(&task), fire, "each fire mints its own id");
     for bad in [
         task.as_str(),
@@ -424,8 +426,9 @@ fn shown_ids_keep_the_last_8_and_tokens_take_the_newest_match() {
 
 #[test]
 fn uuid_prefixed_ids_reject_bad_json_values() {
-    let parsed: Result<RunId, _> = serde_json::from_str("\"run_0123456789abcdef0123456789abcdef\"");
-    assert!(parsed.is_ok());
+    let raw = "\"run_0123456789abcdef0123456789abcdef\"";
+    let parsed: RunId = serde_json::from_str(raw).expect("valid run id");
+    assert_eq!(serde_json::to_string(&parsed).unwrap(), raw);
 
     let parsed: Result<RunId, _> = serde_json::from_str("\"not-a-run-id\"");
     assert!(parsed.is_err());
@@ -582,5 +585,113 @@ fn pane_id_rejects_unknown_mux_prefix() {
 fn pane_id_deserialize_rejects_unknown_mux_prefix() {
     let parsed: PaneId = serde_json::from_str(r#""tmux:%5""#).expect("valid pane id");
     assert_eq!(parsed.raw(), "%5");
+    assert_eq!(serde_json::to_string(&parsed).unwrap(), r#""tmux:%5""#);
     assert!(serde_json::from_str::<PaneId>(r#""not-a-pane""#).is_err());
+}
+
+#[test]
+fn id_parse_errors_preserve_exact_display_text() {
+    let cases = [
+        (
+            RunId::parse("bad").unwrap_err().to_string(),
+            "invalid RunId `bad`; expected `run_` followed by 32 hex characters",
+        ),
+        (
+            WorkflowRunId::parse("bad").unwrap_err().to_string(),
+            "invalid WorkflowRunId `bad`; expected `wf_` followed by 32 hex characters",
+        ),
+        (
+            TaskId::parse("bad").unwrap_err().to_string(),
+            "invalid TaskId `bad`; expected `task_` followed by 32 hex characters",
+        ),
+        (
+            EventId::parse("bad").unwrap_err().to_string(),
+            "invalid EventId `bad`; expected `evt_` followed by 32 hex characters",
+        ),
+        (
+            SidebarInstanceId::parse("bad").unwrap_err().to_string(),
+            "invalid SidebarInstanceId `bad`; expected `sb_` followed by 32 hex characters",
+        ),
+        (
+            FireId::parse("bad").unwrap_err().to_string(),
+            "invalid FireId `bad`; expected `fire_` followed by 32 hex characters",
+        ),
+        (
+            MessageId::parse("bad").unwrap_err().to_string(),
+            "invalid MessageId `bad`; expected `msg_` followed by 16 lowercase base32hex characters",
+        ),
+        (
+            AskId::parse("bad").unwrap_err().to_string(),
+            "invalid AskId `bad`; expected `ask_` followed by 16 lowercase base32hex characters",
+        ),
+        (
+            MessageToken::parse("bad").unwrap_err().to_string(),
+            "invalid id `bad`; expected `msg_` followed by 16 lowercase base32hex characters, or their last 8",
+        ),
+        (
+            AskToken::parse("bad").unwrap_err().to_string(),
+            "invalid id `bad`; expected `ask_` followed by 16 lowercase base32hex characters, or their last 8",
+        ),
+        (
+            PaneId::parse("bad").unwrap_err().to_string(),
+            "invalid pane id `bad`; expected `<mux>:<raw_pane_id>`",
+        ),
+        (
+            WorkspaceId::parse("bad").unwrap_err().to_string(),
+            "invalid workspace id `bad`; expected `ws_` followed by 24 hex characters",
+        ),
+        (
+            "Bad".parse::<LoginName>().unwrap_err().to_string(),
+            "invalid account name `Bad`; expected 1-32 characters of `a-z`, `0-9`, `_` or `-`, starting with a letter or digit",
+        ),
+        (
+            "claude".parse::<LoginKey>().unwrap_err().to_string(),
+            "invalid account key `claude`; expected `<kind>@<name>`",
+        ),
+        (
+            "@work".parse::<LoginKey>().unwrap_err().to_string(),
+            "invalid account key `@work`; expected `<kind>@<name>`",
+        ),
+        (
+            "claude@Bad".parse::<LoginKey>().unwrap_err().to_string(),
+            "invalid account name `Bad`; expected 1-32 characters of `a-z`, `0-9`, `_` or `-`, starting with a letter or digit",
+        ),
+    ];
+    for (actual, expected) in cases {
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn short_ids_round_trip_as_bare_json_strings_and_reject_bad_values() {
+    let msg = MessageId::parse("msg_06gc05m0d327d1d0").unwrap();
+    let msg_json = serde_json::to_string(&msg).unwrap();
+    assert_eq!(msg_json, "\"msg_06gc05m0d327d1d0\"");
+    assert_eq!(serde_json::from_str::<MessageId>(&msg_json).unwrap(), msg);
+    assert!(serde_json::from_str::<MessageId>("\"not-a-message-id\"").is_err());
+
+    let ask = AskId::parse("ask_06h1sqjigu0ulfg4").unwrap();
+    let ask_json = serde_json::to_string(&ask).unwrap();
+    assert_eq!(ask_json, "\"ask_06h1sqjigu0ulfg4\"");
+    assert_eq!(serde_json::from_str::<AskId>(&ask_json).unwrap(), ask);
+    assert!(serde_json::from_str::<AskId>("\"not-an-ask-id\"").is_err());
+}
+
+#[test]
+fn workflow_run_and_task_ids_order_as_their_strings() {
+    let wf_a = WorkflowRunId::parse("wf_0000000000000000000000000000000a").unwrap();
+    let wf_b = WorkflowRunId::parse("wf_0000000000000000000000000000000b").unwrap();
+    assert!(wf_a < wf_b);
+    assert_eq!(wf_a.cmp(&wf_b), wf_a.as_str().cmp(wf_b.as_str()));
+    let mut runs = [wf_b.clone(), wf_a.clone()];
+    runs.sort();
+    assert_eq!(runs, [wf_a, wf_b]);
+
+    let task_a = TaskId::parse("task_00000000000000000000000000000001").unwrap();
+    let task_b = TaskId::parse("task_00000000000000000000000000000002").unwrap();
+    assert!(task_a < task_b);
+    assert_eq!(task_a.cmp(&task_b), task_a.as_str().cmp(task_b.as_str()));
+    let mut tasks = [task_b.clone(), task_a.clone()];
+    tasks.sort();
+    assert_eq!(tasks, [task_a, task_b]);
 }
