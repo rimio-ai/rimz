@@ -651,17 +651,12 @@ fn team() -> crate::harness::launch_reminders::TeamReminder {
         effort: None,
         fast: None,
         budget: None,
-        system_prompt_file: None,
-        append_system_prompt_files: Vec::new(),
-        args: None,
     };
     crate::harness::launch_reminders::TeamReminder::new(crate::config::Team {
         keep_warm: None,
         roles: vec![role("planner", "claude"), role("coder", "codex")],
         leader: Some("planner".to_owned()),
         layout: None,
-        scratch_files: Some(vec!["blackboard.md".to_owned()]),
-        consensus_file: None,
         consensus: Vec::new(),
         append_system_prompt_files: Vec::new(),
         stages: Vec::new(),

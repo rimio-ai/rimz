@@ -55,7 +55,7 @@ fn store(home: &Path, checkout: &Path) -> Store {
 }
 
 fn team() -> Team {
-    toml::from_str("stages = ['Plan', 'Build']\nscratch-files = ['/extra.tmp']").unwrap()
+    toml::from_str("stages = ['Plan', 'Build']").unwrap()
 }
 
 fn git(checkout: &Path, args: &[&str]) -> String {
@@ -151,7 +151,6 @@ fn registration_archives_a_linked_checkout_and_reuses_only_open_runs() {
             .parse::<jiff::Timestamp>()
             .is_ok()
     );
-    fs::write(checkout.join("extra.tmp"), "extra").unwrap();
     assert_eq!(
         git(
             &checkout,
@@ -474,23 +473,5 @@ fn registration_refuses_user_files_and_the_rimz_home() {
             .expect_err("refuse RimZ home")
             .to_string()
             .contains("RimZ home")
-    );
-}
-
-#[test]
-fn non_staged_registration_only_adds_declared_excludes() {
-    let temp = tempfile::tempdir().unwrap();
-    git(temp.path(), &["init", "-q"]);
-    let store = store(&temp.path().join("home"), temp.path());
-    let team: Team = toml::from_str("scratch-files = ['/extra.tmp']").unwrap();
-    assert_eq!(
-        register(&store, temp.path(), "plain", &team, Launch::Fresh).unwrap(),
-        None
-    );
-    assert!(!temp.path().join(".rimz/team").exists());
-    fs::write(temp.path().join("extra.tmp"), "extra").unwrap();
-    assert_eq!(
-        git(temp.path(), &["check-ignore", "extra.tmp"]),
-        "extra.tmp"
     );
 }

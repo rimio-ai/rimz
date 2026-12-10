@@ -58,14 +58,7 @@ A refusal stops that launch or that restored tab.
 
 ### Git excludes
 
-Two pattern sets exist, and they never mix:
-
-| Set | Source | Contents |
-|---|---|---|
-| Extra excludes | `Team::scratch_patterns`, from the definition's `scratch-files` | Declared patterns only, empty when unset |
-| Memory patterns | `scratch::memory_patterns` | `.rimz/team/*.md` for a staged team, nothing otherwise |
-
-Registration publishes the extra excludes plus `/.rimz/team`, and, when the checkout sits below its Git root, the glob-escaped root-relative path of the link. It hands them to the best-effort exclude publisher ([worktrees.md § Team scratch patterns](./worktrees.md#team-scratch-patterns)), so a failed exclude warns and never refuses. An unstaged team publishes only its extra excludes. Extra excludes and `run.json` never appear as memory.
+`scratch::memory_patterns` resolves `.rimz/team/*.md` for a staged team and nothing otherwise. Registration publishes `/.rimz/team`, and, when the checkout sits below its Git root, the glob-escaped root-relative path of the link. It hands them to the best-effort exclude publisher ([worktrees.md § Team scratch patterns](./worktrees.md#team-scratch-patterns)), so a failed exclude warns and never refuses. An unstaged team publishes nothing. `run.json` never appears as memory.
 
 ## The memory listing
 

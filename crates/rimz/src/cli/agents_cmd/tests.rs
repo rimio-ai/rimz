@@ -2502,9 +2502,6 @@ mod launch_options {
                     fast: None,
                     budget: None,
                     auto_compact: None,
-                    system_prompt_file: None,
-                    append_system_prompt_files: Vec::new(),
-                    args: None,
                 }],
                 ..Default::default()
             },

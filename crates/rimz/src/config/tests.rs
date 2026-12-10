@@ -1740,51 +1740,6 @@ fn team_signal_bindings_parse_default_and_round_trip() {
 }
 
 #[test]
-fn team_scratch_files_parse_default_and_round_trip() {
-    let team: Team = toml::from_str(
-        "layout = \"planner\"\n\
-         scratch-files = [\"/plan.md\", \"/*-notes.md\"]\n\
-         [[roles]]\n\
-         role = \"planner\"\n\
-         profile = \"claude\"\n",
-    )
-    .expect("parse team");
-    assert_eq!(
-        team.scratch_files.as_deref(),
-        Some(&["/plan.md".to_owned(), "/*-notes.md".to_owned()][..])
-    );
-
-    let encoded = toml::to_string(&team).expect("serialize team");
-    assert!(encoded.contains("scratch-files = ["));
-    assert_eq!(
-        toml::from_str::<Team>(&encoded).expect("round-trip team"),
-        team
-    );
-
-    let defaulted: Team = toml::from_str("").expect("parse empty team");
-    assert_eq!(defaulted.scratch_files, None);
-    assert!(defaulted.scratch_patterns().is_empty());
-    assert!(
-        !toml::to_string(&defaulted)
-            .expect("serialize default team")
-            .contains("scratch-files")
-    );
-
-    let staged: Team = toml::from_str("stages = [\"Build\"]").expect("parse staged team");
-    assert!(staged.scratch_patterns().is_empty());
-
-    let none: Team =
-        toml::from_str("stages = [\"Build\"]\nscratch-files = []").expect("parse empty list");
-    assert_eq!(none.scratch_files, Some(Vec::new()));
-    assert!(none.scratch_patterns().is_empty());
-    assert_eq!(
-        toml::from_str::<Team>(&toml::to_string(&none).expect("serialize empty list"))
-            .expect("round-trip empty list"),
-        none
-    );
-}
-
-#[test]
 fn worktree_hooks_parse_and_default_to_absent() {
     let dir = tempdir().unwrap();
     let config = load_no_fragments(&write(

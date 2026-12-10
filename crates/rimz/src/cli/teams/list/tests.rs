@@ -294,9 +294,6 @@ fn team() -> Team {
             effort: Some("high".to_owned()),
             fast: None,
             budget: None,
-            system_prompt_file: Some("planner.md".into()),
-            append_system_prompt_files: vec!["consensus.md".into()],
-            args: None,
             signals: Vec::new(),
             owns: Vec::new(),
             flip_compact: None,
@@ -306,12 +303,25 @@ fn team() -> Team {
         }],
         leader: Some("planner".to_owned()),
         layout: None,
-        scratch_files: None,
-        consensus_file: None,
         consensus: Vec::new(),
         append_system_prompt_files: Vec::new(),
         stages: Vec::new(),
     }
+}
+
+fn claude_profile_with_prompts() -> ProfilesConfig {
+    let mut profiles = ProfilesConfig::default();
+    profiles.0.insert(
+        "claude".to_owned(),
+        rimz::config::Profile {
+            agent: "claude".to_owned(),
+            kind_base: true,
+            system_prompt_file: Some("planner.md".into()),
+            append_system_prompt_files: vec!["consensus.md".into()],
+            ..Default::default()
+        },
+    );
+    profiles
 }
 
 #[test]
@@ -480,10 +490,11 @@ fn catalog_projects_cohort_observability_by_worktree() {
         flip("forge#first", "Plan", 60),
         flip("forge#second", "Implement (delta)", 90),
     ];
+    let profiles = claude_profile_with_prompts();
     let build = |snapshot: &SidebarSnapshot| {
         build_catalog(
             &teams,
-            &ProfilesConfig::default(),
+            &profiles,
             &CommandsConfig::default(),
             LiveCatalog {
                 demotion: &Default::default(),
@@ -784,9 +795,10 @@ fn catalog_merges_definition_and_live_instance() {
     stray.role = Some("auditor".to_owned());
     stray.last_activity = jiff::Timestamp::UNIX_EPOCH;
     let snapshot = snapshot(vec![stray, reviewer, agent]);
+    let profiles = claude_profile_with_prompts();
     let reports = build_catalog(
         &teams,
-        &ProfilesConfig::default(),
+        &profiles,
         &CommandsConfig::default(),
         LiveCatalog {
             demotion: &Default::default(),

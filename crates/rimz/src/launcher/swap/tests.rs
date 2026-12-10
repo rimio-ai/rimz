@@ -1133,41 +1133,27 @@ fn restart_posture_refuses_undeliverable_team_prompt_layers() {
     agent.profile = Some("worker".into());
     agent.team = Some("forge".into());
     agent.role = Some("reviewer".into());
-    let mut actual = Vec::new();
-    for owns in ["['Review']", "[]"] {
-        let team = toml::from_str(&format!(
-            "consensus-file = 'consensus.md'\nleader = 'reviewer'\n\
-             roles = [{{ role = 'reviewer', profile = 'worker', owns = {owns} }}]"
-        ))
-        .unwrap();
-        machine.agents.teams.0.insert("forge".into(), team);
-        actual.push(
-            restart_posture(&agent, &workspace.project_root, &machine)
-                .err()
-                .map(|reason| reason.to_string()),
-        );
-    }
+    let team = toml::from_str(
+        "append-system-prompt-files = ['pipeline.md']\nleader = 'reviewer'\n\
+         roles = [{ role = 'reviewer', profile = 'worker', owns = ['Review'] }]",
+    )
+    .unwrap();
+    machine.agents.teams.0.insert("forge".into(), team);
     assert_eq!(
-        actual,
-        [
-            Some(format!(
-                "team `forge` sets consensus-file, consensus, or \
-                     append-system-prompt-files but role \
-                     `reviewer` (claude) has no base system prompt to compose them onto; add \
-                     system-prompt-file to role reviewer or its profile, or write {} with a \
-                     nonempty body as the claude harness base \
-                     (run `rimz agents validate` if it did not load)",
-                crate::disk::paths::agents_home()
-                    .join("agents/claude.md")
-                    .display()
-            )),
-            Some(
-                "team `forge` sets consensus-file, consensus, or \
-                 append-system-prompt-files but declares no \
-                 stages; add stages (or owns) or remove the team prompt fields"
-                    .into()
-            ),
-        ]
+        restart_posture(&agent, &workspace.project_root, &machine)
+            .err()
+            .map(|reason| reason.to_string()),
+        Some(format!(
+            "team `forge` sets consensus-file, consensus, or \
+                 append-system-prompt-files but role \
+                 `reviewer` (claude) has no base system prompt to compose them onto; add \
+                 system-prompt-file to role reviewer or its profile, or write {} with a \
+                 nonempty body as the claude harness base \
+                 (run `rimz agents validate` if it did not load)",
+            crate::disk::paths::agents_home()
+                .join("agents/claude.md")
+                .display()
+        ))
     );
 }
 

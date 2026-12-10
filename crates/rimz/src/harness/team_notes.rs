@@ -51,9 +51,7 @@ pub fn register(
     team: &Team,
     launch: Launch,
 ) -> Result<Option<PathBuf>, RegisterErr> {
-    let mut patterns = team.scratch_patterns();
     if !team.staged() {
-        crate::worktree::exclude_team_scratch(checkout, &patterns);
         return Ok(None);
     }
     let checkout = checkout.canonicalize().map_err(|source| RegisterErr::Io {
@@ -116,7 +114,7 @@ pub fn register(
             run
         }
     };
-    patterns.push(format!("/{TEAM_LINK}"));
+    let mut patterns = vec![format!("/{TEAM_LINK}")];
     let root = crate::worktree::discover_checkout(&checkout).unwrap_or_else(|error| {
         tracing::warn!(%error, "resolving team notes Git exclude root");
         None

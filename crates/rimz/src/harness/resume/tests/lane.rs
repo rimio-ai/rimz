@@ -774,15 +774,19 @@ fn a_split_pane_pins_the_lanes_pin_name_and_prints_its_routing_name() {
 }
 
 fn split_team_restore(root: &Path) -> LaneRestoreConfig {
-    let (mut teams, profiles, commands) = team_configs();
+    let (mut teams, mut profiles, commands) = team_configs();
     let team = teams.0.get_mut("forge").unwrap();
     for (role, stage) in team.roles.iter_mut().zip(["Plan", "Code"]) {
         role.owns = vec![stage.into()];
         let prompt = root.join(format!("{}.md", role.role));
         std::fs::write(&prompt, format!("{} instructions", role.role)).unwrap();
-        role.system_prompt_file = Some(crate::config::PromptSource::File(prompt));
+        profiles
+            .0
+            .get_mut(&role.profile)
+            .unwrap()
+            .system_prompt_file = Some(crate::config::PromptSource::File(prompt));
     }
-    team.roles[0].args = Some("--role-arg".into());
+    team.roles[0].effort = Some("high".into());
     let prompt = root.join("team.md");
     std::fs::write(&prompt, "Team instructions").unwrap();
     team.append_system_prompt_files = vec![crate::config::PromptSource::File(prompt)];
@@ -852,44 +856,7 @@ fn lane_split_keeps_the_fresh_role_and_team_prompt_layers() {
     let request = decode_exec_request(&commands[0].argv);
     assert_eq!(request.team_prompt, planner.team_prompt);
     assert_eq!(request.system_prompt_file, planner.system_prompt_file);
-    let crate::harness::launch::ExecAction::Resume { extra_args, .. } = request.action else {
-        panic!("expected resume");
-    };
-    assert!(extra_args.iter().any(|arg| arg == "--role-arg"));
-    assert!(warnings.is_empty(), "{warnings:?}");
-}
-
-#[test]
-fn lane_split_resumes_when_the_role_supplies_the_solo_profiles_missing_base_prompt() {
-    let root = tempfile::tempdir().unwrap();
-    let mut restore = split_team_restore(root.path());
-    let prompt = root.path().join("solo.md");
-    std::fs::write(&prompt, "Solo instructions").unwrap();
-    let profile = restore.profiles.0.get_mut("claude-plan").unwrap();
-    profile.append_system_prompt_files = vec![crate::config::PromptSource::File(prompt)];
-    assert!(matches!(
-        posture_for("claude", Some("claude-plan"), None, &restore.profiles).degraded,
-        Some(PostureDegrade::PromptUnsupported { .. })
-    ));
-    let agents = [
-        split_member("live", "coder", 1),
-        split_member("closed", "planner", 2),
-    ];
-    let plan = split_lane(&agents, restore).run();
-    assert!(
-        matches!(plan, Ok(LaneResumeAction::SplitClosed { .. })),
-        "{plan:?}"
-    );
-    let LaneResumeAction::SplitClosed {
-        commands, warnings, ..
-    } = plan.unwrap()
-    else {
-        unreachable!();
-    };
-    let request = decode_exec_request(&commands[0].argv);
-    assert!(request.team_prompt.is_some());
-    assert!(request.system_prompt_file.is_some());
-    assert_eq!(request.append_system_prompt_files.len(), 1);
+    assert_eq!(request.identity.params.effort.as_deref(), Some("high"));
     assert!(warnings.is_empty(), "{warnings:?}");
 }
 
@@ -963,7 +930,12 @@ fn lane_split_warns_when_the_recorded_role_is_no_longer_bound() {
 fn lane_split_rejected_team_prompt_keeps_the_solo_profile() {
     let root = tempfile::tempdir().unwrap();
     let mut restore = split_team_restore(root.path());
-    restore.teams.0.get_mut("forge").unwrap().roles[0].system_prompt_file = None;
+    restore
+        .profiles
+        .0
+        .get_mut("claude-plan")
+        .unwrap()
+        .system_prompt_file = None;
     let profile = restore.profiles.0.get_mut("claude-plan").unwrap();
     profile.model = Some("sonnet".into());
     let agents = [
@@ -1768,11 +1740,10 @@ fn lane_recovery_materializes_team_first_and_fails_strictly() {
     if !init.success() {
         return;
     }
-    std::fs::write(lane.join("plan.md"), "scratch\n").expect("scratch file");
     let lane = lane.to_string_lossy().into_owned();
 
     let (mut teams, profiles, commands) = team_configs();
-    teams.0.get_mut("forge").expect("forge team").scratch_files = Some(vec!["/plan.md".to_owned()]);
+    teams.0.get_mut("forge").expect("forge team").stages = vec!["Plan".to_owned()];
     let agents = [
         team_agent("claude", "planner", "planner", &lane, 1),
         team_agent("codex", "coder", "coder", &lane, 2),

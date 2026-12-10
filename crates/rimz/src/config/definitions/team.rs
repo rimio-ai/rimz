@@ -644,8 +644,6 @@ fn roster(
         roles.push(RoleBinding {
             role: handle.to_owned(),
             profile: seat_profile,
-            system_prompt_file: None,
-            append_system_prompt_files: Vec::new(),
             flip_compact: role
                 .flip_compact
                 .as_deref()
@@ -666,7 +664,6 @@ fn roster(
             fast: role.fast,
             budget: None,
             auto_compact: None,
-            args: None,
         });
     }
     let leader = match fm.leader.as_deref() {
@@ -753,9 +750,7 @@ fn roster(
         roles,
         leader: Some(leader),
         layout: fm.layout.clone(),
-        scratch_files: None,
         stages,
-        consensus_file: None,
         consensus,
         append_system_prompt_files: files,
     };

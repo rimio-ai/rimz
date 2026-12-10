@@ -1349,8 +1349,6 @@ fn team_seats_materialize_launch_settings_and_route_questions_to_leader() {
     let loaded = clean(root.path());
     let team = &loaded.teams.0["probe"];
     assert!(team.staged());
-    assert!(team.scratch_files.is_none());
-    assert!(team.consensus_file.is_none());
     assert!(team.consensus.is_empty());
     assert_eq!(team.leader.as_deref(), Some("lead"));
     assert_eq!(team.owner_of("Review"), Some("judge"));

@@ -518,15 +518,6 @@ impl ResolvedProfile {
                 target.clone_from(source);
             }
         }
-        if binding.system_prompt_file.is_some() {
-            self.system_prompt_file
-                .clone_from(&binding.system_prompt_file);
-        }
-        self.append_system_prompt_files
-            .extend(binding.append_system_prompt_files.iter().cloned());
-        if binding.args.is_some() {
-            self.args.clone_from(&binding.args);
-        }
         self.fill_kind_defaults();
     }
 }
@@ -778,10 +769,6 @@ pub enum LayoutErr {
     #[error("team `{team}` layout places role `{role}` more than once")]
     DuplicateRoleInLayout { team: String, role: String },
     #[error(
-        "team `{team}` sets consensus-file, consensus, or append-system-prompt-files but declares no stages; add stages (or owns) or remove the team prompt fields"
-    )]
-    TeamPromptWithoutStages { team: String },
-    #[error(
         "team `{team}` sets consensus-file, consensus, or append-system-prompt-files but role `{role}` ({kind}) has no base system prompt to compose them onto; add system-prompt-file to role {role} or its profile{kind_base_fix}",
         kind_base_fix = team_kind_base_fix(.kind)
     )]
@@ -789,12 +776,6 @@ pub enum LayoutErr {
         team: String,
         role: String,
         kind: AgentKind,
-    },
-    #[error("invalid scratch-files pattern {pattern:?} in team `{team}`: {reason}")]
-    InvalidScratchPattern {
-        team: String,
-        pattern: String,
-        reason: &'static str,
     },
     #[error(
         "invalid stage name {name:?} in team `{team}`; use a nonempty name without surrounding whitespace or control characters"
@@ -971,9 +952,6 @@ pub(crate) fn validate_team_name(
     Ok(())
 }
 
-/// The name check a repository team must pass: never collide with a machine command, `"term"`,
-/// a provider runtime, a virtual agent shape, or a repository profile (`~<name>`). A repository
-/// team may shadow a machine profile of the same bare name.
 pub(crate) fn validate_repo_team_name(
     name: &str,
     profiles: &ProfilesConfig,
@@ -1939,12 +1917,8 @@ pub(super) fn fold_env_in_launch_chain(
     env
 }
 
-fn apply_role_under(resolved: &mut ResolvedProfile, binding: &RoleBinding, original_kind: &str) {
-    let same_kind = original_kind == resolved.kind.as_str();
+fn apply_role_under(resolved: &mut ResolvedProfile, binding: &RoleBinding) {
     let mut effective = binding.clone();
-    if !same_kind {
-        effective.args = None;
-    }
     // The engine module ranked the role's model with the flags and L's lines.
     effective.model = None;
     resolved.apply_role(&effective);
@@ -2466,7 +2440,7 @@ fn resolve_chain(
     resolved.fill_kind_defaults();
     finalize_resolved_profile(&mut resolved, name)?;
     if let Some(binding) = role {
-        apply_role_under(&mut resolved, binding, &chain.original_kind);
+        apply_role_under(&mut resolved, binding);
     }
     Ok(resolved)
 }
@@ -3350,19 +3324,12 @@ pub(super) fn role_team_prompt(
     kind: &AgentKind,
     role_has_base: bool,
 ) -> Result<Option<TeamPrompt>> {
-    if crate::harness::team_prompt::declared(team) {
-        if !team.staged() {
-            return Err(LayoutErr::TeamPromptWithoutStages {
-                team: name.to_owned(),
-            });
-        }
-        if !role_has_base {
-            return Err(LayoutErr::TeamPromptWithoutBase {
-                team: name.to_owned(),
-                role: role.to_owned(),
-                kind: kind.clone(),
-            });
-        }
+    if crate::harness::team_prompt::declared(team) && !role_has_base {
+        return Err(LayoutErr::TeamPromptWithoutBase {
+            team: name.to_owned(),
+            role: role.to_owned(),
+            kind: kind.clone(),
+        });
     }
     Ok(TeamPrompt::for_role(team, role_has_base))
 }
@@ -3431,21 +3398,6 @@ fn validate_team_header(name: &str, team: &Team) -> Result<()> {
         }
         if !expr.terms().all(|term| term.team_stage().is_some()) {
             return Err(refuse("only `team.stage` is admitted; replace forge/window conditions with a team stage condition".into()));
-        }
-    }
-    let team_prompt_declared = crate::harness::team_prompt::declared(team);
-    if team_prompt_declared && !team.staged() {
-        return Err(LayoutErr::TeamPromptWithoutStages {
-            team: name.to_owned(),
-        });
-    }
-    for pattern in &team.scratch_patterns() {
-        if let Some(reason) = invalid_scratch_pattern(pattern) {
-            return Err(LayoutErr::InvalidScratchPattern {
-                team: name.to_owned(),
-                pattern: pattern.clone(),
-                reason,
-            });
         }
     }
     if team.roles.is_empty() && team.layout.is_none() {
@@ -3624,24 +3576,6 @@ fn validate_team_signals(name: &str, team: &Team) -> Result<()> {
 fn dedup_first(layers: &mut Vec<String>) {
     let mut seen = BTreeSet::new();
     layers.retain(|layer| seen.insert(layer.clone()));
-}
-
-fn invalid_scratch_pattern(pattern: &str) -> Option<&'static str> {
-    if pattern.trim().is_empty() {
-        Some("patterns cannot be empty")
-    } else if pattern != pattern.trim() {
-        Some("leading or trailing whitespace is not allowed")
-    } else if pattern.starts_with('!') {
-        Some("negation patterns are not allowed")
-    } else if pattern.starts_with('#') {
-        Some("comment lines are not patterns")
-    } else if pattern.chars().any(|ch| ch.is_ascii_control()) {
-        Some("ASCII control characters are not allowed")
-    } else if pattern.split('/').any(|segment| segment == "..") {
-        Some("`..` path segments are not allowed")
-    } else {
-        None
-    }
 }
 
 fn invalid_role_name(name: &str) -> bool {

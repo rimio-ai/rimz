@@ -385,18 +385,8 @@ fn team_restore_forwards_skipped_field_warnings_into_recovery() {
 fn recorded_team_restore_keeps_role_layers() {
     let (mut teams, profiles, commands) = team_configs();
     let binding = &mut teams.0.get_mut("forge").unwrap().roles[0];
-    binding.args = Some("--verbose".into());
-    binding.system_prompt_file = Some(crate::config::PromptSource::Text {
-        origin: "/role.md".into(),
-        text: "Role".into(),
-    });
-    binding
-        .append_system_prompt_files
-        .push(crate::config::PromptSource::Text {
-            origin: "/append.md".into(),
-            text: "Append".into(),
-        });
-    let expected = binding.clone();
+    binding.mode = Some(crate::agents::PermissionMode::Ask);
+    binding.auto_compact = Some("250000".into());
     for recorded in [false, true] {
         let mut planner = team_agent("claude", "planner", "planner", "/repo/forge", 1);
         planner.profile = Some("claude-plan".into());
@@ -429,12 +419,8 @@ fn recorded_team_restore_keeps_role_layers() {
         .tabs;
         assert_eq!(tabs.len(), 1);
         let cell = tabs[0].layout.agent_cells().next().unwrap();
-        assert!(cell.args.contains(&"--verbose".into()), "{:?}", cell.args);
-        assert_eq!(cell.system_prompt_file, expected.system_prompt_file);
-        assert_eq!(
-            cell.append_system_prompt_files,
-            expected.append_system_prompt_files
-        );
+        assert_eq!(cell.launch.mode, Some(crate::agents::PermissionMode::Ask));
+        assert_eq!(cell.auto_compact.as_deref(), Some("250000"));
         if recorded {
             assert_eq!(cell.launch.model.as_deref(), Some("opus"));
             assert_eq!(cell.launch.effort.as_deref(), Some("high"));
@@ -669,12 +655,8 @@ fn team_restore_keeps_stored_posture_without_a3_refusal() {
 fn member_posture_keeps_role_layers_for_a_restart() {
     let (mut teams, profiles, _) = team_configs();
     let binding = &mut teams.0.get_mut("forge").unwrap().roles[0];
-    binding.args = Some("--verbose".into());
-    binding.system_prompt_file = Some(crate::config::PromptSource::Text {
-        origin: "/role.md".into(),
-        text: "Role".into(),
-    });
-    let expected = binding.system_prompt_file.clone();
+    binding.mode = Some(crate::agents::PermissionMode::Ask);
+    binding.effort = Some("high".into());
     let mut planner = team_agent("claude", "planner", "planner", "/repo/forge", 1);
     planner.profile = Some("claude-plan".into());
     planner.record = Some(Box::new(crate::agents::LaunchRecord {
@@ -698,17 +680,19 @@ fn member_posture_keeps_role_layers_for_a_restart() {
         planner.role.as_deref(),
     );
     assert_eq!(posture.degraded, None);
-    assert!(
-        posture.launch.args.contains(&"--verbose".into()),
-        "{:?}",
-        posture.launch.args
+    assert_eq!(
+        posture.launch.mode,
+        Some(crate::agents::PermissionMode::Ask)
     );
-    assert_eq!(posture.launch.system_prompt_file, expected);
+    assert_eq!(posture.launch.effort.as_deref(), Some("high"));
     assert_eq!(posture.launch.model.as_deref(), Some("opus"));
 
     let roleless = resolve_member_posture(request, &profiles, None, &teams, None, None);
-    assert!(!roleless.launch.args.contains(&"--verbose".into()));
-    assert_eq!(roleless.launch.system_prompt_file, None);
+    assert_eq!(
+        roleless.launch.mode,
+        Some(crate::agents::PermissionMode::Auto)
+    );
+    assert_eq!(roleless.launch.effort, None);
 }
 
 #[test]
@@ -735,12 +719,16 @@ fn recorded_cross_provider_cohorts_match_without_a_tier() {
 }
 
 fn staged_member_configs() -> (TeamsConfig, ProfilesConfig, CommandsConfig) {
-    let (mut teams, profiles, commands) = team_configs();
+    let (mut teams, mut profiles, commands) = team_configs();
     let team = teams.0.get_mut("forge").unwrap();
     team.layout = Some("planner".into());
     team.roles.truncate(1);
     team.roles[0].owns = vec!["Plan".into()];
-    team.roles[0].system_prompt_file = Some(crate::config::PromptSource::Text {
+    profiles
+        .0
+        .get_mut("claude-plan")
+        .unwrap()
+        .system_prompt_file = Some(crate::config::PromptSource::Text {
         origin: "/role.md".into(),
         text: "Role".into(),
     });
@@ -751,71 +739,64 @@ fn staged_member_configs() -> (TeamsConfig, ProfilesConfig, CommandsConfig) {
 fn member_posture_carries_the_fresh_team_prompt_layer() {
     use crate::harness::team_prompt::{Consensus, TeamPrompt};
 
-    let consensus = tempfile::NamedTempFile::new().unwrap();
     let mut actual = Vec::new();
     let mut expected = Vec::new();
-    for custom in [false, true] {
-        let (mut teams, profiles, commands) = staged_member_configs();
-        let team = teams.0.get_mut("forge").unwrap();
-        team.consensus_file = custom.then(|| consensus.path().to_owned());
-        team.append_system_prompt_files = vec![crate::config::PromptSource::Text {
-            origin: "/team.md".into(),
-            text: "Team instructions".into(),
-        }];
-        let layer = Some(TeamPrompt {
-            consensus: if custom {
-                Consensus::File(consensus.path().to_owned())
-            } else {
-                Consensus::BuiltIn
-            },
-            files: team.append_system_prompt_files.clone(),
-        });
-        let fresh =
-            crate::harness::spec::resolve_team("forge", &teams, &profiles, &commands).unwrap();
-        assert_eq!(fresh.agent_cells().next().unwrap().team_prompt, layer);
-        let kind = AgentKind::new_unchecked("claude");
-        let request = PostureRequest {
-            record: None,
-            profile: Some("claude-plan"),
-            kind: &kind,
-            stamped_mode: None,
-            stamped_tier: None,
-        };
-        let posture = resolve_member_posture(
-            request,
-            &profiles,
-            None,
-            &teams,
-            Some("forge"),
-            Some("planner"),
-        );
-        actual.push((posture.degraded, posture.launch.team_prompt));
-        expected.push((None, layer.clone()));
+    let (mut teams, profiles, commands) = staged_member_configs();
+    let team = teams.0.get_mut("forge").unwrap();
+    team.append_system_prompt_files = vec![crate::config::PromptSource::Text {
+        origin: "/team.md".into(),
+        text: "Team instructions".into(),
+    }];
+    let layer = Some(TeamPrompt {
+        consensus: Consensus::BuiltIn,
+        files: team.append_system_prompt_files.clone(),
+    });
+    let fresh = crate::harness::spec::resolve_team("forge", &teams, &profiles, &commands).unwrap();
+    assert_eq!(fresh.agent_cells().next().unwrap().team_prompt, layer);
+    let kind = AgentKind::new_unchecked("claude");
+    let request = PostureRequest {
+        record: None,
+        profile: Some("claude-plan"),
+        kind: &kind,
+        stamped_mode: None,
+        stamped_tier: None,
+    };
+    let posture = resolve_member_posture(
+        request,
+        &profiles,
+        None,
+        &teams,
+        Some("forge"),
+        Some("planner"),
+    );
+    actual.push((posture.degraded, posture.launch.team_prompt));
+    expected.push((None, layer.clone()));
 
-        // A broken teammate or scratch declaration does not change this seat's posture.
-        let team = teams.0.get_mut("forge").unwrap();
-        team.roles
-            .push(toml::from_str("role = 'broken'\nprofile = 'deleted'").unwrap());
-        team.scratch_files = Some(vec!["../invalid".into()]);
-        let posture = resolve_member_posture(
-            request,
-            &profiles,
-            None,
-            &teams,
-            Some("forge"),
-            Some("planner"),
-        );
-        actual.push((posture.degraded, posture.launch.team_prompt));
-        expected.push((None, layer));
-    }
+    let team = teams.0.get_mut("forge").unwrap();
+    team.roles
+        .push(toml::from_str("role = 'broken'\nprofile = 'deleted'").unwrap());
+    let posture = resolve_member_posture(
+        request,
+        &profiles,
+        None,
+        &teams,
+        Some("forge"),
+        Some("planner"),
+    );
+    actual.push((posture.degraded, posture.launch.team_prompt));
+    expected.push((None, layer));
     assert_eq!(actual, expected);
 }
 
 #[test]
 fn member_posture_keeps_the_fresh_team_prompt_layer_and_discards_legacy_agent() {
-    let (mut teams, mut profiles, commands) = staged_member_configs();
-    let team = teams.0.get_mut("forge").unwrap();
-    let base = team.roles[0].system_prompt_file.take();
+    let (teams, mut profiles, commands) = staged_member_configs();
+    let base = profiles
+        .0
+        .get_mut("claude-plan")
+        .unwrap()
+        .system_prompt_file
+        .take();
     let mut claude_base = profile("claude");
     claude_base.kind_base = true;
     claude_base.system_prompt_file = base;
@@ -869,13 +850,17 @@ fn member_posture_omits_inapplicable_team_layers() {
         "deleted-role",
         "solo",
     ] {
-        let (mut teams, profiles, _) = staged_member_configs();
+        let (mut teams, mut profiles, _) = staged_member_configs();
         let team = teams.0.get_mut("forge").unwrap();
         if case == "unstaged" {
             team.roles[0].owns.clear();
         }
         if case == "baseless" {
-            team.roles[0].system_prompt_file = None;
+            profiles
+                .0
+                .get_mut("claude-plan")
+                .unwrap()
+                .system_prompt_file = None;
         }
         let kind = AgentKind::new_unchecked("claude");
         let request = PostureRequest {
@@ -911,55 +896,44 @@ fn member_posture_omits_inapplicable_team_layers() {
 
 #[test]
 fn member_posture_rejects_undeliverable_team_layers() {
-    let mut actual = Vec::new();
-    for staged in [true, false] {
-        let (mut teams, profiles, _) = staged_member_configs();
-        let team = teams.0.get_mut("forge").unwrap();
-        team.roles[0].system_prompt_file = None;
-        if !staged {
-            team.roles[0].owns.clear();
-        }
-        team.append_system_prompt_files = vec![crate::config::PromptSource::Text {
-            origin: "/team.md".into(),
-            text: "Team instructions".into(),
-        }];
-        let posture = resolve_member_posture(
-            PostureRequest {
-                record: None,
-                profile: Some("claude-plan"),
-                kind: &AgentKind::new_unchecked("claude"),
-                stamped_mode: None,
-                stamped_tier: None,
-            },
-            &profiles,
-            None,
-            &teams,
-            Some("forge"),
-            Some("planner"),
-        );
-        actual.push(posture.degraded.map(|reason| reason.to_string()));
-    }
+    let (mut teams, mut profiles, _) = staged_member_configs();
+    let team = teams.0.get_mut("forge").unwrap();
+    profiles
+        .0
+        .get_mut("claude-plan")
+        .unwrap()
+        .system_prompt_file = None;
+    team.append_system_prompt_files = vec![crate::config::PromptSource::Text {
+        origin: "/team.md".into(),
+        text: "Team instructions".into(),
+    }];
+    let posture = resolve_member_posture(
+        PostureRequest {
+            record: None,
+            profile: Some("claude-plan"),
+            kind: &AgentKind::new_unchecked("claude"),
+            stamped_mode: None,
+            stamped_tier: None,
+        },
+        &profiles,
+        None,
+        &teams,
+        Some("forge"),
+        Some("planner"),
+    );
     assert_eq!(
-        actual,
-        [
-            Some(format!(
-                "team `forge` sets consensus-file, consensus, or \
-                     append-system-prompt-files but role \
-                     `planner` (claude) has no base system prompt to compose them onto; add \
-                     system-prompt-file to role planner or its profile, or write {} with a \
-                     nonempty body as the claude harness base \
-                     (run `rimz agents validate` if it did not load)",
-                crate::disk::paths::agents_home()
-                    .join("agents/claude.md")
-                    .display()
-            )),
-            Some(
-                "team `forge` sets consensus-file, consensus, or \
-                 append-system-prompt-files but declares no \
-                 stages; add stages (or owns) or remove the team prompt fields"
-                    .into()
-            ),
-        ]
+        posture.degraded.map(|reason| reason.to_string()),
+        Some(format!(
+            "team `forge` sets consensus-file, consensus, or \
+                 append-system-prompt-files but role \
+                 `planner` (claude) has no base system prompt to compose them onto; add \
+                 system-prompt-file to role planner or its profile, or write {} with a \
+                 nonempty body as the claude harness base \
+                 (run `rimz agents validate` if it did not load)",
+            crate::disk::paths::agents_home()
+                .join("agents/claude.md")
+                .display()
+        ))
     );
 }
 
@@ -967,42 +941,29 @@ fn member_posture_rejects_undeliverable_team_layers() {
 fn member_posture_degrades_when_team_prompt_files_are_missing() {
     let directory = tempfile::tempdir().unwrap();
     let missing = directory.path().join("missing.md");
-    let mut actual = Vec::new();
-    for consensus in [true, false] {
-        let (mut teams, profiles, _) = staged_member_configs();
-        let team = teams.0.get_mut("forge").unwrap();
-        if consensus {
-            team.consensus_file = Some(missing.clone());
-        } else {
-            team.append_system_prompt_files = vec![missing.clone().into()];
-        }
-        let posture = resolve_member_posture(
-            PostureRequest {
-                record: None,
-                profile: Some("claude-plan"),
-                kind: &AgentKind::new_unchecked("claude"),
-                stamped_mode: None,
-                stamped_tier: None,
-            },
-            &profiles,
-            None,
-            &teams,
-            Some("forge"),
-            Some("planner"),
-        );
-        let field = if consensus {
-            "consensus-file"
-        } else {
-            "append-system-prompt-files"
-        };
-        actual.push(matches!(
-            posture.degraded,
-            Some(PostureDegrade::PromptFileMissing { profile, reason })
-                if profile == "claude-plan" && reason.contains(missing.to_str().unwrap())
-                    && reason.contains(field)
-        ));
-    }
-    assert_eq!(actual, [true, true]);
+    let (mut teams, profiles, _) = staged_member_configs();
+    let team = teams.0.get_mut("forge").unwrap();
+    team.append_system_prompt_files = vec![missing.clone().into()];
+    let posture = resolve_member_posture(
+        PostureRequest {
+            record: None,
+            profile: Some("claude-plan"),
+            kind: &AgentKind::new_unchecked("claude"),
+            stamped_mode: None,
+            stamped_tier: None,
+        },
+        &profiles,
+        None,
+        &teams,
+        Some("forge"),
+        Some("planner"),
+    );
+    assert!(matches!(
+        posture.degraded,
+        Some(PostureDegrade::PromptFileMissing { profile, reason })
+            if profile == "claude-plan" && reason.contains(missing.to_str().unwrap())
+                && reason.contains("append-system-prompt-files")
+    ));
 }
 
 #[test]
