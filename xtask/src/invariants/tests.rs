@@ -1024,9 +1024,14 @@ fn pinned_invariant_paths_fail_when_missing() {
     let participant_files = write_files(&participant_pins[..6]);
     let err = ensure_participant_identity(&root, &participant_files)
         .expect_err("missing participant pin must fail");
+    let message = err.to_string();
     assert!(
-        err.to_string().contains("crates/rimz/src/hook_drain"),
-        "{err}"
+        message.ends_with(": crates/rimz/src/hook_drain"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("crates/rimz/src/hook_drain.rs"),
+        "{message}"
     );
 
     let adapter_files = write_files(&adapter_kind_pins[..2]);
@@ -1047,6 +1052,137 @@ fn pinned_invariant_paths_fail_when_missing() {
 
     let all_adapter_kinds = write_files(&adapter_kind_pins);
     ensure_adapter_kinds_stay_typed(&root, &all_adapter_kinds).unwrap();
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn participant_identity_covers_nested_cli_files_by_basename() {
+    let root = temp_repo_root("participant-identity-nested-cli");
+    let base_files = [
+        "crates/rimz/src/cli/hooks.rs",
+        "crates/rimz/src/cli/pane.rs",
+        "crates/rimz/src/cli/sidebar.rs",
+        "crates/rimz/src/cli/statusline.rs",
+        "crates/rimz/src/cli/supervised/pane.rs",
+        "crates/rimz/src/hook_drain.rs",
+        "crates/rimz/src/hook_drain/apply.rs",
+    ];
+    let mut files: Vec<PathBuf> = base_files
+        .iter()
+        .map(|relative| {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(&path, "fn clean() {}\n").expect("write clean file");
+            path
+        })
+        .collect();
+    let nested_cli = root.join("crates/rimz/src/cli/room/pane.rs");
+    let nested_test = root.join("crates/rimz/src/cli/room/tests/pane.rs");
+    for path in [&nested_cli, &nested_test] {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(
+            path,
+            concat!("fn f() { WorkspaceResolver::", "resolve(); }\n"),
+        )
+        .expect("write forbidden resolver");
+        files.push(path.clone());
+    }
+
+    let err = ensure_participant_identity(&root, &files)
+        .expect_err("nested cli/room/pane.rs calling WorkspaceResolver::resolve must fail");
+    let message = err.to_string();
+    assert!(
+        message.contains(&nested_cli.display().to_string()),
+        "{message}"
+    );
+    assert!(
+        !message.contains(&nested_test.display().to_string()),
+        "{message}"
+    );
+
+    std::fs::write(
+        &nested_cli,
+        "fn f() { WorkspaceResolver::resolve_participant(); }\n",
+    )
+    .expect("write allowed resolver");
+    ensure_participant_identity(&root, &files).unwrap();
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn pinned_invariant_paths_reject_tests_only_or_non_rust_directories() {
+    let root = temp_repo_root("pinned-invariant-tests-only-dir");
+    let write_files = |relatives: &[&str]| -> Vec<PathBuf> {
+        relatives
+            .iter()
+            .map(|relative| {
+                let path = root.join(relative);
+                std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+                std::fs::write(&path, "fn clean() {}\n").expect("write clean file");
+                path
+            })
+            .collect()
+    };
+
+    let participant_tests_only = write_files(&[
+        "crates/rimz/src/cli/hooks.rs",
+        "crates/rimz/src/cli/pane.rs",
+        "crates/rimz/src/cli/sidebar.rs",
+        "crates/rimz/src/cli/statusline.rs",
+        "crates/rimz/src/cli/supervised/pane.rs",
+        "crates/rimz/src/hook_drain.rs",
+        "crates/rimz/src/hook_drain/tests.rs",
+    ]);
+    let err = ensure_participant_identity(&root, &participant_tests_only)
+        .expect_err("tests-only hook_drain directory must fail pin existence");
+    assert!(
+        err.to_string().ends_with(": crates/rimz/src/hook_drain"),
+        "{err}"
+    );
+
+    let participant_md_only = write_files(&[
+        "crates/rimz/src/cli/hooks.rs",
+        "crates/rimz/src/cli/pane.rs",
+        "crates/rimz/src/cli/sidebar.rs",
+        "crates/rimz/src/cli/statusline.rs",
+        "crates/rimz/src/cli/supervised/pane.rs",
+        "crates/rimz/src/hook_drain.rs",
+        "crates/rimz/src/hook_drain/README.md",
+    ]);
+    let err = ensure_participant_identity(&root, &participant_md_only)
+        .expect_err("markdown-only hook_drain directory must fail pin existence");
+    assert!(
+        err.to_string().ends_with(": crates/rimz/src/hook_drain"),
+        "{err}"
+    );
+
+    let adapter_tests_only = write_files(&[
+        "crates/rimz/src/cli/supervised.rs",
+        "crates/rimz/src/cli/supervised/run.rs",
+        "crates/rimz/src/hook_drain/lifecycle/tests.rs",
+    ]);
+    let err = ensure_adapter_kinds_stay_typed(&root, &adapter_tests_only)
+        .expect_err("tests-only lifecycle directory must fail pin existence");
+    assert!(
+        err.to_string()
+            .ends_with(": crates/rimz/src/hook_drain/lifecycle"),
+        "{err}"
+    );
+
+    let adapter_md_only = write_files(&[
+        "crates/rimz/src/cli/supervised.rs",
+        "crates/rimz/src/cli/supervised/run.rs",
+        "crates/rimz/src/hook_drain/lifecycle/README.md",
+    ]);
+    let err = ensure_adapter_kinds_stay_typed(&root, &adapter_md_only)
+        .expect_err("markdown-only lifecycle directory must fail pin existence");
+    assert!(
+        err.to_string()
+            .ends_with(": crates/rimz/src/hook_drain/lifecycle"),
+        "{err}"
+    );
 
     let _ = std::fs::remove_dir_all(root);
 }

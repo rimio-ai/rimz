@@ -488,13 +488,20 @@ fn ensure_adapter_kinds_stay_typed(root: &Path, files: &[PathBuf]) -> Result<()>
         "crates/rimz/src/cli/supervised/run.rs",
         "crates/rimz/src/hook_drain/lifecycle",
     ];
-    ensure_pinned_paths_exist(root, files, "ensure_adapter_kinds_stay_typed", PINS)?;
     let pinned: Vec<PathBuf> = PINS.iter().map(|relative| root.join(relative)).collect();
+    let in_scope = |path: &Path| {
+        path.extension().and_then(OsStr::to_str) == Some("rs")
+            && pinned.iter().any(|pin| path.starts_with(pin))
+    };
+    ensure_pinned_paths_exist(
+        root,
+        files,
+        "ensure_adapter_kinds_stay_typed",
+        PINS,
+        in_scope,
+    )?;
     let mut offenders = Vec::new();
-    for path in files
-        .iter()
-        .filter(|path| pinned.iter().any(|pin| path.starts_with(pin)))
-    {
+    for path in files.iter().filter(|path| in_scope(path)) {
         let source = fs::read_to_string(path)
             .with_context(|| format!("read invariant source {}", path.display()))?;
         let compact = code_without_comments(&source)
@@ -677,19 +684,24 @@ fn ensure_normalized_agent_process_decisions(root: &Path, files: &[PathBuf]) -> 
         "crates/rimz/src/hook_drain/owner.rs",
         "crates/rimz/src/proc/pane_probe.rs",
     ];
+    let consumers: Vec<PathBuf> = PINS.iter().map(|relative| root.join(relative)).collect();
+    let in_scope = |path: &Path| {
+        path.extension().and_then(OsStr::to_str) == Some("rs")
+            && consumers.iter().any(|consumer| path.starts_with(consumer))
+    };
     ensure_pinned_paths_exist(
         root,
         files,
         "ensure_normalized_agent_process_decisions",
         PINS,
+        in_scope,
     )?;
-    let consumers: Vec<PathBuf> = PINS.iter().map(|relative| root.join(relative)).collect();
     for provider in ["claude", "codex", "droid"] {
         let needle = format!("agents::{provider}::");
         ensure_no_match(
             files,
             &needle,
-            |path| !consumers.iter().any(|consumer| path.starts_with(consumer)),
+            |path| !in_scope(path),
             "generic hook and process consumers must use normalized adapter or registry decisions",
         )?;
     }
@@ -1100,40 +1112,66 @@ fn ensure_store_durability(root: &Path, files: &[PathBuf]) -> Result<()> {
 }
 
 fn ensure_participant_identity(root: &Path, files: &[PathBuf]) -> Result<()> {
-    const PINS: &[&str] = &[
+    const CLI_PINS: &[&str] = &[
         "crates/rimz/src/cli/hooks.rs",
         "crates/rimz/src/cli/pane.rs",
         "crates/rimz/src/cli/sidebar.rs",
         "crates/rimz/src/cli/statusline.rs",
         "crates/rimz/src/cli/supervised/pane.rs",
+    ];
+    const HOOK_DRAIN_PINS: &[&str] = &[
         "crates/rimz/src/hook_drain.rs",
         "crates/rimz/src/hook_drain",
     ];
-    ensure_pinned_paths_exist(root, files, "ensure_participant_identity", PINS)?;
-    let pinned: Vec<PathBuf> = PINS.iter().map(|relative| root.join(relative)).collect();
+    let cli_root = root.join("crates/rimz/src/cli");
+    let hook_drain: Vec<PathBuf> = HOOK_DRAIN_PINS
+        .iter()
+        .map(|relative| root.join(relative))
+        .collect();
+    let in_scope = |path: &Path| {
+        if is_test_source_path(root, path) || path.extension().and_then(OsStr::to_str) != Some("rs")
+        {
+            return false;
+        }
+        let participant_cli = path.starts_with(&cli_root)
+            && matches!(
+                path.file_name().and_then(OsStr::to_str),
+                Some("hooks.rs" | "statusline.rs" | "pane.rs" | "sidebar.rs")
+            );
+        participant_cli || hook_drain.iter().any(|pin| path.starts_with(pin))
+    };
+    let pins: Vec<&str> = CLI_PINS.iter().chain(HOOK_DRAIN_PINS).copied().collect();
+    ensure_pinned_paths_exist(root, files, "ensure_participant_identity", &pins, in_scope)?;
     ensure_no_match(
         files,
         concat!("WorkspaceResolver::", "resolve("),
-        |path| is_test_source_path(root, path) || !pinned.iter().any(|pin| path.starts_with(pin)),
+        |path| !in_scope(path),
         "participant surfaces resolve identity through the session pin — use resolve_participant",
     )
 }
 
 /// Rejects an invariant check whose pinned file or directory prefix disappeared
-/// or stopped matching any tracked file, so a file move fails loud instead of
-/// silently passing a no-op scan.
+/// or stopped matching any scanned non-test `.rs` file, so a file move fails
+/// loud instead of silently passing a no-op scan.
 fn ensure_pinned_paths_exist(
     root: &Path,
     files: &[PathBuf],
     check: &str,
     pins: &[&str],
+    scanned: impl Fn(&Path) -> bool,
 ) -> Result<()> {
     let missing: Vec<&str> = pins
         .iter()
         .copied()
         .filter(|relative| {
             let full = root.join(relative);
-            !full.exists() || !files.iter().any(|path| path.starts_with(&full))
+            !full.exists()
+                || !files.iter().any(|path| {
+                    path.starts_with(&full)
+                        && path.extension().and_then(OsStr::to_str) == Some("rs")
+                        && !is_test_source_path(root, path)
+                        && scanned(path)
+                })
         })
         .collect();
     if missing.is_empty() {
