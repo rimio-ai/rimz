@@ -213,9 +213,9 @@ These rules hold for any change that stamps, compares, or waits on a time.
 
 ## Atomic writes
 
-Write shapes in `disk/atomic.rs` cover every disk write in the project:
+Write shapes in `disk/atomic.rs` cover durable state and cache writes:
 
-- `write_temp_then_rename(path, value)` for cold-path durable state (trust grants, workspace records, hook installs, the rotation carryover); `write_temp_then_rename_cache` (rename-atomic, no fsync) for liveness files and rebuilt-on-next-read caches.
+- `write_temp_then_rename(path, value)` (JSON, such as workspace records and the rotation carryover) and `write_bytes_atomically(path, bytes)` (pre-serialized bytes, such as trust grants and hook installs) for cold-path durable state; `write_temp_then_rename_cache` (rename-atomic, no fsync) for liveness files and rebuilt-on-next-read caches.
 - `publish_staged_no_replace(staged, destination)` for already-synced files or directories. It refuses any existing destination entry and syncs the destination's parent after publication.
 - `publish_staged_replace(staged, destination)` for a complete staged file. It syncs the file, replaces the destination by rename, then syncs the parent; immutable price-table readers keep their old inode until they reopen.
 - `append_record_bytes(path, line) -> Result<()>` for the event log: one `write()` per record and no fsync, since appended frames become durable through the write tail's debounced group fdatasync and rotation's pre-rename sync. The frame encoding lives beside its decoder in `store/event_log/frame.rs`.

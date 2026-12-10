@@ -1,20 +1,9 @@
-//! Path-scoped workspace state/cache advisory lock.
-//!
-//! Resolutions and pushes take this lock briefly so that snapshot rebuilds
-//! and per-file state or cache RMW sequences cannot interleave.
-//!
-//! To learn whether another process holds a lock file, probe it with
-//! `crate::disk::lease::probe`: it shares its directory gate with GC's free-lock
-//! removal, whose momentary exclusive try a bare try-lock reads as a holder.
-
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-// Writers are short-lived CLI processes; matching the mux command timeout bounds
-// a wedged holder without interrupting legitimate cold snapshot rebuilds.
 pub(crate) const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 const LOCK_RETRY: Duration = Duration::from_millis(1);
 const FAST_LOCK_WAIT: Duration = Duration::from_millis(25);
@@ -50,21 +39,17 @@ impl Drop for LockFile {
     }
 }
 
-/// Holds an exclusive advisory lock for the workspace. The lock is released
-/// when the guard is dropped (or the process exits).
 pub struct WorkspaceLock {
     file: LockFile,
     path: PathBuf,
 }
 
-/// Admission claim or lifetime hold for a workspace's room.
 pub struct RoomLock {
     file: LockFile,
     path: PathBuf,
 }
 
 impl RoomLock {
-    /// Try an exclusive admission claim within the caller's wait bound.
     pub fn claim(path: &Path, wait: Duration) -> Result<Option<Self>> {
         let mut file = open_lock_file(path)?;
         match acquire_file_with_timeout(&mut file, path, wait, File::try_lock) {
@@ -77,8 +62,6 @@ impl RoomLock {
         }
     }
 
-    /// Hold a lock shared while a pane-resident supervisor lives: the room, or its
-    /// supervisor lock.
     pub fn hold(path: &Path) -> Result<Self> {
         let mut file = open_lock_file(path)?;
         acquire_file_with_timeout(&mut file, path, LOCK_TIMEOUT, File::try_lock_shared)?;
@@ -88,7 +71,6 @@ impl RoomLock {
         })
     }
 
-    /// Downgrade admission so newborn supervisors can hold the room too.
     pub(crate) fn share(&mut self) -> Result<()> {
         acquire_file_with_timeout(
             &mut self.file.0,
@@ -99,13 +81,11 @@ impl RoomLock {
     }
 }
 
-/// Shared, blocking append guard; excludes exclusive reads and rewrites.
 pub struct SharedAppendLock {
     _file: LockFile,
 }
 
 impl SharedAppendLock {
-    /// Lock the current named inode, reopening if GC unlinked it while waiting.
     pub fn acquire(path: &Path) -> Result<Self> {
         let mut file = open_lock_file(path)?;
         lock_current(&mut file, path, |file| {
@@ -122,8 +102,6 @@ impl SharedAppendLock {
 }
 
 impl WorkspaceLock {
-    /// Attempt acquisition, creating the lock with an exact mode despite umask.
-    /// The caller prepares the parent directory.
     pub(crate) fn try_acquire_mode(path: &Path, mode: u32) -> Result<Option<Self>> {
         let file = open_lock_inode(path, Some(mode)).map_err(|source| LockErr::Open {
             path: path.to_path_buf(),
@@ -132,14 +110,10 @@ impl WorkspaceLock {
         Self::try_acquire_opened(file, path, Some(mode))
     }
 
-    /// Block until the lock is held, creating the lock file and its parent
-    /// directories. A caller that may run before room birth checks that the
-    /// room root exists first, or this call creates it.
     pub fn acquire(path: &Path) -> Result<Self> {
         Self::acquire_with_timeout(path, LOCK_TIMEOUT)
     }
 
-    /// Attempt acquisition without waiting for another holder.
     pub fn try_acquire(path: &Path) -> Result<Option<Self>> {
         Self::try_acquire_opened(open_lock_file(path)?, path, None)
     }
@@ -158,7 +132,6 @@ impl WorkspaceLock {
         }
     }
 
-    /// Acquire the lock within a caller-selected bound.
     pub fn acquire_with_timeout(path: &Path, timeout: Duration) -> Result<Self> {
         let mut file = open_lock_file(path)?;
         acquire_file_with_timeout(&mut file, path, timeout, File::try_lock)?;
@@ -188,8 +161,6 @@ fn acquire_file_with_timeout(
                         waited: elapsed,
                     });
                 }
-                // Catch brief writer releases without polling a long hold
-                // at the burst rate for the whole acquisition deadline.
                 std::thread::sleep(backoff.min(timeout - elapsed));
                 if elapsed >= FAST_LOCK_WAIT {
                     backoff = (backoff * 2).min(MAX_LOCK_BACKOFF);
@@ -205,7 +176,6 @@ fn acquire_file_with_timeout(
     }
 }
 
-/// Lock only the inode currently named by the path, reopening after GC unlinks it.
 pub(crate) fn try_lock_file(
     file: &mut File,
     path: &Path,
@@ -441,7 +411,6 @@ mod tests {
             assert_eq!(waiter_active.fetch_sub(1, Ordering::SeqCst), 1);
         });
         ready_rx.recv().unwrap();
-        // The collector unlinks only while holding the old inode's lock.
         std::fs::remove_file(&path).unwrap();
         let second_path = path.clone();
         let second_active = active.clone();
