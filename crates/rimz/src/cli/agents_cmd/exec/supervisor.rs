@@ -856,6 +856,7 @@ fn run_loop(
                 ) {
                     emit_drainer_transition(&diag, &request.kind, drainer_name.clone(), transition);
                 }
+                drainer_outage.has_gap_or_hold()
             },
         )
         .context("supervising agent process")?;
@@ -1670,6 +1671,7 @@ fn drain_control_sock(sock: &std::os::unix::net::UnixDatagram) -> bool {
 fn poll_supervisor_wake(
     wake_rx: &std::os::unix::net::UnixStream,
     control_sock: Option<&std::os::unix::net::UnixDatagram>,
+    drainer_lease: Option<std::os::fd::BorrowedFd<'_>>,
     deadline: Option<Instant>,
 ) {
     use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -1682,10 +1684,13 @@ fn poll_supervisor_wake(
         }
         None => PollTimeout::NONE,
     };
-    let mut fds = Vec::with_capacity(2);
+    let mut fds = Vec::with_capacity(3);
     fds.push(PollFd::new(wake_rx.as_fd(), PollFlags::POLLIN));
     if let Some(sock) = control_sock {
         fds.push(PollFd::new(sock.as_fd(), PollFlags::POLLIN));
+    }
+    if let Some(fd) = drainer_lease {
+        fds.push(PollFd::new(fd, PollFlags::POLLIN));
     }
     match poll(&mut fds, timeout) {
         Ok(_) | Err(nix::errno::Errno::EINTR) => {}
@@ -1705,7 +1710,7 @@ fn supervise_child(
     parent_watchdog: Option<rimz::harness::parent_watch::ParentWatch>,
     drainer_lease: &mut Option<rimz::hook_drain::DrainerLease>,
     unload_watch: Option<UnloadWatch<'_>>,
-    mut observe_lease: impl FnMut(Instant, Instant, Result<LeaseRefresh, HookDrainErr>),
+    mut observe_lease: impl FnMut(Instant, Instant, Result<LeaseRefresh, HookDrainErr>) -> bool,
 ) -> Result<ExecOutcome> {
     #[cfg(unix)]
     let (mut wake_rx, _sig_pipe) = {
@@ -1745,7 +1750,7 @@ fn supervise_child(
     let mut next_run_check = Instant::now();
     // A requester that died between recording the entry and its nudge leaves no nudge.
     let mut next_unload_check = Instant::now() + PARK_STRAND_POLL;
-    let mut next_lease_check = Instant::now();
+    let mut next_lease_check = Some(Instant::now());
     loop {
         // Drain self-pipe and control socket before inspecting child/signal state so any
         // arrival after this drain stays readable for the poll at the bottom of the loop.
@@ -1758,11 +1763,11 @@ fn supervise_child(
 
         let now = Instant::now();
         if let Some(lease) = drainer_lease.as_mut()
-            && now >= next_lease_check
+            && next_lease_check.is_none_or(|due| now >= due)
         {
-            next_lease_check = now + DRAINER_LEASE_POLL;
             let outcome = lease.refresh();
-            observe_lease(now, Instant::now(), outcome);
+            let pending = observe_lease(now, Instant::now(), outcome);
+            next_lease_check = pending.then(|| now + DRAINER_LEASE_POLL);
         }
         // Reconnection and runtime publication may block; later decisions need a fresh clock.
         let now = Instant::now();
@@ -1898,7 +1903,7 @@ fn supervise_child(
         }
 
         let deadline = [
-            drainer_lease.is_some().then_some(next_lease_check),
+            drainer_lease.as_ref().and(next_lease_check),
             (!run_completed && run_monitor.is_some()).then_some(next_run_check),
             signal_seen_at
                 .filter(|_| term_sent_at.is_none())
@@ -1915,6 +1920,10 @@ fn supervise_child(
         poll_supervisor_wake(
             &wake_rx,
             unload_watch.as_ref().map(|watch| watch.control_sock),
+            drainer_lease
+                .as_ref()
+                .filter(|_| next_lease_check.is_none())
+                .map(std::os::fd::AsFd::as_fd),
             deadline,
         );
         #[cfg(not(unix))]
