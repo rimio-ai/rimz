@@ -603,7 +603,7 @@ impl Room for WorkflowRoom {
             Err(error) => return Admit::Hold(format!("{error:#}"), None),
         };
         match crate::harness::throttle::admit_step(&root, base, groups, skip) {
-            StepGate::Go(turn) => {
+            StepGate::Go(turn, _amendments) => {
                 *self.turn.borrow_mut() = Some(turn);
                 Admit::Go
             }
