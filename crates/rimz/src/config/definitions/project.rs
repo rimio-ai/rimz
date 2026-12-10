@@ -590,6 +590,46 @@ pub(in crate::config) fn resolve_repo_definitions(
         }
     }
 
+    // Two repo files claiming the same bare name across `agents/`/`subagents/` and `teams/` fail
+    // each other as within one tier, leaving home or pack namesakes untouched for home referrers.
+    team_files.retain(|(stem, team_path)| {
+        let team_name = probe_frontmatter_name(team_path, &read_repo_text, stem.clone());
+        let Some((prev_is_agent, profile_path)) = repo_names.get(&team_name) else {
+            return true;
+        };
+        let err = DefinitionErr::new(
+            team_path,
+            format!(
+                "definition '{team_name}' is declared by both {} and {}",
+                profile_path.display(),
+                team_path.display()
+            ),
+        );
+        let stored_key = super::super::repo_profile_key(&team_name);
+        agents_ns.definitions.remove(&stored_key);
+        subagents_ns.definitions.remove(&stored_key);
+        if *prev_is_agent || claimed_agents.contains(&team_name) {
+            agents_ns.failed.insert(stored_key.clone());
+            record_pre(
+                &mut agent_pre_errors,
+                &mut extra_errors,
+                stored_key.clone(),
+                err.clone(),
+            );
+        }
+        if !*prev_is_agent || claimed_subagents.contains(&team_name) {
+            subagents_ns.failed.insert(stored_key.clone());
+            record_pre(
+                &mut subagent_pre_errors,
+                &mut extra_errors,
+                stored_key,
+                err.clone(),
+            );
+        }
+        record_pre(&mut team_pre_errors, &mut extra_errors, team_name, err);
+        false
+    });
+
     // D2: every legacy TOML definition row not superseded by a repo Markdown file of the same name
     // in that namespace refuses per name as a failed repository claim.
     for name in input.old_toml_agents {

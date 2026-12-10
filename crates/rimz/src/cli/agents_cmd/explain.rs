@@ -1048,7 +1048,7 @@ impl<'a> ExplainReport<'a> {
             .as_ref()
             .and_then(|record| record.auto_compact);
         let profile = params.profile.as_deref().map(|name| ProfileReport {
-            name: rimz::config::display_profile_name(name),
+            name: rimz::config::public_profile_name(name),
             chain: rimz::harness::spec::explain_profile_chain(
                 name,
                 request.kind.as_str(),
@@ -1172,7 +1172,7 @@ impl<'a> ExplainReport<'a> {
                     params
                         .profile
                         .as_deref()
-                        .map(rimz::config::display_profile_name)
+                        .map(rimz::config::public_profile_name)
                         .unwrap_or(request.kind.as_str())
                 )
             } else {
@@ -1245,6 +1245,12 @@ impl<'a> ExplainReport<'a> {
                         &effective.profiles,
                         &effective.subagent_profiles,
                     )
+                    .map(|specs| {
+                        specs
+                            .into_iter()
+                            .map(|spec| rimz::config::public_profile_name(&spec).to_owned())
+                            .collect()
+                    })
                 },
                 cannot_delegate: request.cannot_delegate(),
                 allowed_tools: request.allowed_tools.as_deref(),

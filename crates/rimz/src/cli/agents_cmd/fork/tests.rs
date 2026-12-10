@@ -106,10 +106,16 @@ fn fork_posture_refuses_profiles_and_recorded_overrides_on_a_failed_kind() {
     std::fs::write(dir.path().join("agents/claude.md"), "invalid frontmatter").unwrap();
     std::fs::create_dir(dir.path().join("teams")).unwrap();
     std::fs::write(dir.path().join("teams/crew.md"), "invalid frontmatter").unwrap();
-    std::fs::create_dir(dir.path().join(".rimz")).unwrap();
+    std::fs::create_dir_all(dir.path().join(".rimz/agents")).unwrap();
     std::fs::write(
-        dir.path().join(".rimz/config.toml"),
-        "[profiles.broken]\nharness = \"codex\"\n\n[agents.teams.projcrew]\nleader = \"lead\"\nlayout = \"lead\"\n[[agents.teams.projcrew.roles]]\nrole = \"lead\"\nprofile = \"broken\"\n",
+        dir.path().join(".rimz/agents/broken.md"),
+        "---\nharness: codex\n---\nBroken.\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.path().join(".rimz/teams")).unwrap();
+    std::fs::write(
+        dir.path().join(".rimz/teams/projcrew.md"),
+        "---\ndescription: Projcrew\nleader: lead\nlayout: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: broken, owns: [Build]}\n---\nBuild.\n",
     )
     .unwrap();
     rimz::trust::grant(dir.path()).unwrap();
@@ -154,7 +160,7 @@ fn fork_posture_refuses_profiles_and_recorded_overrides_on_a_failed_kind() {
             .map(|error| error.to_string()),
         machine.definition_failure_for("crew")
     );
-    let proj_team_seat = seed("codex", Some("projcrew.lead"), None);
+    let proj_team_seat = seed("codex", Some("~projcrew.lead"), None);
     let failure = effective.definition_failure_for("projcrew");
     assert!(
         failure

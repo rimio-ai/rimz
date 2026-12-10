@@ -196,9 +196,13 @@ pub(in crate::cli) fn restart_resolved(
     if let Cell::Agent(cell) = &mut cell {
         let profile = match (agent.team.as_deref(), agent.role.as_deref()) {
             (Some(team), Some(role)) => std::borrow::Cow::Owned(format!("{team}.{role}")),
-            _ => {
-                std::borrow::Cow::Borrowed(agent.profile.as_deref().unwrap_or(agent.kind.as_str()))
-            }
+            _ => std::borrow::Cow::Borrowed(
+                agent
+                    .profile
+                    .as_deref()
+                    .map(rimz::config::public_profile_name)
+                    .unwrap_or(agent.kind.as_str()),
+            ),
         };
         for warning in rimz::harness::plan::LaunchFinalizeWarning::take_cell_notices(cell, &profile)
         {

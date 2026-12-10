@@ -497,7 +497,7 @@ fn role_report(role: String, cell: &AgentCell) -> RoleReport {
             .launch
             .profile
             .as_deref()
-            .map(|name| rimz::config::display_profile_name(name).to_owned())
+            .map(|name| rimz::config::public_profile_name(name).to_owned())
             .unwrap_or_else(|| cell.kind.to_string()),
         kind: Some(cell.kind.to_string()),
         model: cell.launch.model.clone(),
@@ -530,7 +530,7 @@ fn unresolved_roles(team: &Team, profiles: &ProfilesConfig) -> Vec<RoleReport> {
                 tier_fallback: None,
                 signals: Vec::new(),
                 role: binding.role.clone(),
-                profile: rimz::config::display_profile_name(&binding.profile).to_owned(),
+                profile: rimz::config::public_profile_name(&binding.profile).to_owned(),
                 kind: resolved.as_ref().map(|profile| profile.kind.to_string()),
                 model: resolved
                     .as_ref()
@@ -576,7 +576,12 @@ fn cell_label(cell: &AgentCell) -> String {
     cell.launch
         .role
         .as_deref()
-        .or(cell.launch.profile.as_deref())
+        .or_else(|| {
+            cell.launch
+                .profile
+                .as_deref()
+                .map(rimz::config::public_profile_name)
+        })
         .unwrap_or(cell.kind.as_str())
         .to_owned()
 }

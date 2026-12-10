@@ -824,6 +824,12 @@ pub fn display_profile_name(name: &str) -> &str {
     }
 }
 
+/// The public form of a profile key: strips the internal leading `~` from a repository key while
+/// keeping workflow-embedded `<workflow>~<name>` and shared machine names as written.
+pub fn public_profile_name(name: &str) -> &str {
+    split_repo_profile(name).unwrap_or(name)
+}
+
 fn is_safe_seat_name(name: &str) -> bool {
     name.split_once('.')
         .is_some_and(|(team, role)| is_safe_name(team) && is_safe_name(role))
@@ -1309,8 +1315,8 @@ pub struct Profile {
     pub args: Option<String>,
     /// Chain-merged environment variables from home Markdown definitions (or a home harness
     /// base's own `env:`). Harness base `env:` is not folded into dependent profiles at load;
-    /// launch layers the final kind's base `env:` below this map. Markdown-only: skipped from
-    /// serde so repository TOML keeps refusing `env` as an unknown key.
+    /// launch layers the final kind's base `env:` below this map. Markdown-only; never
+    /// deserialized from TOML.
     #[serde(skip)]
     pub env: BTreeMap<String, String>,
 }

@@ -251,7 +251,7 @@ impl std::fmt::Display for TuningSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Profile(name) => {
-                write!(f, "profile {}", crate::config::display_profile_name(name))
+                write!(f, "profile {}", crate::config::public_profile_name(name))
             }
             Self::Role(role) => write!(f, "role {role}"),
             Self::KindBase(kind) => write!(f, "harness base {kind}"),
@@ -356,7 +356,7 @@ impl ResolvedProfile {
         let writers = layer.definition.as_ref().map(|def| def.writers());
         let source = |writer: Option<&String>| {
             Some(TuningSource::Profile(
-                crate::config::display_profile_name(writer.map(String::as_str).unwrap_or(name))
+                crate::config::public_profile_name(writer.map(String::as_str).unwrap_or(name))
                     .to_owned(),
             ))
         };
@@ -1149,7 +1149,7 @@ pub fn qualify_spec_in_channel<'a>(
                 profiles,
                 commands,
             ));
-    if cell_conflict && crate::config::display_profile_name(&binding.profile) != trimmed {
+    if cell_conflict && crate::config::public_profile_name(&binding.profile) != trimmed {
         return Err(LayoutErr::AmbiguousInChannel {
             spec: trimmed.to_owned(),
             channel: channel.to_owned(),
@@ -1348,7 +1348,7 @@ fn prompt_leader_token(cell: &AgentCell) -> Option<&str> {
         cell.launch
             .profile
             .as_deref()
-            .map(crate::config::display_profile_name)
+            .map(crate::config::public_profile_name)
             .unwrap_or(cell.kind.as_str()),
     )
 }
@@ -1686,7 +1686,7 @@ pub fn resolve_role(binding: &RoleBinding, profiles: &ProfilesConfig) -> Result<
     let mut resolved = resolve_profile(&binding.profile, profiles)?;
     if resolved.empty_dir == Some(true) {
         return Err(LayoutErr::TeamEmptyDir {
-            definition: crate::config::display_profile_name(&binding.profile).to_owned(),
+            definition: crate::config::public_profile_name(&binding.profile).to_owned(),
         });
     }
     resolved.apply_role(binding);
@@ -1733,12 +1733,11 @@ pub fn resolve_profile_on_kind(
     resolve_chain(name, chain, None)
 }
 
-/// A profile whose tools carry a `capabilities:` grant, a TOML profile over a Markdown harness
-/// base that writes one included, reaches RimZ's MCP capabilities only through the grant, so a
-/// capability's name in its `skills`, or `rimz` or a capability in its `mcps`, is refused.
-/// `skills` keeps every other skill, a `rimz-*` skill alone included. An unlisted capability
-/// (`rimz-blackboard`, `rimz-submit`), which no list names, is refused with its
-/// `unlisted_refusal` in place of the fix to move it.
+/// A profile whose tools carry a `capabilities:` grant reaches RimZ's MCP capabilities only
+/// through the grant, so a capability's name in its `skills`, or `rimz` or a capability in its
+/// `mcps`, is refused. `skills` keeps every other skill, a `rimz-*` skill alone included. An
+/// unlisted capability (`rimz-blackboard`, `rimz-submit`), which no list names, is refused with
+/// its `unlisted_refusal` in place of the fix to move it.
 fn refuse_rimz_lists_beside_a_grant(resolved: &ResolvedProfile, profile: &str) -> Result<()> {
     refuse_rimz_lists_beside_a_grant_fields(
         resolved.tools.as_ref(),
@@ -1785,7 +1784,7 @@ fn refuse_rimz_lists_beside_a_grant_fields(
     }
     let named: Vec<String> = named.iter().map(|name| format!("`{name}`")).collect();
     Err(LayoutErr::InvalidProfile {
-        profile: profile.to_owned(),
+        profile: crate::config::public_profile_name(profile).to_owned(),
         reason: format!(
             "its harness base sets `capabilities:`, and its `skills` or `mcps` list {}{why}",
             named.join(", ")
@@ -1862,9 +1861,9 @@ pub fn explain_profile_chain(
     chain.names.push(chain.kind.clone());
     dedup_first(&mut chain.names);
     for entry in &mut chain.names {
-        let bare = crate::config::display_profile_name(entry);
-        if bare != entry.as_str() {
-            *entry = bare.to_owned();
+        let public = crate::config::public_profile_name(entry);
+        if public != entry.as_str() {
+            *entry = public.to_owned();
         }
     }
     if chain.built_in() {
@@ -1886,7 +1885,7 @@ fn finalize_resolved_profile(resolved: &mut ResolvedProfile, name: &str) -> Resu
         .spec()
         .render_preset(&profile_preset(resolved))
         .map_err(|err| LayoutErr::InvalidProfile {
-            profile: name.to_owned(),
+            profile: crate::config::public_profile_name(name).to_owned(),
             reason: err.to_string(),
         })?;
     normalize_budget(&mut resolved.launch.budget, name)?;
@@ -2128,9 +2127,9 @@ fn build_launched<'a>(
         names: Vec::new(),
     };
     if let (Some(key), Some(root)) = (l.key, l.root) {
-        // Fallback for rows with no `DefinitionSource` (direct-deserialized rows and harness bases;
-        // trusted project TOML rows carry a `DefinitionSource` and take the rebuild arm above).
-        // Without `--harness`, a launch-time move onto another kind drops the row and runs on the
+        // Fallback for rows with no `DefinitionSource` (direct-deserialized rows and harness
+        // bases; loaded Markdown definitions carry a `DefinitionSource` and take the rebuild arm
+        // above). Without `--harness`, a launch-time move onto another kind drops the row and runs
         // new kind's base under its own name; an explicit `--harness` pin (or a seat-chain read
         // pinned to the seat's actual `target_kind`) keeps a non-harness-base row's portable
         // settings and drops provider-specific args.
@@ -2217,8 +2216,8 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
         && bare_runtime.is_none()
     {
         return Err(LayoutErr::UnknownProfileBase {
-            profile: raw_name.to_owned(),
-            base: key.unwrap_or(raw_name).to_owned(),
+            profile: crate::config::public_profile_name(raw_name).to_owned(),
+            base: crate::config::public_profile_name(key.unwrap_or(raw_name)).to_owned(),
         });
     }
     if req.target_kind.is_none() && req.name.is_none() {
@@ -2253,7 +2252,7 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
     let label = req
         .role
         .map(|binding| binding.role.as_str())
-        .or_else(|| req.name.map(crate::config::display_profile_name))
+        .or_else(|| req.name.map(crate::config::public_profile_name))
         .unwrap_or_default();
     let (kind, variant, built) = if let Some(target) = req.target_kind {
         let target_rt = crate::agents::find_runtime(target);
@@ -2339,7 +2338,7 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
             Some(team) => format!("{team}.{}", binding.role),
             None => binding.role.clone(),
         });
-        let display_name = req.name.map(crate::config::display_profile_name);
+        let display_name = req.name.map(crate::config::public_profile_name);
         let target_name = team_role_name.as_deref().or(display_name);
         let base_model = (!l.kind.is_empty())
             .then(|| {
@@ -2505,7 +2504,7 @@ fn normalize_budget(budget: &mut Option<String>, profile: &str) -> Result<()> {
     let spec = raw
         .parse::<crate::harness::budget::BudgetSpec>()
         .map_err(|err| LayoutErr::InvalidProfile {
-            profile: profile.to_owned(),
+            profile: crate::config::public_profile_name(profile).to_owned(),
             reason: err.to_string(),
         })?;
     *budget = Some(spec.to_string());
@@ -2519,7 +2518,7 @@ fn normalize_auto_compact(value: &mut Option<String>, profile: &str) -> Result<(
         return Ok(());
     };
     let tokens = AutoCompact::parse_native_window(raw).map_err(|_| LayoutErr::InvalidProfile {
-        profile: profile.to_owned(),
+        profile: crate::config::public_profile_name(profile).to_owned(),
         reason: format!(
             "auto-compact must be between 100k and 1M tokens; use a token count like `200k`, got `{raw}`"
         ),
@@ -2889,7 +2888,7 @@ fn render_profile_args(
         .spec()
         .render_preset(&profile_preset(resolved))
         .map_err(|err| LayoutErr::InvalidProfile {
-            profile: name.to_owned(),
+            profile: crate::config::public_profile_name(name).to_owned(),
             reason: err.to_string(),
         })?;
     if let Some(variant) = resolved.variant {
@@ -2904,7 +2903,7 @@ fn render_profile_args(
         resolved.code_mode.and_then(crate::agents::Toggle::enabled),
     )
     .map_err(|error| LayoutErr::InvalidProfile {
-        profile: name.to_owned(),
+        profile: crate::config::public_profile_name(name).to_owned(),
         reason: error.to_string(),
     })?;
     argv.extend(tools);
@@ -2914,7 +2913,7 @@ fn render_profile_args(
         .filter(|raw| !raw.trim().is_empty())
     {
         let mut extra = shlex::split(raw).ok_or_else(|| LayoutErr::InvalidProfile {
-            profile: name.to_owned(),
+            profile: crate::config::public_profile_name(name).to_owned(),
             reason: "check shell quoting in `args`".to_owned(),
         })?;
         argv.append(&mut extra);
@@ -3067,7 +3066,7 @@ fn fast_suffix_cell(
     };
     resolved.fast = Some(crate::agents::Toggle::On);
     resolved.sources.fast = Some(TuningSource::Target(
-        crate::config::display_profile_name(raw).to_owned(),
+        crate::config::public_profile_name(raw).to_owned(),
     ));
     let Some(mode) = mode else {
         return Ok(Some(match profile_name {
@@ -3174,7 +3173,7 @@ fn validate_profile_names(profiles: &ProfilesConfig) -> Result<()> {
             && let Some(clause) = &fields.while_clause
         {
             return Err(LayoutErr::KeepWarm {
-                definition: format!("profile '{name}'"),
+                definition: format!("profile '{}'", crate::config::public_profile_name(name)),
                 clause: clause.clone(),
                 reason: "a solo profile has no board; remove `while` and use `max` only".into(),
             });
@@ -3529,7 +3528,7 @@ fn prepare_team<'a>(
         normalize_auto_compact(&mut resolved.auto_compact, &binding.profile)?;
         if resolved.empty_dir == Some(true) {
             return Err(LayoutErr::TeamEmptyDir {
-                definition: crate::config::display_profile_name(&binding.profile).to_owned(),
+                definition: crate::config::public_profile_name(&binding.profile).to_owned(),
             });
         }
         let rendered = render_profile_args(&binding.profile, &resolved)?;

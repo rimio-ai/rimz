@@ -252,7 +252,15 @@ fn caller_facts(
     let known = |key: &str| env(key).filter(|value| !value.is_empty());
     let mut facts: Vec<(&'static str, String)> = ENV_KEYS
         .iter()
-        .filter_map(|(header, key)| Some((*header, known(key)?)))
+        .filter_map(|(header, key)| {
+            let value = known(key)?;
+            let value = if *key == ENV_AGENT_PROFILE {
+                crate::config::public_profile_name(&value).to_owned()
+            } else {
+                value
+            };
+            Some((*header, value))
+        })
         .collect();
     facts.extend(project.map(|project| ("project", project)));
     facts.extend(known(ENV_WORKTREE_PATH).map(|worktree| ("worktree", worktree)));

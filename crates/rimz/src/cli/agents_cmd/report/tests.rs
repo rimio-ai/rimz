@@ -1005,3 +1005,68 @@ fn budget_projection_uses_effective_ledger_cap_and_live_spend() {
     assert_eq!(entry.budget.cap, None);
     assert_eq!(entry.budget.spent_usd, None);
 }
+
+#[test]
+fn repo_profile_strips_internal_prefix_in_report_entry() {
+    let now = Timestamp::from_second(2_000).unwrap();
+    let mut repo_state = agent("repo-seat");
+    repo_state.profile = Some("~reviewer".into());
+    let peers = [&repo_state];
+    let entry = build_entry(
+        &rimz::agents::ParkDemotion::default(),
+        &repo_state,
+        None,
+        None,
+        rimz::address::agent_handle(peers[0], &peers, false),
+        None,
+        now,
+        ReportOverrides::default(),
+    );
+    assert_eq!(entry.profile.as_deref(), Some("reviewer"));
+    assert_eq!(serde_json::to_value(&entry).unwrap()["profile"], "reviewer");
+
+    let mut wf_state = agent("wf-seat");
+    wf_state.profile = Some("ship~worker".into());
+    let peers = [&wf_state];
+    let wf_entry = build_entry(
+        &rimz::agents::ParkDemotion::default(),
+        &wf_state,
+        None,
+        None,
+        rimz::address::agent_handle(peers[0], &peers, false),
+        None,
+        now,
+        ReportOverrides::default(),
+    );
+    assert_eq!(wf_entry.profile.as_deref(), Some("ship~worker"));
+}
+
+#[test]
+fn repo_profile_strips_internal_prefix_in_list_json() {
+    let now = Timestamp::from_second(2_000).unwrap();
+    let mut repo_state = agent("repo-seat");
+    repo_state.profile = Some("~reviewer".into());
+    let snapshot = SidebarSnapshot::build_with_agents(
+        rimz::ids::WorkspaceId::from_project_root(std::path::Path::new("/project")),
+        vec![repo_state.clone()],
+        now,
+    );
+    let reader = rimz::address::AddressContext {
+        channel: None,
+        origin: rimz::address::ChannelOrigin::Root,
+    };
+    let demotion = rimz::agents::ParkDemotion::default();
+    let row = AgentRow::of(&repo_state, &snapshot, &demotion, &reader, now);
+    let rows = [&row];
+    let report = build_list_report(
+        &demotion,
+        &snapshot,
+        &rows,
+        now,
+        None,
+        &[],
+        &Default::default(),
+    );
+    let json = serde_json::to_value(AgentListJson::new(&report).unwrap()).unwrap();
+    assert_eq!(json["agents"][0]["profile"], "reviewer", "{json}");
+}

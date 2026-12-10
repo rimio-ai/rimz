@@ -2072,7 +2072,7 @@ impl AgentsArgs {
 }
 
 /// Launch a missing agent for `message --create`. A *type* handle — a kind
-/// (`@codex`) or an `[agents.profiles]` profile (`@planner`) — opens a fresh agent in
+/// (`@codex`) or an `agents/` profile (`@planner`) — opens a fresh agent in
 /// the addressed channel with the message as its first prompt; the channel names
 /// (or creates) a worktree when it differs from the current one. An instance
 /// handle (pet name, ordinal, session id) or a pane/`@all` address refuses,
@@ -2163,7 +2163,7 @@ fn create_launch_args(
 }
 
 /// Whether `selector` names a launchable *type* handle: a known agent kind
-/// (`@codex`) or an `[agents.profiles]` profile (`@planner`). A command
+/// (`@codex`) or an `agents/` profile (`@planner`). A command
 /// name names a raw pane, not an addressable agent, and carries no kind to
 /// staff a channel — so `--create` refuses it, the same as a pet name or
 /// ordinal that must already exist.

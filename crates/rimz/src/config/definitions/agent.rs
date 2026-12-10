@@ -874,10 +874,9 @@ impl SeatEdits {
             if !self.leader {
                 capabilities.retain(|entry| entry.trim() != "ask");
             }
-            // Every Markdown team runs the built-in consensus, which names `rimz(message)` (a
-            // project TOML team may replace the consensus with `consensus-file`, and its seats
-            // get no seat edits). Beside `capabilities:`, RimZ capabilities go only in the
-            // grant, even beside `skills: []` where adding one implies `Skill`.
+            // Every Markdown team runs the built-in consensus, which names `rimz(message)`.
+            // Beside `capabilities:`, RimZ capabilities go only in the grant, even beside
+            // `skills: []` where adding one implies `Skill`.
             if !capabilities.iter().any(|entry| {
                 let name = frontmatter::marked_name(entry);
                 name == CONSENSUS_SKILL || name == SERVER_NAME
@@ -967,7 +966,7 @@ impl Resolver<'_> {
             trail.push(name.to_owned());
             let display_trail: Vec<&str> = trail
                 .iter()
-                .map(|entry| crate::config::display_profile_name(entry))
+                .map(|entry| crate::config::public_profile_name(entry))
                 .collect();
             let error = DefinitionErr::new(
                 &self.tree.definitions[name].path,
@@ -1214,7 +1213,7 @@ impl Resolver<'_> {
                     self.resolve_foreign(parent_name)
                 }
                 .ok_or_else(|| {
-                    let display = crate::config::display_profile_name(parent_name);
+                    let display = crate::config::public_profile_name(parent_name);
                     DefinitionErr::new(path, format!("follows `{display}`, which failed to load"))
                         .with_cause(DefinitionCause::DependsOnFailed {
                             name: parent_name.to_owned(),
@@ -1275,7 +1274,7 @@ impl Resolver<'_> {
                 } else {
                     String::new()
                 };
-                let display = crate::config::display_profile_name(parent_name);
+                let display = crate::config::public_profile_name(parent_name);
                 return Err(DefinitionErr::new(
                     path,
                     format!("follows unknown profile '{display}'{hint}"),
@@ -1317,7 +1316,7 @@ impl Resolver<'_> {
                     let source = self.effort_source(parent);
                     format!(
                         " (inherited from '{}')",
-                        crate::config::display_profile_name(&source)
+                        crate::config::public_profile_name(&source)
                     )
                 })
             };
@@ -1918,7 +1917,7 @@ fn finish_profile(
             path,
             format!(
                 "profile '{}' keep-warm while `{clause}`: a solo definition has no board; remove `while` and use `max` only",
-                crate::config::display_profile_name(name),
+                crate::config::public_profile_name(name),
             ),
         ));
     }
@@ -1960,7 +1959,7 @@ fn finish_profile(
                 format!(
                     "team '{}' selects definition '{}' with empty-dir; teams share the worktree",
                     seat.team,
-                    crate::config::display_profile_name(&seat.agent),
+                    crate::config::public_profile_name(&seat.agent),
                 ),
             ));
         }
@@ -2120,7 +2119,7 @@ fn refuse_failed(
     }) else {
         return Ok(());
     };
-    let display = crate::config::display_profile_name(entry);
+    let display = crate::config::public_profile_name(entry);
     Err(DefinitionErr::new(
         path,
         format!("allows subagent '{display}', which failed to load"),

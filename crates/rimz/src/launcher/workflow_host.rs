@@ -100,7 +100,8 @@ fn seats(
                 let label = cell
                     .launch
                     .profile
-                    .clone()
+                    .as_deref()
+                    .map(|profile| crate::config::public_profile_name(profile).to_owned())
                     .unwrap_or_else(|| cell.kind.to_string());
                 (label, clause)
             }),

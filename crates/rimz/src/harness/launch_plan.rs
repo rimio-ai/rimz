@@ -571,9 +571,9 @@ fn prepare_exec_in(
 /// The refusal for a fresh launch whose selected profile or harness base failed to load. Resume
 /// and fork are left alone: lane resume degrades to a bare resume by design, and restart/fork
 /// refuse at the CLI. A trusted project shadow passes when its chain avoids the failed entry.
-/// A child with a role whose profile `[agents.profiles]` also defines refuses only when that
+/// A child with a role whose profile `agents/` also defines refuses only when that
 /// table refuses too: a direct team-seat child records its role but no team, so it cannot be
-/// told from an inline role, and its seat resolved in `[agents.profiles]`.
+/// told from an inline role, and its seat resolved in `agents/`.
 ///
 /// This is the one refusal a team restore's fresh seats meet
 /// (`resume::materialize_team_restore_tab` seeds them as `ExecAction::Launch` without the CLI

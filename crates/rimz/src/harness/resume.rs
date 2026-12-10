@@ -747,6 +747,7 @@ fn resolve_posture_with_role(
         return Ok(posture);
     }
     let name = request.profile.unwrap_or(request.kind.as_str());
+    let public_name = crate::config::public_profile_name(name);
     // A recorded launch replays its engine on the session's kind: the record's model when a
     // record exists, none included, else the stamp's, over whatever the role or a layer gained.
     // A recordless replay of a `model: inherit` profile also pins to the session's kind with
@@ -789,21 +790,21 @@ fn resolve_posture_with_role(
             if discarded_legacy_agent.is_none() =>
         {
             return Err(PostureDegrade::KindChanged {
-                profile: name.to_owned(),
+                profile: public_name.to_owned(),
                 was: request.kind.clone(),
                 now: AgentKind::new_unchecked(now),
             });
         }
         Err(err) => {
             return Err(PostureDegrade::Unresolved {
-                profile: name.to_owned(),
+                profile: public_name.to_owned(),
                 reason: err.to_string(),
             });
         }
     };
     if &cell.kind != request.kind {
         return Err(PostureDegrade::KindChanged {
-            profile: name.to_owned(),
+            profile: public_name.to_owned(),
             was: request.kind.clone(),
             now: cell.kind,
         });
@@ -853,7 +854,7 @@ fn resolve_posture_with_role(
             && let Err(err) = apply_record_preset_args(&mut cell.args, adapter, &record, fast)
         {
             return Err(PostureDegrade::Unresolved {
-                profile: name.to_owned(),
+                profile: public_name.to_owned(),
                 reason: err.to_string(),
             });
         }
@@ -862,7 +863,7 @@ fn resolve_posture_with_role(
         && let Err(err) = settle_cell_preset(&mut cell, adapter)
     {
         return Err(PostureDegrade::Unresolved {
-            profile: name.to_owned(),
+            profile: public_name.to_owned(),
             reason: err.to_string(),
         });
     }
@@ -886,12 +887,12 @@ fn resolve_posture_with_role(
         return Err(match err {
             crate::harness::plan::LaunchFinalizeError::PromptFile(_) => {
                 PostureDegrade::PromptFileMissing {
-                    profile: name.to_owned(),
+                    profile: public_name.to_owned(),
                     reason,
                 }
             }
             _ => PostureDegrade::PromptUnsupported {
-                profile: name.to_owned(),
+                profile: public_name.to_owned(),
                 reason,
             },
         });
@@ -3879,7 +3880,10 @@ fn restore_resume_cell(
         && let Some(effort) = preset.effort.take().filter(|effort| !effort.is_empty())
     {
         warnings.push(crate::harness::plan::LaunchFinalizeWarning::SkippedField {
-            profile: profile.unwrap_or(cell.kind.as_str()).to_owned(),
+            profile: profile
+                .map(crate::config::public_profile_name)
+                .unwrap_or(cell.kind.as_str())
+                .to_owned(),
             agent: adapter.spec().kind,
             field: crate::agents::definition::SkippedPresetField::EffortNeedsModelSwitch(effort),
         });
@@ -3906,7 +3910,7 @@ fn restore_resume_cell(
         }
         error => PostureDegrade::Unresolved {
             profile: profile
-                .map(str::to_owned)
+                .map(|value| crate::config::public_profile_name(value).to_owned())
                 .unwrap_or_else(|| cell.kind.to_string()),
             reason: error.to_string(),
         },
@@ -3920,7 +3924,12 @@ fn cohort_spec_label(cells: &[CohortCell], team: Option<&str>) -> String {
     }
     let specs = cells
         .iter()
-        .map(|cell| cell.profile.as_deref().unwrap_or(cell.kind.as_str()))
+        .map(|cell| {
+            cell.profile
+                .as_deref()
+                .map(crate::config::public_profile_name)
+                .unwrap_or(cell.kind.as_str())
+        })
         .collect::<Vec<_>>()
         .join(",");
     if specs.is_empty() {
@@ -4453,7 +4462,7 @@ pub fn relaunch_spec(
     }
     match (field(team), field(role), field(profile)) {
         (Some(team), Some(role), _) => format!("{team}.{role}"),
-        (_, _, Some(profile)) => crate::config::display_profile_name(profile).to_owned(),
+        (_, _, Some(profile)) => crate::config::public_profile_name(profile).to_owned(),
         _ => kind.to_owned(),
     }
 }
