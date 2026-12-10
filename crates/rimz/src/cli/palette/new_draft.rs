@@ -5,13 +5,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 
-use rimz::agents::definition::{FastSwitch, PermissionMode};
-use rimz::agents::{EffortAuthority, ModelCatalog, ModelEntry, find_definition, find_runtime};
+use rimz::agents::definition::PermissionMode;
+use rimz::agents::{EffortAuthority, ModelCatalog, ModelEntry};
 use rimz::config::tiers::ModelTier;
 use rimz::config::{CombinationFields, CombinationKey, MachineConfig};
 use rimz::launcher::placement::Placement;
 use rimz::store::snapshot::SidebarSnapshot;
-use rimz::utils::path::normalize_path_lexical;
 use rimz::utils::suggest::nearest_name;
 use rimz::{RuntimePaths, StatePaths};
 
@@ -20,10 +19,11 @@ use crate::cli::agents_cmd::draft::{
 };
 
 use super::launch::{
-    LaunchSetup, Place, PlaceOption, Profile, canonicalize_pin_key, fold_model_name,
-    launch_args_for_combination,
+    LaunchSetup, Place, PlaceOption, Profile, canonicalize_pin_key, fast_flag, fold_model_name,
+    launch_args_for_combination, mode_display, model_label_and_differs, open_tab_label, place_args,
+    place_flag_text, resolve_provider_and_fast, same_path,
 };
-use super::model::{Action, Effect, FooterCommand, PaletteState, SelectedNewRow};
+use super::model::{Action, Effect, FooterCommand, PaletteState, SelectedNewRow, command_line};
 use super::picker::FormField;
 
 const NEW_PANE_UNAVAILABLE: &str =
@@ -367,19 +367,9 @@ impl LaunchingSummary {
         let (place, short_place) = match slots.place {
             None => (root_name.to_owned(), root_name.to_owned()),
             Some(DraftPlace::Worktree { name, from_trunk }) => {
-                if name.is_empty() {
-                    ("new worktree".to_owned(), "new worktree".to_owned())
-                } else if from_trunk {
-                    (format!("new worktree {name}"), name.to_owned())
-                } else {
-                    (name.to_owned(), name.to_owned())
-                }
+                worktree_launch_place_labels(name, from_trunk)
             }
-            Some(DraftPlace::Cwd(path)) => {
-                let full = path.display().to_string();
-                let short = short_cwd_label(path, &full);
-                (full, short)
-            }
+            Some(DraftPlace::Cwd(path)) => cwd_launch_place_labels(path),
         };
         Self {
             profile: slots.spec.to_owned(),
@@ -400,6 +390,22 @@ impl LaunchingSummary {
             None => format!("launching {} in {place}…", self.profile),
         }
     }
+}
+
+fn worktree_launch_place_labels(name: &str, is_new: bool) -> (String, String) {
+    if name.is_empty() {
+        ("new worktree".to_owned(), "new worktree".to_owned())
+    } else if is_new {
+        (format!("new worktree {name}"), name.to_owned())
+    } else {
+        (name.to_owned(), name.to_owned())
+    }
+}
+
+fn cwd_launch_place_labels(path: &Path) -> (String, String) {
+    let full = path.display().to_string();
+    let short = short_cwd_label(path, &full);
+    (full, short)
 }
 
 fn short_cwd_label(path: &Path, fallback: &str) -> String {
@@ -425,6 +431,7 @@ pub(super) struct DraftSummary {
     pub(super) effective_model_label: String,
     pub(super) described_model: Option<ModelEntry>,
     pub(super) effective_provider: String,
+    pub(super) harness: Option<String>,
     pub(super) effort_status: EffortAuthority,
     pub(super) effective_effort: Option<String>,
     pub(super) baseline_effort: Option<String>,
@@ -574,16 +581,11 @@ pub(super) struct ResolveInput<'a> {
 ///
 /// When `rest` is empty, no parser is invoked (round2b §2.6).
 pub(super) fn resolve_new_draft(input: &ResolveInput<'_>) -> NewDraftView {
-    let profile = match input.selected {
-        SelectedNewRow::Recent { profile, .. } | SelectedNewRow::Profile(profile) => *profile,
-    };
-    let row_key = match input.selected {
-        SelectedNewRow::Recent { row, .. } => Some(&row.key),
-        SelectedNewRow::Profile(_) => None,
-    };
+    let profile = input.selected.profile();
+    let row_key = input.selected.row_key();
 
     let base_args = launch_args_for_row(profile, row_key, &input.opener_place.place);
-    let base_cmd = format_command_line(&base_args);
+    let base_cmd = command_line(&base_args);
     let rest_trimmed = input.rest.trim_end();
 
     if rest_trimmed.is_empty() {
@@ -694,28 +696,7 @@ fn launch_args_for_row(
         "launch".to_owned(),
         profile.name.clone(),
     ];
-    match place {
-        Place::Root => {}
-        Place::Tree(name) => {
-            if name.starts_with('-') {
-                args.push(format!("--worktree={name}"));
-            } else {
-                args.extend(["-w".to_owned(), name.clone()]);
-            }
-        }
-        Place::Cwd(path) => {
-            let text = path.display().to_string();
-            if text.starts_with('-') {
-                args.push(format!("--cwd={text}"));
-            } else {
-                args.extend(["--cwd".to_owned(), text]);
-            }
-        }
-        Place::New => {
-            args.push("-w".to_owned());
-            args.push("--from-trunk".to_owned());
-        }
-    }
+    args.extend(place_args(place));
     args
 }
 
@@ -848,15 +829,13 @@ fn merge_with_row_and_opener(
         if slots.fast.is_none()
             && let Some(fast) = row_key.fast()
         {
-            let flag = if fast { "--fast" } else { "--no-fast" };
-            query = set_flag(&query, Slot::Fast, Some(flag));
+            query = set_flag(&query, Slot::Fast, Some(fast_flag(fast)));
             dirty = true;
         }
         if slots.mode.is_none()
-            && let Some(mode) = row_key.mode()
-            && let Some(flag) = permission_mode_flag(mode)
+            && let Some(meta) = row_key.mode().and_then(mode_display)
         {
-            query = set_flag(&query, Slot::Mode, Some(flag));
+            query = set_flag(&query, Slot::Mode, Some(meta.flag));
             dirty = true;
         }
     }
@@ -878,44 +857,6 @@ fn merge_with_row_and_opener(
         DraftParse::Ready(merged) => merged,
         DraftParse::Pending(_) | DraftParse::Error(_) => typed,
     }
-}
-
-pub(super) fn permission_mode_flag(mode: PermissionMode) -> Option<&'static str> {
-    match mode {
-        PermissionMode::Ask => Some("--ask"),
-        PermissionMode::AutoApprove => Some("--auto-approve"),
-        PermissionMode::Yolo => Some("--yolo"),
-        PermissionMode::Auto | PermissionMode::Plan => None,
-    }
-}
-
-pub(super) fn place_flag_text(place: &Place) -> Option<String> {
-    match place {
-        Place::Root => None,
-        Place::Tree(name) => Some(if name.starts_with('-') {
-            quote_word(&format!("--worktree={name}"))
-        } else {
-            format!("-w {}", quote_word(name))
-        }),
-        Place::Cwd(path) => {
-            let text = path.to_string_lossy();
-            Some(if text.starts_with('-') {
-                quote_word(&format!("--cwd={text}"))
-            } else {
-                format!("--cwd {}", quote_word(&text))
-            })
-        }
-        Place::New => Some("-w --from-trunk".to_owned()),
-    }
-}
-
-fn format_command_line(args: &[String]) -> String {
-    let mut line = String::from("rimz");
-    for arg in args {
-        line.push(' ');
-        line.push_str(&quote_word(arg));
-    }
-    line
 }
 
 fn validate_blocking(input: &ResolveInput<'_>, fields: &ResolvedFields) -> Option<DraftBlock> {
@@ -960,15 +901,6 @@ fn validate_blocking(input: &ResolveInput<'_>, fields: &ResolvedFields) -> Optio
     }
 
     None
-}
-
-pub(super) fn provider_supports_fast(provider: &str) -> bool {
-    find_definition(provider).is_some_and(|def| {
-        matches!(
-            def.spec().launch.presets.fast,
-            FastSwitch::Args { .. } | FastSwitch::ExtensionEnv
-        )
-    })
 }
 
 fn compute_warning(
@@ -1035,7 +967,7 @@ fn compute_warning(
     if let Some(fast_on) = fields.fast
         && !supports_fast
     {
-        let flag = if fast_on { "--fast" } else { "--no-fast" };
+        let flag = fast_flag(fast_on);
         let provider = if effective_provider.is_empty() {
             "this provider"
         } else {
@@ -1076,51 +1008,20 @@ fn project_form_and_strip(
     let profile_kind = profile.brand_key().unwrap_or(&profile.kind);
 
     // --- 1. Model & provider ---
-    let (model_label, model_differs) = if let Some(explicit) = fields.model.as_deref() {
-        let folded = fold_model_name(catalog, explicit);
-        (folded.to_owned(), folded != profile_model.as_ref())
-    } else if let Some(tier) = fields.tier {
-        let label = format!("tier {tier}");
-        (label.clone(), label != profile_model.as_ref())
-    } else {
-        (profile_model.as_ref().to_owned(), false)
-    };
-
-    let effective_model_spelling: Option<&str> = fields.model.as_deref().or_else(|| {
-        (fields.tier.is_none() && !profile.model.is_empty()).then_some(profile.model.as_str())
-    });
-    let described_model = effective_model_spelling.map(|spelling| catalog.describe(spelling));
-
-    let (effective_provider, switches_provider) = if let Some(harness) = fields.harness.as_deref() {
-        let kind = find_runtime(harness).map_or(harness, |rt| rt.kind());
-        (
-            kind.to_owned(),
-            !profile_kind.is_empty() && kind != profile_kind,
-        )
-    } else if fields.tier.is_some() {
-        (profile_kind.to_owned(), false)
-    } else if let Some(explicit) = fields.model.as_deref() {
-        if let Some(runtime) = profile.brand_key().and_then(find_runtime)
-            && let Some(switched) = ModelCatalog::switches_provider(runtime, explicit)
-        {
-            (switched.to_owned(), true)
-        } else if !profile_kind.is_empty() {
-            (profile_kind.to_owned(), false)
-        } else {
-            (
-                described_model
-                    .as_ref()
-                    .and_then(|d| d.provider.clone())
-                    .unwrap_or_default(),
-                false,
-            )
-        }
-    } else {
-        (profile_kind.to_owned(), false)
-    };
-
-    let brand_key = (!effective_provider.is_empty() && effective_provider != "command")
-        .then(|| effective_provider.clone());
+    let (model_label, model_differs) =
+        model_label_and_differs(profile, catalog, fields.model.as_deref(), fields.tier);
+    let resolved_provider = resolve_provider_and_fast(
+        profile,
+        catalog,
+        fields.model.as_deref(),
+        fields.tier,
+        fields.harness.as_deref(),
+    );
+    let described_model = resolved_provider.described;
+    let effective_provider = resolved_provider.provider;
+    let switches_provider = resolved_provider.switches;
+    let brand_key = resolved_provider.brand_key;
+    let supports_fast = resolved_provider.supports_fast;
 
     let mut model_segs = Vec::new();
     if model_label.is_empty() {
@@ -1158,10 +1059,7 @@ fn project_form_and_strip(
         .as_ref()
         .map_or(EffortAuthority::Unchecked, |d| d.effort.status);
 
-    let row_key = match input.selected {
-        SelectedNewRow::Recent { row, .. } => Some(&row.key),
-        SelectedNewRow::Profile(_) => None,
-    };
+    let row_key = input.selected.row_key();
     let baseline_effort = if effort_status == EffortAuthority::None {
         None
     } else if let Some(row_eff) = row_key.and_then(|key| key.effort()) {
@@ -1175,6 +1073,16 @@ fn project_form_and_strip(
         }
     };
 
+    let effort_override_mark = |value: &str| {
+        (value != profile.effort).then(|| {
+            if profile.effort.is_empty() {
+                "← default".to_owned()
+            } else {
+                format!("← {}", profile.effort)
+            }
+        })
+    };
+
     let mut needs_preview = false;
     let (effort_segs, effort_mark, strip_effort_value) = if effort_status == EffortAuthority::None {
         (
@@ -1183,14 +1091,11 @@ fn project_form_and_strip(
             String::new(),
         )
     } else if let Some(explicit) = fields.effort.as_deref() {
-        let mark = (explicit != profile.effort).then(|| {
-            if profile.effort.is_empty() {
-                "← default".to_owned()
-            } else {
-                format!("← {}", profile.effort)
-            }
-        });
-        (vec![FormSegment::body(explicit)], mark, explicit.to_owned())
+        (
+            vec![FormSegment::body(explicit)],
+            effort_override_mark(explicit),
+            explicit.to_owned(),
+        )
     } else if model_is_profiles_own && !profile.effort.is_empty() {
         (
             vec![FormSegment::body(&profile.effort)],
@@ -1201,13 +1106,9 @@ fn project_form_and_strip(
         needs_preview = true;
         match preview_outcome {
             Some(PreviewOutcome::Resolved(Some(resolved))) => {
-                let mark = (!model_is_profiles_own && resolved != &profile.effort).then(|| {
-                    if profile.effort.is_empty() {
-                        "← default".to_owned()
-                    } else {
-                        format!("← {}", profile.effort)
-                    }
-                });
+                let mark = (!model_is_profiles_own)
+                    .then(|| effort_override_mark(resolved))
+                    .flatten();
                 (vec![FormSegment::body(resolved)], mark, resolved.clone())
             }
             Some(PreviewOutcome::Resolved(None)) => (
@@ -1245,57 +1146,35 @@ fn project_form_and_strip(
     );
 
     // --- 4. Open ---
-    let (open_text, open_is_default) = match (fields.placement, fields.bg) {
-        (None | Some(Placement::NewTab), false) => ("new tab".to_owned(), true),
-        (None | Some(Placement::NewTab), true) => ("new tab, stay here".to_owned(), false),
-        (Some(Placement::NewPane), false) => ("new pane".to_owned(), false),
-        (Some(Placement::NewPane), true) => ("new pane, stay here".to_owned(), false),
-        (Some(Placement::SamePane), _) => ("same pane".to_owned(), false),
+    let (open_text, open_is_default) = match fields.placement {
+        Some(Placement::NewPane) => (
+            if fields.bg {
+                "new pane, stay here"
+            } else {
+                "new pane"
+            },
+            false,
+        ),
+        None | Some(Placement::NewTab | Placement::SamePane) => {
+            (open_tab_label(fields.bg), !fields.bg)
+        }
     };
     let open_mark = (!open_is_default).then(|| "← new tab".to_owned());
 
     // --- 5. Mode ---
-    let (mode_segs, mode_mark, mode_strip) = match fields.mode {
+    let (mode_segs, mode_mark, mode_strip) = match fields.mode.and_then(mode_display) {
         None => (vec![FormSegment::muted("profile default")], None, None),
-        Some(PermissionMode::Ask) => (
-            vec![FormSegment::body("ask")],
-            Some("← default".to_owned()),
-            Some("ask"),
-        ),
-        Some(PermissionMode::AutoApprove) => (
-            vec![FormSegment::body("auto-approve")],
-            Some("← default".to_owned()),
-            Some("auto-approve"),
-        ),
-        Some(PermissionMode::Yolo) => (
-            vec![FormSegment::warn("yolo")],
-            Some("← default".to_owned()),
-            Some("yolo"),
-        ),
-        Some(PermissionMode::Auto) => (
-            vec![FormSegment::body("auto")],
-            Some("← default".to_owned()),
-            Some("auto"),
-        ),
-        Some(PermissionMode::Plan) => (
-            vec![FormSegment::body("plan")],
-            Some("← default".to_owned()),
-            Some("plan"),
-        ),
+        Some(meta) => {
+            let seg = if meta.warn {
+                FormSegment::warn(meta.label)
+            } else {
+                FormSegment::body(meta.label)
+            };
+            (vec![seg], Some("← default".to_owned()), Some(meta.label))
+        }
     };
 
-    // --- 6. Fast (round2b §2.3: catalog fast flag, falling back to effective provider) ---
-    let supports_fast = if let Some(described) = described_model.as_ref()
-        && described.provider.is_some()
-        && fields.harness.is_none()
-    {
-        described.fast
-    } else if !effective_provider.is_empty() {
-        provider_supports_fast(&effective_provider)
-    } else {
-        false
-    };
-
+    // --- 6. Fast ---
     let (fast_segs, fast_mark) = if !supports_fast {
         let msg = if !effective_provider.is_empty() && effective_provider != "command" {
             format!("not on {effective_provider}")
@@ -1363,7 +1242,7 @@ fn project_form_and_strip(
         },
         FormRow {
             label: "open",
-            segments: vec![FormSegment::body(&open_text)],
+            segments: vec![FormSegment::body(open_text)],
             mark: open_mark,
         },
         FormRow {
@@ -1463,7 +1342,7 @@ fn project_form_and_strip(
         if active_field == FormField::Open {
             strip_parts.push(format!("[{open_text}]"));
         } else {
-            strip_parts.push(open_text);
+            strip_parts.push(open_text.to_owned());
         }
 
         if active_field == FormField::Mode {
@@ -1523,7 +1402,7 @@ fn project_form_and_strip(
             strip_parts.push(format!("effort {strip_effort_value}"));
         }
         strip_parts.push(where_strip);
-        strip_parts.push(open_text);
+        strip_parts.push(open_text.to_owned());
         if let Some(mode_label) = mode_strip
             && fields.mode != row_mode
         {
@@ -1563,6 +1442,7 @@ fn project_form_and_strip(
         effective_model_label: model_label,
         described_model,
         effective_provider,
+        harness: fields.harness.clone(),
         effort_status,
         effective_effort,
         baseline_effort,
@@ -1593,102 +1473,88 @@ fn project_where(
     baseline_where: &str,
     explicit: Option<&OwnedPlace>,
 ) -> (Vec<FormSegment>, Option<String>, String, String, String) {
-    let same_path =
-        |left: &Path, right: &Path| normalize_path_lexical(left) == normalize_path_lexical(right);
     let mark_if_differs = || Some(format!("← {baseline_where}"));
 
     match explicit {
-        None => match &opener_place.place {
-            Place::New => (
-                vec![FormSegment::body("new worktree, name generated")],
-                None,
-                "new worktree, name generated".to_owned(),
-                "new worktree".to_owned(),
-                "new worktree".to_owned(),
-            ),
-            Place::Cwd(path) => (
+        None => {
+            let (place, short_place) = match &opener_place.place {
+                Place::Cwd(path) => cwd_launch_place_labels(path),
+                Place::Root | Place::Tree(_) => {
+                    (opener_place.label.clone(), opener_place.label.clone())
+                }
+            };
+            (
                 vec![
                     FormSegment::body(&opener_place.label),
                     FormSegment::muted("  "),
-                    FormSegment::muted(&opener_place.detail),
+                    FormSegment::muted("current checkout"),
                 ],
                 None,
                 opener_place.label.clone(),
-                opener_place.label.clone(),
-                short_cwd_label(path, &opener_place.label),
-            ),
-            Place::Root | Place::Tree(_) => (
-                vec![
-                    FormSegment::body(&opener_place.label),
-                    FormSegment::muted("  "),
-                    FormSegment::muted(&opener_place.detail),
-                ],
-                None,
-                opener_place.label.clone(),
-                opener_place.label.clone(),
-                opener_place.label.clone(),
-            ),
-        },
+                place,
+                short_place,
+            )
+        }
         Some(OwnedPlace::Worktree { name, from_trunk }) => {
             if name.is_empty() {
+                let (place, short_place) = worktree_launch_place_labels("", true);
                 (
                     vec![FormSegment::body("new worktree, name generated")],
                     mark_if_differs(),
                     "new worktree, name generated".to_owned(),
-                    "new worktree".to_owned(),
-                    "new worktree".to_owned(),
+                    place,
+                    short_place,
+                )
+            } else if *from_trunk {
+                let (place, short_place) = worktree_launch_place_labels(name, true);
+                (
+                    vec![
+                        FormSegment::body(name),
+                        FormSegment::muted("  "),
+                        FormSegment::muted("new, from trunk"),
+                    ],
+                    mark_if_differs(),
+                    format!("{name}, new"),
+                    place,
+                    short_place,
+                )
+            } else if let Some(existing) = setup.tree_for(name) {
+                let same_as_opener =
+                    matches!(&opener_place.place, Place::Tree(open) if open == &existing.name);
+                let detail = if same_as_opener {
+                    "current checkout"
+                } else {
+                    "worktree"
+                };
+                let (place, short_place) = worktree_launch_place_labels(name, false);
+                (
+                    vec![
+                        FormSegment::body(name),
+                        FormSegment::muted("  "),
+                        FormSegment::muted(detail),
+                    ],
+                    (!same_as_opener).then(|| format!("← {baseline_where}")),
+                    name.clone(),
+                    place,
+                    short_place,
                 )
             } else {
-                let existing = setup.tree_for(name);
-                if *from_trunk {
-                    (
-                        vec![
-                            FormSegment::body(name),
-                            FormSegment::muted("  "),
-                            FormSegment::muted("new, from trunk"),
-                        ],
-                        mark_if_differs(),
-                        format!("{name}, new"),
-                        format!("new worktree {name}"),
-                        name.clone(),
-                    )
-                } else if let Some(existing) = existing {
-                    let same_as_opener =
-                        matches!(&opener_place.place, Place::Tree(open) if open == &existing.name);
-                    let detail = if same_as_opener {
-                        "current checkout"
-                    } else {
-                        "worktree"
-                    };
-                    (
-                        vec![
-                            FormSegment::body(name),
-                            FormSegment::muted("  "),
-                            FormSegment::muted(detail),
-                        ],
-                        (!same_as_opener).then(|| format!("← {baseline_where}")),
-                        name.clone(),
-                        name.clone(),
-                        name.clone(),
-                    )
-                } else {
-                    (
-                        vec![
-                            FormSegment::body(name),
-                            FormSegment::muted("  "),
-                            FormSegment::muted("new"),
-                        ],
-                        mark_if_differs(),
-                        format!("{name}, new"),
-                        format!("new worktree {name}"),
-                        name.clone(),
-                    )
-                }
+                let (place, short_place) = worktree_launch_place_labels(name, true);
+                (
+                    vec![
+                        FormSegment::body(name),
+                        FormSegment::muted("  "),
+                        FormSegment::muted("new"),
+                    ],
+                    mark_if_differs(),
+                    format!("{name}, new"),
+                    place,
+                    short_place,
+                )
             }
         }
         Some(OwnedPlace::Cwd(path)) => {
-            let display = path.display().to_string();
-            let short = short_cwd_label(path, &display);
+            let (display, short) = cwd_launch_place_labels(path);
             let same_as_opener = match &opener_place.place {
                 Place::Root => same_path(path, &setup.root),
                 Place::Cwd(open) => same_path(path, open),
@@ -1699,7 +1565,6 @@ fn project_where(
                     .iter()
                     .find(|tree| tree.name == *tree_name)
                     .is_some_and(|tree| same_path(path, &tree.path)),
-                Place::New => false,
             };
             let detail = if same_as_opener {
                 "current checkout"

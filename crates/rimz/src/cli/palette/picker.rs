@@ -5,19 +5,19 @@ use std::cmp::Reverse;
 use std::path::PathBuf;
 
 use rimz::agents::definition::PermissionMode;
-use rimz::agents::{DisplayTierSource, EffortAuthority, ModelCatalog, ModelEntry, find_runtime};
+use rimz::agents::{DisplayTierSource, EffortAuthority, ModelCatalog, ModelEntry};
 use rimz::config::tiers::ModelTier;
 use rimz::launcher::placement::Placement;
-use rimz::utils::path::normalize_path_lexical;
 
-use crate::cli::agents_cmd::draft::{Slot, quote_word, set_flag};
+use crate::cli::agents_cmd::draft::{Slot, set_flag};
 
-use super::launch::{LaunchSetup, Place, PlaceOption, Profile, fold_model_name};
-use super::model::{Candidate, InputMode, Notice, NoticeTone, SelectedNewRow};
-use super::new_draft::{
-    DraftSummary, OwnedPlace, nearest_catalog_model, permission_mode_flag, place_flag_text,
-    provider_supports_fast,
+use super::launch::{
+    LaunchSetup, Place, PlaceOption, Profile, fast_flag, fold_model_name, mode_display,
+    open_tab_label, place_flag_text, provider_brand_key, resolve_provider_and_fast,
+    root_checkout_name, same_path, switched_provider,
 };
+use super::model::{Candidate, InputMode, Notice, NoticeTone, SelectedNewRow};
+use super::new_draft::{DraftSummary, OwnedPlace, nearest_catalog_model};
 use super::score::{
     ModelField, OptionField, WhereField, fuzzy_match, score_model, score_option, score_where,
 };
@@ -287,35 +287,15 @@ pub(super) fn build_picker_view(ctx: &PickerContext<'_>, active: &ActiveField) -
     }
 }
 
-fn profile_of<'a>(selected_row: &'a SelectedNewRow<'a>) -> &'a Profile {
-    match selected_row {
-        SelectedNewRow::Recent { profile, .. } | SelectedNewRow::Profile(profile) => profile,
-    }
-}
-
-fn row_key_of<'a>(
-    selected_row: &'a SelectedNewRow<'a>,
-) -> Option<&'a rimz::config::CombinationKey> {
-    match selected_row {
-        SelectedNewRow::Recent { row, .. } => Some(&row.key),
-        SelectedNewRow::Profile(_) => None,
-    }
-}
-
 fn provider_column_for(
     profile: &Profile,
     model_spelling: &str,
     catalog_provider: Option<&str>,
 ) -> Option<(String, Option<String>)> {
-    if let Some(runtime) = profile.brand_key().and_then(find_runtime)
-        && let Some(switched) = ModelCatalog::switches_provider(runtime, model_spelling)
-    {
+    if let Some(switched) = switched_provider(profile, model_spelling) {
         return Some((format!("→ {switched}"), Some(switched.to_owned())));
     }
-    catalog_provider.map(|prov| {
-        let brand = (!prov.is_empty() && prov != "command").then(|| prov.to_owned());
-        (prov.to_owned(), brand)
-    })
+    catalog_provider.map(|prov| (prov.to_owned(), provider_brand_key(prov)))
 }
 
 fn tier_group_index(tier: Option<ModelTier>) -> usize {
@@ -340,8 +320,8 @@ fn tier_group_header(group_idx: usize) -> &'static str {
 
 fn build_model_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) -> PickerView {
     let catalog = &ctx.setup.catalog;
-    let profile = profile_of(ctx.selected_row);
-    let row_key = row_key_of(ctx.selected_row);
+    let profile = ctx.selected_row.profile();
+    let row_key = ctx.selected_row.row_key();
     let profile_folded =
         (!profile.model.is_empty()).then(|| fold_model_name(catalog, &profile.model));
     let current_model = (!ctx.summary.has_explicit_tier
@@ -587,16 +567,14 @@ fn model_facts_lines(
             vec![line1, line2, line3, line4]
         }
         PickerChoice::ModelUnknown(spelling) => {
-            let described = catalog.describe(spelling);
+            let resolved = resolve_provider_and_fast(profile, catalog, Some(spelling), None, None);
             let line1 = format!("{spelling} · not a model RimZ knows");
-            let line2 = if let Some(runtime) = profile.brand_key().and_then(find_runtime)
-                && let Some(switched) = ModelCatalog::switches_provider(runtime, spelling)
-            {
-                format!("runs on {switched}")
+            let line2 = if resolved.switches {
+                format!("runs on {}", resolved.provider)
             } else if !profile_kind.is_empty() {
                 format!("runs on {profile_kind}, the profile's provider")
-            } else if let Some(prov) = described.provider.as_deref() {
-                format!("runs on {prov}")
+            } else if !resolved.provider.is_empty() {
+                format!("runs on {}", resolved.provider)
             } else {
                 "provider determined at launch".to_owned()
             };
@@ -621,10 +599,8 @@ fn build_effort_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize
         ctx.summary.effective_model_label.as_str()
     };
     let provider = ctx.summary.effective_provider.as_str();
-    let right_brand = (!provider.is_empty()).then(|| {
-        let brand = (provider != "command").then(|| provider.to_owned());
-        (provider.to_owned(), brand)
-    });
+    let right_brand =
+        (!provider.is_empty()).then(|| (provider.to_owned(), provider_brand_key(provider)));
 
     let authoritative = ctx.summary.effort_status == EffortAuthority::Authoritative;
     let header_label = if authoritative {
@@ -730,13 +706,12 @@ fn build_effort_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize
 }
 
 fn agent_count_for_tree(cards: &[Candidate], tree: &super::launch::Tree) -> usize {
-    let norm_tree = normalize_path_lexical(&tree.path);
     cards
         .iter()
         .filter(|card| {
             card.agent
                 && match card.checkout.as_deref() {
-                    Some(checkout) => normalize_path_lexical(checkout) == norm_tree,
+                    Some(checkout) => same_path(checkout, &tree.path),
                     None => {
                         card.worktree != rimz::ids::LaneName::TRUNK && card.worktree == tree.name
                     }
@@ -745,23 +720,12 @@ fn agent_count_for_tree(cards: &[Candidate], tree: &super::launch::Tree) -> usiz
         .count()
 }
 
-fn root_label(setup: &LaunchSetup) -> String {
-    setup.root.file_name().map_or_else(
-        || setup.root.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    )
-}
-
 fn is_checked_where(ctx: &PickerContext<'_>, choice: &PickerChoice) -> bool {
-    let same_path = |a: &std::path::Path, b: &std::path::Path| {
-        normalize_path_lexical(a) == normalize_path_lexical(b)
-    };
     match &ctx.summary.place {
         None => match (&ctx.opener_place.place, choice) {
             (Place::Root, PickerChoice::WhereRoot) => true,
             (Place::Tree(a), PickerChoice::WhereTree(b)) => a == b,
             (Place::Cwd(a), PickerChoice::WhereCwd(b)) => same_path(a, b),
-            (Place::New, PickerChoice::WhereNewUnnamed) => true,
             _ => false,
         },
         Some(OwnedPlace::Worktree { name, from_trunk }) => {
@@ -796,14 +760,13 @@ fn is_checked_where(ctx: &PickerContext<'_>, choice: &PickerChoice) -> bool {
 
 fn build_where_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) -> PickerView {
     let trees = ctx.setup.trees.as_deref().unwrap_or_default();
-    let root_name = root_label(ctx.setup);
+    let root_name = root_checkout_name(&ctx.setup.root);
     let opener = ctx.opener_place;
 
     let opener_choice = match &opener.place {
         Place::Root => PickerChoice::WhereRoot,
         Place::Tree(name) => PickerChoice::WhereTree(name.clone()),
         Place::Cwd(path) => PickerChoice::WhereCwd(path.clone()),
-        Place::New => PickerChoice::WhereNewUnnamed,
     };
     let opener_note = if opener.place == Place::Root {
         "current checkout · root"
@@ -1153,10 +1116,14 @@ fn build_where_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
 
 fn build_open_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) -> PickerView {
     let items = [
-        (PickerChoice::Open { bg: false }, "new tab", "default"),
+        (
+            PickerChoice::Open { bg: false },
+            open_tab_label(false),
+            "default",
+        ),
         (
             PickerChoice::Open { bg: true },
-            "new tab, stay here",
+            open_tab_label(true),
             "--bg",
         ),
     ];
@@ -1223,30 +1190,27 @@ fn build_open_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) 
 }
 
 fn build_mode_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) -> PickerView {
-    let show_default = row_key_of(ctx.selected_row)
+    let show_default = ctx
+        .selected_row
+        .row_key()
         .and_then(|key| key.mode())
         .is_none();
-    let items = [
-        (None, "profile default", "", false),
+    let mut items = Vec::with_capacity(4);
+    if show_default {
+        items.push((None, "profile default", "", false));
+    }
+    for (mode, detail) in [
+        (PermissionMode::Ask, "asks before tool use"),
         (
-            Some(PermissionMode::Ask),
-            "ask",
-            "asks before tool use",
-            false,
-        ),
-        (
-            Some(PermissionMode::AutoApprove),
-            "auto-approve",
+            PermissionMode::AutoApprove,
             "approves on eligible providers",
-            false,
         ),
-        (
-            Some(PermissionMode::Yolo),
-            "yolo",
-            "skips permission prompts",
-            true,
-        ),
-    ];
+        (PermissionMode::Yolo, "skips permission prompts"),
+    ] {
+        if let Some(meta) = mode_display(mode) {
+            items.push((Some(mode), meta.label, detail, meta.warn));
+        }
+    }
 
     let mut rows = vec![PickerDisplayRow::Header {
         label: "MODE".to_owned(),
@@ -1257,9 +1221,6 @@ fn build_mode_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) 
     let mut checked_index = None;
 
     for (mode, label, detail, warn) in items {
-        if mode.is_none() && !show_default {
-            continue;
-        }
         let (label_indices, right_indices) = if filter.is_empty() {
             (Vec::new(), Vec::new())
         } else if let Some(m) = score_option(filter, label, detail) {
@@ -1303,13 +1264,15 @@ fn build_mode_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) 
 }
 
 fn build_fast_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) -> PickerView {
-    let show_default = row_key_of(ctx.selected_row)
+    let show_default = ctx
+        .selected_row
+        .row_key()
         .and_then(|key| key.fast())
         .is_none();
     let items = [
         (None, "profile default", ""),
-        (Some(true), "on", "--fast"),
-        (Some(false), "off", "--no-fast"),
+        (Some(true), "on", fast_flag(true)),
+        (Some(false), "off", fast_flag(false)),
     ];
 
     let mut rows = vec![PickerDisplayRow::Header {
@@ -1374,8 +1337,8 @@ pub(super) fn apply_choice_to_query(
     choice: &PickerChoice,
 ) -> (String, Option<Notice>) {
     let catalog = &ctx.setup.catalog;
-    let profile = profile_of(ctx.selected_row);
-    let row_key = row_key_of(ctx.selected_row);
+    let profile = ctx.selected_row.profile();
+    let row_key = ctx.selected_row.row_key();
     let mut raw = raw_query.to_owned();
     let mut notices: Vec<String> = Vec::new();
 
@@ -1416,14 +1379,20 @@ pub(super) fn apply_choice_to_query(
                 }
             }
             if let Some(fast_on) = ctx.summary.query_slots.fast {
-                let kind = profile.brand_key().unwrap_or(&profile.kind);
-                if !provider_supports_fast(kind) {
+                let resolved = resolve_provider_and_fast(
+                    profile,
+                    catalog,
+                    None,
+                    profile.tier,
+                    ctx.summary.harness.as_deref(),
+                );
+                if !resolved.supports_fast {
                     raw = set_flag(&raw, Slot::Fast, None);
-                    let flag = if fast_on { "--fast" } else { "--no-fast" };
-                    let prov = if kind.is_empty() {
+                    let flag = fast_flag(fast_on);
+                    let prov = if resolved.provider.is_empty() {
                         "this provider"
                     } else {
-                        kind
+                        resolved.provider.as_str()
                     };
                     notices.push(format!("{prov} has no fast mode; {flag} removed"));
                 }
@@ -1462,35 +1431,22 @@ pub(super) fn apply_choice_to_query(
             }
         }
         PickerChoice::WhereCwd(path) => {
-            let same = matches!(
-                &ctx.opener_place.place,
-                Place::Cwd(open) if normalize_path_lexical(open) == normalize_path_lexical(path)
-            );
+            let same = matches!(&ctx.opener_place.place, Place::Cwd(open) if same_path(open, path));
             let flag = (!same)
                 .then(|| place_flag_text(&Place::Cwd(path.clone())))
                 .flatten();
             raw = set_flag(&raw, Slot::Place, flag.as_deref());
         }
         PickerChoice::WhereNewUnnamed => {
-            let flag = if ctx.opener_place.place == Place::New {
-                None
-            } else {
-                Some("-w --from-trunk".to_owned())
-            };
-            raw = set_flag(&raw, Slot::Place, flag.as_deref());
+            let flag = "-w --from-trunk";
+            raw = set_flag(&raw, Slot::Place, Some(flag));
             if ctx.summary.query_slots.place_is_cwd {
-                match flag.as_deref() {
-                    Some(f) => notices.push(format!("--cwd replaced by {f}")),
-                    None => notices.push("--cwd removed".to_owned()),
-                }
+                notices.push(format!("--cwd replaced by {flag}"));
             }
         }
         PickerChoice::WhereNewNamed(name) => {
-            let flag = if name.starts_with('-') {
-                format!("{} --from-trunk", quote_word(&format!("--worktree={name}")))
-            } else {
-                format!("-w {} --from-trunk", quote_word(name))
-            };
+            let base = place_flag_text(&Place::Tree(name.clone())).unwrap_or_default();
+            let flag = format!("{base} --from-trunk");
             raw = set_flag(&raw, Slot::Place, Some(&flag));
             if ctx.summary.query_slots.place_is_cwd {
                 notices.push(format!("--cwd replaced by {flag}"));
@@ -1503,16 +1459,16 @@ pub(super) fn apply_choice_to_query(
         }
         PickerChoice::Mode(mode) => {
             let row_mode = row_key.and_then(|k| k.mode());
-            let flag = match mode {
-                Some(m) if row_mode != Some(*m) => permission_mode_flag(*m),
-                _ => None,
-            };
+            let flag = mode
+                .filter(|m| row_mode != Some(*m))
+                .and_then(mode_display)
+                .map(|meta| meta.flag);
             raw = set_flag(&raw, Slot::Mode, flag);
         }
         PickerChoice::Fast(fast) => {
             let row_fast = row_key.and_then(|k| k.fast());
             let flag = match fast {
-                Some(v) if row_fast != Some(*v) => Some(if *v { "--fast" } else { "--no-fast" }),
+                Some(v) if row_fast != Some(*v) => Some(fast_flag(*v)),
                 _ => None,
             };
             raw = set_flag(&raw, Slot::Fast, flag);
@@ -1536,27 +1492,17 @@ fn apply_model_pick_removals(
     profile: &Profile,
     model_name: &str,
 ) {
-    let catalog = &ctx.setup.catalog;
-    let described = catalog.describe(model_name);
-    let profile_kind = profile.brand_key().unwrap_or(&profile.kind);
-    let effective_provider = if let Some(runtime) = profile.brand_key().and_then(find_runtime)
-        && let Some(switched) = ModelCatalog::switches_provider(runtime, model_name)
-    {
-        switched.to_owned()
-    } else if !profile_kind.is_empty() {
-        profile_kind.to_owned()
-    } else {
-        described.provider.clone().unwrap_or_default()
-    };
-    let supports_fast = if described.provider.is_some() {
-        described.fast
-    } else if !effective_provider.is_empty() {
-        provider_supports_fast(&effective_provider)
-    } else {
-        false
-    };
+    let resolved = resolve_provider_and_fast(
+        profile,
+        &ctx.setup.catalog,
+        Some(model_name),
+        None,
+        ctx.summary.harness.as_deref(),
+    );
 
-    if let Some(effort) = ctx.summary.query_slots.effort.as_deref() {
+    if let Some(effort) = ctx.summary.query_slots.effort.as_deref()
+        && let Some(described) = resolved.described.as_ref()
+    {
         match described.effort.status {
             EffortAuthority::None => {
                 *raw = set_flag(raw, Slot::Effort, None);
@@ -1584,14 +1530,14 @@ fn apply_model_pick_removals(
     }
 
     if let Some(fast_on) = ctx.summary.query_slots.fast
-        && !supports_fast
+        && !resolved.supports_fast
     {
         *raw = set_flag(raw, Slot::Fast, None);
-        let flag = if fast_on { "--fast" } else { "--no-fast" };
-        let prov = if effective_provider.is_empty() {
+        let flag = fast_flag(fast_on);
+        let prov = if resolved.provider.is_empty() {
             "this provider"
         } else {
-            effective_provider.as_str()
+            resolved.provider.as_str()
         };
         notices.push(format!("{prov} has no fast mode; {flag} removed"));
     }

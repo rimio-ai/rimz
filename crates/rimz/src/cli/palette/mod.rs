@@ -38,11 +38,16 @@ use rimz::tui::{MouseCapture, Screen, TerminalModeGuard};
 use rimz::workspace::ResolvedWorkspace;
 use serde::{Deserialize, Serialize};
 
+use crate::cli::agents_cmd::draft::{DraftParse, DraftPlace, LaunchDraft, Slot, set_flag};
+
 use super::usage::UsageError;
 use super::{Ctx, GlobalFlags};
-use launch::{FoldedHistory, LaunchDataState, LaunchSetup};
+use launch::{
+    FoldedHistory, LaunchDataState, LaunchSetup, Place, place_flag_text, root_checkout_name,
+};
 use model::{
     Action, ChildOutcome, Effect, KeyOutcome, LaunchChildOutcome, PaletteState, candidates,
+    command_line,
 };
 use new_draft::{LaunchingSummary, PreviewEnv, PreviewWorker};
 use ui::{PaletteTheme, render};
@@ -408,13 +413,6 @@ fn popup_args(
     argv
 }
 
-fn root_checkout_name(root: &Path) -> String {
-    root.file_name().map_or_else(
-        || root.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    )
-}
-
 fn spawn_launch_in_frame(
     ctx: &Ctx,
     state: &mut PaletteState,
@@ -462,9 +460,9 @@ fn run_terminal(
     let theme = PaletteTheme::resolve(&theme_config, truecolor, no_color);
     let mut state = PaletteState::new(mode, opener, &ctx.workspace.session_name);
     let last_launch = ctx.runtime().palette_last_launch_path();
-    let root_name = root_checkout_name(&ctx.workspace.project_root);
     let mut running_launch: Option<RunningLaunch> = None;
     if repeat {
+        let root_name = root_checkout_name(&ctx.workspace.project_root);
         let prepared = read_last_launch(&last_launch)
             .and_then(|recorded| prepare_repeat(&recorded, &root_name));
         match prepared {
@@ -590,20 +588,9 @@ fn run_terminal(
                             )?;
                             terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
                         } else {
-                            let summary = state.current_launch_summary().unwrap_or_else(|| {
-                                let cmd = format_rimz_command(&action.args);
-                                match crate::cli::agents_cmd::draft::LaunchDraft::parse(&cmd) {
-                                    crate::cli::agents_cmd::draft::DraftParse::Ready(draft) => {
-                                        LaunchingSummary::from_draft(&draft, &root_name)
-                                    }
-                                    _ => LaunchingSummary {
-                                        profile: action.args.get(2).cloned().unwrap_or_default(),
-                                        model: None,
-                                        place: root_name.clone(),
-                                        short_place: root_name.clone(),
-                                    },
-                                }
-                            });
+                            let Some(summary) = state.current_launch_summary() else {
+                                continue;
+                            };
                             running_launch =
                                 spawn_launch_in_frame(ctx, &mut state, summary, action.args);
                         }
@@ -773,15 +760,6 @@ fn child_command(program: &Path, workspace: &ResolvedWorkspace, args: &[String])
     command
 }
 
-fn format_rimz_command(args: &[String]) -> String {
-    let mut line = String::from("rimz");
-    for arg in args {
-        line.push(' ');
-        line.push_str(&crate::cli::agents_cmd::draft::quote_word(arg));
-    }
-    line
-}
-
 struct RepeatLaunch {
     query: String,
     args: Vec<String>,
@@ -792,11 +770,7 @@ struct RepeatLaunch {
 /// replay never collides with the live agent's name) and drops `--from-trunk` on a named worktree
 /// (so `-w NAME --from-trunk` re-enters `NAME`).
 fn prepare_repeat(recorded: &[String], root_name: &str) -> Option<RepeatLaunch> {
-    use crate::cli::agents_cmd::draft::{
-        DraftParse, DraftPlace, LaunchDraft, Slot, quote_word, set_flag,
-    };
-
-    let raw = format_rimz_command(recorded);
+    let raw = command_line(recorded);
     let without_name = set_flag(&raw, Slot::Name, None);
     let DraftParse::Ready(mut draft) = LaunchDraft::parse(&without_name) else {
         return None;
@@ -806,12 +780,8 @@ fn prepare_repeat(recorded: &[String], root_name: &str) -> Option<RepeatLaunch> 
         from_trunk: true,
     }) = draft.slots().place
         && !name.is_empty()
+        && let Some(place_flag) = place_flag_text(&Place::Tree(name.to_owned()))
     {
-        let place_flag = if name.starts_with('-') {
-            quote_word(&format!("--worktree={name}"))
-        } else {
-            format!("-w {}", quote_word(name))
-        };
         let without_trunk = set_flag(&without_name, Slot::Place, Some(&place_flag));
         if let DraftParse::Ready(reparsed) = LaunchDraft::parse(&without_trunk) {
             draft = reparsed;
@@ -911,7 +881,7 @@ impl RunningLaunch {
                 } else {
                     read_captured_stderr(&mut self.stderr)
                 };
-                Some(LaunchChildOutcome::from_status(status, stderr))
+                Some(LaunchChildOutcome::from_exit(status.code(), stderr))
             }
             Ok(None) => None,
             Err(error) => Some(LaunchChildOutcome::SpawnError(error.to_string())),
@@ -994,7 +964,7 @@ fn run_child(ctx: &Ctx, action: &Action) -> ChildOutcome {
         let program = std::env::current_exe()?;
         let mut command = child_command(&program, &ctx.workspace, &action.args);
         let (status, stderr) = match action.effect {
-            Effect::Show | Effect::Launch => (command.status()?, String::new()),
+            Effect::Show => (command.status()?, String::new()),
             Effect::Act => {
                 let output = command.stdin(Stdio::null()).output()?;
                 (
@@ -1006,6 +976,7 @@ fn run_child(ctx: &Ctx, action: &Action) -> ChildOutcome {
                         .to_owned(),
                 )
             }
+            Effect::Launch => bail!("launch actions run through RunningLaunch"),
         };
         Ok((status, stderr))
     })();
