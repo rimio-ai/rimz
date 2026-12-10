@@ -173,7 +173,7 @@ Git usually resolves a linked worktree's effective `info/exclude` to the reposit
 
 ### Team scratch patterns
 
-A team registers Git exclude patterns for its scratch files before its panes start. Fresh launch, explicit cohort resume, and place-first team restore all register through the same harness entry, `crates/rimz/src/harness/team_notes.rs::register`. Every team registers its `scratch-files` patterns, which are empty when unset or `[]`. A team without stages registers only those. A staged team also adds `/.rimz/team`, with no trailing slash because it names a symlink. When its canonical launch directory is below the Git checkout root, it also adds `/<path from the root>/.rimz/team`, escaping the gitignore metacharacters `\`, `*`, `?`, `[`, and `]` in that prefix.
+A staged team registers Git exclude patterns for its scratch link before its panes start. Fresh launch, explicit cohort resume, and place-first team restore all register through the same harness entry, `crates/rimz/src/harness/team_notes.rs::register`. An unstaged team registers nothing. A staged team adds `/.rimz/team`, with no trailing slash because it names a symlink. When its canonical launch directory is below the Git checkout root, it also adds `/<path from the root>/.rimz/team`, escaping the gitignore metacharacters `\`, `*`, `?`, `[`, and `]` in that prefix.
 
 `worktree::exclude_team_scratch` appends only missing lines, publishes the effective `info/exclude` atomically, and warns without blocking on a Git or filesystem failure. The patterns hide matching untracked names in the main checkout and every sibling worktree. RimZ never removes a line it registered.
 

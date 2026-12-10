@@ -3496,9 +3496,6 @@ fn resolves_team_for_launch_context_from_effective_config() {
                     effort: None,
                     fast: None,
                     budget: None,
-                    system_prompt_file: None,
-                    append_system_prompt_files: Vec::new(),
-                    args: None,
                 },
                 crate::config::RoleBinding {
                     signals: Vec::new(),
@@ -3515,15 +3512,10 @@ fn resolves_team_for_launch_context_from_effective_config() {
                     effort: None,
                     fast: None,
                     budget: None,
-                    system_prompt_file: None,
-                    append_system_prompt_files: Vec::new(),
-                    args: None,
                 },
             ],
             leader: Some("planner".to_owned()),
             layout: None,
-            scratch_files: Some(vec!["blackboard.md".to_owned()]),
-            consensus_file: None,
             consensus: Vec::new(),
             append_system_prompt_files: Vec::new(),
             stages: Vec::new(),
@@ -3560,7 +3552,6 @@ fn resolves_team_for_launch_context_from_effective_config() {
             .collect::<Vec<_>>(),
         ["planner", "coder"]
     );
-    assert_eq!(team.team.scratch_patterns(), ["blackboard.md"]);
     // The effective team supplies the member identities, not model names.
     let context = crate::harness::launch_context::team_launch_context(
         &request.identity.params,

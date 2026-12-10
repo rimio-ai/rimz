@@ -343,9 +343,6 @@ mod tests {
             effort: None,
             fast: None,
             budget: None,
-            system_prompt_file: None,
-            append_system_prompt_files: Vec::new(),
-            args: None,
         }
     }
 
@@ -497,45 +494,6 @@ mod tests {
         }
         context.session = LaunchSession::Forked;
         assert!(reminder(&context).contains(". Forked session.\n\n"));
-    }
-
-    #[test]
-    fn extra_excludes_do_not_change_the_memory_listing() {
-        let worktree = tempfile::tempdir().expect("worktree");
-        for present in [false, true] {
-            if present {
-                std::fs::create_dir_all(worktree.path().join(".rimz/team")).unwrap();
-                std::fs::write(
-                    worktree.path().join(".rimz/team/blackboard.md"),
-                    "one\ntwo\n",
-                )
-                .unwrap();
-            }
-            let team = Team {
-                roles: vec![role("planner"), role("coder")],
-                leader: Some("planner".to_owned()),
-                stages: vec!["Plan".to_owned()],
-                scratch_files: Some(vec!["/blackboard.md".to_owned(), "[abc.md".to_owned()]),
-                ..Team::default()
-            };
-            let context = team_launch_context(
-                &params(),
-                None,
-                &launch(),
-                &team_reminder(team),
-                worktree.path(),
-            )
-            .unwrap();
-            let listing = if present {
-                "blackboard.md"
-            } else {
-                "(no such files)"
-            };
-            assert_eq!(
-                files_block(&context).unwrap(),
-                format!("```\n$ ls .rimz/team/*.md\n{listing}\n```")
-            );
-        }
     }
 
     #[test]

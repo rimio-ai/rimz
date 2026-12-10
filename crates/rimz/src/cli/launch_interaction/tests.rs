@@ -313,9 +313,6 @@ fn team_launch_receipt_is_compact() {
                         fast: None,
                         budget: None,
                         auto_compact: None,
-                        system_prompt_file: None,
-                        append_system_prompt_files: Vec::new(),
-                        args: None,
                         signals: vec![rimz::config::TeamSignalBinding {
                             signal: "ci.failed".to_owned(),
                             matches: Default::default(),

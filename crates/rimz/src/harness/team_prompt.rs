@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Team;
 
-/// The consensus every staged team runs under unless `consensus-file` replaces it.
+/// The consensus every staged team runs under.
 pub const BUILT_IN_CONSENSUS: &str = include_str!("team_consensus.md");
 
 /// How a member writes the board, composed directly after the consensus: through the
@@ -110,10 +110,7 @@ impl TeamPrompt {
     /// unstaged team has no pipeline for a consensus to govern.
     pub(super) fn for_role(team: &Team, role_has_base: bool) -> Option<Self> {
         (team.staged() && role_has_base).then(|| Self {
-            consensus: team
-                .consensus_file
-                .clone()
-                .map_or(Consensus::BuiltIn, Consensus::File),
+            consensus: Consensus::BuiltIn,
             files: team.append_system_prompt_files.clone(),
         })
     }
@@ -122,7 +119,7 @@ impl TeamPrompt {
 /// Whether the team configures its layer explicitly, which makes an
 /// undeliverable layer a refusal instead of a silent omission.
 pub(super) fn declared(team: &Team) -> bool {
-    team.consensus_file.is_some() || !team.append_system_prompt_files.is_empty()
+    !team.append_system_prompt_files.is_empty()
 }
 
 #[cfg(test)]

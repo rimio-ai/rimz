@@ -443,11 +443,7 @@ fn definition_report(
         })),
         leader: team.leader.clone(),
         roles,
-        consensus: team.staged().then(|| {
-            team.consensus_file
-                .as_ref()
-                .map_or_else(|| "builtin".to_owned(), |path| path.display().to_string())
-        }),
+        consensus: team.staged().then(|| "builtin".to_owned()),
         append_system_prompt_files: origins(&team.append_system_prompt_files),
         valid: validation.is_ok(),
         error: validation
@@ -558,15 +554,10 @@ fn unresolved_roles(team: &Team, profiles: &ProfilesConfig) -> Vec<RoleReport> {
                 system_prompt_file: resolved
                     .as_ref()
                     .and_then(|profile| profile.system_prompt_file.as_ref())
-                    .or(binding.system_prompt_file.as_ref())
                     .map(|source| source.origin().to_owned()),
-                append_system_prompt_files: origins(
-                    resolved
-                        .as_ref()
-                        .map_or(&binding.append_system_prompt_files, |profile| {
-                            &profile.append_system_prompt_files
-                        }),
-                ),
+                append_system_prompt_files: origins(resolved.as_ref().map_or(&[][..], |profile| {
+                    profile.append_system_prompt_files.as_slice()
+                })),
             }
         })
         .collect()

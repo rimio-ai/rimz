@@ -994,9 +994,6 @@ fn role(role: &str, profile: &str) -> RoleBinding {
         fast: None,
         budget: None,
         auto_compact: None,
-        system_prompt_file: None,
-        append_system_prompt_files: Vec::new(),
-        args: None,
     }
 }
 
@@ -1006,8 +1003,6 @@ fn team(roles: Vec<RoleBinding>) -> Team {
         leader: roles.first().map(|binding| binding.role.clone()),
         roles,
         layout: None,
-        scratch_files: None,
-        consensus_file: None,
         consensus: Vec::new(),
         append_system_prompt_files: Vec::new(),
         stages: Vec::new(),
@@ -1025,8 +1020,6 @@ fn team_with_layout(roles: Vec<RoleBinding>, layout: &str) -> Team {
             .map(str::to_owned),
         roles,
         layout: Some(layout.to_owned()),
-        scratch_files: None,
-        consensus_file: None,
         consensus: Vec::new(),
         append_system_prompt_files: Vec::new(),
         stages: Vec::new(),
@@ -2339,10 +2332,8 @@ fn team_roles_and_virtual_cells_rebase_through_the_same_path() {
         )],
     );
     let mut planner = role("planner", "planner");
-    planner.args = Some("--role-arg".to_owned());
     planner.auto_compact = Some("300K".to_owned());
-    let mut reviewer = role("reviewer", "planner");
-    reviewer.args = Some("--reviewer-arg".to_owned());
+    let reviewer = role("reviewer", "planner");
     let teams = TeamsConfig(BTreeMap::from([(
         "forge".to_owned(),
         team(vec![planner, reviewer]),
@@ -2371,7 +2362,6 @@ fn team_roles_and_virtual_cells_rebase_through_the_same_path() {
         agent_at(&team_spec, 1, 0).auto_compact.as_deref(),
         Some("200000")
     );
-    assert!(!cell.args.iter().any(|arg| arg == "--role-arg"));
 
     let role_spec = resolve_spec_with_selection(
         Some("forge.planner"),
@@ -3156,10 +3146,7 @@ fn named_teams_compile_roles_and_apply_overrides() {
                 effort: Some("high".to_owned()),
                 fast: None,
                 budget: None,
-                system_prompt_file: Some("/prompts/coder.md".into()),
                 auto_compact: None,
-                append_system_prompt_files: Vec::new(),
-                args: Some("--role".to_owned()),
             },
             RoleBinding {
                 role: "planner".to_owned(),
@@ -3175,10 +3162,7 @@ fn named_teams_compile_roles_and_apply_overrides() {
                 effort: None,
                 fast: None,
                 budget: None,
-                system_prompt_file: Some("/prompts/role.md".into()),
                 auto_compact: None,
-                append_system_prompt_files: vec!["/prompts/role-fragment.md".into()],
-                args: None,
             },
         ]),
     )]));
@@ -3194,15 +3178,7 @@ fn named_teams_compile_roles_and_apply_overrides() {
     assert_eq!(coder.launch.mode, Some(PermissionMode::Ask));
     assert_eq!(coder.launch.model.as_deref(), Some("role-model"));
     assert_eq!(coder.launch.effort.as_deref(), Some("high"));
-    assert_eq!(
-        coder
-            .system_prompt_file
-            .as_ref()
-            .and_then(crate::config::PromptSource::file),
-        Some(Path::new("/prompts/coder.md"))
-    );
-    assert!(coder.args.contains(&"--role".to_owned()));
-    assert!(!coder.args.contains(&"--base".to_owned()));
+    assert!(coder.args.contains(&"--base".to_owned()));
 
     let planner = agent_at(&spec, 1, 0);
     assert_eq!(planner.kind.as_str(), "claude");
@@ -3213,14 +3189,11 @@ fn named_teams_compile_roles_and_apply_overrides() {
             .system_prompt_file
             .as_ref()
             .and_then(crate::config::PromptSource::file),
-        Some(Path::new("/prompts/role.md"))
+        Some(Path::new("/prompts/base.md"))
     );
     assert_eq!(
         planner.append_system_prompt_files,
-        [
-            PathBuf::from("/prompts/profile.md").into(),
-            PathBuf::from("/prompts/role-fragment.md").into()
-        ]
+        [PathBuf::from("/prompts/profile.md").into()]
     );
     assert!(planner.args.is_empty());
 }
@@ -3568,7 +3541,7 @@ fn team_prompt_base_checks_wait_for_resolution_after_agent_rebase() {
         let mut candidate = team(vec![role("worker", "codex")]);
         candidate.roles[0].owns = vec!["Plan".into()];
         candidate.layout = layout;
-        candidate.consensus_file = Some("/prompts/consensus.md".into());
+        candidate.append_system_prompt_files = vec!["/prompts/pipeline.md".into()];
         let teams = TeamsConfig(BTreeMap::from([("crew".into(), candidate)]));
         actual.push(
             validate_config(&profiles, &no_commands(), &teams)
@@ -3597,12 +3570,11 @@ fn team_prompt_base_checks_wait_for_resolution_after_agent_rebase() {
             )
             .unwrap();
             assert_eq!(
-                agent_at(&rebased, 0, 0)
-                    .team_prompt
-                    .as_ref()
-                    .unwrap()
-                    .consensus,
-                crate::harness::team_prompt::Consensus::File("/prompts/consensus.md".into())
+                agent_at(&rebased, 0, 0).team_prompt.as_ref().unwrap(),
+                &TeamPrompt {
+                    consensus: crate::harness::team_prompt::Consensus::BuiltIn,
+                    files: vec!["/prompts/pipeline.md".into()],
+                }
             );
         }
     }
@@ -3610,25 +3582,11 @@ fn team_prompt_base_checks_wait_for_resolution_after_agent_rebase() {
 }
 
 #[test]
-fn team_prompt_without_stages_is_rejected_at_load() {
-    let mut candidate = team(vec![role("worker", "claude")]);
-    candidate.consensus_file = Some("/prompts/consensus.md".into());
-    assert!(matches!(
-        validate_config(
-            &no_profiles(),
-            &no_commands(),
-            &TeamsConfig(BTreeMap::from([("crew".into(), candidate)])),
-        ),
-        Err(LayoutErr::TeamPromptWithoutStages { team }) if team == "crew"
-    ));
-}
-
-#[test]
 fn team_prompt_without_base_names_the_kind_and_supported_fixes() {
     let actual = ["claude", "amp"].map(|kind| {
         let mut candidate = team(vec![role("worker", kind)]);
         candidate.roles[0].owns = vec!["Plan".into()];
-        candidate.consensus_file = Some("/prompts/consensus.md".into());
+        candidate.append_system_prompt_files = vec!["/prompts/pipeline.md".into()];
         resolve_team(
             "crew",
             &TeamsConfig(BTreeMap::from([("crew".into(), candidate)])),
@@ -3708,77 +3666,24 @@ fn staged_team_roles_with_a_base_prompt_carry_the_team_layer() {
         layer(&resolve(&unstaged, "review", None).expect("unstaged"), 0),
         None
     );
-    unstaged.append_system_prompt_files = vec!["/prompts/pipeline.md".into()];
-    assert!(matches!(
-        resolve(&unstaged, "review", None),
-        Err(LayoutErr::TeamPromptWithoutStages { team }) if team == "review"
-    ));
 
     let mut explicit = staged;
-    explicit.consensus_file = Some("/prompts/consensus.md".into());
+    explicit.append_system_prompt_files = vec!["/prompts/pipeline.md".into()];
     assert!(matches!(
         resolve(&explicit, "review", None),
         Err(LayoutErr::TeamPromptWithoutBase { team, role, .. }) if team == "review" && role == "coder"
     ));
     explicit.roles.truncate(1);
-    explicit.append_system_prompt_files = vec!["/prompts/pipeline.md".into()];
     assert_eq!(
         layer(
             &resolve(&explicit, "review", None).expect("explicit layer"),
             0
         ),
         Some(TeamPrompt {
-            consensus: crate::harness::team_prompt::Consensus::File("/prompts/consensus.md".into()),
+            consensus: crate::harness::team_prompt::Consensus::BuiltIn,
             files: vec!["/prompts/pipeline.md".into()],
         })
     );
-}
-
-#[test]
-fn team_validation_rejects_unsafe_scratch_patterns() {
-    let profiles = profiles([("planner", profile("claude"))]);
-    let error = |pattern: &str| {
-        let mut candidate = team(vec![role("planner", "planner")]);
-        candidate.scratch_files = Some(vec![pattern.to_owned()]);
-        validate_config(
-            &profiles,
-            &no_commands(),
-            &TeamsConfig(BTreeMap::from([("review".to_owned(), candidate)])),
-        )
-        .expect_err("invalid scratch pattern")
-    };
-
-    for (pattern, reason) in [
-        ("", "patterns cannot be empty"),
-        (" \t ", "patterns cannot be empty"),
-        (" /plan.md", "leading or trailing whitespace is not allowed"),
-        ("/plan.md ", "leading or trailing whitespace is not allowed"),
-        ("../plan.md", "`..` path segments are not allowed"),
-        ("notes/../plan.md", "`..` path segments are not allowed"),
-        ("!plan.md", "negation patterns are not allowed"),
-        ("# plan", "comment lines are not patterns"),
-        ("plan\nreview", "ASCII control characters are not allowed"),
-        ("plan\rreview", "ASCII control characters are not allowed"),
-        ("plan\0review", "ASCII control characters are not allowed"),
-    ] {
-        assert!(matches!(
-            error(pattern),
-            LayoutErr::InvalidScratchPattern {
-                team,
-                pattern: actual,
-                reason: actual_reason,
-            } if team == "review" && actual == pattern && actual_reason == reason
-        ));
-    }
-
-    let mut anchored = team(vec![role("planner", "planner")]);
-    anchored.scratch_files = Some(vec!["/plan.md".to_owned(), "/*-notes.md".to_owned()]);
-    validate_config(
-        &profiles,
-        &no_commands(),
-        &TeamsConfig(BTreeMap::from([("review".to_owned(), anchored)])),
-    )
-    .expect("leading slash is a valid gitignore root anchor");
 }
 
 #[test]
@@ -3883,8 +3788,6 @@ fn team_leader_validation_accepts_one_target() {
         roles: Vec::new(),
         leader: Some(leader.to_owned()),
         layout: Some(layout.to_owned()),
-        scratch_files: None,
-        consensus_file: None,
         consensus: Vec::new(),
         append_system_prompt_files: Vec::new(),
         stages: Vec::new(),
@@ -4837,13 +4740,10 @@ fn team_seat_and_toml_profiles_follow_one_chain_and_agree_between_fresh_and_repl
             .ends_with("agents/codex.md")
     );
 
-    // RoleBinding writing model + effort + fast + args under `--harness pi`: keeps opus +
-    // effort + fast, drops `--claude-only` across kind switch, and fresh equals replay.
     let toml_binding = RoleBinding {
         model: Some("opus".into()),
         effort: Some("low".into()),
         fast: Some(crate::agents::Toggle::Off),
-        args: Some("--claude-only".into()),
         ..role("coder", "~repo_l")
     };
     let toml_team = team(vec![toml_binding.clone()]);
@@ -4857,12 +4757,10 @@ fn team_seat_and_toml_profiles_follow_one_chain_and_agree_between_fresh_and_repl
     assert_eq!(fresh_toml.launch.model.as_deref(), Some("opus"));
     assert_eq!(fresh_toml.launch.effort.as_deref(), Some("low"));
     assert_eq!(fresh_toml.fast, Some(crate::agents::Toggle::Off));
-    assert_eq!(fresh_toml.args, None);
     assert_eq!(replay_toml.kind.as_str(), "pi");
     assert_eq!(replay_toml.launch.model.as_deref(), Some("opus"));
     assert_eq!(replay_toml.launch.effort.as_deref(), Some("low"));
     assert_eq!(replay_toml.launch.fast, Some(false));
-    assert!(!replay_toml.args.iter().any(|arg| arg == "--claude-only"));
 
     // Repo L under `--harness codex --model astra` keeps L's effort and re-bases onto codex.
     let repo_l_cell = profile_cell_with_selection("~repo_l", &profiles, &codex_astra, None)

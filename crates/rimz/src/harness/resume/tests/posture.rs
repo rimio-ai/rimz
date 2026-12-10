@@ -1229,34 +1229,28 @@ fn stamp_without_record_ignores_a_model_the_role_gained() {
 fn record_without_model_ignores_a_model_the_role_gained() {
     let record = crate::agents::LaunchRecord::default();
     let table = profiles("writer", definition_profile(None, None));
-    for (role, expected) in [
-        ("model = 'opus'", vec![]),
-        ("model = 'opus'\nargs = '--model sonnet'", vec!["sonnet"]),
-    ] {
-        let role: crate::config::RoleBinding =
-            toml::from_str(&format!("role = 'coder'\nprofile = 'writer'\n{role}")).unwrap();
-        let launch = resolve_posture_with_role(
-            PostureRequest {
-                record: Some(&record),
-                profile: Some("writer"),
-                kind: &AgentKind::new_unchecked("claude"),
-                stamped_mode: None,
-                stamped_tier: None,
-            },
-            &table,
-            None,
-            Some(&role),
-            None,
-            &crate::config::Selection::default(),
-        )
-        .unwrap();
-        assert_eq!(
-            preset_values(&launch.args, crate::agents::PresetField::Model),
-            expected,
-            "role {role:?}"
-        );
-        assert!(launch.model.is_none());
-    }
+    let role: crate::config::RoleBinding =
+        toml::from_str("role = 'coder'\nprofile = 'writer'\nmodel = 'opus'").unwrap();
+    let launch = resolve_posture_with_role(
+        PostureRequest {
+            record: Some(&record),
+            profile: Some("writer"),
+            kind: &AgentKind::new_unchecked("claude"),
+            stamped_mode: None,
+            stamped_tier: None,
+        },
+        &table,
+        None,
+        Some(&role),
+        None,
+        &crate::config::Selection::default(),
+    )
+    .unwrap();
+    assert!(
+        preset_values(&launch.args, crate::agents::PresetField::Model).is_empty(),
+        "role {role:?}"
+    );
+    assert!(launch.model.is_none());
 }
 
 #[test]

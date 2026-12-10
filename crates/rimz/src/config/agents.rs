@@ -508,9 +508,7 @@ fn default_machine_teams() -> TeamsConfig {
             roles: Vec::new(),
             leader: Some("claude".to_owned()),
             layout: Some("claude,codex".to_owned()),
-            scratch_files: None,
             stages: Vec::new(),
-            consensus_file: None,
             consensus: Vec::new(),
             append_system_prompt_files: Vec::new(),
         },
@@ -1258,22 +1256,8 @@ pub struct Team {
     pub leader: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<String>,
-    /// Extra checkout-local Git excludes; unset and `[]` both mean none.
-    #[serde(
-        default,
-        rename = "scratch-files",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub scratch_files: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stages: Vec<String>,
-    /// Replaces the built-in team consensus a staged team's prompt layer opens with.
-    #[serde(
-        default,
-        rename = "consensus-file",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub consensus_file: Option<PathBuf>,
     /// Trait names whose text follows the consensus, in order, ahead of the
     /// team's other prompt files; resolved once where the team loads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1299,8 +1283,6 @@ pub(crate) fn deserialize_optional_nonempty<'de, D: serde::Deserializer<'de>>(
 pub const DONE_STAGE: &str = "Done";
 
 impl Team {
-    /// Whether this team was loaded from the repository tier (its seats carry repo-qualified
-    /// `~<team>.<role>` keys).
     pub(crate) fn is_repo(&self) -> bool {
         self.roles
             .iter()
@@ -1379,11 +1361,6 @@ impl Team {
     /// and the team prompt layer.
     pub fn staged(&self) -> bool {
         !self.stages.is_empty() || self.owned_stages().next().is_some()
-    }
-
-    /// Extra git excludes, independent of a staged team's archive-memory listing.
-    pub fn scratch_patterns(&self) -> Vec<String> {
-        self.scratch_files.clone().unwrap_or_default()
     }
 }
 
@@ -1492,26 +1469,6 @@ pub struct RoleBinding {
     /// profile's.
     #[serde(default, rename = "keep-warm", skip_serializing_if = "Option::is_none")]
     pub keep_warm: Option<super::KeepWarmPolicy>,
-    /// A replacement system prompt. Relative paths use the declaring file's
-    /// directory, so a role in `~/.agents/teams/<name>/team.toml` can name a
-    /// prompt shipped beside that fragment.
-    #[serde(
-        default,
-        rename = "system-prompt-file",
-        deserialize_with = "deserialize_prompt_file",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub system_prompt_file: Option<PromptSource>,
-    /// Ordered prompt fragments appended after the resolved profile chain.
-    #[serde(
-        default,
-        rename = "append-system-prompt-files",
-        deserialize_with = "deserialize_prompt_files",
-        skip_serializing_if = "Vec::is_empty"
-    )]
-    pub append_system_prompt_files: Vec<PromptSource>,
-    #[serde(default)]
-    pub args: Option<String>,
 }
 
 /// Locate retired `[agents]` keys that still refuse a project config at trust load. Old TOML
