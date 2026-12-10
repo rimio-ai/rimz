@@ -165,6 +165,7 @@ fn unread_forge_reasons_follow_probe_status_before_empty_rows() {
             refreshed_at_ms: 1_000,
             ok: true,
             consecutive_failures: 0,
+            ..RepoProbe::default()
         },
     );
     assert_eq!(source.checked_at(scope), None);
@@ -186,6 +187,7 @@ fn unread_forge_reasons_follow_probe_status_before_empty_rows() {
             refreshed_at_ms: 1_000,
             ok: false,
             consecutive_failures: 1,
+            ..RepoProbe::default()
         },
     );
     source.0.branches.insert(

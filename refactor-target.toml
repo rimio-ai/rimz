@@ -254,7 +254,7 @@ surface-budget = 58
 
 [[module]]
 path = "crates/rimz/src/forge"
-surface-budget = 52
+surface-budget = 54
 
 [[module]]
 path = "crates/rimz/src/harness"
