@@ -197,6 +197,17 @@ impl TranscriptEntry {
             answers: Vec::new(),
         }
     }
+
+    pub fn make_human_answer(&mut self, ask_id: AskId) {
+        self.entry = TranscriptKind::Answer;
+        self.id = Some(ask_id);
+        self.from = Some(HUMAN_FROM.to_owned());
+        self.answers = vec![AskAnswer {
+            question: None,
+            chosen: vec![self.text.clone()],
+            note: None,
+        }];
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -335,13 +346,21 @@ pub fn append(paths: &StatePaths, entry: &TranscriptEntry) -> Result<()> {
 /// confirmation writers. The workspace lock covers both the duplicate check
 /// and append, so a PostToolUse racing `rimz answer` still yields one record.
 pub fn append_answer_if_missing(paths: &StatePaths, entry: &TranscriptEntry) -> Result<bool> {
+    append_answer_if_missing_at(paths, entry, Timestamp::now())
+}
+
+pub(crate) fn append_answer_if_missing_at(
+    paths: &StatePaths,
+    entry: &TranscriptEntry,
+    now: Timestamp,
+) -> Result<bool> {
     debug_assert_eq!(entry.entry, TranscriptKind::Answer);
     let Some(id) = entry.id.as_ref() else {
         append(paths, entry)?;
         return Ok(true);
     };
     let _guard = lock::WorkspaceLock::acquire(&paths.workspace_lock)?;
-    if read_since(paths, recent_floor())?
+    if read_since(paths, recent_floor_at(now))?
         .entries
         .into_iter()
         .any(|existing| {
@@ -385,7 +404,11 @@ pub struct TranscriptRead {
 
 /// The shared 30-day floor for routine lookups and conversation views.
 pub fn recent_floor() -> Timestamp {
-    Timestamp::now() - jiff::SignedDuration::from_hours(30 * 24)
+    recent_floor_at(Timestamp::now())
+}
+
+pub(crate) fn recent_floor_at(now: Timestamp) -> Timestamp {
+    now - jiff::SignedDuration::from_hours(30 * 24)
 }
 
 /// Read whole weekly buckets overlapping `since`, opening newest buckets first.
@@ -473,7 +496,16 @@ pub fn latest_open_ask(
     kind: &AgentKind,
     agent_id: &AgentSessionId,
 ) -> Result<Option<TranscriptEntry>> {
-    let (files, _) = files_since(paths, recent_floor())?;
+    latest_open_ask_at(paths, kind, agent_id, Timestamp::now())
+}
+
+pub(crate) fn latest_open_ask_at(
+    paths: &StatePaths,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    now: Timestamp,
+) -> Result<Option<TranscriptEntry>> {
+    let (files, _) = files_since(paths, recent_floor_at(now))?;
     let mut closed = std::collections::BTreeSet::new();
 
     for path in files {
@@ -497,6 +529,23 @@ pub fn latest_open_ask(
         }
     }
     Ok(None)
+}
+
+pub(crate) fn latest_ask_id_at(
+    paths: &StatePaths,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    now: Timestamp,
+) -> Option<AskId> {
+    read_since(paths, recent_floor_at(now))
+        .ok()?
+        .entries
+        .into_iter()
+        .rev()
+        .find(|entry| {
+            entry.entry == TranscriptKind::Ask && &entry.kind == kind && &entry.agent_id == agent_id
+        })
+        .and_then(|entry| entry.id)
 }
 
 /// The agent's newest `Assistant` entry stamped at or after `since`: the final

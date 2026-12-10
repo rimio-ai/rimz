@@ -2051,6 +2051,46 @@ pub fn human_opened_turn(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn human_answer_for_prompt_sections<'a>(
+    paths: &crate::disk::paths::StatePaths,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    at: Timestamp,
+    signal: &crate::agents::LifecycleSignal,
+    waiting_cleared: bool,
+    sections: &[PromptSection<'_>],
+    mut effective_origin: impl FnMut(usize) -> &'a SectionOrigin,
+    existing_answer_id: impl FnOnce() -> Option<crate::ids::AskId>,
+    is_auto_approved: impl FnOnce(&crate::ids::AskId) -> bool,
+) -> Option<(usize, crate::ids::AskId)> {
+    if !matches!(
+        signal,
+        crate::agents::LifecycleSignal::TurnStarted { .. }
+            | crate::agents::LifecycleSignal::CompactionEnded { failed: false, .. }
+    ) || sections.is_empty()
+    {
+        return None;
+    }
+    let answer_index = sections
+        .iter()
+        .enumerate()
+        .find(|(index, section)| {
+            section.record.is_none() && *effective_origin(*index) == SectionOrigin::Human
+        })
+        .map(|(index, _)| index)?;
+    let ask_id = waiting_cleared
+        .then(|| {
+            crate::transcript::latest_open_ask_at(paths, kind, agent_id, at)
+                .ok()
+                .flatten()
+                .and_then(|ask| ask.id)
+        })
+        .flatten()
+        .or_else(existing_answer_id)?;
+    (!is_auto_approved(&ask_id)).then_some((answer_index, ask_id))
+}
+
 /// Classify submitted text against confirmed records and the pre-ack in-flight view.
 /// Every notice header uses the same origin mapping as its recorded sender;
 /// unknown uppercase types from exactly `From: @rimz` are notices too.

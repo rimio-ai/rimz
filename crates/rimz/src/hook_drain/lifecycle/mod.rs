@@ -1191,9 +1191,14 @@ mod tests {
 
         assert!(!has_open_native_ask(&store, "claude", "sess-1"));
         assert_eq!(
-            latest_native_ask_id(&store, "claude", "sess-1")
-                .as_ref()
-                .map(crate::ids::AskId::as_str),
+            crate::transcript::latest_ask_id_at(
+                store.paths(),
+                &crate::ids::AgentKind::new_unchecked("claude"),
+                &crate::ids::AgentSessionId::from("sess-1"),
+                jiff::Timestamp::now(),
+            )
+            .as_ref()
+            .map(crate::ids::AskId::as_str),
             Some("ask_0123456789abcdef")
         );
     }

@@ -677,3 +677,58 @@ fn ask_option_serializes_label_only_as_string_and_description_as_object() {
         json!({"label": "safe", "description": "Use staged rollout"})
     );
 }
+
+#[test]
+fn explicit_instant_ask_helpers_stay_stable_years_from_wall_clock() {
+    for raw in ["2016-04-12T10:00:00Z", "2036-04-12T10:00:00Z"] {
+        let now: Timestamp = raw.parse().expect("parse timestamp");
+        let (_dir, paths) = paths();
+        let kind = AgentKind::new_unchecked("claude");
+        let agent_id = AgentSessionId::from("sess-clock");
+        let ask_id = AskId::parse("ask_0123456789abcdef").expect("ask id");
+
+        let mut ask = TranscriptEntry::new(
+            now,
+            kind.clone(),
+            agent_id.clone(),
+            TranscriptKind::Ask,
+            "Context".to_owned(),
+        );
+        ask.id = Some(ask_id.clone());
+        append(&paths, &ask).expect("append ask");
+
+        assert_eq!(
+            latest_open_ask_at(&paths, &kind, &agent_id, now)
+                .expect("open ask")
+                .and_then(|entry| entry.id),
+            Some(ask_id.clone()),
+            "open ask found at {raw}"
+        );
+        assert_eq!(
+            latest_ask_id_at(&paths, &kind, &agent_id, now),
+            Some(ask_id.clone()),
+            "latest ask id found at {raw}"
+        );
+
+        let mut answer = TranscriptEntry::new(
+            now + jiff::SignedDuration::from_secs(5),
+            kind.clone(),
+            agent_id.clone(),
+            TranscriptKind::Answer,
+            "Yes".to_owned(),
+        );
+        answer.id = Some(ask_id.clone());
+        assert!(append_answer_if_missing_at(&paths, &answer, now).expect("first answer"));
+        assert!(!append_answer_if_missing_at(&paths, &answer, now).expect("duplicate answer"));
+        assert_eq!(
+            latest_open_ask_at(&paths, &kind, &agent_id, now).expect("closed ask"),
+            None,
+            "answered ask closes at {raw}"
+        );
+        assert_eq!(
+            latest_ask_id_at(&paths, &kind, &agent_id, now),
+            Some(ask_id),
+            "answered ask id remains discoverable at {raw}"
+        );
+    }
+}

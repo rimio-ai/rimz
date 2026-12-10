@@ -145,7 +145,8 @@ pub use folder_trust::{
 };
 pub use headless::HeadlessVerdict;
 pub use hook_types::{
-    HookOutput, HookReply, HookRouting, PROVIDER_PERMISSION_ASK_EVENT, PROVIDER_REST_EVENT,
+    HookOutput, HookReply, HookRouting, NativeAnswerContext, PROVIDER_PERMISSION_ASK_EVENT,
+    PROVIDER_REST_EVENT,
 };
 use identity::{RootIdentity, SubagentIdentity, resolve_root_identity, resolve_subagent_identity};
 use lifecycle::LifecycleState;

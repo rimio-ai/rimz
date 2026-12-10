@@ -1,10 +1,7 @@
 //! Lifecycle observation ingestion and transition checks.
 
 use super::*;
-use crate::agents::ToolEffect;
-use crate::agents::{HookIngressOwner, SubagentCorrelationInput, SubagentSpawnInput};
-
-const MAX_SUBAGENT_PARENT_CANDIDATES: usize = 64;
+use crate::agents::HookIngressOwner;
 
 pub(super) fn record_lifecycle_observation(
     workspace: &ResolvedWorkspace,
@@ -40,30 +37,7 @@ pub(super) fn record_lifecycle_observation(
             return Ok(None);
         }
     }
-    if let LifecycleSignal::AwaitingInput { ask_id, .. } = &mut observation.signal {
-        ask_id.get_or_insert_with(crate::ids::AskId::new);
-    }
-    if let Some(edit) = &mut observation.ask_queue {
-        let prior = observation
-            .agent_id
-            .as_ref()
-            .and_then(|id| agent_state(store, agent, id));
-        let find_id = |key: &str| {
-            prior
-                .as_ref()?
-                .queued_asks
-                .iter()
-                .find(|ask| ask.native_key == key)
-                .map(|ask| ask.id.clone())
-        };
-        for question in &mut edit.queued {
-            question.ask_id =
-                Some(find_id(&question.native_key).unwrap_or_else(crate::ids::AskId::new));
-        }
-        for answer in &mut edit.answered {
-            answer.ask_id = find_id(&answer.native_key);
-        }
-    }
+    observation.assign_ask_ids(|id| agent_state(store, agent, id));
     agent.attach_model_context_window(
         &mut observation,
         || {
@@ -114,52 +88,17 @@ pub(super) fn release_resolved_keyed_ask(
     ingress_owner: HookIngressOwner,
     mux_hint: Option<MuxName>,
 ) -> Result<Option<RecordedLifecycle>> {
-    let Some(observation) = decoded.lifecycle() else {
+    let Some(derived) = decoded.lifecycle().and_then(|observation| {
+        observation.resolved_keyed_ask(agent, payload, |id| agent_state(store, agent, id))
+    }) else {
         return Ok(None);
     };
-    let incoming_key = match &observation.signal {
-        LifecycleSignal::ToolUsed {
-            native_key: Some(key),
-            ..
-        } => Some(key),
-        LifecycleSignal::TurnEnded {
-            errored: false,
-            parked_on_background: true,
-            ..
-        } => None,
-        _ => return Ok(None),
-    };
-    // A child's tool never answers its parent's ask on this path: Store
-    // derives that edge from the child observation itself.
-    if observation.parent_agent_id.is_some() {
-        return Ok(None);
-    }
-    let Some(agent_id) = observation.agent_id.as_ref() else {
-        return Ok(None);
-    };
-    let Some(open_key) = agent_state(store, agent, agent_id)
-        .filter(|state| state.status == crate::agents::AgentStatus::Waiting)
-        .and_then(|state| state.open_ask?.native_key)
-    else {
-        return Ok(None);
-    };
-    if incoming_key == Some(&open_key) || !agent.tool_call_resolved(payload, &open_key) {
-        return Ok(None);
-    }
     record_derived_lifecycle_observation(
         workspace,
         store,
         agent,
-        "AskCallResolved",
-        AgentLifecycleObservation::new(
-            Some(agent_id.clone()),
-            LifecycleSignal::ToolUsed {
-                effect: ToolEffect::Observed,
-                name: None,
-                native_key: Some(open_key),
-                turn_id: None,
-            },
-        ),
+        AgentLifecycleObservation::ASK_CALL_RESOLVED_EVENT,
+        derived,
         ingress_owner,
         mux_hint,
     )
@@ -323,25 +262,8 @@ fn record_mapped_lifecycle_observation(
         };
     }
     let model_hint = observation.launch.model.clone().or(rollup_model);
-    let spawned_subagents = if observation.parent_agent_id.is_none()
-        && matches!(
-            observation.signal,
-            LifecycleSignal::ToolUsed { .. } | LifecycleSignal::TurnEnded { .. }
-        ) {
-        observation
-            .agent_id
-            .as_ref()
-            .map_or_else(Vec::new, |parent_id| {
-                agent.spawned_subagents(SubagentSpawnInput {
-                    parent_agent_id: parent_id,
-                    parent_transcript_path: observation.transcript_path.as_deref().map(Path::new),
-                    parent_workspace: observation.worktree_path.as_deref().map(Path::new),
-                    login_env: &crate::hook_drain::login_env(),
-                })
-            })
-    } else {
-        Vec::new()
-    };
+    let spawned_subagents =
+        observation.spawned_subagents(agent, None, crate::hook_drain::login_env);
     let receipt = store.append_agent_lifecycle(AgentLifecycleIntent {
         session_name: &workspace.session_name,
         agent_kind: agent.spec().kind_id(),
@@ -362,13 +284,6 @@ fn record_mapped_lifecycle_observation(
     })
 }
 
-/// Join a hook's session to its parent: a known provider-native child by its row, whatever the
-/// signal and state snapshots included, else a new one by its parent's transcript among the
-/// roots on its pane. A hook the adapter reports as a native subagent's opener
-/// (`HookOutput::opens_native_subagent`) that no transcript joins yet takes the one live root of
-/// its kind on its pane as parent when that root runs in the hook's workspace, and joins
-/// nothing when that root is absent, not unique, or elsewhere; the parent's reverse pass later
-/// fills its spawn metadata.
 fn correlate_subagent_observation(
     workspace: &ResolvedWorkspace,
     store: &Store,
@@ -394,155 +309,13 @@ fn correlate_subagent_observation(
             return;
         }
     };
-    let prior_state = find_agent(&snapshot.agents, agent.spec().kind, child_id);
-    // Pane-backed launched children keep ordinary multi-turn lifecycle and run
-    // completion semantics. Their durable parent stamp is carried by the
-    // rollup; only provider-native children normalize root turn signals into
-    // subagent signals here.
-    if prior_state.is_some_and(|state| state.launch_depth.is_some()) {
-        return;
-    }
-    if let Some(parent_id) = prior_state
-        .and_then(|state| state.parent_agent_id.clone())
-        .filter(|parent_id| parent_id != child_id)
-    {
-        observation.parent_agent_id = Some(parent_id);
-        if !observation.is_state_snapshot() {
-            normalize_correlated_subagent_signal(observation);
-        }
-        return;
-    }
-    if observation.is_state_snapshot()
-        || !matches!(
-            observation.signal,
-            LifecycleSignal::TurnStarted { .. }
-                | LifecycleSignal::TurnEnded {
-                    parked_on_background: false,
-                    ..
-                }
-        )
-    {
-        return;
-    }
-    let (Some(pane_id), Some(child_workspace)) = (
-        observation.pane_id.as_ref(),
-        observation.worktree_path.as_deref().map(Path::new),
-    ) else {
-        return;
-    };
-    let mut candidates = snapshot
-        .agents
-        .iter()
-        .filter(|state| {
-            state.kind.as_str() == agent.spec().kind
-                && state.agent_id != *child_id
-                && state
-                    .pane
-                    .as_ref()
-                    .is_some_and(|pane| pane.pane_id == *pane_id)
-        })
-        .collect::<Vec<_>>();
-    candidates.sort_by_key(|state| std::cmp::Reverse(state.last_activity));
-    let parent_workspace = |candidate: &crate::agents::AgentState| {
-        candidate
-            .worktree_path
-            .as_deref()
-            .map_or(workspace.worktree_root.clone(), std::path::PathBuf::from)
-    };
-    let pane_root = {
-        let mut live_roots = candidates.iter().filter(|state| {
-            state.parent_agent_id.is_none()
-                && state.ended_at.is_none()
-                && !state.agent_id.is_provisional()
-        });
-        match (live_roots.next(), live_roots.next()) {
-            (Some(root), None)
-                if opens_native_subagent
-                    && same_canonical_path(child_workspace, &parent_workspace(root)) =>
-            {
-                Some(root.agent_id.clone())
-            }
-            _ => None,
-        }
-    };
-    if candidates.len() > MAX_SUBAGENT_PARENT_CANDIDATES {
-        debug!(
-            kind = agent.spec().kind,
-            child_id = child_id.as_str(),
-            candidates = candidates.len(),
-            "lifecycle: skipped the subagent transcript scan because the pane-local parent set exceeded its bound",
-        );
-        candidates.clear();
-    }
-
-    let login_env = crate::hook_drain::login_env();
-    let mut matched = candidates.into_iter().filter_map(|candidate| {
-        let correlation = agent.correlate_subagent(SubagentCorrelationInput {
-            child_agent_id: child_id,
-            child_workspace: Some(child_workspace),
-            parent_agent_id: &candidate.agent_id,
-            parent_workspace: Some(&parent_workspace(candidate)),
-            parent_transcript_path: candidate.transcript_path.as_deref().map(Path::new),
-            login_env: &login_env,
-        })?;
-        let root_parent = candidate
-            .parent_agent_id
-            .as_ref()
-            .unwrap_or(&candidate.agent_id)
-            .clone();
-        let root_parent_kind = candidate
-            .parent_agent_kind
-            .as_ref()
-            .unwrap_or(&candidate.kind)
-            .clone();
-        (root_parent != *child_id).then_some((root_parent, root_parent_kind, correlation))
-    });
-    let Some((parent_id, parent_kind, correlation)) = matched.next() else {
-        if let Some(parent_id) = pane_root {
-            observation.parent_agent_id = Some(parent_id);
-            normalize_correlated_subagent_signal(observation);
-        }
-        return;
-    };
-    if matched.next().is_some() {
-        debug!(
-            kind = agent.spec().kind,
-            child_id = child_id.as_str(),
-            "lifecycle: ambiguous pane-local subagent parents — correlation quarantined",
-        );
-        return;
-    }
-    observation.parent_agent_id = Some(parent_id);
-    if parent_kind.as_str() != agent.spec().kind {
-        observation.launch.parent_agent_kind = Some(parent_kind);
-    }
-    observation.agent_name = correlation.agent_name;
-    observation.launch.role = correlation.role;
-    observation.task = correlation.task;
-    observation.prompt = crate::agents::SanitizedPrompt::new(correlation.prompt.as_deref());
-    observation.launch.model = correlation.model;
-    normalize_correlated_subagent_signal(observation);
-}
-
-/// Whether `a` and `b` name one directory; a path that does not resolve matches nothing, as
-/// the transcript join refuses it.
-fn same_canonical_path(a: &Path, b: &Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
-}
-
-fn normalize_correlated_subagent_signal(observation: &mut AgentLifecycleObservation) {
-    observation.signal = match observation.signal {
-        LifecycleSignal::TurnStarted { .. } => LifecycleSignal::SubagentStarted,
-        LifecycleSignal::TurnEnded {
-            errored,
-            parked_on_background: false,
-            ..
-        } => LifecycleSignal::SubagentStopped { errored },
-        ref signal => signal.clone(),
-    };
+    observation.correlate_subagent(
+        agent,
+        snapshot.agents.iter(),
+        &workspace.worktree_root,
+        opens_native_subagent,
+        crate::hook_drain::login_env,
+    );
 }
 
 fn log_lifecycle_receipt(

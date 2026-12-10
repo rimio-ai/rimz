@@ -16,7 +16,8 @@
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::agents::context::{SubagentContext, SubagentUsageCursor};
+use crate::agents::context::{SubagentContext, SubagentObservation, SubagentUsageCursor};
+use crate::agents::{AgentDefinition, pricing};
 use crate::disk::atomic;
 use crate::disk::paths::RuntimePaths;
 use crate::ids::{AgentKind, AgentSessionId};
@@ -113,6 +114,39 @@ pub fn update(
         },
     )
     .map(|_| ())
+}
+
+pub fn write_observations(
+    runtime: &RuntimePaths,
+    agent: &AgentDefinition,
+    payload: &serde_json::Value,
+    observations: &[SubagentObservation],
+    reporter: SubagentReporter,
+) -> Result<(), atomic::AtomicErr> {
+    let (prices, book_fingerprint) =
+        pricing::cached_book_with_fingerprint(&runtime.shared_pricing_table_path());
+    for observation in observations {
+        update(
+            runtime,
+            agent.spec().kind,
+            &observation.agent_id,
+            reporter,
+            |prior| {
+                let prior_cursor = prior.and_then(|record| record.usage_cursor.as_ref());
+                let cursor = agent
+                    .subagent_cost_cursor(
+                        payload,
+                        &observation.agent_id,
+                        prior_cursor,
+                        &prices,
+                        book_fingerprint.as_deref(),
+                    )
+                    .or_else(|| prior_cursor.cloned());
+                (observation.context.with_cursor(cursor.as_ref()), cursor)
+            },
+        )?;
+    }
+    Ok(())
 }
 
 thread_local! {
@@ -416,5 +450,128 @@ mod tests {
             sparse,
             "a later mod report replaces"
         );
+    }
+
+    #[test]
+    fn write_observations_advances_cursor_updates_model_and_last_call_and_retains_prior() {
+        use std::io::Write as _;
+
+        let (_dir, runtime) = runtime();
+        let prices_json = r#"{
+            "test-subagent-model": {
+                "input_cost_per_token": 0.000003,
+                "output_cost_per_token": 0.000015
+            }
+        }"#;
+        pricing::testkit::seed_cache_at(&runtime.shared_pricing_table_path(), prices_json);
+
+        let transcript_dir = tempfile::tempdir().unwrap();
+        let parent = transcript_dir.path().join("session.jsonl");
+        let child = transcript_dir
+            .path()
+            .join("session")
+            .join("subagents")
+            .join("agent-child-obs.jsonl");
+        std::fs::create_dir_all(child.parent().unwrap()).unwrap();
+        std::fs::write(&parent, "").unwrap();
+        let first_row = serde_json::json!({
+            "type": "assistant",
+            "agentId": "child-obs",
+            "requestId": "req-1",
+            "message": {
+                "id": "msg-1",
+                "model": "test-subagent-model",
+                "usage": { "input_tokens": 1000, "output_tokens": 200 }
+            }
+        });
+        std::fs::write(&child, format!("{first_row}\n")).unwrap();
+
+        let agent = crate::agents::definition_by_kind("claude").unwrap();
+        let now = Timestamp::from_second(1_760_000_000).unwrap();
+        let obs = SubagentObservation {
+            agent_id: "child-obs".to_owned(),
+            context: SubagentContext {
+                usage: None,
+                agent_type: Some("Explore".to_owned()),
+                model: None,
+                effort: Some("medium".to_owned()),
+                description: Some("inspect cursor".to_owned()),
+                cost_usd: None,
+                started_at: Some(now),
+                observed_at: now,
+            },
+        };
+        let payload = serde_json::json!({
+            "transcript_path": parent.to_string_lossy()
+        });
+        write_observations(
+            &runtime,
+            agent,
+            &payload,
+            std::slice::from_ref(&obs),
+            SubagentReporter::StatusLine,
+        )
+        .unwrap();
+
+        let first = read_all(&runtime).into_iter().next().unwrap();
+        assert!((first.context.cost_usd.unwrap() - 0.006).abs() < 1e-12);
+        assert_eq!(first.context.model.as_deref(), Some("test-subagent-model"));
+        assert_eq!(
+            first
+                .context
+                .usage
+                .as_ref()
+                .and_then(|u| u.fresh_input_tokens),
+            Some(1000)
+        );
+        assert!(first.usage_cursor.is_some());
+
+        let second_row = serde_json::json!({
+            "type": "assistant",
+            "agentId": "child-obs",
+            "requestId": "req-2",
+            "message": {
+                "id": "msg-2",
+                "model": "test-subagent-model",
+                "usage": { "input_tokens": 500, "output_tokens": 100 }
+            }
+        });
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&child)
+            .unwrap();
+        writeln!(file, "{second_row}").unwrap();
+
+        write_observations(
+            &runtime,
+            agent,
+            &payload,
+            std::slice::from_ref(&obs),
+            SubagentReporter::StatusLine,
+        )
+        .unwrap();
+        let second = read_all(&runtime).into_iter().next().unwrap();
+        assert!((second.context.cost_usd.unwrap() - 0.009).abs() < 1e-12);
+        assert_eq!(
+            second
+                .context
+                .usage
+                .as_ref()
+                .and_then(|u| u.fresh_input_tokens),
+            Some(500)
+        );
+
+        let missing_payload = serde_json::json!({});
+        write_observations(
+            &runtime,
+            agent,
+            &missing_payload,
+            std::slice::from_ref(&obs),
+            SubagentReporter::StatusLine,
+        )
+        .unwrap();
+        let retained = read_all(&runtime).into_iter().next().unwrap();
+        assert!((retained.context.cost_usd.unwrap() - 0.009).abs() < 1e-12);
+        assert_eq!(retained.usage_cursor, second.usage_cursor);
     }
 }

@@ -1113,6 +1113,7 @@ fn spawned_subagents_in(
             model: None,
             usage: Default::default(),
             finished: pair.finished,
+            interrupted: false,
         })
         .collect()
 }

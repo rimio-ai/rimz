@@ -3931,3 +3931,183 @@ fn still_stalled_premise_holds_only_matching_open_stalled_turn_and_retires_at_ke
     );
     assert!(!retired.retire_premises_at_key());
 }
+
+#[test]
+fn human_answer_for_prompt_sections_matches_only_unattributed_human_section() {
+    use crate::agents::LifecycleSignal;
+    use crate::ids::AskId;
+    use crate::transcript::{TranscriptEntry, TranscriptKind};
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let paths =
+        crate::disk::paths::StatePaths::for_project_root_under(dir.path(), dir.path()).unwrap();
+    let kind = AgentKind::new_unchecked("claude");
+    let agent_id = AgentSessionId::from("sess-human-answer");
+    let now = Timestamp::from_second(1_760_000_000).unwrap();
+    let ask_id = AskId::new();
+    let mut ask_entry = TranscriptEntry::new(
+        now,
+        kind.clone(),
+        agent_id.clone(),
+        TranscriptKind::Ask,
+        String::new(),
+    );
+    ask_entry.id = Some(ask_id.clone());
+    crate::transcript::append(&paths, &ask_entry).unwrap();
+
+    let turn_started = LifecycleSignal::TurnStarted { turn_id: None };
+    let plain = classify_submitted_prompt("Yes, ship it.", &[], &[]);
+    assert_eq!(
+        human_answer_for_prompt_sections(
+            &paths,
+            &kind,
+            &agent_id,
+            now,
+            &turn_started,
+            true,
+            &plain,
+            |idx| &plain[idx].origin,
+            || None,
+            |_| false,
+        ),
+        Some((0, ask_id.clone())),
+        "unattributed human section on wait-clearing TurnStarted answers open ask"
+    );
+
+    assert_eq!(
+        human_answer_for_prompt_sections(
+            &paths,
+            &kind,
+            &agent_id,
+            now,
+            &turn_started,
+            true,
+            &plain,
+            |idx| &plain[idx].origin,
+            || None,
+            |id| id == &ask_id,
+        ),
+        None
+    );
+
+    for framed in [
+        "Type: NOTICE\nFrom: @rimz\nContent:\nBuild finished.",
+        "Type: AGENT_MESSAGE\nFrom: @lead\nContent:\nProceed.",
+    ] {
+        let sections = classify_submitted_prompt(framed, &[], &[]);
+        assert_eq!(
+            human_answer_for_prompt_sections(
+                &paths,
+                &kind,
+                &agent_id,
+                now,
+                &turn_started,
+                true,
+                &sections,
+                |idx| &sections[idx].origin,
+                || None,
+                |_| false,
+            ),
+            None,
+            "framed prompt `{framed}` must not answer open ask"
+        );
+    }
+
+    let queued = delivery_message(
+        1,
+        &agent("sess-human-answer", None),
+        DeliveryGate::Done,
+        None,
+    )
+    .with_sender(MessageSender::Human);
+    let queued_sections = classify_submitted_prompt(&queued.text, &[&queued], &[]);
+    assert_eq!(
+        human_answer_for_prompt_sections(
+            &paths,
+            &kind,
+            &agent_id,
+            now,
+            &turn_started,
+            true,
+            &queued_sections,
+            |idx| &queued_sections[idx].origin,
+            || None,
+            |_| false,
+        ),
+        None
+    );
+
+    let harness_origin = SectionOrigin::Harness;
+    assert_eq!(
+        human_answer_for_prompt_sections(
+            &paths,
+            &kind,
+            &agent_id,
+            now,
+            &turn_started,
+            true,
+            &plain,
+            |_| &harness_origin,
+            || None,
+            |_| false,
+        ),
+        None
+    );
+
+    let existing_id = AskId::new();
+    assert_eq!(
+        human_answer_for_prompt_sections(
+            &paths,
+            &kind,
+            &agent_id,
+            now,
+            &turn_started,
+            false,
+            &plain,
+            |idx| &plain[idx].origin,
+            || None,
+            |_| false,
+        ),
+        None
+    );
+    assert_eq!(
+        human_answer_for_prompt_sections(
+            &paths,
+            &kind,
+            &agent_id,
+            now,
+            &turn_started,
+            false,
+            &plain,
+            |idx| &plain[idx].origin,
+            || Some(existing_id.clone()),
+            |_| false,
+        ),
+        Some((0, existing_id))
+    );
+
+    for signal in [
+        LifecycleSignal::CompactionEnded {
+            auto: Some(true),
+            failed: true,
+            echo: false,
+        },
+        LifecycleSignal::Registered,
+    ] {
+        assert_eq!(
+            human_answer_for_prompt_sections(
+                &paths,
+                &kind,
+                &agent_id,
+                now,
+                &signal,
+                true,
+                &plain,
+                |idx| &plain[idx].origin,
+                || None,
+                |_| false,
+            ),
+            None
+        );
+    }
+}

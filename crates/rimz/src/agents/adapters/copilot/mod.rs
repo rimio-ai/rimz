@@ -642,6 +642,7 @@ impl crate::agents::capabilities::HookCapability for CopilotAdapter {
                     ..Default::default()
                 },
                 finished: true,
+                interrupted: false,
             })
             .collect()
     }

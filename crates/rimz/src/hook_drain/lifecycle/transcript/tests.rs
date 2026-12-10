@@ -17,7 +17,15 @@ fn newest_ask_never_opens_expired_buckets() {
     ask.id = Some(crate::ids::AskId::parse("ask_0123456789abcdef").unwrap());
     crate::transcript::append(store.paths(), &ask).unwrap();
     std::fs::create_dir(store.paths().transcript_dir.join("1970-01-01.jsonl")).unwrap();
-    assert_eq!(latest_native_ask_id(&store, "claude", "sess-1"), ask.id);
+    assert_eq!(
+        crate::transcript::latest_ask_id_at(
+            store.paths(),
+            &crate::ids::AgentKind::new_unchecked("claude"),
+            &crate::ids::AgentSessionId::from("sess-1"),
+            jiff::Timestamp::now(),
+        ),
+        ask.id
+    );
 }
 
 #[test]
@@ -2306,4 +2314,66 @@ fn claimed_auto_approve_ask_deduplicates_without_restamping_when_helper_writes_f
         Some(crate::transcript::HARNESS_FROM)
     );
     assert_eq!(entries[0].origin(), crate::transcript::EntryOrigin::Harness);
+}
+
+#[test]
+fn record_native_answer_skips_store_read_when_hook_has_no_answers() {
+    let (_dir, store) = store();
+    let workspace = workspace();
+    let agent = crate::agents::definition_by_kind("claude").unwrap();
+    let ask_id = crate::ids::AskId::parse("ask_0123456789abcdef").unwrap();
+
+    let ask_obs = crate::agents::AgentLifecycleObservation::new(
+        Some("sess-1".into()),
+        LifecycleSignal::AwaitingInput {
+            extra_questions: 0,
+            kind: crate::agents::AskKind::Permission,
+            detail: Some("Bash: ls".to_owned()),
+            ask_id: Some(ask_id),
+            native_key: None,
+            granted_mode: None,
+        },
+    );
+    store
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+            session_name: &workspace.session_name,
+            agent_kind: agent.spec().kind_id(),
+            event_name: "PermissionRequest",
+            observation: &ask_obs,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    let _ = store.snapshot_cached().unwrap();
+
+    let payload = serde_json::json!({
+        "hook_event_name": "PostToolUse",
+        "session_id": "sess-1",
+        "tool_name": "Bash",
+        "tool_input": { "command": "ls" }
+    });
+    let decoded = agent
+        .decode_hook("PostToolUse", &payload, &std::collections::BTreeMap::new())
+        .unwrap();
+    assert!(decoded.native_answers().is_none());
+
+    let rows_before = crate::testkit::rollup_rows_materialized();
+    let reads_before = crate::testkit::sidecar_read_counts();
+    record_native_answer(&workspace, &store, agent, &decoded, None);
+    let rows_after = crate::testkit::rollup_rows_materialized();
+    let reads_after = crate::testkit::sidecar_read_counts();
+
+    assert_eq!(
+        rows_after - rows_before,
+        0,
+        "hook without native answers must not read agent state from the store"
+    );
+    assert_eq!(
+        reads_after, reads_before,
+        "hook without native answers must not read sidecars"
+    );
+    assert!(
+        crate::transcript::read_all(store.paths())
+            .unwrap()
+            .is_empty()
+    );
 }

@@ -5,10 +5,12 @@
 //! only by exact ask ID; adapter-owned safe options supply the fallback shape.
 //! Raised questions materialize directly from their attached attention record.
 
+use jiff::Timestamp;
+
 use crate::agents::{AgentErr, AgentState, AskDelivery, AskKind, OpenAsk, definition_by_kind};
 use crate::disk::paths::StatePaths;
 use crate::transcript::{
-    AskQuestion, TranscriptKind, TranscriptLogErr, latest_open_ask, read_since, recent_floor,
+    AskQuestion, TranscriptKind, TranscriptLogErr, latest_open_ask_at, read_since, recent_floor_at,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +44,15 @@ pub fn read_open_ask(
     agent: &AgentState,
     ask_id: Option<&crate::ids::AskId>,
 ) -> Result<Option<OpenAskDetail>, OpenAskReadErr> {
+    read_open_ask_at(paths, agent, ask_id, Timestamp::now())
+}
+
+pub(crate) fn read_open_ask_at(
+    paths: &StatePaths,
+    agent: &AgentState,
+    ask_id: Option<&crate::ids::AskId>,
+    now: Timestamp,
+) -> Result<Option<OpenAskDetail>, OpenAskReadErr> {
     let Some((open, delivery)) = agent
         .actionable_asks()
         .find(|(ask, _)| ask_id.is_none_or(|id| &ask.id == id))
@@ -73,7 +84,7 @@ pub fn read_open_ask(
     let (questions, context) = match open.kind {
         AskKind::Question | AskKind::PlanApproval => {
             let entry = if delivery == AskDelivery::Async {
-                read_since(paths, recent_floor())?
+                read_since(paths, recent_floor_at(now))?
                     .entries
                     .into_iter()
                     .rev()
@@ -84,7 +95,7 @@ pub fn read_open_ask(
                             && entry.id.as_ref() == Some(&open.id)
                     })
             } else {
-                latest_open_ask(paths, &agent.kind, &agent.agent_id)?
+                latest_open_ask_at(paths, &agent.kind, &agent.agent_id, now)?
                     .filter(|entry| entry.id.as_ref() == Some(&open.id))
             };
             entry
@@ -341,5 +352,109 @@ mod tests {
         assert_eq!(ask.questions.len(), 1);
         assert_eq!(ask.questions[0].question, "Allow rm -rf build?");
         assert!(ask.questions[0].options.is_empty());
+    }
+
+    #[test]
+    fn read_open_ask_at_joins_blocking_and_async_asks_at_shifted_clocks() {
+        for raw in ["2016-04-12T10:00:00Z", "2036-04-12T10:00:00Z"] {
+            let now: Timestamp = raw.parse().unwrap();
+
+            {
+                let root = tempfile::tempdir().unwrap();
+                let workspace = crate::ids::WorkspaceId::from_project_root(root.path());
+                let paths = StatePaths::under(workspace, root.path()).unwrap();
+                let blocking_id = crate::ids::AskId::parse("ask_0123456789abcdef").unwrap();
+                let mut agent =
+                    AgentState::stub("codex", "session", crate::agents::AgentStatus::Waiting);
+                agent.last_activity = now;
+                agent.waiting_since = Some(now);
+                agent.open_ask = Some(OpenAsk {
+                    extra_questions: 0,
+                    id: blocking_id.clone(),
+                    kind: AskKind::Question,
+                    detail: Some("Blocking?".to_owned()),
+                    native_key: None,
+                    since: now,
+                    granted_mode: None,
+                });
+                let mut blocking_entry = crate::transcript::TranscriptEntry::new(
+                    now,
+                    agent.kind.clone(),
+                    agent.agent_id.clone(),
+                    TranscriptKind::Ask,
+                    "Preceding context".to_owned(),
+                );
+                blocking_entry.id = Some(blocking_id.clone());
+                blocking_entry.questions = vec![AskQuestion {
+                    question: "Blocking?".to_owned(),
+                    options: vec![crate::transcript::AskOption {
+                        label: "Yes".to_owned(),
+                        description: Some("Proceed".to_owned()),
+                        caution: None,
+                    }],
+                    multi_select: true,
+                    has_option_previews: false,
+                }];
+                crate::transcript::append(&paths, &blocking_entry).unwrap();
+
+                let blocking = read_open_ask_at(&paths, &agent, Some(&blocking_id), now)
+                    .unwrap()
+                    .expect("blocking ask detail");
+                assert_eq!(blocking.context.as_deref(), Some("Preceding context"));
+                assert_eq!(blocking.questions[0].question, "Blocking?");
+                assert!(blocking.questions[0].multi_select);
+            }
+
+            {
+                let root = tempfile::tempdir().unwrap();
+                let workspace = crate::ids::WorkspaceId::from_project_root(root.path());
+                let paths = StatePaths::under(workspace, root.path()).unwrap();
+                let async_id = crate::ids::AskId::parse("ask_fedcba9876543210").unwrap();
+                let mut agent =
+                    AgentState::stub("codex", "session", crate::agents::AgentStatus::Running);
+                agent.last_activity = now;
+                agent.queued_asks.push(crate::agents::QueuedAsk {
+                    id: async_id.clone(),
+                    detail: "Short summary".to_owned(),
+                    native_key: "async-1".to_owned(),
+                    since: now,
+                });
+                let mut async_entry = crate::transcript::TranscriptEntry::new(
+                    now,
+                    agent.kind.clone(),
+                    agent.agent_id.clone(),
+                    TranscriptKind::Ask,
+                    "Async context".to_owned(),
+                );
+                async_entry.id = Some(async_id.clone());
+                async_entry.questions = vec![AskQuestion {
+                    question: "Which target should receive the async output?".to_owned(),
+                    options: vec![crate::transcript::AskOption {
+                        label: "Staging".to_owned(),
+                        description: Some("Deploy to staging".to_owned()),
+                        caution: None,
+                    }],
+                    multi_select: true,
+                    has_option_previews: false,
+                }];
+                crate::transcript::append(&paths, &async_entry).unwrap();
+
+                let queued = read_open_ask_at(&paths, &agent, Some(&async_id), now)
+                    .unwrap()
+                    .expect("async ask detail");
+                assert_eq!(queued.context.as_deref(), Some("Async context"));
+                assert_eq!(
+                    queued.questions[0].question,
+                    "Which target should receive the async output?"
+                );
+                assert_eq!(queued.questions[0].options.len(), 1);
+                assert_eq!(queued.questions[0].options[0].label, "Staging");
+                assert_eq!(
+                    queued.questions[0].options[0].description.as_deref(),
+                    Some("Deploy to staging")
+                );
+                assert!(queued.questions[0].multi_select);
+            }
+        }
     }
 }

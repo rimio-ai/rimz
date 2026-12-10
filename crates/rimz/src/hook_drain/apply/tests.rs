@@ -2505,6 +2505,7 @@ impl crate::agents::capabilities::HookCapability for CorrelationTestAdapter {
                     model: None,
                     usage: Default::default(),
                     finished: true,
+                    interrupted: false,
                 }
             };
         match input.parent_agent_id.as_str() {

@@ -4236,5 +4236,17 @@ pub(crate) enum ChildStall {
     NeverStarted,
 }
 
+/// A placeholder label for a subagent that reported no type — a short id prefix
+/// so it reads as a distinct, traceable child rather than the provider kind.
+pub(crate) fn degraded_subagent_label(agent_id: &str) -> String {
+    let short = agent_id.split('-').next().unwrap_or(agent_id);
+    let short = short.get(..8).unwrap_or(short);
+    if short.is_empty() {
+        "subagent".to_owned()
+    } else {
+        format!("subagent {short}")
+    }
+}
+
 #[cfg(test)]
 mod tests;
