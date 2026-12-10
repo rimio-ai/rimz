@@ -413,7 +413,11 @@ fn model_catalog_and_defaults() {
         ("[1m]", None),
         ("opus[1m", None),
         ("opus[1m]extra", None),
-        ("opus[1m][2m]", None),
+        ("opus[1m][2m]", Some("claude")),
+        ("astra[fast][v2]", Some("codex")),
+        ("opus[1m][]", None),
+        ("opus[][2m]", None),
+        ("opus[1m]extra[2m]", None),
         ("custom[1m]", None),
     ];
     let actual_kinds: Vec<_> = kind_cases
