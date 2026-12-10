@@ -21,6 +21,47 @@ pub(super) fn write_retina_phys(path: &Path) -> Result<()> {
     fs::write(path, tagged).with_context(|| format!("writing staged PNG {}", path.display()))
 }
 
+/// Read `(width, height)` from the `IHDR` header of a base64-encoded PNG by decoding
+/// only its first 32 base64 characters (24 bytes), without decoding image data.
+pub(super) fn png_dimensions_from_base64(base64: &str) -> Option<(u32, u32)> {
+    let bytes = base64.as_bytes();
+    if bytes.len() < 32 {
+        return None;
+    }
+    let mut header = [0u8; 24];
+    for (block_idx, chunk) in bytes[..32].chunks_exact(4).enumerate() {
+        let v0 = decode_base64_sextet(chunk[0])?;
+        let v1 = decode_base64_sextet(chunk[1])?;
+        let v2 = decode_base64_sextet(chunk[2])?;
+        let v3 = decode_base64_sextet(chunk[3])?;
+        let out = block_idx * 3;
+        header[out] = (v0 << 2) | (v1 >> 4);
+        header[out + 1] = (v1 << 4) | (v2 >> 2);
+        header[out + 2] = (v2 << 6) | v3;
+    }
+    if &header[0..8] != PNG_SIGNATURE {
+        return None;
+    }
+    let ihdr_len = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
+    if ihdr_len != 13 || &header[12..16] != b"IHDR" {
+        return None;
+    }
+    let width = u32::from_be_bytes([header[16], header[17], header[18], header[19]]);
+    let height = u32::from_be_bytes([header[20], header[21], header[22], header[23]]);
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+fn decode_base64_sextet(byte: u8) -> Option<u8> {
+    match byte {
+        b'A'..=b'Z' => Some(byte - b'A'),
+        b'a'..=b'z' => Some(byte - b'a' + 26),
+        b'0'..=b'9' => Some(byte - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
 /// Insert (or replace) a 144 DPI `pHYs` chunk directly after `IHDR` in a PNG byte stream.
 pub(super) fn with_retina_phys(png: &[u8]) -> Result<Vec<u8>> {
     if !png.starts_with(PNG_SIGNATURE) {
@@ -111,12 +152,43 @@ pub(super) mod test_helpers {
     }
 
     pub(in crate::screenshot) fn minimal_untagged_png() -> Vec<u8> {
+        minimal_png_with_size(1, 1)
+    }
+
+    pub(in crate::screenshot) fn minimal_png_with_size(width: u32, height: u32) -> Vec<u8> {
         let mut out = PNG_SIG.to_vec();
-        // 1x1 8-bit RGB IHDR (13 bytes).
-        let ihdr = [0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0];
+        let mut ihdr = [0u8; 13];
+        ihdr[0..4].copy_from_slice(&width.to_be_bytes());
+        ihdr[4..8].copy_from_slice(&height.to_be_bytes());
+        ihdr[8] = 8;
+        ihdr[9] = 2;
         out.extend_from_slice(&build_chunk(b"IHDR", &ihdr));
         out.extend_from_slice(&build_chunk(b"IDAT", &[0x78, 0x01, 0x63, 0x60, 0x00, 0x00]));
         out.extend_from_slice(&build_chunk(b"IEND", &[]));
+        out
+    }
+
+    pub(in crate::screenshot) fn base64_encode(bytes: &[u8]) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+        for chunk in bytes.chunks(3) {
+            let b0 = chunk[0];
+            let b1 = *chunk.get(1).unwrap_or(&0);
+            let b2 = *chunk.get(2).unwrap_or(&0);
+            out.push(TABLE[(b0 >> 2) as usize] as char);
+            out.push(TABLE[(((b0 & 0b0000_0011) << 4) | (b1 >> 4)) as usize] as char);
+            if chunk.len() > 1 {
+                out.push(TABLE[(((b1 & 0b0000_1111) << 2) | (b2 >> 6)) as usize] as char);
+            } else {
+                out.push('=');
+            }
+            if chunk.len() > 2 {
+                out.push(TABLE[(b2 & 0b0011_1111) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
         out
     }
 
@@ -159,7 +231,9 @@ pub(super) mod test_helpers {
 
 #[cfg(test)]
 mod tests {
-    use super::test_helpers::{build_chunk, minimal_untagged_png, parse_chunks};
+    use super::test_helpers::{
+        base64_encode, build_chunk, minimal_png_with_size, minimal_untagged_png, parse_chunks,
+    };
     use super::*;
 
     #[test]
@@ -271,6 +345,62 @@ mod tests {
                 ("truncated trailing chunk", true),
             ],
             "every malformed PNG input must be refused"
+        );
+    }
+
+    #[test]
+    fn png_dimensions_from_base64_reads_ihdr_and_rejects_malformed_inputs() {
+        let valid_cases = [(1, 1), (336, 16), (840, 48), (288, 272)];
+        let actual_valid: Vec<_> = valid_cases
+            .iter()
+            .map(|&(w, h)| {
+                let encoded = base64_encode(&minimal_png_with_size(w, h));
+                ((w, h), png_dimensions_from_base64(&encoded))
+            })
+            .collect();
+        let expected_valid: Vec<_> = valid_cases
+            .iter()
+            .map(|&(w, h)| ((w, h), Some((w, h))))
+            .collect();
+        assert_eq!(
+            actual_valid, expected_valid,
+            "valid base64 PNGs must decode exact IHDR dimensions"
+        );
+
+        let mut non_ihdr = b"\x89PNG\r\n\x1a\n".to_vec();
+        non_ihdr.extend_from_slice(&build_chunk(b"IDAT", &[0, 0, 0, 1, 0, 0, 0, 1]));
+        let bad_ihdr_len = {
+            let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+            bytes.extend_from_slice(&12u32.to_be_bytes());
+            bytes.extend_from_slice(b"IHDR");
+            bytes.extend_from_slice(&10u32.to_be_bytes());
+            bytes.extend_from_slice(&20u32.to_be_bytes());
+            bytes
+        };
+        let invalid_cases = [
+            ("empty", String::new()),
+            ("short", "iVBORw0KGgo=".to_owned()),
+            (
+                "bad-base64-char",
+                format!("!{}", &base64_encode(&minimal_png_with_size(8, 16))[1..]),
+            ),
+            ("not-png", base64_encode(&[0u8; 32])),
+            ("non-ihdr", base64_encode(&non_ihdr)),
+            ("bad-ihdr-len", base64_encode(&bad_ihdr_len)),
+            ("zero-width", base64_encode(&minimal_png_with_size(0, 16))),
+            ("zero-height", base64_encode(&minimal_png_with_size(16, 0))),
+        ];
+        let actual_invalid: Vec<_> = invalid_cases
+            .iter()
+            .map(|(label, encoded)| (*label, png_dimensions_from_base64(encoded)))
+            .collect();
+        let expected_invalid: Vec<_> = invalid_cases
+            .iter()
+            .map(|(label, _)| (*label, None))
+            .collect();
+        assert_eq!(
+            actual_invalid, expected_invalid,
+            "malformed base64 PNG headers must return None"
         );
     }
 }
