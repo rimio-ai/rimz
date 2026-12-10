@@ -1673,3 +1673,94 @@ fn embedded_agent_body_accepts_own_workflow_bare_subagent_reference() {
         ]
     );
 }
+
+#[test]
+fn auto_approve_warnings_report_yolo_group_and_stall_kinds() {
+    let root = tempfile::tempdir().unwrap();
+    for dir in ["agents", "subagents", "teams"] {
+        std::fs::create_dir(root.path().join(dir)).unwrap();
+    }
+    // Harness base with mode: auto-approve should warn once, not twice across agents/subagents.
+    std::fs::write(
+        root.path().join("agents/pi.md"),
+        "---\ndescription: Pi base\nmode: auto-approve\n---\nBase.",
+    )
+    .unwrap();
+    for (name, kind, extra) in [
+        ("claude-aa", "claude", ""),
+        ("opencode-aa", "opencode", ""),
+        ("deepseek-aa", "deepseek", ""),
+        ("kiro-aa", "kiro", ""),
+        ("droid-aa", "droid", ""),
+        ("amp-aa", "amp", ""),
+        ("minimax-aa", "minimax", ""),
+        ("codex-aa", "codex", ""),
+        ("agy-aa", "antigravity", "isolation: sandbox\n"),
+        ("grok-aa", "grok", ""),
+    ] {
+        std::fs::write(
+            root.path().join(format!("agents/{name}.md")),
+            format!("---\ndescription: Worker\nharness: {kind}\nmode: auto-approve\n{extra}---\n"),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        root.path().join("subagents/hermes-sub.md"),
+        "---\ndescription: Sub\nharness: hermes\nmode: auto-approve\n---\n",
+    )
+    .unwrap();
+
+    let loaded = load(root.path(), SkillCheck::Skip, &Default::default());
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    let mut actual: Vec<_> = warnings(&loaded, Isolation::Host)
+        .into_iter()
+        .map(|warning| {
+            (
+                warning
+                    .path
+                    .strip_prefix(root.path())
+                    .unwrap()
+                    .display()
+                    .to_string(),
+                warning.message,
+            )
+        })
+        .collect();
+    actual.sort();
+
+    let stall = |kind: &str| {
+        format!(
+            "{kind} stays on auto under auto-approve; permission prompts can stall an unattended seat"
+        )
+    };
+    let mut expected = vec![
+        ("agents/agy-aa.md".to_owned(), stall("antigravity")),
+        ("agents/amp-aa.md".to_owned(), stall("amp")),
+        ("agents/codex-aa.md".to_owned(), stall("codex")),
+        (
+            "agents/deepseek-aa.md".to_owned(),
+            "auto-approve runs as yolo on deepseek".to_owned(),
+        ),
+        ("agents/droid-aa.md".to_owned(), stall("droid")),
+        ("agents/grok-aa.md".to_owned(), stall("grok")),
+        (
+            "agents/kiro-aa.md".to_owned(),
+            "auto-approve runs as yolo on kiro".to_owned(),
+        ),
+        ("agents/minimax-aa.md".to_owned(), stall("minimax")),
+        (
+            "agents/opencode-aa.md".to_owned(),
+            "auto-approve runs as yolo on opencode".to_owned(),
+        ),
+        (
+            "agents/pi.md".to_owned(),
+            "auto-approve runs as yolo on pi".to_owned(),
+        ),
+        (
+            "subagents/hermes-sub.md".to_owned(),
+            "auto-approve runs as yolo on hermes".to_owned(),
+        ),
+    ];
+    expected.sort();
+    assert_eq!(actual, expected);
+}

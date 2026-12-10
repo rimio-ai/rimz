@@ -702,9 +702,14 @@ fn summary(
                 .collect::<Vec<_>>()
                 .join(", ")
         };
+        let mode = if grants.mode == grants.recorded_mode {
+            grants.mode.to_string()
+        } else {
+            format!("{} (recorded {})", grants.mode, grants.recorded_mode)
+        };
         for (field, value) in [
             ("kind", grants.kind.to_string()),
-            ("mode", grants.mode.to_string()),
+            ("mode", mode),
             ("isolation", grants.isolation.to_string()),
             ("tools", tools),
             ("allowed-tools", allowed),

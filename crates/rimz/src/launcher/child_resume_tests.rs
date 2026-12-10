@@ -1860,3 +1860,125 @@ fn child_reopen_offers_account_move_hint_on_health_refusal_and_message_followup_
         "message follow-up must not offer --account, got: {followup_err}"
     );
 }
+
+#[test]
+fn prepare_child_resume_enforces_auto_approve_ceiling_across_kinds() {
+    use crate::agents::PermissionMode::{AutoApprove, Yolo};
+
+    // Pi parent recorded AutoApprove reopening a Claude child: AutoApprove allowed, Yolo refused.
+    let mut fixture = ReopenFixture::new(Some(AutoApprove), Some(crate::config::Isolation::Host));
+    let audit = fixture
+        .store
+        .runtime_projection(crate::RuntimeScope::Audit)
+        .unwrap();
+    let mut pi_parent = crate::address::launched_parent(&audit.agents, &fixture.child)
+        .unwrap()
+        .clone();
+    pi_parent.kind = crate::ids::AgentKind::new_unchecked("pi");
+    pi_parent.mode = Some(AutoApprove);
+
+    fixture.child.mode = Some(AutoApprove);
+    let ok_claude = prepare_child_resume(
+        &fixture.workspace,
+        &fixture.store,
+        &fixture.child,
+        &pi_parent,
+        Some(crate::config::Isolation::Host),
+        None,
+        None,
+        false,
+        std::sync::Arc::new(crate::config::MachineConfig::default()),
+        &fixture.ambient(),
+        &mut crate::launcher::Unattended,
+    )
+    .expect("Pi AutoApprove parent must allow Claude AutoApprove child");
+    assert_eq!(ok_claude.posture.launch.mode, Some(AutoApprove));
+    assert_eq!(
+        ok_claude.posture.launch.args,
+        crate::agents::find_definition("claude")
+            .unwrap()
+            .spec()
+            .launch
+            .permission_args(crate::agents::PermissionMode::Auto)
+    );
+
+    fixture.child.mode = Some(Yolo);
+    let err_claude_yolo = prepare_child_resume(
+        &fixture.workspace,
+        &fixture.store,
+        &fixture.child,
+        &pi_parent,
+        Some(crate::config::Isolation::Host),
+        None,
+        None,
+        false,
+        std::sync::Arc::new(crate::config::MachineConfig::default()),
+        &fixture.ambient(),
+        &mut crate::launcher::Unattended,
+    )
+    .err()
+    .expect("Pi AutoApprove parent must refuse Claude Yolo child")
+    .to_string();
+    assert!(
+        err_claude_yolo.contains("exceeds parent mode auto-approve"),
+        "expected parent ceiling refusal, got: {err_claude_yolo}"
+    );
+
+    // Claude parent recorded AutoApprove reopening a Kiro child: AutoApprove allowed with Yolo
+    // argv, Yolo refused.
+    let claude_parent = crate::address::launched_parent(&audit.agents, &fixture.child)
+        .unwrap()
+        .clone();
+    let mut kiro_child = fixture.child.clone();
+    kiro_child.kind = crate::ids::AgentKind::new_unchecked("kiro");
+    let mut kiro_run = fixture.run.clone();
+    kiro_run.run_id = crate::RunId::new();
+    kiro_run.kind = kiro_child.kind.clone();
+    crate::harness::run::create(fixture.store.paths(), &kiro_run).unwrap();
+    crate::agents::find_definition("kiro")
+        .unwrap()
+        .managed_integration()
+        .unwrap()
+        .install(&fixture.ambient(), Default::default())
+        .unwrap();
+
+    kiro_child.mode = Some(AutoApprove);
+    let ok_kiro = prepare_child_resume(
+        &fixture.workspace,
+        &fixture.store,
+        &kiro_child,
+        &claude_parent,
+        Some(crate::config::Isolation::Host),
+        None,
+        None,
+        false,
+        std::sync::Arc::new(crate::config::MachineConfig::default()),
+        &fixture.ambient(),
+        &mut crate::launcher::Unattended,
+    )
+    .expect("Claude AutoApprove parent must allow Kiro AutoApprove child");
+    assert_eq!(ok_kiro.posture.launch.mode, Some(AutoApprove));
+    assert_eq!(ok_kiro.posture.launch.args, ["--trust-all-tools"]);
+
+    kiro_child.mode = Some(Yolo);
+    let err_kiro_yolo = prepare_child_resume(
+        &fixture.workspace,
+        &fixture.store,
+        &kiro_child,
+        &claude_parent,
+        Some(crate::config::Isolation::Host),
+        None,
+        None,
+        false,
+        std::sync::Arc::new(crate::config::MachineConfig::default()),
+        &fixture.ambient(),
+        &mut crate::launcher::Unattended,
+    )
+    .err()
+    .expect("Claude AutoApprove parent must refuse Kiro Yolo child")
+    .to_string();
+    assert!(
+        err_kiro_yolo.contains("exceeds parent mode auto-approve"),
+        "expected parent ceiling refusal for kiro yolo, got: {err_kiro_yolo}"
+    );
+}

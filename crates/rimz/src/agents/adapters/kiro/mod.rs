@@ -124,6 +124,7 @@ static KIRO_DESCRIPTOR: AgentSpec = AgentSpec {
         fork: None,
         permission: super::LaunchPermissionArgs {
             yolo: &["--trust-all-tools"],
+            auto_approve: super::AutoApproveSupport::RunsAsYolo,
             ..super::LaunchPermissionArgs::EMPTY
         },
         max_turn_flag: None,

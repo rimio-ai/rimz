@@ -10,10 +10,14 @@ fn permission_settlement_defaults_and_maps_each_kind() {
     for (kind, default, mapped) in [
         ("claude", Some(Auto), [Plan, Ask, Auto, AutoApprove, Yolo]),
         ("codex", Some(Auto), [Plan, Ask, Auto, Auto, Yolo]),
-        ("opencode", Some(Auto), [Auto, Auto, Auto, Auto, Yolo]),
-        ("pi", Some(Yolo), [Yolo; 5]),
+        (
+            "opencode",
+            Some(Auto),
+            [Auto, Auto, Auto, AutoApprove, Yolo],
+        ),
+        ("pi", Some(Yolo), [Yolo, Yolo, Yolo, AutoApprove, Yolo]),
         ("amp", None, [Plan, Ask, Auto, Auto, Yolo]),
-        ("deepseek", None, [Plan, Ask, Ask, Ask, Yolo]),
+        ("deepseek", None, [Plan, Ask, Ask, AutoApprove, Yolo]),
     ] {
         let launch = crate::agents::spec_by_kind(kind).unwrap().launch;
         assert_eq!(
@@ -99,21 +103,41 @@ fn auto_approve_mode_spelling_rank_and_adapter_eligibility() {
             "{kind} must not be auto-approve eligible"
         );
     }
+    let yolo_group = [
+        "pi", "omp", "opencode", "deepseek", "copilot", "qwen", "qoder", "kimi", "hermes", "muse",
+        "kiro",
+    ];
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
     for adapter in BUILTINS {
+        let kind = adapter.spec().kind;
         let launch = adapter.spec().launch;
-        assert_eq!(
+        let in_group = yolo_group.contains(&kind);
+        let expected_transport = if in_group { Yolo } else { Auto };
+        actual.push((
+            kind,
+            launch.permission.auto_approve_eligible(),
             launch.permission_args(AutoApprove),
-            launch.permission_args(Auto),
-            "{}: auto-approve must render Auto argv",
-            adapter.spec().kind
-        );
-        assert_eq!(
             launch.permission_env(AutoApprove),
-            launch.permission_env(Auto),
-            "{}: auto-approve must render Auto env",
-            adapter.spec().kind
-        );
+        ));
+        expected.push((
+            kind,
+            kind == "claude",
+            launch.permission_args(expected_transport),
+            launch.permission_env(expected_transport),
+        ));
     }
+    assert_eq!(actual, expected);
+
+    // OpenCode's rendered `--auto` for AutoApprove is owned and does not read as a raw flag.
+    let opencode = crate::agents::spec_by_kind("opencode").unwrap().launch;
+    let mut opencode_args = opencode.permission_args(AutoApprove);
+    assert_eq!(opencode_args, ["--auto"]);
+    assert_eq!(
+        opencode.settle_permission_mode(&mut opencode_args, Some(AutoApprove), None),
+        Some(AutoApprove)
+    );
+    assert_eq!(opencode_args, ["--auto"]);
 }
 
 #[test]

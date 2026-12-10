@@ -331,7 +331,8 @@ pub(crate) struct LaunchOverrideArgs {
     /// Let the agent ask before tool use where supported.
     #[arg(long, conflicts_with_all = ["auto_approve", "yolo"])]
     pub(crate) ask: bool,
-    /// Run in auto-approve mode on eligible providers (falls back to Auto's resolution elsewhere).
+    /// Run in auto-approve mode (delayed press on Claude, yolo on yolo-group agents, auto
+    /// elsewhere).
     #[arg(long, conflicts_with = "yolo")]
     pub(crate) auto_approve: bool,
     /// Skip provider permission prompts where supported.
@@ -396,7 +397,8 @@ struct SessionResumeOverrides {
     /// Ask before tool use where supported (@handle only).
     #[arg(long, conflicts_with_all = ["auto_approve", "yolo"])]
     ask: bool,
-    /// Run in auto-approve mode on eligible providers (@handle only).
+    /// Run in auto-approve mode (delayed press on Claude, yolo on yolo-group agents; @handle
+    /// only).
     #[arg(long, conflicts_with = "yolo")]
     auto_approve: bool,
     /// Skip provider permission prompts where supported (@handle only).

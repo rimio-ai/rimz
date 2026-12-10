@@ -538,6 +538,7 @@ static OMP_DESCRIPTOR: AgentSpec = AgentSpec {
             auto: &["--approval-mode", "write"],
             yolo: &["--approval-mode", "yolo"],
             plan: &["--approval-mode", "always-ask"],
+            auto_approve: super::AutoApproveSupport::RunsAsYolo,
             ..LaunchPermissionArgs::EMPTY
         },
         presets: definition::PresetMatchers {

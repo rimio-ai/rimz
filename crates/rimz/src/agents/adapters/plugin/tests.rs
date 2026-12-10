@@ -870,3 +870,79 @@ fn soft_compact_skip_pins_full_minimal_end_only_and_context_capability_fixtures(
         ]
     );
 }
+
+#[test]
+fn plugin_auto_approve_joins_yolo_group_only_when_yolo_argv_is_declared() {
+    use crate::agents::PermissionMode::{Auto, AutoApprove};
+
+    let full = adapter();
+    let mut with_yolo_manifest = full.manifest.clone();
+    with_yolo_manifest.launch = Some(manifest::LaunchManifest {
+        bin: "mybot".into(),
+        args: Vec::new(),
+        permission_args: manifest::PermissionArgs {
+            ask: vec!["--ask".into()],
+            auto: vec!["--auto".into()],
+            yolo: vec!["--yolo".into()],
+            plan: Vec::new(),
+        },
+        model_flag: None,
+        effort_flag: None,
+        system_prompt_file_flag: None,
+        resume: None,
+        compact_command: None,
+    });
+    let with_yolo = build_adapter(with_yolo_manifest, full.plugin_dir.to_path_buf());
+
+    let mut without_yolo_manifest = full.manifest.clone();
+    without_yolo_manifest.launch = Some(manifest::LaunchManifest {
+        bin: "mybot".into(),
+        args: Vec::new(),
+        permission_args: manifest::PermissionArgs {
+            ask: vec!["--ask".into()],
+            auto: vec!["--auto".into()],
+            yolo: Vec::new(),
+            plan: Vec::new(),
+        },
+        model_flag: None,
+        effort_flag: None,
+        system_prompt_file_flag: None,
+        resume: None,
+        compact_command: None,
+    });
+    let without_yolo = build_adapter(without_yolo_manifest, full.plugin_dir.to_path_buf());
+
+    let actual = [
+        (
+            "with_yolo",
+            with_yolo.spec().launch.permission.auto_approve_eligible(),
+            with_yolo
+                .spec()
+                .launch
+                .permission
+                .resolve_mode(Some(AutoApprove)),
+            with_yolo.spec().launch.permission_args(AutoApprove),
+        ),
+        (
+            "without_yolo",
+            without_yolo
+                .spec()
+                .launch
+                .permission
+                .auto_approve_eligible(),
+            without_yolo
+                .spec()
+                .launch
+                .permission
+                .resolve_mode(Some(AutoApprove)),
+            without_yolo.spec().launch.permission_args(AutoApprove),
+        ),
+    ];
+    assert_eq!(
+        actual,
+        [
+            ("with_yolo", false, Some(AutoApprove), vec!["--yolo".into()]),
+            ("without_yolo", false, Some(Auto), vec!["--auto".into()]),
+        ]
+    );
+}

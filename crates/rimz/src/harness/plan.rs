@@ -1529,7 +1529,9 @@ pub fn plan_supervised_launch(
         clamped = capped.clamped;
     }
     let yolo_sandbox = request.subagent
-        && cell.launch.mode == Some(PermissionMode::Yolo)
+        && cell.launch.mode.is_some_and(|mode| {
+            LaunchPermissionArgs::of_kind(&cell.kind).transport_mode(mode) == PermissionMode::Yolo
+        })
         && crate::config::Isolation::resolve(
             cell.launch.isolation,
             cell.isolation_default,
@@ -1600,6 +1602,10 @@ pub enum LaunchFinalizeWarning {
         requested: PermissionMode,
         effective: PermissionMode,
     },
+    AutoApproveRunsAsYolo {
+        profile: String,
+        agent: &'static str,
+    },
 }
 
 impl LaunchFinalizeWarning {
@@ -1615,9 +1621,9 @@ impl LaunchFinalizeWarning {
             .collect()
     }
 
-    /// Settle `cell`'s permission mode through `adapter`, update
-    /// `cell.launch.mode`, and return [`Self::PermissionModeRemapped`] when
-    /// `explicit.or(default)` settles to a different mode.
+    /// Settle `cell`'s permission mode through `adapter`, update `cell.launch.mode`, and return
+    /// [`Self::PermissionModeRemapped`] when `explicit.or(default)` settles to a different mode,
+    /// or [`Self::AutoApproveRunsAsYolo`] when `auto-approve` runs on a Yolo-group kind.
     pub(crate) fn settle_permission_mode(
         cell: &mut AgentCell,
         adapter: &crate::agents::AgentDefinition,
@@ -1658,14 +1664,28 @@ fn settle_permission_mode_with_label(
     let (Some(requested), Some(effective)) = (requested, settled) else {
         return None;
     };
-    (effective != requested).then(|| LaunchFinalizeWarning::PermissionModeRemapped {
-        profile: profile
+    let label = || {
+        profile
             .map(str::to_owned)
-            .unwrap_or_else(|| cell_label(cell, None)),
-        agent: adapter.spec().kind,
-        requested,
-        effective,
-    })
+            .unwrap_or_else(|| cell_label(cell, None))
+    };
+    if effective != requested {
+        Some(LaunchFinalizeWarning::PermissionModeRemapped {
+            profile: label(),
+            agent: adapter.spec().kind,
+            requested,
+            effective,
+        })
+    } else if effective == PermissionMode::AutoApprove
+        && adapter.spec().launch.permission.transport_mode(effective) == PermissionMode::Yolo
+    {
+        Some(LaunchFinalizeWarning::AutoApproveRunsAsYolo {
+            profile: label(),
+            agent: adapter.spec().kind,
+        })
+    } else {
+        None
+    }
 }
 
 impl fmt::Display for LaunchFinalizeWarning {
@@ -1824,19 +1844,19 @@ impl fmt::Display for LaunchFinalizeWarning {
                     formatter,
                     "warning: `{profile}`: {agent} has no automatic-approval mode under RimZ; launching in {effective} mode"
                 ),
-                PermissionMode::AutoApprove if matches!(effective, PermissionMode::Yolo) => write!(
-                    formatter,
-                    "warning: `{profile}`: {agent} has no permission prompts to review or auto-approve; launching in {effective} mode"
-                ),
                 PermissionMode::AutoApprove => write!(
                     formatter,
-                    "warning: `{profile}`: {agent} does not support auto-approve (requires an automatic-approval mode and a declared once-allow permission action) and stays manual; launching in {effective} mode"
+                    "warning: `{profile}`: {agent} does not support auto-approve (no delayed press and no yolo transport) and stays manual; launching in {effective} mode"
                 ),
                 _ => write!(
                     formatter,
                     "warning: `{profile}`: {agent} has no {requested} permission mode under RimZ; launching in {effective} mode"
                 ),
             },
+            Self::AutoApproveRunsAsYolo { profile, agent } => write!(
+                formatter,
+                "warning: `{profile}`: auto-approve runs as yolo on {agent}"
+            ),
         }
     }
 }

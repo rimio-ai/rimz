@@ -195,7 +195,8 @@ struct ResumeArgs {
     /// Save permission mode that asks before tool use where supported.
     #[arg(long, conflicts_with_all = ["auto_approve", "yolo"])]
     ask: bool,
-    /// Save permission mode that runs in auto-approve mode on eligible providers.
+    /// Save permission mode that runs in auto-approve mode (delayed press on Claude, yolo on
+    /// yolo-group agents).
     #[arg(long, conflicts_with = "yolo")]
     auto_approve: bool,
     /// Save permission mode that skips provider permission prompts where supported.

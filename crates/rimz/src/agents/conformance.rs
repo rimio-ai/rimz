@@ -2734,51 +2734,117 @@ fn permission_mode_table_matches_the_declared_arguments() {
 #[test]
 fn auto_approve_eligibility_requires_once_allow_and_auto_argv() {
     use super::PermissionDecision;
+    use super::definition::AutoApproveSupport;
 
     let mut eligible_kinds = Vec::new();
+    let mut yolo_group_kinds = Vec::new();
+    let mut unsupported_kinds = Vec::new();
     for adapter in BUILTINS {
         let kind = adapter.spec().kind;
         let launch = adapter.spec().launch;
-        if launch.permission.auto_approve_eligible() {
-            eligible_kinds.push(kind);
-            let offer = adapter.answer_actions().permission.unwrap_or_else(|| {
-                panic!("{kind}: auto-approve eligibility requires a declared permission action")
-            });
-            assert_eq!(
-                offer.decision,
-                PermissionDecision::Allow,
-                "{kind}: auto-approve requires a once-allow permission action"
-            );
-            assert!(
-                !launch.permission.auto.is_empty(),
-                "{kind}: auto-approve requires non-empty Auto argv"
-            );
-            assert_eq!(
-                launch.permission.resolve_mode(Some(PermissionMode::Auto)),
-                Some(PermissionMode::Auto),
-                "{kind}: auto-approve requires Auto to resolve to Auto"
-            );
-            assert_eq!(
-                launch
-                    .permission
-                    .resolve_mode(Some(PermissionMode::AutoApprove)),
-                Some(PermissionMode::AutoApprove),
-                "{kind}: eligible adapter must resolve AutoApprove to AutoApprove"
-            );
-        } else {
-            assert_eq!(
-                launch
-                    .permission
-                    .resolve_mode(Some(PermissionMode::AutoApprove)),
-                launch.permission.resolve_mode(Some(PermissionMode::Auto)),
-                "{kind}: ineligible adapter must map AutoApprove like Auto"
-            );
+        match launch.permission.auto_approve {
+            AutoApproveSupport::DelayedPress => {
+                eligible_kinds.push(kind);
+                assert!(launch.permission.auto_approve_eligible(), "{kind}");
+                let offer = adapter.answer_actions().permission.unwrap_or_else(|| {
+                    panic!("{kind}: auto-approve eligibility requires a declared permission action")
+                });
+                assert_eq!(
+                    offer.decision,
+                    PermissionDecision::Allow,
+                    "{kind}: auto-approve requires a once-allow permission action"
+                );
+                assert!(
+                    !launch.permission.auto.is_empty(),
+                    "{kind}: auto-approve requires non-empty Auto argv"
+                );
+                assert_eq!(
+                    launch.permission.resolve_mode(Some(PermissionMode::Auto)),
+                    Some(PermissionMode::Auto),
+                    "{kind}: auto-approve requires Auto to resolve to Auto"
+                );
+                assert_eq!(
+                    launch
+                        .permission
+                        .resolve_mode(Some(PermissionMode::AutoApprove)),
+                    Some(PermissionMode::AutoApprove),
+                    "{kind}: eligible adapter must resolve AutoApprove to AutoApprove"
+                );
+                assert_eq!(
+                    launch
+                        .permission
+                        .transport_mode(PermissionMode::AutoApprove),
+                    PermissionMode::AutoApprove,
+                    "{kind}: delayed-press adapter must keep Auto transport"
+                );
+            }
+            AutoApproveSupport::RunsAsYolo => {
+                yolo_group_kinds.push(kind);
+                assert!(!launch.permission.auto_approve_eligible(), "{kind}");
+                assert_eq!(
+                    launch
+                        .permission
+                        .resolve_mode(Some(PermissionMode::AutoApprove)),
+                    Some(PermissionMode::AutoApprove),
+                    "{kind}: yolo-group adapter must record AutoApprove"
+                );
+                assert_eq!(
+                    launch
+                        .permission
+                        .transport_mode(PermissionMode::AutoApprove),
+                    PermissionMode::Yolo,
+                    "{kind}: yolo-group adapter must use Yolo transport"
+                );
+                assert_eq!(
+                    launch.permission_args(PermissionMode::AutoApprove),
+                    launch.permission_args(PermissionMode::Yolo),
+                    "{kind}: yolo-group AutoApprove argv must equal Yolo argv"
+                );
+                assert_eq!(
+                    launch.permission_env(PermissionMode::AutoApprove),
+                    launch.permission_env(PermissionMode::Yolo),
+                    "{kind}: yolo-group AutoApprove env must equal Yolo env"
+                );
+            }
+            AutoApproveSupport::Unsupported => {
+                unsupported_kinds.push(kind);
+                assert!(!launch.permission.auto_approve_eligible(), "{kind}");
+                assert_eq!(
+                    launch
+                        .permission
+                        .resolve_mode(Some(PermissionMode::AutoApprove)),
+                    launch.permission.resolve_mode(Some(PermissionMode::Auto)),
+                    "{kind}: unsupported adapter must map AutoApprove like Auto"
+                );
+                assert_eq!(
+                    launch
+                        .permission
+                        .transport_mode(PermissionMode::AutoApprove),
+                    PermissionMode::AutoApprove,
+                    "{kind}: unsupported adapter must not use Yolo transport"
+                );
+            }
         }
     }
+    yolo_group_kinds.sort_unstable();
+    unsupported_kinds.sort_unstable();
     assert_eq!(
         eligible_kinds,
         vec!["claude"],
-        "only Claude qualifies for auto-approve today"
+        "only Claude qualifies for delayed auto-approve presses today"
+    );
+    assert_eq!(
+        yolo_group_kinds,
+        vec![
+            "copilot", "deepseek", "hermes", "kimi", "kiro", "muse", "omp", "opencode", "pi",
+            "qoder", "qwen",
+        ],
+        "yolo-group built-ins run auto-approve with Yolo transport"
+    );
+    assert_eq!(
+        unsupported_kinds,
+        vec!["amp", "antigravity", "codex", "droid", "grok", "minimax"],
+        "non-group ineligible built-ins map auto-approve like Auto"
     );
 }
 

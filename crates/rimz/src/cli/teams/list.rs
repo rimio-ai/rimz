@@ -501,9 +501,12 @@ fn role_report(role: String, cell: &AgentCell) -> RoleReport {
         model: cell.launch.model.clone(),
         effort: cell.launch.effort.clone(),
         fast: cell.launch.fast == Some(true),
-        mode: LaunchPermissionArgs::of_kind(&cell.kind)
-            .resolve_mode(cell.launch.mode)
-            .map(|mode| mode.to_string()),
+        mode: {
+            let permission = LaunchPermissionArgs::of_kind(&cell.kind);
+            permission
+                .resolve_mode(cell.launch.mode)
+                .map(|mode| permission.transport_mode(mode).to_string())
+        },
         system_prompt_file: cell
             .system_prompt_file
             .as_ref()
@@ -543,8 +546,10 @@ fn unresolved_roles(team: &Team, profiles: &ProfilesConfig) -> Vec<RoleReport> {
                 mode: resolved
                     .as_ref()
                     .and_then(|profile| {
-                        LaunchPermissionArgs::of_kind(&profile.kind)
+                        let permission = LaunchPermissionArgs::of_kind(&profile.kind);
+                        permission
                             .resolve_mode(profile.launch.mode)
+                            .map(|mode| permission.transport_mode(mode))
                     })
                     .or(binding.mode)
                     .map(|mode| mode.to_string()),

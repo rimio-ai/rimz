@@ -403,7 +403,7 @@ impl LaunchSpec {
 
     /// Render extra launch argv for one supervised permission posture.
     pub fn permission_args(self, mode: PermissionMode) -> Vec<String> {
-        let args = match mode {
+        let args = match self.permission.transport_mode(mode) {
             PermissionMode::Ask => self.permission.ask,
             PermissionMode::Auto | PermissionMode::AutoApprove => self.permission.auto,
             PermissionMode::Yolo => self.permission.yolo,
@@ -419,7 +419,8 @@ impl LaunchSpec {
         mode: PermissionMode,
     ) -> Option<(&'static str, &'static str)> {
         let env = self.permission.env?;
-        env.value(mode).map(|value| (env.key, value))
+        env.value(self.permission.transport_mode(mode))
+            .map(|value| (env.key, value))
     }
 
     /// Optional adapter-declared reason why a typed preset field cannot be set per launch.
@@ -980,6 +981,17 @@ impl PermissionEnv {
     }
 }
 
+/// How an adapter honors `PermissionMode::AutoApprove`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AutoApproveSupport {
+    /// Remaps `AutoApprove` like `Auto` (`mapped_modes[2]`); permission prompts stay manual.
+    Unsupported,
+    /// Records `AutoApprove`, launches with `Auto` transport, and qualifies for delayed once-allow.
+    DelayedPress,
+    /// Records `AutoApprove` while launching with the kind's `Yolo` transport (no delayed press).
+    RunsAsYolo,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct LaunchPermissionArgs {
     pub ask: &'static [&'static str],
@@ -989,7 +1001,7 @@ pub struct LaunchPermissionArgs {
     pub(super) env: Option<PermissionEnv>,
     pub(super) default: Option<PermissionMode>,
     pub(super) mapped_modes: [PermissionMode; 4],
-    pub(super) auto_approve_eligible: bool,
+    pub(super) auto_approve: AutoApproveSupport,
     pub(super) flags: &'static [&'static str],
     pub(super) config_keys: &'static [&'static str],
 }
@@ -1008,14 +1020,25 @@ impl LaunchPermissionArgs {
             PermissionMode::Auto,
             PermissionMode::Yolo,
         ],
-        auto_approve_eligible: false,
+        auto_approve: AutoApproveSupport::Unsupported,
         flags: &[],
         config_keys: &[],
     };
 
-    /// Whether this adapter qualifies for `auto-approve` mode.
+    /// Whether this adapter qualifies for delayed once-allow `auto-approve` presses.
     pub const fn auto_approve_eligible(self) -> bool {
-        self.auto_approve_eligible
+        matches!(self.auto_approve, AutoApproveSupport::DelayedPress)
+    }
+
+    /// The mode whose launch transport (argv or env) carries `mode` for this kind.
+    ///
+    /// Yolo-group kinds keep `AutoApprove` as their recorded mode while launching with their
+    /// `Yolo` transport; every other mode uses its own transport.
+    pub const fn transport_mode(self, mode: PermissionMode) -> PermissionMode {
+        match (mode, self.auto_approve) {
+            (PermissionMode::AutoApprove, AutoApproveSupport::RunsAsYolo) => PermissionMode::Yolo,
+            _ => mode,
+        }
     }
 
     /// The kind's permission table, or identity mapping without a default for an unknown kind.
@@ -1029,7 +1052,9 @@ impl LaunchPermissionArgs {
             PermissionMode::Plan => self.mapped_modes[0],
             PermissionMode::Ask => self.mapped_modes[1],
             PermissionMode::Auto => self.mapped_modes[2],
-            PermissionMode::AutoApprove if self.auto_approve_eligible => {
+            PermissionMode::AutoApprove
+                if !matches!(self.auto_approve, AutoApproveSupport::Unsupported) =>
+            {
                 PermissionMode::AutoApprove
             }
             PermissionMode::AutoApprove => self.mapped_modes[2],

@@ -216,6 +216,7 @@ static HERMES_SPEC: AgentSpec = AgentSpec {
         }),
         permission: LaunchPermissionArgs {
             yolo: &["--yolo"],
+            auto_approve: super::AutoApproveSupport::RunsAsYolo,
             ..LaunchPermissionArgs::EMPTY
         },
         presets: PresetMatchers {

@@ -165,6 +165,7 @@ static OPENCODE_DESCRIPTOR: AgentSpec = AgentSpec {
                 crate::agents::PermissionMode::Auto,
                 crate::agents::PermissionMode::Yolo,
             ],
+            auto_approve: super::AutoApproveSupport::RunsAsYolo,
             // v2.0.27 `PermissionParams`: the hidden spellings act as `--auto`.
             flags: &["--auto", "--yolo", "--dangerously-skip-permissions"],
             ..super::LaunchPermissionArgs::EMPTY
