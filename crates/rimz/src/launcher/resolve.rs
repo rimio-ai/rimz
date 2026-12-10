@@ -498,7 +498,7 @@ fn finalize_resolved_layout(
             cell.launch.login = Some(login.clone());
         }
         if let Some(amendment) = matched_amendments.get(agent_index).copied().flatten() {
-            cell.launch.login = Some(amendment.answered.clone());
+            start_gate::apply_amendment(cell, amendment);
         }
         agent_index += 1;
     }

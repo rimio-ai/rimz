@@ -1252,6 +1252,7 @@ fn check_amendment_moves_one_group_of_two_kind_team_and_typed_account_still_refu
         "refused multi-provider --account must fail before running [throttle] check"
     );
 
+    let mut team_interaction = RecordingInteraction::default();
     let Preparation::Prepared(prepared) = prepare_layout(
         room.layout_request(
             machine.clone(),
@@ -1260,7 +1261,7 @@ fn check_amendment_moves_one_group_of_two_kind_team_and_typed_account_still_refu
                 ..Default::default()
             },
         ),
-        &mut RecordingInteraction::default(),
+        &mut team_interaction,
     )
     .unwrap() else {
         panic!("expected prepared team layout");
@@ -1280,14 +1281,32 @@ fn check_amendment_moves_one_group_of_two_kind_team_and_typed_account_still_refu
         Some("work")
     );
     assert_eq!(
+        cells[0].launch.account_amendment,
+        Some(crate::agents::AccountAmendmentStamp {
+            from: Some(LoginName::default()),
+        })
+    );
+    assert_eq!(
         cells[1].kind.as_str(),
         "antigravity",
         "unamended codex group must route with normal availability fallback to antigravity"
     );
     assert_eq!(cells[1].launch.login, None);
+    assert_eq!(cells[1].launch.account_amendment, None);
     assert_eq!(
         layout.preflighted_logins,
         vec!["work".parse::<LoginName>().unwrap(), LoginName::default()]
+    );
+    let amendment_notices: Vec<_> = team_interaction
+        .notices
+        .iter()
+        .filter(|line| line.contains("start check moved"))
+        .collect();
+    assert_eq!(
+        amendment_notices,
+        vec![&"rimz: start check moved claude account default → work".to_owned()],
+        "all notices: {:?}",
+        team_interaction.notices
     );
 }
 
@@ -1574,11 +1593,12 @@ fn subagent_parent_account_amended_to_default_and_workflow_team_step_amended() {
         LaunchParams::default(),
     );
     let sub_req = SupervisedRunRequest::subagent("claude".into(), "subtask".into());
+    let mut sub_interaction = RecordingInteraction::default();
     let Preparation::Prepared(prepared_sub) = prepare_supervised(
         &sub_req,
         room.supervised_context(machine.clone()),
         None,
-        &mut RecordingInteraction::default(),
+        &mut sub_interaction,
     )
     .unwrap() else {
         panic!("expected prepared subagent launch");
@@ -1587,17 +1607,27 @@ fn subagent_parent_account_amended_to_default_and_workflow_team_step_amended() {
         panic!("expected ready subagent launch");
     };
     assert_eq!(fresh_sub.logins, vec![LoginName::default()]);
+    let sub_cell = fresh_sub.layout.agent_cells().next().unwrap();
     assert_eq!(
-        fresh_sub
-            .layout
-            .agent_cells()
-            .next()
-            .unwrap()
-            .launch
-            .login
-            .as_ref()
-            .map(LoginName::as_str),
+        sub_cell.launch.login.as_ref().map(LoginName::as_str),
         Some("default")
+    );
+    assert_eq!(
+        sub_cell.launch.account_amendment,
+        Some(crate::agents::AccountAmendmentStamp {
+            from: Some("personal".parse().unwrap()),
+        })
+    );
+    let sub_amendment_notices: Vec<_> = sub_interaction
+        .notices
+        .iter()
+        .filter(|line| line.contains("start check moved"))
+        .collect();
+    assert_eq!(
+        sub_amendment_notices,
+        vec![&"rimz: start check moved claude account personal → default".to_owned()],
+        "all notices: {:?}",
+        sub_interaction.notices
     );
     drop(fresh_sub);
     drop(prepared_sub.leader_run);
@@ -1647,8 +1677,9 @@ fn subagent_parent_account_amended_to_default_and_workflow_team_step_amended() {
             None,
         )
         .unwrap();
+    let mut wf_interaction = RecordingInteraction::default();
     let Preparation::Prepared(prepared_team) =
-        prepare_layout(open_req, &mut RecordingInteraction::default()).unwrap()
+        prepare_layout(open_req, &mut wf_interaction).unwrap()
     else {
         panic!("expected prepared workflow team step");
     };
@@ -1670,7 +1701,25 @@ fn subagent_parent_account_amended_to_default_and_workflow_team_step_amended() {
         cells[0].launch.login.as_ref().map(LoginName::as_str),
         Some("work")
     );
+    assert_eq!(
+        cells[0].launch.account_amendment,
+        Some(crate::agents::AccountAmendmentStamp {
+            from: Some(LoginName::default()),
+        })
+    );
     assert_eq!(cells[1].kind.as_str(), "antigravity");
+    assert_eq!(cells[1].launch.account_amendment, None);
+    let wf_amendment_notices: Vec<_> = wf_interaction
+        .notices
+        .iter()
+        .filter(|line| line.contains("start check moved"))
+        .collect();
+    assert_eq!(
+        wf_amendment_notices,
+        vec![&"rimz: start check moved claude account default → work".to_owned()],
+        "all notices: {:?}",
+        wf_interaction.notices
+    );
     assert_eq!(
         wf_team.preflighted_logins,
         vec!["work".parse::<LoginName>().unwrap(), LoginName::default()]
@@ -1680,6 +1729,452 @@ fn subagent_parent_account_amended_to_default_and_workflow_team_step_amended() {
     drop(prepared_team.leader_run);
     drop(wf_room);
     assert!(queue_tickets().is_empty());
+}
+
+fn open_prepared_layout_for_test(
+    room: &TestRoom,
+    prepared: Preparation,
+    backend: &dyn crate::mux::MuxBackend,
+) -> Result<crate::launcher::LaunchOutcome> {
+    let Preparation::Prepared(prepared) = prepared else {
+        panic!("expected Preparation::Prepared");
+    };
+    let PreparedState::Layout(layout) = prepared.state else {
+        panic!("expected PreparedState::Layout");
+    };
+    let room_ctx = Arc::new(
+        crate::room::RoomContext::from_resolved(
+            &room.workspace,
+            layout.request.context.machine.clone(),
+            crate::ids::MuxName::Tmux,
+            crate::room::RoomSizing::OrdinaryTab,
+        )
+        .unwrap(),
+    );
+    let launch = crate::worktree::resolve_launch_checkout(
+        &room.workspace,
+        &layout.request.context.machine.agents.worktree,
+        None,
+        None,
+        crate::worktree::LaunchBase::Configured,
+    )
+    .unwrap();
+    let fresh = crate::launcher::execute::FreshLaunch {
+        context: layout.request.context,
+        layout: layout.layout,
+        launch,
+        checkout: None,
+        name: layout.request.launch.name,
+        generated_name: None,
+        team: None,
+        lane: crate::ids::Lane::own(
+            crate::ids::LaneHome::Trunk,
+            room.repo.to_string_lossy().into_owned(),
+        ),
+        logins: layout.preflighted_logins,
+        managed_launches: Vec::new(),
+        ancestry: layout.ancestry,
+        focus: layout.focus,
+        prompt: layout.request.launch.prompt,
+        prompt_index: layout.prompt_agent_index,
+        leader_index: layout.receipt_leader_index,
+        placement: crate::launcher::Placement::NewTab,
+        pick_session: false,
+        reminder_section: None,
+        loop_task: layout.request.launch.loop_task,
+        loop_booked_by: layout.request.launch.loop_booked_by,
+        loop_on: layout.request.launch.loop_on,
+        loop_fire: layout.request.launch.loop_fire,
+        description: None,
+        report: None,
+        report_to: layout.request.launch.report_to,
+        cleanup_worktree: false,
+        force_new_tab: false,
+        agent_shell_persistence: crate::harness::launch::AgentShellPersistence::Room,
+        room: Some(room_ctx),
+        recovery: crate::room::AttendedRecovery::RequireExplicitReset,
+        entry: RoomEntry::Live,
+        soft_name: false,
+        throttle_turn: layout.throttle_turn,
+        fallback_assist: None,
+        call: None,
+        history: layout.history,
+    };
+    crate::launcher::execute::open_fresh_for_test(
+        fresh,
+        prepared.leader_run,
+        &mut RecordingInteraction::default(),
+        backend,
+    )
+}
+
+#[test]
+fn account_amendment_stamps_launch_record_writes_assist_once_and_notifies() {
+    let name = concat!(
+        module_path!(),
+        "::account_amendment_stamps_launch_record_writes_assist_once_and_notifies"
+    );
+    if !run_isolated(name, "RIMZ_TEST_START_GATE_ACCOUNTABILITY", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    let work_home = room._dir.path().join("claude-work");
+    let personal_home = room._dir.path().join("claude-personal");
+    std::fs::create_dir_all(&work_home).unwrap();
+    std::fs::create_dir_all(&personal_home).unwrap();
+    let mode_file = room._dir.path().join("hook-mode");
+    let hook = room.write_script(
+        "amend-mode.sh",
+        &format!(
+            "mode=$(cat {0} 2>/dev/null || true)\n\
+             case \"$mode\" in\n\
+               to-work) echo account=work ;;\n\
+               to-default) echo account=default ;;\n\
+               noop) ;;\n\
+             esac",
+            mode_file.display()
+        ),
+    );
+    let machine = room.write_config(&format!(
+        "[throttle]\ncheck = {:?}\n\n\
+         [accounts.claude.work]\nhome = {:?}\n\n\
+         [accounts.claude.personal]\nhome = {:?}\n",
+        hook.display().to_string(),
+        work_home.display().to_string(),
+        personal_home.display().to_string()
+    ));
+    room.setup_provider("claude", "default", &machine);
+    room.setup_provider("claude", "work", &machine);
+    room.setup_provider("claude", "personal", &machine);
+    let backend = crate::launcher::test_backend::Backend::default();
+    let logs = crate::disk::paths::logs_dir();
+    let read_amendment_assists = || {
+        crate::harness::assist_log::recent(&logs, None)
+            .into_iter()
+            .filter_map(|record| match record.assist {
+                crate::harness::assist_log::Assist::AccountAmendment {
+                    kind,
+                    agent_id,
+                    label,
+                    profile,
+                    from,
+                    to,
+                } => Some((kind, agent_id, label, profile, from, to)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let read_launch_events = || -> Vec<serde_json::Value> {
+        room.store
+            .read_events()
+            .unwrap()
+            .into_iter()
+            .filter_map(|event| match event.kind() {
+                crate::store::event::EventKind::AgentLaunch(payload) => {
+                    Some(serde_json::to_value(payload).unwrap())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    std::fs::write(&mode_file, "to-work").unwrap();
+    let mut layout_interaction = RecordingInteraction::default();
+    let prepared = prepare_layout(
+        room.layout_request(
+            machine.clone(),
+            LayoutLaunch {
+                spec: Some("claude".into()),
+                ..Default::default()
+            },
+        ),
+        &mut layout_interaction,
+    )
+    .unwrap();
+    assert_eq!(
+        layout_interaction
+            .notices
+            .iter()
+            .filter(|line| line.contains("start check moved"))
+            .collect::<Vec<_>>(),
+        vec![&"rimz: start check moved claude account default → work".to_owned()]
+    );
+    assert!(
+        read_amendment_assists().is_empty(),
+        "no assist may be written before placement succeeds"
+    );
+    let crate::launcher::LaunchOutcome::Opened(opened_layout) =
+        open_prepared_layout_for_test(&room, prepared, &backend).unwrap()
+    else {
+        panic!("expected opened layout launch");
+    };
+    assert_eq!(
+        opened_layout.identities[0].launch.account_amendment,
+        Some(crate::agents::AccountAmendmentStamp {
+            from: Some(LoginName::default()),
+        })
+    );
+    assert_eq!(
+        read_launch_events().last().unwrap()["account_amendment"],
+        serde_json::json!({"from": "default"})
+    );
+    let assists = read_amendment_assists();
+    assert_eq!(assists.len(), 1, "{assists:?}");
+    assert_eq!(assists[0].0.as_str(), "claude");
+    assert_eq!(assists[0].1, opened_layout.identities[0].agent_id);
+    assert_eq!(
+        assists[0].2.as_deref(),
+        Some(opened_layout.identities[0].name.as_str())
+    );
+    assert_eq!(assists[0].3, None);
+    assert_eq!(assists[0].4, Some(LoginName::default()));
+    assert_eq!(assists[0].5.as_str(), "work");
+
+    std::fs::write(&mode_file, "noop").unwrap();
+    let mut plain_interaction = RecordingInteraction::default();
+    let prepared_plain = prepare_layout(
+        room.layout_request(
+            machine.clone(),
+            LayoutLaunch {
+                spec: Some("claude".into()),
+                ..Default::default()
+            },
+        ),
+        &mut plain_interaction,
+    )
+    .unwrap();
+    assert!(
+        !plain_interaction
+            .notices
+            .iter()
+            .any(|line| line.contains("start check moved")),
+        "unamended launch must emit no amendment notice: {:?}",
+        plain_interaction.notices
+    );
+    let crate::launcher::LaunchOutcome::Opened(opened_plain) =
+        open_prepared_layout_for_test(&room, prepared_plain, &backend).unwrap()
+    else {
+        panic!("expected opened unamended layout");
+    };
+    assert_eq!(opened_plain.identities[0].launch.account_amendment, None);
+    assert!(
+        read_launch_events()
+            .last()
+            .unwrap()
+            .get("account_amendment")
+            .is_none()
+    );
+    assert_eq!(read_amendment_assists().len(), 1);
+
+    std::fs::write(&mode_file, "to-default").unwrap();
+    let mut sup_req = SupervisedRunRequest::new(
+        "claude".into(),
+        "run task".into(),
+        None,
+        crate::agents::ManagedLaunchState::PendingResolution,
+    );
+    sup_req.login = LaunchLogin::Pinned("personal".parse().unwrap());
+    let mut sup_interaction = RecordingInteraction::default();
+    let Preparation::Prepared(prepared_sup) = prepare_supervised(
+        &sup_req,
+        room.supervised_context(machine.clone()),
+        None,
+        &mut sup_interaction,
+    )
+    .unwrap() else {
+        panic!("expected prepared supervised launch");
+    };
+    assert_eq!(
+        sup_interaction
+            .notices
+            .iter()
+            .filter(|line| line.contains("start check moved"))
+            .collect::<Vec<_>>(),
+        vec![&"rimz: start check moved claude account personal → default".to_owned()]
+    );
+    let PreparedState::Ready(mut fresh_sup) = prepared_sup.state else {
+        panic!("expected ready supervised launch");
+    };
+    let room_ctx = Arc::new(
+        crate::room::RoomContext::from_resolved(
+            &room.workspace,
+            machine.clone(),
+            crate::ids::MuxName::Tmux,
+            crate::room::RoomSizing::OrdinaryTab,
+        )
+        .unwrap(),
+    );
+    fresh_sup.room = Some(room_ctx.clone());
+    let crate::launcher::LaunchOutcome::Opened(opened_sup) =
+        crate::launcher::execute::open_fresh_for_test(
+            *fresh_sup,
+            prepared_sup.leader_run,
+            &mut RecordingInteraction::default(),
+            &backend,
+        )
+        .unwrap()
+    else {
+        panic!("expected opened supervised launch");
+    };
+    assert_eq!(
+        opened_sup.identities[0].launch.account_amendment,
+        Some(crate::agents::AccountAmendmentStamp {
+            from: Some("personal".parse().unwrap()),
+        })
+    );
+    assert_eq!(opened_sup.identities[0].launch.login, None);
+    assert_eq!(
+        read_launch_events().last().unwrap()["account_amendment"],
+        serde_json::json!({"from": "personal"})
+    );
+    let assists = read_amendment_assists();
+    assert_eq!(assists.len(), 2, "{assists:?}");
+    assert_eq!(assists[1].1, opened_sup.identities[0].agent_id);
+    assert_eq!(
+        assists[1].4.as_ref().map(LoginName::as_str),
+        Some("personal")
+    );
+    assert_eq!(assists[1].5.as_str(), "default");
+
+    let run = opened_sup.run.expect("opened supervised run");
+    let run_id = run.record.run_id.clone();
+    let retry = run.retry("retry task".into(), run_id);
+    let PreparedState::Ready(retry_fresh) = retry.state else {
+        panic!("retry must stay ready");
+    };
+    let crate::launcher::LaunchOutcome::Opened(_) = crate::launcher::execute::open_fresh_for_test(
+        *retry_fresh,
+        retry.leader_run,
+        &mut RecordingInteraction::default(),
+        &backend,
+    )
+    .unwrap() else {
+        panic!("expected opened retry");
+    };
+    assert_eq!(
+        read_amendment_assists().len(),
+        2,
+        "verify retry must not write a duplicate account_amendment assist"
+    );
+
+    std::fs::write(&mode_file, "to-work").unwrap();
+    let prepared_fail = prepare_layout(
+        room.layout_request(
+            machine.clone(),
+            LayoutLaunch {
+                spec: Some("claude".into()),
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+    )
+    .unwrap();
+    let failing_backend = crate::launcher::test_backend::Backend::default();
+    *failing_backend.tab_error.lock().unwrap() = Some(crate::mux::MuxErr::Command {
+        program: "fake".to_owned(),
+        args: "new-window".to_owned(),
+        stderr: "boom".to_owned(),
+    });
+    assert!(open_prepared_layout_for_test(&room, prepared_fail, &failing_backend).is_err());
+    assert_eq!(
+        read_amendment_assists().len(),
+        2,
+        "failed placement must not record an account_amendment assist"
+    );
+
+    let mut record = crate::workspace::record::read(&room.store.paths().workspace_record).unwrap();
+    record.pins.insert(
+        AgentKind::new_unchecked("claude"),
+        "ghost".parse::<LoginName>().unwrap(),
+    );
+    crate::workspace::record::write(room.store.paths(), &record).unwrap();
+
+    let mut unresolved_layout_interaction = RecordingInteraction::default();
+    let prepared_unresolved = prepare_layout(
+        room.layout_request(
+            machine.clone(),
+            LayoutLaunch {
+                spec: Some("claude".into()),
+                ..Default::default()
+            },
+        ),
+        &mut unresolved_layout_interaction,
+    )
+    .unwrap();
+    assert_eq!(
+        unresolved_layout_interaction
+            .notices
+            .iter()
+            .filter(|line| line.contains("start check moved"))
+            .collect::<Vec<_>>(),
+        vec![&"rimz: start check moved claude account (unresolved) → work".to_owned()]
+    );
+    let crate::launcher::LaunchOutcome::Opened(opened_unresolved) =
+        open_prepared_layout_for_test(&room, prepared_unresolved, &backend).unwrap()
+    else {
+        panic!("expected opened unresolved layout");
+    };
+    assert_eq!(
+        opened_unresolved.identities[0].launch.account_amendment,
+        Some(crate::agents::AccountAmendmentStamp { from: None })
+    );
+    assert_eq!(
+        read_launch_events().last().unwrap()["account_amendment"],
+        serde_json::json!({})
+    );
+    let assists = read_amendment_assists();
+    assert_eq!(assists.len(), 3, "{assists:?}");
+    assert_eq!(assists[2].4, None);
+    assert_eq!(assists[2].5.as_str(), "work");
+
+    let unresolved_sup_req = SupervisedRunRequest::new(
+        "claude".into(),
+        "unresolved task".into(),
+        None,
+        crate::agents::ManagedLaunchState::PendingResolution,
+    );
+    let mut unresolved_sup_interaction = RecordingInteraction::default();
+    let Preparation::Prepared(prepared_unresolved_sup) = prepare_supervised(
+        &unresolved_sup_req,
+        room.supervised_context(machine.clone()),
+        None,
+        &mut unresolved_sup_interaction,
+    )
+    .unwrap() else {
+        panic!("expected prepared unresolved supervised launch");
+    };
+    assert_eq!(
+        unresolved_sup_interaction
+            .notices
+            .iter()
+            .filter(|line| line.contains("start check moved"))
+            .collect::<Vec<_>>(),
+        vec![&"rimz: start check moved claude account (unresolved) → work".to_owned()]
+    );
+    let PreparedState::Ready(mut fresh_unresolved_sup) = prepared_unresolved_sup.state else {
+        panic!("expected ready unresolved supervised launch");
+    };
+    fresh_unresolved_sup.room = Some(room_ctx);
+    let crate::launcher::LaunchOutcome::Opened(opened_unresolved_sup) =
+        crate::launcher::execute::open_fresh_for_test(
+            *fresh_unresolved_sup,
+            prepared_unresolved_sup.leader_run,
+            &mut RecordingInteraction::default(),
+            &backend,
+        )
+        .unwrap()
+    else {
+        panic!("expected opened unresolved supervised launch");
+    };
+    assert_eq!(
+        opened_unresolved_sup.identities[0].launch.account_amendment,
+        Some(crate::agents::AccountAmendmentStamp { from: None })
+    );
+    let assists = read_amendment_assists();
+    assert_eq!(assists.len(), 4, "{assists:?}");
+    assert_eq!(assists[3].4, None);
+    assert_eq!(assists[3].5.as_str(), "work");
 }
 
 struct WaitingSignalInteraction {
@@ -2340,6 +2835,122 @@ fn production_execute_reports_layout_turn_and_writes_stagger_stamp() {
     assert!(
         crate::disk::paths::loop_throttle_start_stamps().exists(),
         "production execute must stamp stagger when reporting the turn"
+    );
+}
+
+#[test]
+fn echo_account_answer_pins_group_without_fallback_stamp_notice_or_assist() {
+    let name = concat!(
+        module_path!(),
+        "::echo_account_answer_pins_group_without_fallback_stamp_notice_or_assist"
+    );
+    if !run_isolated(name, "RIMZ_TEST_START_GATE_ECHO_PINS", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    room.install_tmux_shim();
+    std::fs::create_dir_all(room.rimz_home.join("agents")).unwrap();
+    std::fs::write(
+        room.rimz_home.join("agents/worker.md"),
+        "---\ndescription: Worker\ntier: senior\n---\nWork.\n",
+    )
+    .unwrap();
+    let hook = room.write_script("echo-asked.sh", "echo account=default");
+    let machine = room.write_config(&format!(
+        "[throttle]\ncheck = {:?}\n\n[tiers]\nrouting = \"fallback\"\n",
+        hook.display().to_string()
+    ));
+    room.setup_provider("claude", "default", &machine);
+    room.setup_provider("codex", "default", &machine);
+    mark_accounts_logged_out(room.store.runtime_paths(), &["claude@default"]);
+
+    let mut layout_interaction = RecordingInteraction::default();
+    let Preparation::Prepared(prepared) = prepare_layout(
+        room.layout_request(
+            machine.clone(),
+            LayoutLaunch {
+                spec: Some("worker".into()),
+                ..Default::default()
+            },
+        ),
+        &mut layout_interaction,
+    )
+    .unwrap() else {
+        panic!("expected prepared layout");
+    };
+    assert!(
+        !layout_interaction
+            .notices
+            .iter()
+            .any(|line| line.contains("start check moved")),
+        "echo answer must emit no amendment notice: {:?}",
+        layout_interaction.notices
+    );
+    let crate::launcher::LaunchOutcome::Opened(opened) =
+        crate::launcher::execute(*prepared, &mut RecordingInteraction::default()).unwrap()
+    else {
+        panic!("expected opened layout");
+    };
+    assert_eq!(
+        opened.identities[0].kind.as_str(),
+        "claude",
+        "echo answer must pin first-pick provider with no tier availability fallback"
+    );
+    assert_eq!(
+        opened.identities[0].launch.account_amendment, None,
+        "echo answer must not stamp account_amendment on launch record"
+    );
+    let assists: Vec<_> = crate::harness::assist_log::recent(&crate::disk::paths::logs_dir(), None)
+        .into_iter()
+        .filter(|record| {
+            matches!(
+                record.assist,
+                crate::harness::assist_log::Assist::AccountAmendment { .. }
+            )
+        })
+        .collect();
+    assert!(
+        assists.is_empty(),
+        "echo answer must record no account_amendment assist: {assists:?}"
+    );
+
+    let sup_req = SupervisedRunRequest::new(
+        "worker".into(),
+        "do work".into(),
+        None,
+        crate::agents::ManagedLaunchState::PendingResolution,
+    );
+    let mut sup_interaction = RecordingInteraction::default();
+    let Preparation::Prepared(prepared_sup) = prepare_supervised(
+        &sup_req,
+        room.supervised_context(machine),
+        None,
+        &mut sup_interaction,
+    )
+    .unwrap() else {
+        panic!("expected prepared supervised launch");
+    };
+    let PreparedState::Ready(fresh_sup) = prepared_sup.state else {
+        panic!("expected ready supervised launch");
+    };
+    let sup_cell = fresh_sup.layout.agent_cells().next().unwrap();
+    assert_eq!(
+        sup_cell.kind.as_str(),
+        "claude",
+        "echo answer on supervised launch must pin without tier fallback"
+    );
+    assert_eq!(
+        sup_cell.launch.account_amendment, None,
+        "echo answer on supervised launch must not stamp account_amendment"
+    );
+    assert!(
+        !sup_interaction
+            .notices
+            .iter()
+            .any(|line| line.contains("start check moved")),
+        "echo answer on supervised launch must emit no notice: {:?}",
+        sup_interaction.notices
     );
 }
 

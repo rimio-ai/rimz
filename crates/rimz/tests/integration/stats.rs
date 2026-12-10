@@ -644,3 +644,69 @@ fn stats_refresh_requires_a_terminal() {
         assert!(output.stdout.is_empty());
     }
 }
+
+#[test]
+fn stats_renders_account_amendments_in_text_and_json() {
+    let env = Env::new();
+    let now = jiff::Timestamp::now();
+    let records = [
+        json!({
+            "at": now, "assist": "account_amendment", "kind": "claude",
+            "agent_id": "launch_1", "label": "amber", "profile": "lead",
+            "from": "default", "to": "work"
+        }),
+        json!({
+            "at": now, "assist": "account_amendment", "kind": "claude",
+            "agent_id": "launch_2", "label": "cobalt", "to": "default"
+        }),
+    ];
+    let logs = env.rimz_home().join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let wire = records
+        .iter()
+        .map(|record| serde_json::to_string(record).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    std::fs::write(logs.join("assists.log.jsonl"), wire).unwrap();
+
+    let output = env
+        .rimz()
+        .args(["stats", "--assists", "--json"])
+        .assert()
+        .success();
+    let report: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(report["rollup"]["account_amendments"], 2, "{report}");
+    let events = report["events"].as_array().unwrap();
+    assert_eq!(events.len(), 2, "{report}");
+    assert!(
+        events
+            .iter()
+            .all(|event| event["assist"] == "account_amendment"),
+        "{report}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event["from"] == "default" && event["to"] == "work"),
+        "{report}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event.get("from").is_none() && event["to"] == "default"),
+        "{report}"
+    );
+
+    let output = env.rimz().args(["stats", "--assists"]).assert().success();
+    let text = String::from_utf8_lossy(&output.get_output().stdout);
+    assert!(text.contains("Account amendment: 2"), "{text}");
+    assert!(
+        text.contains("amber (claude) account default → work"),
+        "{text}"
+    );
+    assert!(
+        text.contains("cobalt (claude) account (unresolved) → default"),
+        "{text}"
+    );
+}

@@ -141,6 +141,12 @@ impl LaunchRecord {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountAmendmentStamp {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<crate::ids::LoginName>,
+}
+
 /// The model selected by the launch walk, independent of later hook observations.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TierStamp {
@@ -349,6 +355,8 @@ pub struct LaunchParams {
     pub record: Option<Box<LaunchRecord>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<Box<TierStamp>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_amendment: Option<AccountAmendmentStamp>,
     /// Parent launch id for a pane-backed `rimz subagents` child.
     ///
     /// Fall back to the parent session id when no launch id exists.
@@ -1278,6 +1286,89 @@ mod tests {
                 record.replay_harness("claude"),
                 ReplayHarness::default(),
                 "agent={agent:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn account_amendment_stamp_round_trips_and_older_readers_ignore_it() {
+        use super::{AccountAmendmentStamp, LaunchParams};
+
+        let unamended = LaunchParams::default();
+        let unamended_json = serde_json::to_value(&unamended).unwrap();
+        assert!(
+            unamended_json.get("account_amendment").is_none(),
+            "unamended launch params must omit account_amendment: {unamended_json}"
+        );
+        assert_eq!(
+            serde_json::from_value::<LaunchParams>(unamended_json).unwrap(),
+            unamended
+        );
+
+        let moved = LaunchParams {
+            login: Some("work".parse().unwrap()),
+            account_amendment: Some(AccountAmendmentStamp {
+                from: Some("default".parse().unwrap()),
+            }),
+            ..LaunchParams::default()
+        };
+        let moved_json = serde_json::to_value(&moved).unwrap();
+        assert_eq!(
+            moved_json["account_amendment"],
+            serde_json::json!({"from": "default"})
+        );
+        assert_eq!(
+            serde_json::from_value::<LaunchParams>(moved_json.clone()).unwrap(),
+            moved
+        );
+
+        let unresolved = LaunchParams {
+            login: Some("work".parse().unwrap()),
+            account_amendment: Some(AccountAmendmentStamp { from: None }),
+            ..LaunchParams::default()
+        };
+        let unresolved_json = serde_json::to_value(&unresolved).unwrap();
+        assert_eq!(
+            unresolved_json["account_amendment"],
+            serde_json::json!({}),
+            "unresolved first pick must omit `from` without inventing a name"
+        );
+        assert_eq!(
+            serde_json::from_value::<LaunchParams>(unresolved_json.clone()).unwrap(),
+            unresolved
+        );
+
+        #[derive(serde::Deserialize)]
+        struct OldLaunchParams {
+            #[serde(default)]
+            login: Option<crate::ids::LoginName>,
+        }
+        #[derive(serde::Deserialize)]
+        struct OldLaunchPayload {
+            agent_id: String,
+            #[serde(flatten)]
+            launch: OldLaunchParams,
+        }
+        for payload in [moved_json, unresolved_json] {
+            let decoded: OldLaunchParams = serde_json::from_value(payload.clone()).unwrap();
+            assert_eq!(
+                decoded.login.as_ref().map(crate::ids::LoginName::as_str),
+                Some("work")
+            );
+            let mut flattened = payload;
+            flattened
+                .as_object_mut()
+                .unwrap()
+                .insert("agent_id".to_owned(), serde_json::json!("launch_1"));
+            let decoded: OldLaunchPayload = serde_json::from_value(flattened).unwrap();
+            assert_eq!(decoded.agent_id, "launch_1");
+            assert_eq!(
+                decoded
+                    .launch
+                    .login
+                    .as_ref()
+                    .map(crate::ids::LoginName::as_str),
+                Some("work")
             );
         }
     }

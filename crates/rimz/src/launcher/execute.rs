@@ -608,8 +608,14 @@ fn open_fresh(
         },
     };
     let mut history = fresh.history.take();
+    let is_retry = leader
+        .as_ref()
+        .is_some_and(|leader| leader.retry_of.is_some());
     let record_opened = || {
         crate::harness::assist_log::record_tier_fallbacks(batch.identities());
+        if !is_retry {
+            crate::harness::assist_log::record_account_amendments(batch.identities());
+        }
         history::record_launch_history(history.take());
     };
     let opened = if let (Some(leader), Some(record)) = (&leader, &record) {
