@@ -8,6 +8,7 @@ fn stack_attachment_is_shared_and_carries_on_failure() {
     for cli in [ForgeCli::Gh, ForgeCli::Tea] {
         let mut own = target("/repo/own", "own");
         own.forge_cli = cli;
+        own.trunk_ref = Some("origin/develop".to_owned());
         let terminal = target("/repo/closed", "closed");
         let group = repo_group(vec![own.clone(), terminal.clone()]);
         let raw = r#"[{"index":"522","state":"open","head":"lower","base":"develop"},{"index":"530","state":"open","head":"own","base":"lower"},{"index":"500","state":"open","head":"develop","base":"main"}]"#;
@@ -51,15 +52,7 @@ fn stack_attachment_is_shared_and_carries_on_failure() {
             failed: BTreeSet::new(),
             failure_reason: None,
         };
-        let mut diff = DiffStatsCache::default();
-        diff.entries.insert(
-            own.path.clone(),
-            DiffStatsCacheEntry {
-                trunk: Some("origin/develop".to_owned()),
-                ..Default::default()
-            },
-        );
-        attach_stacks(&mut result, &diff);
+        attach_stacks(&mut result);
         assert_eq!(
             result.states[&own.path]
                 .stack
@@ -75,7 +68,7 @@ fn stack_attachment_is_shared_and_carries_on_failure() {
         );
         assert!(result.states[&terminal.path].stack.is_empty());
         let mut failed = failed_repo_group_probe(&own.repo_key, &group, ProbeFailureReason::Error);
-        attach_stacks(&mut failed, &diff);
+        attach_stacks(&mut failed);
         let prior = PrStateCache {
             states: result.states.clone(),
             ..PrStateCache::default()
@@ -87,7 +80,7 @@ fn stack_attachment_is_shared_and_carries_on_failure() {
             result.states[&own.path].stack
         );
         result.states.get_mut(&own.path).unwrap().state = WorktreePrState::Merged;
-        attach_stacks(&mut result, &diff);
+        attach_stacks(&mut result);
         assert!(result.states[&own.path].stack.is_empty());
     }
 }
@@ -1034,6 +1027,7 @@ fn target_assembly_reuses_origins_but_reads_head_fresh() {
             &BTreeMap::new(),
             &paths,
             &DiffStatsCache::default(),
+            None,
             &mut state,
         )
         .targets;
@@ -1067,7 +1061,14 @@ fn target_assembly_reuses_origins_but_reads_head_fresh() {
             .iter()
             .map(|path| (path.clone(), BTreeSet::from(["feature/shared".to_owned()]))),
     );
-    let targets = build_targets(&demand, &paths, &DiffStatsCache::default(), &mut state).targets;
+    let targets = build_targets(
+        &demand,
+        &paths,
+        &DiffStatsCache::default(),
+        None,
+        &mut state,
+    )
+    .targets;
     let branches = targets
         .iter()
         .filter(|target| target.branch_only)
@@ -1118,6 +1119,7 @@ fn target_assembly_retries_failed_origin_reads() {
             &BTreeMap::new(),
             &paths,
             &DiffStatsCache::default(),
+            None,
             &mut state
         )
         .targets
@@ -1130,6 +1132,7 @@ fn target_assembly_retries_failed_origin_reads() {
             &BTreeMap::new(),
             &paths,
             &DiffStatsCache::default(),
+            None,
             &mut state
         )
         .targets
@@ -1144,6 +1147,7 @@ fn target_assembly_retries_failed_origin_reads() {
             &BTreeMap::new(),
             &paths,
             &DiffStatsCache::default(),
+            None,
             &mut state
         )
         .targets
@@ -1154,6 +1158,7 @@ fn target_assembly_retries_failed_origin_reads() {
             &BTreeMap::new(),
             &paths,
             &DiffStatsCache::default(),
+            None,
             &mut state
         )
         .targets
@@ -1200,7 +1205,7 @@ fn retryable_discovery_keeps_prior_truth_and_backs_off_on_the_fast_path() {
         let first_sight = prior.states.is_empty();
         std::fs::write(&included, "[invalid\n").unwrap();
         let mut state = super::super::ProducerRefreshState::default();
-        let discovered = build_targets(&BTreeMap::new(), &needed, &diff, &mut state);
+        let discovered = build_targets(&BTreeMap::new(), &needed, &diff, None, &mut state);
         let groups = group_targets(discovered.targets);
         let retry = |cache: &PrStateCache, now| {
             DiscoveryRetry::new(
@@ -1261,7 +1266,7 @@ fn retryable_discovery_keeps_prior_truth_and_backs_off_on_the_fast_path() {
         assert_eq!(bumped.discovery_failures[&path].consecutive_failures, 2);
 
         std::fs::write(&included, "").unwrap();
-        let discovered = build_targets(&BTreeMap::new(), &needed, &diff, &mut state);
+        let discovered = build_targets(&BTreeMap::new(), &needed, &diff, None, &mut state);
         assert!(discovered.retryable.is_empty());
         let groups = group_targets(discovered.targets);
         let paths = current_target_paths(&groups);
@@ -1297,6 +1302,7 @@ fn definitive_discovery_absences_stay_unsupported() {
         &BTreeMap::new(),
         &needed,
         &DiffStatsCache::default(),
+        None,
         &mut super::super::ProducerRefreshState::default(),
     );
     assert!(discovered.targets.is_empty() && discovered.retryable.is_empty());
@@ -1377,6 +1383,7 @@ fn mid_rebase_checkout_discovers_rebasing_branch_and_keeps_pr_continuity() {
         &BTreeMap::new(),
         &needed,
         &DiffStatsCache::default(),
+        None,
         &mut state,
     );
     assert_eq!(before.targets.len(), 1);
@@ -1413,7 +1420,7 @@ fn mid_rebase_checkout_discovers_rebasing_branch_and_keeps_pr_continuity() {
         )]),
     };
     let spawns_before = crate::proc::testkit::spawn_count();
-    let mid_merge = build_targets(&BTreeMap::new(), &needed, &diff, &mut state);
+    let mid_merge = build_targets(&BTreeMap::new(), &needed, &diff, None, &mut state);
     assert_eq!(
         crate::proc::testkit::spawn_count() - spawns_before,
         0,
@@ -1467,7 +1474,7 @@ fn mid_rebase_checkout_discovers_rebasing_branch_and_keeps_pr_continuity() {
             .unwrap()
             .success()
     );
-    let mid_apply = build_targets(&BTreeMap::new(), &needed, &diff, &mut state);
+    let mid_apply = build_targets(&BTreeMap::new(), &needed, &diff, None, &mut state);
     assert!(mid_apply.detached.is_empty());
     assert!(mid_apply.retryable.is_empty());
     assert_eq!(mid_apply.targets.len(), 1);
@@ -1503,6 +1510,7 @@ fn mid_rebase_checkout_discovers_rebasing_branch_and_keeps_pr_continuity() {
         &BTreeMap::new(),
         std::slice::from_ref(&wt_path),
         &DiffStatsCache::default(),
+        None,
         &mut state,
     );
     assert!(mid_wt.detached.is_empty());
@@ -1524,7 +1532,7 @@ fn mid_rebase_checkout_discovers_rebasing_branch_and_keeps_pr_continuity() {
             .unwrap()
             .success()
     );
-    let detached_rebase = build_targets(&BTreeMap::new(), &needed, &diff, &mut state);
+    let detached_rebase = build_targets(&BTreeMap::new(), &needed, &diff, None, &mut state);
     assert!(detached_rebase.targets.is_empty());
     assert!(detached_rebase.retryable.is_empty());
     assert_eq!(detached_rebase.detached, BTreeSet::from([path.clone()]));
@@ -1533,7 +1541,7 @@ fn mid_rebase_checkout_discovers_rebasing_branch_and_keeps_pr_continuity() {
     let head_name = repo.path().join(".git/rebase-merge/head-name");
     std::fs::remove_file(&head_name).unwrap();
     std::fs::create_dir(&head_name).unwrap();
-    let unreadable = build_targets(&BTreeMap::new(), &needed, &diff, &mut state);
+    let unreadable = build_targets(&BTreeMap::new(), &needed, &diff, None, &mut state);
     assert!(unreadable.targets.is_empty());
     assert!(unreadable.detached.is_empty());
     assert_eq!(unreadable.retryable, BTreeSet::from([path]));
@@ -1588,6 +1596,7 @@ fn mid_rebase_reftable_checkout_discovers_rebasing_branch() {
         &BTreeMap::new(),
         std::slice::from_ref(&path),
         &DiffStatsCache::default(),
+        None,
         &mut state,
     );
     assert!(discovered.detached.is_empty());
@@ -1619,6 +1628,7 @@ fn an_unborn_branch_is_a_target_that_drops_the_old_branchs_link() {
         &BTreeMap::new(),
         &needed,
         &DiffStatsCache::default(),
+        None,
         &mut super::super::ProducerRefreshState::default(),
     );
 
@@ -1650,6 +1660,7 @@ fn an_unreadable_head_is_a_retryable_discovery_failure() {
         &BTreeMap::new(),
         std::slice::from_ref(&path),
         &DiffStatsCache::default(),
+        None,
         &mut super::super::ProducerRefreshState::default(),
     );
     assert!(discovered.targets.is_empty());
@@ -1705,6 +1716,7 @@ fn origin_memo_keeps_only_the_repositories_the_last_pass_reached() {
             &BTreeMap::new(),
             needed,
             &DiffStatsCache::default(),
+            None,
             &mut state,
         )
         .targets
@@ -1751,6 +1763,7 @@ fn target_assembly_falls_back_for_symbolic_branch_refs() {
         &BTreeMap::new(),
         &paths,
         &DiffStatsCache::default(),
+        None,
         &mut super::super::ProducerRefreshState::default(),
     )
     .targets;
@@ -1766,7 +1779,7 @@ fn target_assembly_falls_back_for_symbolic_branch_refs() {
 fn build_targets_marks_main_and_the_resolved_trunk() {
     let mut state = super::super::ProducerRefreshState::default();
     let mut build_targets = |needed: &[String], diff: &DiffStatsCache| {
-        super::build_targets(&BTreeMap::new(), needed, diff, &mut state).targets
+        super::build_targets(&BTreeMap::new(), needed, diff, None, &mut state).targets
     };
     let repo = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
@@ -1841,11 +1854,10 @@ fn build_targets_marks_main_and_the_resolved_trunk() {
     let targets = build_targets(std::slice::from_ref(&path), &diff_cache);
     assert_eq!(targets.len(), 1);
     assert!(targets[0].trunk);
-
-    assert!(!targets[0].inherited_head);
-    diff_cache.entries.get_mut(&path).unwrap().head_sha = Some(marker.base_ref.clone());
-    let targets = build_targets(std::slice::from_ref(&path), &diff_cache);
-    assert!(targets[0].inherited_head, "creation commit is inherited");
+    assert!(
+        targets[0].inherited_head,
+        "live HEAD at creation commit is inherited even when diff-stats omits head_sha"
+    );
 
     std::fs::remove_file(repo.path().join(".git/rimz-worktree.json")).unwrap();
     diff_cache.entries.get_mut(&path).unwrap().merge_base = Some(marker.base_ref.clone());
@@ -1855,9 +1867,20 @@ fn build_targets_marks_main_and_the_resolved_trunk() {
         "trunk ancestor without marker is inherited"
     );
 
-    diff_cache.entries.get_mut(&path).unwrap().head_sha = None;
+    assert!(git(&[
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "own"
+    ]));
     assert!(!build_targets(std::slice::from_ref(&path), &diff_cache)[0].inherited_head);
-    diff_cache.entries.get_mut(&path).unwrap().head_sha = Some("own-commit".to_owned());
+
+    assert!(git(&["checkout", "-q", "--orphan", "unborn"]));
+    diff_cache.entries.get_mut(&path).unwrap().head_sha = None;
     assert!(!build_targets(&[path], &diff_cache)[0].inherited_head);
 }
 
@@ -1903,8 +1926,15 @@ fn legacy_cache_defaults_and_leaves_repos_due() {
     assert!(cache.repos.is_empty());
     assert!(cache.head_seen.is_empty());
     assert!(
-        due_repo_keys(&groups, &cache, &BTreeSet::new(), &BTreeSet::new(), 1_000)
-            .contains("gh:github.com:org/repo")
+        due_repo_keys(
+            &groups,
+            &cache,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            None,
+            1_000
+        )
+        .contains("gh:github.com:org/repo")
     );
 }
 
@@ -2185,8 +2215,15 @@ fn queued_pr_keeps_repo_on_hot_ttl_and_a_dequeued_one_does_not() {
             hot
         );
         assert_eq!(
-            due_repo_keys(&groups, &cache, &BTreeSet::new(), &BTreeSet::new(), now_ms)
-                .contains(&repo_key),
+            due_repo_keys(
+                &groups,
+                &cache,
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+                None,
+                now_ms
+            )
+            .contains(&repo_key),
             hot
         );
     }
@@ -2242,8 +2279,15 @@ fn pending_ci_keeps_repo_on_hot_ttl() {
             .contains(&repo_key)
         );
         assert!(
-            due_repo_keys(&groups, &cache, &BTreeSet::new(), &BTreeSet::new(), now_ms,)
-                .contains(&repo_key)
+            due_repo_keys(
+                &groups,
+                &cache,
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+                None,
+                now_ms,
+            )
+            .contains(&repo_key)
         );
     }
 
@@ -2265,8 +2309,15 @@ fn pending_ci_keeps_repo_on_hot_ttl() {
         .contains(&repo_key)
     );
     assert!(
-        due_repo_keys(&groups, &cache, &BTreeSet::new(), &BTreeSet::new(), now_ms)
-            .contains(&repo_key)
+        due_repo_keys(
+            &groups,
+            &cache,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            None,
+            now_ms
+        )
+        .contains(&repo_key)
     );
 }
 
@@ -2659,6 +2710,7 @@ fn target(path: &str, branch: &str) -> Target {
         path: path.to_owned(),
         branch: branch.to_owned(),
         trunk: false,
+        trunk_ref: None,
         forge_cli: ForgeCli::Gh,
         repo_key: "gh:github.com:org/repo".to_owned(),
         repo_slug: Some("org/repo".to_owned()),
@@ -2892,6 +2944,7 @@ fn failed_first_branch_probe_obeys_retry_backoff_on_both_due_paths() {
             &cache,
             &BTreeSet::new(),
             &BTreeSet::new(),
+            None,
             1000 + elapsed,
         );
         let cached_due = cached_due_repo_keys(
@@ -3254,7 +3307,7 @@ fn a_booking_branch_demand_reads_through_to_merged_and_none() {
     );
 
     let read = |cache: &PrStateCache| {
-        write_pr_state_cache(&runtime.pr_state_path(), cache);
+        write_pr_state_cache(&runtime.pr_state_path(), cache).unwrap();
         crate::sidebar::refresh::bookings::branch_pr(
             &crate::harness::when::CiSource::read(&runtime),
             "feat-y",
@@ -3316,7 +3369,14 @@ fn a_booking_branch_demand_reads_through_to_merged_and_none() {
     );
     let within = 1000 + PR_STATE_RETRY_TTL.as_millis() as u64;
     assert_eq!(
-        due_repo_keys(&groups, &failed, &BTreeSet::new(), &BTreeSet::new(), within),
+        due_repo_keys(
+            &groups,
+            &failed,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            None,
+            within
+        ),
         BTreeSet::new(),
         "the failed first probe waits out the lane's backoff"
     );
@@ -3326,6 +3386,7 @@ fn a_booking_branch_demand_reads_through_to_merged_and_none() {
             &failed,
             &BTreeSet::new(),
             &BTreeSet::new(),
+            None,
             within + 1
         ),
         BTreeSet::from([repo.clone()])
@@ -3726,5 +3787,1345 @@ fn bounded_output(
         stderr: stderr.as_bytes().to_vec(),
         stdin: None,
         timed_out,
+    }
+}
+
+fn empty_test_runtime() -> (tempfile::TempDir, RuntimePaths, SidebarSnapshot) {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = crate::WorkspaceId::from_project_root(dir.path());
+    let runtime = RuntimePaths::under(workspace.clone(), dir.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+    let snapshot =
+        SidebarSnapshot::build_with_agents(workspace, Vec::new(), jiff::Timestamp::now());
+    (dir, runtime, snapshot)
+}
+
+fn ok_group_probe(
+    repo_key: &str,
+    group: &RepoGroup,
+    ci: WorktreeCi,
+    pr_number: Option<u64>,
+) -> RepoGroupProbe {
+    let mut states = BTreeMap::new();
+    let mut branch_ci = BTreeMap::new();
+    let mut branch_ci_sha = BTreeMap::new();
+    let mut branch_heads = BTreeMap::new();
+    for target in &group.targets {
+        if let Some(number) = pr_number.filter(|_| !target.trunk) {
+            let sha = target
+                .head_sha
+                .clone()
+                .unwrap_or_else(|| "branch-head".to_owned());
+            states.insert(
+                target.path.clone(),
+                target.pr_link(WorktreePrState::Open, number, Some(ci), Some(sha), None),
+            );
+        } else {
+            branch_ci.insert(target.path.clone(), ci);
+            if let Some(sha) = target.head_sha.clone() {
+                branch_ci_sha.insert(target.path.clone(), sha);
+            } else if target.branch_only {
+                branch_heads.insert(target.path.clone(), "branch-head".to_owned());
+            }
+        }
+    }
+    RepoGroupProbe {
+        open: Some(Vec::new()),
+        repo_key: repo_key.to_owned(),
+        targets: group.targets.clone(),
+        states,
+        branch_ci,
+        branch_ci_sha,
+        branch_heads,
+        unread_ci: BTreeSet::new(),
+        failed: BTreeSet::new(),
+        failure_reason: None,
+    }
+}
+
+#[test]
+fn forced_repo_key_probes_inside_ttl_and_backoff_without_forcing_siblings() {
+    let repo_a = "gh:github.com:org/repo-a".to_owned();
+    let repo_b = "gh:github.com:org/repo-b".to_owned();
+    let mut target_a = target("/repo/a", "feat-a");
+    target_a.repo_key = repo_a.clone();
+    let mut target_b = target("/repo/b", "feat-b");
+    target_b.repo_key = repo_b.clone();
+    let groups = group_targets(vec![target_a.clone(), target_b.clone()]);
+    let now_ms = 10_000;
+    let mut cache = PrStateCache {
+        head_seen: BTreeMap::from([
+            (target_a.path.clone(), "sha".to_owned()),
+            (target_b.path.clone(), "sha".to_owned()),
+        ]),
+        path_repos: BTreeMap::from([
+            (target_a.path.clone(), repo_a.clone()),
+            (target_b.path.clone(), repo_b.clone()),
+        ]),
+        repos: BTreeMap::from([
+            (
+                repo_a.clone(),
+                RepoProbe {
+                    refreshed_at_ms: now_ms,
+                    ok: true,
+                    consecutive_failures: 0,
+                    last_ok_at_ms: Some(now_ms),
+                    failure_reason: None,
+                },
+            ),
+            (
+                repo_b.clone(),
+                RepoProbe {
+                    refreshed_at_ms: now_ms,
+                    ok: true,
+                    consecutive_failures: 0,
+                    last_ok_at_ms: Some(now_ms),
+                    failure_reason: None,
+                },
+            ),
+        ]),
+        ..PrStateCache::default()
+    };
+
+    // Baseline: neither repo is due inside TTL.
+    assert!(
+        due_repo_keys(
+            &groups,
+            &cache,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            None,
+            now_ms,
+        )
+        .is_empty()
+    );
+
+    // Forced inside TTL: only repo_a is due.
+    assert_eq!(
+        due_repo_keys(
+            &groups,
+            &cache,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            Some(&repo_a),
+            now_ms,
+        ),
+        BTreeSet::from([repo_a.clone()])
+    );
+
+    // Forced inside failure backoff: only repo_a is due; sibling repo_b stays fresh.
+    cache.repos.insert(
+        repo_a.clone(),
+        RepoProbe {
+            refreshed_at_ms: now_ms,
+            ok: false,
+            consecutive_failures: 3,
+            last_ok_at_ms: Some(1_000),
+            failure_reason: Some(ProbeFailureReason::Error),
+        },
+    );
+    assert_eq!(
+        due_repo_keys(
+            &groups,
+            &cache,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            Some(&repo_a),
+            now_ms,
+        ),
+        BTreeSet::from([repo_a.clone()])
+    );
+
+    // End-to-end forced pass probes repo_a inside TTL and inside failure backoff without probing
+    // sibling repo_b.
+    let (_dir, runtime, snapshot) = empty_test_runtime();
+    let checkout_a = git_checkout("https://github.com/org/repo-a.git");
+    let checkout_b = git_checkout("https://github.com/org/repo-b.git");
+    let key_a = checkout_a
+        .path()
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let key_b = checkout_b
+        .path()
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let head_a = super::super::git_line(checkout_a.path(), &["rev-parse", "HEAD"]).unwrap();
+    let head_b = super::super::git_line(checkout_b.path(), &["rev-parse", "HEAD"]).unwrap();
+    let started_ms = unix_now_ms();
+    let prior_ms = started_ms.saturating_sub(1_000);
+    for (label, probe_a) in [
+        (
+            "inside TTL",
+            RepoProbe {
+                refreshed_at_ms: prior_ms,
+                ok: true,
+                consecutive_failures: 0,
+                last_ok_at_ms: Some(prior_ms),
+                failure_reason: None,
+            },
+        ),
+        (
+            "inside failure backoff",
+            RepoProbe {
+                refreshed_at_ms: prior_ms,
+                ok: false,
+                consecutive_failures: 3,
+                last_ok_at_ms: Some(prior_ms.saturating_sub(1_000)),
+                failure_reason: Some(ProbeFailureReason::Error),
+            },
+        ),
+    ] {
+        let seeded = PrStateCache {
+            head_seen: BTreeMap::from([
+                (key_a.clone(), head_a.clone()),
+                (key_b.clone(), head_b.clone()),
+            ]),
+            path_repos: BTreeMap::from([
+                (key_a.clone(), repo_a.clone()),
+                (key_b.clone(), repo_b.clone()),
+            ]),
+            repos: BTreeMap::from([
+                (repo_a.clone(), probe_a),
+                (
+                    repo_b.clone(),
+                    RepoProbe {
+                        refreshed_at_ms: prior_ms,
+                        ok: true,
+                        consecutive_failures: 0,
+                        last_ok_at_ms: Some(prior_ms),
+                        failure_reason: None,
+                    },
+                ),
+            ]),
+            ..PrStateCache::default()
+        };
+        write_pr_state_cache(&runtime.pr_state_path(), &seeded).unwrap();
+        let probed = std::sync::Mutex::new(Vec::<String>::new());
+        refresh_pr_state_for_snapshot(
+            &snapshot,
+            &runtime,
+            checkout_a.path(),
+            None,
+            started_ms,
+            Duration::from_millis(200),
+            Duration::from_millis(10),
+            |repo_key, group, _| {
+                probed.lock().unwrap().push(repo_key.to_owned());
+                ok_group_probe(repo_key, group, WorktreeCi::Passing, None)
+            },
+        )
+        .unwrap_or_else(|err| panic!("forced pass {label} failed: {err}"));
+        assert_eq!(
+            probed.into_inner().unwrap(),
+            vec![repo_a.clone()],
+            "forced pass {label} must probe only repo_a"
+        );
+    }
+}
+
+#[test]
+fn discover_target_resolves_head_and_trunk_when_diff_stats_entry_is_missing() {
+    // 1. Files backend: head and configured trunk resolve in-process with zero extra spawns.
+    let repo = tempfile::tempdir().unwrap();
+    git_in(repo.path(), &["init", "-q", "-b", "develop"]);
+    git_in(
+        repo.path(),
+        &[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "base",
+        ],
+    );
+    git_in(
+        repo.path(),
+        &["remote", "add", "origin", "https://github.com/org/repo.git"],
+    );
+    let head = super::super::git_line(repo.path(), &["rev-parse", "HEAD"]).unwrap();
+    let path = repo.path().display().to_string();
+    let mut state = super::super::ProducerRefreshState::default();
+    let warm = build_targets(
+        &BTreeMap::new(),
+        std::slice::from_ref(&path),
+        &DiffStatsCache::default(),
+        Some("develop"),
+        &mut state,
+    );
+    assert_eq!(warm.targets.len(), 1);
+    assert_eq!(warm.targets[0].head_sha.as_deref(), Some(head.as_str()));
+    assert!(
+        warm.targets[0].trunk,
+        "configured trunk must mark develop as trunk without diff-stats"
+    );
+    assert_eq!(warm.targets[0].trunk_ref.as_deref(), Some("develop"));
+
+    let spawns_before = crate::proc::testkit::spawn_count();
+    let second = build_targets(
+        &BTreeMap::new(),
+        std::slice::from_ref(&path),
+        &DiffStatsCache::default(),
+        Some("develop"),
+        &mut state,
+    );
+    assert_eq!(
+        crate::proc::testkit::spawn_count() - spawns_before,
+        0,
+        "files-backend head and trunk fallback needs no git subprocess once origin is warm"
+    );
+    assert_eq!(second.targets[0].head_sha.as_deref(), Some(head.as_str()));
+
+    // 2. Fallback when git_refs::resolve returns None (chained symbolic ref): git rev-parse
+    // supplies head_sha and git_refs::trunk supplies trunk.
+    git_in(
+        repo.path(),
+        &["symbolic-ref", "refs/heads/alias", "refs/heads/develop"],
+    );
+    git_in(repo.path(), &["symbolic-ref", "HEAD", "refs/heads/alias"]);
+    let sym = build_targets(
+        &BTreeMap::new(),
+        std::slice::from_ref(&path),
+        &DiffStatsCache::default(),
+        Some("develop"),
+        &mut state,
+    );
+    assert_eq!(sym.targets.len(), 1);
+    assert_eq!(sym.targets[0].head_sha.as_deref(), Some(head.as_str()));
+    assert!(sym.targets[0].trunk);
+
+    // 3. Reftable backend (when host git supports it): git fallback resolves head and trunk.
+    let reftable = tempfile::tempdir().unwrap();
+    let init_ok = Command::new("git")
+        .arg("-C")
+        .arg(reftable.path())
+        .args(["init", "-q", "--ref-format=reftable", "-b", "develop"])
+        .status()
+        .is_ok_and(|status| status.success());
+    if init_ok {
+        git_in(
+            reftable.path(),
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "base",
+            ],
+        );
+        git_in(
+            reftable.path(),
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/org/reftable.git",
+            ],
+        );
+        let rt_head = super::super::git_line(reftable.path(), &["rev-parse", "HEAD"]).unwrap();
+        let rt_path = reftable.path().display().to_string();
+        let rt_targets = build_targets(
+            &BTreeMap::new(),
+            std::slice::from_ref(&rt_path),
+            &DiffStatsCache::default(),
+            Some("develop"),
+            &mut super::super::ProducerRefreshState::default(),
+        )
+        .targets;
+        assert_eq!(rt_targets.len(), 1);
+        assert_eq!(rt_targets[0].head_sha.as_deref(), Some(rt_head.as_str()));
+        assert!(rt_targets[0].trunk);
+    }
+}
+
+#[test]
+fn forced_refresh_demands_extra_path_and_preserves_siblings_on_thin_snapshot() {
+    let (_dir, runtime, snapshot) = empty_test_runtime();
+    let extra = git_checkout("https://github.com/org/repo-a.git");
+    let sib_same = git_checkout("https://github.com/org/repo-a.git");
+    let sib_other = git_checkout("https://github.com/org/repo-b.git");
+    git_in(extra.path(), &["switch", "-qc", "extra"]);
+    git_in(sib_same.path(), &["switch", "-qc", "sib-same"]);
+    git_in(sib_other.path(), &["switch", "-qc", "sib-other"]);
+
+    let extra_key = extra
+        .path()
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let sib_same_key = sib_same
+        .path()
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let sib_other_key = sib_other
+        .path()
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let sib_same_head = super::super::git_line(sib_same.path(), &["rev-parse", "HEAD"]).unwrap();
+    let sib_other_head = super::super::git_line(sib_other.path(), &["rev-parse", "HEAD"]).unwrap();
+
+    let repo_a = "gh:github.com:org/repo-a".to_owned();
+    let repo_b = "gh:github.com:org/repo-b".to_owned();
+    let now_ms = unix_now_ms();
+    let prior_other_link = target(&sib_other_key, "sib-other").pr_link(
+        WorktreePrState::Open,
+        99,
+        Some(WorktreeCi::Passing),
+        Some(sib_other_head.clone()),
+        None,
+    );
+    let prior = PrStateCache {
+        states: BTreeMap::from([(sib_other_key.clone(), prior_other_link.clone())]),
+        branch_ci: BTreeMap::from([
+            (sib_same_key.clone(), WorktreeCi::Pending),
+            (sib_other_key.clone(), WorktreeCi::Passing),
+        ]),
+        branch_ci_sha: BTreeMap::from([
+            (sib_same_key.clone(), sib_same_head.clone()),
+            (sib_other_key.clone(), sib_other_head.clone()),
+        ]),
+        head_seen: BTreeMap::from([
+            (sib_same_key.clone(), sib_same_head.clone()),
+            (sib_other_key.clone(), sib_other_head.clone()),
+        ]),
+        path_repos: BTreeMap::from([
+            (sib_same_key.clone(), repo_a.clone()),
+            (sib_other_key.clone(), repo_b.clone()),
+        ]),
+        repos: BTreeMap::from([
+            (
+                repo_a.clone(),
+                RepoProbe {
+                    refreshed_at_ms: now_ms,
+                    ok: true,
+                    consecutive_failures: 0,
+                    last_ok_at_ms: Some(now_ms),
+                    failure_reason: None,
+                },
+            ),
+            (
+                repo_b.clone(),
+                RepoProbe {
+                    refreshed_at_ms: now_ms,
+                    ok: true,
+                    consecutive_failures: 0,
+                    last_ok_at_ms: Some(now_ms),
+                    failure_reason: None,
+                },
+            ),
+        ]),
+        target_seen: BTreeMap::from([
+            (
+                sib_same_key.clone(),
+                TargetStamp {
+                    branch: "sib-same".to_owned(),
+                    incarnation: None,
+                },
+            ),
+            (
+                sib_other_key.clone(),
+                TargetStamp {
+                    branch: "sib-other".to_owned(),
+                    incarnation: None,
+                },
+            ),
+        ]),
+        ..PrStateCache::default()
+    };
+    write_pr_state_cache(&runtime.pr_state_path(), &prior).unwrap();
+
+    let probed = std::sync::Mutex::new(Vec::<(String, BTreeSet<String>)>::new());
+    let cache = refresh_pr_state_for_snapshot(
+        &snapshot,
+        &runtime,
+        extra.path(),
+        None,
+        now_ms,
+        Duration::from_millis(200),
+        Duration::from_millis(10),
+        |repo_key, group, _| {
+            probed.lock().unwrap().push((
+                repo_key.to_owned(),
+                group.targets.iter().map(|t| t.path.clone()).collect(),
+            ));
+            ok_group_probe(repo_key, group, WorktreeCi::Passing, Some(42))
+        },
+    )
+    .expect("forced refresh must succeed");
+
+    let probed = probed.into_inner().unwrap();
+    assert_eq!(
+        probed.len(),
+        1,
+        "only the forced checkout's repo is probed: {probed:?}"
+    );
+    assert_eq!(probed[0].0, repo_a);
+    assert_eq!(
+        probed[0].1,
+        BTreeSet::from([extra_key.clone(), sib_same_key.clone()]),
+        "whole-repo pass probes both extra checkout and cached same-repo sibling"
+    );
+
+    let on_disk = read_pr_state_cache(&runtime.pr_state_path());
+    assert_eq!(on_disk.states, cache.states);
+    assert_eq!(on_disk.path_repos, cache.path_repos);
+    assert_eq!(on_disk.branch_ci, cache.branch_ci);
+    assert_eq!(on_disk.branch_ci_sha, cache.branch_ci_sha);
+    assert_eq!(on_disk.target_seen, cache.target_seen);
+    assert_eq!(on_disk.path_repos.get(&extra_key), Some(&repo_a));
+    assert_eq!(on_disk.states[&extra_key].number, Some(42));
+    assert_eq!(on_disk.path_repos.get(&sib_same_key), Some(&repo_a));
+    assert_eq!(
+        on_disk
+            .target_seen
+            .get(&sib_same_key)
+            .map(|s| s.branch.as_str()),
+        Some("sib-same")
+    );
+    // Sibling in other repo keeps every field untouched despite thin base snapshot.
+    assert_eq!(on_disk.states.get(&sib_other_key), Some(&prior_other_link));
+    assert_eq!(
+        on_disk.branch_ci.get(&sib_other_key),
+        Some(&WorktreeCi::Passing)
+    );
+    assert_eq!(
+        on_disk.branch_ci_sha.get(&sib_other_key),
+        Some(&sib_other_head)
+    );
+    assert_eq!(
+        on_disk
+            .target_seen
+            .get(&sib_other_key)
+            .map(|s| s.branch.as_str()),
+        Some("sib-other")
+    );
+    assert_eq!(on_disk.repos.get(&repo_b), prior.repos.get(&repo_b));
+}
+
+#[test]
+fn forced_refresh_fires_one_transition_for_checkout_and_its_branch_row() {
+    let checkout = git_checkout("https://github.com/org/repo.git");
+    let path = checkout
+        .path()
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let head = super::super::git_line(checkout.path(), &["rev-parse", "HEAD"]).unwrap();
+    let repo_key = "gh:github.com:org/repo".to_owned();
+    let demand = BTreeMap::from([(path.clone(), BTreeSet::from(["feature".to_owned()]))]);
+    let mut state = super::super::ProducerRefreshState::default();
+    let discovered = build_targets(
+        &demand,
+        std::slice::from_ref(&path),
+        &DiffStatsCache::default(),
+        None,
+        &mut state,
+    );
+    let groups = group_targets(discovered.targets);
+    let checkout_target = groups[&repo_key]
+        .targets
+        .iter()
+        .find(|t| !t.branch_only)
+        .unwrap();
+    let prior_link = checkout_target.pr_link(
+        WorktreePrState::Open,
+        42,
+        Some(WorktreeCi::Pending),
+        Some(head.clone()),
+        None,
+    );
+    let prior = PrStateCache {
+        states: BTreeMap::from([(path.clone(), prior_link.clone())]),
+        branches: BTreeMap::from([(
+            repo_key.clone(),
+            BTreeMap::from([(
+                "feature".to_owned(),
+                BranchRow {
+                    pr: Some(prior_link),
+                    ci: None,
+                    ci_sha: None,
+                    unread: false,
+                },
+            )]),
+        )]),
+        head_seen: BTreeMap::from([(path.clone(), head.clone())]),
+        path_repos: BTreeMap::from([(path.clone(), repo_key.clone())]),
+        repos: BTreeMap::from([(
+            repo_key.clone(),
+            RepoProbe {
+                refreshed_at_ms: 1_000,
+                ok: true,
+                consecutive_failures: 0,
+                last_ok_at_ms: Some(1_000),
+                failure_reason: None,
+            },
+        )]),
+        target_seen: BTreeMap::from([(path.clone(), checkout_target.stamp())]),
+        ..PrStateCache::default()
+    };
+    let due = due_repo_keys(
+        &groups,
+        &prior,
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        Some(&repo_key),
+        1_001,
+    );
+    assert_eq!(due, BTreeSet::from([repo_key.clone()]));
+    let (next, failed) = probe_due_repos_with(
+        &groups,
+        &due,
+        &DiscoveryRetry::default(),
+        &prior,
+        std::slice::from_ref(&path),
+        &DiffStatsCache::default(),
+        1_001,
+        &|repo, group, _| {
+            let mut probe = ok_group_probe(repo, group, WorktreeCi::Passing, Some(42));
+            for link in probe.states.values_mut() {
+                link.ci_sha = Some(head.clone());
+            }
+            probe
+        },
+    );
+    let signals = transitions::transitions(&prior, &next, &groups, &failed);
+    assert_eq!(
+        signals.len(),
+        1,
+        "checkout transition must shadow its demanded branch row: {signals:?}"
+    );
+    assert_eq!(signals[0].0, "ci.passed");
+    assert_eq!(
+        signals[0].1.get("path").and_then(|v| v.as_str()),
+        Some(path.as_str())
+    );
+}
+
+#[test]
+fn forced_refresh_lock_reuses_fresh_peer_or_runs_own_pass_after_stale_peer() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // Case 1: Peer holds lock across several poll steps, then publishes a pass covering
+    // the checkout at >= started_ms -> caller reuses peer without probing.
+    {
+        let (_dir, runtime, snapshot) = empty_test_runtime();
+        let checkout = git_checkout("https://github.com/org/repo.git");
+        let checkout_key = checkout
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let repo_key = "gh:github.com:org/repo".to_owned();
+        let started_ms = unix_now_ms();
+        let lock_path = runtime.lock_path("pr-state.lock");
+        let guard = match crate::disk::single_flight::coordinate::<()>(
+            &lock_path,
+            Duration::from_millis(5),
+            0,
+            || None,
+        ) {
+            Coordination::Produce(guard) => guard,
+            _ => panic!("peer must win initial lock"),
+        };
+        let cache_path = runtime.pr_state_path();
+        let peer_head = super::super::git_line(checkout.path(), &["rev-parse", "HEAD"]).unwrap();
+        let peer_checkout = checkout_key.clone();
+        let peer_repo = repo_key.clone();
+        let peer = std::thread::spawn(move || {
+            let _guard = guard;
+            std::thread::sleep(Duration::from_millis(40));
+            let peer_cache = PrStateCache {
+                path_repos: BTreeMap::from([(peer_checkout.clone(), peer_repo.clone())]),
+                target_seen: BTreeMap::from([(
+                    peer_checkout.clone(),
+                    TargetStamp {
+                        branch: "feature".to_owned(),
+                        incarnation: None,
+                    },
+                )]),
+                head_seen: BTreeMap::from([(peer_checkout, peer_head)]),
+                repos: BTreeMap::from([(
+                    peer_repo,
+                    RepoProbe {
+                        refreshed_at_ms: started_ms + 5,
+                        ok: true,
+                        consecutive_failures: 0,
+                        last_ok_at_ms: Some(started_ms + 5),
+                        failure_reason: None,
+                    },
+                )]),
+                ..PrStateCache::default()
+            };
+            write_pr_state_cache(&cache_path, &peer_cache).unwrap();
+        });
+
+        let probes = AtomicUsize::new(0);
+        let result = refresh_pr_state_for_snapshot(
+            &snapshot,
+            &runtime,
+            checkout.path(),
+            None,
+            started_ms,
+            Duration::from_millis(500),
+            Duration::from_millis(10),
+            |repo, group, _| {
+                probes.fetch_add(1, Ordering::SeqCst);
+                ok_group_probe(repo, group, WorktreeCi::Passing, None)
+            },
+        )
+        .expect("caller must reuse peer pass");
+        peer.join().unwrap();
+        assert_eq!(
+            probes.load(Ordering::SeqCst),
+            0,
+            "reused peer must not probe"
+        );
+        assert_eq!(result.path_repos.get(&checkout_key), Some(&repo_key));
+        assert_eq!(result.repos[&repo_key].refreshed_at_ms, started_ms + 5);
+    }
+
+    // Case 2: Peer holds lock across several steps and writes a pass that does NOT bind
+    // the checkout -> caller acquires lock when released and runs its own pass.
+    {
+        let (_dir, runtime, snapshot) = empty_test_runtime();
+        let checkout = git_checkout("https://github.com/org/repo.git");
+        let checkout_key = checkout
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let repo_key = "gh:github.com:org/repo".to_owned();
+        let started_ms = unix_now_ms();
+        let lock_path = runtime.lock_path("pr-state.lock");
+        let guard = match crate::disk::single_flight::coordinate::<()>(
+            &lock_path,
+            Duration::from_millis(5),
+            0,
+            || None,
+        ) {
+            Coordination::Produce(guard) => guard,
+            _ => panic!("peer must win initial lock"),
+        };
+        let cache_path = runtime.pr_state_path();
+        let peer_repo = repo_key.clone();
+        let peer = std::thread::spawn(move || {
+            let _guard = guard;
+            std::thread::sleep(Duration::from_millis(40));
+            let peer_cache = PrStateCache {
+                repos: BTreeMap::from([(
+                    peer_repo,
+                    RepoProbe {
+                        refreshed_at_ms: started_ms + 5,
+                        ok: true,
+                        consecutive_failures: 0,
+                        last_ok_at_ms: Some(started_ms + 5),
+                        failure_reason: None,
+                    },
+                )]),
+                ..PrStateCache::default()
+            };
+            write_pr_state_cache(&cache_path, &peer_cache).unwrap();
+        });
+
+        let probes = AtomicUsize::new(0);
+        let result = refresh_pr_state_for_snapshot(
+            &snapshot,
+            &runtime,
+            checkout.path(),
+            None,
+            started_ms,
+            Duration::from_millis(500),
+            Duration::from_millis(10),
+            |repo, group, _| {
+                probes.fetch_add(1, Ordering::SeqCst);
+                ok_group_probe(repo, group, WorktreeCi::Passing, Some(7))
+            },
+        )
+        .expect("caller must take lock after non-covering peer");
+        peer.join().unwrap();
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+        assert_eq!(result.path_repos.get(&checkout_key), Some(&repo_key));
+        assert_eq!(result.states[&checkout_key].number, Some(7));
+    }
+
+    // Case 3: Peer pass started before command (refreshed_at_ms < started_ms) -> caller
+    // takes lock and runs its own pass.
+    {
+        let (_dir, runtime, snapshot) = empty_test_runtime();
+        let checkout = git_checkout("https://github.com/org/repo.git");
+        let checkout_key = checkout
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let repo_key = "gh:github.com:org/repo".to_owned();
+        let started_ms = unix_now_ms();
+        let lock_path = runtime.lock_path("pr-state.lock");
+        let guard = match crate::disk::single_flight::coordinate::<()>(
+            &lock_path,
+            Duration::from_millis(5),
+            0,
+            || None,
+        ) {
+            Coordination::Produce(guard) => guard,
+            _ => panic!("peer must win initial lock"),
+        };
+        let cache_path = runtime.pr_state_path();
+        let peer_checkout = checkout_key.clone();
+        let peer_repo = repo_key.clone();
+        let peer = std::thread::spawn(move || {
+            let _guard = guard;
+            std::thread::sleep(Duration::from_millis(40));
+            let peer_cache = PrStateCache {
+                path_repos: BTreeMap::from([(peer_checkout, peer_repo.clone())]),
+                repos: BTreeMap::from([(
+                    peer_repo,
+                    RepoProbe {
+                        refreshed_at_ms: started_ms.saturating_sub(1),
+                        ok: true,
+                        consecutive_failures: 0,
+                        last_ok_at_ms: Some(started_ms.saturating_sub(1)),
+                        failure_reason: None,
+                    },
+                )]),
+                ..PrStateCache::default()
+            };
+            write_pr_state_cache(&cache_path, &peer_cache).unwrap();
+        });
+
+        let probes = AtomicUsize::new(0);
+        let _ = refresh_pr_state_for_snapshot(
+            &snapshot,
+            &runtime,
+            checkout.path(),
+            None,
+            started_ms,
+            Duration::from_millis(500),
+            Duration::from_millis(10),
+            |repo, group, _| {
+                probes.fetch_add(1, Ordering::SeqCst);
+                ok_group_probe(repo, group, WorktreeCi::Passing, None)
+            },
+        )
+        .expect("caller must probe after pre-start peer");
+        peer.join().unwrap();
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+    }
+
+    // Case 4: A peer pass that bound the checkout and stamped its repo key at or after
+    // started_ms is reused whether or not the caller saw the lock held.
+    {
+        let (_dir, runtime, snapshot) = empty_test_runtime();
+        let checkout = git_checkout("https://github.com/org/repo.git");
+        let checkout_key = checkout
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let head = super::super::git_line(checkout.path(), &["rev-parse", "HEAD"]).unwrap();
+        let repo_key = "gh:github.com:org/repo".to_owned();
+        let started_ms = unix_now_ms();
+        let prior = PrStateCache {
+            path_repos: BTreeMap::from([(checkout_key.clone(), repo_key.clone())]),
+            target_seen: BTreeMap::from([(
+                checkout_key.clone(),
+                TargetStamp {
+                    branch: "feature".to_owned(),
+                    incarnation: None,
+                },
+            )]),
+            head_seen: BTreeMap::from([(checkout_key.clone(), head)]),
+            repos: BTreeMap::from([(
+                repo_key.clone(),
+                RepoProbe {
+                    refreshed_at_ms: started_ms,
+                    ok: true,
+                    consecutive_failures: 0,
+                    last_ok_at_ms: Some(started_ms),
+                    failure_reason: None,
+                },
+            )]),
+            ..PrStateCache::default()
+        };
+        write_pr_state_cache(&runtime.pr_state_path(), &prior).unwrap();
+        let probes = AtomicUsize::new(0);
+        let result = refresh_pr_state_for_snapshot(
+            &snapshot,
+            &runtime,
+            checkout.path(),
+            None,
+            started_ms,
+            Duration::from_millis(200),
+            Duration::from_millis(10),
+            |repo, group, _| {
+                probes.fetch_add(1, Ordering::SeqCst);
+                ok_group_probe(repo, group, WorktreeCi::Passing, None)
+            },
+        )
+        .expect("fresh covering cache must be reused");
+        assert_eq!(
+            probes.load(Ordering::SeqCst),
+            0,
+            "peer pass stamped at or after started_ms is reused even without lock contention"
+        );
+        assert_eq!(result.path_repos.get(&checkout_key), Some(&repo_key));
+        assert_eq!(result.repos[&repo_key].refreshed_at_ms, started_ms);
+    }
+
+    // Case 5: Peer pass stamped at >= started_ms with matching repo and head, but
+    // `target_seen` names another branch -> NOT reused; caller takes lock and probes.
+    {
+        let (_dir, runtime, snapshot) = empty_test_runtime();
+        let checkout = git_checkout("https://github.com/org/repo.git");
+        let checkout_key = checkout
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let head = super::super::git_line(checkout.path(), &["rev-parse", "HEAD"]).unwrap();
+        let repo_key = "gh:github.com:org/repo".to_owned();
+        let started_ms = unix_now_ms();
+        let prior = PrStateCache {
+            path_repos: BTreeMap::from([(checkout_key.clone(), repo_key.clone())]),
+            target_seen: BTreeMap::from([(
+                checkout_key.clone(),
+                TargetStamp {
+                    branch: "other-branch".to_owned(),
+                    incarnation: None,
+                },
+            )]),
+            head_seen: BTreeMap::from([(checkout_key.clone(), head)]),
+            repos: BTreeMap::from([(
+                repo_key.clone(),
+                RepoProbe {
+                    refreshed_at_ms: started_ms,
+                    ok: true,
+                    consecutive_failures: 0,
+                    last_ok_at_ms: Some(started_ms),
+                    failure_reason: None,
+                },
+            )]),
+            ..PrStateCache::default()
+        };
+        write_pr_state_cache(&runtime.pr_state_path(), &prior).unwrap();
+        let probes = AtomicUsize::new(0);
+        let result = refresh_pr_state_for_snapshot(
+            &snapshot,
+            &runtime,
+            checkout.path(),
+            None,
+            started_ms,
+            Duration::from_millis(200),
+            Duration::from_millis(10),
+            |repo, group, _| {
+                probes.fetch_add(1, Ordering::SeqCst);
+                ok_group_probe(repo, group, WorktreeCi::Passing, Some(88))
+            },
+        )
+        .expect("caller must probe when peer target_seen disagrees");
+        assert_eq!(
+            probes.load(Ordering::SeqCst),
+            1,
+            "peer pass for another branch must not be reused"
+        );
+        assert_eq!(result.states[&checkout_key].number, Some(88));
+        assert_eq!(
+            result.target_seen[&checkout_key].branch, "feature",
+            "own pass updates target_seen to live branch"
+        );
+    }
+
+    // Case 6: Peer pass stamped at >= started_ms with matching repo and target_seen, but
+    // `head_seen` holds a stale commit -> NOT reused; caller takes lock and probes.
+    {
+        let (_dir, runtime, snapshot) = empty_test_runtime();
+        let checkout = git_checkout("https://github.com/org/repo.git");
+        let checkout_key = checkout
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let head = super::super::git_line(checkout.path(), &["rev-parse", "HEAD"]).unwrap();
+        let repo_key = "gh:github.com:org/repo".to_owned();
+        let started_ms = unix_now_ms();
+        let prior = PrStateCache {
+            path_repos: BTreeMap::from([(checkout_key.clone(), repo_key.clone())]),
+            target_seen: BTreeMap::from([(
+                checkout_key.clone(),
+                TargetStamp {
+                    branch: "feature".to_owned(),
+                    incarnation: None,
+                },
+            )]),
+            head_seen: BTreeMap::from([(checkout_key.clone(), "stale-head".to_owned())]),
+            repos: BTreeMap::from([(
+                repo_key.clone(),
+                RepoProbe {
+                    refreshed_at_ms: started_ms,
+                    ok: true,
+                    consecutive_failures: 0,
+                    last_ok_at_ms: Some(started_ms),
+                    failure_reason: None,
+                },
+            )]),
+            ..PrStateCache::default()
+        };
+        write_pr_state_cache(&runtime.pr_state_path(), &prior).unwrap();
+        let probes = AtomicUsize::new(0);
+        let result = refresh_pr_state_for_snapshot(
+            &snapshot,
+            &runtime,
+            checkout.path(),
+            None,
+            started_ms,
+            Duration::from_millis(200),
+            Duration::from_millis(10),
+            |repo, group, _| {
+                probes.fetch_add(1, Ordering::SeqCst);
+                ok_group_probe(repo, group, WorktreeCi::Passing, Some(89))
+            },
+        )
+        .expect("caller must probe when peer head_seen is stale");
+        assert_eq!(
+            probes.load(Ordering::SeqCst),
+            1,
+            "peer pass for a stale head must not be reused"
+        );
+        assert_eq!(result.states[&checkout_key].number, Some(89));
+        assert_eq!(result.head_seen[&checkout_key], head);
+    }
+}
+
+#[test]
+fn live_head_overrides_stale_diff_stats_in_forced_and_host_passes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (_dir, runtime, base_snapshot) = empty_test_runtime();
+    let checkout = git_checkout("https://github.com/org/repo.git");
+    let checkout_canon = checkout.path().canonicalize().unwrap();
+    let checkout_key = checkout_canon.to_string_lossy().into_owned();
+    let head_a = super::super::git_line(checkout.path(), &["rev-parse", "HEAD"]).unwrap();
+
+    // Seed diff-stats.json with head A and trunk `main`.
+    let mut diff_cache = DiffStatsCache::default();
+    diff_cache.entries.insert(
+        checkout_key.clone(),
+        DiffStatsCacheEntry {
+            branch: Some("feature".to_owned()),
+            trunk: Some("main".to_owned()),
+            head_sha: Some(head_a.clone()),
+            ..DiffStatsCacheEntry::default()
+        },
+    );
+    std::fs::write(
+        runtime.diff_stats_path(),
+        serde_json::to_vec(&diff_cache).unwrap(),
+    )
+    .unwrap();
+
+    // Advance live HEAD to commit B while diff-stats.json stays stale at A.
+    git_in(
+        checkout.path(),
+        &[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "second",
+        ],
+    );
+    let head_b = super::super::git_line(checkout.path(), &["rev-parse", "HEAD"]).unwrap();
+    assert_ne!(head_a, head_b);
+
+    // 1. Forced pass over the stale diff-stats entry probes commit B and records head_seen
+    // and branch_ci_sha as B.
+    let probed_heads = std::sync::Mutex::new(Vec::<Option<String>>::new());
+    let forced_cache = refresh_pr_state_for_snapshot(
+        &base_snapshot,
+        &runtime,
+        checkout.path(),
+        None,
+        unix_now_ms(),
+        Duration::from_millis(200),
+        Duration::from_millis(10),
+        |repo, group, _| {
+            for t in &group.targets {
+                probed_heads.lock().unwrap().push(t.head_sha.clone());
+            }
+            ok_group_probe(repo, group, WorktreeCi::Passing, None)
+        },
+    )
+    .expect("forced pass must succeed");
+    assert_eq!(
+        probed_heads.into_inner().unwrap(),
+        vec![Some(head_b.clone())],
+        "forced pass must probe live HEAD B, not stale diff-stats HEAD A"
+    );
+    assert_eq!(forced_cache.head_seen.get(&checkout_key), Some(&head_b));
+    assert_eq!(forced_cache.branch_ci_sha.get(&checkout_key), Some(&head_b));
+
+    // 2. Following host pass over the same stale diff-stats entry sees no due repo (no
+    // target rebuild, no git spawn, no forge probe) and keeps reading B.
+    let host_snapshot =
+        base_snapshot.with_worktree_roots(vec![checkout_canon.clone()], BTreeMap::new());
+    let cached_due = cached_due_repo_keys(
+        &BTreeMap::new(),
+        &forced_cache,
+        std::slice::from_ref(&checkout_key),
+        &diff_cache,
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        unix_now_ms(),
+    );
+    assert_eq!(
+        cached_due,
+        Some(BTreeSet::new()),
+        "stale diff-stats must not head-nudge when live HEAD matches head_seen"
+    );
+    let host_probes = AtomicUsize::new(0);
+    let spawns_before = crate::proc::testkit::spawn_count();
+    let mut host_state = super::super::ProducerRefreshState::default();
+    let after_host = produce_pr_states_with(
+        &host_snapshot,
+        &runtime,
+        None,
+        &mut host_state,
+        &|repo, group, _| {
+            host_probes.fetch_add(1, Ordering::SeqCst);
+            ok_group_probe(repo, group, WorktreeCi::Failing, None)
+        },
+    );
+    assert_eq!(
+        host_probes.load(Ordering::SeqCst),
+        0,
+        "host tick must not probe while live HEAD matches head_seen"
+    );
+    assert_eq!(
+        crate::proc::testkit::spawn_count() - spawns_before,
+        0,
+        "host tick must not rebuild targets or spawn git"
+    );
+    assert_eq!(after_host.head_seen.get(&checkout_key), Some(&head_b));
+    assert_eq!(after_host.branch_ci_sha.get(&checkout_key), Some(&head_b));
+    assert_eq!(
+        after_host.branch_ci.get(&checkout_key),
+        Some(&WorktreeCi::Passing)
+    );
+
+    // 3. A host pass that builds targets or is due for another reason (expired TTL) over the
+    // same stale diff-stats entry probes live HEAD B, never A, while keeping diff-stats trunk.
+    let discovered = build_targets(
+        &BTreeMap::new(),
+        std::slice::from_ref(&checkout_key),
+        &diff_cache,
+        None,
+        &mut host_state,
+    );
+    assert_eq!(discovered.targets.len(), 1);
+    assert_eq!(
+        discovered.targets[0].head_sha.as_deref(),
+        Some(head_b.as_str())
+    );
+    assert_eq!(discovered.targets[0].trunk_ref.as_deref(), Some("main"));
+
+    let mut expired = forced_cache.clone();
+    expired
+        .repos
+        .get_mut("gh:github.com:org/repo")
+        .unwrap()
+        .refreshed_at_ms = 0;
+    write_pr_state_cache(&runtime.pr_state_path(), &expired).unwrap();
+    let due_heads = std::sync::Mutex::new(Vec::<Option<String>>::new());
+    let refreshed_host = produce_pr_states_with(
+        &host_snapshot,
+        &runtime,
+        None,
+        &mut host_state,
+        &|repo, group, _| {
+            for t in &group.targets {
+                due_heads.lock().unwrap().push(t.head_sha.clone());
+            }
+            ok_group_probe(repo, group, WorktreeCi::Passing, None)
+        },
+    );
+    assert_eq!(
+        due_heads.into_inner().unwrap(),
+        vec![Some(head_b.clone())],
+        "due host pass over stale diff-stats must probe live HEAD B, never A"
+    );
+    assert_eq!(refreshed_host.head_seen.get(&checkout_key), Some(&head_b));
+    assert_eq!(
+        refreshed_host.branch_ci_sha.get(&checkout_key),
+        Some(&head_b)
+    );
+
+    // 4. Advancing live HEAD to commit C while diff-stats still says A nudges the host pass.
+    git_in(
+        checkout.path(),
+        &[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "third",
+        ],
+    );
+    let nudged_due = cached_due_repo_keys(
+        &BTreeMap::new(),
+        &refreshed_host,
+        std::slice::from_ref(&checkout_key),
+        &diff_cache,
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        unix_now_ms(),
+    );
+    assert_eq!(
+        nudged_due,
+        Some(BTreeSet::from(["gh:github.com:org/repo".to_owned()])),
+        "new live HEAD C must nudge the repo even while diff-stats still holds A"
+    );
+}
+
+#[test]
+fn discover_target_fallback_strips_refs_heads_with_same_named_tag() {
+    let checkout = git_checkout("https://github.com/org/repo.git");
+    git_in(checkout.path(), &["tag", "v1"]);
+    // An unborn branch forces `git_refs::head_branch` to return `None`, taking the
+    // `git symbolic-ref` fallback in `discover_target`.
+    git_in(checkout.path(), &["checkout", "-q", "--orphan", "v1"]);
+    let path = checkout
+        .path()
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let mut state = super::super::ProducerRefreshState::default();
+    let discovered = build_targets(
+        &BTreeMap::new(),
+        std::slice::from_ref(&path),
+        &DiffStatsCache::default(),
+        None,
+        &mut state,
+    );
+    assert_eq!(discovered.targets.len(), 1);
+    assert_eq!(
+        discovered.targets[0].branch, "v1",
+        "symbolic-ref fallback must report plain branch name, not heads/v1"
+    );
+}
+
+#[test]
+fn forced_refresh_lock_timeout_and_unopenable_lock_fail_without_probing_or_writing() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // Case 1: Lock held past wait bound -> LockTimeout after >= wait, zero probes, no write.
+    {
+        let (_dir, runtime, snapshot) = empty_test_runtime();
+        let checkout = git_checkout("https://github.com/org/repo.git");
+        let lock_path = runtime.lock_path("pr-state.lock");
+        let _held = match crate::disk::single_flight::coordinate::<()>(
+            &lock_path,
+            Duration::from_millis(5),
+            0,
+            || None,
+        ) {
+            Coordination::Produce(guard) => guard,
+            _ => panic!("test must hold pr-state.lock"),
+        };
+        let wait = Duration::from_millis(80);
+        let probes = AtomicUsize::new(0);
+        let start = std::time::Instant::now();
+        let err = refresh_pr_state_for_snapshot(
+            &snapshot,
+            &runtime,
+            checkout.path(),
+            None,
+            unix_now_ms(),
+            wait,
+            Duration::from_millis(10),
+            |repo, group, _| {
+                probes.fetch_add(1, Ordering::SeqCst);
+                ok_group_probe(repo, group, WorktreeCi::Passing, None)
+            },
+        )
+        .expect_err("held lock past wait must time out");
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed >= wait,
+            "lock timeout returned early ({elapsed:?} < {wait:?}): {err}"
+        );
+        let text = err.to_string();
+        assert!(
+            matches!(err, PrRefreshErr::LockTimeout { .. }),
+            "expected LockTimeout, got: {text}"
+        );
+        assert!(
+            text.contains("pr-state.lock") && text.contains("retry"),
+            "timeout error must name the lock and the retry: {text}"
+        );
+        assert_eq!(probes.load(Ordering::SeqCst), 0);
+        assert!(!runtime.pr_state_path().exists());
+    }
+
+    // Case 2: Unopenable lock (directory at lock path, EISDIR on every uid) -> LockUnavailable,
+    // zero probes, no write.
+    {
+        let (_dir, runtime, snapshot) = empty_test_runtime();
+        let checkout = git_checkout("https://github.com/org/repo.git");
+        let lock_path = runtime.lock_path("pr-state.lock");
+        std::fs::create_dir_all(&lock_path).unwrap();
+        let probes = AtomicUsize::new(0);
+        let err = refresh_pr_state_for_snapshot(
+            &snapshot,
+            &runtime,
+            checkout.path(),
+            None,
+            unix_now_ms(),
+            Duration::from_millis(80),
+            Duration::from_millis(10),
+            |repo, group, _| {
+                probes.fetch_add(1, Ordering::SeqCst);
+                ok_group_probe(repo, group, WorktreeCi::Passing, None)
+            },
+        )
+        .expect_err("directory at lock path must fail");
+        let text = err.to_string();
+        assert!(
+            matches!(err, PrRefreshErr::LockUnavailable { .. }),
+            "expected LockUnavailable, got: {text}"
+        );
+        assert!(
+            text.contains("pr-state.lock") && text.contains("retry"),
+            "unavailable error must name the lock and the retry: {text}"
+        );
+        assert_eq!(probes.load(Ordering::SeqCst), 0);
+        assert!(!runtime.pr_state_path().exists());
     }
 }
