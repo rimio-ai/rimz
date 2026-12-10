@@ -229,7 +229,7 @@ fn reconcile_roster_with_clock<W: Watcher>(
         });
     let mut live = transcript_targets(
         &crate::store::agent_context::read_for_keys_with_holds(runtime, keys),
-        agents.iter(),
+        |kind, agent_id| agents.find(kind, agent_id),
     );
     for (path, targets) in &roster.watched {
         for target in targets {
@@ -295,20 +295,17 @@ fn reconcile_roster_with_clock<W: Watcher>(
 /// records so the roster policy is testable without a watcher or a runtime dir.
 fn transcript_targets<'a>(
     records: &[AgentContextRecord],
-    agents: impl IntoIterator<Item = &'a crate::agents::AgentState> + Clone,
+    find_agent: impl Fn(&str, &AgentSessionId) -> Option<&'a crate::agents::AgentState>,
 ) -> BTreeMap<PathBuf, BTreeSet<WatchTarget>> {
     let mut targets = BTreeMap::<PathBuf, BTreeSet<WatchTarget>>::new();
     for record in records.iter().filter(|record| {
         crate::agents::spec_by_kind(record.kind.as_str())
             .is_some_and(|definition| definition.capabilities.transcript_tail_context)
     }) {
-        let agent = agents
-            .clone()
-            .into_iter()
-            .find(|agent| agent.kind == record.kind && agent.agent_id == record.agent_id);
         let Some(path) = record.transcript_path.as_deref().map(PathBuf::from) else {
             continue;
         };
+        let agent = find_agent(record.kind.as_str(), &record.agent_id);
         let target = WatchTarget {
             login: agent.and_then(|agent| agent.login.clone()),
             kind: record.kind.as_str().to_owned(),

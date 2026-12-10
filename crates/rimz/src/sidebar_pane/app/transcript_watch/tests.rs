@@ -530,7 +530,11 @@ fn targets_keep_capable_records_that_name_a_transcript() {
         .collect();
     agents[0].login = Some("work".parse().unwrap());
     agents.retain(|agent| agent.kind != "droid");
-    let targets = transcript_targets(&records, &agents);
+    let targets = transcript_targets(&records, |kind, agent_id| {
+        agents
+            .iter()
+            .find(|agent| agent.kind == kind && agent.agent_id == *agent_id)
+    });
     assert_eq!(
         targets,
         BTreeMap::from([
