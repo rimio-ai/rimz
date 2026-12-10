@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                                                             rimz-7552
+ + brain --model neom█                                                                            1
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ PROFILES                                                 │ brainstormer · claude
+▶  brainstormer    claude · opus · high                   │ Talks a fuzzy problem, hunch, or
+                                                          │ direction through with the user,
+                                                          │ arguing its own view, until they can
+                                                          │ say what they want and what to do next.
+                                                          │ For a question not yet a defined…
+                                                          │ ───────────────────────────────────────
+                                                          │   model   neom                   ← opus
+                                                          │   effort  provider default
+                                                          │   where   main  current checkout
+                                                          │   open    new tab
+                                                          │   mode    profile default
+                                                          │   fast    profile default
+                                                          │   name    generated
+                                                          │   prompt  none
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+ ⚠ neom is not a model RimZ knows: did you mean neon? Enter launches it as written
+ $ rimz agents launch brainstormer --model neom  ⏎ launch  ⇥ options  ⇧⇥ prompt  ^s pin  esc for j/k

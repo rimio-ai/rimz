@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
    architect       claude · opus · xhigh
    astra           codex · astra · high
    brainstormer    claude · opus · high                    ↓
- Plans or takes a plan, delegates implementation to subagen…
+ ⇥ main · new tab
  $ rimz agents launch coder  ⏎ launch  ⇥ options  ⇧⇥ prompt

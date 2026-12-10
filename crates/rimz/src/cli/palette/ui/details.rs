@@ -6,12 +6,12 @@ use ratatui::style::Style;
 use unicode_width::UnicodeWidthStr;
 
 use super::{
-    PaletteTheme, StyledSeg, put_str, put_styled_segments, put_truncated, wrap_lines,
+    PaletteTheme, StyledSeg, cut_to_width, put_str, put_styled_segments, put_truncated, wrap_lines,
     wrap_lines_capped,
 };
 use crate::cli::palette::Mode;
-use crate::cli::palette::launch::{Place, PlaceOption};
 use crate::cli::palette::model::{CommandGroup, Effect, Entry, PaletteState, SelectedNewRow};
+use crate::cli::palette::new_draft::{FormTone, NewDraftView};
 
 const NO_PANE_DETAIL: &str = "no pane · Enter reopens it in its parent's subagent zone";
 
@@ -146,7 +146,7 @@ impl PaneCursor {
         self.y += 1;
     }
 
-    fn kv_segments_with_mark(
+    fn kv_form_row(
         &mut self,
         buf: &mut Buffer,
         active: bool,
@@ -155,27 +155,53 @@ impl PaneCursor {
         mark: Option<&str>,
         theme: &PaletteTheme,
     ) {
+        const MAX_FORM_VALUE_LINES: usize = 3;
+
         if !self.has_space() {
             return;
         }
-        self.write_kv_prefix(buf, active, label, theme);
         let val_w = self.val_width();
         let left_w: usize = segments
             .iter()
             .map(|seg| UnicodeWidthStr::width(seg.text))
             .sum();
-        if let Some(mark) = mark {
-            let mark_w = UnicodeWidthStr::width(mark);
-            if left_w + 2 + mark_w <= val_w {
-                put_styled_segments(buf, self.x + 10, self.y, left_w, segments, theme.muted());
-                let mx = self.x + 10 + (val_w - mark_w) as u16;
-                put_str(buf, mx, self.y, mx + mark_w as u16, mark, theme.muted());
-                self.y += 1;
-                return;
+
+        // Single-line fit: draw the right-aligned `← X` mark when it fits with at least 1 gap col.
+        if left_w <= val_w {
+            self.write_kv_prefix(buf, active, label, theme);
+            if let Some(mark) = mark {
+                let mark_w = UnicodeWidthStr::width(mark);
+                if left_w + 1 + mark_w <= val_w {
+                    put_styled_segments(buf, self.x + 10, self.y, left_w, segments, theme.muted());
+                    let mx = self.x + 10 + (val_w - mark_w) as u16;
+                    put_str(buf, mx, self.y, mx + mark_w as u16, mark, theme.muted());
+                    self.y += 1;
+                    return;
+                }
             }
+            put_styled_segments(buf, self.x + 10, self.y, val_w, segments, theme.muted());
+            self.y += 1;
+            return;
         }
-        put_styled_segments(buf, self.x + 10, self.y, val_w, segments, theme.muted());
-        self.y += 1;
+
+        // Multi-line wrap (P5): drop the mark first, then wrap under the value column up to 3
+        // lines.
+        let wrapped =
+            wrap_styled_segments_capped(segments, val_w, MAX_FORM_VALUE_LINES, theme.muted());
+        for (idx, line) in wrapped.into_iter().enumerate() {
+            if !self.has_space() {
+                break;
+            }
+            if idx == 0 {
+                self.write_kv_prefix(buf, active, label, theme);
+            }
+            let segs: Vec<StyledSeg<'_>> = line
+                .iter()
+                .map(|(text, style)| StyledSeg::plain(text.as_str(), *style))
+                .collect();
+            put_styled_segments(buf, self.x + 10, self.y, val_w, &segs, theme.muted());
+            self.y += 1;
+        }
     }
 
     fn segments_line(
@@ -232,6 +258,7 @@ pub(super) fn render_details_pane(
     area: Rect,
     state: &PaletteState,
     entries: &[Entry],
+    new_draft: Option<&NewDraftView>,
     theme: &PaletteTheme,
 ) {
     let Some(mut cur) = PaneCursor::new(area) else {
@@ -246,7 +273,7 @@ pub(super) fn render_details_pane(
         Mode::Cards => render_agent_details(buf, &mut cur, state, entries, theme),
         Mode::Worktrees => render_worktree_details(buf, &mut cur, state, entries, theme),
         Mode::Commands => render_command_details(buf, &mut cur, state, entries, theme),
-        Mode::New => render_new_details(buf, &mut cur, state, entries, theme),
+        Mode::New => render_new_details(buf, &mut cur, state, entries, new_draft, theme),
     }
 }
 
@@ -378,6 +405,7 @@ fn render_new_details(
     cur: &mut PaneCursor,
     state: &PaletteState,
     entries: &[Entry],
+    new_draft: Option<&NewDraftView>,
     theme: &PaletteTheme,
 ) {
     let Some(setup) = state.launch_setup() else {
@@ -401,79 +429,16 @@ fn render_new_details(
     }
     cur.rule(buf, theme);
 
-    match &selected {
-        SelectedNewRow::Profile(profile) => {
-            let display_model = profile.display_model(&setup.catalog);
-            let (model_text, model_style) = if display_model.is_empty() {
-                ("provider default", theme.muted())
-            } else {
-                (display_model.as_ref(), theme.body())
-            };
-            cur.kv_single(buf, false, "model", model_text, model_style, theme);
-
-            let (effort_text, effort_style) = if profile.effort.is_empty() {
-                ("provider default", theme.muted())
-            } else {
-                (profile.effort.as_str(), theme.body())
-            };
-            cur.kv_single(buf, false, "effort", effort_text, effort_style, theme);
-        }
-        SelectedNewRow::Recent { display, .. } => {
-            let arrow_text;
-            let mut model_segs = Vec::new();
-            if display.model.is_empty() {
-                model_segs.push(StyledSeg::plain("provider default", theme.muted()));
-            } else {
-                model_segs.push(StyledSeg::plain(&display.model, theme.body()));
-                if display.switches_provider && !display.provider.is_empty() {
-                    arrow_text = format!("→ {}", display.provider);
-                    let arrow_style = display
-                        .brand_key
-                        .as_deref()
-                        .map_or_else(|| theme.muted(), |key| theme.brand(key, false));
-                    model_segs.push(StyledSeg::plain("  ", theme.muted()));
-                    model_segs.push(StyledSeg::plain(&arrow_text, arrow_style));
-                }
-            }
-            let model_mark = display
-                .replaces_model
-                .as_deref()
-                .map(|old| format!("← {old}"));
-            cur.kv_segments_with_mark(
-                buf,
-                false,
-                "model",
-                &model_segs,
-                model_mark.as_deref(),
-                theme,
-            );
-
-            let effort_segs = if display.effort.is_empty() {
-                [StyledSeg::plain("provider default", theme.muted())]
-            } else {
-                [StyledSeg::plain(&display.effort, theme.body())]
-            };
-            let effort_mark = display
-                .replaces_effort
-                .as_deref()
-                .map(|old| format!("← {old}"));
-            cur.kv_segments_with_mark(
-                buf,
-                false,
-                "effort",
-                &effort_segs,
-                effort_mark.as_deref(),
-                theme,
-            );
+    if let Some(draft) = new_draft {
+        for row in &draft.form.rows {
+            let segments: Vec<StyledSeg<'_>> = row
+                .segments
+                .iter()
+                .map(|seg| StyledSeg::plain(&seg.text, form_tone_style(&seg.tone, theme)))
+                .collect();
+            cur.kv_form_row(buf, false, row.label, &segments, row.mark.as_deref(), theme);
         }
     }
-
-    if let Some(option) = state.default_place_option() {
-        render_place_option_kv(buf, cur, false, &option, theme);
-    } else {
-        cur.kv_single(buf, false, "where", "none", theme.muted(), theme);
-    }
-    cur.kv_single(buf, false, "prompt", "none", theme.muted(), theme);
 
     if let SelectedNewRow::Recent { row, .. } = &selected {
         cur.rule(buf, theme);
@@ -507,39 +472,198 @@ fn render_new_details(
     }
 }
 
-fn render_place_option_kv(
-    buf: &mut Buffer,
-    cur: &mut PaneCursor,
-    active: bool,
-    option: &PlaceOption,
-    theme: &PaletteTheme,
-) {
-    if option.place == Place::New {
-        cur.kv_single(
-            buf,
-            active,
-            "where",
-            "new worktree from trunk",
-            theme.body(),
-            theme,
-        );
+fn form_tone_style(tone: &FormTone, theme: &PaletteTheme) -> Style {
+    match tone {
+        FormTone::Body => theme.body(),
+        FormTone::Muted => theme.muted(),
+        FormTone::Warn => theme.warn(),
+        FormTone::Brand(kind) => theme.brand(kind, false),
+    }
+}
+
+fn push_styled_run(line: &mut Vec<(String, Style)>, text: &str, style: Style) {
+    if text.is_empty() {
         return;
     }
-    let segments = [
-        StyledSeg::plain(&option.label, theme.body()),
-        StyledSeg::plain("  ", theme.muted()),
-        StyledSeg::plain(&option.detail, theme.muted()),
-    ];
-    cur.kv_segments(buf, active, Some("where"), &segments, theme);
+    if let Some((prev, prev_style)) = line.last_mut()
+        && *prev_style == style
+    {
+        prev.push_str(text);
+    } else {
+        line.push((text.to_owned(), style));
+    }
+}
+
+fn wrap_styled_segments_capped(
+    segments: &[StyledSeg<'_>],
+    max_width: usize,
+    max_lines: usize,
+    ellipsis_style: Style,
+) -> Vec<Vec<(String, Style)>> {
+    if max_width == 0 || max_lines == 0 {
+        return Vec::new();
+    }
+    let mut lines: Vec<Vec<(String, Style)>> = Vec::new();
+    let mut current: Vec<(String, Style)> = Vec::new();
+    let mut current_w = 0usize;
+    let mut pending_gap: Option<(String, Style)> = None;
+
+    let push_word = |lines: &mut Vec<Vec<(String, Style)>>,
+                     current: &mut Vec<(String, Style)>,
+                     current_w: &mut usize,
+                     pending_gap: &mut Option<(String, Style)>,
+                     word: &str,
+                     style: Style| {
+        let word_w = UnicodeWidthStr::width(word);
+        let gap_w = if *current_w == 0 {
+            0
+        } else {
+            pending_gap
+                .as_ref()
+                .map_or(0, |(gap, _)| UnicodeWidthStr::width(gap.as_str()))
+        };
+        if *current_w > 0 && *current_w + gap_w + word_w <= max_width {
+            if let Some((gap, gap_style)) = pending_gap.take() {
+                push_styled_run(current, &gap, gap_style);
+                *current_w += gap_w;
+            }
+            push_styled_run(current, word, style);
+            *current_w += word_w;
+            return;
+        }
+        if *current_w > 0 {
+            lines.push(std::mem::take(current));
+            *current_w = 0;
+        }
+        *pending_gap = None;
+        if word_w <= max_width {
+            push_styled_run(current, word, style);
+            *current_w = word_w;
+            return;
+        }
+        let mut chunk = String::new();
+        for ch in word.chars() {
+            let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+            if *current_w + w > max_width && (!current.is_empty() || !chunk.is_empty()) {
+                if !chunk.is_empty() {
+                    push_styled_run(current, &chunk, style);
+                    chunk.clear();
+                }
+                lines.push(std::mem::take(current));
+                *current_w = 0;
+            }
+            chunk.push(ch);
+            *current_w += w;
+        }
+        if !chunk.is_empty() {
+            push_styled_run(current, &chunk, style);
+        }
+    };
+
+    for seg in segments {
+        // Keep `→ <provider>` together so the arrow never orphans onto its own line.
+        if seg.text.starts_with("→ ") {
+            push_word(
+                &mut lines,
+                &mut current,
+                &mut current_w,
+                &mut pending_gap,
+                seg.text,
+                seg.style,
+            );
+            continue;
+        }
+        let mut idx = 0usize;
+        while idx < seg.text.len() {
+            let rest = &seg.text[idx..];
+            let Some(first) = rest.chars().next() else {
+                break;
+            };
+            if first == '\n' {
+                lines.push(std::mem::take(&mut current));
+                current_w = 0;
+                pending_gap = None;
+                idx += 1;
+                continue;
+            }
+            let is_ws = first.is_whitespace();
+            let mut end = idx;
+            for (rel, ch) in rest.char_indices() {
+                if ch == '\n' || ch.is_whitespace() != is_ws {
+                    break;
+                }
+                end = idx + rel + ch.len_utf8();
+            }
+            let slice = &seg.text[idx..end];
+            if is_ws {
+                if current_w > 0 {
+                    match &mut pending_gap {
+                        Some((gap, _)) => gap.push_str(slice),
+                        None => pending_gap = Some((slice.to_owned(), seg.style)),
+                    }
+                }
+            } else {
+                push_word(
+                    &mut lines,
+                    &mut current,
+                    &mut current_w,
+                    &mut pending_gap,
+                    slice,
+                    seg.style,
+                );
+            }
+            idx = end;
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+
+    if lines.len() <= max_lines {
+        return lines;
+    }
+    lines.truncate(max_lines);
+    if let Some(last) = lines.last_mut() {
+        let budget = max_width.saturating_sub(1);
+        let mut used = 0usize;
+        let mut clipped: Vec<(String, Style)> = Vec::new();
+        for (text, style) in std::mem::take(last) {
+            let w = UnicodeWidthStr::width(text.as_str());
+            if used + w <= budget {
+                clipped.push((text, style));
+                used += w;
+            } else {
+                let rem = budget.saturating_sub(used);
+                let cut = cut_to_width(text.chars(), rem);
+                if !cut.is_empty() {
+                    clipped.push((cut, style));
+                }
+                break;
+            }
+        }
+        while let Some((text, _)) = clipped.last_mut() {
+            let trimmed = text.trim_end();
+            if trimmed.is_empty() {
+                clipped.pop();
+            } else {
+                if trimmed.len() != text.len() {
+                    *text = trimmed.to_owned();
+                }
+                break;
+            }
+        }
+        clipped.push(("…".to_owned(), ellipsis_style));
+        *last = clipped;
+    }
+    lines
 }
 
 pub(super) fn render_strip(
     buf: &mut Buffer,
-    x: u16,
-    y: u16,
-    width: u16,
+    area: Rect,
     state: &PaletteState,
     entries: &[Entry],
+    new_draft: Option<&NewDraftView>,
     theme: &PaletteTheme,
 ) {
     if state.list_message().is_some()
@@ -547,20 +671,24 @@ pub(super) fn render_strip(
     {
         return;
     }
-    let Some(text) = strip_text(state, entries) else {
+    let Some(text) = strip_text(state, entries, new_draft) else {
         return;
     };
     put_truncated(
         buf,
-        x + 1,
-        y,
-        usize::from(width.saturating_sub(1)),
+        area.x + 1,
+        area.y,
+        usize::from(area.width.saturating_sub(1)),
         &text,
         theme.muted(),
     );
 }
 
-fn strip_text(state: &PaletteState, entries: &[Entry]) -> Option<String> {
+fn strip_text(
+    state: &PaletteState,
+    entries: &[Entry],
+    new_draft: Option<&NewDraftView>,
+) -> Option<String> {
     match state.mode() {
         Mode::Cards => {
             let entry = entries.get(state.selected)?;
@@ -613,22 +741,6 @@ fn strip_text(state: &PaletteState, entries: &[Entry]) -> Option<String> {
                 Some(suffix.to_owned())
             }
         }
-        Mode::New => {
-            let setup = state.launch_setup()?;
-            let profile = state.selected_profile(entries)?;
-            if !profile.description.is_empty() {
-                return Some(profile.description.clone());
-            }
-            let display_model = profile.display_model(&setup.catalog);
-            let parts: Vec<&str> = [
-                profile.kind.as_str(),
-                display_model.as_ref(),
-                profile.effort.as_str(),
-            ]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect();
-            (!parts.is_empty()).then(|| parts.join(" · "))
-        }
+        Mode::New => new_draft.map(|draft| draft.strip.clone()),
     }
 }

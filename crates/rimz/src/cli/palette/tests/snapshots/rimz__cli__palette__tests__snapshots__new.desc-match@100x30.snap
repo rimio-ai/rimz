@@ -14,11 +14,11 @@ expression: buffer_text(&buffer)
                                                           │   model   neon
                                                           │   effort  high
                                                           │   where   main  current checkout
+                                                          │   open    new tab
+                                                          │   mode    profile default
+                                                          │   fast    not on antigravity
+                                                          │   name    generated
                                                           │   prompt  none
-                                                          │
-                                                          │
-                                                          │
-                                                          │
                                                           │
                                                           │
                                                           │

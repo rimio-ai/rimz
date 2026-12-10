@@ -4,6 +4,7 @@
 mod details;
 mod list;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use ratatui::Frame;
@@ -15,7 +16,9 @@ use rimz::theme::{Palette, Tone, resolve_provider_brand};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::Mode;
-use super::model::{Effect, Entry, InputMode, NewRowRef, NoticeTone, PaletteState, shell_word};
+use super::model::{Effect, Entry, InputMode, NewRowRef, NoticeTone, PaletteState};
+use super::new_draft::NewDraftView;
+use crate::cli::agents_cmd::draft::quote_word;
 use crate::cli::render::tui_color;
 
 const MIN_WIDTH: u16 = 32;
@@ -193,6 +196,7 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut PaletteState, theme: &Pa
     };
 
     let entries = state.entries();
+    let new_draft = state.resolve_new_draft(&entries);
     render_tabs(buf, area, state, theme);
     render_input(buf, area, state, &entries, theme);
 
@@ -209,10 +213,17 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut PaletteState, theme: &Pa
         for y in layout.list_area.y..layout.bottom_y {
             put_char(buf, sep_x, y, '│', rule_style);
         }
-        details::render_details_pane(buf, details_area, state, &entries, theme);
+        details::render_details_pane(
+            buf,
+            details_area,
+            state,
+            &entries,
+            new_draft.as_ref(),
+            theme,
+        );
     }
 
-    if let Some(notice) = state.active_notice() {
+    if let Some(notice) = state.active_notice_with_draft(new_draft.as_ref()) {
         render_notice(buf, area.x, layout.bottom_y, area.width, &notice, theme);
     } else if layout.large
         && let Some(sep_x) = layout.sep_x
@@ -221,11 +232,10 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut PaletteState, theme: &Pa
     } else {
         details::render_strip(
             buf,
-            area.x,
-            layout.bottom_y,
-            area.width,
+            Rect::new(area.x, layout.bottom_y, area.width, 1),
             state,
             &entries,
+            new_draft.as_ref(),
             theme,
         );
     }
@@ -237,6 +247,7 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut PaletteState, theme: &Pa
         area.width,
         state,
         &entries,
+        new_draft.as_ref(),
         theme,
     );
 }
@@ -334,28 +345,56 @@ fn render_input(
         x = put_str(buf, x, y, left_limit, sigil, theme.accent());
         x = put_str(buf, x, y, left_limit, " ", theme.body());
     }
-    let editable = mode_sigil
-        .map_or(state.query.as_str(), |sigil| {
-            state.query.strip_prefix(sigil).unwrap_or_default()
-        })
-        .to_owned();
+    let prefix_len = mode_sigil.map_or(0, str::len);
+    let editable = if state.query.len() >= prefix_len && state.query.is_char_boundary(prefix_len) {
+        state.query[prefix_len..].to_owned()
+    } else {
+        String::new()
+    };
+    let cursor_in_editable = {
+        let raw = state.cursor.saturating_sub(prefix_len).min(editable.len());
+        if editable.is_char_boundary(raw) {
+            raw
+        } else {
+            editable.len()
+        }
+    };
+    let (before, after) = editable.split_at(cursor_in_editable);
 
     let typing = state.input_mode == InputMode::Typing;
     let avail = usize::from(left_limit.saturating_sub(x));
-    let cursor_w = usize::from(typing);
-    let text_budget = avail.saturating_sub(cursor_w);
-    state.clamp_input_scroll(&editable, text_budget);
-
     let text_style = if typing { theme.body() } else { theme.muted() };
-    if state.input_scroll > 0 && text_budget > 0 {
-        let mut visible = String::from("…");
-        visible.extend(editable.chars().skip(state.input_scroll));
-        x = put_str(buf, x, y, x + text_budget as u16, &visible, text_style);
-    } else if text_budget > 0 {
-        x = put_str(buf, x, y, x + text_budget as u16, &editable, text_style);
-    }
-    if typing && x < left_limit {
-        put_char(buf, x, y, '█', theme.body());
+    if typing {
+        let text_budget = avail.saturating_sub(1);
+        state.clamp_input_scroll(before, text_budget);
+        if state.input_scroll > 0 && text_budget > 0 {
+            let mut visible = String::from("…");
+            visible.extend(before.chars().skip(state.input_scroll));
+            x = put_str(buf, x, y, x + text_budget as u16, &visible, text_style);
+        } else if text_budget > 0 {
+            x = put_str(buf, x, y, x + text_budget as u16, before, text_style);
+        }
+        if x < left_limit {
+            put_char(buf, x, y, '█', theme.body());
+            x += 1;
+        }
+        if !after.is_empty() && x < left_limit {
+            put_truncated(buf, x, y, usize::from(left_limit - x), after, text_style);
+        }
+    } else {
+        let nav_text = if mode_sigil.is_some() && before.is_empty() && after.starts_with(' ') {
+            &editable[1..]
+        } else {
+            editable.as_str()
+        };
+        state.clamp_input_scroll(nav_text, avail);
+        if state.input_scroll > 0 && avail > 0 {
+            let mut visible = String::from("…");
+            visible.extend(nav_text.chars().skip(state.input_scroll));
+            put_str(buf, x, y, x + avail as u16, &visible, text_style);
+        } else if avail > 0 {
+            put_str(buf, x, y, x + avail as u16, nav_text, text_style);
+        }
     }
 }
 
@@ -399,6 +438,10 @@ fn render_notice(
     );
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "draws the single footer row from the frame coordinates and resolved draft"
+)]
 fn render_footer(
     buf: &mut Buffer,
     x: u16,
@@ -406,15 +449,16 @@ fn render_footer(
     width: u16,
     state: &PaletteState,
     entries: &[Entry],
+    new_draft: Option<&NewDraftView>,
     theme: &PaletteTheme,
 ) {
-    let footer = state.footer_display();
+    let footer = state.footer_display_with_draft(new_draft);
     let cmd_style = if footer.enabled {
         theme.accent()
     } else {
         theme.muted()
     };
-    let all_hints = footer_hints(state, entries);
+    let all_hints = footer_hints(state, entries, new_draft);
     let prompt = footer
         .prompt
         .as_ref()
@@ -433,17 +477,17 @@ fn render_footer(
                 hx = put_str(buf, hx, y, x + width, key, theme.body());
                 hx += 1;
             }
-            hx = put_str(buf, hx, y, x + width, word, theme.muted());
+            hx = put_str(buf, hx, y, x + width, word.as_ref(), theme.muted());
         }
     }
 }
 
-pub(super) fn fit_footer(
+pub(super) fn fit_footer<K: AsRef<str>, V: AsRef<str>>(
     cmd: &str,
     prompt: Option<(&str, &str)>,
-    mut all_hints: Vec<(&'static str, &'static str)>,
+    mut all_hints: Vec<(K, V)>,
     total_w: usize,
-) -> (String, Vec<(&'static str, &'static str)>, usize) {
+) -> (String, Vec<(K, V)>, usize) {
     let cmd_w = UnicodeWidthStr::width(cmd);
     for count in (1..=all_hints.len()).rev() {
         let hints = &all_hints[..count];
@@ -466,13 +510,14 @@ pub(super) fn fit_footer(
         }
     }
 
-    if let Some(&first) = all_hints.first() {
-        let first_w = hints_display_width(&[first]);
+    if !all_hints.is_empty() {
+        let first_w = hints_display_width(&all_hints[..1]);
         if let Some(budget) = total_w.checked_sub(1 + 2 + first_w)
             && budget >= MIN_FOOTER_CMD_WIDTH
         {
             let fitted = fit_footer_command(cmd, prompt, budget);
-            return (fitted, vec![first], 0);
+            all_hints.truncate(1);
+            return (fitted, all_hints, 0);
         }
     }
 
@@ -480,28 +525,46 @@ pub(super) fn fit_footer(
     (fitted, Vec::new(), 0)
 }
 
-fn footer_hints(state: &PaletteState, entries: &[Entry]) -> Vec<(&'static str, &'static str)> {
+fn footer_hints(
+    state: &PaletteState,
+    entries: &[Entry],
+    new_draft: Option<&NewDraftView>,
+) -> Vec<(&'static str, Cow<'static, str>)> {
+    let hint = |key: &'static str, word: &'static str| (key, Cow::Borrowed(word));
     if state.is_direct_esc_close() {
-        return vec![("esc", "close")];
+        return vec![hint("esc", "close")];
     }
     if entries.is_empty() {
         return if state.input_mode == InputMode::Navigating {
-            vec![("esc", "close"), ("⌫", "erase"), ("/", "type")]
+            vec![hint("esc", "close"), hint("⌫", "erase"), hint("/", "type")]
         } else {
-            vec![("⌫", "erase"), ("esc", "for j/k")]
+            vec![hint("⌫", "erase"), hint("esc", "for j/k")]
         };
     }
     if state.mode() == Mode::New {
+        if let Some(block) = new_draft.and_then(|draft| draft.block.as_ref()) {
+            let block_hint = ("", Cow::Owned(block.hint().to_owned()));
+            return if state.input_mode == InputMode::Navigating {
+                vec![
+                    hint("esc", "close"),
+                    block_hint,
+                    hint("/", "type"),
+                    hint("j k", "move"),
+                ]
+            } else {
+                vec![block_hint, hint("esc", "for j/k")]
+            };
+        }
         if state.input_mode == InputMode::Navigating {
             return vec![
-                ("esc", "close"),
-                ("⏎", "launch"),
-                ("⇥", "options"),
-                ("/", "type"),
-                ("j k", "move"),
+                hint("esc", "close"),
+                hint("⏎", "launch"),
+                hint("⇥", "options"),
+                hint("/", "type"),
+                hint("j k", "move"),
             ];
         }
-        let pin_word = if state.is_selected_pinned(entries) {
+        let pin_word = if state.is_selected_pinned_with_draft(entries, new_draft) {
             "unpin"
         } else {
             "pin"
@@ -513,14 +576,14 @@ fn footer_hints(state: &PaletteState, entries: &[Entry]) -> Vec<(&'static str, &
             )
         });
         let mut hints = vec![
-            ("⏎", "launch"),
-            ("⇥", "options"),
-            ("⇧⇥", "prompt"),
-            ("^s", pin_word),
-            ("esc", "for j/k"),
+            hint("⏎", "launch"),
+            hint("⇥", "options"),
+            hint("⇧⇥", "prompt"),
+            hint("^s", pin_word),
+            hint("esc", "for j/k"),
         ];
         if is_recent {
-            hints.push(("^x", "forget"));
+            hints.push(hint("^x", "forget"));
         }
         return hints;
     }
@@ -531,47 +594,54 @@ fn footer_hints(state: &PaletteState, entries: &[Entry]) -> Vec<(&'static str, &
                 .and_then(|entry| state.card_by_id(&entry.id))
                 .is_some_and(|card| card.pane.is_none());
             if paneless {
-                ("⏎", "reopen")
+                hint("⏎", "reopen")
             } else {
-                ("⏎", "go to pane")
+                hint("⏎", "go to pane")
             }
         }
-        Mode::Worktrees => ("⏎", "go to first card"),
+        Mode::Worktrees => hint("⏎", "go to first card"),
         Mode::Commands => {
             let show = entries
                 .get(state.selected)
                 .and_then(|entry| entry.action.as_ref())
                 .is_some_and(|action| action.effect == Effect::Show);
             if show {
-                ("⏎", "show output")
+                hint("⏎", "show output")
             } else {
-                ("⏎", "run")
+                hint("⏎", "run")
             }
         }
-        Mode::New => ("⏎", "launch"),
+        Mode::New => hint("⏎", "launch"),
     };
     if state.input_mode == InputMode::Navigating {
-        vec![("esc", "close"), enter, ("/", "type"), ("j k", "move")]
+        vec![
+            hint("esc", "close"),
+            enter,
+            hint("/", "type"),
+            hint("j k", "move"),
+        ]
     } else {
-        vec![enter, ("esc", "for j/k")]
+        vec![enter, hint("esc", "for j/k")]
     }
 }
 
-fn hints_display_width(hints: &[(&str, &str)]) -> usize {
+fn hints_display_width<K: AsRef<str>, V: AsRef<str>>(hints: &[(K, V)]) -> usize {
     let items: usize = hints
         .iter()
         .map(|(key, word)| {
+            let key = key.as_ref();
+            let word = word.as_ref();
             if key.is_empty() {
-                UnicodeWidthStr::width(*word)
+                UnicodeWidthStr::width(word)
             } else {
-                UnicodeWidthStr::width(*key) + 1 + UnicodeWidthStr::width(*word)
+                UnicodeWidthStr::width(key) + 1 + UnicodeWidthStr::width(word)
             }
         })
         .sum();
     items + hints.len().saturating_sub(1) * 2
 }
 
-fn cut_to_width(chars: impl Iterator<Item = char>, max_width: usize) -> String {
+pub(super) fn cut_to_width(chars: impl Iterator<Item = char>, max_width: usize) -> String {
     let mut out = String::new();
     let mut used = 0usize;
     for ch in chars {
@@ -612,8 +682,8 @@ fn cut_prompt_to_width(
         candidate.clear();
         candidate.push_str(&kept);
         candidate.push('…');
-        let quoted = shell_word(&candidate);
-        if UnicodeWidthStr::width(quoted.as_ref()) <= avail {
+        let quoted = quote_word(&candidate);
+        if UnicodeWidthStr::width(quoted.as_str()) <= avail {
             best = Some(format!("{prefix}{quoted}"));
         } else {
             break;
@@ -624,7 +694,7 @@ fn cut_prompt_to_width(
 
 fn collapse_prompt(cmd: &str, prompt: Option<(&str, &str)>) -> String {
     if let Some((prefix, _)) = prompt {
-        let collapsed = format!("{prefix}{}", shell_word("…"));
+        let collapsed = format!("{prefix}{}", quote_word("…"));
         if UnicodeWidthStr::width(collapsed.as_str()) < UnicodeWidthStr::width(cmd) {
             return collapsed;
         }

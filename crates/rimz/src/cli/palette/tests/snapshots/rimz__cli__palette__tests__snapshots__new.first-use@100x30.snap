@@ -11,11 +11,11 @@ expression: buffer_text(&buffer)
    astra           codex · astra · high                   │   model   provider default
    brainstormer    claude · opus · high                   │   effort  provider default
    carbon          antigravity · carbon · medium          │   where   main  current checkout
-   claude          claude                                 │   prompt  none
-   coder           claude · fable · high                  │
-   coder-slim      antigravity · neon · xhigh             │
-   codex           codex                                  │
-   conductor       antigravity · neon · high              │
+   claude          claude                                 │   open    new tab
+   coder           claude · fable · high                  │   mode    profile default
+   coder-slim      antigravity · neon · xhigh             │   fast    not on antigravity
+   codex           codex                                  │   name    generated
+   conductor       antigravity · neon · high              │   prompt  none
    debugger        claude · opus · high                   │
    deepseek-flash  opencode · deepseek-v4.1-flash         │
    documenter      claude · opus · high                   │

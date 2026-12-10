@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                     rimz-7552
+ + brain -p 'summarize the diff'█                         1
+ PROFILES
+▶  brainstormer    claude · opus · high
+
+
+
+
+
+
+
+
+
+
+ ✗ -p starts a supervised run; run it in a shell
+ $ rimz agents lau…mmarize the diff'  fix the flag to launch
