@@ -267,6 +267,11 @@ impl HostingRead {
         &self.audit
     }
 
+    /// The folded runtime-visible snapshot from this read.
+    pub fn snapshot(&self) -> &SidebarSnapshot {
+        &self.snapshot
+    }
+
     /// Whether closing `pane` empties its tab in this read: the tab's sidebar, once `pane`
     /// is gone, would self-close on the verdict `crate::pane::self_close_verdict` gives.
     /// `false` when `pane` or its tab's sidebar is unlisted, when the tab is the session's only
