@@ -406,7 +406,7 @@ On the first observation in a new year, the writer carries the previous year's w
 
 Readers fold every file of the previous and current UTC years, and the record with the earliest `at` wins for each provider and native session, independently of filename order. A stat-keyed parse memo retains only those files.
 
-A profile string alone does not identify a team. A Markdown team seat records profile `<team>.<role>`, a TOML `[agents.teams]` seat records its role binding's profile, and a standalone profile may itself contain a dot. `crates/rimz/src/agents/spending/session_roles.rs::SessionRole::placement` serves both the spend join and the effort fold, and places a row by the first case that matches:
+A profile string alone does not identify a team. A team seat records profile `<team>.<role>`, and a standalone profile may itself contain a dot. `crates/rimz/src/agents/spending/session_roles.rs::SessionRole::placement` serves both the spend join and the effort fold, stripping any internal leading `~` repository marker through `crates/rimz/src/config/agents.rs::public_profile_name` (while preserving `<workflow>~<name>` workflow-embedded keys) and placing a row by the first case that matches:
 
 | Row | Placement |
 | --- | --- |
@@ -415,7 +415,7 @@ A profile string alone does not identify a team. A Markdown team seat records pr
 | `agent` without a seat, whose profile splits at its first dot into two non-empty parts | `Team` under those two parts |
 | any other `agent` | `Solo` under its profile, else the session's provider kind |
 
-The seatless split is a heuristic. A seatless dotted solo profile lands as a team, and a seatless TOML seat with a plain profile stays solo. A solo agent without a profile shares a row with a profile of its provider kind's name.
+The seatless split is a heuristic kept for legacy rows without a seat. A seatless dotted solo profile lands as a team, and a seatless legacy team row with a plain profile stays solo. A solo agent without a profile shares a row with a profile of its provider kind's name. `AgentSeat::from_identity` and `resolve_owner` apply the same `public_profile_name` strip so repository profiles and seats record under their bare public names.
 
 At both join sites, `crates/rimz/src/agents/spending/session_roles.rs::SessionRole::owner_placement` adds an owned subagent's dollars, token columns, and active time to its resolved solo profile or team-role placement. Owners never use the legacy profile split or the child's provider fallback. Sessions and messages stay with the subagent cross-cut, not the owner. Ownerless subagents contribute only to the cross-cut, and their spend also enters `roles.ownerless_subagents`. This late-bound join applies equally to live and recorded closed-day rows, without reparsing transcripts or rewriting closed days.
 

@@ -23,7 +23,7 @@ A provider that cannot be pointed at another home declares `LaunchCapability::mo
 
 ## Choosing the isolation
 
-A launch resolves its level through `Isolation::resolve`: the recorded `--isolation` override wins, then the profile's `isolation: host|scoped|sandbox`, then the machine's `agents.isolation` as it reads now. A repository profile in either namespace that sets `isolation` is refused, so the level comes only from machine definitions, machine policy, and flags, none of which the trust hash covers. Team roles inherit the named definition's default and cannot declare their own.
+A launch resolves its level through `Isolation::resolve`: the recorded `--isolation` override wins, then the profile's `isolation: host|scoped|sandbox`, then the machine's `agents.isolation`. Trusted repository profiles under `.rimz/{agents,subagents}/` and `.rimz/workflows/<name>/{agents,subagents}/` accept `isolation` on the same terms as home definitions and enter the trust hash with their file; machine definitions, machine policy, and flags stay outside the trust hash. Team roles inherit the named definition's default and cannot declare their own.
 
 The profile default travels beside `skills` as `isolation_default` through `ResolvedProfile`, `AgentCell`, `ResumeLaunchPosture`, and `ExecRequest`, and it never enters `LaunchParams.isolation`. Restart, fork, resume, and rebirth re-read the profile, so an edited default changes the next launch unless a recorded override wins.
 
