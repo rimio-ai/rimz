@@ -47,7 +47,7 @@ The house style is explicit Rust ([rust-conventions.md](./docs/contributing/rust
 
 [gates.md](./docs/contributing/gates.md) defines the gate stack and the test profiles.
 
-- While iterating, run `cargo xtask fmt --fix`, then `cargo xtask check`, then `cargo xtask lint`.
+- While iterating, run `cargo xtask fmt --fix`, then `cargo xtask check`, then `cargo xtask lint`, and `cargo xtask doc` when you touch rustdoc or an item's visibility.
 - Run `cargo xtask gate` before a PR or hand-off (with `RIMZ_XTASK_TIMEOUT=60m` on a cold or loaded tree). Escalate past it ([cross-check, journey, live, perf, externals, full CI](./docs/contributing/gates.md#past-gate)) when the change touches those surfaces, their fixtures, or shared infrastructure.
 - Run one Cargo-family command at a time in a worktree; when another worktree's Cargo process holds the lock, start yours and let it queue.
 - From a room shell, run tests only through `cargo xtask test` or `cargo xtask stress`, never bare `cargo test`, `cargo nextest run`, or a test binary (those resolve the shell's `RIMZ_HOME`/`HOME`/`XDG_*`).
