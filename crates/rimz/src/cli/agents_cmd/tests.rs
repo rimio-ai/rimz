@@ -839,7 +839,7 @@ fn agent_profiles_list_only_agent_profiles_with_descriptions() {
             isolation: None,
             auto_compact: None,
             agent: "claude".to_owned(),
-            description: Some("Plans the main lane".to_owned()),
+            description: Some("Plans the root lane".to_owned()),
             subagents: None,
             model_reminder: None,
             keep_warm: None,
@@ -917,7 +917,7 @@ fn agent_profiles_list_only_agent_profiles_with_descriptions() {
     assert!(profiles.iter().any(|entry| {
         entry.name == "planner"
             && entry.source == "profile"
-            && entry.description.as_deref() == Some("Plans the main lane")
+            && entry.description.as_deref() == Some("Plans the root lane")
     }));
     assert!(!profiles.iter().any(|entry| entry.name == "child-only"));
 }

@@ -586,6 +586,7 @@ fn external_focus_arrival(mux: MuxName, source_sample_fresh: bool) {
         SharedPanes::unpainted(mux)
     };
     let groups = Arc::make_mut(&mut pair.snapshot.worktree_groups);
+    groups[0].label = crate::ids::LaneName::TRUNK.to_owned();
     groups[0].root_lane = true;
     let mut probe = groups[0].clone();
     probe.key = "probe".into();
@@ -730,6 +731,7 @@ fn switch_sidebar(pair: &mut SharedPanes, destination: usize, event_first: bool)
 fn reranked_arrival(mux: MuxName, event_first: bool) {
     let mut pair = SharedPanes::new(mux);
     let groups = Arc::make_mut(&mut pair.snapshot.worktree_groups);
+    groups[0].label = crate::ids::LaneName::TRUNK.to_owned();
     groups[0].root_lane = true;
     let mut probe = groups[0].clone();
     probe.key = "probe".into();
