@@ -272,6 +272,13 @@ pub fn smoke_test(path: &Path) -> Result<String> {
 }
 
 pub fn install_over(staged: &Path, dest: &Path) -> Result<()> {
+    fn failed_at(path: &Path) -> impl FnOnce(io::Error) -> UpdateError + '_ {
+        move |source| UpdateError::Install {
+            path: path.to_path_buf(),
+            source,
+        }
+    }
+
     let dir = dest.parent().ok_or_else(|| UpdateError::Install {
         path: dest.to_path_buf(),
         source: io::Error::new(io::ErrorKind::InvalidInput, "destination has no parent"),
@@ -294,28 +301,14 @@ pub fn install_over(staged: &Path, dest: &Path) -> Result<()> {
     let mut output = options
         .open(&temp)
         .map_err(|source| install_error(dir, &temp, source))?;
-    let mut input = File::open(staged).map_err(|source| UpdateError::Install {
-        path: staged.to_path_buf(),
-        source,
-    })?;
-    io::copy(&mut input, &mut output).map_err(|source| UpdateError::Install {
-        path: temp.clone(),
-        source,
-    })?;
-    output.flush().map_err(|source| UpdateError::Install {
-        path: temp.clone(),
-        source,
-    })?;
+    let mut input = File::open(staged).map_err(failed_at(staged))?;
+    io::copy(&mut input, &mut output).map_err(failed_at(&temp))?;
+    output.flush().map_err(failed_at(&temp))?;
     drop(output);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&temp, fs::Permissions::from_mode(0o755)).map_err(|source| {
-            UpdateError::Install {
-                path: temp.clone(),
-                source,
-            }
-        })?;
+        fs::set_permissions(&temp, fs::Permissions::from_mode(0o755)).map_err(failed_at(&temp))?;
     }
     fs::rename(&temp, dest).map_err(|source| install_error(dir, dest, source))?;
     guard.disarm();
@@ -340,19 +333,13 @@ fn normalize_numeric_tag(tag: &str) -> Option<String> {
 }
 
 fn parse_latest_tag(location: &str) -> Result<String> {
-    let url = Url::parse(location).map_err(|_| UpdateError::InvalidLatestLocation {
+    let invalid = || UpdateError::InvalidLatestLocation {
         location: location.to_owned(),
-    })?;
-    let segments = url
-        .path_segments()
-        .ok_or_else(|| UpdateError::InvalidLatestLocation {
-            location: location.to_owned(),
-        })?
-        .collect::<Vec<_>>();
+    };
+    let url = Url::parse(location).map_err(|_| invalid())?;
+    let segments = url.path_segments().ok_or_else(invalid)?.collect::<Vec<_>>();
     let [owner, repository, releases, marker, tag] = segments.as_slice() else {
-        return Err(UpdateError::InvalidLatestLocation {
-            location: location.to_owned(),
-        });
+        return Err(invalid());
     };
     if url.scheme() != "https"
         || url.host_str() != Some("github.com")
@@ -361,9 +348,7 @@ fn parse_latest_tag(location: &str) -> Result<String> {
         || *releases != "releases"
         || *marker != "tag"
     {
-        return Err(UpdateError::InvalidLatestLocation {
-            location: location.to_owned(),
-        });
+        return Err(invalid());
     }
     validate_tag(tag)?;
     Ok((*tag).to_owned())
@@ -415,15 +400,13 @@ fn download_to(url: &Url, path: &Path, max_bytes: u64) -> Result<()> {
             status: response.status().as_u16(),
         });
     }
-    let mut file = File::create(path).map_err(|source| UpdateError::SaveDownload {
+    let save_err = |source| UpdateError::SaveDownload {
         path: path.to_path_buf(),
         source,
-    })?;
+    };
+    let mut file = File::create(path).map_err(save_err)?;
     let mut reader = response.body_mut().with_config().limit(max_bytes).reader();
-    io::copy(&mut reader, &mut file).map_err(|source| UpdateError::SaveDownload {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    io::copy(&mut reader, &mut file).map_err(save_err)?;
     Ok(())
 }
 
@@ -434,19 +417,15 @@ fn verify_download(archive_path: &Path, checksums_path: &Path, archive: &str) ->
             source,
         })?;
     let expected = expected_checksum(&checksums, archive)?;
-    let mut file = File::open(archive_path).map_err(|source| UpdateError::ReadArchive {
+    let read_err = |source| UpdateError::ReadArchive {
         path: archive_path.to_path_buf(),
         source,
-    })?;
+    };
+    let mut file = File::open(archive_path).map_err(read_err)?;
     let mut hasher = Sha256::new();
     let mut buf = [0_u8; 64 * 1024];
     loop {
-        let read = file
-            .read(&mut buf)
-            .map_err(|source| UpdateError::ReadArchive {
-                path: archive_path.to_path_buf(),
-                source,
-            })?;
+        let read = file.read(&mut buf).map_err(read_err)?;
         if read == 0 {
             break;
         }
@@ -479,44 +458,24 @@ fn expected_checksum(checksums: &str, archive: &str) -> Result<[u8; 32]> {
 }
 
 fn extract_archive(archive_path: &Path, archive_name: &str, output: &Path) -> Result<()> {
-    let file = File::open(archive_path).map_err(|source| UpdateError::ReadArchive {
+    let read_err = |source| UpdateError::ReadArchive {
         path: archive_path.to_path_buf(),
         source,
-    })?;
+    };
+    let file = File::open(archive_path).map_err(read_err)?;
     let decoder = GzDecoder::new(file);
     let mut archive = tar::Archive::new(decoder);
     let expected = format!("{}/rimz", archive_name.trim_end_matches(".tar.gz"));
-    let entries = archive
-        .entries()
-        .map_err(|source| UpdateError::ReadArchive {
-            path: archive_path.to_path_buf(),
-            source,
-        })?;
+    let entries = archive.entries().map_err(read_err)?;
     for entry in entries {
-        let mut entry = entry.map_err(|source| UpdateError::ReadArchive {
-            path: archive_path.to_path_buf(),
-            source,
-        })?;
-        let path = entry.path().map_err(|source| UpdateError::ReadArchive {
-            path: archive_path.to_path_buf(),
-            source,
-        })?;
+        let mut entry = entry.map_err(read_err)?;
+        let path = entry.path().map_err(read_err)?;
         if path == Path::new(&expected) && entry.header().entry_type().is_file() {
-            entry
-                .unpack(output)
-                .map_err(|source| UpdateError::ReadArchive {
-                    path: archive_path.to_path_buf(),
-                    source,
-                })?;
+            entry.unpack(output).map_err(read_err)?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(output, fs::Permissions::from_mode(0o755)).map_err(
-                    |source| UpdateError::ReadArchive {
-                        path: archive_path.to_path_buf(),
-                        source,
-                    },
-                )?;
+                fs::set_permissions(output, fs::Permissions::from_mode(0o755)).map_err(read_err)?;
             }
             return Ok(());
         }
