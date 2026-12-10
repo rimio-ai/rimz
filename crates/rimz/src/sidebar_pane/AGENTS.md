@@ -1,6 +1,6 @@
 # Sidebar renderer
 
-Local contract for `crates/rimz/src/sidebar_pane/`: the pane-resident supervisor and the room host that paints for it. Extends [crates/rimz/AGENTS.md](../../AGENTS.md). Behaviour lives in [state.md](../../../../docs/internals/sidebar/state.md) (the host and its attachments, the attach wire, the fetch cycle, hidden attachments, client views, the paint clock), [sidebar.md](../../../../docs/internals/sidebar/sidebar.md) (cards, frame composition, the serve loop), [docs/interface/sidebar.md](../../../../docs/interface/sidebar.md) (the on-screen spec), [theme.md](../../../../docs/internals/theme.md), and [pets.md](../../../../docs/internals/sidebar/pets.md): read the matching section before changing one. [app/AGENTS.md](./app/AGENTS.md) extends this one for the pane loop, and [render/AGENTS.md](./render/AGENTS.md) for drawing.
+Local contract for `crates/rimz/src/sidebar_pane/`: the pane-resident supervisor and the room host that paints for it. Extends [crates/rimz/AGENTS.md](../../AGENTS.md); [app/AGENTS.md](./app/AGENTS.md) extends this one for the pane loop, and [render/AGENTS.md](./render/AGENTS.md) for drawing. Read the matching doc before changing behaviour: [state.md](../../../../docs/internals/sidebar/state.md) (host, attachments, wire, views, paint clock), [sidebar.md](../../../../docs/internals/sidebar/sidebar.md) (cards, frame composition, serve loop), [docs/interface/sidebar.md](../../../../docs/interface/sidebar.md) (on-screen spec), [theme.md](../../../../docs/internals/theme.md), and [pets.md](../../../../docs/internals/sidebar/pets.md).
 
 Before handing off any renderer change, follow the [sidebar live check](../../../../docs/contributing/sidebar-live-check.md).
 
@@ -19,9 +19,5 @@ Before handing off any renderer change, follow the [sidebar live check](../../..
 
 ## The process
 
-- Nothing a pane's loop reaches reads the process's own terminal: the host has none, and an ambient read would describe some other pane or block. Geometry, cell aspect, and the cursor come from the pane's [`app/backend.rs`](./app/backend.rs), and pane identity from `ServeConfig::own_pane`.
-- Room-owned state (the shared overlay, notification delivery, the room-wide unread reminder timer, reload decisions) stays with the host, never an attachment.
-
-## Tests
-
-- A change to the order of groups or rows also runs `cargo xtask test -P journey` and `cargo xtask test -P live`: journey tests drive keys over the rendered order and `journey::deep` drives scroll and focus over it.
+- Nothing a pane's loop reaches reads the process's own terminal (the host has none): read geometry, cell aspect, and the cursor from [`app/backend.rs`](./app/backend.rs), and pane identity from `ServeConfig::own_pane`.
+- State shared across the room's panes stays on the host, never on an attachment.

@@ -105,6 +105,9 @@ A test in a module you never edited can pin the old behaviour, and only the full
 - A reader bounded by a window relative to now: make the fixed timestamps of its tests (`rg -n '"20[0-9]{2}-[0-9]{2}-[0-9]{2}T'`) now-relative, or give the reader an explicit floor. A fixture inside the window today falls out of it later.
 - A read pointed at rooms beyond the caller's: trace each diagnostic record it can emit to `classify_diagnostic` in `crates/rimz/src/cli/doctor/runtime.rs`. A record classed `Investigate` shows as a health incident in the other room's `rimz doctor`, and the read writes the record again on every run.
 - A change to what `rimz start` does before it picks a backend: run `cargo xtask test -E 'binary(integration) & (test(/^zellij_socket::/) | test(/^zellij_health::/) | test(/^start::/))'`, which pin start ordering and that no probe of the rival backend runs first.
+- A change to the order of sidebar groups or rows: run `cargo xtask test -P journey` and `cargo xtask test -P live`, since journey tests drive keys over the rendered order and `journey::deep` drives scroll and focus over it.
+- A renamed identifier: also grep test function names without `-w` (`rg -n 'fn <stem>_' crates/rimz/src crates/rimz/tests`), since `-w` misses compound names like `fn agent_breakdown_folds_tail`.
+- A changed argv: grep its tokens with any separator between them (`rg -n 'attach.{1,4}--create' crates/rimz/src crates/rimz/tests`), since tests join arguments with tabs or list them as array elements.
 
 ## The surface ratchet
 
