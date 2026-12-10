@@ -1411,31 +1411,19 @@ impl PaletteState {
         let Some(base) = self.resolve_committed_new_draft(&entries) else {
             return;
         };
-        let initial_text = match kind {
-            FormField::Name => base
-                .summary
-                .name
-                .clone()
-                .or_else(|| {
-                    base.block
-                        .is_some()
-                        .then(|| self.seed_text_field_from_blocked_query(&entries, kind))
-                        .flatten()
-                })
-                .unwrap_or_default(),
-            FormField::Prompt => base
-                .summary
-                .prompt
-                .clone()
-                .or_else(|| {
-                    base.block
-                        .is_some()
-                        .then(|| self.seed_text_field_from_blocked_query(&entries, kind))
-                        .flatten()
-                })
-                .unwrap_or_default(),
-            _ => String::new(),
+        let from_summary = match kind {
+            FormField::Name => base.summary.name.clone(),
+            FormField::Prompt => base.summary.prompt.clone(),
+            _ => None,
         };
+        let initial_text = from_summary
+            .or_else(|| {
+                base.block
+                    .is_some()
+                    .then(|| self.seed_text_field_from_blocked_query(&entries, kind))
+                    .flatten()
+            })
+            .unwrap_or_default();
         let mut active = ActiveField {
             kind,
             text: initial_text,

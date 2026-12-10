@@ -50,7 +50,7 @@ use model::{
     Action, ChildOutcome, Effect, KeyOutcome, LaunchChildOutcome, PaletteState, candidates,
     command_line,
 };
-use new_draft::{LaunchingSummary, PreviewEnv, PreviewRequest, PreviewWorker};
+use new_draft::{LaunchingSummary, PreviewEnv, PreviewRequest, PreviewWorker, has_extra_flag};
 use ui::{PaletteTheme, render};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
@@ -848,11 +848,7 @@ fn prepare_repeat(
             draft = reparsed;
         }
     } else if draft.slots().place.is_none()
-        && !draft
-            .slots()
-            .extras
-            .iter()
-            .any(|tok| tok == "--channel" || tok.starts_with("--channel="))
+        && !has_extra_flag(draft.slots().extras, "--channel")
         && opener_checkout.is_some_and(|checkout| !same_path(checkout, project_root))
         && let Some(place_flag) = place_flag_text(&Place::Cwd(project_root.to_owned()))
     {

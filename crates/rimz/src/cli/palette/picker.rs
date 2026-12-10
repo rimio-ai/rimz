@@ -1530,7 +1530,7 @@ fn apply_resolved_pick_removals(
     model_name: &str,
     model_written: bool,
 ) {
-    if let Some(effort) = ctx.summary.explicit_effort.as_deref() {
+    if let Some(effort) = ctx.summary.effort.as_deref() {
         let mut removed = false;
         if let Some(described) = resolved.described.as_ref() {
             match described.effort.status {
