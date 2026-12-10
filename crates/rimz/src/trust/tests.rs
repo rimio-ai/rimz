@@ -2262,3 +2262,117 @@ fn repo_definitions_hash_allowed_symlinks_and_refused_links_without_reading_outs
         "{entries:?}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn repo_workflows_never_read_or_hash_folders_escaping_dot_rimz() {
+    use std::os::unix::fs::symlink;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let outer = tempdir().expect("outer");
+    let home = tempdir().expect("home");
+    let outside_wf = outer.path().join("outside-wf");
+    std::fs::create_dir_all(&outside_wf).expect("mkdir outside wf");
+    std::fs::write(
+        outside_wf.join("workflow.js"),
+        "export default () => 'outside-secret';\n",
+    )
+    .expect("write outside workflow");
+    nix::unistd::mkfifo(
+        &outside_wf.join("trap-fifo"),
+        nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+    )
+    .expect("mkfifo");
+
+    // 1. Escaping and dangling workflow folder symlinks are refused without reading targets; an
+    //    in-`.rimz/` workflow folder symlink stays allowed.
+    let project = outer.path().join("repo");
+    let wf_dir = project.join(".rimz/workflows");
+    std::fs::create_dir_all(&wf_dir).expect("mkdir workflows");
+    let shared_wf = project.join(".rimz/shared-wf/in_rimz");
+    std::fs::create_dir_all(&shared_wf).expect("mkdir shared wf");
+    std::fs::write(shared_wf.join("workflow.js"), "export default () => 1;\n")
+        .expect("write shared wf");
+    symlink(&outside_wf, wf_dir.join("escape")).expect("escape symlink");
+    symlink("./missing", wf_dir.join("dangling")).expect("dangling symlink");
+
+    // With only refused links, status is NoConfig (nothing hashed) and refused entries are kept.
+    let project_path = project.clone();
+    let home_path = home.path().to_path_buf();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(repo_workflows_with_roots(&project_path, &home_path));
+    });
+    let only_refused = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("discover must not hang on outside workflow")
+        .expect("repo workflows with only refused links");
+    assert_eq!(only_refused.state, TrustState::NoConfig);
+    assert!(only_refused.folders.is_empty(), "{only_refused:?}");
+    assert!(
+        only_refused.refused.get("escape").is_some_and(
+            |msg| msg.contains("escape") && msg.contains(&outside_wf.display().to_string())
+        ),
+        "{only_refused:?}"
+    );
+    assert!(
+        only_refused
+            .refused
+            .get("dangling")
+            .is_some_and(|msg| msg.contains("dangling") && msg.contains("./missing")),
+        "{only_refused:?}"
+    );
+
+    // Defensive check: `hash_workflow_folders` itself refuses to read/hash a folder outside
+    // canonical `.rimz/`.
+    let canon_rimz = project.join(".rimz").canonicalize().expect("canon rimz");
+    let direct_hashed = hash_workflow_folders(
+        Some(&canon_rimz),
+        &BTreeMap::from([("escape".to_owned(), wf_dir.join("escape"))]),
+    )
+    .expect("direct hash_workflow_folders");
+    assert!(direct_hashed.is_empty(), "{direct_hashed:?}");
+
+    // Adding an in-`.rimz/` symlinked folder discovers and hashes only that folder.
+    symlink("../shared-wf/in_rimz", wf_dir.join("in_rimz")).expect("in-rimz symlink");
+    let granted = grant_with_roots(&project, home.path()).expect("grant");
+    assert_eq!(granted.state, TrustState::Trusted);
+    assert_eq!(granted.workflows, vec!["in_rimz".to_owned()]);
+    let record = read_trust_record(&granted.record_path)
+        .expect("read record")
+        .expect("record");
+    assert!(
+        !record.surface_json.contains("escape") && !record.surface_json.contains("outside-wf"),
+        "{}",
+        record.surface_json
+    );
+    let machine = crate::config::MachineConfig::default();
+    crate::config::effective::load_with_roots(&machine, &project, home.path())
+        .expect("room still opens with escaping workflow link");
+
+    // 2. `.rimz/workflows` itself linking outside `.rimz/` is never read; room opens; `refused_dir`
+    //    names the link.
+    let dir_escape = outer.path().join("repo-dir-escape");
+    let outside_all = outer.path().join("outside-workflows");
+    std::fs::create_dir_all(outside_all.join("steal")).expect("mkdir outside workflows");
+    std::fs::write(
+        outside_all.join("steal/workflow.js"),
+        "export default () => 'stolen';\n",
+    )
+    .expect("write outside steal");
+    std::fs::create_dir_all(dir_escape.join(".rimz")).expect("mkdir .rimz");
+    symlink(&outside_all, dir_escape.join(".rimz/workflows")).expect("workflows dir symlink");
+
+    let listed = repo_workflows_with_roots(&dir_escape, home.path()).expect("dir escape");
+    assert_eq!(listed.state, TrustState::NoConfig);
+    assert!(listed.folders.is_empty(), "{listed:?}");
+    assert!(
+        listed.refused_dir.as_deref().is_some_and(|msg| {
+            msg.contains(".rimz/workflows") && msg.contains(&outside_all.display().to_string())
+        }),
+        "{listed:?}"
+    );
+    crate::config::effective::load_with_roots(&machine, &dir_escape, home.path())
+        .expect("room still opens when .rimz/workflows links outside");
+}

@@ -184,6 +184,8 @@ pub struct SurfaceSummary {
 pub struct RepoWorkflows {
     pub state: TrustState,
     pub folders: BTreeMap<String, PathBuf>,
+    pub(crate) refused: BTreeMap<String, String>,
+    pub(crate) refused_dir: Option<String>,
 }
 
 /// Evaluate project trust and list claiming repository workflow folders at `project_root`.
@@ -202,12 +204,20 @@ pub(crate) fn repo_workflows_with_roots(
     let record = read_trust_record(&trust_record_path(config_root, &workspace_id))?;
     let state = trust_state(
         loaded
+            .surface
             .as_ref()
             .map(|surface| surface.snapshot.hash.as_str()),
         record.as_ref(),
     );
-    let folders = loaded.map_or_else(BTreeMap::new, |surface| surface.folders);
-    Ok(RepoWorkflows { state, folders })
+    let folders = loaded
+        .surface
+        .map_or_else(BTreeMap::new, |surface| surface.folders);
+    Ok(RepoWorkflows {
+        state,
+        folders,
+        refused: loaded.refused_workflows,
+        refused_dir: loaded.refused_workflows_dir,
+    })
 }
 
 impl SurfaceSummary {
@@ -425,7 +435,7 @@ pub fn status_with_roots(project_root: &Path, config_root: &Path) -> Result<Trus
     let config_path = project_root.join(CONFIG_REL);
     let record_path = trust_record_path(config_root, &workspace_id);
 
-    let loaded = load_project_surface(project_root, config_root)?;
+    let loaded = load_project_surface(project_root, config_root)?.surface;
     let current_hash = loaded.as_ref().map(|surface| surface.snapshot.hash.clone());
     let record = read_trust_record(&record_path)?;
     let state = trust_state(current_hash.as_deref(), record.as_ref());
@@ -461,7 +471,7 @@ pub(crate) fn grant_with_roots(project_root: &Path, config_root: &Path) -> Resul
     let config_path = project_root.join(CONFIG_REL);
     let record_path = trust_record_path(config_root, &workspace_id);
 
-    let Some(loaded) = load_project_surface(project_root, config_root)? else {
+    let Some(loaded) = load_project_surface(project_root, config_root)?.surface else {
         return Ok(TrustReport {
             state: TrustState::NoConfig,
             workspace_id,
@@ -532,7 +542,7 @@ fn birth_prompt_with_roots(
     config_root: &Path,
 ) -> Result<Option<BirthPromptOffer>> {
     let workspace_id = WorkspaceId::from_project_root(project_root);
-    let Some(loaded) = load_project_surface(project_root, config_root)? else {
+    let Some(loaded) = load_project_surface(project_root, config_root)?.surface else {
         return Ok(None);
     };
     if read_trust_record(&trust_record_path(config_root, &workspace_id))?.is_some() {
@@ -836,6 +846,20 @@ struct LoadedSurface {
     snapshot: SurfaceSnapshot,
 }
 
+struct ProjectSurfaceLoad {
+    surface: Option<LoadedSurface>,
+    refused_workflows: BTreeMap<String, String>,
+    refused_workflows_dir: Option<String>,
+}
+
+#[derive(Default)]
+struct DiscoveredWorkflows {
+    canon_rimz: Option<PathBuf>,
+    folders: BTreeMap<String, PathBuf>,
+    refused: BTreeMap<String, String>,
+    refused_dir: Option<String>,
+}
+
 fn trust_state(current_hash: Option<&str>, record: Option<&TrustRecord>) -> TrustState {
     match (current_hash, record) {
         (None, _) => TrustState::NoConfig,
@@ -853,27 +877,43 @@ fn same_path(a: &Path, b: &Path) -> bool {
         )
 }
 
-fn load_project_surface(project_root: &Path, config_root: &Path) -> Result<Option<LoadedSurface>> {
+fn format_refused_workflow_link(path: &Path, link_target: &Path, reason: &str) -> String {
+    format!(
+        "repository workflow at {} links to {} ({reason})",
+        display_path(path),
+        display_path(link_target),
+    )
+}
+
+fn load_project_surface(project_root: &Path, config_root: &Path) -> Result<ProjectSurfaceLoad> {
     let config = read_project_config_at(project_root, config_root)?;
     let definition_entries =
         crate::config::definitions::repo_definition_files(project_root, config_root)
             .map_err(|(path, source)| TrustErr::Io { path, source })?;
-    let folders = discover_repo_workflows(project_root, config_root)?;
-    if config.is_none() && definition_entries.is_empty() && folders.is_empty() {
-        return Ok(None);
+    let discovered = discover_repo_workflows(project_root, config_root)?;
+    if config.is_none() && definition_entries.is_empty() && discovered.folders.is_empty() {
+        return Ok(ProjectSurfaceLoad {
+            surface: None,
+            refused_workflows: discovered.refused,
+            refused_workflows_dir: discovered.refused_dir,
+        });
     }
     let definitions = hash_definition_files(&definition_entries)?;
-    let workflows = hash_workflow_folders(&folders)?;
+    let workflows = hash_workflow_folders(discovered.canon_rimz.as_deref(), &discovered.folders)?;
     let snapshot = match config.as_ref() {
         Some(config) => surface_snapshot(config, &definitions, &workflows),
         None => surface_snapshot(&ProjectConfig::default(), &definitions, &workflows),
     };
-    Ok(Some(LoadedSurface {
-        config,
-        definitions: definitions.into_keys().collect(),
-        folders,
-        snapshot,
-    }))
+    Ok(ProjectSurfaceLoad {
+        surface: Some(LoadedSurface {
+            config,
+            definitions: definitions.into_keys().collect(),
+            folders: discovered.folders,
+            snapshot,
+        }),
+        refused_workflows: discovered.refused,
+        refused_workflows_dir: discovered.refused_dir,
+    })
 }
 
 fn hash_definition_files(
@@ -916,49 +956,242 @@ fn hash_definition_files(
 ///
 /// Mirrors `packs::workflows::InstalledWorkflows::from_packs`: a subfolder
 /// `<project_root>/.rimz/workflows/<name>/` claims `<name>` when `<name>` is
-/// UTF-8, does not start with `.`, and holds `workflow.js` or `workflow.toml`.
-/// Excluded when `<project_root>/.rimz` is the RimZ home or its workflows
-/// directory is the agents home's own workflows directory.
-fn discover_repo_workflows(
-    project_root: &Path,
-    config_root: &Path,
-) -> Result<BTreeMap<String, PathBuf>> {
-    if crate::disk::paths::holds_rimz_home(project_root, config_root) {
-        return Ok(BTreeMap::new());
+/// UTF-8, does not start with `.`, resolves inside the canonical repo `.rimz/`,
+/// and holds `workflow.js` or `workflow.toml`. A `.rimz/workflows` directory or
+/// folder symlink that resolves outside the canonical repo `.rimz/` (or dangles)
+/// is recorded as refused without reading its target. Excluded when
+/// `<project_root>/.rimz` is the RimZ home or its workflows directory is the
+/// agents home's own workflows directory.
+fn discover_repo_workflows(project_root: &Path, config_root: &Path) -> Result<DiscoveredWorkflows> {
+    if crate::disk::paths::holds_rimz_home(project_root, config_root)
+        || crate::disk::paths::holds_rimz_home(project_root, &crate::disk::paths::agents_home())
+    {
+        return Ok(DiscoveredWorkflows::default());
     }
+    let dot_rimz = project_root.join(".rimz");
+    let dot_meta = match std::fs::symlink_metadata(&dot_rimz) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(DiscoveredWorkflows::default());
+        }
+        Err(source) => {
+            return Err(TrustErr::Io {
+                path: dot_rimz,
+                source,
+            });
+        }
+    };
+    let canon_rimz = if dot_meta.file_type().is_symlink() {
+        let link_target = std::fs::read_link(&dot_rimz).map_err(|source| TrustErr::Io {
+            path: dot_rimz.clone(),
+            source,
+        })?;
+        let canon_project = project_root.canonicalize().map_err(|source| TrustErr::Io {
+            path: project_root.to_path_buf(),
+            source,
+        })?;
+        match dot_rimz.canonicalize() {
+            Ok(target) if target.starts_with(&canon_project) => match std::fs::metadata(&target) {
+                Ok(meta) if meta.is_dir() => target,
+                Ok(_) => return Ok(DiscoveredWorkflows::default()),
+                Err(error) => {
+                    return Ok(DiscoveredWorkflows {
+                        refused_dir: Some(format_refused_workflow_link(
+                            &dot_rimz,
+                            &link_target,
+                            &format!("symlink does not resolve inside the repository: {error}"),
+                        )),
+                        ..DiscoveredWorkflows::default()
+                    });
+                }
+            },
+            Ok(_) => {
+                return Ok(DiscoveredWorkflows {
+                    refused_dir: Some(format_refused_workflow_link(
+                        &dot_rimz,
+                        &link_target,
+                        "links outside the repository; keep .rimz/ inside the repository",
+                    )),
+                    ..DiscoveredWorkflows::default()
+                });
+            }
+            Err(error) => {
+                return Ok(DiscoveredWorkflows {
+                    refused_dir: Some(format_refused_workflow_link(
+                        &dot_rimz,
+                        &link_target,
+                        &format!("symlink does not resolve inside the repository: {error}"),
+                    )),
+                    ..DiscoveredWorkflows::default()
+                });
+            }
+        }
+    } else if dot_meta.file_type().is_dir() {
+        dot_rimz.canonicalize().map_err(|source| TrustErr::Io {
+            path: dot_rimz.clone(),
+            source,
+        })?
+    } else {
+        return Ok(DiscoveredWorkflows::default());
+    };
+
     let dir = project_root.join(WORKFLOWS_REL);
+    let dir_meta = match std::fs::symlink_metadata(&dir) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(DiscoveredWorkflows {
+                canon_rimz: Some(canon_rimz),
+                ..DiscoveredWorkflows::default()
+            });
+        }
+        Err(source) => return Err(TrustErr::Io { path: dir, source }),
+    };
+    let read_target = if dir_meta.file_type().is_symlink() {
+        let link_target = std::fs::read_link(&dir).map_err(|source| TrustErr::Io {
+            path: dir.clone(),
+            source,
+        })?;
+        match dir.canonicalize() {
+            Ok(target) if target.starts_with(&canon_rimz) => match std::fs::metadata(&target) {
+                Ok(meta) if meta.is_dir() => target,
+                Ok(_) => {
+                    return Ok(DiscoveredWorkflows {
+                        canon_rimz: Some(canon_rimz),
+                        refused_dir: Some(format_refused_workflow_link(
+                            &dir,
+                            &link_target,
+                            "links to a non-directory; keep repository workflows in a directory \
+                             inside .rimz/",
+                        )),
+                        ..DiscoveredWorkflows::default()
+                    });
+                }
+                Err(error) => {
+                    return Ok(DiscoveredWorkflows {
+                        canon_rimz: Some(canon_rimz),
+                        refused_dir: Some(format_refused_workflow_link(
+                            &dir,
+                            &link_target,
+                            &format!("symlink does not resolve inside .rimz/: {error}"),
+                        )),
+                        ..DiscoveredWorkflows::default()
+                    });
+                }
+            },
+            Ok(_) => {
+                return Ok(DiscoveredWorkflows {
+                    canon_rimz: Some(canon_rimz),
+                    refused_dir: Some(format_refused_workflow_link(
+                        &dir,
+                        &link_target,
+                        "links outside .rimz/; keep repository workflows inside .rimz/",
+                    )),
+                    ..DiscoveredWorkflows::default()
+                });
+            }
+            Err(error) => {
+                return Ok(DiscoveredWorkflows {
+                    canon_rimz: Some(canon_rimz),
+                    refused_dir: Some(format_refused_workflow_link(
+                        &dir,
+                        &link_target,
+                        &format!("symlink does not resolve inside .rimz/: {error}"),
+                    )),
+                    ..DiscoveredWorkflows::default()
+                });
+            }
+        }
+    } else {
+        dir.clone()
+    };
+
     if same_path(
-        &dir,
+        &read_target,
         &crate::disk::paths::workflows_dir_under(&crate::disk::paths::agents_home()),
     ) {
-        return Ok(BTreeMap::new());
+        return Ok(DiscoveredWorkflows {
+            canon_rimz: Some(canon_rimz),
+            ..DiscoveredWorkflows::default()
+        });
     }
-    let entries = match std::fs::read_dir(&dir) {
+    let entries = match std::fs::read_dir(&read_target) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(DiscoveredWorkflows {
+                canon_rimz: Some(canon_rimz),
+                ..DiscoveredWorkflows::default()
+            });
+        }
         Err(source) => return Err(TrustErr::Io { path: dir, source }),
     };
     let mut folders = BTreeMap::new();
+    let mut refused = BTreeMap::new();
     for entry in entries {
         let entry = entry.map_err(|source| TrustErr::Io {
             path: dir.clone(),
             source,
         })?;
-        let path = entry.path();
+        let path = dir.join(entry.file_name());
         let Some(name) = repo_workflow_name(&path) else {
             continue;
         };
-        if !path.is_dir() {
-            continue;
+        let file_type = entry.file_type().map_err(|source| TrustErr::Io {
+            path: path.clone(),
+            source,
+        })?;
+        if file_type.is_symlink() {
+            let link_target = std::fs::read_link(&path).map_err(|source| TrustErr::Io {
+                path: path.clone(),
+                source,
+            })?;
+            match path.canonicalize() {
+                Ok(target) if target.starts_with(&canon_rimz) => {
+                    if !target.is_dir() {
+                        continue;
+                    }
+                    if !crate::disk::paths::workflow_spec_file(&target).is_file()
+                        && !target.join(WORKFLOW_SCRIPT).is_file()
+                    {
+                        continue;
+                    }
+                    folders.insert(name, path);
+                }
+                Ok(_) => {
+                    refused.insert(
+                        name,
+                        format_refused_workflow_link(
+                            &path,
+                            &link_target,
+                            "links outside .rimz/; keep repository workflows inside .rimz/",
+                        ),
+                    );
+                }
+                Err(error) => {
+                    refused.insert(
+                        name,
+                        format_refused_workflow_link(
+                            &path,
+                            &link_target,
+                            &format!("symlink does not resolve inside .rimz/: {error}"),
+                        ),
+                    );
+                }
+            }
+        } else if file_type.is_dir() {
+            if !crate::disk::paths::workflow_spec_file(&path).is_file()
+                && !path.join(WORKFLOW_SCRIPT).is_file()
+            {
+                continue;
+            }
+            folders.insert(name, path);
         }
-        if !crate::disk::paths::workflow_spec_file(&path).is_file()
-            && !path.join(WORKFLOW_SCRIPT).is_file()
-        {
-            continue;
-        }
-        folders.insert(name, path);
     }
-    Ok(folders)
+    Ok(DiscoveredWorkflows {
+        canon_rimz: Some(canon_rimz),
+        folders,
+        refused,
+        refused_dir: None,
+    })
 }
 
 fn repo_workflow_name(path: &Path) -> Option<String> {
@@ -967,6 +1200,7 @@ fn repo_workflow_name(path: &Path) -> Option<String> {
 }
 
 fn hash_workflow_folders(
+    canon_rimz: Option<&Path>,
     folders: &BTreeMap<String, PathBuf>,
 ) -> Result<BTreeMap<String, BTreeMap<String, String>>> {
     let mut hashed = BTreeMap::new();
@@ -975,6 +1209,11 @@ fn hash_workflow_folders(
             path: dir.clone(),
             source,
         })?;
+        if let Some(rimz) = canon_rimz
+            && !root.starts_with(rimz)
+        {
+            continue;
+        }
         let mut files = BTreeMap::new();
         hash_workflow_tree(&root, &root, "", &mut Vec::new(), &mut files)?;
         hashed.insert(name.clone(), files);
