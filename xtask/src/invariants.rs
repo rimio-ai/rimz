@@ -483,13 +483,18 @@ fn ensure_private_agent_adapter_boundary(root: &Path, files: &[PathBuf]) -> Resu
 }
 
 fn ensure_adapter_kinds_stay_typed(root: &Path, files: &[PathBuf]) -> Result<()> {
-    let cli_root = root.join("crates/rimz/src/cli");
+    const PINS: &[&str] = &[
+        "crates/rimz/src/cli/supervised.rs",
+        "crates/rimz/src/cli/supervised/run.rs",
+        "crates/rimz/src/cli/hooks/lifecycle",
+    ];
+    ensure_pinned_paths_exist(root, files, "ensure_adapter_kinds_stay_typed", PINS)?;
+    let pinned: Vec<PathBuf> = PINS.iter().map(|relative| root.join(relative)).collect();
     let mut offenders = Vec::new();
-    for path in files.iter().filter(|path| {
-        *path == &cli_root.join("supervised.rs")
-            || *path == &cli_root.join("supervised/run.rs")
-            || path.starts_with(cli_root.join("hooks/lifecycle"))
-    }) {
+    for path in files
+        .iter()
+        .filter(|path| pinned.iter().any(|pin| path.starts_with(pin)))
+    {
         let source = fs::read_to_string(path)
             .with_context(|| format!("read invariant source {}", path.display()))?;
         let compact = code_without_comments(&source)
@@ -666,17 +671,24 @@ fn char_literal_end(source: &str, start: usize) -> usize {
 }
 
 fn ensure_normalized_agent_process_decisions(root: &Path, files: &[PathBuf]) -> Result<()> {
-    let consumers = [
-        root.join("crates/rimz/src/cli/hooks.rs"),
-        root.join("crates/rimz/src/cli/hooks/owner.rs"),
-        root.join("crates/rimz/src/proc/pane_probe.rs"),
+    const PINS: &[&str] = &[
+        "crates/rimz/src/cli/hooks.rs",
+        "crates/rimz/src/cli/hooks/owner.rs",
+        "crates/rimz/src/proc/pane_probe.rs",
     ];
+    ensure_pinned_paths_exist(
+        root,
+        files,
+        "ensure_normalized_agent_process_decisions",
+        PINS,
+    )?;
+    let consumers: Vec<PathBuf> = PINS.iter().map(|relative| root.join(relative)).collect();
     for provider in ["claude", "codex", "droid"] {
         let needle = format!("agents::{provider}::");
         ensure_no_match(
             files,
             &needle,
-            |path| !consumers.iter().any(|consumer| consumer == path),
+            |path| !consumers.iter().any(|consumer| path.starts_with(consumer)),
             "generic hook and process consumers must use normalized adapter or registry decisions",
         )?;
     }
@@ -1087,20 +1099,47 @@ fn ensure_store_durability(root: &Path, files: &[PathBuf]) -> Result<()> {
 }
 
 fn ensure_participant_identity(root: &Path, files: &[PathBuf]) -> Result<()> {
-    let cli_root = root.join("crates/rimz/src/cli");
+    const PINS: &[&str] = &[
+        "crates/rimz/src/cli/hooks.rs",
+        "crates/rimz/src/cli/pane.rs",
+        "crates/rimz/src/cli/sidebar.rs",
+        "crates/rimz/src/cli/statusline.rs",
+        "crates/rimz/src/cli/supervised/pane.rs",
+    ];
+    ensure_pinned_paths_exist(root, files, "ensure_participant_identity", PINS)?;
+    let pinned: Vec<PathBuf> = PINS.iter().map(|relative| root.join(relative)).collect();
     ensure_no_match(
         files,
         concat!("WorkspaceResolver::", "resolve("),
-        |path| {
-            let participant_cli = path.starts_with(&cli_root)
-                && matches!(
-                    path.file_name().and_then(OsStr::to_str),
-                    Some("hooks.rs" | "statusline.rs" | "pane.rs" | "sidebar.rs")
-                );
-            !participant_cli
-        },
+        |path| !pinned.iter().any(|pin| path.starts_with(pin)),
         "participant surfaces resolve identity through the session pin — use resolve_participant",
     )
+}
+
+/// Rejects an invariant check whose pinned file or directory prefix disappeared
+/// or stopped matching any tracked file, so a file move fails loud instead of
+/// silently passing a no-op scan.
+fn ensure_pinned_paths_exist(
+    root: &Path,
+    files: &[PathBuf],
+    check: &str,
+    pins: &[&str],
+) -> Result<()> {
+    let missing: Vec<&str> = pins
+        .iter()
+        .copied()
+        .filter(|relative| {
+            let full = root.join(relative);
+            !full.exists() || !files.iter().any(|path| path.starts_with(&full))
+        })
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "{check}: pinned invariant path is missing or untracked: {}",
+        missing.join(", ")
+    );
 }
 
 fn ensure_room_creators(root: &Path, files: &[PathBuf]) -> Result<()> {
