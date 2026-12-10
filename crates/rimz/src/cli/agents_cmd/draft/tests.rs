@@ -1160,42 +1160,58 @@ fn preview_resolves_relative_prompt_files_against_context_cwd() {
         .expect("absolute prompt file should resolve");
 
     // Missing relative files (including one present in process cwd) and directories refuse.
-    let missing_sys = parse_ready("lead --system-prompt-file prompts/missing.md")
-        .preview(&ctx)
-        .expect_err("missing relative --system-prompt-file must fail")
-        .to_string();
-    assert!(
-        missing_sys.contains("--system-prompt-file") && missing_sys.contains("missing.md"),
-        "unexpected missing --system-prompt-file error: {missing_sys:?}"
-    );
-
-    let missing_append = parse_ready("lead --append-system-prompt-file prompts/missing.md")
-        .preview(&ctx)
-        .expect_err("missing relative --append-system-prompt-file must fail")
-        .to_string();
-    assert!(
-        missing_append.contains("--append-system-prompt-file")
-            && missing_append.contains("missing.md"),
-        "unexpected missing --append-system-prompt-file error: {missing_append:?}"
-    );
-
-    let from_process_cwd = parse_ready("lead --system-prompt-file Cargo.toml")
-        .preview(&ctx)
-        .expect_err("file only in process cwd must not resolve under ctx.cwd")
-        .to_string();
-    assert!(
-        from_process_cwd.contains("--system-prompt-file")
-            && from_process_cwd.contains("Cargo.toml"),
-        "unexpected process-cwd isolation error: {from_process_cwd:?}"
-    );
+    let missing_cases = [
+        (
+            "lead --system-prompt-file prompts/missing.md",
+            format!(
+                "reading --system-prompt-file `{}`",
+                fixture.project.join("prompts/missing.md").display()
+            ),
+        ),
+        (
+            "lead --append-system-prompt-file prompts/missing.md",
+            format!(
+                "reading --append-system-prompt-file `{}`",
+                fixture.project.join("prompts/missing.md").display()
+            ),
+        ),
+        (
+            "lead --system-prompt-file Cargo.toml",
+            format!(
+                "reading --system-prompt-file `{}`",
+                fixture.project.join("Cargo.toml").display()
+            ),
+        ),
+    ];
+    let missing_actual: Vec<(&str, String, Option<std::io::ErrorKind>)> = missing_cases
+        .iter()
+        .map(|(query, _)| {
+            let err = parse_ready(query)
+                .preview(&ctx)
+                .expect_err("missing relative prompt file must fail");
+            let kind = err
+                .root_cause()
+                .downcast_ref::<std::io::Error>()
+                .map(std::io::Error::kind);
+            (*query, err.to_string(), kind)
+        })
+        .collect();
+    let missing_expected: Vec<(&str, String, Option<std::io::ErrorKind>)> = missing_cases
+        .iter()
+        .map(|(query, msg)| (*query, msg.clone(), Some(std::io::ErrorKind::NotFound)))
+        .collect();
+    assert_eq!(missing_actual, missing_expected);
 
     let dir_err = parse_ready("lead --system-prompt-file prompts/dir")
         .preview(&ctx)
         .expect_err("directory at relative prompt path must fail")
         .to_string();
-    assert!(
-        dir_err.contains("is not a regular file"),
-        "unexpected directory refusal: {dir_err:?}"
+    assert_eq!(
+        dir_err,
+        format!(
+            "--system-prompt-file `{}` is not a regular file",
+            fixture.project.join("prompts/dir").display()
+        )
     );
 }
 
@@ -2254,190 +2270,128 @@ fn set_flag_replaces_appends_removes_and_preserves_other_bytes() {
 struct PropChunk {
     raw: &'static str,
     slot: Option<Slot>,
-    is_bare_worktree: bool,
-    is_positional: bool,
 }
 
 const PROP_CHUNKS: &[PropChunk] = &[
     PropChunk {
         raw: "--model opus",
         slot: Some(Slot::Model),
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "--model=sonnet",
         slot: Some(Slot::Model),
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "--model 'opus[1m]'",
         slot: Some(Slot::Model),
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "--tier senior",
         slot: Some(Slot::Tier),
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "--harness claude",
         slot: Some(Slot::Harness),
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "--effort high",
         slot: Some(Slot::Effort),
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "--effort=low",
         slot: Some(Slot::Effort),
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "--fast",
         slot: Some(Slot::Fast),
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "--no-fast",
         slot: Some(Slot::Fast),
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "--ask",
         slot: Some(Slot::Mode),
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "--auto-approve",
         slot: Some(Slot::Mode),
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "--yolo",
         slot: Some(Slot::Mode),
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "-w",
         slot: Some(Slot::Place),
-        is_bare_worktree: true,
-        is_positional: false,
     },
     PropChunk {
         raw: "-w feat",
         slot: Some(Slot::Place),
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "--worktree=alt",
         slot: Some(Slot::Place),
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "--from-trunk",
         slot: Some(Slot::Place),
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "--cwd '/tmp/my dir'",
         slot: Some(Slot::Place),
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "--new-tab",
         slot: Some(Slot::Placement),
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "--new-pane",
         slot: Some(Slot::Placement),
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "--bg",
         slot: Some(Slot::Background),
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "-n lead",
         slot: Some(Slot::Name),
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "--name=scout",
         slot: Some(Slot::Name),
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "--prompt 'fix auth'",
         slot: Some(Slot::Prompt),
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "--prompt=-x",
         slot: Some(Slot::Prompt),
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "'hello world'",
         slot: Some(Slot::Prompt),
-        is_bare_worktree: false,
-        is_positional: true,
     },
     PropChunk {
         raw: "--budget 5.123",
         slot: None,
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "--existing",
         slot: None,
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "--description 'check #1'",
         slot: None,
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "--report",
         slot: None,
-        is_bare_worktree: false,
-        is_positional: false,
     },
     PropChunk {
         raw: "--modle",
         slot: None,
-        is_bare_worktree: false,
-        is_positional: false,
     },
 ];
 
@@ -2482,94 +2436,76 @@ fn arb_slot_and_value() -> impl Strategy<Value = (Slot, Option<&'static str>)> {
     ]
 }
 
-fn expected_set_flag_text(slot: Slot, value: &str, followed_by_value: bool) -> String {
-    match slot {
-        Slot::Model => {
-            if value.starts_with('-') {
-                quote_word(&format!("--model={value}"))
-            } else {
-                format!("--model {}", quote_word(value))
-            }
+fn find_bounded(haystack: &str, from: usize, unit: &str) -> Option<(usize, usize)> {
+    let mut offset = from;
+    while let Some(rel) = haystack[offset..].find(unit) {
+        let start = offset + rel;
+        let end = start + unit.len();
+        let left_ok = start == 0 || haystack[..start].ends_with(char::is_whitespace);
+        let right_ok = end == haystack.len() || haystack[end..].starts_with(char::is_whitespace);
+        if left_ok && right_ok {
+            return Some((start, end));
         }
-        Slot::Tier => format!("--tier {}", quote_word(value)),
-        Slot::Harness => format!("--harness {}", quote_word(value)),
-        Slot::Effort => {
-            if value.starts_with('-') {
-                quote_word(&format!("--effort={value}"))
-            } else {
-                format!("--effort {}", quote_word(value))
-            }
-        }
-        Slot::Name => {
-            if value.starts_with('-') {
-                quote_word(&format!("--name={value}"))
-            } else {
-                format!("-n {}", quote_word(value))
-            }
-        }
-        Slot::Prompt => {
-            if value.starts_with('-') {
-                quote_word(&format!("--prompt={value}"))
-            } else {
-                format!("--prompt {}", quote_word(value))
-            }
-        }
-        Slot::Place if followed_by_value && value == "-w" => "--worktree=".to_owned(),
-        Slot::Fast | Slot::Mode | Slot::Place | Slot::Placement | Slot::Background => {
-            value.to_owned()
+        offset = start + 1;
+        while offset < haystack.len() && !haystack.is_char_boundary(offset) {
+            offset += 1;
         }
     }
+    None
+}
+
+fn expected_only_slot(slot: Slot, value: &str) -> OwnedSlots {
+    let mut expected = OwnedSlots::brainstormer();
+    match (slot, value) {
+        (Slot::Model, v) => expected.model = Some(v.to_owned()),
+        (Slot::Tier, "senior") => expected.tier = Some(ModelTier::Senior),
+        (Slot::Harness, raw) => expected.harness = Some(resolve_harness(raw).unwrap()),
+        (Slot::Effort, v) => expected.effort = Some(v.to_owned()),
+        (Slot::Fast, "--fast") => expected.fast = Some(true),
+        (Slot::Fast, "--no-fast") => expected.fast = Some(false),
+        (Slot::Mode, "--ask") => expected.mode = Some(PermissionMode::Ask),
+        (Slot::Mode, "--auto-approve") => expected.mode = Some(PermissionMode::AutoApprove),
+        (Slot::Mode, "--yolo") => expected.mode = Some(PermissionMode::Yolo),
+        (Slot::Place, "-w") => {
+            expected.place = Some(OwnedPlace::Worktree {
+                name: String::new(),
+                from_trunk: false,
+            });
+        }
+        (Slot::Place, "-w palette-m --from-trunk") => {
+            expected.place = Some(OwnedPlace::Worktree {
+                name: "palette-m".to_owned(),
+                from_trunk: true,
+            });
+        }
+        (Slot::Place, "--cwd '/tmp/my dir'") => {
+            expected.place = Some(OwnedPlace::Cwd(PathBuf::from("/tmp/my dir")));
+        }
+        (Slot::Placement, "--new-tab") => expected.placement = Some(Placement::NewTab),
+        (Slot::Placement, "--new-pane") => expected.placement = Some(Placement::NewPane),
+        (Slot::Background, "--bg") => expected.bg = true,
+        (Slot::Name, v) => expected.name = Some(v.to_owned()),
+        (Slot::Prompt, v) => expected.prompt = Some(v.to_owned()),
+        other => panic!("unexpected (slot, value) in test generator: {other:?}"),
+    }
+    expected
 }
 
 fn assert_slot_reads_back(slots: DraftSlots<'_>, slot: Slot, value: Option<&str>) {
-    match (slot, value) {
-        (Slot::Model, expected) => assert_eq!(slots.model, expected),
-        (Slot::Tier, None) => assert_eq!(slots.tier, None),
-        (Slot::Tier, Some("senior")) => assert_eq!(slots.tier, Some(ModelTier::Senior)),
-        (Slot::Harness, None) => assert_eq!(slots.harness, None),
-        (Slot::Harness, Some(raw)) => {
-            assert_eq!(slots.harness, Some(resolve_harness(raw).unwrap()))
-        }
-        (Slot::Effort, expected) => assert_eq!(slots.effort, expected),
-        (Slot::Fast, None) => assert_eq!(slots.fast, None),
-        (Slot::Fast, Some("--fast")) => assert_eq!(slots.fast, Some(true)),
-        (Slot::Fast, Some("--no-fast")) => assert_eq!(slots.fast, Some(false)),
-        (Slot::Mode, None) => assert_eq!(slots.mode, None),
-        (Slot::Mode, Some("--ask")) => assert_eq!(slots.mode, Some(PermissionMode::Ask)),
-        (Slot::Mode, Some("--auto-approve")) => {
-            assert_eq!(slots.mode, Some(PermissionMode::AutoApprove))
-        }
-        (Slot::Mode, Some("--yolo")) => assert_eq!(slots.mode, Some(PermissionMode::Yolo)),
-        (Slot::Place, None) => assert_eq!(slots.place, None),
-        (Slot::Place, Some("-w")) => assert_eq!(
-            slots.place,
-            Some(DraftPlace::Worktree {
-                name: "",
-                from_trunk: false,
-            })
-        ),
-        (Slot::Place, Some("-w palette-m --from-trunk")) => assert_eq!(
-            slots.place,
-            Some(DraftPlace::Worktree {
-                name: "palette-m",
-                from_trunk: true,
-            })
-        ),
-        (Slot::Place, Some("--cwd '/tmp/my dir'")) => {
-            assert_eq!(slots.place, Some(DraftPlace::Cwd(Path::new("/tmp/my dir"))))
-        }
-        (Slot::Placement, None) => assert_eq!(slots.placement, None),
-        (Slot::Placement, Some("--new-tab")) => {
-            assert_eq!(slots.placement, Some(Placement::NewTab))
-        }
-        (Slot::Placement, Some("--new-pane")) => {
-            assert_eq!(slots.placement, Some(Placement::NewPane))
-        }
-        (Slot::Background, None) => assert!(!slots.bg),
-        (Slot::Background, Some("--bg")) => assert!(slots.bg),
-        (Slot::Name, expected) => assert_eq!(slots.name, expected),
-        (Slot::Prompt, expected) => assert_eq!(slots.prompt, expected),
-        other => panic!("unexpected (slot, value) in test generator: {other:?}"),
+    let actual = OwnedSlots::from_borrowed(slots);
+    let expected = value.map_or_else(OwnedSlots::brainstormer, |v| expected_only_slot(slot, v));
+    match slot {
+        Slot::Model => assert_eq!(actual.model, expected.model),
+        Slot::Tier => assert_eq!(actual.tier, expected.tier),
+        Slot::Harness => assert_eq!(actual.harness, expected.harness),
+        Slot::Effort => assert_eq!(actual.effort, expected.effort),
+        Slot::Fast => assert_eq!(actual.fast, expected.fast),
+        Slot::Mode => assert_eq!(actual.mode, expected.mode),
+        Slot::Place => assert_eq!(actual.place, expected.place),
+        Slot::Placement => assert_eq!(actual.placement, expected.placement),
+        Slot::Background => assert_eq!(actual.bg, expected.bg),
+        Slot::Name => assert_eq!(actual.name, expected.name),
+        Slot::Prompt => assert_eq!(actual.prompt, expected.prompt),
     }
 }
 
@@ -2592,111 +2528,242 @@ proptest! {
         // Assemble ground-truth tokens so every chunk has an unambiguous role in the query:
         // - no positional chunk in slot 0 when spec is absent (it would be the filter word),
         // - no positional chunk immediately after bare `-w` (clap would read it as `-w`'s name).
-        let mut units: Vec<(Option<Slot>, bool, &'static str)> = Vec::new();
+        let mut units: Vec<(Option<Slot>, &'static str)> = Vec::new();
         if let Some(p) = prefix {
-            units.push((None, false, p));
+            units.push((None, p));
         }
         if let Some(s) = spec {
-            units.push((None, false, s));
+            units.push((None, s));
         }
         let mut prev_bare_worktree = false;
         for idx in body_indices {
             let chunk = &PROP_CHUNKS[idx];
-            if chunk.is_positional && (spec.is_none() && units.len() == usize::from(prefix.is_some())) {
+            let is_positional = !chunk.raw.starts_with('-');
+            if is_positional && (spec.is_none() && units.len() == usize::from(prefix.is_some())) {
                 continue;
             }
-            if chunk.is_positional && prev_bare_worktree {
+            if is_positional && prev_bare_worktree {
                 continue;
             }
-            units.push((chunk.slot, chunk.is_positional, chunk.raw));
-            prev_bare_worktree = chunk.is_bare_worktree;
+            units.push((chunk.slot, chunk.raw));
+            prev_bare_worktree = chunk.raw == "-w";
         }
-        let passthrough_unit_idx = passthrough.map(|pt| {
-            let idx = units.len();
-            units.push((None, false, pt));
-            idx
-        });
+        if let Some(pt) = passthrough {
+            units.push((None, pt));
+        }
 
         let mut query = String::from(lead_ws);
-        let mut unit_spans: Vec<(usize, usize)> = Vec::with_capacity(units.len());
-        for (i, (_, _, raw)) in units.iter().enumerate() {
+        for (i, (_, raw)) in units.iter().enumerate() {
             if i > 0 {
                 query.push_str(seps[i % seps.len()]);
             }
-            let start = query.len();
             query.push_str(raw);
-            unit_spans.push((start, query.len()));
         }
         query.push_str(trail_ws);
 
         let actual = set_flag(&query, slot, value);
 
-        // 1. Exact byte preservation outside `slot`'s own tokens.
-        let matching: Vec<usize> = units
+        // 1. Every unit outside `slot` appears byte for byte and in order in `actual`.
+        let non_slot_units: Vec<&str> = units
+            .iter()
+            .filter_map(|(unit_slot, raw)| (*unit_slot != Some(slot)).then_some(*raw))
+            .collect();
+        let mut gaps: Vec<&str> = Vec::with_capacity(non_slot_units.len() + 1);
+        let mut gap_cursor = 0;
+        for &unit in &non_slot_units {
+            let Some((start, end)) = find_bounded(&actual, gap_cursor, unit) else {
+                prop_assert!(
+                    false,
+                    "non-slot unit {:?} missing or unseparated after offset {} in actual={:?} (query={:?} slot={:?} value={:?})",
+                    unit,
+                    gap_cursor,
+                    actual,
+                    query,
+                    slot,
+                    value
+                );
+                unreachable!();
+            };
+            gaps.push(&actual[gap_cursor..start]);
+            gap_cursor = end;
+        }
+        gaps.push(&actual[gap_cursor..]);
+
+        prop_assert!(
+            actual.starts_with(lead_ws),
+            "leading whitespace altered: query={:?} actual={:?} slot={:?} value={:?}",
+            query,
+            actual,
+            slot,
+            value
+        );
+        if !units.is_empty() {
+            prop_assert!(
+                actual.ends_with(trail_ws),
+                "trailing whitespace altered: query={:?} actual={:?} slot={:?} value={:?}",
+                query,
+                actual,
+                slot,
+                value
+            );
+        }
+
+        // 2. What lies between non-slot units is whitespace or the slot's own rendered tokens.
+        let first_slot_unit = units
+            .iter()
+            .position(|(unit_slot, _)| *unit_slot == Some(slot));
+        let non_ws_gaps: Vec<(usize, &str)> = gaps
             .iter()
             .enumerate()
-            .filter_map(|(i, (s, _, _))| (*s == Some(slot)).then_some(i))
+            .filter(|(_, gap)| !gap.trim().is_empty())
+            .map(|(idx, gap)| (idx, *gap))
             .collect();
-
-        let expected = if matching.is_empty() {
-            match value {
-                None => query.clone(),
-                Some(val) => {
-                    let insert_before = passthrough_unit_idx.unwrap_or(units.len());
-                    let rendered = expected_set_flag_text(slot, val, false);
-                    if insert_before > 0 {
-                        let pos = unit_spans[insert_before - 1].1;
-                        format!("{} {rendered}{}", &query[..pos], &query[pos..])
-                    } else if !units.is_empty() {
-                        let pos = unit_spans[0].0;
-                        format!("{}{rendered} {}", &query[..pos], &query[pos..])
-                    } else {
-                        format!("{query}{rendered}")
-                    }
-                }
+        let inserted_gap_idx = match value {
+            None => {
+                prop_assert!(
+                    non_ws_gaps.is_empty(),
+                    "unexpected non-whitespace left after removing {:?}: gaps={:?} query={:?} actual={:?}",
+                    slot,
+                    non_ws_gaps,
+                    query,
+                    actual
+                );
+                None
             }
-        } else {
-            let mut survives = vec![true; units.len()];
-            let remove_start = usize::from(value.is_some());
-            for &idx in &matching[remove_start..] {
-                survives[idx] = false;
+            Some(val) => {
+                prop_assert_eq!(
+                    non_ws_gaps.len(),
+                    1,
+                    "expected one gap carrying rendered {:?} tokens, got {:?} (query={:?} value={:?} actual={:?})",
+                    slot,
+                    non_ws_gaps,
+                    query,
+                    value,
+                    actual
+                );
+                let (slot_gap_idx, slot_gap) = non_ws_gaps[0];
+                let expected_gap_idx = match first_slot_unit {
+                    Some(first_idx) => units[..first_idx]
+                        .iter()
+                        .filter(|(unit_slot, _)| *unit_slot != Some(slot))
+                        .count(),
+                    None => non_slot_units.len() - usize::from(passthrough.is_some()),
+                };
+                prop_assert_eq!(
+                    slot_gap_idx,
+                    expected_gap_idx,
+                    "rendered {:?} landed in gap {}, expected {} (query={:?} value={:?} actual={:?})",
+                    slot,
+                    slot_gap_idx,
+                    expected_gap_idx,
+                    query,
+                    value,
+                    actual
+                );
+                let rendered = slot_gap.trim();
+                let DraftParse::Ready(slot_draft) =
+                    LaunchDraft::parse(&format!("brainstormer {rendered}"))
+                else {
+                    prop_assert!(
+                        false,
+                        "rendered {:?} tokens {:?} failed to parse (query={:?} value={:?} actual={:?})",
+                        slot,
+                        rendered,
+                        query,
+                        value,
+                        actual
+                    );
+                    unreachable!();
+                };
+                prop_assert_eq!(
+                    OwnedSlots::from_borrowed(slot_draft.slots()),
+                    expected_only_slot(slot, val),
+                    "rendered {:?} tokens {:?} carried unexpected slots (query={:?} value={:?} actual={:?})",
+                    slot,
+                    rendered,
+                    query,
+                    value,
+                    actual
+                );
+                prop_assert!(
+                    slot_draft.args.overrides.passthrough.is_empty(),
+                    "rendered {:?} tokens {:?} carried passthrough tokens (query={:?} value={:?} actual={:?})",
+                    slot,
+                    rendered,
+                    query,
+                    value,
+                    actual
+                );
+                Some(slot_gap_idx)
             }
-            let mut edits: Vec<(usize, usize, String)> = Vec::new();
-            if let Some(val) = value {
-                let first = matching[0];
-                let next_is_positional = ((first + 1)..units.len())
-                    .find(|&k| survives[k])
-                    .is_some_and(|k| units[k].1);
-                let rendered = expected_set_flag_text(slot, val, next_is_positional);
-                edits.push((unit_spans[first].0, unit_spans[first].1, rendered));
-            }
-            for &idx in &matching[remove_start..] {
-                let has_surviving_before = survives[..idx].iter().any(|&s| s);
-                if has_surviving_before {
-                    edits.push((unit_spans[idx - 1].1, unit_spans[idx].1, String::new()));
-                } else if idx + 1 < units.len() {
-                    edits.push((unit_spans[idx].0, unit_spans[idx + 1].0, String::new()));
-                } else {
-                    edits.push((unit_spans[idx].0, unit_spans[idx].1, String::new()));
-                }
-            }
-            let mut out = String::new();
-            let mut cursor = 0;
-            for (start, end, repl) in edits {
-                out.push_str(&query[cursor..start]);
-                out.push_str(&repl);
-                cursor = end;
-            }
-            out.push_str(&query[cursor..]);
-            out
         };
-        prop_assert_eq!(&actual, &expected, "query={:?} slot={:?} value={:?}", query, slot, value);
 
-        // 2. Idempotence.
+        // Untouched separators between consecutive non-slot units stay byte-for-byte identical.
+        let mut non_slot_seen = usize::from(
+            units
+                .first()
+                .is_some_and(|(unit_slot, _)| *unit_slot != Some(slot)),
+        );
+        for i in 1..units.len() {
+            if units[i - 1].0 != Some(slot)
+                && units[i].0 != Some(slot)
+                && inserted_gap_idx != Some(non_slot_seen)
+            {
+                prop_assert_eq!(
+                    gaps[non_slot_seen],
+                    seps[i % seps.len()],
+                    "separator between untouched non-slot units changed at gap {} (query={:?} slot={:?} value={:?} actual={:?})",
+                    non_slot_seen,
+                    query,
+                    slot,
+                    value,
+                    actual
+                );
+            }
+            if units[i].0 != Some(slot) {
+                non_slot_seen += 1;
+            }
+        }
+
+        // 3. When the query had no token of `slot`, remove is a no-op and set then remove
+        // returns the query byte for byte.
+        if first_slot_unit.is_none() {
+            match value {
+                None => prop_assert_eq!(
+                    &actual,
+                    &query,
+                    "removing absent {:?} changed query={:?} to actual={:?}",
+                    slot,
+                    query,
+                    actual
+                ),
+                Some(_) => {
+                    let restored = set_flag(&actual, slot, None);
+                    prop_assert_eq!(
+                        &restored,
+                        &query,
+                        "set then remove did not restore query={:?} for slot={:?} value={:?} (after set: actual={:?})",
+                        query,
+                        slot,
+                        value,
+                        actual
+                    );
+                }
+            }
+        }
+
+        // 4. Idempotence.
         let twice = set_flag(&actual, slot, value);
-        prop_assert_eq!(&twice, &actual, "not idempotent for query={:?} slot={:?} value={:?}", query, slot, value);
+        prop_assert_eq!(
+            &twice,
+            &actual,
+            "not idempotent for query={:?} slot={:?} value={:?}",
+            query,
+            slot,
+            value
+        );
 
-        // 3. Where a draft parses before and after, `slots()` reads back the value set.
+        // 5. Where a draft parses before and after, `slots()` reads back the value set.
         if let (DraftParse::Ready(_), DraftParse::Ready(after)) =
             (LaunchDraft::parse(&query), LaunchDraft::parse(&actual))
         {
