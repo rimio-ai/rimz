@@ -301,7 +301,7 @@ Freshness here gates behaviour, so these files are scoped to one mux session inc
 
 ### The loop task record
 
-Loop task state that is not a task definition lives outside every room, in `~/.rimz/loops/tasks.json`: one record per task id holding its binding, arming, strikes, scheduled-launch stamps, quiet summary (the only trace a forgotten quiet run leaves, since its run home is removed at collection) and fire marks, written only under `loops/tasks.lock`. Loop run history is `~/.rimz/logs/loop-runs.log.jsonl`. What the record holds, and when it is minted, rebound, retired and deleted, is [loops.md → The task record](./harness/loops.md#the-task-record); GC prunes it ([Garbage collection](#garbage-collection)).
+Loop task state that is not a task definition lives outside every room, in `~/.rimz/loops/tasks.json`: one record per task id holding its binding, arming, strikes, scheduled-launch stamps, quiet summary (the only trace a forgotten quiet run leaves, since its run home is removed at collection), fire marks, and per-scope condition fired latches, written only under `loops/tasks.lock`. Loop run history is `~/.rimz/logs/loop-runs.log.jsonl`. What the record holds, and when it is minted, rebound, retired and deleted, is [loops.md → The task record](./harness/loops.md#the-task-record); GC prunes it ([Garbage collection](#garbage-collection)).
 
 ### The launch history record
 
