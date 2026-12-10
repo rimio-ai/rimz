@@ -563,9 +563,12 @@ fn agents_explain_refuses_only_a_machine_team_whose_layout_cell_does_not_resolve
             (name, path)
         })
         .collect();
-    env.write_config(
-        &env.project_root,
-        "[profiles.proj]\ndescription = 'Proj'\nharness = 'codex'\n",
+    crate::common::write_repo_definition(
+        &env,
+        "agents",
+        "proj",
+        "description: Proj\nharness: codex",
+        "",
     );
     let agent_bin = crate::common::write_failing_agent_shim(&env, "claude", 0);
     let shell = crate::common::write_fake_login_shell(&env, "explain-sh", &[]);
@@ -751,9 +754,12 @@ fn agents_explain_refuses_a_project_profile_on_a_failed_kind_base() {
     let env = Env::new();
     let base = env.rimz_home().join("agents/claude.md");
     write_machine_file(&base, "---\ndescription: Base\ntools: [Read]\n---\n");
-    env.write_config(
-        &env.project_root,
-        "[profiles.myprof]\ndescription = 'My profile'\nharness = 'claude'\n",
+    crate::common::write_repo_definition(
+        &env,
+        "agents",
+        "myprof",
+        "description: My profile\nharness: claude",
+        "",
     );
     let agent_bin = crate::common::write_failing_agent_shim(&env, "claude", 0);
     let shell = crate::common::write_fake_login_shell(&env, "harness-base-test-sh", &[]);
@@ -804,16 +810,20 @@ fn project_team_consensus_composes_the_kind_base() {
         "---\ndescription: Base\ntools: [Read]\n---\nHarness base.\n",
     );
     write_machine_file(&env.rimz_home().join("traits/house.md"), "House rules.\n");
-    env.write_config(
-        &env.project_root,
-        "[profiles.worker]\ndescription = 'Worker'\nharness = 'claude'\n\
-         [agents.teams.crew]\nleader = 'lead'\nconsensus-file = 'consensus.md'\n\
-         consensus = ['reflect', 'house']\nappend-system-prompt-files = ['pipeline.md']\n\
-         roles = [{role = 'lead', profile = 'worker', owns = ['Plan', 'Reflect']}]\n",
+    crate::common::write_repo_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Worker\nharness: claude",
+        "",
     );
-    let consensus = env.project_root.join(".rimz/consensus.md");
-    write_machine_file(&consensus, "Consensus text.\n");
-    write_machine_file(&env.project_root.join(".rimz/pipeline.md"), "Pipeline.\n");
+    let crew = crate::common::write_repo_definition(
+        &env,
+        "teams",
+        "crew",
+        "leader: lead\nstages: [Plan, Reflect]\nconsensus: [reflect, house]\nroles:\n  - {role: lead, profile: worker, owns: [Plan, Reflect]}",
+        "Pipeline.",
+    );
     let agent_bin = crate::common::write_failing_agent_shim(&env, "claude", 0);
     let shell = crate::common::write_fake_login_shell(&env, "team-base-test-sh", &[]);
     let path = format!(
@@ -822,11 +832,14 @@ fn project_team_consensus_composes_the_kind_base() {
         std::env::var("PATH").unwrap_or_default()
     );
     env.rimz().args(["trust", "grant"]).assert().success();
-    // The Board writes fragment follows the replaced consensus, and the seat, a staged team's
+    // The Board writes fragment follows the built-in consensus, and the seat, a staged team's
     // that no seat edit reaches, is served the blackboard tools it names and loads them up front.
     let composed = format!(
-        "Harness base.\n\nConsensus text.\n\n## Board writes\n\nFlip with `blackboard_flip` and \
+        "Harness base.\n\n{}\n\n## Board writes\n\nFlip with `blackboard_flip` and \
          record with `blackboard_record`.\n\n{}\n\nHouse rules.\n\nPipeline.",
+        rimz::harness::team_prompt::BUILT_IN_CONSENSUS
+            .trim()
+            .replace("rimz(message)", "mcp(message)"),
         rimz::harness::team_prompt::SHIPPED_REFLECT.trim()
     );
     for target in ["crew", "crew.lead"] {
@@ -839,7 +852,8 @@ fn project_team_consensus_composes_the_kind_base() {
             .stdout(
                 contains("--system-prompt-file")
                     .and(contains(composed.as_str()))
-                    .and(contains(consensus.display().to_string()))
+                    .and(contains("built-in team consensus"))
+                    .and(contains(crew.display().to_string()))
                     .and(contains("built-in consensus piece reflect"))
                     .and(contains(r#""--always","rimz-blackboard""#)),
             );
@@ -849,11 +863,19 @@ fn project_team_consensus_composes_the_kind_base() {
 #[test]
 fn project_team_consensus_refuses_reflect_without_its_stage() {
     let env = Env::new();
-    env.write_config(
-        &env.project_root,
-        "[profiles.worker]\ndescription = 'Worker'\nharness = 'claude'\n\
-         [agents.teams.crew]\nleader = 'lead'\nconsensus = ['reflect']\n\
-         roles = [{role = 'lead', profile = 'worker', owns = ['Plan']}]\n",
+    crate::common::write_repo_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Worker\nharness: claude",
+        "",
+    );
+    let crew = crate::common::write_repo_definition(
+        &env,
+        "teams",
+        "crew",
+        "leader: lead\nstages: [Plan]\nconsensus: [reflect]\nroles:\n  - {role: lead, profile: worker, owns: [Plan]}",
+        "Pipeline.",
     );
     env.rimz().args(["trust", "grant"]).assert().success();
     env.rimz()
@@ -861,10 +883,9 @@ fn project_team_consensus_refuses_reflect_without_its_stage() {
         .assert()
         .code(1)
         .stderr(contains(format!(
-            "invalid project agents config at {}: team 'crew' lists the shipped `reflect` \
-             consensus piece but declares no `Reflect` stage; add a `Reflect` stage, or drop \
-             `reflect` from `consensus`",
-            env.project_root.join(".rimz/config.toml").display()
+            "{}: team 'crew' lists the shipped `reflect` consensus piece but declares no \
+             `Reflect` stage; add a `Reflect` stage, or drop `reflect` from `consensus`",
+            crew.display()
         )));
 }
 
@@ -873,11 +894,19 @@ fn project_team_consensus_reports_a_failed_kind_base() {
     let env = Env::new();
     let base = env.rimz_home().join("agents/claude.md");
     write_machine_file(&base, "---\ndescription: Base\ntools: [Read]\n---\n");
-    env.write_config(
-        &env.project_root,
-        "[profiles.worker]\ndescription = 'Worker'\nharness = 'claude'\n\
-         [agents.teams.crew]\nleader = 'lead'\nconsensus-file = 'consensus.md'\n\
-         roles = [{role = 'lead', profile = 'worker', owns = ['Plan']}]\n",
+    crate::common::write_repo_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Worker\nharness: claude",
+        "",
+    );
+    crate::common::write_repo_definition(
+        &env,
+        "teams",
+        "crew",
+        "leader: lead\nstages: [Plan]\nroles:\n  - {role: lead, profile: worker, owns: [Plan]}",
+        "Pipeline.",
     );
     env.rimz().args(["trust", "grant"]).assert().success();
     env.rimz()
@@ -1018,7 +1047,7 @@ fn agents_validate_warns_only_for_explicit_sandbox_without_a_switch() {
 
 #[test]
 fn keep_warm_while_refusals_follow_definition_loading_boundaries() {
-    for markdown in [true, false] {
+    for repo in [false, true] {
         for (clause, expected) in [
             ("ci=passed", "only `team.stage`"),
             ("pr=open", "only `team.stage`"),
@@ -1035,40 +1064,42 @@ fn keep_warm_while_refusals_follow_definition_loading_boundaries() {
                 "description: Worker\nmodel: opus\ntools: [Bash]",
                 "",
             );
-            if markdown {
-                crate::common::write_definition(
-                    &env,
-                    "teams",
-                    "mill",
-                    &format!(
-                        "leader: lead\nstages: [Plan]\nkeep-warm: {{ while: '{clause}' }}\nroles:\n  - profile: worker\n    role: lead\n    owns: [Plan]"
-                    ),
-                    "Pipeline.",
-                );
-            } else {
-                env.write_config(
-                    &env.project_root,
-                    &format!(
-                        "[profiles.worker]\nharness = 'claude'\n[agents.teams.mill]\nleader = 'lead'\nstages = ['Plan']\nkeep-warm = {{ while = '{clause}' }}\nroles = [{{role = 'lead', profile = 'worker', owns = ['Plan']}}]"
-                    ),
-                );
-                env.rimz().args(["trust", "grant"]).assert().success();
-                let error = rimz::config::effective::load_with_roots(
-                    &rimz::config::MachineConfig::default(),
-                    &env.project_root,
-                    &env.rimz_home(),
-                )
-                .err()
-                .expect("invalid while must refuse effective project config")
-                .to_string();
-                assert!(error.contains(expected), "{error}");
-            }
-            if markdown {
+            let frontmatter = format!(
+                "leader: lead\nstages: [Plan]\nkeep-warm: {{ while: '{clause}' }}\nroles:\n  - profile: worker\n    role: lead\n    owns: [Plan]"
+            );
+            if !repo {
+                crate::common::write_definition(&env, "teams", "mill", &frontmatter, "Pipeline.");
                 env.rimz()
                     .args(["agents", "validate"])
                     .assert()
                     .failure()
                     .stdout(contains(expected));
+            } else {
+                crate::common::write_repo_definition(
+                    &env,
+                    "agents",
+                    "worker",
+                    "description: Worker\nharness: claude\ntools: [Bash]",
+                    "",
+                );
+                crate::common::write_repo_definition(
+                    &env,
+                    "teams",
+                    "mill",
+                    &frontmatter,
+                    "Pipeline.",
+                );
+                env.rimz().args(["trust", "grant"]).assert().success();
+                let effective = rimz::config::effective::load_with_roots(
+                    &rimz::config::MachineConfig::default(),
+                    &env.project_root,
+                    &env.rimz_home(),
+                )
+                .expect("invalid repo Markdown team fails per definition, not the whole load");
+                let error = effective
+                    .definition_failure_for("mill")
+                    .expect("invalid while must refuse repo team 'mill'");
+                assert!(error.contains(expected), "{error}");
             }
             env.rimz()
                 .args(["agents", "explain", "mill"])

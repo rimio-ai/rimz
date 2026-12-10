@@ -1440,7 +1440,7 @@ fn script_schedule_books_agent_schema_as_raw_type_string() {
 
 #[cfg(unix)]
 #[test]
-fn workflow_toml_team_seat_hook_trust_refusal_advises_bare_kind() {
+fn workflow_repo_team_seat_hook_trust_refusal_advises_bare_kind() {
     let env = room();
     let workspace = env.resolve_workspace(&env.project_root);
     env.install_agent_hooks("codex");
@@ -1450,13 +1450,41 @@ fn workflow_toml_team_seat_hook_trust_refusal_advises_bare_kind() {
         "[agents]\nisolation = 'host'\n",
     )
     .unwrap();
-    env.write_config(
+    crate::common::write_repo_definition(
+        &env,
+        "agents",
+        "scout",
+        "description: Scout.\nharness: claude\nmode: ask\ntools: []",
+        "Scout.",
+    );
+    crate::common::write_repo_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Worker.\nharness: codex\nmode: ask\ntools: []",
+        "Work.",
+    );
+    crate::common::write_repo_definition(
+        &env,
+        "teams",
+        "forge",
+        "leader: scout\nlayout: scout,worker\nstages: [Plan, Build]\nroles:\n  - {role: scout, profile: scout, owns: [Plan]}\n  - {role: worker, profile: worker, owns: [Build]}",
+        "Work.",
+    );
+    install_repo_workflow(
         &env.project_root,
-        "[profiles.scout]\ndescription = 'Scout.'\nharness = 'claude'\nmode = 'ask'\n\n\
-         [profiles.worker]\ndescription = 'Worker.'\nharness = 'codex'\nmode = 'ask'\n\n\
-         [agents.teams.forge]\nleader = 'scout'\nlayout = 'scout,worker'\n\n\
-         [[agents.teams.forge.roles]]\nrole = 'scout'\nprofile = 'scout'\n\n\
-         [[agents.teams.forge.roles]]\nrole = 'worker'\nprofile = 'worker'\n",
+        "team-seat-trust",
+        &workflow_script(
+            "team-seat-trust",
+            "Repo workflow launching a repo team seat",
+            None,
+            "try {\n\
+               await agent({ profile: 'forge.worker', prompt: 'work' })\n\
+               return { unexpected: true }\n\
+             } catch (e) {\n\
+               return { cause: e.cause, reason: e.reason }\n\
+             }",
+        ),
     );
     let trust_grant = command(&env, &["trust", "grant"]);
     assert!(trust_grant.status.success(), "{}", text(&trust_grant));
@@ -1464,17 +1492,6 @@ fn workflow_toml_team_seat_hook_trust_refusal_advises_bare_kind() {
     let shim = crate::common::write_env_dump_shim(&env, "codex");
     let shell = crate::common::write_fake_login_shell(&env, "workflow-team-seat-shell", &[]);
     let mux_log = env.home_root.join("workflow-team-seat-mux.log");
-
-    install(
-        &env,
-        "team-seat-trust",
-        "try {\n\
-           await agent({ profile: 'forge.worker', prompt: 'work' })\n\
-           return { unexpected: true }\n\
-         } catch (e) {\n\
-           return { cause: e.cause, reason: e.reason }\n\
-         }",
-    );
 
     let started = env
         .rimz()
@@ -3449,7 +3466,7 @@ fn repo_workflow_escaping_symlink_opens_room_and_refuses_start_naming_link() {
 }
 
 #[test]
-fn repo_workflow_embedded_definitions_refuse_isolation_auto_approve_and_machine_extends() {
+fn repo_workflow_embedded_definitions_allow_privilege_and_machine_extends_and_refuse_env() {
     let env = room();
     let shared_reviewer = env.rimz_home().join("agents/reviewer.md");
     fs::create_dir_all(shared_reviewer.parent().unwrap()).unwrap();
@@ -3464,29 +3481,35 @@ fn repo_workflow_embedded_definitions_refuse_isolation_auto_approve_and_machine_
         "ship",
         &workflow_script(
             "ship",
-            "Repo ship with disallowed embedded definitions",
+            "Repo ship testing D5-D7 embedded definitions",
             None,
-            "return await agent({ profile: 'bad_iso', prompt: 'hi', timeout: '1m' })",
+            "return await agent({ profile: 'bad_env', prompt: 'hi', timeout: '1m' })",
         ),
     );
     let agents_dir = env.project_root.join(".rimz/workflows/ship/agents");
     fs::create_dir_all(&agents_dir).unwrap();
-    let bad_iso = agents_dir.join("bad_iso.md");
-    let bad_auto = agents_dir.join("bad_auto.md");
-    let bad_ext = agents_dir.join("bad_ext.md");
+    let good_iso = agents_dir.join("good_iso.md");
+    let good_auto = agents_dir.join("good_auto.md");
+    let good_ext = agents_dir.join("good_ext.md");
+    let bad_env = agents_dir.join("bad_env.md");
     fs::write(
-        &bad_iso,
-        "---\ndescription: Bad iso\nharness: claude\nisolation: host\n---\nBad iso.\n",
+        &good_iso,
+        "---\ndescription: Good iso\nharness: claude\nisolation: host\n---\nGood iso.\n",
     )
     .unwrap();
     fs::write(
-        &bad_auto,
-        "---\ndescription: Bad auto\nharness: claude\nmode: auto-approve\n---\nBad auto.\n",
+        &good_auto,
+        "---\ndescription: Good auto\nharness: claude\nmode: auto-approve\n---\nGood auto.\n",
     )
     .unwrap();
     fs::write(
-        &bad_ext,
-        "---\ndescription: Bad ext\nextends: reviewer\n---\nBad ext.\n",
+        &good_ext,
+        "---\ndescription: Good ext\nextends: reviewer\n---\nGood ext.\n",
+    )
+    .unwrap();
+    fs::write(
+        &bad_env,
+        "---\ndescription: Bad env\nharness: claude\nenv:\n  FOO: bar\n---\nBad env.\n",
     )
     .unwrap();
 
@@ -3497,13 +3520,12 @@ fn repo_workflow_embedded_definitions_refuse_isolation_auto_approve_and_machine_
     let val_out = text(&val);
     assert!(
         !val.status.success()
-            && val_out.contains(&bad_iso.display().to_string())
-            && val_out.contains("isolation")
-            && val_out.contains(&bad_auto.display().to_string())
-            && val_out.contains("auto-approve")
-            && val_out.contains(&bad_ext.display().to_string())
-            && val_out.contains("machine profile"),
-        "validate must report all three B1 refusals: {val_out}"
+            && val_out.contains(&bad_env.display().to_string())
+            && val_out.contains("env:")
+            && !val_out.contains(&good_iso.display().to_string())
+            && !val_out.contains(&good_auto.display().to_string())
+            && !val_out.contains(&good_ext.display().to_string()),
+        "validate must refuse only env: while accepting isolation, auto-approve, and machine extends: {val_out}"
     );
 
     let run_id = start(&env, "ship");
@@ -3514,8 +3536,18 @@ fn repo_workflow_embedded_definitions_refuse_isolation_auto_approve_and_machine_
         .as_str()
         .unwrap_or_default();
     assert!(
-        reason.contains(&bad_iso.display().to_string()) && reason.contains("isolation"),
+        reason.contains(&bad_env.display().to_string()) && reason.contains("env:"),
         "launch selecting refused embedded definition must fail with its file and rule: {shown:#}"
+    );
+
+    fs::remove_file(&bad_env).unwrap();
+    let regrant = command(&env, &["trust", "grant"]);
+    assert!(regrant.status.success(), "{}", text(&regrant));
+    let clean = command(&env, &["workflow", "validate", "ship"]);
+    assert!(
+        clean.status.success(),
+        "removing bad_env must leave good_iso, good_auto, and good_ext valid: {}",
+        text(&clean)
     );
 }
 

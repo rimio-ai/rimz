@@ -307,14 +307,17 @@ fn restart_of_a_session_whose_launch_another_session_holds_refuses() {
 const AGY_BASE: &str = "description: antigravity base\ntools: [Read]";
 const BROKEN_AGY_BASE: &str = "description: antigravity base\ntier: senior";
 
-/// Installs Antigravity's hooks and writes the trusted project TOML profile `seat` with
-/// `mcps = []`, which carries no prompt onto Antigravity, and Antigravity's home harness base from
+/// Installs Antigravity's hooks and writes the trusted repository Markdown profile `seat` with
+/// `mcps: []`, which carries no prompt onto Antigravity, and Antigravity's home harness base from
 /// `base` when given; without one the seat runs on the built-in base.
 fn write_seat(env: &Env, base: Option<&str>) {
     env.install_agent_hooks("antigravity");
-    env.write_config(
-        &env.project_root,
-        "[profiles.seat]\ndescription = \"Seat.\"\nharness = \"amp\"\nmcps = []\n",
+    crate::common::write_repo_definition(
+        env,
+        "agents",
+        "seat",
+        "description: Seat.\nharness: amp\nmcps: []",
+        "",
     );
     env.rimz().args(["trust", "grant"]).assert().success();
     if let Some(base) = base {
@@ -324,7 +327,7 @@ fn write_seat(env: &Env, base: Option<&str>) {
 
 fn seat_launch() -> LaunchParams {
     LaunchParams {
-        profile: Some("seat".to_owned()),
+        profile: Some("~seat".to_owned()),
         ..LaunchParams::default()
     }
 }
@@ -507,7 +510,7 @@ fn team_seat_molt_hook_trust_fix_works_from_live_team_lane() {
     #[derive(Clone, Copy)]
     enum TeamDef {
         Markdown,
-        Toml,
+        RepoMarkdown,
     }
     for (label, def, account, expected_fix) in [
         (
@@ -523,8 +526,8 @@ fn team_seat_molt_hook_trust_fix_works_from_live_team_lane() {
             "rimz agents codex --account work",
         ),
         (
-            "toml team seat default",
-            TeamDef::Toml,
+            "repo markdown team seat default",
+            TeamDef::RepoMarkdown,
             None,
             "rimz agents codex",
         ),
@@ -594,10 +597,20 @@ fn team_seat_molt_hook_trust_fix_works_from_live_team_lane() {
                     "Work.",
                 );
             }
-            TeamDef::Toml => {
-                env.write_config(
-                    &env.project_root,
-                    "[profiles.worker]\ndescription = 'Worker.'\nharness = 'codex'\nmode = 'ask'\n\n[agents.teams.forge]\nleader = 'worker'\nlayout = 'worker'\n\n[[agents.teams.forge.roles]]\nrole = 'worker'\nprofile = 'worker'\n",
+            TeamDef::RepoMarkdown => {
+                crate::common::write_repo_definition(
+                    &env,
+                    "agents",
+                    "worker",
+                    "description: Worker.\nharness: codex\nmode: ask\ntools: []",
+                    "Work.",
+                );
+                crate::common::write_repo_definition(
+                    &env,
+                    "teams",
+                    "forge",
+                    "description: Forge\nleader: worker\nlayout: worker\nstages: [Build]\nroles:\n  - {profile: worker, owns: [Build]}",
+                    "Work.",
                 );
                 env.rimz().args(["trust", "grant"]).assert().success();
             }
@@ -611,7 +624,7 @@ fn team_seat_molt_hook_trust_fix_works_from_live_team_lane() {
             role: Some("worker".into()),
             profile: Some(match def {
                 TeamDef::Markdown => "forge.worker".into(),
-                TeamDef::Toml => "worker".into(),
+                TeamDef::RepoMarkdown => "~forge.worker".into(),
             }),
             lane: Some(crate::common::wait::stamped_lane(&env, &cwd, lane.as_str())),
             login: account.map(|name| name.parse().unwrap()),

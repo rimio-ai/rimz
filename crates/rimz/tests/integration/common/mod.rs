@@ -449,6 +449,22 @@ pub fn write_definition(
     path
 }
 
+#[allow(dead_code)]
+pub fn write_repo_definition(
+    env: &Env,
+    namespace: &str,
+    name: &str,
+    frontmatter: &str,
+    body: &str,
+) -> std::path::PathBuf {
+    let directory = env.project_root.join(".rimz").join(namespace);
+    std::fs::create_dir_all(&directory).expect("create repo definitions directory");
+    let path = directory.join(format!("{name}.md"));
+    std::fs::write(&path, format!("---\n{frontmatter}\n---\n{body}\n"))
+        .expect("write repo definition");
+    path
+}
+
 pub fn write_kind_base(env: &Env, kind: &str) {
     if !env.agents_home().join(format!("agents/{kind}.md")).exists() {
         write_definition(

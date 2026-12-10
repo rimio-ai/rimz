@@ -6664,7 +6664,7 @@ fn user_shell_launches_a_subagent_profile_as_a_top_level_agent() {
     assert!(!wrong_doorway.status.success());
     assert!(
         String::from_utf8_lossy(&wrong_doorway.stderr).contains(
-            "profile `scout` is defined under [subagents.profiles], but `rimz agents` resolves [agents.profiles]; launch it with `rimz agents scout --subagent-profile`, or move or copy the profile to the expected section"
+            "profile `scout` is defined in `subagents/`, but `rimz agents` resolves `agents/`; launch it with `rimz agents scout --subagent-profile`, or move or copy the definition to `agents/`"
         ),
         "{}",
         String::from_utf8_lossy(&wrong_doorway.stderr)
@@ -6705,7 +6705,7 @@ fn user_shell_launches_a_subagent_profile_as_a_top_level_agent() {
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(
         stderr.contains(
-            "--subagent-profile takes one profile name defined under [subagents.profiles], and `main-only` is defined only under [agents.profiles]; drop --subagent-profile to launch it"
+            "--subagent-profile takes one profile name defined in subagents/, and `main-only` is defined only in agents/; drop --subagent-profile to launch it"
         ),
         "{stderr}"
     );
@@ -7785,12 +7785,21 @@ fn explain_names_where_each_tuning_value_came_from() {
          [tiers]\nintern = []\njunior = ['opus']\nsenior = ['astra']\nprincipal = []\n",
     )
     .unwrap();
-    env.write_config(
-        &env.project_root,
-        "[profiles.hand]\ndescription = 'Hand'\nharness = 'claude'\n\
-         [agents.teams.crew]\nleader = 'lead'\nroles = [\
-         {role = 'lead', profile = 'hand', fast = 'off', auto-compact = '400k'}, \
-         {role = 'mate', profile = 'hand'}]\n",
+    crate::common::write_repo_definition(
+        &env,
+        "agents",
+        "hand",
+        "description: Hand\nharness: claude",
+        "",
+    );
+    crate::common::write_repo_definition(
+        &env,
+        "teams",
+        "crew",
+        "leader: lead\nstages: [Build]\nroles:\n  \
+         - {role: lead, profile: hand, owns: [Build], fast: off, auto-compact: 400k}\n  \
+         - {role: mate, profile: hand}",
+        "Build.",
     );
     env.rimz().args(["trust", "grant"]).assert().success();
     crate::common::write_definition(
@@ -7943,12 +7952,16 @@ fn explain_names_where_each_tuning_value_came_from() {
         effort_high
     );
 
-    // A TOML role's own values are credited to the role, and survive `--harness` onto another
-    // kind; a value the role leaves unwritten takes the new kind's base.
     let lead = tuning(&explain(&["crew.lead"]));
     let role = serde_json::json!("role lead");
     assert_eq!(lead[1], (serde_json::json!(false), role.clone()));
-    assert_eq!(lead[3], (serde_json::json!(400_000), role.clone()));
+    assert_eq!(
+        lead[3],
+        (
+            serde_json::json!(400_000),
+            serde_json::json!("profile crew.lead")
+        )
+    );
     assert_eq!(lead[0], effort_high);
     let lead = explain(&["crew.lead", "--harness", "codex", "--model", "gpt-5.4"]);
     assert_eq!(tuning(&lead)[1], (serde_json::json!(false), role));
@@ -11155,7 +11168,7 @@ fn fresh_team_hook_trust_fix_works_from_live_team_lane_and_room_root() {
     #[derive(Clone, Copy)]
     enum TeamDef {
         Markdown,
-        Toml,
+        RepoMarkdown,
     }
     for (label, def, spec, account, expected_fix) in [
         (
@@ -11180,8 +11193,8 @@ fn fresh_team_hook_trust_fix_works_from_live_team_lane_and_room_root() {
             "rimz agents codex",
         ),
         (
-            "toml single seat default",
-            TeamDef::Toml,
+            "repo markdown single seat default",
+            TeamDef::RepoMarkdown,
             "forge.worker",
             None,
             "rimz agents codex",
@@ -11264,10 +11277,27 @@ fn fresh_team_hook_trust_fix_works_from_live_team_lane_and_room_root() {
                     "Work.",
                 );
             }
-            TeamDef::Toml => {
-                env.write_config(
-                    &env.project_root,
-                    "[profiles.scout]\ndescription = 'Scout.'\nharness = 'claude'\nmode = 'ask'\n\n[profiles.worker]\ndescription = 'Worker.'\nharness = 'codex'\nmode = 'ask'\n\n[agents.teams.forge]\nleader = 'scout'\nlayout = 'scout,worker'\n\n[[agents.teams.forge.roles]]\nrole = 'scout'\nprofile = 'scout'\n\n[[agents.teams.forge.roles]]\nrole = 'worker'\nprofile = 'worker'\n",
+            TeamDef::RepoMarkdown => {
+                crate::common::write_repo_definition(
+                    &env,
+                    "agents",
+                    "scout",
+                    "description: Scout.\nharness: claude\nmode: ask\ntools: []",
+                    "Scout.",
+                );
+                crate::common::write_repo_definition(
+                    &env,
+                    "agents",
+                    "worker",
+                    "description: Worker.\nharness: codex\nmode: ask\ntools: []",
+                    "Work.",
+                );
+                crate::common::write_repo_definition(
+                    &env,
+                    "teams",
+                    "forge",
+                    "description: Forge\nleader: scout\nlayout: scout,worker\nstages: [Plan, Build]\nroles:\n  - {profile: scout, owns: [Plan]}\n  - {profile: worker, owns: [Build]}",
+                    "Work.",
                 );
                 env.rimz().args(["trust", "grant"]).assert().success();
             }
@@ -11299,7 +11329,7 @@ fn fresh_team_hook_trust_fix_works_from_live_team_lane_and_room_root() {
                         role: Some("scout".into()),
                         profile: Some(match def {
                             TeamDef::Markdown => "forge.scout".into(),
-                            TeamDef::Toml => "scout".into(),
+                            TeamDef::RepoMarkdown => "~forge.scout".into(),
                         }),
                         lane: Some(crate::common::wait::stamped_lane(&env, &cwd, lane.as_str())),
                         mode: Some(rimz::agents::PermissionMode::Auto),
@@ -16087,13 +16117,13 @@ fn host_skill_errors_refuse_before_launch_without_writes() {
         "description: Claude base\ntools: [Read, Skill]",
         "Claude base.",
     );
-    let config = env.project_root.join(".rimz");
-    std::fs::create_dir_all(&config).unwrap();
-    std::fs::write(
-        config.join("config.toml"),
-        "[profiles.worker]\ndescription = \"Worker\"\nharness = \"claude\"\nskills = [\"not-installed\"]\n",
-    )
-    .unwrap();
+    crate::common::write_repo_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Worker\nharness: claude\nskills: [not-installed]",
+        "",
+    );
     env.rimz().args(["trust", "grant"]).assert().success();
     let before = env.store().read_events().unwrap();
     let output = env
@@ -16712,11 +16742,26 @@ fn explain_preserves_override_lines_tuning_sources_and_toml_chains_across_routin
     ] {
         crate::common::write_definition(&env, tree, name, fm, body);
     }
-    env.write_config(
-        &env.project_root,
-        "[profiles.tl]\ndescription = 'Tl'\nharness = 'claude'\neffort = 'high'\n\
-         [profiles.tk]\ndescription = 'Tk'\nharness = 'codex'\neffort = 'low'\nfast = 'off'\n\
-         [subagents.profiles.tsub]\ndescription = 'Tsub'\nharness = 'claude'\neffort = 'high'\n",
+    crate::common::write_repo_definition(
+        &env,
+        "agents",
+        "tl",
+        "description: Tl\nharness: claude\neffort: high",
+        "",
+    );
+    crate::common::write_repo_definition(
+        &env,
+        "agents",
+        "tk",
+        "description: Tk\nharness: codex\neffort: low\nfast: off",
+        "",
+    );
+    crate::common::write_repo_definition(
+        &env,
+        "subagents",
+        "tsub",
+        "description: Tsub\nharness: claude\neffort: high",
+        "",
     );
     env.rimz().args(["trust", "grant"]).assert().success();
 
@@ -17106,7 +17151,8 @@ fn legacy_agent_override_diagnostic_emits_only_at_real_launch_and_never_on_secon
     let effective =
         rimz::config::effective::load_with_roots(&machine, &env.project_root, &env.rimz_home())
             .unwrap();
-    let _ = rimz::launcher::swap::restart_posture(&stored, &env.project_root, &machine).unwrap();
+    let _ =
+        rimz::launcher::swap::restart_posture(&stored, &[], &env.project_root, &machine).unwrap();
     let runtime = env.runtime_paths();
     let resume_ctx = ResumeContext {
         in_place: false,
