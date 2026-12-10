@@ -1155,32 +1155,6 @@ fn result_state(result: LoopRunResult) -> &'static str {
     }
 }
 
-/// The room's supervised runs and its agents, as the last published snapshot has them: what
-/// tells a run's step that waits on the user.
-#[derive(Default)]
-pub(super) struct RoomAgents {
-    runs: Vec<rimz::store::run::RunRecord>,
-    agents: Vec<rimz::agents::AgentState>,
-}
-
-impl RoomAgents {
-    pub(super) fn read(state: &StatePaths) -> Self {
-        Self {
-            runs: rimz::harness::run::list(state).unwrap_or_default(),
-            agents: rimz::store::snapshot::read_fresh_latest(state)
-                .map(|mut snapshot| {
-                    rimz::store::raised::attach(&mut snapshot.agents, state);
-                    snapshot.agents.to_vec()
-                })
-                .unwrap_or_default(),
-        }
-    }
-
-    pub(super) fn step_agents(&self) -> rimz::store::workflow_run::StepAgents<'_> {
-        rimz::store::workflow_run::StepAgents::new(&self.runs, &self.agents)
-    }
-}
-
 /// One ledgered or live workflow run, shared by list, show, and checkout joins.
 #[derive(Serialize)]
 pub(super) struct WorkflowRunRow {

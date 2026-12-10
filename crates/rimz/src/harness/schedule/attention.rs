@@ -634,38 +634,26 @@ pub struct TaskInput<'a, H = ()> {
     pub lock: Option<H>,
 }
 
-struct RoomStepAgents {
+#[derive(Default)]
+pub struct RoomStepAgents {
     runs: Vec<RunRecord>,
     agents: Arc<Vec<AgentState>>,
 }
 
 impl RoomStepAgents {
-    fn read(state: Option<&StatePaths>, runtime: Option<&RuntimePaths>) -> Self {
-        let Some(state) = state else {
-            return Self {
-                runs: Vec::new(),
-                agents: Arc::default(),
-            };
-        };
-        // The snapshot lives in the runtime domain the caller names, which `state` may not be
-        // bound to.
-        let agents = {
-            let mut state = state.clone();
-            if let Some(runtime) = runtime {
-                state.bind_runtime_checkpoint(runtime);
-            }
-            crate::store::snapshot::read_fresh_latest(&state)
-                .map(|mut snapshot| {
-                    crate::store::raised::attach(&mut snapshot.agents, &state);
-                    snapshot.agents
-                })
-                .unwrap_or_default()
-        };
+    pub fn read(state: &StatePaths) -> Self {
+        let agents = crate::store::snapshot::read_fresh_latest(state)
+            .or_else(|| crate::store::snapshot::build_from(state).ok())
+            .map(|mut snapshot| {
+                crate::store::raised::attach(&mut snapshot.agents, state);
+                snapshot.agents
+            })
+            .unwrap_or_default();
         let runs = crate::store::run::list(&state.runs_dir).unwrap_or_default();
         Self { runs, agents }
     }
 
-    fn step_agents(&self) -> StepAgents<'_> {
+    pub fn step_agents(&self) -> StepAgents<'_> {
         StepAgents::new(&self.runs, &self.agents)
     }
 }
@@ -715,11 +703,22 @@ impl<'a> RoomReader<'a> {
             .get_or_init(|| self.state.map(list_runs).unwrap_or_default())
     }
 
-    /// The room's supervised runs and snapshot agents for workflow asking checks, read at most
-    /// once per reader.
+    /// The room's supervised runs and event-current agents for workflow asking checks, read at
+    /// most once per reader.
     pub fn step_agents(&self) -> StepAgents<'_> {
         self.agents
-            .get_or_init(|| RoomStepAgents::read(self.state, self.runtime))
+            .get_or_init(|| {
+                let Some(state) = self.state else {
+                    return RoomStepAgents::default();
+                };
+                // Both `latest.json` and `rollup.json` live in the runtime domain the caller names,
+                // which `state` may not be bound to.
+                let mut state = state.clone();
+                if let Some(runtime) = self.runtime {
+                    state.bind_runtime_checkpoint(runtime);
+                }
+                RoomStepAgents::read(&state)
+            })
             .step_agents()
     }
 

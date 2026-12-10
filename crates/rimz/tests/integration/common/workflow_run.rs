@@ -173,13 +173,6 @@ pub fn asking_agent(env: &super::Env, root: &Path) -> Work {
     run.launch_id = Some("launch_asking".into());
     run.agent_id = Some(session);
     rimz::harness::run::create(store.paths(), &run).unwrap();
-    // Readers take the agents from the published snapshot, whose publish the appends' cadence
-    // may have skipped.
-    rimz::disk::atomic::write_temp_then_rename_cache(
-        &store.paths().latest_snapshot().unwrap(),
-        &store.snapshot().unwrap(),
-    )
-    .unwrap();
     Work::Launch {
         launches: vec![run.run_id.to_string()],
         handle: None,
