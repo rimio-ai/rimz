@@ -28,10 +28,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use options::{
-    stack_hook_commands, tmux_extended_key_bindings, tmux_server_options, tmux_session_options,
-    tmux_terminal_features_commands, tmux_window_options, window_option_argv,
-};
+use options::{room_option_commands, tmux_window_options, window_option_argv};
 use parse::parse_terminal_features;
 
 use super::{CommandSpec, MuxBackend, MuxErr, Result};
@@ -632,37 +629,15 @@ impl TmuxBackend {
 
     /// Apply RimZ's tmux room options.
     pub fn apply_room_options(&self, session: &str, config: &MultiplexerConfig) -> Result<()> {
-        let tmux = &config.tmux;
         let terminal_features = self
             .cmd()
             .args(["show-options", "-s", "terminal-features"])
             .run()?;
-        let mut commands: Vec<Vec<String>> = Vec::new();
-        for (key, value) in tmux_server_options(tmux) {
-            commands.push(vec![
-                "set-option".to_owned(),
-                "-s".to_owned(),
-                key.to_owned(),
-                value,
-            ]);
-        }
-        // tmux appends duplicate array entries, so fixed indices make these
-        // writes idempotent while the repair commands purge leaked strays.
-        commands.extend(tmux_terminal_features_commands(
-            tmux,
+        let commands = room_option_commands(
+            session,
+            &config.tmux,
             &parse_terminal_features(&terminal_features.stdout),
-        ));
-        for (key, value) in tmux_session_options(tmux) {
-            commands.push(vec![
-                "set-option".to_owned(),
-                "-t".to_owned(),
-                session.to_owned(),
-                key.to_owned(),
-                value,
-            ]);
-        }
-        commands.extend(tmux_extended_key_bindings(tmux));
-        commands.extend(stack_hook_commands());
+        );
         self.batch(&commands)?;
         self.apply_window_options(session, config)?;
         self.apply_status(session, config.status_bar);

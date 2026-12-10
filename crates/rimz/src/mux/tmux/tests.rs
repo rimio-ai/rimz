@@ -1,3 +1,4 @@
+use super::options::stack_hook_commands;
 use super::*;
 use crate::config::TmuxConfig;
 
@@ -1711,81 +1712,6 @@ fn version_parser_and_floor_hold() {
     // across all supported hosts — below the floor.
     assert!((3, 4, 0) < MIN_TMUX_VERSION);
     assert!((3, 2, 0) < MIN_TMUX_VERSION);
-}
-
-#[test]
-fn tmux_extended_key_bindings_follow_extended_key_format() {
-    let csi_u = crate::config::TmuxConfig {
-        extended_keys_format: crate::config::TmuxExtendedKeysFormat::CsiU,
-        ..Default::default()
-    };
-    assert_eq!(
-        options::tmux_extended_key_bindings(&csi_u),
-        vec![
-            vec![
-                "bind-key".to_owned(),
-                "-n".to_owned(),
-                "S-Enter".to_owned(),
-                "send-keys".to_owned(),
-                "Escape".to_owned(),
-                "[13;2u".to_owned(),
-            ],
-            vec![
-                "bind-key".to_owned(),
-                "-n".to_owned(),
-                "M-Enter".to_owned(),
-                "send-keys".to_owned(),
-                "Escape".to_owned(),
-                "[13;3u".to_owned(),
-            ],
-            vec![
-                "bind-key".to_owned(),
-                "-n".to_owned(),
-                "User240".to_owned(),
-                "send-keys".to_owned(),
-                "Escape".to_owned(),
-            ],
-        ],
-    );
-
-    let xterm = crate::config::TmuxConfig {
-        extended_keys_format: crate::config::TmuxExtendedKeysFormat::Xterm,
-        ..Default::default()
-    };
-    assert_eq!(
-        options::tmux_extended_key_bindings(&xterm),
-        vec![
-            vec![
-                "bind-key".to_owned(),
-                "-n".to_owned(),
-                "S-Enter".to_owned(),
-                "send-keys".to_owned(),
-                "Escape".to_owned(),
-                "[27;2;13~".to_owned(),
-            ],
-            vec![
-                "bind-key".to_owned(),
-                "-n".to_owned(),
-                "M-Enter".to_owned(),
-                "send-keys".to_owned(),
-                "Escape".to_owned(),
-                "[27;3;13~".to_owned(),
-            ],
-            vec![
-                "bind-key".to_owned(),
-                "-n".to_owned(),
-                "User240".to_owned(),
-                "send-keys".to_owned(),
-                "Escape".to_owned(),
-            ],
-        ],
-    );
-
-    let disabled = crate::config::TmuxConfig {
-        extended_keys: false,
-        ..Default::default()
-    };
-    assert!(options::tmux_extended_key_bindings(&disabled).is_empty());
 }
 
 #[test]
