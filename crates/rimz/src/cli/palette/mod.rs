@@ -783,6 +783,7 @@ fn launch_setup(
             FoldedHistory::from_unreadable_history(&machine.palette, profile_exists, &catalog)
         }
     };
+    let resolved_efforts = launch::resolve_recent_efforts(&history, machine, project_root);
     let trees = rimz::worktree::discover_owned(project_root)
         .ok()
         .map(|owned| {
@@ -801,6 +802,7 @@ fn launch_setup(
         trees,
         catalog,
         history,
+        resolved_efforts,
         now,
     }
 }

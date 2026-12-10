@@ -1473,6 +1473,7 @@ fn places8(history: FoldedHistory) -> LaunchSetup {
         ]),
         catalog: fixture_catalog(),
         history,
+        resolved_efforts: std::collections::HashMap::new(),
         now: fixture_now(),
     }
 }
@@ -1545,6 +1546,7 @@ fn places104(history: FoldedHistory) -> LaunchSetup {
         trees: Some(trees),
         catalog: fixture_catalog(),
         history,
+        resolved_efforts: std::collections::HashMap::new(),
         now: fixture_now(),
     }
 }
