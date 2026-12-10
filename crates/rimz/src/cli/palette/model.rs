@@ -799,6 +799,7 @@ pub(super) struct PaletteState {
     room_state: RoomState,
     launch: LaunchDataState,
     launch_exec: LaunchExecState,
+    pending_repeat_args: Option<Vec<String>>,
     draft_parser: Option<DraftParser>,
     preview_results: HashMap<String, PreviewOutcome>,
 }
@@ -824,6 +825,7 @@ impl PaletteState {
             room_state: RoomState::Unpublished,
             launch: LaunchDataState::default(),
             launch_exec: LaunchExecState::Idle,
+            pending_repeat_args: None,
             draft_parser: None,
             preview_results: HashMap::new(),
         }
@@ -1005,13 +1007,7 @@ impl PaletteState {
         let load_notice = launch
             .ready()
             .and_then(|setup| setup.history.load_notice.clone());
-        let should_seed = self.mode() == Mode::New
-            && self.query == "+"
-            && launch.ready().is_some_and(|setup| setup.new_worktree);
         self.launch = launch;
-        if should_seed {
-            self.seed_new_worktree();
-        }
         if let Some(text) = load_notice
             && self.notice.is_none()
             && matches!(self.launch_exec, LaunchExecState::Idle)
@@ -1022,7 +1018,13 @@ impl PaletteState {
             });
         }
         if self.mode() == Mode::New {
-            self.selected = 0;
+            self.selected = if matches!(self.launch, LaunchDataState::Ready(_))
+                && let Some(replayed_args) = self.pending_repeat_args.take()
+            {
+                self.select_repeat_row(&replayed_args)
+            } else {
+                0
+            };
             self.scroll = 0;
             if !matches!(self.launch, LaunchDataState::Ready(_)) {
                 self.field = None;
@@ -1031,6 +1033,46 @@ impl PaletteState {
         if self.is_direct_esc_close() {
             self.input_mode = InputMode::Typing;
         }
+    }
+
+    fn select_repeat_row(&self, replayed_args: &[String]) -> usize {
+        let Some(setup) = self.launch.ready() else {
+            return 0;
+        };
+        let Some(opener_place) = self.opener_place_option() else {
+            return 0;
+        };
+        let entries = self.entries();
+        let raw = self.query.strip_prefix('+').unwrap_or("");
+        let (_, rest) = split_new_query(raw);
+        for (idx, entry) in entries.iter().enumerate() {
+            let Some(selected) = self.new_row_for_entry(setup, entry) else {
+                continue;
+            };
+            let draft = resolve_new_draft(&ResolveInput {
+                setup,
+                selected: &selected,
+                opener_place: &opener_place,
+                rest,
+                preview_cache: &self.preview_results,
+                parser: self.draft_parser.as_ref(),
+                active_field: None,
+            });
+            if draft.action.as_ref().map(|a| a.args.as_slice()) == Some(replayed_args) {
+                return idx;
+            }
+        }
+        let target_profile = replayed_args.get(2).map(String::as_str);
+        entries
+            .iter()
+            .position(|entry| {
+                matches!(
+                    entry.new_row,
+                    Some(NewRowRef::Profile(idx))
+                        if setup.profiles.get(idx).map(|p| p.name.as_str()) == target_profile
+                )
+            })
+            .unwrap_or(0)
     }
 
     /// Transitions `Loading { slow: false }` to `Loading { slow: true }` after the 150 ms
@@ -1175,6 +1217,14 @@ impl PaletteState {
     pub(super) fn selected_new_row(&self, entries: &[Entry]) -> Option<SelectedNewRow<'_>> {
         let setup = self.launch.ready()?;
         let entry = entries.get(self.selected)?;
+        self.new_row_for_entry(setup, entry)
+    }
+
+    fn new_row_for_entry<'a>(
+        &self,
+        setup: &'a LaunchSetup,
+        entry: &Entry,
+    ) -> Option<SelectedNewRow<'a>> {
         match entry.new_row? {
             NewRowRef::Pin(idx) => {
                 let row = setup.history.pins.get(idx)?;
@@ -2234,6 +2284,7 @@ impl PaletteState {
         }
         self.input_scroll = 0;
         self.notice = None;
+        self.pending_repeat_args = None;
         self.clear_launch_result_if_row_changed(prev_result_row);
     }
 
@@ -2430,7 +2481,13 @@ impl PaletteState {
         self.scroll = 0;
         self.input_scroll = 0;
         self.notice = None;
+        self.pending_repeat_args = None;
         self.clear_launch_result_if_row_changed(prev_result_row);
+    }
+
+    pub(super) fn set_repeat_query(&mut self, query: String, args: Vec<String>) {
+        self.set_query(query);
+        self.pending_repeat_args = Some(args);
     }
 
     pub(super) fn refresh(&mut self, cards: Vec<Candidate>, published: bool) {
