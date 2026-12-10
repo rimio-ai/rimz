@@ -13,8 +13,6 @@ use super::modules::{Boundary, module_for_path};
 use super::sources::Source;
 use super::syntax::FileSyntax;
 
-const OUTPUT_DIR: &str = "target/atlas-complexity";
-
 const WARN_CYCLOMATIC: f64 = 10.0;
 const WARN_COGNITIVE: f64 = 15.0;
 const WARN_SLOC: f64 = 60.0;
@@ -84,13 +82,7 @@ pub(super) fn analyze(
     if files.is_empty() {
         bail!("no tracked Rust files under `{}`", scope.display());
     }
-    let output_dir = root.join(OUTPUT_DIR);
-    if output_dir.exists() {
-        fs::remove_dir_all(&output_dir)
-            .with_context(|| format!("removing {}", output_dir.display()))?;
-    }
-    fs::create_dir_all(&output_dir)
-        .with_context(|| format!("creating {}", output_dir.display()))?;
+    let output_dir = tempfile::tempdir().context("creating Atlas complexity output")?;
     let mut command_args = vec![
         OsString::from("-m"),
         OsString::from("-l"),
@@ -98,7 +90,7 @@ pub(super) fn analyze(
         OsString::from("-O"),
         OsString::from("json"),
         OsString::from("-o"),
-        output_dir.as_os_str().to_owned(),
+        output_dir.path().as_os_str().to_owned(),
     ];
     for file in &files {
         let relative = file
@@ -109,8 +101,16 @@ pub(super) fn analyze(
     }
     runner::run(root, "rust-code-analysis-cli", command_args)?;
 
+    read_report(output_dir.path(), scope, syntax_files)
+}
+
+fn read_report(
+    output_dir: &Path,
+    scope: &Path,
+    syntax_files: &[FileSyntax],
+) -> Result<MetricsReport> {
     let mut json_files = Vec::new();
-    walk_json_files(&output_dir, &mut json_files)?;
+    walk_json_files(output_dir, &mut json_files)?;
     let mut functions = Vec::new();
     for json_file in json_files {
         let raw = fs::read_to_string(&json_file)
@@ -118,7 +118,7 @@ pub(super) fn analyze(
         let space: Space = serde_json::from_str(&raw)
             .with_context(|| format!("parsing {}", json_file.display()))?;
         let relative_json = json_file
-            .strip_prefix(&output_dir)
+            .strip_prefix(output_dir)
             .with_context(|| format!("making {} report-relative", json_file.display()))?;
         let mut path = relative_json.to_path_buf();
         if path.extension().and_then(OsStr::to_str) != Some("json") {
@@ -188,7 +188,7 @@ fn ensure_prerequisite() -> Result<()> {
     match status {
         Ok(status) if status.success() => Ok(()),
         _ => bail!(
-            "rust-code-analysis-cli is not installed\n\nInstall atlas rank prerequisite:\n  cargo install rust-code-analysis-cli --locked"
+            "rust-code-analysis-cli is not installed\n\nInstall the atlas complexity prerequisite:\n  cargo install rust-code-analysis-cli --locked"
         ),
     }
 }
@@ -440,5 +440,41 @@ mod tests {
         assert_eq!(functions[0].cyclomatic, 7.0);
         assert_eq!(functions[0].cognitive, 4.0);
         assert_eq!(functions[0].sloc, 8.0);
+    }
+
+    #[test]
+    fn read_report_aggregates_json_from_isolated_tempdir() {
+        let output_dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(output_dir.path().join("src/store")).unwrap();
+        fs::write(
+            output_dir.path().join("src/store.rs.json"),
+            r#"{"name":"store.rs","kind":"unit","start_line":1,"spaces":[{"name":"heavy","kind":"function","start_line":1,"spaces":[],"metrics":{"cyclomatic":{"sum":30},"cognitive":{"sum":60},"loc":{"sloc":120}}},{"name":"test_only","kind":"function","start_line":5,"spaces":[],"metrics":{"cyclomatic":{"sum":30},"cognitive":{"sum":60},"loc":{"sloc":120}}}],"metrics":{"cyclomatic":{"sum":60},"cognitive":{"sum":120},"loc":{"sloc":240}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            output_dir.path().join("src/store/tests.rs.json"),
+            r#"{"name":"tests.rs","kind":"unit","start_line":1,"spaces":[{"name":"ignored","kind":"function","start_line":1,"spaces":[],"metrics":{"cyclomatic":{"sum":30},"cognitive":{"sum":60},"loc":{"sloc":120}}}],"metrics":{"cyclomatic":{"sum":30},"cognitive":{"sum":60},"loc":{"sloc":120}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            output_dir.path().join("src/mux.rs.json"),
+            r#"{"name":"mux.rs","kind":"unit","start_line":1,"spaces":[{"name":"medium","kind":"function","start_line":2,"spaces":[],"metrics":{"cyclomatic":{"sum":20},"cognitive":{"sum":30},"loc":{"sloc":80}}}],"metrics":{"cyclomatic":{"sum":20},"cognitive":{"sum":30},"loc":{"sloc":80}}}"#,
+        )
+        .unwrap();
+        let sources = [Source::new(
+            "src/store.rs",
+            "pub fn heavy() {}\n\n\n#[cfg(test)]\nfn test_only() {}\n",
+        )];
+        let syntax =
+            super::super::syntax::analyze_sources(&sources, &std::collections::BTreeSet::new());
+
+        let report = read_report(output_dir.path(), Path::new("src"), &syntax.files).unwrap();
+
+        assert_eq!(report.functions.len(), 2);
+        assert_eq!(report.functions[0].name, "heavy");
+        assert_eq!(report.functions[0].path, Path::new("src/store.rs"));
+        assert_eq!(report.functions[1].name, "medium");
+        assert_eq!(report.functions[1].path, Path::new("src/mux.rs"));
+        assert!(report.module_scores["store"] > report.module_scores["mux"]);
     }
 }
