@@ -168,10 +168,6 @@ pub enum MuxErr {
     #[error("no multiplexer found: install zellij or tmux")]
     NoMuxFound,
     #[error(
-        "[mux] default selects {mux}, which isn't installed. Install {mux}, or change [mux] default in your RimZ config (`rimz config`)."
-    )]
-    ConfiguredMuxNotInstalled { mux: MuxName },
-    #[error(
         "multiplexer command failed: {program} {}: {}",
         args_summary(args),
         stderr_summary(stderr)
@@ -290,24 +286,12 @@ fn stderr_summary(stderr: &str) -> String {
         lines.join("\n")
     };
     if summary.len() > 400 {
-        summary.truncate(last_char_boundary_at_or_before(&summary, 400));
+        summary.truncate(summary.floor_char_boundary(400));
         summary.push_str("...");
     } else if truncated_lines {
         summary.push_str("\n...");
     }
     summary
-}
-
-fn last_char_boundary_at_or_before(value: &str, max: usize) -> usize {
-    if value.len() <= max {
-        return value.len();
-    }
-    value
-        .char_indices()
-        .map(|(idx, _)| idx)
-        .take_while(|idx| *idx <= max)
-        .last()
-        .unwrap_or(0)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
