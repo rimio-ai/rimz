@@ -78,6 +78,7 @@ pub(super) fn snapshot(state: Preset) -> SidebarSnapshot {
 
     match state {
         Preset::Empty => {}
+        Preset::Dashboard => add_dashboard_fixture(&mut snapshot, now),
         Preset::Fleet | Preset::Provider => {
             add_fleet_fixture(&mut snapshot, now);
         }
@@ -2592,6 +2593,44 @@ pub(super) fn status_counts_from_rows(rows: &[SidebarRow]) -> Vec<SidebarStatusC
         (count > 0).then_some(SidebarStatusCount { status, count })
     })
     .collect::<Vec<_>>()
+}
+
+fn add_dashboard_fixture(snapshot: &mut SidebarSnapshot, now: jiff::Timestamp) {
+    snapshot.providers = vec![
+        provider_panel(
+            "claude",
+            Some("2.1.158"),
+            Some("max"),
+            true,
+            false,
+            budget_windows_timed(
+                34,
+                48,
+                2 * 3_600 + 20 * 60 + 45,
+                2 * 86_400 + 14 * 3_600 + 45,
+            ),
+            spend_tally(6.84, 498_000, 4),
+            now,
+        ),
+        provider_panel(
+            "codex",
+            Some("0.135.0"),
+            Some("pro"),
+            true,
+            false,
+            budget_windows_timed(
+                52,
+                68,
+                3 * 3_600 + 15 * 60 + 45,
+                3 * 86_400 + 8 * 3_600 + 45,
+            ),
+            spend_tally(3.24, 214_000, 5),
+            now,
+        ),
+    ];
+    snapshot.value_tally = Some(spend_tally(10.08, 712_000, 9).into());
+    snapshot.workspace_value_tally = Some(spend_tally(10.08, 712_000, 9).into());
+    snapshot.today_spend_live_usd = Some(10.08);
 }
 
 fn add_provider_fixture(snapshot: &mut SidebarSnapshot, now: jiff::Timestamp) {

@@ -14,6 +14,7 @@ pub use parser::parse_duration;
 #[derive(Clone, Copy)]
 enum Preset {
     Empty,
+    Dashboard,
     Fleet,
     Provider,
     Cockpit,
@@ -28,8 +29,9 @@ enum Preset {
 }
 
 impl Preset {
-    const NAMED: [(&str, Self); 12] = [
+    const NAMED: [(&str, Self); 13] = [
         ("empty", Self::Empty),
+        ("dashboard", Self::Dashboard),
         ("fleet", Self::Fleet),
         ("provider", Self::Provider),
         ("cockpit", Self::Cockpit),

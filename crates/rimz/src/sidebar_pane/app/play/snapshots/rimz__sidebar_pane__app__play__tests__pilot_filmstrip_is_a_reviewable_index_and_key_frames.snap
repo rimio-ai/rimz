@@ -2,36 +2,48 @@
 source: crates/rimz/src/sidebar_pane/app/play/tests.rs
 expression: review
 ---
-{"frame":0,"t_ms":0,"beat":1,"label":"0s @coder idle","changed":["","#root","@coder#root","@planner#root","chrome","cockpit"],"key":true,"text":"0000.txt","ansi":"0000.ansi"}
-{"frame":1,"t_ms":1000,"beat":2,"label":"1s @coder runs \"implement the sidebar story\"","changed":["","@coder#root","cockpit"],"key":true,"text":"0001.txt","ansi":"0001.ansi"}
-{"frame":2,"t_ms":3000,"beat":3,"label":"3s @coder spawns @otter codex \"check the model\"","changed":["","@coder#root"],"key":true,"text":"0002.txt","ansi":"0002.ansi"}
-{"frame":3,"t_ms":4000,"beat":4,"label":"4s @coder spawns @fox claude \"review the renderer\"","changed":["@coder#root"],"key":true,"text":"0003.txt","ansi":"0003.ansi"}
-{"frame":4,"t_ms":5000,"beat":5,"label":"show the nested reviewers","changed":["","#root","@coder#root","@planner#root"],"key":true,"text":"0004.txt","ansi":"0004.ansi"}
-{"frame":5,"t_ms":6000,"beat":6,"label":"6s @fox done \"renderer reviewed\"","changed":["","@coder#root"],"key":true,"text":"0005.txt","ansi":"0005.ansi"}
-{"frame":6,"t_ms":7000,"beat":7,"label":"7s @coder waits 5s \"child reviews\"","changed":["","@coder#root","cockpit"],"key":true,"text":"0006.txt","ansi":"0006.ansi"}
-{"frame":7,"t_ms":10000,"beat":8,"label":"10s @otter done \"model checked\"","changed":["","@coder#root"],"key":true,"text":"0007.txt","ansi":"0007.ansi"}
-{"frame":8,"t_ms":12000,"beat":9,"label":"hold the current layout","changed":["","@coder#root","@planner#root"],"key":true,"text":"0008.txt","ansi":"0008.ansi"}
-{"frame":9,"t_ms":12500,"beat":10,"label":"ask during the layout freeze","changed":["","@coder#root","cockpit"],"key":true,"text":"0009.txt","ansi":"0009.ansi"}
-{"frame":10,"t_ms":17060,"beat":10,"label":"ask during the layout freeze","changed":["","@coder#root","@planner#root"],"key":true,"text":"0010.txt","ansi":"0010.ansi"}
-{"frame":11,"t_ms":17500,"beat":11,"label":"17.5s ui expand @coder","changed":["","@coder#root","@planner#root"],"key":true,"text":"0011.txt","ansi":"0011.ansi"}
-{"frame":12,"t_ms":19100,"beat":12,"label":"19s @coder answered","changed":["@coder#root","cockpit"],"key":true,"text":"0012.txt","ansi":"0012.ansi"}
-{"frame":13,"t_ms":21000,"beat":13,"label":"21s @coder done \"sidebar story shipped\"","changed":["@coder#root","cockpit"],"key":true,"text":"0013.txt","ansi":"0013.ansi"}
-{"frame":14,"t_ms":22600,"beat":13,"label":"21s @coder done \"sidebar story shipped\"","changed":["","@planner#root"],"key":true,"text":"0014.txt","ansi":"0014.ansi"}
-{"frame":15,"t_ms":23000,"beat":15,"label":"23s @fox leaves","changed":["","@coder#root","@planner#root"],"key":true,"text":"0015.txt","ansi":"0015.ansi"}
-{"frame":16,"t_ms":24000,"beat":16,"label":"24s @coder idle","changed":["","@coder#root","@planner#root","cockpit"],"key":true,"text":"0016.txt","ansi":"0016.ansi"}
+{"frame":0,"t_ms":0,"beat":3,"label":"0s @coder idle","changed":["","#root","@coder#root","@planner#root","chrome","cockpit","providers"],"key":true,"text":"0000.txt","ansi":"0000.ansi"}
+{"frame":1,"t_ms":1000,"beat":6,"label":"1s @coder runs \"implement the sidebar story\"","changed":["","@coder#root","cockpit"],"key":true,"text":"0001.txt","ansi":"0001.ansi"}
+{"frame":2,"t_ms":3000,"beat":7,"label":"3s @coder spawns @otter codex \"check the model\"","changed":["","@coder#root"],"key":true,"text":"0002.txt","ansi":"0002.ansi"}
+{"frame":3,"t_ms":4000,"beat":8,"label":"4s @coder spawns @fox claude \"review the renderer\"","changed":["@coder#root"],"key":true,"text":"0003.txt","ansi":"0003.ansi"}
+{"frame":4,"t_ms":5000,"beat":9,"label":"show the nested reviewers","changed":["","#root","@coder#root","@planner#root"],"key":true,"text":"0004.txt","ansi":"0004.ansi"}
+{"frame":5,"t_ms":6000,"beat":10,"label":"6s @fox done \"renderer reviewed\"","changed":["","@coder#root"],"key":true,"text":"0005.txt","ansi":"0005.ansi"}
+{"frame":6,"t_ms":7000,"beat":13,"label":"7s @coder waits 5s \"child reviews\"","changed":["","@coder#root","cockpit"],"key":false,"text":"0006.txt","ansi":null}
+{"frame":7,"t_ms":7200,"beat":13,"label":"7s @coder waits 5s \"child reviews\"","changed":["@coder#root"],"key":false,"text":"0007.txt","ansi":null}
+{"frame":8,"t_ms":7400,"beat":13,"label":"7s @coder waits 5s \"child reviews\"","changed":["@coder#root"],"key":false,"text":"0008.txt","ansi":null}
+{"frame":9,"t_ms":7600,"beat":13,"label":"7s @coder waits 5s \"child reviews\"","changed":["@coder#root"],"key":false,"text":"0009.txt","ansi":null}
+{"frame":10,"t_ms":7800,"beat":13,"label":"7s @coder waits 5s \"child reviews\"","changed":["@coder#root"],"key":false,"text":"0010.txt","ansi":null}
+{"frame":11,"t_ms":8000,"beat":13,"label":"7s @coder waits 5s \"child reviews\"","changed":["@coder#root"],"key":false,"text":"0011.txt","ansi":null}
+{"frame":12,"t_ms":8400,"beat":13,"label":"7s @coder waits 5s \"child reviews\"","changed":[],"key":true,"text":"0012.txt","ansi":"0012.ansi"}
+{"frame":13,"t_ms":10000,"beat":14,"label":"10s @otter done \"model checked\"","changed":["","@coder#root"],"key":true,"text":"0013.txt","ansi":"0013.ansi"}
+{"frame":14,"t_ms":12000,"beat":15,"label":"hold the current layout","changed":["","@coder#root","@planner#root"],"key":true,"text":"0014.txt","ansi":"0014.ansi"}
+{"frame":15,"t_ms":12500,"beat":17,"label":"ask during the layout freeze","changed":["","@coder#root","cockpit"],"key":true,"text":"0015.txt","ansi":"0015.ansi"}
+{"frame":16,"t_ms":17060,"beat":17,"label":"ask during the layout freeze","changed":["","@coder#root","@planner#root"],"key":true,"text":"0016.txt","ansi":"0016.ansi"}
+{"frame":17,"t_ms":17500,"beat":18,"label":"17.5s ui expand @coder","changed":["","@coder#root","@planner#root"],"key":true,"text":"0017.txt","ansi":"0017.ansi"}
+{"frame":18,"t_ms":19100,"beat":21,"label":"19s @coder answered","changed":["@coder#root","cockpit"],"key":false,"text":"0018.txt","ansi":null}
+{"frame":19,"t_ms":19200,"beat":21,"label":"19s @coder answered","changed":["@coder#root"],"key":false,"text":"0019.txt","ansi":null}
+{"frame":20,"t_ms":19400,"beat":21,"label":"19s @coder answered","changed":["@coder#root"],"key":false,"text":"0020.txt","ansi":null}
+{"frame":21,"t_ms":19600,"beat":21,"label":"19s @coder answered","changed":["@coder#root"],"key":false,"text":"0021.txt","ansi":null}
+{"frame":22,"t_ms":19800,"beat":21,"label":"19s @coder answered","changed":["@coder#root"],"key":false,"text":"0022.txt","ansi":null}
+{"frame":23,"t_ms":20000,"beat":21,"label":"19s @coder answered","changed":["@coder#root"],"key":false,"text":"0023.txt","ansi":null}
+{"frame":24,"t_ms":20400,"beat":21,"label":"19s @coder answered","changed":[],"key":true,"text":"0024.txt","ansi":"0024.ansi"}
+{"frame":25,"t_ms":21000,"beat":22,"label":"21s @coder done \"sidebar story shipped\"","changed":["@coder#root","cockpit"],"key":true,"text":"0025.txt","ansi":"0025.ansi"}
+{"frame":26,"t_ms":22600,"beat":22,"label":"21s @coder done \"sidebar story shipped\"","changed":["","@planner#root"],"key":true,"text":"0026.txt","ansi":"0026.ansi"}
+{"frame":27,"t_ms":23000,"beat":24,"label":"23s @fox leaves","changed":["","@coder#root","@planner#root"],"key":true,"text":"0027.txt","ansi":"0027.ansi"}
+{"frame":28,"t_ms":24000,"beat":25,"label":"24s @coder idle","changed":["","@coder#root","@planner#root","cockpit"],"key":true,"text":"0028.txt","ansi":"0028.ansi"}
 
 == 0ms: 0s @coder idle ==
 cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ◎ 9                             ◇ 712k ↘ 498k ↗ 142k ◌ 71k
+cockpit       │  ¤ 2                                                 $10.08
 cockpit       │  ──────────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 0   ☾ 0   ○ 1
 cockpit       │
 #root         │  ⑂ root · main
-@planner#root │  ✓ planner
+@planner#root │  ✓ planner                                            $1.45
 @planner#root │    plan approved
-@planner#root │    ▢ ──────────────────────────────────────────  0.0%
+@planner#root │    ▣ ━━━━━━━━━━━━━━━━━━━╸────────────────────── 28.0%
 @coder#root   │  ○ coder
               │
               │
@@ -62,41 +74,41 @@ cockpit       │
               │
               │
               │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-chrome        │  ──────────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │
+providers     │  ──────────────────────────────────────────────────────────
+providers     │  Claude v2.1.158 · Claude Max
+providers     │
+providers     │   ▐▛███▜▌  ◎ 4  ◇ 498k ↘ 348k ↗ 99k ◌ 49k             $6.84
+providers     │  ▝▜█████▛▘ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2h20m
+providers     │    ▘▘ ▝▝   7d  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2d14h
+providers     │
+providers     │  Codex v0.135.0 · ChatGPT Pro 200
+providers     │
+providers     │   ▗▛▀▀▀▜▖  ◎ 5  ◇ 214k ↘ 149k ↗ 42k ◌ 21k             $3.24
+providers     │  ▐█ ▜▖  █▌ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3h15m
+providers     │   ▝▀▀▀▀▀▘  7d  ▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3d08h
+providers     │
+providers     │   ── Total: ───────────────────────────────────────────────
+providers     │   W: ◎  25  ◇ 2.0M ↘ 1.4M ↗ 398.7k ◌ 199.4k          $28.22
+providers     │   M: ◎ 101  ◇ 8.0M ↘ 5.6M ↗   1.6M ◌ 797.4k         $112.90
 chrome        │
 chrome        │                                                  ? for help
 
 == 1000ms: 1s @coder runs "implement the sidebar story" ==
 cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ◎ 9                             ◇ 712k ↘ 498k ↗ 142k ◌ 71k
+cockpit       │  ¤ 2                                                 $10.08
 cockpit       │  ──────────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 1   ☾ 0   ○ 0
 cockpit       │
 #root         │  ⑂ root · main
-@planner#root │  ✓ planner
+@planner#root │  ✓ planner                                            $1.45
 @planner#root │    plan approved
-@planner#root │    ▢ ──────────────────────────────────────────  0.0%
-@coder#root   │  ⠁ coder
+@planner#root │    ▣ ━━━━━━━━━━━━━━━━━━━╸────────────────────── 28.0%
+@coder#root   │  ⠁ coder                                              $0.42
 @coder#root   │    implement the sidebar story
-@coder#root   │    ▢ ──────────────────────────────────────────  0.0%
+@coder#root   │    ▣ ━━━━━━━━─────────────────────────────────┤ 19.0%
               │
               │
               │
@@ -124,41 +136,41 @@ cockpit       │
               │
               │
               │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-chrome        │  ──────────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │
+providers     │  ──────────────────────────────────────────────────────────
+providers     │  Claude v2.1.158 · Claude Max
+providers     │
+providers     │   ▐▛███▜▌  ◎ 4  ◇ 498k ↘ 348k ↗ 99k ◌ 49k             $6.84
+providers     │  ▝▜█████▛▘ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2h20m
+providers     │    ▘▘ ▝▝   7d  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2d14h
+providers     │
+providers     │  Codex v0.135.0 · ChatGPT Pro 200
+providers     │
+providers     │   ▗▛▀▀▀▜▖  ◎ 5  ◇ 214k ↘ 149k ↗ 42k ◌ 21k             $3.24
+providers     │  ▐█ ▜▖  █▌ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3h15m
+providers     │   ▝▀▀▀▀▀▘  7d  ▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3d08h
+providers     │
+providers     │   ── Total: ───────────────────────────────────────────────
+providers     │   W: ◎  25  ◇ 2.0M ↘ 1.4M ↗ 398.7k ◌ 199.4k          $28.22
+providers     │   M: ◎ 101  ◇ 8.0M ↘ 5.6M ↗   1.6M ◌ 797.4k         $112.90
 chrome        │
 chrome        │                                                  ? for help
 
 == 3000ms: 3s @coder spawns @otter codex "check the model" ==
 cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ◎ 9                             ◇ 712k ↘ 498k ↗ 142k ◌ 71k
+cockpit       │  ¤ 2                                                 $10.08
 cockpit       │  ──────────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 1   ☾ 0   ○ 0
 cockpit       │
 #root         │  ⑂ root · main
-@planner#root │  ✓ planner
+@planner#root │  ✓ planner                                            $1.45
 @planner#root │    plan approved
-@planner#root │    ▢ ──────────────────────────────────────────  0.0%
-@coder#root   │  ⢄ coder
+@planner#root │    ▣ ━━━━━━━━━━━━━━━━━━━╸────────────────────── 28.0%
+@coder#root   │  ⢄ coder                                              $0.42
 @coder#root   │    implement the sidebar story
-@coder#root   │    ▢ ──────────────────────────────────────────  0.0%
+@coder#root   │    ▣ ━━━━━━━━─────────────────────────────────┤ 19.0%
 @coder#root   │    ⧉ subagents (1)
               │
               │
@@ -186,41 +198,41 @@ cockpit       │
               │
               │
               │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-chrome        │  ──────────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │
+providers     │  ──────────────────────────────────────────────────────────
+providers     │  Claude v2.1.158 · Claude Max
+providers     │
+providers     │   ▐▛███▜▌  ◎ 4  ◇ 498k ↘ 348k ↗ 99k ◌ 49k             $6.84
+providers     │  ▝▜█████▛▘ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2h20m
+providers     │    ▘▘ ▝▝   7d  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2d14h
+providers     │
+providers     │  Codex v0.135.0 · ChatGPT Pro 200
+providers     │
+providers     │   ▗▛▀▀▀▜▖  ◎ 5  ◇ 214k ↘ 149k ↗ 42k ◌ 21k             $3.24
+providers     │  ▐█ ▜▖  █▌ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3h15m
+providers     │   ▝▀▀▀▀▀▘  7d  ▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3d08h
+providers     │
+providers     │   ── Total: ───────────────────────────────────────────────
+providers     │   W: ◎  25  ◇ 2.0M ↘ 1.4M ↗ 398.7k ◌ 199.4k          $28.22
+providers     │   M: ◎ 101  ◇ 8.0M ↘ 5.6M ↗   1.6M ◌ 797.4k         $112.90
 chrome        │
 chrome        │                                                  ? for help
 
 == 4000ms: 4s @coder spawns @fox claude "review the renderer" ==
 cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ◎ 9                             ◇ 712k ↘ 498k ↗ 142k ◌ 71k
+cockpit       │  ¤ 2                                                 $10.08
 cockpit       │  ──────────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 1   ☾ 0   ○ 0
 cockpit       │
 #root         │  ⑂ root · main
-@planner#root │  ✓ planner
+@planner#root │  ✓ planner                                            $1.45
 @planner#root │    plan approved
-@planner#root │    ▢ ──────────────────────────────────────────  0.0%
-@coder#root   │  ⢄ coder
+@planner#root │    ▣ ━━━━━━━━━━━━━━━━━━━╸────────────────────── 28.0%
+@coder#root   │  ⢄ coder                                              $0.42
 @coder#root   │    implement the sidebar story
-@coder#root   │    ▢ ──────────────────────────────────────────  0.0%
+@coder#root   │    ▣ ━━━━━━━━─────────────────────────────────┤ 19.0%
 @coder#root   │    ⧉ subagents (2)
               │
               │
@@ -248,41 +260,41 @@ cockpit       │
               │
               │
               │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-chrome        │  ──────────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │
+providers     │  ──────────────────────────────────────────────────────────
+providers     │  Claude v2.1.158 · Claude Max
+providers     │
+providers     │   ▐▛███▜▌  ◎ 4  ◇ 498k ↘ 348k ↗ 99k ◌ 49k             $6.84
+providers     │  ▝▜█████▛▘ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2h20m
+providers     │    ▘▘ ▝▝   7d  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2d14h
+providers     │
+providers     │  Codex v0.135.0 · ChatGPT Pro 200
+providers     │
+providers     │   ▗▛▀▀▀▜▖  ◎ 5  ◇ 214k ↘ 149k ↗ 42k ◌ 21k             $3.24
+providers     │  ▐█ ▜▖  █▌ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3h15m
+providers     │   ▝▀▀▀▀▀▘  7d  ▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3d08h
+providers     │
+providers     │   ── Total: ───────────────────────────────────────────────
+providers     │   W: ◎  25  ◇ 2.0M ↘ 1.4M ↗ 398.7k ◌ 199.4k          $28.22
+providers     │   M: ◎ 101  ◇ 8.0M ↘ 5.6M ↗   1.6M ◌ 797.4k         $112.90
 chrome        │
 chrome        │                                                  ? for help
 
 == 5000ms: show the nested reviewers ==
 cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ◎ 9                             ◇ 712k ↘ 498k ↗ 142k ◌ 71k
+cockpit       │  ¤ 2                                                 $10.08
 cockpit       │  ──────────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 1   ☾ 0   ○ 0
 cockpit       │
 #root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@planner#root │ ▎✓ planner                                                 🮇
+@planner#root │ ▎✓ planner                                            $1.45🮇
 @planner#root │ ▎  plan approved                                           🮇
-@planner#root │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
-@coder#root   │ ▌⢄ coder                                                   ▐
+@planner#root │ ▎  ▣ ━━━━━━━━━━━━━━━━━━━╸────────────────────── 28.0%      🮇
+@coder#root   │ ▌⢄ coder                                              $0.42▐
 @coder#root   │ ▌  implement the sidebar story                             ▐
-@coder#root   │ ▌  ▢ ──────────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▣ ━━━━━━━━─────────────────────────────────┤ 19.0%      ▐
 @coder#root   │ ▌  ▤ 0                                                     ▐
 @coder#root   │ ▌  ⧉ subagents (2)                                         ▐
 @coder#root   │ ▌    ⠁ codex · check the model                             ▐
@@ -310,41 +322,41 @@ cockpit       │
               │
               │
               │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-chrome        │  ──────────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │
+providers     │  ──────────────────────────────────────────────────────────
+providers     │  Claude v2.1.158 · Claude Max
+providers     │
+providers     │   ▐▛███▜▌  ◎ 4  ◇ 498k ↘ 348k ↗ 99k ◌ 49k             $6.84
+providers     │  ▝▜█████▛▘ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2h20m
+providers     │    ▘▘ ▝▝   7d  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2d14h
+providers     │
+providers     │  Codex v0.135.0 · ChatGPT Pro 200
+providers     │
+providers     │   ▗▛▀▀▀▜▖  ◎ 5  ◇ 214k ↘ 149k ↗ 42k ◌ 21k             $3.24
+providers     │  ▐█ ▜▖  █▌ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3h15m
+providers     │   ▝▀▀▀▀▀▘  7d  ▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3d08h
+providers     │
+providers     │   ── Total: ───────────────────────────────────────────────
+providers     │   W: ◎  25  ◇ 2.0M ↘ 1.4M ↗ 398.7k ◌ 199.4k          $28.22
+providers     │   M: ◎ 101  ◇ 8.0M ↘ 5.6M ↗   1.6M ◌ 797.4k         $112.90
 chrome        │
 chrome        │                                                  ? for help
 
 == 6000ms: 6s @fox done "renderer reviewed" ==
 cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ◎ 9                             ◇ 712k ↘ 498k ↗ 142k ◌ 71k
+cockpit       │  ¤ 2                                                 $10.08
 cockpit       │  ──────────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 1   ☾ 0   ○ 0
 cockpit       │
 #root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@planner#root │ ▎✓ planner                                                 🮇
+@planner#root │ ▎✓ planner                                            $1.45🮇
 @planner#root │ ▎  plan approved                                           🮇
-@planner#root │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
-@coder#root   │ ▌⢄ coder                                                   ▐
+@planner#root │ ▎  ▣ ━━━━━━━━━━━━━━━━━━━╸────────────────────── 28.0%      🮇
+@coder#root   │ ▌⢄ coder                                              $0.42▐
 @coder#root   │ ▌  implement the sidebar story                             ▐
-@coder#root   │ ▌  ▢ ──────────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▣ ━━━━━━━━─────────────────────────────────┤ 19.0%      ▐
 @coder#root   │ ▌  ▤ 0                                                     ▐
 @coder#root   │ ▌  ⧉ subagents (2)                               ✓ done (1)▐
 @coder#root   │ ▌    ⠁ codex · check the model                             ▐
@@ -372,41 +384,41 @@ cockpit       │
               │
               │
               │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-chrome        │  ──────────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │
+providers     │  ──────────────────────────────────────────────────────────
+providers     │  Claude v2.1.158 · Claude Max
+providers     │
+providers     │   ▐▛███▜▌  ◎ 4  ◇ 498k ↘ 348k ↗ 99k ◌ 49k             $6.84
+providers     │  ▝▜█████▛▘ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2h20m
+providers     │    ▘▘ ▝▝   7d  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2d14h
+providers     │
+providers     │  Codex v0.135.0 · ChatGPT Pro 200
+providers     │
+providers     │   ▗▛▀▀▀▜▖  ◎ 5  ◇ 214k ↘ 149k ↗ 42k ◌ 21k             $3.24
+providers     │  ▐█ ▜▖  █▌ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3h15m
+providers     │   ▝▀▀▀▀▀▘  7d  ▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3d08h
+providers     │
+providers     │   ── Total: ───────────────────────────────────────────────
+providers     │   W: ◎  25  ◇ 2.0M ↘ 1.4M ↗ 398.7k ◌ 199.4k          $28.22
+providers     │   M: ◎ 101  ◇ 8.0M ↘ 5.6M ↗   1.6M ◌ 797.4k         $112.90
 chrome        │
 chrome        │                                                  ? for help
 
-== 7000ms: 7s @coder waits 5s "child reviews" ==
+== 8400ms: 7s @coder waits 5s "child reviews" ==
 cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ◎ 9                             ◇ 712k ↘ 498k ↗ 142k ◌ 71k
+cockpit       │  ¤ 2                                                 $10.08
 cockpit       │  ──────────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 0   ☾ 1   ○ 0
 cockpit       │
 #root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@planner#root │ ▎✓ planner                                                 🮇
+@planner#root │ ▎✓ planner                                            $1.45🮇
 @planner#root │ ▎  plan approved                                           🮇
-@planner#root │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
-@coder#root   │ ▌☾ coder                                                   ▐
+@planner#root │ ▎  ▣ ━━━━━━━━━━━━━━━━━━━╸────────────────────── 28.0%      🮇
+@coder#root   │ ▌☾ coder                                              $1.18▐
 @coder#root   │ ▌  wakes in 1m                                             ▐
-@coder#root   │ ▌  ▢ ──────────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▣ ━━━━━━━━━━━━━━━━━━───────────────────────┤ 44.0%      ▐
 @coder#root   │ ▌  ▤ 0                                                     ▐
 @coder#root   │ ▌  ⧉ subagents (2) · ⧖ waits (1)                 ✓ done (1)▐
 @coder#root   │ ▌    ⠁ codex · check the model                             ▐
@@ -434,41 +446,41 @@ cockpit       │
               │
               │
               │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-chrome        │  ──────────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │
+providers     │  ──────────────────────────────────────────────────────────
+providers     │  Claude v2.1.158 · Claude Max
+providers     │
+providers     │   ▐▛███▜▌  ◎ 4  ◇ 498k ↘ 348k ↗ 99k ◌ 49k             $6.84
+providers     │  ▝▜█████▛▘ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2h20m
+providers     │    ▘▘ ▝▝   7d  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2d14h
+providers     │
+providers     │  Codex v0.135.0 · ChatGPT Pro 200
+providers     │
+providers     │   ▗▛▀▀▀▜▖  ◎ 5  ◇ 214k ↘ 149k ↗ 42k ◌ 21k             $3.24
+providers     │  ▐█ ▜▖  █▌ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3h15m
+providers     │   ▝▀▀▀▀▀▘  7d  ▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3d08h
+providers     │
+providers     │   ── Total: ───────────────────────────────────────────────
+providers     │   W: ◎  25  ◇ 2.0M ↘ 1.4M ↗ 398.7k ◌ 199.4k          $28.22
+providers     │   M: ◎ 101  ◇ 8.0M ↘ 5.6M ↗   1.6M ◌ 797.4k         $112.90
 chrome        │
 chrome        │                                                  ? for help
 
 == 10000ms: 10s @otter done "model checked" ==
 cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ◎ 9                             ◇ 712k ↘ 498k ↗ 142k ◌ 71k
+cockpit       │  ¤ 2                                                 $10.08
 cockpit       │  ──────────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 0   ☾ 1   ○ 0
 cockpit       │
 #root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@planner#root │ ▎✓ planner                                                 🮇
+@planner#root │ ▎✓ planner                                            $1.45🮇
 @planner#root │ ▎  plan approved                                           🮇
-@planner#root │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
-@coder#root   │ ▌☾ coder                                                   ▐
+@planner#root │ ▎  ▣ ━━━━━━━━━━━━━━━━━━━╸────────────────────── 28.0%      🮇
+@coder#root   │ ▌☾ coder                                              $1.18▐
 @coder#root   │ ▌  wakes in 1m                                             ▐
-@coder#root   │ ▌  ▢ ──────────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▣ ━━━━━━━━━━━━━━━━━━───────────────────────┤ 44.0%      ▐
 @coder#root   │ ▌  ▤ 0                                                     ▐
 @coder#root   │ ▌  ⧉ subagents (2) · ⧖ waits (1)                 ✓ done (2)▐
 @coder#root   │ ▌    ◷ timer · in 1m                                  ◔ <1m▐
@@ -496,42 +508,42 @@ cockpit       │
               │
               │
               │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-chrome        │  ──────────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │
+providers     │  ──────────────────────────────────────────────────────────
+providers     │  Claude v2.1.158 · Claude Max
+providers     │
+providers     │   ▐▛███▜▌  ◎ 4  ◇ 498k ↘ 348k ↗ 99k ◌ 49k             $6.84
+providers     │  ▝▜█████▛▘ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2h20m
+providers     │    ▘▘ ▝▝   7d  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2d14h
+providers     │
+providers     │  Codex v0.135.0 · ChatGPT Pro 200
+providers     │
+providers     │   ▗▛▀▀▀▜▖  ◎ 5  ◇ 214k ↘ 149k ↗ 42k ◌ 21k             $3.24
+providers     │  ▐█ ▜▖  █▌ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3h15m
+providers     │   ▝▀▀▀▀▀▘  7d  ▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3d08h
+providers     │
+providers     │   ── Total: ───────────────────────────────────────────────
+providers     │   W: ◎  25  ◇ 2.0M ↘ 1.4M ↗ 398.7k ◌ 199.4k          $28.22
+providers     │   M: ◎ 101  ◇ 8.0M ↘ 5.6M ↗   1.6M ◌ 797.4k         $112.90
 chrome        │
 chrome        │                                                  ? for help
 
 == 12000ms: hold the current layout ==
 cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ◎ 9                             ◇ 712k ↘ 498k ↗ 142k ◌ 71k
+cockpit       │  ¤ 2                                                 $10.08
 cockpit       │  ──────────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 0   ☾ 1   ○ 0
 cockpit       │
 #root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@planner#root │ ▌✓ planner                                                 ▐
+@planner#root │ ▌✓ planner                                            $1.45▐
 @planner#root │ ▌  plan approved                                           ▐
-@planner#root │ ▌  ▢ ──────────────────────────────────────────  0.0%      ▐
+@planner#root │ ▌  ▣ ━━━━━━━━━━━━━━━━━━━╸────────────────────── 28.0%      ▐
 @planner#root │ ▌  ▤ 0                                                     ▐
-@coder#root   │ ▎☾ coder                                                   🮇
+@coder#root   │ ▎☾ coder                                              $1.18🮇
 @coder#root   │ ▎  wakes now                                               🮇
-@coder#root   │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
+@coder#root   │ ▎  ▣ ━━━━━━━━━━━━━━━━━━───────────────────────┤ 44.0%      🮇
 @coder#root   │ ▎  ▤ 0                                                     🮇
 @coder#root   │ ▎  ⧉ subagents (2) · ⧖ waits (1)                 ✓ done (2)🮇
 @coder#root   │ ▎    ◷ timer · due                                    ◔ <1m🮇
@@ -558,42 +570,42 @@ cockpit       │
               │
               │
               │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-chrome        │  ──────────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │
+providers     │  ──────────────────────────────────────────────────────────
+providers     │  Claude v2.1.158 · Claude Max
+providers     │
+providers     │   ▐▛███▜▌  ◎ 4  ◇ 498k ↘ 348k ↗ 99k ◌ 49k             $6.84
+providers     │  ▝▜█████▛▘ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2h20m
+providers     │    ▘▘ ▝▝   7d  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2d14h
+providers     │
+providers     │  Codex v0.135.0 · ChatGPT Pro 200
+providers     │
+providers     │   ▗▛▀▀▀▜▖  ◎ 5  ◇ 214k ↘ 149k ↗ 42k ◌ 21k             $3.24
+providers     │  ▐█ ▜▖  █▌ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3h15m
+providers     │   ▝▀▀▀▀▀▘  7d  ▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3d08h
+providers     │
+providers     │   ── Total: ───────────────────────────────────────────────
+providers     │   W: ◎  25  ◇ 2.0M ↘ 1.4M ↗ 398.7k ◌ 199.4k          $28.22
+providers     │   M: ◎ 101  ◇ 8.0M ↘ 5.6M ↗   1.6M ◌ 797.4k         $112.90
 chrome        │
 chrome        │                                                  ? for help
 
 == 12500ms: ask during the layout freeze ==
 cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ◎ 9                             ◇ 712k ↘ 498k ↗ 142k ◌ 71k
+cockpit       │  ¤ 2                                                 $10.08
 cockpit       │  ──────────────────────────────────────────────────────────
 cockpit       │  ? 1   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 0   ☾ 0   ○ 0
 cockpit       │
 #root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@planner#root │ ▌✓ planner                                                 ▐
+@planner#root │ ▌✓ planner                                            $1.45▐
 @planner#root │ ▌  plan approved                                           ▐
-@planner#root │ ▌  ▢ ──────────────────────────────────────────  0.0%      ▐
+@planner#root │ ▌  ▣ ━━━━━━━━━━━━━━━━━━━╸────────────────────── 28.0%      ▐
 @planner#root │ ▌  ▤ 0                                                     ▐
-@coder#root   │ ▎? coder                                                   🮇
+@coder#root   │ ▎? coder                                              $1.18🮇
 @coder#root   │ ▎  Ship the sidebar story?                                 🮇
-@coder#root   │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
+@coder#root   │ ▎  ▣ ━━━━━━━━━━━━━━━━━━━━━━━╸─────────────────┤ 57.0%      🮇
 @coder#root   │ ▎  ▤ 0                                                     🮇
 @coder#root   │ ▎  ⧉ subagents (2)                               ✓ done (2)🮇
 @coder#root   │ ▎    ✓ codex · model checked                               🮇
@@ -620,42 +632,42 @@ cockpit       │
               │
               │
               │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-chrome        │  ──────────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │
+providers     │  ──────────────────────────────────────────────────────────
+providers     │  Claude v2.1.158 · Claude Max
+providers     │
+providers     │   ▐▛███▜▌  ◎ 4  ◇ 498k ↘ 348k ↗ 99k ◌ 49k             $6.84
+providers     │  ▝▜█████▛▘ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2h20m
+providers     │    ▘▘ ▝▝   7d  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2d14h
+providers     │
+providers     │  Codex v0.135.0 · ChatGPT Pro 200
+providers     │
+providers     │   ▗▛▀▀▀▜▖  ◎ 5  ◇ 214k ↘ 149k ↗ 42k ◌ 21k             $3.24
+providers     │  ▐█ ▜▖  █▌ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3h15m
+providers     │   ▝▀▀▀▀▀▘  7d  ▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3d08h
+providers     │
+providers     │   ── Total: ───────────────────────────────────────────────
+providers     │   W: ◎  25  ◇ 2.0M ↘ 1.4M ↗ 398.7k ◌ 199.4k          $28.22
+providers     │   M: ◎ 101  ◇ 8.0M ↘ 5.6M ↗   1.6M ◌ 797.4k         $112.90
 chrome        │
 chrome        │                                                  ? for help
 
 == 17060ms: ask during the layout freeze ==
 cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ◎ 9                             ◇ 712k ↘ 498k ↗ 142k ◌ 71k
+cockpit       │  ¤ 2                                                 $10.08
 cockpit       │  ──────────────────────────────────────────────────────────
 cockpit       │  ? 1   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 0   ☾ 0   ○ 0
 cockpit       │
 #root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@coder#root   │ ▎? coder                                                   🮇
+@coder#root   │ ▎? coder                                              $1.18🮇
 @coder#root   │ ▎  Ship the sidebar story?                                 🮇
-@coder#root   │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
+@coder#root   │ ▎  ▣ ━━━━━━━━━━━━━━━━━━━━━━━╸─────────────────┤ 57.0%      🮇
 @coder#root   │ ▎  ⧉ subagents (2)                               ✓ done (2)🮇
-@planner#root │ ▌✓ planner                                                 ▐
+@planner#root │ ▌✓ planner                                            $1.45▐
 @planner#root │ ▌  plan approved                                           ▐
-@planner#root │ ▌  ▢ ──────────────────────────────────────────  0.0%      ▐
+@planner#root │ ▌  ▣ ━━━━━━━━━━━━━━━━━━━╸────────────────────── 28.0%      ▐
 @planner#root │ ▌  ▤ 0                                                     ▐
               │
               │
@@ -682,45 +694,45 @@ cockpit       │
               │
               │
               │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-chrome        │  ──────────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │
+providers     │  ──────────────────────────────────────────────────────────
+providers     │  Claude v2.1.158 · Claude Max
+providers     │
+providers     │   ▐▛███▜▌  ◎ 4  ◇ 498k ↘ 348k ↗ 99k ◌ 49k             $6.84
+providers     │  ▝▜█████▛▘ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2h20m
+providers     │    ▘▘ ▝▝   7d  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2d14h
+providers     │
+providers     │  Codex v0.135.0 · ChatGPT Pro 200
+providers     │
+providers     │   ▗▛▀▀▀▜▖  ◎ 5  ◇ 214k ↘ 149k ↗ 42k ◌ 21k             $3.24
+providers     │  ▐█ ▜▖  █▌ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3h15m
+providers     │   ▝▀▀▀▀▀▘  7d  ▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3d08h
+providers     │
+providers     │   ── Total: ───────────────────────────────────────────────
+providers     │   W: ◎  25  ◇ 2.0M ↘ 1.4M ↗ 398.7k ◌ 199.4k          $28.22
+providers     │   M: ◎ 101  ◇ 8.0M ↘ 5.6M ↗   1.6M ◌ 797.4k         $112.90
 chrome        │
 chrome        │                                                  ? for help
 
 == 17500ms: 17.5s ui expand @coder ==
 cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ◎ 9                             ◇ 712k ↘ 498k ↗ 142k ◌ 71k
+cockpit       │  ¤ 2                                                 $10.08
 cockpit       │  ──────────────────────────────────────────────────────────
 cockpit       │  ? 1   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 0   ☾ 0   ○ 0
 cockpit       │
 #root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@coder#root   │ ▌? coder                                                   ▐
+@coder#root   │ ▌? coder                                              $1.18▐
 @coder#root   │ ▌  Ship the sidebar story?                                 ▐
-@coder#root   │ ▌  ▢ ──────────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▣ ━━━━━━━━━━━━━━━━━━━━━━━╸─────────────────┤ 57.0%      ▐
 @coder#root   │ ▌  ▤ 0                                                     ▐
 @coder#root   │ ▌  ⧉ subagents (2)                               ✓ done (2)▐
 @coder#root   │ ▌    ✓ codex · model checked                               ▐
 @coder#root   │ ▌    ✓ claude · renderer reviewed                          ▐
-@planner#root │ ▎✓ planner                                                 🮇
+@planner#root │ ▎✓ planner                                            $1.45🮇
 @planner#root │ ▎  plan approved                                           🮇
-@planner#root │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
+@planner#root │ ▎  ▣ ━━━━━━━━━━━━━━━━━━━╸────────────────────── 28.0%      🮇
 @planner#root │ ▎  ▤ 0                                                     🮇
               │
               │
@@ -744,45 +756,45 @@ cockpit       │
               │
               │
               │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-chrome        │  ──────────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │
+providers     │  ──────────────────────────────────────────────────────────
+providers     │  Claude v2.1.158 · Claude Max
+providers     │
+providers     │   ▐▛███▜▌  ◎ 4  ◇ 498k ↘ 348k ↗ 99k ◌ 49k             $6.84
+providers     │  ▝▜█████▛▘ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2h20m
+providers     │    ▘▘ ▝▝   7d  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2d14h
+providers     │
+providers     │  Codex v0.135.0 · ChatGPT Pro 200
+providers     │
+providers     │   ▗▛▀▀▀▜▖  ◎ 5  ◇ 214k ↘ 149k ↗ 42k ◌ 21k             $3.24
+providers     │  ▐█ ▜▖  █▌ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3h15m
+providers     │   ▝▀▀▀▀▀▘  7d  ▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3d08h
+providers     │
+providers     │   ── Total: ───────────────────────────────────────────────
+providers     │   W: ◎  25  ◇ 2.0M ↘ 1.4M ↗ 398.7k ◌ 199.4k          $28.22
+providers     │   M: ◎ 101  ◇ 8.0M ↘ 5.6M ↗   1.6M ◌ 797.4k         $112.90
 chrome        │
 chrome        │                                                  ? for help
 
-== 19100ms: 19s @coder answered ==
+== 20400ms: 19s @coder answered ==
 cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ◎ 9                             ◇ 712k ↘ 498k ↗ 142k ◌ 71k
+cockpit       │  ¤ 2                                                 $10.08
 cockpit       │  ──────────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 1   ☾ 0   ○ 0
 cockpit       │
 #root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@coder#root   │ ▌⠁ coder                                                   ▐
+@coder#root   │ ▌⠁ coder                                              $2.15▐
 @coder#root   │ ▌  implement the sidebar story                             ▐
-@coder#root   │ ▌  ▢ ──────────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▣ ━━━━━━━━━━━━━━━━━━━━━━━━━━╸──────────────┤ 65.0%      ▐
 @coder#root   │ ▌  ▤ 0                                                     ▐
 @coder#root   │ ▌  ⧉ subagents (2)                               ✓ done (2)▐
 @coder#root   │ ▌    ✓ codex · model checked                               ▐
 @coder#root   │ ▌    ✓ claude · renderer reviewed                          ▐
-@planner#root │ ▎✓ planner                                                 🮇
+@planner#root │ ▎✓ planner                                            $1.45🮇
 @planner#root │ ▎  plan approved                                           🮇
-@planner#root │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
+@planner#root │ ▎  ▣ ━━━━━━━━━━━━━━━━━━━╸────────────────────── 28.0%      🮇
 @planner#root │ ▎  ▤ 0                                                     🮇
               │
               │
@@ -806,45 +818,45 @@ cockpit       │
               │
               │
               │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-chrome        │  ──────────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │
+providers     │  ──────────────────────────────────────────────────────────
+providers     │  Claude v2.1.158 · Claude Max
+providers     │
+providers     │   ▐▛███▜▌  ◎ 4  ◇ 498k ↘ 348k ↗ 99k ◌ 49k             $6.84
+providers     │  ▝▜█████▛▘ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2h20m
+providers     │    ▘▘ ▝▝   7d  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2d14h
+providers     │
+providers     │  Codex v0.135.0 · ChatGPT Pro 200
+providers     │
+providers     │   ▗▛▀▀▀▜▖  ◎ 5  ◇ 214k ↘ 149k ↗ 42k ◌ 21k             $3.24
+providers     │  ▐█ ▜▖  █▌ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3h15m
+providers     │   ▝▀▀▀▀▀▘  7d  ▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3d08h
+providers     │
+providers     │   ── Total: ───────────────────────────────────────────────
+providers     │   W: ◎  25  ◇ 2.0M ↘ 1.4M ↗ 398.7k ◌ 199.4k          $28.22
+providers     │   M: ◎ 101  ◇ 8.0M ↘ 5.6M ↗   1.6M ◌ 797.4k         $112.90
 chrome        │
 chrome        │                                                  ? for help
 
 == 21000ms: 21s @coder done "sidebar story shipped" ==
 cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ◎ 9                             ◇ 712k ↘ 498k ↗ 142k ◌ 71k
+cockpit       │  ¤ 2                                                 $10.08
 cockpit       │  ──────────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 2                      ⢿ 0   ☾ 0   ○ 0
 cockpit       │
 #root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@coder#root   │ ▌✓ coder                                                   ▐
+@coder#root   │ ▌✓ coder                                              $2.15▐
 @coder#root   │ ▌  sidebar story shipped                                   ▐
-@coder#root   │ ▌  ▢ ──────────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▣ ━━━━━━━━━━━━━━━━━━━━━━━━━━╸──────────────┤ 65.0%      ▐
 @coder#root   │ ▌  ▤ 0                                                     ▐
 @coder#root   │ ▌  ⧉ subagents (2)                               ✓ done (2)▐
 @coder#root   │ ▌    ✓ codex · model checked                               ▐
 @coder#root   │ ▌    ✓ claude · renderer reviewed                          ▐
-@planner#root │ ▎✓ planner                                                 🮇
+@planner#root │ ▎✓ planner                                            $1.45🮇
 @planner#root │ ▎  plan approved                                           🮇
-@planner#root │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
+@planner#root │ ▎  ▣ ━━━━━━━━━━━━━━━━━━━╸────────────────────── 28.0%      🮇
 @planner#root │ ▎  ▤ 0                                                     🮇
               │
               │
@@ -868,45 +880,45 @@ cockpit       │
               │
               │
               │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-chrome        │  ──────────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │
+providers     │  ──────────────────────────────────────────────────────────
+providers     │  Claude v2.1.158 · Claude Max
+providers     │
+providers     │   ▐▛███▜▌  ◎ 4  ◇ 498k ↘ 348k ↗ 99k ◌ 49k             $6.84
+providers     │  ▝▜█████▛▘ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2h20m
+providers     │    ▘▘ ▝▝   7d  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2d14h
+providers     │
+providers     │  Codex v0.135.0 · ChatGPT Pro 200
+providers     │
+providers     │   ▗▛▀▀▀▜▖  ◎ 5  ◇ 214k ↘ 149k ↗ 42k ◌ 21k             $3.24
+providers     │  ▐█ ▜▖  █▌ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3h15m
+providers     │   ▝▀▀▀▀▀▘  7d  ▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3d08h
+providers     │
+providers     │   ── Total: ───────────────────────────────────────────────
+providers     │   W: ◎  25  ◇ 2.0M ↘ 1.4M ↗ 398.7k ◌ 199.4k          $28.22
+providers     │   M: ◎ 101  ◇ 8.0M ↘ 5.6M ↗   1.6M ◌ 797.4k         $112.90
 chrome        │
 chrome        │                                                  ? for help
 
 == 22600ms: 21s @coder done "sidebar story shipped" ==
 cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ◎ 9                             ◇ 712k ↘ 498k ↗ 142k ◌ 71k
+cockpit       │  ¤ 2                                                 $10.08
 cockpit       │  ──────────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 2                      ⢿ 0   ☾ 0   ○ 0
 cockpit       │
 #root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@coder#root   │ ▌✓ coder                                                   ▐
+@coder#root   │ ▌✓ coder                                              $2.15▐
 @coder#root   │ ▌  sidebar story shipped                                   ▐
-@coder#root   │ ▌  ▢ ──────────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▣ ━━━━━━━━━━━━━━━━━━━━━━━━━━╸──────────────┤ 65.0%      ▐
 @coder#root   │ ▌  ▤ 0                                                     ▐
 @coder#root   │ ▌  ⧉ subagents (2)                               ✓ done (2)▐
 @coder#root   │ ▌    ✓ codex · model checked                               ▐
 @coder#root   │ ▌    ✓ claude · renderer reviewed                          ▐
-@planner#root │ ▎✓ planner                                                 🮇
+@planner#root │ ▎✓ planner                                            $1.45🮇
 @planner#root │ ▎  plan approved                                           🮇
-@planner#root │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
+@planner#root │ ▎  ▣ ━━━━━━━━━━━━━━━━━━━╸────────────────────── 28.0%      🮇
               │
               │
               │
@@ -930,42 +942,42 @@ cockpit       │
               │
               │
               │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-chrome        │  ──────────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │
+providers     │  ──────────────────────────────────────────────────────────
+providers     │  Claude v2.1.158 · Claude Max
+providers     │
+providers     │   ▐▛███▜▌  ◎ 4  ◇ 498k ↘ 348k ↗ 99k ◌ 49k             $6.84
+providers     │  ▝▜█████▛▘ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2h20m
+providers     │    ▘▘ ▝▝   7d  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2d14h
+providers     │
+providers     │  Codex v0.135.0 · ChatGPT Pro 200
+providers     │
+providers     │   ▗▛▀▀▀▜▖  ◎ 5  ◇ 214k ↘ 149k ↗ 42k ◌ 21k             $3.24
+providers     │  ▐█ ▜▖  █▌ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3h15m
+providers     │   ▝▀▀▀▀▀▘  7d  ▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3d08h
+providers     │
+providers     │   ── Total: ───────────────────────────────────────────────
+providers     │   W: ◎  25  ◇ 2.0M ↘ 1.4M ↗ 398.7k ◌ 199.4k          $28.22
+providers     │   M: ◎ 101  ◇ 8.0M ↘ 5.6M ↗   1.6M ◌ 797.4k         $112.90
 chrome        │
 chrome        │                                                  ? for help
 
 == 23000ms: 23s @fox leaves ==
 cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ◎ 9                             ◇ 712k ↘ 498k ↗ 142k ◌ 71k
+cockpit       │  ¤ 2                                                 $10.08
 cockpit       │  ──────────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 2                      ⢿ 0   ☾ 0   ○ 0
 cockpit       │
 #root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
-@coder#root   │ ▌✓ coder                                                   ▐
+@coder#root   │ ▌✓ coder                                              $2.15▐
 @coder#root   │ ▌  sidebar story shipped                                   ▐
-@coder#root   │ ▌  ▢ ──────────────────────────────────────────  0.0%      ▐
+@coder#root   │ ▌  ▣ ━━━━━━━━━━━━━━━━━━━━━━━━━━╸──────────────┤ 65.0%      ▐
 @coder#root   │ ▌  ▤ 0                                                     ▐
-@planner#root │ ▎✓ planner                                                 🮇
+@planner#root │ ▎✓ planner                                            $1.45🮇
 @planner#root │ ▎  plan approved                                           🮇
-@planner#root │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
+@planner#root │ ▎  ▣ ━━━━━━━━━━━━━━━━━━━╸────────────────────── 28.0%      🮇
               │
               │
               │
@@ -992,39 +1004,39 @@ cockpit       │
               │
               │
               │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-chrome        │  ──────────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │
+providers     │  ──────────────────────────────────────────────────────────
+providers     │  Claude v2.1.158 · Claude Max
+providers     │
+providers     │   ▐▛███▜▌  ◎ 4  ◇ 498k ↘ 348k ↗ 99k ◌ 49k             $6.84
+providers     │  ▝▜█████▛▘ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2h20m
+providers     │    ▘▘ ▝▝   7d  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2d14h
+providers     │
+providers     │  Codex v0.135.0 · ChatGPT Pro 200
+providers     │
+providers     │   ▗▛▀▀▀▜▖  ◎ 5  ◇ 214k ↘ 149k ↗ 42k ◌ 21k             $3.24
+providers     │  ▐█ ▜▖  █▌ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3h15m
+providers     │   ▝▀▀▀▀▀▘  7d  ▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3d08h
+providers     │
+providers     │   ── Total: ───────────────────────────────────────────────
+providers     │   W: ◎  25  ◇ 2.0M ↘ 1.4M ↗ 398.7k ◌ 199.4k          $28.22
+providers     │   M: ◎ 101  ◇ 8.0M ↘ 5.6M ↗   1.6M ◌ 797.4k         $112.90
 chrome        │
 chrome        │                                                  ? for help
 
 == 24000ms: 24s @coder idle ==
 cockpit       │  ⌘ query-engine                      /srv/code/query-engine
 cockpit       │
-cockpit       │  ◎ 0                                        ◇ 0 ↘ 0 ↗ 0 ◌ 0
-cockpit       │  ¤ 2                                                  $0.00
+cockpit       │  ◎ 9                             ◇ 712k ↘ 498k ↗ 142k ◌ 71k
+cockpit       │  ¤ 2                                                 $10.08
 cockpit       │  ──────────────────────────────────────────────────────────
 cockpit       │  ? 0   ! 0   ⏸︎ 0   ✓ 1                      ⢿ 0   ☾ 0   ○ 1
 cockpit       │
 #root         │ ▎⑂ root · main ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄🮇
 @coder#root   │ ▌○ coder                                                   ▐
-@planner#root │ ▎✓ planner                                                 🮇
+@planner#root │ ▎✓ planner                                            $1.45🮇
 @planner#root │ ▎  plan approved                                           🮇
-@planner#root │ ▎  ▢ ──────────────────────────────────────────  0.0%      🮇
+@planner#root │ ▎  ▣ ━━━━━━━━━━━━━━━━━━━╸────────────────────── 28.0%      🮇
               │
               │
               │
@@ -1054,22 +1066,22 @@ cockpit       │
               │
               │
               │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-              │
-chrome        │  ──────────────────────────────────────────────────────────
-chrome        │   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
-chrome        │   M: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                             $0.00
+chrome        │
+providers     │  ──────────────────────────────────────────────────────────
+providers     │  Claude v2.1.158 · Claude Max
+providers     │
+providers     │   ▐▛███▜▌  ◎ 4  ◇ 498k ↘ 348k ↗ 99k ◌ 49k             $6.84
+providers     │  ▝▜█████▛▘ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2h20m
+providers     │    ▘▘ ▝▝   7d  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  2d14h
+providers     │
+providers     │  Codex v0.135.0 · ChatGPT Pro 200
+providers     │
+providers     │   ▗▛▀▀▀▜▖  ◎ 5  ◇ 214k ↘ 149k ↗ 42k ◌ 21k             $3.24
+providers     │  ▐█ ▜▖  █▌ 5h  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3h15m
+providers     │   ▝▀▀▀▀▀▘  7d  ▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱ ↻  3d08h
+providers     │
+providers     │   ── Total: ───────────────────────────────────────────────
+providers     │   W: ◎  25  ◇ 2.0M ↘ 1.4M ↗ 398.7k ◌ 199.4k          $28.22
+providers     │   M: ◎ 101  ◇ 8.0M ↘ 5.6M ↗   1.6M ◌ 797.4k         $112.90
 chrome        │
 chrome        │                                                  ? for help
