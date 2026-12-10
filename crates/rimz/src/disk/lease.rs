@@ -1,8 +1,3 @@
-//! Single-flight leases whose probes and removal cannot defeat a claim.
-//!
-//! The directory gate covers only a lease attempt and its body I/O or unlink, never its lifetime
-//! hold.
-
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -36,9 +31,6 @@ pub(crate) enum LeaseState {
     Held(Vec<u8>),
 }
 
-/// Invoke the body writer only after claiming the lease, under the directory gate.
-///
-/// The writer must not take other locks; holder timestamps can be sampled here after acquisition.
 pub(crate) fn claim(
     path: &Path,
     write_body: impl FnOnce(&mut File) -> io::Result<()>,
@@ -60,7 +52,6 @@ fn claim_with_timeout(
         .open(path)?;
     match lock::try_lock_file(&mut file, path) {
         Ok(()) => {
-            // Scratch stays on the locked inode: atomic replacement would detach the lease.
             file.set_len(0)?;
             write_body(&mut file)?;
             file.flush()?;
@@ -74,7 +65,6 @@ fn claim_with_timeout(
     }
 }
 
-/// Missing leases create nothing; free leases retain their previous body.
 pub(crate) fn probe(path: &Path) -> io::Result<LeaseState> {
     probe_with_timeout(path, GATE_TIMEOUT)
 }
@@ -97,9 +87,6 @@ fn probe_with_timeout(path: &Path, timeout: Duration) -> io::Result<LeaseState> 
     }
 }
 
-/// Remove a free file under its own directory's gate, returning its removed byte count.
-///
-/// Gate files themselves are never removed.
 pub(crate) fn remove_if_free(path: &Path) -> io::Result<Option<u64>> {
     if path.ends_with(GATE_NAME) || !path.try_exists()? {
         return Ok(None);
@@ -163,7 +150,6 @@ pub(crate) fn assert_waits_for_gate<T: Send>(path: &Path, attempt: impl FnOnce()
         drop(gate);
         (returned_after, worker.join().unwrap())
     });
-    // Closures do not inherit `#[track_caller]`, so the panic names the caller's step only here.
     if let Some(elapsed) = returned_after {
         panic!("the attempt returned after {elapsed:?} while the directory gate was held");
     }
