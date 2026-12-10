@@ -4,6 +4,7 @@
 //! ([`super::action_report::action_report`]), and replayed sample corpus outcomes into the
 //! checked-in JSON report and hand-owned accepted baseline. Reporting only.
 
+mod account_tests;
 mod collector;
 #[cfg(test)]
 mod tests;

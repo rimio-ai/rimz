@@ -5,8 +5,8 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::{
-    ChannelInput, PROVIDER_HOME_TOKEN, Provenance, Sample, Step, corpus, corpus_from, load_sample,
-    parse_sample, resolve_provider_home,
+    CapturedProbe, ChannelInput, PROVIDER_HOME_TOKEN, Provenance, Sample, Step, corpus,
+    corpus_from, load_sample, parse_sample, resolve_provider_home,
 };
 use crate::agents::state::AgentStatus;
 use crate::agents::support_catalog;
@@ -465,6 +465,303 @@ fn accepts_valid_sample_and_resolves_clock_and_provider_home() {
 }
 
 #[test]
+fn accepts_and_validates_file_probe_response_and_account_checkpoints() {
+    let mut doc = valid_sample_json();
+    doc["steps"] = json!([
+        {
+            "kind": "input",
+            "offset_ms": 0,
+            "channel": {
+                "type": "file",
+                "path": "auth.json",
+                "content": "{\"auth_mode\":\"chatgpt\"}"
+            }
+        },
+        {
+            "kind": "input",
+            "offset_ms": 500,
+            "channel": {
+                "type": "probe_response",
+                "response": {
+                    "transport": "subprocess",
+                    "program": "claude",
+                    "args": ["auth", "status"],
+                    "exit_code": 0,
+                    "stdout": "{\"loggedIn\":true}"
+                }
+            }
+        },
+        {
+            "kind": "input",
+            "offset_ms": 1000,
+            "channel": {
+                "type": "probe_response",
+                "response": {
+                    "transport": "http",
+                    "url": "https://api.anthropic.com/api/oauth/usage?cedar_ember=1",
+                    "status": 200,
+                    "body": "{}"
+                }
+            }
+        },
+        {
+            "kind": "checkpoint",
+            "account_id": "acct-sample",
+            "account_plan": {
+                "tier": "max",
+                "name": "Max 5x",
+                "label": "Claude Max 5x"
+            },
+            "account_windows": [
+                {
+                    "duration_mins": 300,
+                    "used_percentage": 18,
+                    "resets_at_offset_ms": 7_200_000
+                },
+                {
+                    "duration_mins": 10080,
+                    "used_percentage": 42,
+                    "resets_at_offset_ms": 259_200_000
+                }
+            ],
+            "account_capacity": {
+                "key": "max_5x",
+                "units": 5,
+                "unit": "Pro"
+            }
+        }
+    ]);
+    let sample =
+        parse_value(&doc).expect("valid file, probe_response, and account checkpoint parse");
+    assert_eq!(sample.steps.len(), 4);
+
+    // A `file` step satisfies a `{{provider_home}}/...` reference in a hook payload.
+    let mut file_join = valid_sample_json();
+    file_join["steps"] = json!([
+        {
+            "kind": "input",
+            "offset_ms": 0,
+            "channel": {
+                "type": "file",
+                "path": "sessions/s1.jsonl",
+                "content": ""
+            }
+        },
+        {
+            "kind": "input",
+            "offset_ms": 100,
+            "channel": {
+                "type": "hook",
+                "event": "UserPromptSubmit",
+                "payload": {
+                    "transcript_path": format!("{PROVIDER_HOME_TOKEN}/sessions/s1.jsonl")
+                }
+            }
+        },
+        { "kind": "checkpoint", "status": "running" }
+    ]);
+    parse_value(&file_join).expect("file step satisfies provider_home join");
+
+    for (label, channel, expected_substr) in [
+        (
+            "empty file path",
+            json!({ "type": "file", "path": "   ", "content": "{}" }),
+            "must stay relative to provider home",
+        ),
+        (
+            "absolute file path",
+            json!({ "type": "file", "path": "/etc/passwd", "content": "{}" }),
+            "must stay relative to provider home",
+        ),
+        (
+            "parent traversal file path",
+            json!({ "type": "file", "path": "../escape.json", "content": "{}" }),
+            "must stay relative to provider home",
+        ),
+        (
+            "dot-only file path",
+            json!({ "type": "file", "path": ".", "content": "{}" }),
+            "must stay relative to provider home",
+        ),
+        (
+            "empty subprocess program",
+            json!({
+                "type": "probe_response",
+                "response": {
+                    "transport": "subprocess",
+                    "program": "  ",
+                    "exit_code": 0
+                }
+            }),
+            "`program` must not be empty",
+        ),
+        (
+            "path-qualified subprocess program",
+            json!({
+                "type": "probe_response",
+                "response": {
+                    "transport": "subprocess",
+                    "program": "/usr/bin/claude",
+                    "exit_code": 0
+                }
+            }),
+            "`program` must be a bare executable name",
+        ),
+        (
+            "out-of-range subprocess exit_code",
+            json!({
+                "type": "probe_response",
+                "response": {
+                    "transport": "subprocess",
+                    "program": "claude",
+                    "exit_code": 300
+                }
+            }),
+            "`exit_code` must be in 0..=255",
+        ),
+        (
+            "negative subprocess exit_code",
+            json!({
+                "type": "probe_response",
+                "response": {
+                    "transport": "subprocess",
+                    "program": "claude",
+                    "exit_code": -1
+                }
+            }),
+            "`exit_code` must be in 0..=255",
+        ),
+        (
+            "invalid http url",
+            json!({
+                "type": "probe_response",
+                "response": {
+                    "transport": "http",
+                    "url": "not-a-url",
+                    "status": 200
+                }
+            }),
+            "`url` must be a valid http(s) URL",
+        ),
+        (
+            "file scheme http url",
+            json!({
+                "type": "probe_response",
+                "response": {
+                    "transport": "http",
+                    "url": "file:///tmp/x",
+                    "status": 200
+                }
+            }),
+            "`url` must be a valid http(s) URL",
+        ),
+        (
+            "out-of-range http status",
+            json!({
+                "type": "probe_response",
+                "response": {
+                    "transport": "http",
+                    "url": "https://example.invalid/usage",
+                    "status": 99
+                }
+            }),
+            "`status` must be in 100..=599",
+        ),
+    ] {
+        let mut bad = valid_sample_json();
+        bad["steps"][0]["channel"] = channel;
+        let err = parse_value(&bad).expect_err(&format!("{label} must fail"));
+        assert!(
+            err.contains(expected_substr),
+            "unexpected error for {label}: {err}"
+        );
+    }
+
+    for (label, checkpoint_json, expected_substr) in [
+        (
+            "blank account_id",
+            json!({ "kind": "checkpoint", "account_id": "  " }),
+            "`account_id` must not be empty",
+        ),
+        (
+            "blank account_plan.tier",
+            json!({
+                "kind": "checkpoint",
+                "account_plan": { "tier": " ", "label": "Claude Pro" }
+            }),
+            "`account_plan.tier` must not be empty",
+        ),
+        (
+            "blank account_plan.label",
+            json!({
+                "kind": "checkpoint",
+                "account_plan": { "tier": "pro", "label": " " }
+            }),
+            "`account_plan.label` must not be empty",
+        ),
+        (
+            "blank account_plan.name",
+            json!({
+                "kind": "checkpoint",
+                "account_plan": { "tier": "pro", "name": " ", "label": "Claude Pro" }
+            }),
+            "`account_plan.name` must not be empty",
+        ),
+        (
+            "account_windows used_percentage > 100",
+            json!({
+                "kind": "checkpoint",
+                "account_windows": [{ "duration_mins": 300, "used_percentage": 101 }]
+            }),
+            "`account_windows[0].used_percentage` must be <= 100",
+        ),
+        (
+            "account_windows blank scope",
+            json!({
+                "kind": "checkpoint",
+                "account_windows": [{ "duration_mins": 300, "scope": " " }]
+            }),
+            "`account_windows[0].scope` must not be empty",
+        ),
+        (
+            "account_windows duplicate selector",
+            json!({
+                "kind": "checkpoint",
+                "account_windows": [
+                    { "duration_mins": 300, "used_percentage": 10 },
+                    { "duration_mins": 300, "used_percentage": 20 }
+                ]
+            }),
+            "duplicate `account_windows` selector",
+        ),
+        (
+            "blank account_capacity.key",
+            json!({
+                "kind": "checkpoint",
+                "account_capacity": { "key": " ", "units": 5, "unit": "Pro" }
+            }),
+            "`account_capacity.key` must not be empty",
+        ),
+        (
+            "blank account_capacity.unit",
+            json!({
+                "kind": "checkpoint",
+                "account_capacity": { "key": "max_5x", "units": 5, "unit": " " }
+            }),
+            "`account_capacity.unit` must not be empty",
+        ),
+    ] {
+        let mut bad = valid_sample_json();
+        bad["steps"][1] = checkpoint_json;
+        let err = parse_value(&bad).expect_err(&format!("{label} must fail"));
+        assert!(
+            err.contains(expected_substr),
+            "unexpected error for {label}: {err}"
+        );
+    }
+}
+
+#[test]
 fn corpus_from_reports_offending_file_path_on_invalid_or_mismatched_sample() {
     let dir = tempfile::tempdir().unwrap();
     let bad_path = dir.path().join("claude/2.1.296/turn_starts.json");
@@ -584,23 +881,47 @@ fn checked_in_corpus_payloads_contain_no_unsanitized_paths_emails_or_tokens() {
             let Step::Input(input) = step else {
                 continue;
             };
-            let values: Vec<&Value> = match &input.channel {
-                ChannelInput::Hook { payload, .. } | ChannelInput::Statusline { payload } => {
-                    vec![payload]
-                }
-                ChannelInput::Transcript { rows, .. } | ChannelInput::SessionFile { rows, .. } => {
-                    rows.iter().collect()
+            let mut check_text = |text: &str| {
+                if let Some(marker) = find_forbidden_marker(text) {
+                    panic!(
+                        "{} payload contains forbidden marker {marker:?}: {text:?}",
+                        entry.path.display()
+                    );
                 }
             };
-            for value in values {
-                walk_strings(value, &mut |text| {
-                    if let Some(marker) = find_forbidden_marker(text) {
-                        panic!(
-                            "{} payload contains forbidden marker {marker:?}: {text:?}",
-                            entry.path.display()
-                        );
+            match &input.channel {
+                ChannelInput::Hook { payload, .. } | ChannelInput::Statusline { payload } => {
+                    walk_strings(payload, &mut check_text);
+                }
+                ChannelInput::Transcript { rows, .. } | ChannelInput::SessionFile { rows, .. } => {
+                    for value in rows {
+                        walk_strings(value, &mut check_text);
                     }
-                });
+                }
+                ChannelInput::File { path, content } => {
+                    check_text(path);
+                    check_text(content);
+                }
+                ChannelInput::ProbeResponse { response } => match response {
+                    CapturedProbe::Subprocess {
+                        program,
+                        args,
+                        stdout,
+                        stderr,
+                        ..
+                    } => {
+                        check_text(program);
+                        for arg in args {
+                            check_text(arg);
+                        }
+                        check_text(stdout);
+                        check_text(stderr);
+                    }
+                    CapturedProbe::Http { url, body, .. } => {
+                        check_text(url);
+                        check_text(body);
+                    }
+                },
             }
         }
     }
