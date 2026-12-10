@@ -21,7 +21,7 @@ use super::model::{
     Effect, Entry, InputMode, LaunchingStatus, ListMessage, NewRowRef, NoticeTone, PaletteState,
 };
 use super::new_draft::{NewDraftView, PreviewRequest};
-use super::picker::{ENABLE_SHIFT_TAB, FormField, PickerView};
+use super::picker::{FormField, PickerView};
 use crate::cli::agents_cmd::draft::quote_word;
 use crate::cli::render::tui_color;
 use crate::cli::spinner::{SPINNER_FRAMES, format_elapsed};
@@ -730,12 +730,12 @@ fn footer_hints(
                 if empty {
                     return vec![hint("⌫", "erase"), hint("esc", "for j/k")];
                 }
-                let mut hints = vec![hint("⏎", "pick"), hint("⇥", "next")];
-                if ENABLE_SHIFT_TAB {
-                    hints.push(hint("⇧⇥", "back"));
-                }
-                hints.push(hint("esc", "for j/k"));
-                return hints;
+                return vec![
+                    hint("⏎", "pick"),
+                    hint("⇥", "next"),
+                    hint("⇧⇥", "back"),
+                    hint("esc", "for j/k"),
+                ];
             }
         }
     }
@@ -800,12 +800,13 @@ fn footer_hints(
                 Some(NewRowRef::Pin(_) | NewRowRef::Recent(_))
             )
         });
-        let mut hints = vec![hint("⏎", "launch"), hint("⇥", "options")];
-        if ENABLE_SHIFT_TAB {
-            hints.push(hint("⇧⇥", "prompt"));
-        }
-        hints.push(hint("^s", pin_word));
-        hints.push(hint("esc", "for j/k"));
+        let mut hints = vec![
+            hint("⏎", "launch"),
+            hint("⇥", "options"),
+            hint("⇧⇥", "prompt"),
+            hint("^s", pin_word),
+            hint("esc", "for j/k"),
+        ];
         if is_recent {
             hints.push(hint("^x", "forget"));
         }

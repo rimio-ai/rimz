@@ -30,7 +30,7 @@ use super::new_draft::{
     ResolveInput, resolve_new_draft,
 };
 use super::picker::{
-    ActiveField, ENABLE_SHIFT_TAB, FormField, PickerContext, PickerView, apply_choice_to_query,
+    ActiveField, FormField, PickerContext, PickerView, apply_choice_to_query,
     apply_text_field_to_query, build_picker_view,
 };
 #[cfg(test)]
@@ -1325,7 +1325,7 @@ impl PaletteState {
                 KeyOutcome::Continue
             }
             (KeyCode::BackTab, _) => {
-                if ENABLE_SHIFT_TAB && self.mode() == Mode::New {
+                if self.mode() == Mode::New {
                     self.open_field(FormField::Prompt, self.input_mode, InputMode::Typing);
                 }
                 KeyOutcome::Continue
@@ -1620,9 +1620,7 @@ impl PaletteState {
                     KeyOutcome::Continue
                 }
                 (KeyCode::BackTab, _) => {
-                    if ENABLE_SHIFT_TAB {
-                        self.cycle_field(false);
-                    }
+                    self.cycle_field(false);
                     KeyOutcome::Continue
                 }
                 (KeyCode::Enter, _) => {
@@ -1761,9 +1759,7 @@ impl PaletteState {
                 KeyOutcome::Continue
             }
             (KeyCode::BackTab, _) => {
-                if ENABLE_SHIFT_TAB {
-                    self.cycle_field(false);
-                }
+                self.cycle_field(false);
                 KeyOutcome::Continue
             }
             (KeyCode::Char(ch), mods)
