@@ -2,6 +2,30 @@ use super::*;
 use crate::ids::WorkspaceId;
 
 #[test]
+fn holds_rimz_home_matches_the_home_parent_and_rejects_siblings() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    let home = real.join(".rimz");
+    let link = dir.path().join("link");
+    let sibling = dir.path().join("sibling");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(sibling.join(".rimz")).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    assert!(holds_rimz_home(&real, &home));
+    assert!(holds_rimz_home(&link, &home));
+    assert!(!holds_rimz_home(&sibling, &home));
+    assert!(!holds_rimz_home(&home, &home));
+
+    let missing = dir.path().join("missing");
+    assert!(holds_rimz_home(&missing, &missing.join(".rimz")));
+    assert!(!holds_rimz_home(
+        &dir.path().join("other"),
+        &missing.join(".rimz")
+    ));
+}
+
+#[test]
 fn is_under_root_accepts_linked_and_resolved_paths_and_missing_lexical_paths() {
     let dir = tempfile::tempdir().unwrap();
     let real = dir.path().join("real");
@@ -1444,15 +1468,57 @@ fn legacy_roots_fix_moves_config_roots_and_deletes_the_old_cache() {
 /// whether this host's config could be lost, and a cache holds no config.
 #[test]
 fn legacy_config_roots_excludes_the_cache_doctor_reports() {
-    let dir = tempfile::tempdir().unwrap();
-    let seeded = dir.path().join("rimz");
-    fs::create_dir_all(&seeded).unwrap();
+    const CHILD_ROOT: &str = "RIMZ_TEST_LEGACY_CONFIG_ROOTS";
+    let Some(root) = env_path(CHILD_ROOT) else {
+        let dir = tempfile::tempdir().unwrap();
+        let mut child = std::process::Command::new(env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "disk::paths::tests::legacy_config_roots_excludes_the_cache_doctor_reports",
+                "--nocapture",
+            ])
+            .env(CHILD_ROOT, dir.path());
+        for (key, leaf) in [
+            ("XDG_CONFIG_HOME", "config"),
+            ("XDG_STATE_HOME", "state"),
+            ("XDG_DATA_HOME", "data"),
+            ("XDG_CACHE_HOME", "cache"),
+        ] {
+            child.env(format!("RIMZ_UNIT_TEST_{key}"), dir.path().join(leaf));
+        }
+        let output = child.output().unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    };
 
-    assert_eq!(
-        existing_legacy_roots([dir.path().to_path_buf()]),
-        vec![seeded]
+    let seeded = root.join("seeded/rimz");
+    fs::create_dir_all(&seeded).unwrap();
+    assert_eq!(existing_legacy_roots([root.join("seeded")]), vec![seeded]);
+    assert!(existing_legacy_roots([root.join("absent")]).is_empty());
+
+    let cache = cache_home().join("rimz");
+    fs::create_dir_all(&cache).unwrap();
+    let legacy = legacy_roots();
+    let config_only = legacy_config_roots();
+    assert!(
+        legacy.contains(&cache),
+        "expected legacy_roots to contain {cache:?}, got {legacy:?}"
     );
-    assert!(existing_legacy_roots([dir.path().join("absent")]).is_empty());
+    assert!(
+        !config_only.contains(&cache),
+        "expected legacy_config_roots to exclude {cache:?}, got {config_only:?}"
+    );
+
+    let config = config_home().join("rimz");
+    fs::create_dir_all(&config).unwrap();
+    assert_eq!(legacy_config_roots(), vec![config.clone()]);
+    assert_eq!(legacy_roots(), vec![config, cache]);
 }
 
 #[test]
@@ -1589,5 +1655,20 @@ fn launch_history_paths() {
     assert_eq!(
         launch_history_lock_under(home.path()),
         home.path().join("launch-history/combinations.lock")
+    );
+}
+
+#[test]
+fn loop_throttle_tickets_sort_by_enqueue_time() {
+    let queue = Path::new("/tmp/queue");
+    let earlier = loop_throttle_ticket_in(queue, 9);
+    let later = loop_throttle_ticket_in(queue, 10);
+    assert_eq!(earlier.parent(), Some(queue));
+    assert_eq!(later.parent(), Some(queue));
+    assert!(
+        earlier.file_name() < later.file_name(),
+        "expected {:?} to sort before {:?}",
+        earlier.file_name(),
+        later.file_name()
     );
 }
