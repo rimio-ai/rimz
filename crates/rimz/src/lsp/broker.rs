@@ -565,6 +565,11 @@ fn lifetime(shared: &Arc<Shared>, request: &ServeRequest, epoch: u64) -> Result<
         .lifetime_peak_kb
         .max(memory::tree(server.child.id()).peak_kb);
     model.entry.peak_rss_kb = model.entry.peak_rss_kb.max(model.lifetime_peak_kb);
+    let crash_error = model
+        .transport
+        .as_ref()
+        .and_then(|transport| transport.write_error())
+        .or_else(|| result.as_ref().err().map(ToString::to_string));
     if matches!(
         model.entry.state,
         State::Dormant {
@@ -572,7 +577,7 @@ fn lifetime(shared: &Arc<Shared>, request: &ServeRequest, epoch: u64) -> Result<
             ..
         }
     ) {
-        model.entry.last_crash = Some(server.crash(result.as_ref().err().map(ToString::to_string)));
+        model.entry.last_crash = Some(server.crash(crash_error));
     }
     result.map(|()| true)
 }
@@ -601,7 +606,6 @@ fn initialize_and_run(
     let mut params = initialize_params(&request.root, &request.config)?;
     let (messages_tx, messages) = mpsc::channel();
     let sender = shared.router.clone();
-    let ended = shared.clone();
     std::thread::spawn(move || {
         for frame in messages {
             if sender
@@ -611,17 +615,22 @@ fn initialize_and_run(
                 break;
             }
         }
-        // Pair transport closure with the supervisor's pre-wait model lock.
-        let _model = ended.model.lock().unwrap_or_else(|e| e.into_inner());
-        ended.changed.notify_all();
     });
     // Piped handles were requested on this child and have not yet been taken.
-    let transport = Transport::start(
+    let wake = Arc::downgrade(shared);
+    let transport = Transport::start_with_on_close(
         server.child.stdout.take().expect("piped stdout"),
         server.child.stdin.take().expect("piped stdin"),
         shared.settings.clone(),
         params["workspaceFolders"].clone(),
         messages_tx,
+        move || {
+            if let Some(wake) = wake.upgrade() {
+                // Pair transport closure with the supervisor's pre-wait model lock.
+                let _model = wake.model.lock().unwrap_or_else(|e| e.into_inner());
+                wake.changed.notify_all();
+            }
+        },
     );
     // Initialize from the broker's settings, the same state the transport answers configuration
     // from.
@@ -699,7 +708,7 @@ fn run(
         }
         if let Some(receiver) = &replaying {
             match receiver.try_recv() {
-                Ok(()) => {
+                Ok(Ok(())) => {
                     shared
                         .model
                         .lock()
@@ -708,6 +717,7 @@ fn run(
                         .initialized(shared.elapsed());
                     replaying = None;
                 }
+                Ok(Err(error)) => return Err(error),
                 Err(mpsc::TryRecvError::Disconnected) => {
                     return Err(LspErr::Protocol("editor replay failed".into()));
                 }
@@ -816,18 +826,19 @@ fn run(
         #[cfg(feature = "testkit")]
         shared.tick(b'W');
     }
-    let transport = transport.clone();
-    let (finished, shutdown) = mpsc::channel();
-    // A server that stops reading stdin must not prevent its owner from killing it.
-    std::thread::spawn(move || {
-        if let Ok((id, response)) = transport.request("shutdown", Value::Null) {
-            let _ = response.recv_timeout(Duration::from_secs(1));
-            transport.cancel(id);
-            let _ = transport.notify("exit", Value::Null);
+    // Bound graceful shutdown without joining the writer thread before `Server::drop` kills
+    // a server that stopped draining stdin.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    if let Ok((id, response)) = transport.request("shutdown", Value::Null) {
+        let _ = response.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        transport.cancel(id);
+        if transport.notify("exit", Value::Null).is_ok() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if !remaining.is_zero() {
+                let _ = transport.flush(remaining);
+            }
         }
-        let _ = finished.send(());
-    });
-    let _ = shutdown.recv_timeout(Duration::from_secs(1));
+    }
     Ok(())
 }
 
@@ -1165,6 +1176,97 @@ mod tests {
                 reason: Some(StopReason::Crashed)
             },
             "serve has yet to record the crash while the lifetime tears down"
+        );
+    }
+
+    #[test]
+    fn lifetime_prefers_transport_write_error_over_run_error() {
+        let root = tempfile::tempdir().unwrap();
+        let init_reply = r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}"#;
+        let server_req = r#"{"jsonrpc":"2.0","id":99,"method":"window/workDoneProgress/create","params":{"token":"t"}}"#;
+        // Read `initialize`, close stdin, then send the `initialize` reply and a server request in
+        // one write. The reader delivers the `initialize` reply and enqueues the response to the
+        // server request; the writer hits EPIPE and records `write_error`, so `run` then fails in
+        // `transport.notify("initialized", ...)` with the generic "server transport closed" error.
+        let script = format!(
+            "IFS=: read -r _ len; len=$(printf '%s' \"$len\" | tr -dc '0-9'); \
+             read -r _; dd bs=1 count=\"$len\" >/dev/null 2>&1; \
+             exec <&-; \
+             printf 'Content-Length: {}\\r\\n\\r\\n%sContent-Length: {}\\r\\n\\r\\n%s' '{}' '{}'; \
+             sleep 30",
+            init_reply.len(),
+            server_req.len(),
+            init_reply,
+            server_req
+        );
+        let request = ServeRequest {
+            root: root.path().into(),
+            project: root.path().into(),
+            server: "rust".into(),
+            config: serde_json::from_value(json!({
+                "command": ["sh", "-c", script],
+                "extensions": ["rs"],
+                "root-markers": []
+            }))
+            .unwrap(),
+            policy: Default::default(),
+            eager: true,
+            settings_hash: "s".into(),
+        };
+        struct RegistryCleanup(std::path::PathBuf);
+        impl Drop for RegistryCleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup =
+            RegistryCleanup(registry::directory(&request.root, &request.server).unwrap());
+
+        let pid = std::process::id();
+        let mut model = dormant_model(None);
+        model.entry.root = request.root.clone();
+        model.entry.broker_pid = pid;
+        model.entry.broker_start_token = crate::proc::process_start_token(pid).unwrap();
+        model.entry.state = State::Starting;
+        let (router_tx, _router_rx) = mpsc::channel();
+        let shared = Arc::new(Shared {
+            policy: Default::default(),
+            settings: Arc::new(Mutex::new(Settings {
+                kind: LspServerKind::Generic,
+                options: Value::Null,
+                editor_check_on_save: None,
+            })),
+            router: router_tx,
+            model: Mutex::new(model),
+            changed: Condvar::new(),
+            started: Instant::now(),
+            in_flight: std::sync::atomic::AtomicUsize::new(0),
+            editor_forwarding: std::sync::atomic::AtomicUsize::new(0),
+            requests: socket::Requests::default(),
+            #[cfg(feature = "testkit")]
+            ticks: Mutex::new(None),
+        });
+
+        let result = lifetime(&shared, &request, 1);
+        assert!(
+            result.is_err(),
+            "run must return an error when initialized fails on a closed transport: {result:?}"
+        );
+        let (write_error, crash) = {
+            let model = shared.model.lock().unwrap_or_else(|e| e.into_inner());
+            let write_error = model
+                .transport
+                .as_ref()
+                .and_then(|transport| transport.write_error());
+            (write_error, model.entry.last_crash.clone())
+        };
+
+        let write_error = write_error.expect("transport must record the broken-pipe write error");
+        let crash = crash.expect("lifetime must record last_crash");
+        assert_eq!(
+            crash.error.as_deref(),
+            Some(write_error.as_str()),
+            "last_crash.error must prefer the transport write error over run's generic error"
         );
     }
 

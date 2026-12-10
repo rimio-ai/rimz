@@ -431,7 +431,11 @@ fn query_with_answer_timeout(
         }
     };
     let response = receiver.recv_timeout(answer_timeout);
-    transport.cancel(id);
+    if matches!(response, Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+        transport.cancel_request(id);
+    } else {
+        transport.cancel(id);
+    }
     if matches!(&response, Ok(Err(error)) if !matches!(error, LspErr::Server { .. })) {
         transport_failed(shared, &transport);
     }
@@ -584,6 +588,67 @@ mod tests {
                 false,
                 false
             )
+        );
+    }
+
+    #[test]
+    fn unanswered_query_sends_cancel_request_with_matching_id_after_request() {
+        let shared = shared(State::Ready);
+        let (mut server, client) = UnixStream::pair().unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        let transport = super::super::Transport::start(
+            client.try_clone().unwrap(),
+            client,
+            shared.settings.clone(),
+            Value::Null,
+            std::sync::mpsc::channel().0,
+        );
+        shared.model.lock().unwrap().transport = Some(transport.clone());
+        let response = query_with_answer_timeout(
+            &shared,
+            "workspace/symbol",
+            json!({"query": "symbol"}),
+            0,
+            Duration::from_millis(20),
+        );
+        assert_eq!(
+            response.map_err(|error| error.to_string()),
+            Ok(json!({"unanswered": {"after_ms": 20}}))
+        );
+        assert!(!transport.is_closed());
+        assert!(!transport.has_outstanding());
+
+        let mut reader = BufReader::new(&mut server);
+        let request =
+            crate::lsp::protocol::read_frame(&mut reader).expect("request frame must reach server");
+        assert_eq!(request["method"], "workspace/symbol");
+        let request_id = request["id"]
+            .as_u64()
+            .expect("request must carry a numeric id");
+        let cancel = crate::lsp::protocol::read_frame(&mut reader)
+            .expect("answer timeout must send $/cancelRequest after the request frame");
+        assert_eq!(cancel["method"], "$/cancelRequest", "{cancel}");
+        assert!(
+            cancel.get("id").is_none(),
+            "cancel must be a notification: {cancel}"
+        );
+        assert_eq!(cancel["params"], json!({"id": request_id}), "{cancel}");
+
+        // Verify Transport::cancel remains local-only and emits no $/cancelRequest.
+        let (local_id, _rx) = transport
+            .request("workspace/symbol", json!({"query": "local"}))
+            .unwrap();
+        transport.cancel(local_id);
+        transport.notify("after/local-cancel", Value::Null).unwrap();
+        transport.flush(Duration::from_secs(1)).unwrap();
+        let second = crate::lsp::protocol::read_frame(&mut reader).unwrap();
+        assert_eq!(second["id"], local_id);
+        let sentinel = crate::lsp::protocol::read_frame(&mut reader).unwrap();
+        assert_eq!(
+            sentinel["method"], "after/local-cancel",
+            "local cancel must not emit $/cancelRequest: {sentinel}"
         );
     }
 

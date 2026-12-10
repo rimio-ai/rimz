@@ -5,20 +5,52 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{BufReader, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, Weak, mpsc};
+use std::time::Duration;
+
+// Sized above the router's 1024-frame client cap to absorb an 8-editor restart replay
+// (up to 8 * 256 queued requests plus open-buffer `didOpen` notifications), saved-file
+// watch batches, concurrent agent queries, and server-request replies without stalling.
+const WRITER_QUEUE_CAPACITY: usize = 4096;
 
 type Reply = Box<dyn FnOnce(Result<Value>) + Send>;
 
-pub(super) struct Transport {
-    writer: Mutex<Box<dyn Write + Send>>,
+enum WriteItem {
+    Frame(Value),
+    Flush(mpsc::Sender<Result<()>>),
+}
+
+enum CloseMode {
+    Drop,
+    Closed,
+    WriteError,
+}
+
+struct TransportInner {
+    outbound: Mutex<Option<mpsc::SyncSender<WriteItem>>>,
     pending: Mutex<BTreeMap<u64, Reply>>,
     next: AtomicU64,
     closed: AtomicBool,
+    write_error: Mutex<Option<String>>,
+    on_close: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+pub(super) struct Transport {
+    inner: Arc<TransportInner>,
+}
+
+impl Drop for Transport {
+    fn drop(&mut self) {
+        // Drop outbound and drain pending without invoking `on_close`, because
+        // `serve_inner` clears `model.transport` while holding the model lock.
+        self.inner.close("server transport closed", CloseMode::Drop);
+    }
 }
 
 impl Transport {
     pub(super) fn has_outstanding(&self) -> bool {
         !self
+            .inner
             .pending
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -26,7 +58,15 @@ impl Transport {
     }
 
     pub(super) fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::Acquire)
+        self.inner.closed.load(Ordering::Acquire)
+    }
+
+    pub(super) fn write_error(&self) -> Option<String> {
+        self.inner
+            .write_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub(super) fn start(
@@ -36,38 +76,51 @@ impl Transport {
         folders: Value,
         sink: mpsc::Sender<Value>,
     ) -> Arc<Self> {
-        let transport = Arc::new(Self {
-            writer: Mutex::new(Box::new(writer)),
-            pending: Mutex::new(BTreeMap::new()),
-            next: AtomicU64::new(1),
-            closed: AtomicBool::new(false),
-        });
-        let background = transport.clone();
+        Self::start_with_on_close(reader, writer, settings, folders, sink, || {})
+    }
+
+    pub(super) fn start_with_on_close(
+        reader: impl Read + Send + 'static,
+        writer: impl Write + Send + 'static,
+        settings: Arc<Mutex<super::Settings>>,
+        folders: Value,
+        sink: mpsc::Sender<Value>,
+        on_close: impl FnOnce() + Send + 'static,
+    ) -> Arc<Self> {
+        let inner = TransportInner::new(writer, Some(Box::new(on_close)));
+        let reader_inner = inner.clone();
         std::thread::spawn(move || {
             let mut reader = BufReader::new(reader);
-            let result = background.read(&mut reader, &settings, &folders, &sink);
+            let result = reader_inner.read(&mut reader, &settings, &folders, &sink);
             let message = result
                 .err()
                 .map_or_else(|| "server closed".into(), |e| e.to_string());
-            background.closed.store(true, Ordering::Release);
-            let pending =
-                std::mem::take(&mut *background.pending.lock().unwrap_or_else(|e| e.into_inner()));
-            for reply in pending.into_values() {
-                reply(Err(LspErr::Protocol(message.clone())));
-            }
+            reader_inner.close(&message, CloseMode::Closed);
         });
-        transport
+        Arc::new(Self { inner })
     }
 
-    fn send(&self, message: &Value) -> Result<()> {
-        protocol::write_frame(
-            &mut *self.writer.lock().unwrap_or_else(|e| e.into_inner()),
-            message,
-        )
+    pub(super) fn enqueue_flush(&self, done: mpsc::Sender<Result<()>>) -> Result<()> {
+        self.inner.enqueue(WriteItem::Flush(done))
+    }
+
+    pub(super) fn flush(&self, timeout: Duration) -> Result<()> {
+        let (done, receiver) = mpsc::channel();
+        self.enqueue_flush(done)?;
+        match receiver.recv_timeout(timeout) {
+            Ok(result) => result,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                Err(LspErr::Protocol("server stdin flush timed out".into()))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err(LspErr::Protocol("server transport closed".into()))
+            }
+        }
     }
 
     pub(super) fn notify(&self, method: &str, params: Value) -> Result<()> {
-        self.send(&json!({"jsonrpc": "2.0", "method": method, "params": params}))
+        self.inner
+            .send(json!({"jsonrpc": "2.0", "method": method, "params": params}))
     }
 
     pub(super) fn request(
@@ -100,17 +153,17 @@ impl Transport {
     }
 
     pub(super) fn request_with(&self, method: &str, params: Value, callback: Reply) -> Result<u64> {
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id, callback);
-        if self.closed.load(Ordering::Acquire) {
-            self.cancel(id);
-            return Err(LspErr::Protocol("server transport closed".into()));
+        let id = self.inner.next.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut pending = self.inner.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if self.inner.closed.load(Ordering::Acquire) {
+                return Err(LspErr::Protocol("server transport closed".into()));
+            }
+            pending.insert(id, callback);
         }
-        if let Err(error) =
-            self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+        if let Err(error) = self
+            .inner
+            .send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
         {
             self.cancel(id);
             return Err(error);
@@ -119,10 +172,111 @@ impl Transport {
     }
 
     pub(super) fn cancel(&self, id: u64) {
-        self.pending
+        self.inner
+            .pending
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&id);
+    }
+
+    /// Sends a best-effort upstream `$/cancelRequest` notification, then drops the local callback.
+    pub(super) fn cancel_request(&self, id: u64) {
+        let _ = self.notify("$/cancelRequest", json!({"id": id}));
+        self.cancel(id);
+    }
+
+    #[cfg(test)]
+    fn for_writer(writer: impl Write + Send + 'static) -> Self {
+        Self {
+            inner: TransportInner::new(writer, None),
+        }
+    }
+
+    #[cfg(test)]
+    fn read(
+        &self,
+        reader: &mut impl std::io::BufRead,
+        settings: &Mutex<super::Settings>,
+        folders: &Value,
+        sink: &mpsc::Sender<Value>,
+    ) -> Result<()> {
+        self.inner.read(reader, settings, folders, sink)
+    }
+}
+
+impl TransportInner {
+    fn new(
+        writer: impl Write + Send + 'static,
+        on_close: Option<Box<dyn FnOnce() + Send>>,
+    ) -> Arc<Self> {
+        let (outbound, items) = mpsc::sync_channel(WRITER_QUEUE_CAPACITY);
+        let inner = Arc::new(Self {
+            outbound: Mutex::new(Some(outbound)),
+            pending: Mutex::new(BTreeMap::new()),
+            next: AtomicU64::new(1),
+            closed: AtomicBool::new(false),
+            write_error: Mutex::new(None),
+            on_close: Mutex::new(on_close),
+        });
+        let writer_inner = Arc::downgrade(&inner);
+        let writer: Box<dyn Write + Send> = Box::new(writer);
+        std::thread::spawn(move || write_loop(writer, items, writer_inner));
+        inner
+    }
+
+    fn close(&self, reason: &str, mode: CloseMode) {
+        if matches!(mode, CloseMode::WriteError) {
+            let mut slot = self.write_error.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.is_none() {
+                *slot = Some(reason.to_owned());
+            }
+        }
+        let on_close = self
+            .on_close
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        {
+            let mut outbound = self.outbound.lock().unwrap_or_else(|e| e.into_inner());
+            self.closed.store(true, Ordering::Release);
+            outbound.take();
+        }
+        let pending = std::mem::take(&mut *self.pending.lock().unwrap_or_else(|e| e.into_inner()));
+        for reply in pending.into_values() {
+            reply(Err(LspErr::Protocol(reason.to_owned())));
+        }
+        if !matches!(mode, CloseMode::Drop)
+            && let Some(on_close) = on_close
+        {
+            on_close();
+        }
+    }
+
+    fn enqueue(&self, item: WriteItem) -> Result<()> {
+        let (reason, mode) = {
+            let outbound = self.outbound.lock().unwrap_or_else(|e| e.into_inner());
+            if self.closed.load(Ordering::Acquire) {
+                return Err(LspErr::Protocol("server transport closed".into()));
+            }
+            let Some(tx) = outbound.as_ref() else {
+                return Err(LspErr::Protocol("server transport closed".into()));
+            };
+            match tx.try_send(item) {
+                Ok(()) => return Ok(()),
+                Err(mpsc::TrySendError::Full(_)) => {
+                    ("server stdin queue full", CloseMode::WriteError)
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    ("server transport closed", CloseMode::Closed)
+                }
+            }
+        };
+        self.close(reason, mode);
+        Err(LspErr::Protocol(reason.into()))
+    }
+
+    fn send(&self, message: Value) -> Result<()> {
+        self.enqueue(WriteItem::Frame(message))
     }
 
     fn read(
@@ -154,7 +308,7 @@ impl Transport {
                                 json!({"code": -32601, "message": "method not supported"})
                         }
                     }
-                    self.send(&reply)?;
+                    self.send(reply)?;
                     if matches!(
                         method,
                         "window/workDoneProgress/create"
@@ -180,6 +334,44 @@ impl Transport {
                     reply(Ok(message));
                 }
             }
+        }
+    }
+}
+
+fn write_loop(
+    mut writer: Box<dyn Write + Send>,
+    items: mpsc::Receiver<WriteItem>,
+    inner: Weak<TransportInner>,
+) {
+    for item in items {
+        if inner
+            .upgrade()
+            .is_none_or(|inner| inner.closed.load(Ordering::Acquire))
+        {
+            break;
+        }
+        match item {
+            WriteItem::Frame(frame) => {
+                if let Err(error) = protocol::write_frame(&mut writer, &frame) {
+                    if let Some(inner) = inner.upgrade() {
+                        inner.close(&error.to_string(), CloseMode::WriteError);
+                    }
+                    break;
+                }
+            }
+            WriteItem::Flush(done) => match writer.flush() {
+                Ok(()) => {
+                    let _ = done.send(Ok(()));
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    let _ = done.send(Err(error.into()));
+                    if let Some(inner) = inner.upgrade() {
+                        inner.close(&message, CloseMode::WriteError);
+                    }
+                    break;
+                }
+            },
         }
     }
 }
@@ -230,277 +422,4 @@ fn server_response(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn settings() -> Arc<Mutex<super::super::Settings>> {
-        Arc::new(Mutex::new(super::super::Settings {
-            kind: crate::config::LspServerKind::RustAnalyzer,
-            options: Value::Null,
-            editor_check_on_save: None,
-        }))
-    }
-
-    fn server_response(
-        method: &str,
-        params: &Value,
-        options: &Value,
-        folders: &Value,
-    ) -> std::result::Result<Value, ()> {
-        super::server_response(
-            crate::config::LspServerKind::RustAnalyzer,
-            method,
-            params,
-            options,
-            folders,
-        )
-    }
-
-    #[test]
-    fn editor_check_on_save_overrides_only_while_attached() {
-        for original in [
-            Value::Null,
-            json!({"checkOnSave":false,"cargo":{"targetDir":true}}),
-            json!({"checkOnSave":true}),
-        ] {
-            let mut settings = super::super::Settings {
-                kind: crate::config::LspServerKind::RustAnalyzer,
-                options: original.clone(),
-                editor_check_on_save: None,
-            };
-            assert_eq!(settings.options(), original);
-            settings.editor_check_on_save = Some(true);
-            let mut expected = if original.is_null() {
-                json!({})
-            } else {
-                original.clone()
-            };
-            expected["checkOnSave"] = json!(true);
-            assert_eq!(settings.options(), expected);
-            assert_eq!(
-                server_response(
-                    "workspace/configuration",
-                    &json!({"items":[{}, {"section":"rust-analyzer"}, {"section":"rust-analyzer.checkOnSave"}, {"section":"checkOnSave"}, {"section":"cargo"}, {"section":"absent"}]}),
-                    &settings.options(),
-                    &Value::Null
-                ),
-                Ok(json!([
-                    expected,
-                    expected,
-                    true,
-                    true,
-                    original["cargo"],
-                    null
-                ]))
-            );
-            settings.editor_check_on_save = Some(false);
-            assert_eq!(settings.options(), original);
-        }
-    }
-
-    #[test]
-    fn python_and_generic_configuration_walk_sections_without_rust_prefixes() {
-        assert_eq!(
-            super::server_response(
-                crate::config::LspServerKind::Ty,
-                "workspace/configuration",
-                &json!({"items":[{"section":"ty"}]}),
-                &json!({"diagnosticMode":"openFilesOnly"}),
-                &Value::Null
-            ),
-            Ok(json!([null]))
-        );
-        let options = json!({"python":{"analysis":{"typeCheckingMode":"strict"}},"pyright":{"disableOrganizeImports":true}});
-        for kind in [
-            crate::config::LspServerKind::Pyright,
-            crate::config::LspServerKind::Ty,
-            crate::config::LspServerKind::Basedpyright,
-            crate::config::LspServerKind::Ruff,
-            crate::config::LspServerKind::Generic,
-        ] {
-            assert_eq!(
-                super::server_response(
-                    kind,
-                    "workspace/configuration",
-                    &json!({"items":[{"section":"python"},{"section":"pyright"},{"section":"python.analysis"},{"section":"absent"},{"section":"rust-analyzer.python"},{}]}),
-                    &options,
-                    &Value::Null
-                ),
-                Ok(json!([
-                    options["python"],
-                    options["pyright"],
-                    options["python"]["analysis"],
-                    null,
-                    null,
-                    options
-                ]))
-            );
-        }
-    }
-
-    #[test]
-    fn raw_replies_preserve_errors_and_report_closure() {
-        struct Reader(mpsc::Receiver<u8>);
-        impl Read for Reader {
-            fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
-                let Some(first) = bytes.first_mut() else {
-                    return Ok(0);
-                };
-                match self.0.recv() {
-                    Ok(byte) => {
-                        *first = byte;
-                        Ok(1)
-                    }
-                    Err(_) => Ok(0),
-                }
-            }
-        }
-        let (server, reader) = mpsc::channel();
-        let (sink, _) = mpsc::channel();
-        let transport = Transport::start(
-            Reader(reader),
-            Vec::<u8>::new(),
-            settings(),
-            Value::Null,
-            sink,
-        );
-        let (sender, replies) = mpsc::channel();
-        let first = sender.clone();
-        let id = transport
-            .request_with(
-                "first",
-                Value::Null,
-                Box::new(move |r| {
-                    first.send(r).unwrap();
-                }),
-            )
-            .unwrap();
-        let other = transport
-            .request_with(
-                "second",
-                Value::Null,
-                Box::new(move |r| {
-                    sender.send(r).unwrap();
-                }),
-            )
-            .unwrap();
-        assert_ne!(id, other);
-        let frame = json!({"id": id, "error": {"code": -32602, "message": "bad position", "data": {"detail": 42}}});
-        let mut bytes = Vec::new();
-        protocol::write_frame(&mut bytes, &frame).unwrap();
-        for byte in bytes {
-            server.send(byte).unwrap();
-        }
-        assert_eq!(replies.recv().unwrap().unwrap(), frame);
-        drop(server);
-        assert!(matches!(replies.recv().unwrap(), Err(LspErr::Protocol(_))));
-    }
-
-    #[test]
-    fn server_requests_receive_configuration_folders_and_acknowledgements() {
-        let options = json!({"checkOnSave": false});
-        let folders = json!([{"uri": "file:///checkout", "name": "checkout"}]);
-        assert_eq!(
-            server_response(
-                "workspace/configuration",
-                &json!({"items": [{"section": "rust-analyzer"}, {"section": "rust-analyzer.checkOnSave"}, {"section": "absent"}]}),
-                &options,
-                &folders
-            ),
-            Ok(json!([options, false, null]))
-        );
-        assert_eq!(
-            server_response(
-                "workspace/workspaceFolders",
-                &Value::Null,
-                &options,
-                &folders
-            ),
-            Ok(folders.clone())
-        );
-        for method in [
-            "client/registerCapability",
-            "client/unregisterCapability",
-            "window/workDoneProgress/create",
-            "workspace/semanticTokens/refresh",
-            "workspace/codeLens/refresh",
-            "workspace/inlayHint/refresh",
-            "workspace/diagnostic/refresh",
-        ] {
-            assert_eq!(
-                server_response(method, &Value::Null, &options, &folders),
-                Ok(Value::Null)
-            );
-        }
-        assert!(server_response("workspace/applyEdit", &Value::Null, &options, &folders).is_err());
-    }
-
-    #[test]
-    fn server_sink_receives_notifications_and_acknowledged_refreshes() {
-        let transport = Transport {
-            writer: Mutex::new(Box::new(Vec::<u8>::new())),
-            pending: Mutex::new(BTreeMap::new()),
-            next: AtomicU64::new(1),
-            closed: AtomicBool::new(false),
-        };
-        let frames = [
-            json!({"method": "$/progress", "params": {"token": 1}}),
-            json!({"method": "textDocument/publishDiagnostics", "params": {"uri": "file:///u", "diagnostics": []}}),
-            json!({"id": 1, "method": "workspace/diagnostic/refresh"}),
-            json!({"id": 2, "method": "window/workDoneProgress/create"}),
-        ];
-        let mut bytes = Vec::new();
-        for frame in &frames {
-            protocol::write_frame(&mut bytes, frame).unwrap();
-        }
-        protocol::write_frame(
-            &mut bytes,
-            &json!({"id": 3, "method": "workspace/workspaceFolders"}),
-        )
-        .unwrap();
-        protocol::write_frame(&mut bytes, &json!({"id": 4, "method": "unknown"})).unwrap();
-        let (sender, sink) = mpsc::channel();
-        assert!(
-            transport
-                .read(&mut bytes.as_slice(), &settings(), &Value::Null, &sender)
-                .is_err()
-        );
-        assert_eq!(sink.try_iter().collect::<Vec<_>>(), frames);
-    }
-
-    #[test]
-    fn responses_match_ids_not_arrival_order() {
-        let transport = Transport {
-            writer: Mutex::new(Box::new(Vec::<u8>::new())),
-            pending: Mutex::new(BTreeMap::new()),
-            next: AtomicU64::new(1),
-            closed: AtomicBool::new(false),
-        };
-        let (_, first) = transport.request("first", Value::Null).unwrap();
-        let (_, second) = transport.request("second", Value::Null).unwrap();
-        let (_, failed) = transport.request("failed", Value::Null).unwrap();
-        let mut bytes = Vec::new();
-        for (id, result) in [(2, "second"), (1, "first")] {
-            protocol::write_frame(&mut bytes, &json!({"id": id, "result": result})).unwrap();
-        }
-        protocol::write_frame(
-            &mut bytes,
-            &json!({"id": 3, "error": {"code": -32602, "message": "bad position"}}),
-        )
-        .unwrap();
-        let (sender, _) = mpsc::channel();
-        assert!(
-            transport
-                .read(&mut bytes.as_slice(), &settings(), &Value::Null, &sender)
-                .is_err()
-        );
-        assert_eq!(first.recv().unwrap().unwrap(), "first");
-        assert_eq!(second.recv().unwrap().unwrap(), "second");
-        assert!(matches!(
-            failed.recv().unwrap(),
-            Err(LspErr::Server { code: -32602, .. })
-        ));
-        transport.closed.store(true, Ordering::Release);
-        assert!(transport.request("after close", Value::Null).is_err());
-    }
-}
+mod tests;

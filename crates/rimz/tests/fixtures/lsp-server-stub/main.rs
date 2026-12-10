@@ -42,6 +42,7 @@ fn main() {
     let mut reload_configuration = false;
     let mut no_implementation = false;
     let mut many_implementations = false;
+    let mut stall_stdin = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--configuration-section" => sections.push(args.next().expect("section argument")),
@@ -50,6 +51,7 @@ fn main() {
             "--reload-configuration" => reload_configuration = true,
             "--no-implementation" => no_implementation = true,
             "--many-implementations" => many_implementations = true,
+            "--stall-stdin" => stall_stdin = true,
             _ => panic!("unknown stub argument: {arg}"),
         }
     }
@@ -127,6 +129,10 @@ fn main() {
                 }
                 indexed = true;
                 write_frame(&mut output, &json!({"jsonrpc":"2.0", "method":"experimental/serverStatus", "params":{"health":"ok", "quiescent":true}})).unwrap();
+                if stall_stdin {
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                    break;
+                }
                 continue;
             }
             "textDocument/didOpen" | "textDocument/didChange" => {

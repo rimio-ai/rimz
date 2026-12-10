@@ -28,7 +28,12 @@ pub(super) enum RouterEvent {
     Message(u64, Value),
     Reply(u64, ClientId, Value, Result<Value>),
     Starting(u64),
-    Started(Arc<Transport>, Value, mpsc::Sender<()>, Option<bool>),
+    Started(
+        Arc<Transport>,
+        Value,
+        mpsc::Sender<Result<()>>,
+        Option<bool>,
+    ),
     Ended(StopReason),
     Refused(Shortfall),
     Close(StopReason),
@@ -156,12 +161,14 @@ impl Router {
                         serde_json::json!({"settings":null}),
                     )?;
                 }
-                self.transport = Some(transport);
+                self.transport = Some(transport.clone());
                 let actions = self
                     .clients
                     .event(Event::LifetimeStarted { initialize_result });
                 self.actions(shared, actions)?;
-                let _ = replayed.send(());
+                // Defer the replay ack until the writer flushes `initialized` and replayed frames
+                // to stdin without blocking the router thread.
+                transport.enqueue_flush(replayed)?;
                 return Ok(());
             }
             RouterEvent::Starting(epoch) => {

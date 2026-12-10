@@ -2,7 +2,7 @@
 
 use crate::config::LspServerConfig;
 use crate::lsp::registry::{CrashCause, Entry, State};
-use crate::lsp::{LspErr, Result, admission, registry, server};
+use crate::lsp::{LspErr, admission, registry, server};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -154,58 +154,59 @@ fn probe(root: &Path, name: &str, config: &LspServerConfig) -> Outcome {
             .map_or(Value::Null, |params| params["workspaceFolders"].clone()),
         messages,
     );
-    std::thread::scope(|scope| {
-        let (reply, initialized) = mpsc::channel();
-        let (finished, shutdown) = mpsc::channel();
-        scope.spawn(move || {
-            let result = (|| -> Result<Value> {
-                let (_, receiver) = transport.request("initialize", params?)?;
-                receiver
-                    .recv()
-                    .map_err(|_| LspErr::Protocol("server closed".into()))?
-            })();
-            let started = result.is_ok();
-            let _ = reply.send(result);
-            if started {
-                if let Ok((_, receiver)) = transport.request("shutdown", Value::Null) {
-                    let _ = receiver.recv_timeout(Duration::from_millis(100));
-                }
-                let _ = transport.notify("exit", Value::Null);
+    let result = match params {
+        Ok(params) => match transport.request("initialize", params) {
+            Ok((id, receiver)) => {
+                let reply =
+                    receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+                transport.cancel(id);
+                reply
             }
-            let _ = finished.send(());
-        });
-        let result = initialized.recv_timeout(deadline.saturating_duration_since(Instant::now()));
-        let outcome = match result {
-            Ok(Ok(value)) => {
-                let _ = shutdown.recv_timeout(Duration::from_millis(100));
-                Outcome::Started {
-                    version: value["serverInfo"]["version"].as_str().map(str::to_owned),
+            Err(error) => Ok(Err(error)),
+        },
+        Err(error) => Ok(Err(error)),
+    };
+    let outcome = match result {
+        Ok(Ok(value)) => {
+            let shutdown_deadline = Instant::now() + Duration::from_millis(100);
+            if let Ok((id, receiver)) = transport.request("shutdown", Value::Null) {
+                let _ = receiver
+                    .recv_timeout(shutdown_deadline.saturating_duration_since(Instant::now()));
+                transport.cancel(id);
+            }
+            if transport.notify("exit", Value::Null).is_ok() {
+                let remaining = shutdown_deadline.saturating_duration_since(Instant::now());
+                if !remaining.is_zero() {
+                    let _ = transport.flush(remaining);
                 }
             }
-            failure => {
-                let timed_out = matches!(failure, Err(mpsc::RecvTimeoutError::Timeout));
-                let error = match failure {
-                    Ok(Err(error)) => error.to_string(),
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        format!("no initialize reply within {}s", TIMEOUT.as_secs())
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => "server closed".into(),
-                    Ok(Ok(_)) => unreachable!("successful initialize returned above"),
-                };
-                let cause = server.crash(Some(error));
-                let fix = rustup_fix(&cause.stderr_tail)
-                    .unwrap_or_else(|| command_fix(root, name, config));
-                if timed_out && cause.exit_code.is_none() && cause.signal.is_none() {
-                    Outcome::TimedOut { cause, fix }
-                } else {
-                    Outcome::Failed { cause, fix }
-                }
+            Outcome::Started {
+                version: value["serverInfo"]["version"].as_str().map(str::to_owned),
             }
-        };
-        // Killing before the scope joins also unblocks a write to a non-reading server.
-        drop(server);
-        outcome
-    })
+        }
+        failure => {
+            let timed_out = matches!(failure, Err(mpsc::RecvTimeoutError::Timeout));
+            let error = match failure {
+                Ok(Err(error)) => error.to_string(),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    format!("no initialize reply within {}s", TIMEOUT.as_secs())
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => "server closed".into(),
+                Ok(Ok(_)) => unreachable!("successful initialize returned above"),
+            };
+            let cause = server.crash(Some(error));
+            let fix =
+                rustup_fix(&cause.stderr_tail).unwrap_or_else(|| command_fix(root, name, config));
+            if timed_out && cause.exit_code.is_none() && cause.signal.is_none() {
+                Outcome::TimedOut { cause, fix }
+            } else {
+                Outcome::Failed { cause, fix }
+            }
+        }
+    };
+    // Kill and reap before returning; dropping `transport` never joins a blocked writer.
+    drop(server);
+    outcome
 }
 
 #[cfg(test)]
