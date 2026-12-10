@@ -1,10 +1,11 @@
 //! Elder-owned loop task firing.
 //!
 //! The room host keeps time while a room is open; the opt-in OS
-//! timer runs the same scheduler for roots without one. Durable state arms tasks
-//! on first sight and records each fire before spawning the detached
-//! `rimz loop run <name>` helper, so a hot tick does not spawn the same
-//! occurrence twice.
+//! timer runs the same scheduler for roots without one. Runtime lanes arm tasks
+//! on first sight and track hold clocks, while condition tasks claim and clear a
+//! durable fired latch in `~/.rimz/loops/tasks.json` under `task_record_store::mutate`
+//! before spawning the detached `rimz loop run <name>` helper, so a hot tick or
+//! reboot does not spawn the same occurrence twice.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -18,7 +19,8 @@ use super::{
     arming::{self, ArmState, Arming},
     catalog::{LoadedTask, TaskCatalog},
     run_log::{self, LoopRunMode, LoopRunRecord, LoopRunResult},
-    task_record::{self, TaskRecords},
+    task_record::{self, ConditionLatch, TaskRecords},
+    task_record_store,
 };
 use crate::RuntimePaths;
 use crate::disk::atomic::write_temp_then_rename_cache;
@@ -35,6 +37,20 @@ enum Action {
     WatchLost,
     /// A self watch past its `expires` unmet: one timed-out wake, which retires the row.
     Expire,
+}
+
+/// Durable condition-latch transition planned for one scoped task.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LatchChange {
+    /// Fresh fire or expiry: claim under `tasks.lock`; drop the action when the record already
+    /// holds the same fingerprint.
+    Claim(ConditionLatch),
+    /// Persist an already-fired state (cache-only upgrade or lost-runner / resident retry)
+    /// without blocking the action when the record already holds it.
+    Ensure(ConditionLatch),
+    /// Clear the scope's durable latch (after a false reading or a mismatched fingerprint on a
+    /// live true tick) when it still equals the snapshot entry observed before planning.
+    Clear(ConditionLatch),
 }
 
 pub(super) const WATCH_LOST_GRACE_SECS: i64 = 30;
@@ -673,7 +689,7 @@ fn fire_tasks(
             return Vec::new();
         }
     };
-    let owned = tasks
+    let (owned, owned_ok) = match tasks
         .values()
         .find(|task| task.entry().each_worktree)
         .map(|task| {
@@ -682,14 +698,61 @@ fn fire_tasks(
             )
         })
         .transpose()
-        .unwrap_or_else(|error| {
+    {
+        Ok(Some(worktrees)) => (
+            worktrees
+                .into_iter()
+                .map(|worktree| worktree.marker.worktree_path)
+                .collect::<Vec<_>>(),
+            true,
+        ),
+        Ok(None) => (Vec::new(), false),
+        Err(error) => {
             tracing::warn!(%error, "enumerating loop worktrees");
-            None
-        })
-        .unwrap_or_default()
-        .into_iter()
-        .map(|worktree| worktree.marker.worktree_path)
-        .collect::<Vec<_>>();
+            (Vec::new(), false)
+        }
+    };
+    let mut stale_checkout_clears = Vec::new();
+    if owned_ok {
+        let owned_keys: BTreeSet<String> = owned
+            .iter()
+            .map(|checkout| {
+                task_record::checkout_key(Some(&crate::utils::path::normalize_path_lexical(
+                    checkout,
+                )))
+            })
+            .collect();
+        for (name, task) in &tasks {
+            if !task.entry().each_worktree
+                || !task
+                    .trigger()
+                    .as_ref()
+                    .is_ok_and(|parsed| matches!(parsed.trigger, Trigger::Condition { .. }))
+            {
+                continue;
+            }
+            let Some((_, record)) = records.live(&task.key(name)) else {
+                continue;
+            };
+            if ArmState::resolve(record.arming.as_ref(), task.source(), now.timestamp())
+                != ArmState::Live
+            {
+                continue;
+            }
+            for (checkout, latch) in &record.condition_latches {
+                if !checkout.is_empty()
+                    && !owned_keys.contains(checkout)
+                    && task_record::checkout_gone(Path::new(checkout))
+                {
+                    stale_checkout_clears.push((
+                        task.binding(name),
+                        checkout.clone(),
+                        latch.clone(),
+                    ));
+                }
+            }
+        }
+    }
     let scoped = scoped_tasks(&tasks, &records, &owned);
     let stamps = read_state(&path);
     let stored_when = last_when_states(runtime);
@@ -701,6 +764,7 @@ fn fire_tasks(
         crate::disk::atomic::read_json_cache(&shell_status_path(runtime));
     let mut state = BTreeMap::new();
     let mut when_states = BTreeMap::new();
+    let mut durable_latches = BTreeMap::new();
     let mut sent_check_ins = BTreeMap::new();
     let mut watch_recoveries = BTreeMap::new();
     let mut shell_statuses = BTreeMap::new();
@@ -724,10 +788,16 @@ fn fire_tasks(
         if let Some(status) = stamped(&stored_shell_statuses, &records, task, name, checkout) {
             shell_statuses.insert(key.clone(), status.clone());
         }
-        if let Some((_, record)) = records.live(&task.key(name))
-            && let Some(entry) = record.arming
-        {
-            arming.insert(task.key(key), entry);
+        if let Some((_, record)) = records.live(&task.key(name)) {
+            if let Some(entry) = record.arming {
+                arming.insert(task.key(key), entry);
+            }
+            if let Some(latch) = record
+                .condition_latches
+                .get(&task_record::checkout_key(checkout))
+            {
+                durable_latches.insert(key.clone(), latch.clone());
+            }
         }
     }
     let tasks: BTreeMap<_, _> = scoped
@@ -757,7 +827,7 @@ fn fire_tasks(
             stamp.is_some_and(|stamp| {
                 (fire_at_retry_due(fire_at(task), stamp, now.timestamp())
                     || (once_condition_retry_due(task, stamp, now.timestamp())
-                        && latched(task, when_states.get(*name))))
+                        && latched(task, when_states.get(*name), durable_latches.get(*name))))
                     && runner_lost(runtime, &records, &scoped[*name].name, task, stamp)
             })
         })
@@ -782,7 +852,7 @@ fn fire_tasks(
                     // fenced and true plan alike there and the fence's git reads are skipped.
                     // A lost one-shot runner's retry is a fire, so it reads the fence.
                     let refire_blocked = !task.entry().dedupes_checkout()
-                        && latched(task, when_states.get(name))
+                        && latched(task, when_states.get(name), durable_latches.get(name))
                         && !lost_runners.contains(name);
                     let verdict = when::evaluate(
                         expr,
@@ -806,12 +876,13 @@ fn fire_tasks(
             }
         })
         .collect();
-    let (mut actions, mut next_state, next_when) = plan(
+    let (mut actions, mut next_state, mut next_when, mut latch_changes) = plan(
         &tasks,
         &state,
         &arming,
         now,
         &when_states,
+        &durable_latches,
         &verdicts,
         &lost_runners,
     );
@@ -834,14 +905,7 @@ fn fire_tasks(
             !(matches!(action, Action::WatchLost) && paced_recoveries.contains(name))
         });
         for name in &paced_recoveries {
-            match state.get(name).copied() {
-                Some(previous) => {
-                    next_state.insert(name.clone(), previous);
-                }
-                None => {
-                    next_state.remove(name);
-                }
-            }
+            restore(&mut next_state, &state, name);
         }
     }
     // Against the stored maps, so a dropped or respelled stamp is written too.
@@ -861,18 +925,60 @@ fn fire_tasks(
     {
         tracing::warn!(workspace = %runtime.workspace_id, error = %err, "sidebar: failed to record loop condition state");
         actions.retain(|(name, action)| {
-            !matches!(action, Action::Fire | Action::Expire)
-                || !tasks[name]
+            !(matches!(action, Action::Fire | Action::Expire)
+                && tasks[name]
                     .trigger()
                     .as_ref()
-                    .is_ok_and(|parsed| matches!(parsed.trigger, Trigger::Condition { .. }))
+                    .is_ok_and(|parsed| matches!(parsed.trigger, Trigger::Condition { .. })))
         });
+        latch_changes.clear();
+    }
+    if !latch_changes.is_empty() || !stale_checkout_clears.is_empty() {
+        match apply_latch_changes(&scoped, &latch_changes, &stale_checkout_clears) {
+            Ok(dropped_claims) => {
+                if !dropped_claims.is_empty() {
+                    actions.retain(|(name, action)| {
+                        !(matches!(action, Action::Fire | Action::Expire)
+                            && dropped_claims.contains(name))
+                    });
+                }
+                for (name, change) in &latch_changes {
+                    if matches!(change, LatchChange::Clear(_)) {
+                        durable_latches.remove(name);
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(workspace = %runtime.workspace_id, error = %err, "sidebar: failed to record loop condition latch");
+                actions.retain(|(name, action)| {
+                    !(matches!(action, Action::Fire | Action::Expire)
+                        && latch_changes.contains_key(name))
+                });
+                let mut when_reverted = false;
+                let mut state_reverted = false;
+                for name in latch_changes.keys() {
+                    when_reverted |= restore(&mut next_when, &when_states, name);
+                    state_reverted |= restore(&mut next_state, &state, name);
+                }
+                if when_reverted
+                    && let Err(err) =
+                        write_temp_then_rename_cache(&when_state_path(runtime), &next_when)
+                {
+                    tracing::warn!(workspace = %runtime.workspace_id, error = %err, "sidebar: failed to revert loop condition state after latch write failure");
+                }
+                if state_reverted && let Err(err) = write_temp_then_rename_cache(&path, &next_state)
+                {
+                    tracing::warn!(workspace = %runtime.workspace_id, error = %err, "sidebar: failed to revert loop fire state after latch write failure");
+                }
+            }
+        }
     }
     let (due_check_ins, mut sent) = check_ins(
         &tasks,
         &verdicts,
         &arming,
         &next_when,
+        &durable_latches,
         &sent_check_ins,
         now.timestamp(),
     );
@@ -1211,24 +1317,98 @@ pub(super) fn deadline_expired_at(entry: &crate::config::TaskEntry, now: Timesta
     entry.deadline.is_some_and(|deadline| now >= deadline)
 }
 
+/// Put `key`'s entry in `next` back to what `previous` holds; whether that changed `next`.
+fn restore<V: Clone + PartialEq>(
+    next: &mut BTreeMap<String, V>,
+    previous: &BTreeMap<String, V>,
+    key: &str,
+) -> bool {
+    let before = previous.get(key);
+    if next.get(key) == before {
+        return false;
+    }
+    match before {
+        Some(value) => next.insert(key.to_owned(), value.clone()),
+        None => next.remove(key),
+    };
+    true
+}
+
+/// Apply planned durable condition-latch transitions under `loops/tasks.lock`, re-reading the
+/// task record inside the lock. Returns the scoped keys whose fresh `Claim` found the same
+/// fingerprint already latched there, so the caller drops those fires.
+fn apply_latch_changes(
+    scoped: &BTreeMap<String, ScopedTask>,
+    changes: &BTreeMap<String, LatchChange>,
+    stale_checkouts: &[(task_record::Binding, String, ConditionLatch)],
+) -> Result<BTreeSet<String>, task_record_store::TaskStoreErr> {
+    task_record_store::mutate(|records| {
+        let mut dropped_claims = BTreeSet::new();
+        for (key, change) in changes {
+            let scope = &scoped[key];
+            let binding = scope.task.binding(&scope.name);
+            let ck = task_record::checkout_key(scope.checkout.as_deref());
+            match change {
+                LatchChange::Claim(fp) | LatchChange::Ensure(fp) => {
+                    if records
+                        .live(&binding.key())
+                        .and_then(|(_, record)| record.condition_latches.get(&ck))
+                        == Some(fp)
+                    {
+                        if matches!(change, LatchChange::Claim(_)) {
+                            dropped_claims.insert(key.clone());
+                        }
+                        continue;
+                    }
+                    let (_, record) = records.bind(&binding);
+                    record.condition_latches.insert(ck, fp.clone());
+                }
+                LatchChange::Clear(expected) => {
+                    if let Some(record) = records.live_mut(&binding.key())
+                        && record.condition_latches.get(&ck) == Some(expected)
+                    {
+                        record.condition_latches.remove(&ck);
+                    }
+                }
+            }
+        }
+        for (binding, checkout, expected) in stale_checkouts {
+            if let Some(record) = records.live_mut(&binding.key())
+                && record.condition_latches.get(checkout) == Some(expected)
+                && task_record::checkout_gone(Path::new(checkout))
+            {
+                record.condition_latches.remove(checkout);
+            }
+        }
+        dropped_claims
+    })
+}
+
 type PlannedTasks = (
     Vec<(String, Action)>,
     BTreeMap<String, Timestamp>,
     BTreeMap<String, WhenState>,
+    BTreeMap<String, LatchChange>,
 );
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pure task planner takes each input map explicitly"
+)]
 fn plan(
     tasks: &BTreeMap<String, LoadedTask>,
     state: &BTreeMap<String, Timestamp>,
     arming_entries: &BTreeMap<String, Arming>,
     now: &ZonedDateTime,
     when_states: &BTreeMap<String, WhenState>,
+    durable_latches: &BTreeMap<String, ConditionLatch>,
     verdicts: &BTreeMap<String, Verdict>,
     lost_runners: &BTreeSet<String>,
 ) -> PlannedTasks {
     let mut actions = Vec::new();
     let mut next_state = BTreeMap::new();
     let mut next_when = BTreeMap::new();
+    let mut latch_changes = BTreeMap::new();
     for (name, task) in tasks {
         let parsed = match task.trigger() {
             Ok(parsed) => parsed,
@@ -1272,10 +1452,17 @@ fn plan(
             }
             Some(last_fire) if arm_state != ArmState::Live => {
                 next_state.insert(name.clone(), last_fire);
-                if matches!(parsed.trigger, Trigger::Condition { .. })
+                if let Trigger::Condition { expr, hold } = &parsed.trigger
                     && let Some(state) = when_states.get(name)
                 {
                     next_when.insert(name.clone(), state.clone());
+                    let fp = ConditionLatch::of(expr, *hold, &task.entry().run_dir());
+                    if state.fired
+                        && state.matches_condition(expr, *hold, &fp.run_dir)
+                        && durable_latches.get(name) != Some(&fp)
+                    {
+                        latch_changes.insert(name.clone(), LatchChange::Ensure(fp));
+                    }
                 }
             }
             Some(last_fire) if matches!(parsed.trigger, Trigger::Condition { .. }) => {
@@ -1284,6 +1471,10 @@ fn plan(
                     // The match guard admits only condition triggers.
                     unreachable!("condition arm")
                 };
+                let fp = ConditionLatch::of(expr, *hold, &task.entry().run_dir());
+                let durable_matches = durable_latches.get(name) == Some(&fp);
+                let already_latched =
+                    latched(task, when_states.get(name), durable_latches.get(name));
                 // Past its `expires` unmet, a self watch wakes once naming its timeout; the latch
                 // keeps that to once, and a lost runner's retry sends it again.
                 let expired = task
@@ -1294,18 +1485,23 @@ fn plan(
                     && verdicts
                         .get(name)
                         .is_some_and(|verdict| verdict.truth != Some(true))
-                    && (!latched(task, when_states.get(name)) || lost_runners.contains(name))
+                    && (!already_latched || lost_runners.contains(name))
                 {
                     actions.push((name.clone(), Action::Expire));
                     next_state.insert(name.clone(), now.timestamp());
                     next_when.insert(
                         name.clone(),
                         WhenState {
-                            fingerprint: Some((expr.to_string(), *hold, task.entry().run_dir())),
+                            fingerprint: Some((fp.when.clone(), fp.hold, fp.run_dir.clone())),
                             since: now.timestamp(),
                             fired: true,
                         },
                     );
+                    if !already_latched {
+                        latch_changes.insert(name.clone(), LatchChange::Claim(fp));
+                    } else if !durable_matches {
+                        latch_changes.insert(name.clone(), LatchChange::Ensure(fp));
+                    }
                     continue;
                 }
                 match verdicts.get(name).map(|verdict| verdict.truth) {
@@ -1314,24 +1510,39 @@ fn plan(
                     // dropped, whatever key is unread. An expired watch's latch holds on unmet
                     // too, so its timeout wakes once.
                     truth @ (Some(None) | Some(Some(false)) | None) => {
-                        if (truth == Some(None) || expired)
-                            && let Some(state) = when_states.get(name)
+                        if truth == Some(None) || expired {
+                            if let Some(state) = when_states.get(name) {
+                                next_when.insert(name.clone(), state.clone());
+                                if state.fired
+                                    && state.matches_condition(expr, *hold, &fp.run_dir)
+                                    && !durable_matches
+                                {
+                                    latch_changes.insert(name.clone(), LatchChange::Ensure(fp));
+                                }
+                            }
+                        } else if truth == Some(Some(false))
+                            && let Some(existing) = durable_latches.get(name)
                         {
-                            next_when.insert(name.clone(), state.clone());
+                            latch_changes
+                                .insert(name.clone(), LatchChange::Clear(existing.clone()));
                         }
                         continue;
                     }
                 }
-                let fingerprint = Some((expr.to_string(), *hold, task.entry().run_dir()));
+                let fingerprint = Some((fp.when.clone(), fp.hold, fp.run_dir.clone()));
                 let mut state = when_states
                     .get(name)
-                    .filter(|state| state.matches_condition(expr, *hold, &task.entry().run_dir()))
+                    .filter(|state| state.matches_condition(expr, *hold, &fp.run_dir))
                     .cloned()
                     .unwrap_or(WhenState {
                         fingerprint,
                         since: now.timestamp(),
                         fired: false,
                     });
+                if durable_matches {
+                    state.fired = true;
+                }
+                let was_fired = state.fired;
                 let elapsed =
                     u128::try_from(now.timestamp().duration_since(state.since).as_millis())
                         .unwrap_or(0);
@@ -1341,12 +1552,25 @@ fn plan(
                     once_condition_retry_due(task, last_fire, now.timestamp())
                         && lost_runners.contains(name)
                 };
-                if (!state.fired || retry_due)
+                if (!was_fired || retry_due)
                     && elapsed >= hold.map_or(0, |duration| duration.as_millis())
                 {
                     actions.push((name.clone(), Action::Fire));
                     next_state.insert(name.clone(), now.timestamp());
                     state.fired = true;
+                    if !was_fired {
+                        latch_changes.insert(name.clone(), LatchChange::Claim(fp));
+                    } else if !durable_matches {
+                        latch_changes.insert(name.clone(), LatchChange::Ensure(fp));
+                    }
+                } else if was_fired && !durable_matches {
+                    // Upgrade path: cache holds fired=true with no matching durable latch yet;
+                    // persist the latch without firing again.
+                    latch_changes.insert(name.clone(), LatchChange::Ensure(fp));
+                } else if !durable_matches && let Some(existing) = durable_latches.get(name) {
+                    // Stale durable latch from a prior definition: clear it so reverting back to
+                    // the old definition before the new hold elapses cannot revive the old latch.
+                    latch_changes.insert(name.clone(), LatchChange::Clear(existing.clone()));
                 }
                 next_when.insert(name.clone(), state);
             }
@@ -1383,7 +1607,7 @@ fn plan(
             }
         }
     }
-    (actions, next_state, next_when)
+    (actions, next_state, next_when, latch_changes)
 }
 
 /// The `when` self waits whose one check-in is due, each with its arming instant: read unmet
@@ -1396,6 +1620,7 @@ fn check_ins(
     verdicts: &BTreeMap<String, Verdict>,
     arming_entries: &BTreeMap<String, Arming>,
     when_states: &BTreeMap<String, WhenState>,
+    durable_latches: &BTreeMap<String, ConditionLatch>,
     sent: &BTreeMap<String, Timestamp>,
     now: Timestamp,
 ) -> (Vec<(String, Timestamp)>, BTreeMap<String, Timestamp>) {
@@ -1426,7 +1651,11 @@ fn check_ins(
             .duration_since(armed_at)
             .max(jiff::SignedDuration::ZERO)
             .unsigned_abs();
-        if unmet && live && !latched(task, when_states.get(name)) && elapsed >= check_in {
+        if unmet
+            && live
+            && !latched(task, when_states.get(name), durable_latches.get(name))
+            && elapsed >= check_in
+        {
             due.push((name.clone(), armed_at));
         }
     }
@@ -1459,17 +1688,19 @@ fn once_condition_retry_due(task: &LoadedTask, last_fire: Timestamp, now: Timest
         && now.duration_since(last_fire).as_secs() >= FIRE_AT_RETRY_SECS
 }
 
-/// Whether a condition row's latch is fired for its current condition.
-fn latched(task: &LoadedTask, state: Option<&WhenState>) -> bool {
+/// Whether a condition row's latch is fired for its current condition, in either the runtime
+/// cache or the durable task record.
+fn latched(task: &LoadedTask, state: Option<&WhenState>, durable: Option<&ConditionLatch>) -> bool {
     let Ok(parsed) = task.trigger() else {
         return false;
     };
     let Trigger::Condition { expr, hold } = &parsed.trigger else {
         return false;
     };
-    state.is_some_and(|state| {
-        state.fired && state.matches_condition(expr, *hold, &task.entry().run_dir())
-    })
+    let run_dir = task.entry().run_dir();
+    let cache_fired =
+        state.is_some_and(|state| state.fired && state.matches_condition(expr, *hold, &run_dir));
+    cache_fired || durable == Some(&ConditionLatch::of(expr, *hold, &run_dir))
 }
 
 /// Whether the runner dispatched at `stamp` is gone without a record: nothing

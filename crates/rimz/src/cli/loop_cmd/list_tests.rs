@@ -175,6 +175,7 @@ fn launched_counts_cover_the_marks_holding_a_checkout() {
                 ),
             ),
         ]),
+        condition_latches: BTreeMap::new(),
     };
     let mut entry = TaskEntry {
         args: vec!["true".to_owned()],

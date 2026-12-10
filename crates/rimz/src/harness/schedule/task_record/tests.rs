@@ -126,3 +126,76 @@ fn a_checkout_is_held_by_a_project_mark_or_its_own_unfailed_one() {
         "a fire that does not count holds nothing"
     );
 }
+
+#[test]
+fn condition_latches_default_absent_on_old_records_and_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    let id = TaskId::new();
+    let legacy = serde_json::json!({
+        "version": VERSION,
+        "tasks": {
+            id.as_str(): {
+                "binding": { "scope": "machine", "name": "watch-stage" }
+            }
+        }
+    });
+    std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let loaded = load_from(&path).unwrap();
+    let record = loaded.get(&id).expect("legacy record loads");
+    assert!(
+        record.condition_latches.is_empty(),
+        "missing field defaults to empty: {:?}",
+        record.condition_latches
+    );
+    let serialized: serde_json::Value = serde_json::to_value(&loaded).unwrap();
+    assert!(
+        serialized["tasks"][id.as_str()]
+            .as_object()
+            .unwrap()
+            .get("condition_latches")
+            .is_none(),
+        "empty latches are omitted on serialize: {serialized}"
+    );
+
+    let mut with_latches = loaded;
+    let task_latch = ConditionLatch {
+        when: "team.stage=Done".to_owned(),
+        hold: None,
+        run_dir: PathBuf::from("/repo"),
+    };
+    let worktree_latch = ConditionLatch {
+        when: "team.stage=Done".to_owned(),
+        hold: Some(std::time::Duration::from_secs(1800)),
+        run_dir: PathBuf::from("/repo"),
+    };
+    let record = with_latches.tasks.get_mut(&id).unwrap();
+    record
+        .condition_latches
+        .insert(checkout_key(None), task_latch.clone());
+    record.condition_latches.insert(
+        checkout_key(Some(Path::new("/repo-wt/alpha"))),
+        worktree_latch.clone(),
+    );
+    std::fs::write(&path, serde_json::to_vec(&with_latches).unwrap()).unwrap();
+
+    let reloaded = load_from(&path).unwrap();
+    assert_eq!(reloaded, with_latches);
+    let latches = &reloaded.get(&id).unwrap().condition_latches;
+    assert_eq!(latches.get(""), Some(&task_latch));
+    assert_eq!(latches.get("/repo-wt/alpha"), Some(&worktree_latch));
+}
+
+#[test]
+fn checkout_gone_is_true_only_for_not_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let existing = dir.path().join("wt-live");
+    std::fs::create_dir(&existing).unwrap();
+    assert!(!checkout_gone(&existing));
+    assert!(checkout_gone(&dir.path().join("wt-gone")));
+
+    // A path beneath a regular file fails metadata with ENOTDIR (not NotFound), regardless of uid.
+    let blocker = dir.path().join("not-a-dir");
+    std::fs::write(&blocker, "").unwrap();
+    assert!(!checkout_gone(&blocker.join("wt-unreadable")));
+}

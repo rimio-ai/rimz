@@ -1849,6 +1849,7 @@ impl StoredRoom {
             scheduled: BTreeMap::new(),
             quiet: None,
             marks: BTreeMap::from([(self.root.clone(), mark.clone())]),
+            condition_latches: BTreeMap::new(),
         };
         let mut records = serde_json::to_value(task_record::load().unwrap()).unwrap();
         let id = serde_json::to_value(mark.fire.task()).unwrap();

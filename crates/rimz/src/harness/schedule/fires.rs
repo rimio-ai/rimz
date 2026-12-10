@@ -19,10 +19,6 @@ use crate::ids::{FireId, MessageId, TaskId, WorkflowRunId};
 
 pub(super) type Result<T> = std::result::Result<T, TaskStoreErr>;
 
-fn checkout_key(checkout: Option<&Path>) -> String {
-    checkout.map_or_else(String::new, |path| path.display().to_string())
-}
-
 /// Whether a scheduled launch of the task bound to `key` (a one-off retired at its fire
 /// included) was stamped at or after `since`: by `checkout` when one is given, by any checkout
 /// otherwise.
@@ -38,7 +34,7 @@ pub(super) fn scheduled_since(
     let stamps = &record.scheduled;
     Ok(match checkout {
         Some(_) => stamps
-            .get(&checkout_key(checkout))
+            .get(&task_record::checkout_key(checkout))
             .is_some_and(|at| *at >= since),
         None => stamps.values().any(|at| *at >= since),
     })
@@ -146,7 +142,10 @@ pub(super) fn launched(
         let Some((checkout, at)) = scheduled else {
             return;
         };
-        let stamp = record.scheduled.entry(checkout_key(checkout)).or_insert(at);
+        let stamp = record
+            .scheduled
+            .entry(task_record::checkout_key(checkout))
+            .or_insert(at);
         if *stamp < at {
             *stamp = at;
         }

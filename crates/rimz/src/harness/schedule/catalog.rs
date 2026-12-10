@@ -659,9 +659,9 @@ impl TaskCatalog {
     }
 
     /// Prune the task record: retire a live record of the catalog's scopes whose row is gone,
-    /// drop a settled mark whose checkout is gone, and delete a retired record once every fire it
-    /// marked is recorded, each only once nothing shows it (`Shown`). Also removes the files
-    /// the task record replaced.
+    /// drop a settled mark or per-checkout condition latch whose checkout is gone, and delete a
+    /// retired record once every fire it marked is recorded, each only once nothing shows it
+    /// (`Shown`). Also removes the files the task record replaced.
     pub fn prune_records(&self) -> Result<usize> {
         let scopes = Scope::known(self.project_root.as_deref());
         let shown = Shown::read(&super::task_record::load()?);
@@ -678,6 +678,9 @@ impl TaskCatalog {
                 let launched = shown.launched.contains(id);
                 record.marks.retain(|checkout, mark| {
                     mark.result.is_none() || checkout.is_dir() || launched
+                });
+                record.condition_latches.retain(|checkout, _| {
+                    checkout.is_empty() || !super::task_record::checkout_gone(Path::new(checkout))
                 });
             }
             records.tasks.retain(|id, record| {
