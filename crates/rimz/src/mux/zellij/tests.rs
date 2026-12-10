@@ -739,9 +739,8 @@ use crate::mux::zellij::pane_topology::{
 #[cfg(unix)]
 use crate::mux::{
     ClientFocusOptions, LayoutColumn, LayoutPanes, MuxBackend, PaneCmd, PaneListOptions,
-    PaneReadConsistency, ReconcilePaneRole, SessionHealth, SidebarLiveness, SidebarPaneOptions,
-    SidebarWidth, SplitDirection, SplitPaneOptions, SplitPlacement, SplitTarget, TabOptions,
-    WidthSyncOptions,
+    PaneReadConsistency, SessionHealth, SidebarLiveness, SidebarPaneOptions, SidebarWidth,
+    SplitDirection, SplitPaneOptions, SplitPlacement, SplitTarget, TabOptions, WidthSyncOptions,
 };
 #[cfg(unix)]
 use crate::utils::time::unix_now_ms;
@@ -1972,11 +1971,11 @@ fn reconcile_mapping_classifies_native_sidebar_daemon_and_work_panes() {
         reconcile_pane(&command_daemon).expect("command daemon remains structural"),
         reconcile_pane(&work).expect("exited work pane remains structural"),
     ];
-    assert_eq!(mapped[0].role, ReconcilePaneRole::Sidebar);
+    assert!(mapped[0].is_sidebar);
     assert_eq!(mapped[0].view, "40", "repair keys must survive tab removal");
-    assert_eq!(mapped[1].role, ReconcilePaneRole::DaemonHost);
-    assert_eq!(mapped[2].role, ReconcilePaneRole::DaemonHost);
-    assert_eq!(mapped[3].role, ReconcilePaneRole::Working);
+    assert!(!mapped[1].is_sidebar);
+    assert!(!mapped[2].is_sidebar);
+    assert!(!mapped[3].is_sidebar);
     assert!(reconcile_pane(&plugin).is_none());
 }
 

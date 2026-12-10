@@ -14,7 +14,7 @@ use super::parse::{
     live_session_name_from_line, parse_client_view, terminal_client_ids,
 };
 use super::raw_pane::{
-    first_proven_view_cols, floating_panes_in_anchor_view, is_daemon_host_pane, is_sidebar_pane,
+    first_proven_view_cols, floating_panes_in_anchor_view, is_sidebar_pane,
     sidebar_geometry_off_spec, tab_fullscreen_active,
 };
 use super::sidebar::DockOutcome;
@@ -31,11 +31,11 @@ use crate::mux::{
     BackgroundViewLaunch, BackgroundViewOptions, CachedPaneRoster, ClientFocusOptions, ClientView,
     CommandSpec, CompanionAppendErr, CompanionPaneAppend, DaemonView, MuxBackend, MuxErr,
     PaneCapture, PaneListOptions, PaneListing, ReconcileAddErr, ReconcileAddOutcome, ReconcilePane,
-    ReconcilePaneRole, ReconcileScope, Result, ResumeTab, ResumeTabShape, ResumeTabUnconfirmed,
-    SessionHealth, SessionLiveness, SidebarLiveness, SidebarLivenessSource, SidebarPaneOptions,
-    SidebarRecovery, SplitDirection, SplitPaneOptions, SplitPlacement, SplitTarget, TabOptions,
-    ViewSidebars, confirm_resume_tab_shapes, ensure_pane_backend, execute_close_plan,
-    execute_reconcile_plan, group_reconcile_panes, memoized_version,
+    ReconcileScope, Result, ResumeTab, ResumeTabShape, ResumeTabUnconfirmed, SessionHealth,
+    SessionLiveness, SidebarLiveness, SidebarLivenessSource, SidebarPaneOptions, SidebarRecovery,
+    SplitDirection, SplitPaneOptions, SplitPlacement, SplitTarget, TabOptions, ViewSidebars,
+    confirm_resume_tab_shapes, ensure_pane_backend, execute_close_plan, execute_reconcile_plan,
+    group_reconcile_panes, memoized_version,
 };
 use crate::pane::keys::{BRACKET_PASTE_CLOSE, BRACKET_PASTE_OPEN, NamedKey, paste_payload};
 use serde::Deserialize;
@@ -2278,11 +2278,10 @@ pub(super) fn reconcile_pane(pane: &PaneTopologyPane) -> Option<ReconcilePane> {
     if !pane.is_terminal() {
         return None;
     }
-    let role = ReconcilePaneRole::from_evidence(is_sidebar_pane(pane), is_daemon_host_pane(pane));
     Some(ReconcilePane {
         view: pane.stable_tab_id?.to_string(),
         pane_id: PaneId::from(pane.native_id()),
-        role,
+        is_sidebar: is_sidebar_pane(pane),
     })
 }
 

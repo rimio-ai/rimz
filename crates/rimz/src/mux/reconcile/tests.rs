@@ -6,12 +6,11 @@ fn pane(raw: &str) -> PaneId {
     PaneId::from_parts(MuxName::Zellij, raw)
 }
 
-fn view(id: &str, sidebars: &[&str], has_working: bool) -> ViewSidebars {
+fn view(id: &str, sidebars: &[&str], occupied: bool) -> ViewSidebars {
     ViewSidebars {
         view: id.to_owned(),
         sidebar_panes: sidebars.iter().map(|raw| pane(raw)).collect(),
-        has_working,
-        has_daemon_host: false,
+        occupied,
     }
 }
 
@@ -49,17 +48,17 @@ fn failure(reason: &str) -> crate::mux::MuxErr {
 #[test]
 fn grouping_preserves_first_seen_views_and_classifies_all_roles() {
     let panes = [
-        ("second", "terminal_1", ReconcilePaneRole::Working),
-        ("first", "terminal_2", ReconcilePaneRole::Sidebar),
-        ("second", "terminal_3", ReconcilePaneRole::Sidebar),
-        ("first", "terminal_4", ReconcilePaneRole::DaemonHost),
-        ("first", "terminal_5", ReconcilePaneRole::Sidebar),
+        ("second", "terminal_1", false),
+        ("first", "terminal_2", true),
+        ("second", "terminal_3", true),
+        ("first", "terminal_4", false),
+        ("first", "terminal_5", true),
     ]
     .into_iter()
-    .map(|(view, raw, role)| ReconcilePane {
+    .map(|(view, raw, is_sidebar)| ReconcilePane {
         view: view.to_owned(),
         pane_id: pane(raw),
-        role,
+        is_sidebar,
     });
     let views = group_reconcile_panes(panes);
 
@@ -70,32 +69,12 @@ fn grouping_preserves_first_seen_views_and_classifies_all_roles() {
             .collect::<Vec<_>>(),
         ["second", "first"]
     );
-    assert!(views[0].has_working);
+    assert!(views[0].occupied);
     assert_eq!(views[0].sidebar_panes, [pane("terminal_3")]);
-    assert!(views[1].has_daemon_host);
+    assert!(views[1].occupied);
     assert_eq!(
         views[1].sidebar_panes,
         [pane("terminal_2"), pane("terminal_5")]
-    );
-}
-
-#[test]
-fn pane_role_precedence_is_sidebar_then_daemon_host_then_working() {
-    assert_eq!(
-        ReconcilePaneRole::from_evidence(true, true),
-        ReconcilePaneRole::Sidebar
-    );
-    assert_eq!(
-        ReconcilePaneRole::from_evidence(true, false),
-        ReconcilePaneRole::Sidebar
-    );
-    assert_eq!(
-        ReconcilePaneRole::from_evidence(false, true),
-        ReconcilePaneRole::DaemonHost
-    );
-    assert_eq!(
-        ReconcilePaneRole::from_evidence(false, false),
-        ReconcilePaneRole::Working
     );
 }
 
