@@ -3297,6 +3297,84 @@ fn repo_workflow_relative_child_call_reads_sealed_copy_and_checks_trust_when_lea
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn repo_workflow_escaping_symlink_opens_room_and_refuses_start_naming_link() {
+    use std::os::unix::fs::symlink;
+
+    let env = room();
+    let outside = tempfile::tempdir().unwrap();
+    let outside_wf = outside.path().join("escape_wf");
+    fs::create_dir_all(&outside_wf).unwrap();
+    fs::write(
+        outside_wf.join("workflow.js"),
+        workflow_script("escape", "Outside workflow", None, "return 'outside'"),
+    )
+    .unwrap();
+
+    // Even when home also defines `escape`, an escaping repo symlink refuses `escape`.
+    install(&env, "escape", "return 'home-escape'");
+    install_repo_workflow(
+        &env.project_root,
+        "good",
+        &workflow_script("good", "Good repo workflow", None, "return 'good-ok'"),
+    );
+    symlink(&outside_wf, env.project_root.join(".rimz/workflows/escape")).unwrap();
+
+    // Trust status and grant see only `good`, never reading or hashing `escape`.
+    let status = command(&env, &["trust", "status", "--json"]);
+    assert!(status.status.success(), "{}", text(&status));
+    let parsed: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(parsed["workflows"], json!(["good"]), "{parsed}");
+
+    let grant = command(&env, &["trust", "grant"]);
+    assert!(grant.status.success(), "{}", text(&grant));
+
+    // Starting `escape` refuses and names the link.
+    let run_escape = command(&env, &["workflow", "run", "escape"]);
+    assert!(!run_escape.status.success(), "{}", text(&run_escape));
+    let stderr = String::from_utf8_lossy(&run_escape.stderr);
+    assert!(
+        stderr.contains("escape")
+            && stderr.contains(".rimz/workflows/escape")
+            && stderr.contains(&outside_wf.display().to_string()),
+        "expected link refusal naming escape and target: {stderr}"
+    );
+
+    // `good` still runs normally.
+    let good_id = start(&env, "good");
+    let (code, waited) = wait(&env, &good_id, "60s");
+    assert_eq!(code, Some(0), "{waited}");
+    assert_eq!(
+        show(&env, &good_id)["record"]["ended"]["ending"]["result"],
+        "good-ok"
+    );
+
+    // Replacing `.rimz/workflows` itself with an escaping symlink still lets trust open and
+    // refuses starting a workflow name while naming `.rimz/workflows` and its target.
+    fs::remove_dir_all(env.project_root.join(".rimz/workflows")).unwrap();
+    let outside_dir = outside.path().join("outside_workflows");
+    fs::create_dir_all(outside_dir.join("stolen")).unwrap();
+    fs::write(
+        outside_dir.join("stolen/workflow.js"),
+        workflow_script("stolen", "Outside dir workflow", None, "return 'stolen'"),
+    )
+    .unwrap();
+    symlink(&outside_dir, env.project_root.join(".rimz/workflows")).unwrap();
+
+    let status_dir = command(&env, &["trust", "status"]);
+    assert!(status_dir.status.success(), "{}", text(&status_dir));
+    let run_stolen = command(&env, &["workflow", "run", "stolen"]);
+    assert!(!run_stolen.status.success(), "{}", text(&run_stolen));
+    let stderr_dir = String::from_utf8_lossy(&run_stolen.stderr);
+    assert!(
+        stderr_dir.contains("stolen")
+            && stderr_dir.contains(".rimz/workflows")
+            && stderr_dir.contains(&outside_dir.display().to_string()),
+        "expected link refusal naming .rimz/workflows and target: {stderr_dir}"
+    );
+}
+
 #[test]
 fn repo_workflow_embedded_definitions_refuse_isolation_auto_approve_and_machine_extends() {
     let env = room();

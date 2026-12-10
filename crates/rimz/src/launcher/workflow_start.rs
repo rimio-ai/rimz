@@ -110,6 +110,9 @@ fn load_installed(agents_home: &Path) -> Result<crate::packs::InstalledWorkflows
 
 fn resolve_installed_name(name: &str, project_root: &Path) -> Result<Option<ResolvedName>> {
     let repo = crate::trust::repo_workflows(project_root)?;
+    if let Some(reason) = repo.refused.get(name) {
+        bail!("{}: {reason}", crate::packs::one_line(name));
+    }
     let held_state = match repo.folders.get(name) {
         Some(dir) if repo.state == crate::trust::TrustState::Trusted => {
             return Ok(Some(ResolvedName {
@@ -150,7 +153,12 @@ fn resolve_installed_name(name: &str, project_root: &Path) -> Result<Option<Reso
             held_repo: None,
         })),
         (None, Some(state)) => bail!("{}", held_refusal(name, state)),
-        (None, None) => Ok(None),
+        (None, None) => {
+            if let Some(reason) = &repo.refused_dir {
+                bail!("{}: {reason}", crate::packs::one_line(name));
+            }
+            Ok(None)
+        }
     }
 }
 
@@ -256,9 +264,24 @@ pub fn catalog(project_root: &Path) -> Result<Vec<CatalogEntry>> {
         .keys()
         .copied()
         .chain(repo.folders.keys().map(String::as_str))
+        .chain(repo.refused.keys().map(String::as_str))
         .collect();
     let mut rows = Vec::with_capacity(names.len());
     for name in names {
+        if let Some(reason) = repo.refused.get(name) {
+            rows.push(CatalogEntry {
+                name: name.to_owned(),
+                origin: CatalogOrigin::Repo {
+                    overrides_home: false,
+                    overrides: Vec::new(),
+                },
+                repo_held: None,
+                status: CatalogStatus::Error {
+                    error: reason.clone(),
+                },
+            });
+            continue;
+        }
         let repo_dir = repo.folders.get(name);
         let machine_entry = machine.get(name);
         let (origin, repo_held, status) = match (repo_dir, machine_entry) {
