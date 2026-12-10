@@ -106,7 +106,6 @@ pub fn room_hold(since: jiff::Timestamp, reason: &str, kind: Option<rimz::ids::H
 
 /// Seed, in the room at `root`, an agent asking the user and the supervised run that launched
 /// it; returns the launch an open step names for it.
-#[cfg(target_os = "linux")]
 pub fn asking_agent(env: &super::Env, root: &Path) -> Work {
     use rimz::agents::{AgentLifecycleObservation, AskKind, LifecycleSignal};
     use rimz::ids::AgentKind;
