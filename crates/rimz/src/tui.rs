@@ -294,12 +294,20 @@ impl TerminalModeGuard {
     }
 
     pub fn suspend(&mut self) -> io::Result<()> {
+        self.suspend_with(restore_terminal_modes_checked)
+    }
+
+    fn suspend_with(
+        &mut self,
+        restore: impl FnOnce(ActiveModes) -> io::Result<()>,
+    ) -> io::Result<()> {
         let GuardState::Active(modes) = self.state else {
             return Ok(());
         };
+        restore(modes)?;
         self.state = GuardState::Suspended(modes);
         self.restore_hook();
-        restore_terminal_modes_checked(modes)
+        Ok(())
     }
 
     pub fn resume(&mut self) -> io::Result<()> {
@@ -350,15 +358,16 @@ impl TerminalModeGuard {
     }
 
     fn restore_hook(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
         let hook = self.saved_hook.take().and_then(|saved_hook| {
             saved_hook
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .take()
         });
-        if let Some(hook) = hook
-            && !std::thread::panicking()
-        {
+        if let Some(hook) = hook {
             panic::set_hook(hook);
         }
     }
