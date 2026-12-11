@@ -1,0 +1,1191 @@
+{
+  "adapter": "antigravity",
+  "version": "1.5.29",
+  "scenario": "native_subagent",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/antigravity-reference.md (#subagents-and-background-tasks, #common-input, #events, #payload, #transcripts); Antigravity CLI 1.5.29 live capture dated 2026-12-11 (child step-0 transcript.jsonl and transcript_full.jsonl staged immediately before parent PreInvocation at offset_ms 2678 per the 1.5.29 file-presence observation: absent at the opener, present at the parent's next PreInvocation; child transcript_full.jsonl step 1 staged at offset_ms 4170 from raw cli.log streamGenerateContent response timestamp, after parent statusline at 3536 and before child PostToolUse:observed at 4230; SessionStart omitted as uninstalled by RimZ; statusline minimized to state and usage transitions with email and transcript_path stripped).",
+  "clock_epoch": "2026-12-11T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000029/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:00Z",
+            "content": "<USER_REQUEST>\n<PROMPT_NATIVE_SUBAGENT_1>\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-11T00:00:00Z.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Gemini 4 Hydrogen (Low). No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 768,
+      "channel": {
+        "type": "hook",
+        "event": "PreInvocation",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000029",
+          "conversationId": "00000000-0000-4000-8000-000000000029",
+          "cwd": "{{workspace}}",
+          "hookEventName": "PreInvocation",
+          "initialNumSteps": 1,
+          "invocationNum": 0,
+          "lastUserInput": "<PROMPT_NATIVE_SUBAGENT_1>",
+          "modelName": "gemini-4-hydrogen-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000029",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000029/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "{{workspace}}"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 869,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "agent_state": "working",
+          "context_window": {
+            "context_window_size": 1048576,
+            "current_usage": null,
+            "remaining_percentage": 100,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "used_percentage": 0
+          },
+          "conversation_id": "00000000-0000-4000-8000-000000000029",
+          "cwd": "{{workspace}}",
+          "cycle_mode": "auto",
+          "exceeds_200k_tokens": null,
+          "model": {
+            "display_name": "Gemini 4 Hydrogen (Low)",
+            "effort": "low",
+            "id": "Gemini 4 Hydrogen (Low)"
+          },
+          "plan_tier": "Google AI Ultra",
+          "product": "antigravity",
+          "sandbox": {
+            "enabled": false
+          },
+          "session_id": "00000000-0000-4000-8000-000000000029",
+          "terminal_width": 120,
+          "vcs": {
+            "type": "git"
+          },
+          "version": "1.5.29",
+          "workspace": {
+            "current_dir": "{{workspace}}",
+            "project_dir": "{{workspace}}"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2608,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000029/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:00Z",
+            "model": "gemini-4-hydrogen-low",
+            "input_tokens": 10748,
+            "cache_read_tokens": 0,
+            "output_tokens": 125,
+            "tool_calls": [
+              {
+                "name": "invoke_subagent",
+                "args": {
+                  "Prompt": "Read {{workspace}}/README.md using read_file and reply with its exact first line.",
+                  "Role": "inspect README",
+                  "TypeName": "research"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2608,
+      "channel": {
+        "type": "hook",
+        "event": "PostToolUse:observed",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000029",
+          "conversationId": "00000000-0000-4000-8000-000000000029",
+          "cwd": "{{workspace}}",
+          "error": "",
+          "hookEventName": "PostToolUse",
+          "lastUserInput": "<PROMPT_NATIVE_SUBAGENT_1>",
+          "modelName": "gemini-4-hydrogen-low",
+          "result": "Created the following subagent:\n{\n  \"conversationId\":  \"00000000-0000-4000-8000-000000000030\",\n  \"logAbsoluteUri\":  \"file://{{provider_home}}/brain/00000000-0000-4000-8000-000000000030/.system_generated/logs/transcript.jsonl\",\n  \"workspaceUris\":  [\n    \"file://{{workspace}}\"\n  ]\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response.",
+          "rootConversationId": "00000000-0000-4000-8000-000000000029",
+          "stepIdx": 2,
+          "toolCall": {
+            "args": {
+              "Prompt": "Read {{workspace}}/README.md using read_file and reply with its exact first line.",
+              "Role": "inspect README",
+              "TypeName": "research"
+            },
+            "id": "call_0000000000000000001",
+            "name": "invoke_subagent"
+          },
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000029/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "{{workspace}}"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2635,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000029/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 2,
+            "source": "MODEL",
+            "type": "GENERIC",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:02Z",
+            "content": "Created At: 2026-12-11T00:00:02Z\nCompleted At: 2026-12-11T00:00:02Z\nCreated the following subagent:\n{\n  \"conversationId\":  \"00000000-0000-4000-8000-000000000030\",\n  \"logAbsoluteUri\":  \"file://{{provider_home}}/brain/00000000-0000-4000-8000-000000000030/.system_generated/logs/transcript.jsonl\",\n  \"workspaceUris\":  [\n    \"file://{{workspace}}\"\n  ]\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response."
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2635,
+      "channel": {
+        "type": "hook",
+        "event": "PreInvocation",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000030",
+          "conversationId": "00000000-0000-4000-8000-000000000030",
+          "cwd": "{{workspace}}",
+          "hookEventName": "PreInvocation",
+          "initialNumSteps": 0,
+          "invocationNum": 0,
+          "lastUserInput": "",
+          "modelName": "gemini-4-hydrogen-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000029",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000030/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "{{workspace}}"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2651,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "agent_state": "working",
+          "context_window": {
+            "context_window_size": 1048576,
+            "current_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 0,
+              "input_tokens": 10748,
+              "output_tokens": 125
+            },
+            "remaining_percentage": 98.52714538574219,
+            "total_input_tokens": 15444,
+            "total_output_tokens": 125,
+            "used_percentage": 1.4728546142578125
+          },
+          "conversation_id": "00000000-0000-4000-8000-000000000029",
+          "conversation_title": "Spawn Research Subagent For README",
+          "cwd": "{{workspace}}",
+          "cycle_mode": "auto",
+          "exceeds_200k_tokens": false,
+          "model": {
+            "display_name": "Gemini 4 Hydrogen (Low)",
+            "effort": "low",
+            "id": "Gemini 4 Hydrogen (Low)"
+          },
+          "plan_tier": "Google AI Ultra",
+          "product": "antigravity",
+          "quota": {
+            "3p-5h": {
+              "remaining_fraction": 1
+            },
+            "3p-weekly": {
+              "remaining_fraction": 1
+            },
+            "gemini-5h": {
+              "remaining_fraction": 0.93440884,
+              "reset_in_seconds": 6476,
+              "reset_time": "2026-12-11T01:47:59Z"
+            },
+            "gemini-weekly": {
+              "remaining_fraction": 0.44102567,
+              "reset_in_seconds": 102311,
+              "reset_time": "2026-12-12T04:25:14Z"
+            }
+          },
+          "sandbox": {
+            "enabled": false
+          },
+          "session_id": "00000000-0000-4000-8000-000000000029",
+          "terminal_width": 120,
+          "vcs": {
+            "type": "git"
+          },
+          "version": "1.5.29",
+          "workspace": {
+            "current_dir": "{{workspace}}",
+            "project_dir": "{{workspace}}"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2652,
+      "channel": {
+        "type": "hook",
+        "event": "PostInvocation",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000029",
+          "conversationId": "00000000-0000-4000-8000-000000000029",
+          "cwd": "{{workspace}}",
+          "hookEventName": "PostInvocation",
+          "initialNumSteps": 1,
+          "invocationNum": 0,
+          "lastUserInput": "<PROMPT_NATIVE_SUBAGENT_1>",
+          "modelName": "gemini-4-hydrogen-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000029",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000029/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "{{workspace}}"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2678,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000030/.system_generated/logs/transcript.jsonl",
+        "rows": [
+          {
+            "step_index": 0,
+            "source": "SYSTEM",
+            "type": "SYSTEM_MESSAGE",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:02Z",
+            "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T00:00:02Z sender=00000000-0000-4000-8000-000000000029 priority=MESSAGE_PRIORITY_HIGH content=Read {{workspace}}/README.md using read_file and reply with its exact first line.\n</SYSTEM_MESSAGE>"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2678,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000030/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 0,
+            "source": "SYSTEM",
+            "type": "SYSTEM_MESSAGE",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:02Z",
+            "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T00:00:02Z sender=00000000-0000-4000-8000-000000000029 priority=MESSAGE_PRIORITY_HIGH content=Read {{workspace}}/README.md using read_file and reply with its exact first line.\n</SYSTEM_MESSAGE>"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2678,
+      "channel": {
+        "type": "hook",
+        "event": "PreInvocation",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000029",
+          "conversationId": "00000000-0000-4000-8000-000000000029",
+          "cwd": "{{workspace}}",
+          "hookEventName": "PreInvocation",
+          "initialNumSteps": 3,
+          "invocationNum": 1,
+          "lastUserInput": "<PROMPT_NATIVE_SUBAGENT_1>",
+          "modelName": "gemini-4-hydrogen-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000029",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000029/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "{{workspace}}"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3536,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "agent_state": "working",
+          "context_window": {
+            "context_window_size": 1048576,
+            "current_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 0,
+              "input_tokens": 10748,
+              "output_tokens": 125
+            },
+            "remaining_percentage": 98.52714538574219,
+            "total_input_tokens": 15444,
+            "total_output_tokens": 125,
+            "used_percentage": 1.4728546142578125
+          },
+          "conversation_id": "00000000-0000-4000-8000-000000000029",
+          "conversation_title": "Spawn Research Subagent For README",
+          "cwd": "{{workspace}}",
+          "cycle_mode": "auto",
+          "exceeds_200k_tokens": false,
+          "model": {
+            "display_name": "Gemini 4 Hydrogen (Low)",
+            "effort": "low",
+            "id": "Gemini 4 Hydrogen (Low)"
+          },
+          "plan_tier": "Google AI Ultra",
+          "product": "antigravity",
+          "quota": {
+            "3p-5h": {
+              "remaining_fraction": 1
+            },
+            "3p-weekly": {
+              "remaining_fraction": 1
+            },
+            "gemini-5h": {
+              "remaining_fraction": 0.93440884,
+              "reset_in_seconds": 6475,
+              "reset_time": "2026-12-11T01:47:59Z"
+            },
+            "gemini-weekly": {
+              "remaining_fraction": 0.44102567,
+              "reset_in_seconds": 102310,
+              "reset_time": "2026-12-12T04:25:14Z"
+            }
+          },
+          "sandbox": {
+            "enabled": false
+          },
+          "session_id": "00000000-0000-4000-8000-000000000029",
+          "subagents": [
+            {
+              "model": "Gemini 4 Hydrogen (Low)",
+              "name": "research",
+              "role": "Read {{workspace}}/README.md using read_file and reply with its exact first line.",
+              "status": "running"
+            }
+          ],
+          "terminal_width": 120,
+          "vcs": {
+            "type": "git"
+          },
+          "version": "1.5.29",
+          "workspace": {
+            "current_dir": "{{workspace}}",
+            "project_dir": "{{workspace}}"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4170,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000030/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:02Z",
+            "model": "gemini-4-hydrogen-low",
+            "input_tokens": 3212,
+            "cache_read_tokens": 0,
+            "output_tokens": 89,
+            "tool_calls": [
+              {
+                "name": "read_file",
+                "args": {
+                  "EndLine": 1,
+                  "Path": "{{workspace}}/README.md",
+                  "StartLine": 1
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4230,
+      "channel": {
+        "type": "hook",
+        "event": "PostToolUse:observed",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000030",
+          "conversationId": "00000000-0000-4000-8000-000000000030",
+          "cwd": "{{workspace}}",
+          "error": "",
+          "hookEventName": "PostToolUse",
+          "lastUserInput": "",
+          "modelName": "gemini-4-hydrogen-low",
+          "result": "Showing lines 1-1 of 1\n1: # sample",
+          "rootConversationId": "00000000-0000-4000-8000-000000000029",
+          "stepIdx": 2,
+          "toolCall": {
+            "args": {
+              "EndLine": 1,
+              "Path": "{{workspace}}/README.md",
+              "StartLine": 1
+            },
+            "id": "call_0000000000000000002",
+            "name": "read_file"
+          },
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000030/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "{{workspace}}"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "tool_calls": {
+        "invoke_subagent": 1
+      },
+      "child_tool_calls": {
+        "read_file": 1
+      },
+      "sub_agents": [
+        {
+          "id": "00000000-0000-4000-8000-000000000030",
+          "provider_native": true,
+          "name": "subagent 00000000",
+          "model": "gemini-4-hydrogen",
+          "effort": "low",
+          "status": "running",
+          "phase": "reasoning",
+          "last_activity_offset_ms": 4230
+        }
+      ],
+      "subagent_heading": {
+        "count": 1
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4261,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000030/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 2,
+            "source": "MODEL",
+            "type": "GENERIC",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:04Z",
+            "content": "Created At: 2026-12-11T00:00:04Z\nCompleted At: 2026-12-11T00:00:04Z\nShowing lines 1-1 of 1\n1: # sample"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4261,
+      "channel": {
+        "type": "hook",
+        "event": "PostInvocation",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000030",
+          "conversationId": "00000000-0000-4000-8000-000000000030",
+          "cwd": "{{workspace}}",
+          "hookEventName": "PostInvocation",
+          "initialNumSteps": 0,
+          "invocationNum": 0,
+          "lastUserInput": "",
+          "modelName": "gemini-4-hydrogen-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000029",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000030/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "{{workspace}}"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4288,
+      "channel": {
+        "type": "hook",
+        "event": "PreInvocation",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000030",
+          "conversationId": "00000000-0000-4000-8000-000000000030",
+          "cwd": "{{workspace}}",
+          "hookEventName": "PreInvocation",
+          "initialNumSteps": 3,
+          "invocationNum": 1,
+          "lastUserInput": "",
+          "modelName": "gemini-4-hydrogen-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000029",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000030/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "{{workspace}}"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4322,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000029/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 3,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:02Z",
+            "model": "gemini-4-hydrogen-low",
+            "input_tokens": 2386,
+            "cache_read_tokens": 8699,
+            "output_tokens": 53,
+            "content": "I have spawned the `research` subagent (`inspect README`) to read `README.md`. Waiting for its response."
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4322,
+      "channel": {
+        "type": "hook",
+        "event": "PostInvocation",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000029",
+          "conversationId": "00000000-0000-4000-8000-000000000029",
+          "cwd": "{{workspace}}",
+          "hookEventName": "PostInvocation",
+          "initialNumSteps": 3,
+          "invocationNum": 1,
+          "lastUserInput": "<PROMPT_NATIVE_SUBAGENT_1>",
+          "modelName": "gemini-4-hydrogen-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000029",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000029/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "{{workspace}}"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4348,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000029",
+          "continuationActive": false,
+          "conversationId": "00000000-0000-4000-8000-000000000029",
+          "cwd": "{{workspace}}",
+          "error": "",
+          "executionNum": 0,
+          "fullyIdle": false,
+          "hookEventName": "Stop",
+          "lastUserInput": "<PROMPT_NATIVE_SUBAGENT_1>",
+          "modelName": "gemini-4-hydrogen-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000029",
+          "terminationReason": "NO_TOOL_CALL",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000029/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "{{workspace}}"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4491,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "agent_state": "idle",
+          "context_window": {
+            "context_window_size": 1048576,
+            "current_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 8699,
+              "input_tokens": 2386,
+              "output_tokens": 53
+            },
+            "remaining_percentage": 98.50034713745117,
+            "total_input_tokens": 15725,
+            "total_output_tokens": 178,
+            "used_percentage": 1.4996528625488281
+          },
+          "conversation_id": "00000000-0000-4000-8000-000000000029",
+          "conversation_title": "Spawn Research Subagent For README",
+          "cwd": "{{workspace}}",
+          "cycle_mode": "auto",
+          "exceeds_200k_tokens": false,
+          "model": {
+            "display_name": "Gemini 4 Hydrogen (Low)",
+            "effort": "low",
+            "id": "Gemini 4 Hydrogen (Low)"
+          },
+          "plan_tier": "Google AI Ultra",
+          "product": "antigravity",
+          "quota": {
+            "3p-5h": {
+              "remaining_fraction": 1
+            },
+            "3p-weekly": {
+              "remaining_fraction": 1
+            },
+            "gemini-5h": {
+              "remaining_fraction": 0.93440884,
+              "reset_in_seconds": 6474,
+              "reset_time": "2026-12-11T01:47:59Z"
+            },
+            "gemini-weekly": {
+              "remaining_fraction": 0.44102567,
+              "reset_in_seconds": 102309,
+              "reset_time": "2026-12-12T04:25:14Z"
+            }
+          },
+          "sandbox": {
+            "enabled": false
+          },
+          "session_id": "00000000-0000-4000-8000-000000000029",
+          "subagents": [
+            {
+              "model": "Gemini 4 Hydrogen (Low)",
+              "name": "research",
+              "role": "Read {{workspace}}/README.md using read_file and reply with its exact first line.",
+              "status": "running"
+            }
+          ],
+          "terminal_width": 120,
+          "vcs": {
+            "type": "git"
+          },
+          "version": "1.5.29",
+          "workspace": {
+            "current_dir": "{{workspace}}",
+            "project_dir": "{{workspace}}"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7230,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000030/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 3,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:04Z",
+            "model": "gemini-4-hydrogen-low",
+            "input_tokens": 2172,
+            "cache_read_tokens": 1163,
+            "output_tokens": 117,
+            "tool_calls": [
+              {
+                "name": "send_message",
+                "args": {
+                  "Message": "# sample",
+                  "Recipient": "00000000-0000-4000-8000-000000000029"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7230,
+      "channel": {
+        "type": "hook",
+        "event": "PostToolUse:observed",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000030",
+          "conversationId": "00000000-0000-4000-8000-000000000030",
+          "cwd": "{{workspace}}",
+          "error": "",
+          "hookEventName": "PostToolUse",
+          "lastUserInput": "",
+          "modelName": "gemini-4-hydrogen-low",
+          "result": "Message sent to \"00000000-0000-4000-8000-000000000029\".",
+          "rootConversationId": "00000000-0000-4000-8000-000000000029",
+          "stepIdx": 4,
+          "toolCall": {
+            "args": {
+              "Message": "# sample",
+              "Recipient": "00000000-0000-4000-8000-000000000029"
+            },
+            "id": "call_0000000000000000003",
+            "name": "send_message"
+          },
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000030/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "{{workspace}}"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7257,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000030/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 4,
+            "source": "MODEL",
+            "type": "GENERIC",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:07Z",
+            "content": "Created At: 2026-12-11T00:00:07Z\nCompleted At: 2026-12-11T00:00:07Z\nMessage sent to \"00000000-0000-4000-8000-000000000029\"."
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7257,
+      "channel": {
+        "type": "hook",
+        "event": "PostInvocation",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000030",
+          "conversationId": "00000000-0000-4000-8000-000000000030",
+          "cwd": "{{workspace}}",
+          "hookEventName": "PostInvocation",
+          "initialNumSteps": 3,
+          "invocationNum": 1,
+          "lastUserInput": "",
+          "modelName": "gemini-4-hydrogen-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000029",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000030/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "{{workspace}}"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7264,
+      "channel": {
+        "type": "hook",
+        "event": "PreInvocation",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000029",
+          "conversationId": "00000000-0000-4000-8000-000000000029",
+          "cwd": "{{workspace}}",
+          "hookEventName": "PreInvocation",
+          "initialNumSteps": 4,
+          "invocationNum": 0,
+          "lastUserInput": "<PROMPT_NATIVE_SUBAGENT_1>",
+          "modelName": "gemini-4-hydrogen-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000029",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000029/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "{{workspace}}"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7284,
+      "channel": {
+        "type": "hook",
+        "event": "PreInvocation",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000030",
+          "conversationId": "00000000-0000-4000-8000-000000000030",
+          "cwd": "{{workspace}}",
+          "hookEventName": "PreInvocation",
+          "initialNumSteps": 5,
+          "invocationNum": 2,
+          "lastUserInput": "",
+          "modelName": "gemini-4-hydrogen-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000029",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000030/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "{{workspace}}"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 7491,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "agent_state": "working",
+          "context_window": {
+            "context_window_size": 1048576,
+            "current_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 8699,
+              "input_tokens": 2386,
+              "output_tokens": 53
+            },
+            "remaining_percentage": 98.50034713745117,
+            "total_input_tokens": 15725,
+            "total_output_tokens": 178,
+            "used_percentage": 1.4996528625488281
+          },
+          "conversation_id": "00000000-0000-4000-8000-000000000029",
+          "conversation_title": "Spawn Research Subagent For README",
+          "cwd": "{{workspace}}",
+          "cycle_mode": "auto",
+          "exceeds_200k_tokens": false,
+          "model": {
+            "display_name": "Gemini 4 Hydrogen (Low)",
+            "effort": "low",
+            "id": "Gemini 4 Hydrogen (Low)"
+          },
+          "plan_tier": "Google AI Ultra",
+          "product": "antigravity",
+          "quota": {
+            "3p-5h": {
+              "remaining_fraction": 1
+            },
+            "3p-weekly": {
+              "remaining_fraction": 1
+            },
+            "gemini-5h": {
+              "remaining_fraction": 0.93440884,
+              "reset_in_seconds": 6471,
+              "reset_time": "2026-12-11T01:47:59Z"
+            },
+            "gemini-weekly": {
+              "remaining_fraction": 0.44102567,
+              "reset_in_seconds": 102306,
+              "reset_time": "2026-12-12T04:25:14Z"
+            }
+          },
+          "sandbox": {
+            "enabled": false
+          },
+          "session_id": "00000000-0000-4000-8000-000000000029",
+          "subagents": [
+            {
+              "model": "Gemini 4 Hydrogen (Low)",
+              "name": "research",
+              "role": "Read {{workspace}}/README.md using read_file and reply with its exact first line.",
+              "status": "running"
+            }
+          ],
+          "terminal_width": 120,
+          "vcs": {
+            "type": "git"
+          },
+          "version": "1.5.29",
+          "workspace": {
+            "current_dir": "{{workspace}}",
+            "project_dir": "{{workspace}}"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 8541,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000030/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 5,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:07Z",
+            "model": "gemini-4-hydrogen-low",
+            "input_tokens": 3510,
+            "cache_read_tokens": 0,
+            "output_tokens": 23,
+            "content": "Sent the exact first line (`# sample`) to the parent agent."
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 8541,
+      "channel": {
+        "type": "hook",
+        "event": "PostInvocation",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000030",
+          "conversationId": "00000000-0000-4000-8000-000000000030",
+          "cwd": "{{workspace}}",
+          "hookEventName": "PostInvocation",
+          "initialNumSteps": 5,
+          "invocationNum": 2,
+          "lastUserInput": "",
+          "modelName": "gemini-4-hydrogen-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000029",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000030/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "{{workspace}}"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 8566,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000030",
+          "continuationActive": false,
+          "conversationId": "00000000-0000-4000-8000-000000000030",
+          "cwd": "{{workspace}}",
+          "error": "",
+          "executionNum": 0,
+          "fullyIdle": true,
+          "hookEventName": "Stop",
+          "lastUserInput": "",
+          "modelName": "gemini-4-hydrogen-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000029",
+          "terminationReason": "NO_TOOL_CALL",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000030/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "{{workspace}}"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 8608,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000029/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 4,
+            "source": "SYSTEM",
+            "type": "SYSTEM_MESSAGE",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:07Z",
+            "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T00:00:07Z sender=00000000-0000-4000-8000-000000000030 priority=MESSAGE_PRIORITY_HIGH content=# sample\n</SYSTEM_MESSAGE>"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 8608,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000029/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 5,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:07Z",
+            "model": "gemini-4-hydrogen-low",
+            "input_tokens": 2229,
+            "cache_read_tokens": 9036,
+            "output_tokens": 59,
+            "content": "The first line of [README.md](file://{{workspace}}/README.md) is:\n\n`# sample`"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 8608,
+      "channel": {
+        "type": "hook",
+        "event": "PostInvocation",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000029",
+          "conversationId": "00000000-0000-4000-8000-000000000029",
+          "cwd": "{{workspace}}",
+          "hookEventName": "PostInvocation",
+          "initialNumSteps": 4,
+          "invocationNum": 0,
+          "lastUserInput": "<PROMPT_NATIVE_SUBAGENT_1>",
+          "modelName": "gemini-4-hydrogen-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000029",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000029/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "{{workspace}}"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 8634,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000029",
+          "continuationActive": false,
+          "conversationId": "00000000-0000-4000-8000-000000000029",
+          "cwd": "{{workspace}}",
+          "error": "",
+          "executionNum": 0,
+          "fullyIdle": true,
+          "hookEventName": "Stop",
+          "lastUserInput": "<PROMPT_NATIVE_SUBAGENT_1>",
+          "modelName": "gemini-4-hydrogen-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000029",
+          "terminationReason": "NO_TOOL_CALL",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000029/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "{{workspace}}"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 8695,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "agent_state": "idle",
+          "context_window": {
+            "context_window_size": 1048576,
+            "current_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 9036,
+              "input_tokens": 2229,
+              "output_tokens": 59
+            },
+            "remaining_percentage": 98.48489761352539,
+            "total_input_tokens": 15887,
+            "total_output_tokens": 237,
+            "used_percentage": 1.5151023864746094
+          },
+          "conversation_id": "00000000-0000-4000-8000-000000000029",
+          "conversation_title": "Spawn Research Subagent For README",
+          "cwd": "{{workspace}}",
+          "cycle_mode": "auto",
+          "exceeds_200k_tokens": false,
+          "model": {
+            "display_name": "Gemini 4 Hydrogen (Low)",
+            "effort": "low",
+            "id": "Gemini 4 Hydrogen (Low)"
+          },
+          "plan_tier": "Google AI Ultra",
+          "product": "antigravity",
+          "quota": {
+            "3p-5h": {
+              "remaining_fraction": 1
+            },
+            "3p-weekly": {
+              "remaining_fraction": 1
+            },
+            "gemini-5h": {
+              "remaining_fraction": 0.93440884,
+              "reset_in_seconds": 6470,
+              "reset_time": "2026-12-11T01:47:59Z"
+            },
+            "gemini-weekly": {
+              "remaining_fraction": 0.44102567,
+              "reset_in_seconds": 102305,
+              "reset_time": "2026-12-12T04:25:14Z"
+            }
+          },
+          "sandbox": {
+            "enabled": false
+          },
+          "session_id": "00000000-0000-4000-8000-000000000029",
+          "subagents": [
+            {
+              "model": "Gemini 4 Hydrogen (Low)",
+              "name": "research",
+              "role": "Read {{workspace}}/README.md using read_file and reply with its exact first line.",
+              "status": "running"
+            }
+          ],
+          "terminal_width": 120,
+          "vcs": {
+            "type": "git"
+          },
+          "version": "1.5.29",
+          "workspace": {
+            "current_dir": "{{workspace}}",
+            "project_dir": "{{workspace}}"
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success",
+      "sub_agents": [
+        {
+          "id": "00000000-0000-4000-8000-000000000030",
+          "provider_native": true,
+          "name": "research",
+          "model": "gemini-4-hydrogen",
+          "effort": "low",
+          "status": "success",
+          "phase": "idle"
+        }
+      ]
+    }
+  ]
+}

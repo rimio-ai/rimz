@@ -1,0 +1,527 @@
+{
+  "adapter": "antigravity",
+  "version": "1.5.29",
+  "scenario": "ask_answered",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/antigravity-reference.md (#human-waits, #decisions, #common-input, #events, #payload, #transcripts); Antigravity CLI 1.5.29 live capture dated 2026-12-11 (SessionStart omitted as uninstalled by RimZ; statusline minimized to state and usage transitions with email and transcript_path stripped).",
+  "clock_epoch": "2026-12-11T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000024/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:00Z",
+            "content": "<USER_REQUEST>\n<PROMPT_ASK_ANSWERED_1>\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-11T00:00:00Z.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Gemini 4 Hydrogen (Low). No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 928,
+      "channel": {
+        "type": "hook",
+        "event": "PreInvocation",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000024",
+          "conversationId": "00000000-0000-4000-8000-000000000024",
+          "cwd": "/workspace/sample",
+          "hookEventName": "PreInvocation",
+          "initialNumSteps": 1,
+          "invocationNum": 0,
+          "lastUserInput": "<PROMPT_ASK_ANSWERED_1>",
+          "modelName": "gemini-4-hydrogen-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000024",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000024/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "/workspace/sample"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1010,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "agent_state": "working",
+          "context_window": {
+            "context_window_size": 1048576,
+            "current_usage": null,
+            "remaining_percentage": 100,
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "used_percentage": 0
+          },
+          "conversation_id": "00000000-0000-4000-8000-000000000024",
+          "cwd": "/workspace/sample",
+          "cycle_mode": "accept-edits",
+          "exceeds_200k_tokens": null,
+          "model": {
+            "display_name": "Gemini 4 Hydrogen (Low)",
+            "effort": "low",
+            "id": "Gemini 4 Hydrogen (Low)"
+          },
+          "plan_tier": "Google AI Ultra",
+          "product": "antigravity",
+          "sandbox": {
+            "enabled": false
+          },
+          "session_id": "00000000-0000-4000-8000-000000000024",
+          "terminal_width": 120,
+          "vcs": {
+            "type": "git"
+          },
+          "version": "1.5.29",
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3164,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000024/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:00Z",
+            "model": "gemini-4-hydrogen-low",
+            "input_tokens": 9979,
+            "cache_read_tokens": 0,
+            "output_tokens": 71,
+            "tool_calls": [
+              {
+                "name": "run_command",
+                "args": {
+                  "CommandLine": "uname -s",
+                  "WaitMsBeforeAsync": 5000,
+                  "toolSummary": "Check OS kernel name"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3164,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "agent_state": "tool_use",
+          "context_window": {
+            "context_window_size": 1048576,
+            "current_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 0,
+              "input_tokens": 9979,
+              "output_tokens": 71
+            },
+            "remaining_percentage": 98.6414909362793,
+            "total_input_tokens": 14245,
+            "total_output_tokens": 71,
+            "used_percentage": 1.3585090637207031
+          },
+          "conversation_id": "00000000-0000-4000-8000-000000000024",
+          "conversation_title": "Run Uname Command Output",
+          "cwd": "/workspace/sample",
+          "cycle_mode": "accept-edits",
+          "exceeds_200k_tokens": false,
+          "model": {
+            "display_name": "Gemini 4 Hydrogen (Low)",
+            "effort": "low",
+            "id": "Gemini 4 Hydrogen (Low)"
+          },
+          "plan_tier": "Google AI Ultra",
+          "product": "antigravity",
+          "quota": {
+            "3p-5h": {
+              "remaining_fraction": 1
+            },
+            "3p-weekly": {
+              "remaining_fraction": 1
+            },
+            "gemini-5h": {
+              "remaining_fraction": 0.9357518,
+              "reset_in_seconds": 6935,
+              "reset_time": "2026-12-11T01:55:39Z"
+            },
+            "gemini-weekly": {
+              "remaining_fraction": 0.4407494,
+              "reset_in_seconds": 102770,
+              "reset_time": "2026-12-12T04:32:54Z"
+            }
+          },
+          "sandbox": {
+            "enabled": false
+          },
+          "session_id": "00000000-0000-4000-8000-000000000024",
+          "terminal_width": 120,
+          "tool_confirmation_pending": true,
+          "vcs": {
+            "type": "git"
+          },
+          "version": "1.5.29",
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "waiting",
+      "open_ask": {
+        "state": "present",
+        "kind": "permission",
+        "ordinal": 1
+      },
+      "listed_asks": [
+        {
+          "ordinal": 1,
+          "kind": "permission",
+          "delivery": "blocking"
+        }
+      ]
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3821,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "agent_state": "working",
+          "context_window": {
+            "context_window_size": 1048576,
+            "current_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 0,
+              "input_tokens": 9979,
+              "output_tokens": 71
+            },
+            "remaining_percentage": 98.6414909362793,
+            "total_input_tokens": 14245,
+            "total_output_tokens": 71,
+            "used_percentage": 1.3585090637207031
+          },
+          "conversation_id": "00000000-0000-4000-8000-000000000024",
+          "conversation_title": "Run Uname Command Output",
+          "cwd": "/workspace/sample",
+          "cycle_mode": "accept-edits",
+          "exceeds_200k_tokens": false,
+          "model": {
+            "display_name": "Gemini 4 Hydrogen (Low)",
+            "effort": "low",
+            "id": "Gemini 4 Hydrogen (Low)"
+          },
+          "plan_tier": "Google AI Ultra",
+          "product": "antigravity",
+          "quota": {
+            "3p-5h": {
+              "remaining_fraction": 1
+            },
+            "3p-weekly": {
+              "remaining_fraction": 1
+            },
+            "gemini-5h": {
+              "remaining_fraction": 0.9357518,
+              "reset_in_seconds": 6935,
+              "reset_time": "2026-12-11T01:55:39Z"
+            },
+            "gemini-weekly": {
+              "remaining_fraction": 0.4407494,
+              "reset_in_seconds": 102770,
+              "reset_time": "2026-12-12T04:32:54Z"
+            }
+          },
+          "sandbox": {
+            "enabled": false
+          },
+          "session_id": "00000000-0000-4000-8000-000000000024",
+          "terminal_width": 120,
+          "vcs": {
+            "type": "git"
+          },
+          "version": "1.5.29",
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "open_ask": {
+        "state": "absent"
+      },
+      "open_ask_event": "retired_other",
+      "retired_ask_ordinal": 1
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3855,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000024/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 2,
+            "source": "MODEL",
+            "type": "GENERIC",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:02Z",
+            "content": "Created At: 2026-12-11T00:00:02Z\nCompleted At: 2026-12-11T00:00:03Z\nCommand exited with code 0.\n\nCommand output:\nLinux\r\n"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3855,
+      "channel": {
+        "type": "hook",
+        "event": "PostToolUse:mutating",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000024",
+          "conversationId": "00000000-0000-4000-8000-000000000024",
+          "cwd": "/workspace/sample",
+          "error": "",
+          "hookEventName": "PostToolUse",
+          "lastUserInput": "<PROMPT_ASK_ANSWERED_1>",
+          "modelName": "gemini-4-hydrogen-low",
+          "result": "Command exited with code 0.\n\nCommand output:\nLinux\r\n",
+          "rootConversationId": "00000000-0000-4000-8000-000000000024",
+          "stepIdx": 2,
+          "toolCall": {
+            "args": {
+              "CommandLine": "uname -s",
+              "WaitMsBeforeAsync": 5000,
+              "toolSummary": "Check OS kernel name"
+            },
+            "id": "call_0000000000000000001",
+            "name": "run_command"
+          },
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000024/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "/workspace/sample"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3895,
+      "channel": {
+        "type": "hook",
+        "event": "PostInvocation",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000024",
+          "conversationId": "00000000-0000-4000-8000-000000000024",
+          "cwd": "/workspace/sample",
+          "hookEventName": "PostInvocation",
+          "initialNumSteps": 1,
+          "invocationNum": 0,
+          "lastUserInput": "<PROMPT_ASK_ANSWERED_1>",
+          "modelName": "gemini-4-hydrogen-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000024",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000024/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "/workspace/sample"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3929,
+      "channel": {
+        "type": "hook",
+        "event": "PreInvocation",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000024",
+          "conversationId": "00000000-0000-4000-8000-000000000024",
+          "cwd": "/workspace/sample",
+          "hookEventName": "PreInvocation",
+          "initialNumSteps": 3,
+          "invocationNum": 1,
+          "lastUserInput": "<PROMPT_ASK_ANSWERED_1>",
+          "modelName": "gemini-4-hydrogen-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000024",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000024/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "/workspace/sample"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5256,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000024/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 3,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-12-11T00:00:03Z",
+            "model": "gemini-4-hydrogen-low",
+            "input_tokens": 2154,
+            "cache_read_tokens": 7930,
+            "output_tokens": 27,
+            "content": "`uname -s` returned:\n\n```\nLinux\n```"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5256,
+      "channel": {
+        "type": "hook",
+        "event": "PostInvocation",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000024",
+          "conversationId": "00000000-0000-4000-8000-000000000024",
+          "cwd": "/workspace/sample",
+          "hookEventName": "PostInvocation",
+          "initialNumSteps": 3,
+          "invocationNum": 1,
+          "lastUserInput": "<PROMPT_ASK_ANSWERED_1>",
+          "modelName": "gemini-4-hydrogen-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000024",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000024/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "/workspace/sample"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5294,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000024",
+          "continuationActive": false,
+          "conversationId": "00000000-0000-4000-8000-000000000024",
+          "cwd": "/workspace/sample",
+          "error": "",
+          "executionNum": 0,
+          "fullyIdle": true,
+          "hookEventName": "Stop",
+          "lastUserInput": "<PROMPT_ASK_ANSWERED_1>",
+          "modelName": "gemini-4-hydrogen-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000024",
+          "terminationReason": "NO_TOOL_CALL",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000024/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "/workspace/sample"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 5530,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "agent_state": "idle",
+          "context_window": {
+            "context_window_size": 1048576,
+            "current_usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 7930,
+              "input_tokens": 2154,
+              "output_tokens": 27
+            },
+            "remaining_percentage": 98.63252639770508,
+            "total_input_tokens": 14339,
+            "total_output_tokens": 98,
+            "used_percentage": 1.3674736022949219
+          },
+          "conversation_id": "00000000-0000-4000-8000-000000000024",
+          "conversation_title": "Run Uname Command Output",
+          "cwd": "/workspace/sample",
+          "cycle_mode": "accept-edits",
+          "exceeds_200k_tokens": false,
+          "model": {
+            "display_name": "Gemini 4 Hydrogen (Low)",
+            "effort": "low",
+            "id": "Gemini 4 Hydrogen (Low)"
+          },
+          "plan_tier": "Google AI Ultra",
+          "product": "antigravity",
+          "quota": {
+            "3p-5h": {
+              "remaining_fraction": 1
+            },
+            "3p-weekly": {
+              "remaining_fraction": 1
+            },
+            "gemini-5h": {
+              "remaining_fraction": 0.9357518,
+              "reset_in_seconds": 6933,
+              "reset_time": "2026-12-11T01:55:39Z"
+            },
+            "gemini-weekly": {
+              "remaining_fraction": 0.4407494,
+              "reset_in_seconds": 102768,
+              "reset_time": "2026-12-12T04:32:54Z"
+            }
+          },
+          "sandbox": {
+            "enabled": false
+          },
+          "session_id": "00000000-0000-4000-8000-000000000024",
+          "terminal_width": 120,
+          "vcs": {
+            "type": "git"
+          },
+          "version": "1.5.29",
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample"
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success",
+      "open_ask": {
+        "state": "absent"
+      },
+      "tool_calls": {
+        "run_command": 1
+      }
+    }
+  ]
+}
