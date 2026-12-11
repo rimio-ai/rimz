@@ -47,7 +47,7 @@ pub struct LaunchAvailability {
     defaults: BTreeMap<AgentKind, crate::ids::LoginKey>,
     spend: BTreeMap<crate::ids::LoginKey, SpendFacts>,
     auto_redeem: crate::config::AutoRedeemConfig,
-    logged_out: BTreeSet<crate::ids::LoginKey>,
+    login_status: BTreeMap<crate::ids::LoginKey, (ProviderStatus, Option<jiff::Timestamp>)>,
     daily_caps: BTreeMap<crate::ids::LoginKey, TierSkipReason>,
     model_pins: BTreeMap<AgentKind, BTreeMap<String, String>>,
     now: jiff::Timestamp,
@@ -142,7 +142,7 @@ impl LaunchAvailability {
                 .map(|key| (key.clone(), SpendFacts::read(runtime, key, now)))
                 .collect(),
             auto_redeem: config.harness.auto_redeem.clone(),
-            logged_out: Default::default(),
+            login_status: Default::default(),
             daily_caps: Default::default(),
             model_pins: config.models.clone(),
             now,
@@ -161,30 +161,50 @@ impl LaunchAvailability {
             if !families.contains(login.kind.as_str()) {
                 continue;
             }
-            if ProviderStatus::at_launch(accounts.logins.get(login), now_ms)
-                == ProviderStatus::LoggedOut
+            let record = accounts.logins.get(login);
+            result.login_status.insert(
+                login.clone(),
+                (
+                    ProviderStatus::at_launch(record, now_ms),
+                    record.and_then(login_checked_at),
+                ),
+            );
+            if let Some(reason) =
+                daily_cap_for(&catalog, login, runtime, state, config, now, &provider)
             {
-                result.logged_out.insert(login.clone());
-            }
-            if let Some((spend, cap)) = DailyBudgetScope::account(&catalog, login)
-                .exhausted(runtime, state, config, now, &provider)
-                && let (Some(spend_usd), Some(cap_usd)) = (
-                    serde_json::Number::from_f64(spend),
-                    serde_json::Number::from_f64(cap.cap_usd),
-                )
-            {
-                result.daily_caps.insert(
-                    login.clone(),
-                    TierSkipReason::DailyCap {
-                        spend_usd,
-                        cap_usd,
-                        window: (cap.window == crate::agents::BudgetWindow::Month)
-                            .then_some(cap.window),
-                    },
-                );
+                result.daily_caps.insert(login.clone(), reason);
             }
         }
         result
+    }
+
+    fn unavailable_for_key(
+        &self,
+        key: &crate::ids::LoginKey,
+        model: Option<&str>,
+    ) -> Option<TierSkipReason> {
+        if self
+            .login_status
+            .get(key)
+            .is_some_and(|(status, _)| *status == ProviderStatus::LoggedOut)
+        {
+            return Some(TierSkipReason::LoggedOut);
+        }
+        let resolved_model = model.map(|model| {
+            self.model_pins
+                .get(key.kind.as_str())
+                .and_then(|pins| pins.get(model))
+                .map_or(model, String::as_str)
+        });
+        if let Some(facts) = self.spend.get(key)
+            && facts.step(&self.auto_redeem, resolved_model, self.now) == SpendStep::Spent
+            && let Some(capacity) = &facts.capacity
+        {
+            return Some(TierSkipReason::Exhausted {
+                until: capacity.latest_spent_window_reset_for_model(self.now, resolved_model),
+            });
+        }
+        self.daily_caps.get(key).cloned()
     }
 
     /// Whether `model` on `kind` is unavailable under `login`, or under the
@@ -202,47 +222,130 @@ impl LaunchAvailability {
             )),
             None => Cow::Borrowed(self.defaults.get(kind)?),
         };
-        if self.logged_out.contains(key.as_ref()) {
-            return Some(TierSkipReason::LoggedOut);
-        }
-        let model = self
-            .model_pins
-            .get(kind)
-            .and_then(|pins| pins.get(model))
-            .map_or(model, String::as_str);
-        if let Some(facts) = self.spend.get(key.as_ref())
-            && facts.step(&self.auto_redeem, Some(model), self.now) == SpendStep::Spent
-            && let Some(capacity) = &facts.capacity
-        {
-            return Some(TierSkipReason::Exhausted {
-                until: capacity.latest_spent_window_reset_for_model(self.now, Some(model)),
-            });
-        }
-        self.daily_caps.get(key.as_ref()).cloned()
+        self.unavailable_for_key(key.as_ref(), Some(model))
     }
 
     pub fn unavailable(&self, kind: &str, model: &str) -> Option<TierSkipReason> {
         self.unavailable_for(kind, None, model)
     }
 
-    /// Read the cached launch availability of one account (`kind`, `login`), optionally scoped to
-    /// `model` for model-level rate-limit windows, from local caches without network calls or
-    /// writes. Runs identically whether the account came from `--account` or room defaults.
-    pub fn check_account(
+    /// Read cached launch availability for one final account `key` from local caches without
+    /// network calls or writes. A missing `accounts.json` yields an unknown login status; an
+    /// unreadable or corrupt `accounts.json` returns an error.
+    pub fn read_account(
         runtime: &RuntimePaths,
         state: &StatePaths,
         config: &crate::config::MachineConfig,
+        key: crate::ids::LoginKey,
+        now: jiff::Timestamp,
+    ) -> Result<Self> {
+        let accounts = read_accounts_cache_strict(&runtime.shared_accounts_path())?;
+        let now_ms = u64::try_from(now.as_millisecond()).unwrap_or_default();
+        let provider = crate::agents::spending::read_provider_spending_cache(
+            &runtime.shared_provider_spending_path(),
+        );
+        let catalog = crate::agents::LoginCatalog::room_view(&config.accounts).0;
+        let record = accounts.logins.get(&key);
+        let mut spend = BTreeMap::new();
+        spend.insert(key.clone(), SpendFacts::read(runtime, &key, now));
+        let mut login_status = BTreeMap::new();
+        login_status.insert(
+            key.clone(),
+            (
+                ProviderStatus::at_launch(record, now_ms),
+                record.and_then(login_checked_at),
+            ),
+        );
+        let mut daily_caps = BTreeMap::new();
+        if let Some(reason) = daily_cap_for(&catalog, &key, runtime, state, config, now, &provider)
+        {
+            daily_caps.insert(key.clone(), reason);
+        }
+        Ok(Self {
+            defaults: BTreeMap::new(),
+            spend,
+            auto_redeem: config.harness.auto_redeem.clone(),
+            login_status,
+            daily_caps,
+            model_pins: config.models.clone(),
+            now,
+        })
+    }
+
+    /// Cached launch availability of one account (`kind`, `login`), optionally scoped to `model`
+    /// for model-level rate-limit windows.
+    pub fn check_account(
+        &self,
         kind: &AgentKind,
         login: &crate::ids::LoginName,
         model: Option<&str>,
-        now: jiff::Timestamp,
     ) -> AccountCheck {
-        let _ = (runtime, state, config, kind, login, model, now);
-        AccountCheck {
-            status: CachedAccountStatus::Unknown,
-            checked_at: None,
-        }
+        let key = crate::ids::LoginKey::new(kind.clone(), login.clone());
+        let (provider_status, checked_at) = self
+            .login_status
+            .get(&key)
+            .copied()
+            .unwrap_or((ProviderStatus::Unavailable, None));
+        let status = if let Some(reason) = self.unavailable_for_key(&key, model) {
+            CachedAccountStatus::Unavailable(reason)
+        } else if provider_status == ProviderStatus::LoggedIn {
+            CachedAccountStatus::Ready
+        } else {
+            CachedAccountStatus::Unknown
+        };
+        AccountCheck { status, checked_at }
     }
+}
+
+fn login_checked_at(record: &crate::agents::account::ProviderRecord) -> Option<jiff::Timestamp> {
+    let ms = record
+        .known_login()
+        .map(|known| known.at_ms)
+        .unwrap_or(record.probed_at_ms);
+    (ms > 0)
+        .then(|| i64::try_from(ms).ok())
+        .flatten()
+        .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+}
+
+fn read_accounts_cache_strict(path: &Path) -> Result<crate::agents::account::AccountsCache> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(crate::agents::account::AccountsCache::default());
+        }
+        Err(err) => {
+            return Err(anyhow::Error::new(err)
+                .context(format!("reading account cache `{}`", path.display())));
+        }
+    };
+    serde_json::from_slice(&bytes).map_err(|err| {
+        anyhow::Error::new(err).context(format!("parsing account cache `{}`", path.display()))
+    })
+}
+
+fn daily_cap_for(
+    catalog: &crate::agents::LoginCatalog,
+    login: &crate::ids::LoginKey,
+    runtime: &RuntimePaths,
+    state: &StatePaths,
+    config: &crate::config::MachineConfig,
+    now: jiff::Timestamp,
+    provider: &crate::agents::spending::ProviderSpendingCache,
+) -> Option<TierSkipReason> {
+    let (spend, cap) = DailyBudgetScope::account(catalog, login)
+        .exhausted(runtime, state, config, now, provider)?;
+    let (Some(spend_usd), Some(cap_usd)) = (
+        serde_json::Number::from_f64(spend),
+        serde_json::Number::from_f64(cap.cap_usd),
+    ) else {
+        return None;
+    };
+    Some(TierSkipReason::DailyCap {
+        spend_usd,
+        cap_usd,
+        window: (cap.window == crate::agents::BudgetWindow::Month).then_some(cap.window),
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2033,7 +2136,87 @@ impl LaunchFinalizeWarning {
     /// row-list entry (either because the row itself communicates it, such as unsupported fast,
     /// or because it names no row).
     pub fn short(&self) -> Option<String> {
-        None
+        self.short_at(jiff::Timestamp::now())
+    }
+
+    /// Like [`Self::short`], formatting relative local clock times (for example exhausted-until
+    /// timestamps in `TierMoved`) against `now`.
+    pub fn short_at(&self, now: jiff::Timestamp) -> Option<String> {
+        use crate::agents::definition::SkippedPresetField;
+
+        match self {
+            Self::SkippedField { agent, field, .. } => match field {
+                SkippedPresetField::EffortLowered { value, level } => {
+                    Some(format!("effort {value} is not on {agent}; runs at {level}"))
+                }
+                SkippedPresetField::Effort { value, .. } => Some(format!(
+                    "effort {value} is not on {agent}; runs at its default"
+                )),
+                SkippedPresetField::EffortNeedsModel(value) => Some(format!(
+                    "effort {value} needs a model on {agent}; runs at its default"
+                )),
+                SkippedPresetField::EffortNeedsModelSwitch(value) => Some(format!(
+                    "effort {value} needs --model on {agent}; keeps saved level"
+                )),
+                SkippedPresetField::Fast { .. }
+                | SkippedPresetField::FastOff { .. }
+                | SkippedPresetField::AutoCompact(_)
+                | SkippedPresetField::CodeMode => None,
+            },
+            Self::TierMoved { stamp, .. } => {
+                if !stamp.moved() {
+                    return None;
+                }
+                let tz = jiff::tz::TimeZone::system();
+                let passes = stamp
+                    .unbuildable
+                    .iter()
+                    .map(|pass| format!("{}: not buildable", pass.model))
+                    .chain(stamp.skipped.iter().map(|pass| {
+                        let reason = match &pass.reason {
+                            TierSkipReason::LoggedOut => "logged out".to_owned(),
+                            TierSkipReason::Exhausted { until: Some(until) } => format!(
+                                "out until {}",
+                                crate::theme::fmt::local_clock(*until, now, &tz)
+                            ),
+                            TierSkipReason::Exhausted { until: None } => "exhausted".to_owned(),
+                            TierSkipReason::DailyCap {
+                                spend_usd,
+                                cap_usd,
+                                window,
+                            } => {
+                                let label = if *window == Some(crate::agents::BudgetWindow::Month) {
+                                    "monthly"
+                                } else {
+                                    "daily"
+                                };
+                                format!("{label} cap ${spend_usd} of ${cap_usd}")
+                            }
+                        };
+                        format!("{}: {reason}", pass.model)
+                    }))
+                    .collect::<Vec<_>>();
+                Some(format!("tier {} skipped {}", stamp.tier, passes.join("; ")))
+            }
+            Self::PermissionModeRemapped {
+                agent,
+                requested,
+                effective,
+                ..
+            } => Some(format!(
+                "{requested} is not on {agent}; runs in {effective} mode"
+            )),
+            Self::AutoApproveRunsAsYolo { agent, .. } => {
+                Some(format!("auto-approve runs as yolo on {agent}"))
+            }
+            Self::CellNotice { .. }
+            | Self::SmartCompactSkipped { .. }
+            | Self::SmartCompactNativeWindow { .. }
+            | Self::SmartCompactSecondLineWindow { .. }
+            | Self::LaterModelWins { .. }
+            | Self::DeclaredFieldWins { .. }
+            | Self::DeclaredPromptWins { .. } => None,
+        }
     }
 }
 

@@ -10003,3 +10003,441 @@ fn tuning_sources_track_model_and_mode_layers() {
         Some(TuningSource::Target("codex-yolo".to_owned()))
     );
 }
+
+#[test]
+fn finalize_warning_short_matches_palette_wording_and_keeps_display() {
+    use crate::agents::definition::SkippedPresetField;
+    use crate::agents::{BudgetWindow, TierSkip, TierStamp, TierUnbuildable};
+    use crate::config::tiers::ModelTier;
+
+    let now = Timestamp::from_second(2_000_000_000).unwrap();
+    let until = now + jiff::SignedDuration::from_hours(2);
+    let clock = crate::theme::fmt::local_clock(until, now, &jiff::tz::TimeZone::system());
+
+    let lowered = LaunchFinalizeWarning::SkippedField {
+        profile: "coder".to_owned(),
+        agent: "antigravity",
+        field: SkippedPresetField::EffortLowered {
+            value: "max".to_owned(),
+            level: "xhigh",
+        },
+    };
+    assert_eq!(
+        lowered.short_at(now).as_deref(),
+        Some("effort max is not on antigravity; runs at xhigh")
+    );
+    assert_eq!(
+        lowered.to_string(),
+        "warning: `coder` effort max is unsupported on antigravity; launching at xhigh"
+    );
+
+    let dropped = LaunchFinalizeWarning::SkippedField {
+        profile: "coder".to_owned(),
+        agent: "droid",
+        field: SkippedPresetField::Effort {
+            value: "high".to_owned(),
+            reason: None,
+        },
+    };
+    assert_eq!(
+        dropped.short_at(now).as_deref(),
+        Some("effort high is not on droid; runs at its default")
+    );
+    assert_eq!(
+        dropped.to_string(),
+        "warning: `coder` effort high is unsupported on droid; launching without it"
+    );
+
+    let needs_model = LaunchFinalizeWarning::SkippedField {
+        profile: "coder".to_owned(),
+        agent: "opencode",
+        field: SkippedPresetField::EffortNeedsModel("high".to_owned()),
+    };
+    assert_eq!(
+        needs_model.short_at(now).as_deref(),
+        Some("effort high needs a model on opencode; runs at its default")
+    );
+
+    let needs_switch = LaunchFinalizeWarning::SkippedField {
+        profile: "coder".to_owned(),
+        agent: "opencode",
+        field: SkippedPresetField::EffortNeedsModelSwitch("high".to_owned()),
+    };
+    assert_eq!(
+        needs_switch.short_at(now).as_deref(),
+        Some("effort high needs --model on opencode; keeps saved level")
+    );
+
+    let fast_unsupported = LaunchFinalizeWarning::SkippedField {
+        profile: "coder".to_owned(),
+        agent: "antigravity",
+        field: SkippedPresetField::Fast { alternative: None },
+    };
+    assert_eq!(fast_unsupported.short_at(now), None);
+
+    let fast_off = LaunchFinalizeWarning::SkippedField {
+        profile: "coder".to_owned(),
+        agent: "amp",
+        field: SkippedPresetField::FastOff { fix: "run /fast" },
+    };
+    assert_eq!(fast_off.short_at(now), None);
+
+    let tier_unmoved = LaunchFinalizeWarning::TierMoved {
+        profile: "coder".to_owned(),
+        stamp: TierStamp {
+            tier: ModelTier::Senior,
+            model: "sonnet".to_owned(),
+            used_tier: None,
+            skipped: Vec::new(),
+            unbuildable: Vec::new(),
+        },
+    };
+    assert_eq!(tier_unmoved.short_at(now), None);
+
+    let tier_logged_out = LaunchFinalizeWarning::TierMoved {
+        profile: "coder".to_owned(),
+        stamp: TierStamp {
+            tier: ModelTier::Senior,
+            model: "astra".to_owned(),
+            used_tier: None,
+            skipped: vec![TierSkip {
+                model: "opus".to_owned(),
+                reason: TierSkipReason::LoggedOut,
+            }],
+            unbuildable: Vec::new(),
+        },
+    };
+    assert_eq!(
+        tier_logged_out.short_at(now).as_deref(),
+        Some("tier senior skipped opus: logged out")
+    );
+
+    let tier_exhausted = LaunchFinalizeWarning::TierMoved {
+        profile: "coder".to_owned(),
+        stamp: TierStamp {
+            tier: ModelTier::Senior,
+            model: "astra".to_owned(),
+            used_tier: None,
+            skipped: vec![TierSkip {
+                model: "opus".to_owned(),
+                reason: TierSkipReason::Exhausted { until: Some(until) },
+            }],
+            unbuildable: Vec::new(),
+        },
+    };
+    assert_eq!(
+        tier_exhausted.short_at(now),
+        Some(format!("tier senior skipped opus: out until {clock}"))
+    );
+
+    let tier_exhausted_no_until = LaunchFinalizeWarning::TierMoved {
+        profile: "coder".to_owned(),
+        stamp: TierStamp {
+            tier: ModelTier::Senior,
+            model: "astra".to_owned(),
+            used_tier: None,
+            skipped: vec![TierSkip {
+                model: "opus".to_owned(),
+                reason: TierSkipReason::Exhausted { until: None },
+            }],
+            unbuildable: Vec::new(),
+        },
+    };
+    assert_eq!(
+        tier_exhausted_no_until.short_at(now).as_deref(),
+        Some("tier senior skipped opus: exhausted")
+    );
+
+    let tier_daily_cap = LaunchFinalizeWarning::TierMoved {
+        profile: "coder".to_owned(),
+        stamp: TierStamp {
+            tier: ModelTier::Senior,
+            model: "astra".to_owned(),
+            used_tier: None,
+            skipped: vec![TierSkip {
+                model: "opus".to_owned(),
+                reason: TierSkipReason::DailyCap {
+                    spend_usd: serde_json::Number::from(12),
+                    cap_usd: serde_json::Number::from(10),
+                    window: None,
+                },
+            }],
+            unbuildable: Vec::new(),
+        },
+    };
+    assert_eq!(
+        tier_daily_cap.short_at(now).as_deref(),
+        Some("tier senior skipped opus: daily cap $12 of $10")
+    );
+
+    let tier_monthly_and_unbuildable = LaunchFinalizeWarning::TierMoved {
+        profile: "coder".to_owned(),
+        stamp: TierStamp {
+            tier: ModelTier::Principal,
+            model: "neon".to_owned(),
+            used_tier: None,
+            skipped: vec![TierSkip {
+                model: "astra".to_owned(),
+                reason: TierSkipReason::DailyCap {
+                    spend_usd: serde_json::Number::from(55),
+                    cap_usd: serde_json::Number::from(50),
+                    window: Some(BudgetWindow::Month),
+                },
+            }],
+            unbuildable: vec![TierUnbuildable {
+                model: "opus".to_owned(),
+                error: "cannot run".to_owned(),
+            }],
+        },
+    };
+    assert_eq!(
+        tier_monthly_and_unbuildable.short_at(now).as_deref(),
+        Some("tier principal skipped opus: not buildable; astra: monthly cap $55 of $50")
+    );
+
+    let remapped = LaunchFinalizeWarning::PermissionModeRemapped {
+        profile: "brain".to_owned(),
+        agent: "antigravity",
+        requested: PermissionMode::AutoApprove,
+        effective: PermissionMode::Auto,
+    };
+    assert_eq!(
+        remapped.short_at(now).as_deref(),
+        Some("auto-approve is not on antigravity; runs in auto mode")
+    );
+    assert!(
+        remapped
+            .to_string()
+            .contains("antigravity does not support auto-approve")
+    );
+
+    let as_yolo = LaunchFinalizeWarning::AutoApproveRunsAsYolo {
+        profile: "coder".to_owned(),
+        agent: "codex",
+    };
+    assert_eq!(
+        as_yolo.short_at(now).as_deref(),
+        Some("auto-approve runs as yolo on codex")
+    );
+
+    let non_row = [
+        LaunchFinalizeWarning::SkippedField {
+            profile: "coder".to_owned(),
+            agent: "codex",
+            field: SkippedPresetField::CodeMode,
+        },
+        LaunchFinalizeWarning::SkippedField {
+            profile: "coder".to_owned(),
+            agent: "codex",
+            field: SkippedPresetField::AutoCompact("200k".to_owned()),
+        },
+        LaunchFinalizeWarning::CellNotice {
+            profile: "coder".to_owned(),
+            kind: AgentKind::new_unchecked("codex"),
+            notice: crate::harness::spec::CellNotice::ToolsNotApplied,
+        },
+        LaunchFinalizeWarning::LaterModelWins {
+            profile: "coder".to_owned(),
+            setting: "--model a".to_owned(),
+            model: "b".to_owned(),
+        },
+        LaunchFinalizeWarning::DeclaredFieldWins {
+            profile: "coder".to_owned(),
+            setting: "--effort low".to_owned(),
+            field: "effort",
+            value: "high".to_owned(),
+        },
+        LaunchFinalizeWarning::DeclaredPromptWins {
+            profile: "coder".to_owned(),
+            setting: "--system-prompt-file a".to_owned(),
+        },
+    ];
+    for warning in non_row {
+        assert_eq!(warning.short_at(now), None, "{warning:?}");
+    }
+}
+
+#[test]
+fn launch_availability_check_account_reports_cached_status_and_strict_cache_errors() {
+    use crate::agents::account::{
+        AccountProbeError, AccountsCache, ProviderRecord, RateLimitCacheEntry, RateLimitsCache,
+        RecordedLogin,
+    };
+    use crate::agents::{AgentRateLimits, RateLimitWindow, RateLimitWindowScope};
+
+    let root = tempfile::tempdir().unwrap();
+    let id = crate::WorkspaceId::from_project_root(root.path());
+    let runtime = RuntimePaths::under(id.clone(), root.path()).unwrap();
+    let state = StatePaths::under(id, root.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+    state.ensure_dirs().unwrap();
+
+    let now = Timestamp::from_second(2_000_000_000).unwrap();
+    let now_ms = now.as_millisecond() as u64;
+    let checked_at = Timestamp::from_millisecond((now_ms - 60_000) as i64).unwrap();
+    let checked_ms = checked_at.as_millisecond() as u64;
+    let ttl_ms = crate::agents::account::ACCOUNTS_TTL.as_millis() as u64;
+
+    let claude_default = crate::ids::LoginKey::default_for(AgentKind::new_unchecked("claude"));
+    let claude_work =
+        crate::ids::LoginKey::new(AgentKind::new_unchecked("claude"), "work".parse().unwrap());
+    let hermes_default = crate::ids::LoginKey::default_for(AgentKind::new_unchecked("hermes"));
+
+    let config = MachineConfig::default();
+    let cold =
+        LaunchAvailability::read_account(&runtime, &state, &config, claude_default.clone(), now)
+            .expect("missing accounts.json reads cleanly");
+    assert_eq!(
+        cold.check_account(&claude_default.kind, &claude_default.name, Some("opus")),
+        AccountCheck {
+            status: CachedAccountStatus::Unknown,
+            checked_at: None,
+        }
+    );
+
+    std::fs::write(runtime.shared_accounts_path(), "{corrupt json").unwrap();
+    assert!(
+        LaunchAvailability::read_account(&runtime, &state, &config, claude_default.clone(), now)
+            .is_err(),
+        "corrupt accounts.json must fail read_account"
+    );
+
+    let record = |ok: bool, login: RecordedLogin, at_ms: u64| ProviderRecord {
+        probed_at_ms: now_ms,
+        ok,
+        consecutive_failures: u32::from(!ok),
+        probe_error: (!ok).then_some(AccountProbeError::SpawnFailed),
+        login: Some(login),
+        login_at_ms: Some(at_ms),
+        ..Default::default()
+    };
+
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &runtime.shared_accounts_path(),
+        &AccountsCache {
+            logins: [
+                (
+                    claude_default.clone(),
+                    record(true, RecordedLogin::LoggedIn, checked_ms),
+                ),
+                (
+                    claude_work.clone(),
+                    record(true, RecordedLogin::LoggedOut, checked_ms),
+                ),
+                (
+                    hermes_default.clone(),
+                    record(false, RecordedLogin::LoggedOut, now_ms - ttl_ms),
+                ),
+            ]
+            .into(),
+        },
+    )
+    .unwrap();
+
+    let ready =
+        LaunchAvailability::read_account(&runtime, &state, &config, claude_default.clone(), now)
+            .unwrap();
+    assert_eq!(
+        ready.check_account(&claude_default.kind, &claude_default.name, Some("opus")),
+        AccountCheck {
+            status: CachedAccountStatus::Ready,
+            checked_at: Some(checked_at),
+        }
+    );
+
+    let logged_out =
+        LaunchAvailability::read_account(&runtime, &state, &config, claude_work.clone(), now)
+            .unwrap();
+    assert_eq!(
+        logged_out.check_account(&claude_work.kind, &claude_work.name, Some("opus")),
+        AccountCheck {
+            status: CachedAccountStatus::Unavailable(TierSkipReason::LoggedOut),
+            checked_at: Some(checked_at),
+        }
+    );
+
+    let non_family =
+        LaunchAvailability::read_account(&runtime, &state, &config, hermes_default.clone(), now)
+            .unwrap();
+    assert_eq!(
+        non_family.check_account(&hermes_default.kind, &hermes_default.name, None),
+        AccountCheck {
+            status: CachedAccountStatus::Unavailable(TierSkipReason::LoggedOut),
+            checked_at: Some(Timestamp::from_millisecond((now_ms - ttl_ms) as i64).unwrap()),
+        }
+    );
+
+    let reset = now + jiff::SignedDuration::from_hours(3);
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &RateLimitsCache::shared_path(&runtime),
+        &RateLimitsCache {
+            entries: [(
+                claude_default.clone().into(),
+                RateLimitCacheEntry {
+                    limits: AgentRateLimits {
+                        windows: vec![RateLimitWindow {
+                            scope: Some(RateLimitWindowScope {
+                                id: "model:opus".into(),
+                                label: "opus".into(),
+                            }),
+                            used_percentage: Some(100),
+                            duration_mins: Some(300),
+                            resets_at: Some(reset),
+                            ..Default::default()
+                        }],
+                    },
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let exhausted =
+        LaunchAvailability::read_account(&runtime, &state, &config, claude_default.clone(), now)
+            .unwrap();
+    assert_eq!(
+        exhausted.check_account(&claude_default.kind, &claude_default.name, Some("opus")),
+        AccountCheck {
+            status: CachedAccountStatus::Unavailable(TierSkipReason::Exhausted {
+                until: Some(reset),
+            }),
+            checked_at: Some(checked_at),
+        }
+    );
+    assert_eq!(
+        exhausted.check_account(&claude_default.kind, &claude_default.name, Some("sonnet")),
+        AccountCheck {
+            status: CachedAccountStatus::Ready,
+            checked_at: Some(checked_at),
+        }
+    );
+
+    let stale_at = Timestamp::from_millisecond((now_ms - ttl_ms - 1) as i64).unwrap();
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &runtime.shared_accounts_path(),
+        &AccountsCache {
+            logins: [(
+                claude_work.clone(),
+                record(
+                    false,
+                    RecordedLogin::LoggedOut,
+                    stale_at.as_millisecond() as u64,
+                ),
+            )]
+            .into(),
+        },
+    )
+    .unwrap();
+    let stale =
+        LaunchAvailability::read_account(&runtime, &state, &config, claude_work.clone(), now)
+            .unwrap();
+    assert_eq!(
+        stale.check_account(&claude_work.kind, &claude_work.name, Some("opus")),
+        AccountCheck {
+            status: CachedAccountStatus::Unknown,
+            checked_at: Some(stale_at),
+        }
+    );
+}
