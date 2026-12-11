@@ -7138,6 +7138,19 @@ fn picker_and_field_commit_keeps_cursor_where_it_was() {
 
 #[test]
 fn pin_key_preserves_harness_variant_name_and_relaunches_it() {
+    const CASE_ENV: &str = "RIMZ_PALETTE_PIN_HARNESS_VARIANT_CASE";
+    let test_name =
+        std::any::type_name_of_val(&pin_key_preserves_harness_variant_name_and_relaunches_it)
+            .split_once("::")
+            .expect("crate prefix")
+            .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
     let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
     let mut state = picker_test_state(opener.clone(), FoldedHistory::default());
     press_text(&mut state, "brain --harness opencode-mini --model opus");
@@ -7160,17 +7173,24 @@ fn pin_key_preserves_harness_variant_name_and_relaunches_it() {
         "pin key must store harness name, not harness kind"
     );
 
-    let history = FoldedHistory {
-        pins: vec![RecentRow {
-            key: pin_key.clone(),
-            member_keys: vec![pin_key],
-            pinned: true,
-            stats: None,
-        }],
-        recents: Vec::new(),
-        config_path: "~/.rimz/config.toml".to_owned(),
-        load_notice: None,
-    };
+    state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
+    let notice = state.active_notice().expect("pin notice");
+    assert_eq!(notice.tone, NoticeTone::Muted);
+    assert!(
+        notice.text.starts_with("pinned ") && notice.text.contains("via opencode-mini"),
+        "unexpected pin notice: {:?}",
+        notice.text
+    );
+    let in_memory_pins = &state.launch_setup().expect("setup").history.pins;
+    assert_eq!(in_memory_pins.len(), 1);
+    assert_eq!(in_memory_pins[0].key.harness(), Some("opencode-mini"));
+
+    let view = rimz::launch_history::view(fixtures::fixture_now(), |name| name == "brainstormer")
+        .expect("reload history view");
+    let history = FoldedHistory::from_view(view, &fixtures::fixture_catalog());
+    assert_eq!(history.pins.len(), 1);
+    assert_eq!(history.pins[0].key.harness(), Some("opencode-mini"));
+
     let mut pinned = picker_test_state(opener, history);
     press_text(&mut pinned, "brain");
     let pinned_entries = pinned.entries();
@@ -8519,12 +8539,19 @@ fn idle_poll_ticks_skip_redraw_while_state_changes_and_events_redraw() {
         group_key: "root".to_owned(),
         checkout: Some(PathBuf::from("/workspace/main")),
     }];
-    assert!(state.refresh(same_cards.clone(), true));
+    let changed = state.refresh(same_cards.clone(), true);
+    assert!(changed);
+    driver.mark_dirty(changed);
     assert!(
-        !state.refresh(same_cards, true),
-        "unchanged room refresh must report no change"
+        driver
+            .draw_if_dirty(&mut terminal, &mut state, &theme)
+            .unwrap()
+            .0,
+        "changed room refresh must trigger redraw"
     );
-    driver.mark_dirty(false);
+    let unchanged = state.refresh(same_cards, true);
+    assert!(!unchanged, "unchanged room refresh must report no change");
+    driver.mark_dirty(unchanged);
     let (drew_unchanged_refresh, _) = driver
         .draw_if_dirty(&mut terminal, &mut state, &theme)
         .unwrap();
@@ -8565,9 +8592,13 @@ fn idle_poll_ticks_skip_redraw_while_state_changes_and_events_redraw() {
         .unwrap();
     assert!(drew_key, "key press must trigger redraw");
 
+    let enter_event = Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(
+        driver.apply_event(Some(enter_event), &mut state),
+        Some(KeyOutcome::Activate)
+    );
     let summary = state.current_launch_summary().expect("summary");
     state.begin_launch(summary);
-    driver.mark_dirty(true);
     assert!(
         driver
             .draw_if_dirty(&mut terminal, &mut state, &theme)
@@ -8575,35 +8606,70 @@ fn idle_poll_ticks_skip_redraw_while_state_changes_and_events_redraw() {
             .0
     );
     assert!(
-        !state.tick_launch(Duration::from_millis(50), 0),
+        !driver.tick_launch(&mut state, Duration::from_millis(50), 0),
         "same spinner frame before 2s elapsed must not report dirty"
     );
     assert!(
-        state.tick_launch(Duration::from_millis(120), 1),
+        !driver
+            .draw_if_dirty(&mut terminal, &mut state, &theme)
+            .unwrap()
+            .0
+    );
+    assert!(
+        driver.tick_launch(&mut state, Duration::from_millis(120), 1),
         "advancing spinner frame must report dirty"
     );
     assert!(
-        !state.tick_launch(Duration::from_millis(150), 1),
+        driver
+            .draw_if_dirty(&mut terminal, &mut state, &theme)
+            .unwrap()
+            .0
+    );
+    assert!(
+        !driver.tick_launch(&mut state, Duration::from_millis(150), 1),
         "repeated same spinner frame must not report dirty"
     );
     assert!(
-        state.tick_launch(Duration::from_secs(2), 1),
+        !driver
+            .draw_if_dirty(&mut terminal, &mut state, &theme)
+            .unwrap()
+            .0
+    );
+    assert!(
+        driver.tick_launch(&mut state, Duration::from_secs(2), 1),
         "crossing 2s elapsed threshold must report dirty"
     );
     assert!(
-        !state.tick_launch(Duration::from_millis(2500), 1),
+        driver
+            .draw_if_dirty(&mut terminal, &mut state, &theme)
+            .unwrap()
+            .0
+    );
+    assert!(
+        !driver.tick_launch(&mut state, Duration::from_millis(2500), 1),
         "sub-second tick after 2s with same spinner frame must not report dirty"
     );
     assert!(
-        state.tick_launch(Duration::from_secs(3), 1),
+        !driver
+            .draw_if_dirty(&mut terminal, &mut state, &theme)
+            .unwrap()
+            .0
+    );
+    assert!(
+        driver.tick_launch(&mut state, Duration::from_secs(3), 1),
         "incrementing displayed seconds after 2s must report dirty"
     );
+    assert!(
+        driver
+            .draw_if_dirty(&mut terminal, &mut state, &theme)
+            .unwrap()
+            .0
+    );
 
-    state.finish_launch(LaunchChildOutcome::from_exit(
-        Some(1),
-        "error: boom\n".to_owned(),
-    ));
-    driver.mark_dirty(true);
+    driver.apply_launch_outcome(
+        &mut state,
+        LaunchChildOutcome::from_exit(Some(1), "error: boom\n".to_owned()),
+    );
     assert!(
         driver
             .draw_if_dirty(&mut terminal, &mut state, &theme)
@@ -8611,6 +8677,47 @@ fn idle_poll_ticks_skip_redraw_while_state_changes_and_events_redraw() {
             .0,
         "launch outcome must trigger redraw"
     );
+
+    #[cfg(unix)]
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let last_launch = tmp.path().join("last-launch.json");
+        let retry_enter = Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(
+            driver.apply_event(Some(retry_enter), &mut state),
+            Some(KeyOutcome::Activate)
+        );
+        let retry_summary = state.current_launch_summary().expect("summary");
+        state.begin_launch(retry_summary);
+        assert!(
+            driver
+                .draw_if_dirty(&mut terminal, &mut state, &theme)
+                .unwrap()
+                .0
+        );
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "printf 'error: child boom\\n' >&2; exit 1"]);
+        let mut running = Some(RunningLaunch::spawn_command(cmd, Vec::new()).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while running.is_some() {
+            assert!(Instant::now() < deadline, "test child did not exit in time");
+            driver.poll_launch(&mut running, &last_launch, &mut state);
+            if running.is_some() {
+                let _ = driver
+                    .draw_if_dirty(&mut terminal, &mut state, &theme)
+                    .unwrap();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        assert!(
+            driver
+                .draw_if_dirty(&mut terminal, &mut state, &theme)
+                .unwrap()
+                .0,
+            "polled launch exit must trigger redraw"
+        );
+        assert!(state.launch_failure().is_some());
+    }
 }
 
 #[test]

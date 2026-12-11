@@ -443,6 +443,39 @@ impl LoopDriver {
         self.dirty |= changed;
     }
 
+    fn apply_launch_outcome(&mut self, state: &mut PaletteState, outcome: LaunchChildOutcome) {
+        state.finish_launch(outcome);
+        self.dirty = true;
+    }
+
+    fn tick_launch(&mut self, state: &mut PaletteState, elapsed: Duration, frame: usize) -> bool {
+        let changed = state.tick_launch(elapsed, frame);
+        self.mark_dirty(changed);
+        changed
+    }
+
+    fn poll_launch(
+        &mut self,
+        running_launch: &mut Option<RunningLaunch>,
+        last_launch: &Path,
+        state: &mut PaletteState,
+    ) {
+        let Some(running) = running_launch.as_mut() else {
+            return;
+        };
+        if let Some(outcome) = running.poll() {
+            let launched_args = running.args.clone();
+            *running_launch = None;
+            record_last_launch_if_succeeded(last_launch, &launched_args, &outcome);
+            self.apply_launch_outcome(state, outcome);
+        } else {
+            let elapsed = running.started.elapsed();
+            let tick_nanos = crate::cli::spinner::SPINNER_TICK.as_nanos().max(1);
+            let frame = (elapsed.as_nanos() / tick_nanos) as usize;
+            self.tick_launch(state, elapsed, frame);
+        }
+    }
+
     fn draw_if_dirty<B: Backend>(
         &mut self,
         terminal: &mut Terminal<B>,
@@ -546,22 +579,9 @@ fn run_terminal(
     // on profiles, overlapping the first snapshot read with the launch worker.
     let mut driver = LoopDriver::new(mode == Mode::New && !repeat, next_refresh);
     loop {
-        if let Some(running) = running_launch.as_mut() {
-            if let Some(outcome) = running.poll() {
-                let launched_args = running.args.clone();
-                running_launch = None;
-                record_last_launch_if_succeeded(&last_launch, &launched_args, &outcome);
-                state.finish_launch(outcome);
-                driver.mark_dirty(true);
-                if state.closed {
-                    return Ok(());
-                }
-            } else {
-                let elapsed = running.started.elapsed();
-                let tick_nanos = crate::cli::spinner::SPINNER_TICK.as_nanos().max(1);
-                let frame = (elapsed.as_nanos() / tick_nanos) as usize;
-                driver.mark_dirty(state.tick_launch(elapsed, frame));
-            }
+        driver.poll_launch(&mut running_launch, &last_launch, &mut state);
+        if state.closed {
+            return Ok(());
         }
         if state.mode() == Mode::New {
             driver.mark_dirty(launch_loader.ensure_started(
@@ -635,7 +655,7 @@ fn run_terminal(
                             drop(guard.take());
                             let outcome = run_launch_in_terminal(ctx, &action.args);
                             record_last_launch_if_succeeded(&last_launch, &action.args, &outcome);
-                            state.finish_launch(outcome);
+                            driver.apply_launch_outcome(&mut state, outcome);
                             if state.closed {
                                 return Ok(());
                             }
