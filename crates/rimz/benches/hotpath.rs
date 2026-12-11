@@ -2486,7 +2486,7 @@ fn carryover_fold_placed_clear(bencher: Bencher, warm_index: bool) {
 fn spending_walk_cold(bencher: Bencher) {
     bencher
         .with_inputs(|| spending_fixture(false))
-        .bench_local_values(|mut fixture| {
+        .bench_local_refs(|fixture| {
             let origin_overrides = HashMap::new();
             let user_inputs = Vec::new();
             let spec = rimz::agents::spending::HeadlineSpec::default();
@@ -2512,7 +2512,7 @@ fn spending_walk_cold(bencher: Bencher) {
 fn spending_walk_warm_no_change(bencher: Bencher) {
     bencher
         .with_inputs(|| spending_fixture(true))
-        .bench_local_values(|mut fixture| {
+        .bench_local_refs(|fixture| {
             let origin_overrides = HashMap::new();
             let user_inputs = Vec::new();
             let spec = rimz::agents::spending::HeadlineSpec::default();
@@ -2538,7 +2538,7 @@ fn spending_walk_warm_no_change(bencher: Bencher) {
 fn spending_walk_warm_recorded_year(bencher: Bencher) {
     bencher
         .with_inputs(spending_recorded_year_fixture)
-        .bench_local_values(|mut fixture| {
+        .bench_local_refs(|fixture| {
             let req = rimz::agents::spending::WalkRequest {
                 history: &rimz::disk::paths::SpendingHistoryPaths::under(fixture._tempdir.path()),
                 files: &fixture.files,
@@ -2561,7 +2561,7 @@ fn spending_walk_warm_recorded_year(bencher: Bencher) {
 fn spending_live_scale_cold_hydrate(bencher: Bencher) {
     bencher
         .with_inputs(|| spending_fixture_scaled(6_000, 17, false, true))
-        .bench_local_values(|mut fixture| {
+        .bench_local_refs(|fixture| {
             let origin_overrides = HashMap::new();
             let user_inputs = Vec::new();
             let spec = rimz::agents::spending::HeadlineSpec::default();
@@ -2587,7 +2587,7 @@ fn spending_live_scale_cold_hydrate(bencher: Bencher) {
 fn spending_live_scale_warm_global_refresh(bencher: Bencher) {
     bencher
         .with_inputs(|| spending_fixture_scaled(6_000, 17, true, true))
-        .bench_local_values(|mut fixture| {
+        .bench_local_refs(|fixture| {
             let origin_overrides = HashMap::new();
             let user_inputs = Vec::new();
             let spec = rimz::agents::spending::HeadlineSpec::default();
@@ -2613,7 +2613,7 @@ fn spending_live_scale_warm_global_refresh(bencher: Bencher) {
 fn spending_live_scale_cold_discovery_inclusive(bencher: Bencher) {
     bencher
         .with_inputs(|| spending_discovery_fixture(false))
-        .bench_local_values(|mut fixture| {
+        .bench_local_refs(|fixture| {
             let files = fixture.walker.discover_declared_spending_files(
                 rimz::agents::definition_by_kind("claude").expect("Claude definition"),
                 fixture.sources.clone(),
@@ -2644,7 +2644,7 @@ fn spending_live_scale_cold_discovery_inclusive(bencher: Bencher) {
 fn spending_live_scale_warm_discovery_inclusive(bencher: Bencher) {
     bencher
         .with_inputs(|| spending_discovery_fixture(true))
-        .bench_local_values(|mut fixture| {
+        .bench_local_refs(|fixture| {
             let files = fixture.walker.discover_declared_spending_files(
                 rimz::agents::definition_by_kind("claude").expect("Claude definition"),
                 fixture.sources.clone(),
@@ -2675,10 +2675,10 @@ fn spending_live_scale_warm_discovery_inclusive(bencher: Bencher) {
 fn spending_live_scale_warm_discovery_only(bencher: Bencher) {
     bencher
         .with_inputs(|| spending_discovery_fixture(true))
-        .bench_local_values(|mut fixture| {
+        .bench_local_refs(|fixture| {
             divan::black_box(fixture.walker.discover_declared_spending_files(
                 rimz::agents::definition_by_kind("claude").expect("Claude definition"),
-                fixture.sources,
+                std::mem::take(&mut fixture.sources),
                 SPENDING_NOW_SECS,
             ));
         });

@@ -532,13 +532,13 @@ The latest capture of each bench. Run one group with a name filter, such as `car
 | `hotpath::carryover_fold_rebirth_warm` 3,300 / 13,200 rows | 429.8 µs / 4.347 ms | 1.725 / 6.746 MB alloc/op | 2026-10-07 |
 | `hotpath::enrich_cached` 40 agents | 610 µs | 1.21 MB alloc/op | 2026-07-05 |
 | `hotpath::render_fixed` 40 agents | 413 µs | 1.09 MB alloc/op | 2026-07-05 |
-| `hotpath::spending_walk_cold` 20k entries | 19.59 ms | 24.43 MB alloc/op | 2026-07-15 |
-| `hotpath::spending_walk_warm_no_change` 20k entries | 7.95 ms | 10.78 MB alloc/op | 2026-07-15 |
-| `hotpath::spending_live_scale_cold_hydrate` 6k files / 102k entries | 252.3 ms | 122.6 MB alloc/op | 2026-07-16 |
-| `hotpath::spending_live_scale_cold_discovery_inclusive` 6k files / 102k entries | 173.9 ms | 101.9 MB alloc/op | 2026-07-18 |
-| `hotpath::spending_live_scale_warm_global_refresh` 6k files / 102k entries | 93.5 ms | 50.25 MB alloc/op | 2026-07-20 |
-| `hotpath::spending_live_scale_warm_discovery_only` 6k files | 19.55 ms | 770.9 KB alloc/op | 2026-07-18 |
-| `hotpath::spending_live_scale_warm_discovery_inclusive` 6k files / 102k entries | 140.2 ms | 99.59 MB alloc/op | 2026-07-18 |
+| `hotpath::spending_walk_cold` 20k entries | 45.95 ms (base 46.66 ms) | 36.34 MB alloc/op (base 36.34 MB) | 2026-12-11 |
+| `hotpath::spending_walk_warm_no_change` 20k entries | 19.95 ms (base 21.41 ms) | 20.4 MB alloc/op (base 20.4 MB) | 2026-12-11 |
+| `hotpath::spending_live_scale_cold_hydrate` 6k files / 102k entries | 422.5 ms (base 675.8 ms) | 172.4 MB alloc/op (base 172.5 MB) | 2026-12-11 |
+| `hotpath::spending_live_scale_cold_discovery_inclusive` 6k files / 102k entries | 353.5 ms (base 629.8 ms) | 152 MB alloc/op (base 152.1 MB) | 2026-12-11 |
+| `hotpath::spending_live_scale_warm_global_refresh` 6k files / 102k entries | 212.7 ms (base 483.1 ms) | 92.89 MB alloc/op (base 93 MB) | 2026-12-11 |
+| `hotpath::spending_live_scale_warm_discovery_only` 6k files | 618.2 µs (base 274.9 ms) | 978.8 KB alloc/op (base 1.089 MB) | 2026-12-11 |
+| `hotpath::spending_live_scale_warm_discovery_inclusive` 6k files / 102k entries | 299.3 ms (base 551 ms) | 149.3 MB alloc/op (base 149.4 MB) | 2026-12-11 |
 | `hotpath::spending_live_scale_additional_workspace_scope` 6k files / 102k entries, all in scope | 49.72 ms | 33.94 MB alloc/op | 2026-10-29 |
 | `hotpath::spending_live_scale_additional_workspace_partial_scope` 6k files / 102k entries, one-third in scope | 14.09 ms | 15.47 MB alloc/op | 2026-10-29 |
 | `hotpath::workflow_replay` 1,000 / 10,000 log lines | 2.651 / 24.70 ms | 10.28 / 98.58 MB alloc/op | 2026-11-27 |
@@ -548,6 +548,8 @@ The latest capture of each bench. Run one group with a name filter, such as `car
 The 2026-10-29 scope rows quote the second head run of a base/head/head/base check (three samples per bench), on Linux x86-64 with Rust 1.97.1 under ambient build load. Both benches use `bench_local_refs`; the medians exclude fixture teardown, including the 6,000-file tempdir removal and walker cache/memo cleanup. Base is trunk `ea7bdc3c44f`; head adds `fix(spending): count native sessions instead of project folders`, including the contested-session memo that limits repeat baseline dedup to sessions holding shared rows.
 
 All-in-scope medians in base/head/head/base order were 50.83 / 43.27 / 49.72 / 65.22 ms; one-third-in-scope medians were 15.51 / 14.85 / 14.09 / 16.05 ms. Allocation counts were identical across both builds and both runs: 111,318 all-in-scope and 37,134 one-third-in-scope. Byte requests were 33.75 / 15.28 MB on base and 33.94 / 15.47 MB on head. These loaded timing medians are not an isolated speedup measurement.
+
+The 2026-12-11 rows quote a base figure beside each head figure. Base is trunk `2d140bc1ad`; head is the two commits `perf(bench): pin env and drop sleep in idle_cycle_hidden_fanout` and `perf(bench): exclude fixture teardown from spending benches` on it. Each row quotes the second head and second base run of a base/head/head/base check from copied binaries, on `xlab-term` (on that date an AMD EPYC 7502P with 58 online CPUs), with Rust 1.97.1 at one-minute load averages of 6 to 17. The base spending benches take each fixture by value and time its teardown; the head benches take it by reference, so their medians exclude the tempdir removal and walker cleanup and keep the result's drop. `spending_walk_cold` read 46.17 / 45.15 / 45.95 / 46.66 ms in base/head/head/base order, so its base and head medians overlap. The two scope benches ran in the same filter with identical allocation counts on all four runs. These timing medians are not an isolated speedup measurement. The `fleet::idle_cycle_hidden_fanout` runs were host processes, and each build repeated its requests and bytes exactly on its second run. This four-run capture is not the six-runs-per-build comparison described above, so its medians carry the same caveat as the spending ones. The base bench reads the operator's home and environment where the head bench reads its pinned one, so the pair shows what the pin excludes on this host and is not a like-for-like code comparison.
 
 The 2026-10-14 capture ran at a load average near 45, where two back-to-back runs of the same build read 6.4 ms and 12.2 ms for one arm, so this table quotes no median from it. The `kimi`, `grok`, and `droid` changed-session refresh benches have no recorded capture.
 
