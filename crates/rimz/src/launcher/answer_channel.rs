@@ -16,7 +16,7 @@ use super::{Interaction, Notice};
 pub const LAUNCH_ANSWERS_ENV: &str = crate::child_process::LAUNCH_ANSWERS_ENV;
 
 #[cfg(unix)]
-const MAX_LINE_BYTES: usize = 256 * 1024;
+const MAX_LINE_BYTES: usize = 2 * 1024 * 1024;
 #[cfg(unix)]
 const SEND_POLL_TIMEOUT_MS: u16 = 5_000;
 
@@ -154,24 +154,33 @@ impl AnswerHost {
             if self.closed {
                 return RecvStatus::Closed;
             }
-            let mut chunk = [0u8; 1024];
+            let mut chunk = [0u8; 8192];
             loop {
                 match self.stream.read(&mut chunk) {
                     Ok(0) => {
-                        self.closed = true;
+                        self.close();
                         break;
                     }
                     Ok(n) => {
+                        let prev_len = self.buf.len();
                         self.buf.extend_from_slice(&chunk[..n]);
-                        if self.buf.len() >= MAX_LINE_BYTES {
-                            self.closed = true;
+                        if let Some(rel) = chunk[..n].iter().position(|&byte| byte == b'\n') {
+                            if prev_len + rel > MAX_LINE_BYTES {
+                                self.buf.clear();
+                                self.close();
+                            }
+                            break;
+                        }
+                        if self.buf.len() > MAX_LINE_BYTES {
+                            self.buf.clear();
+                            self.close();
                             break;
                         }
                     }
                     Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
                     Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
                     Err(_) => {
-                        self.closed = true;
+                        self.close();
                         break;
                     }
                 }
@@ -192,8 +201,19 @@ impl AnswerHost {
     }
 
     #[cfg(unix)]
+    fn close(&mut self) {
+        self.closed = true;
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+
+    #[cfg(unix)]
     fn take_buffered_message(&mut self) -> Option<RecvStatus> {
         let newline = self.buf.iter().position(|&byte| byte == b'\n')?;
+        if newline > MAX_LINE_BYTES {
+            self.buf.clear();
+            self.close();
+            return Some(RecvStatus::Closed);
+        }
         let mut line: Vec<u8> = self.buf.drain(..=newline).collect();
         if line.last() == Some(&b'\n') {
             line.pop();
@@ -204,7 +224,7 @@ impl AnswerHost {
         match serde_json::from_slice::<ChildMessage>(&line) {
             Ok(message) => Some(RecvStatus::Message(message)),
             Err(_) => {
-                self.closed = true;
+                self.close();
                 Some(RecvStatus::Closed)
             }
         }
@@ -360,14 +380,13 @@ impl<N: Interaction> Interaction for ChannelInteraction<N> {
         if cwd_root == workspace.project_root {
             return Ok(true);
         }
+        let (details, prompt_question) =
+            super::checkout::cross_repo_prompt(&workspace.project_root, cwd_root);
         let room_root = workspace.project_root.display().to_string();
         let git_root = cwd_root.display().to_string();
         let question = LaunchAsk::CrossRepo {
             text: format!(
-                "The room root ({room_root}) and current Git root ({git_root}) differ. \
-                 The worktree will be created under the current Git root's configured worktree directory; \
-                 this room will not list, remove, or garbage-collect it. \
-                 Create the worktree at the current Git root and manage its cleanup from there?"
+                "The room root and current Git root differ.\n{details}\n{prompt_question}"
             ),
             room_root,
             git_root,
@@ -381,11 +400,10 @@ impl<N: Interaction> Interaction for ChannelInteraction<N> {
     }
 
     fn unmanaged_checkout(&mut self, name: &str, cwd: &Path) -> anyhow::Result<bool> {
-        let normalized = crate::utils::path::normalize_path_lexical(cwd);
         let question = LaunchAsk::UnmanagedCheckout {
-            text: super::checkout::unmanaged_checkout_prompt(name, &normalized),
+            text: super::checkout::unmanaged_checkout_prompt(name, cwd),
             name: name.to_owned(),
-            path: normalized.display().to_string(),
+            path: cwd.display().to_string(),
         };
         Ok(self.channel.ask(&question))
     }
@@ -415,17 +433,7 @@ fn is_connected_unix_stream(fd: &OwnedFd) -> bool {
     if addr.address_family() != rustix::net::AddressFamily::UNIX {
         return false;
     }
-    #[cfg(not(target_vendor = "apple"))]
-    {
-        !rustix::net::sockopt::socket_acceptconn(fd).unwrap_or(false)
-    }
-    #[cfg(target_vendor = "apple")]
-    {
-        rustix::net::getpeername(fd).is_ok()
-            || rustix::net::SocketAddrUnix::try_from(addr)
-                .ok()
-                .is_none_or(|unix| unix.path_bytes().is_none())
-    }
+    rustix::net::getpeername(fd).is_ok()
 }
 
 #[cfg(unix)]
@@ -717,10 +725,15 @@ mod tests {
                 room_root,
                 git_root,
             })) => {
+                let (expected_details, expected_question) =
+                    crate::launcher::checkout::cross_repo_prompt(
+                        Path::new("/repos/room"),
+                        Path::new("/repos/other"),
+                    );
                 assert_eq!(room_root, "/repos/room");
                 assert_eq!(git_root, "/repos/other");
-                assert!(text.contains("/repos/room"), "{text}");
-                assert!(text.contains("/repos/other"), "{text}");
+                assert!(text.contains(&expected_details), "{text}");
+                assert!(text.ends_with(expected_question), "{text}");
                 assert!(!text.contains("--root"), "{text}");
             }
             other => panic!("expected CrossRepo ask, got {other:?}"),
@@ -753,20 +766,17 @@ mod tests {
         assert_eq!(host.try_recv(), RecvStatus::Pending);
 
         let worker = std::thread::spawn(move || {
-            let yes = interaction
-                .unmanaged_checkout("review", Path::new("/tmp/review"))
-                .unwrap();
-            let no = interaction
-                .unmanaged_checkout("review", Path::new("/tmp/review"))
-                .unwrap();
+            let raw_path = Path::new("/tmp/a/../review");
+            let yes = interaction.unmanaged_checkout("review", raw_path).unwrap();
+            let no = interaction.unmanaged_checkout("review", raw_path).unwrap();
             (yes, no, interaction.notices.0)
         });
         assert_eq!(
             wait_recv(&mut host),
             RecvStatus::Message(ChildMessage::Ask(LaunchAsk::UnmanagedCheckout {
-                text: "Worktree `review` at /tmp/review is not RimZ-managed. Enter it without adopting it or enabling automatic cleanup?".to_owned(),
+                text: "Worktree `review` at /tmp/a/../review is not RimZ-managed. Enter it without adopting it or enabling automatic cleanup?".to_owned(),
                 name: "review".to_owned(),
-                path: "/tmp/review".to_owned(),
+                path: "/tmp/a/../review".to_owned(),
             }))
         );
         host.send_answer(true).unwrap();
@@ -849,6 +859,26 @@ mod tests {
         assert!(rustix::io::fcntl_getfd(&dgram_a).is_ok());
         drop((dgram_a, dgram_b));
 
+        let unconnected = rustix::net::socket(
+            rustix::net::AddressFamily::UNIX,
+            rustix::net::SocketType::STREAM,
+            None,
+        )
+        .unwrap();
+        assert!(
+            AnswerChannel::adopt_from_raw(Some(&unconnected.as_raw_fd().to_string())).is_none()
+        );
+        assert!(rustix::io::fcntl_getfd(&unconnected).is_ok());
+        drop(unconnected);
+
+        let (temp_a, temp_b) = UnixStream::pair().unwrap();
+        let closed_low = temp_a.as_raw_fd();
+        drop((temp_a, temp_b));
+        assert!(
+            AnswerChannel::adopt_from_raw(Some(&closed_low.to_string())).is_none(),
+            "closed low fd {closed_low} must not alias helper pair"
+        );
+
         let (mut peer, child) = UnixStream::pair().unwrap();
         peer.set_nonblocking(true).unwrap();
         rustix::io::fcntl_setfd(&child, rustix::io::FdFlags::empty()).unwrap();
@@ -878,5 +908,98 @@ mod tests {
             name: "review".to_owned(),
             path: "/tmp/review".to_owned(),
         }));
+    }
+
+    #[test]
+    fn large_work_in_progress_refusal_over_old_cap_round_trips() {
+        let prompt = "p\"\\\n".repeat(32 * 1024);
+        assert_eq!(prompt.len(), 128 * 1024);
+        let refusal = LaunchRefusal::WorkInProgress {
+            name: "demo".to_owned(),
+            facts: vec![
+                "worktree `demo`: created 1m ago".to_owned(),
+                "last agent activity: 1m ago".to_owned(),
+                "2 uncommitted files; branch `demo`".to_owned(),
+            ],
+            existing: vec![
+                "rimz".to_owned(),
+                "teams".to_owned(),
+                "solo#demo".to_owned(),
+                "--existing".to_owned(),
+                prompt.clone(),
+            ],
+            resume: Some(vec![
+                "rimz".to_owned(),
+                "teams".to_owned(),
+                "resume".to_owned(),
+                "solo#demo".to_owned(),
+                prompt,
+            ]),
+        };
+        let encoded_len = serde_json::to_vec(&refusal).unwrap().len();
+        assert!(
+            encoded_len > 256 * 1024,
+            "refusal payload must exceed old 256 KiB cap, got {encoded_len}"
+        );
+
+        let (mut host, mut channel) = pair().unwrap();
+        let expected = refusal.clone();
+        let writer = std::thread::spawn(move || {
+            channel.send_refusal(&refusal).unwrap();
+        });
+        let received = wait_recv(&mut host);
+        writer.join().unwrap();
+        assert_eq!(
+            received,
+            RecvStatus::Message(ChildMessage::Refused(expected))
+        );
+    }
+
+    #[test]
+    fn host_shuts_down_stream_when_closing_oversized_line_so_writer_unblocks() {
+        let (mut host, mut channel) = pair().unwrap();
+        let ask = LaunchAsk::UnmanagedCheckout {
+            text: "enter?".to_owned(),
+            name: "review".to_owned(),
+            path: "/tmp/review".to_owned(),
+        };
+        let mut payload = serde_json::to_vec(&ask).unwrap();
+        payload.push(b'\n');
+        payload.resize(payload.len() + 4 * 1024 * 1024, b'x');
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            let res = write_all_blocking(&mut channel.stream, &payload);
+            let _ = done_tx.send(res);
+        });
+
+        assert_eq!(
+            wait_recv(&mut host),
+            RecvStatus::Message(ChildMessage::Ask(ask))
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let status = loop {
+            match host.try_recv() {
+                RecvStatus::Pending if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                status => break status,
+            }
+        };
+        assert_eq!(status, RecvStatus::Closed);
+
+        let write_result = done_rx.recv_timeout(std::time::Duration::from_secs(2));
+        if write_result.is_err() {
+            drop(host);
+            let _ = writer.join();
+            panic!("child writer remained blocked after host closed oversized line");
+        }
+        let err = write_result.unwrap();
+        assert!(
+            err.is_err(),
+            "expected write error after host close, got Ok"
+        );
+        writer.join().unwrap();
+        drop(host);
     }
 }

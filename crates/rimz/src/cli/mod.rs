@@ -1427,23 +1427,19 @@ fn confirm_cross_repo_worktree_with(
         return Ok(true);
     }
 
+    let (details, question) =
+        rimz::launcher::checkout::cross_repo_prompt(&workspace.project_root, cwd_root);
     write_stderr(&format!(
         "rimz: {} the room root and current Git root differ",
         render::paint(render::palette::warn().bold(), "warning:")
     ))?;
-    write_stderr(&format!(
-        "  room root: {}\n  current git root: {}\n  \
-         the worktree will be created under the current Git root's configured worktree directory\n  \
-         this room will not list, remove, or garbage-collect that cross-repo worktree",
-        workspace.project_root.display(),
-        cwd_root.display(),
-    ))?;
+    write_stderr(&details)?;
 
     if !is_terminal {
         use rimz::launcher::Interaction;
         return rimz::launcher::Unattended.cross_repo(workspace);
     }
-    if !confirm("Create the worktree at the current Git root and manage its cleanup from there?")? {
+    if !confirm(question)? {
         write_stderr("Launch aborted; nothing changed.")?;
         return Ok(false);
     }

@@ -155,7 +155,14 @@ fn assert_child_still_blocked(child: &mut Child) {
 fn answer_channel_unmanaged_checkout_end_to_end_as_palette_spawns() {
     let env = team_worktree_launch_env();
     let worktree = add_unmanaged_worktree(&env, "review");
-    let expected_path = canonical(&worktree).display().to_string();
+    let expected_path = rimz::worktree::worktree_path(
+        &canonical(&env.project_root),
+        &rimz::config::WorktreeConfig::default(),
+        "review",
+    )
+    .expect("expected worktree path")
+    .display()
+    .to_string();
     let shim = crate::common::zellij_trace_shim();
     let declined_code = i32::from(LaunchOutcome::DECLINED_EXIT_CODE);
 

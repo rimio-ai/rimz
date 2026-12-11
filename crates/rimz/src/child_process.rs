@@ -41,6 +41,7 @@ pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
             cmd.env(crate::config::Isolation::HOST_MNT_NS_ENV, ns);
         }
     }
+    cmd.env_remove(LAUNCH_ANSWERS_ENV);
     cmd
 }
 
@@ -199,7 +200,19 @@ fn adopt_inherited_fd_matching(
     #[cfg(not(target_os = "linux"))]
     let flags = RecvFlags::empty();
 
+    if inherited < 0
+        || matches!(
+            nix::sys::socket::getsockname::<nix::sys::socket::SockaddrStorage>(inherited),
+            Err(nix::errno::Errno::EBADF)
+        )
+    {
+        return Err(nix::errno::Errno::EBADF.into());
+    }
+
     let (sender, receiver) = make_pair()?;
+    if inherited == sender.as_raw_fd() || inherited == receiver.as_raw_fd() {
+        return Err(nix::errno::Errno::EBADF.into());
+    }
     sendmsg::<()>(
         sender.as_raw_fd(),
         &[io::IoSlice::new(&[0])],
@@ -1226,5 +1239,61 @@ mod command_tests {
             observed_cwd,
             std::env::current_dir().unwrap().canonicalize().unwrap()
         );
+    }
+
+    #[test]
+    fn command_strips_launch_answers_env_and_attach_still_wins() {
+        const REEXEC_ENV: &str = "RIMZ_TEST_CMD_STRIP_ANSWERS_CHILD";
+        const TEST_NAME: &str =
+            "child_process::command_tests::command_strips_launch_answers_env_and_attach_still_wins";
+
+        if std::env::var_os(REEXEC_ENV).is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST_NAME, "--nocapture"])
+                .env(REEXEC_ENV, "1")
+                .env(LAUNCH_ANSWERS_ENV, "42")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "reexec failed ({:?}):\nstdout:\n{}\nstderr:\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let outside = command("/bin/sh")
+            .args(["-c", "printf '%s' \"${RIMZ_LAUNCH_ANSWERS-}\""])
+            .output()
+            .unwrap();
+        assert!(outside.status.success());
+        assert_eq!(String::from_utf8(outside.stdout).unwrap(), "");
+
+        let frame_env = BTreeMap::from([
+            ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+            (LAUNCH_ANSWERS_ENV.to_owned(), "99".to_owned()),
+        ]);
+        let inside = crate::utils::env::with_frame(frame_env, PathBuf::from("/"), || {
+            command("/bin/sh")
+                .args(["-c", "printf '%s' \"${RIMZ_LAUNCH_ANSWERS-}\""])
+                .output()
+        })
+        .unwrap();
+        assert!(inside.status.success());
+        assert_eq!(String::from_utf8(inside.stdout).unwrap(), "");
+
+        let mut attached = command("/bin/sh");
+        attached.args(["-c", "printf '%s' \"${RIMZ_LAUNCH_ANSWERS-}\""]);
+        let pending = crate::launcher::answer_channel::AnswerHost::attach(&mut attached).unwrap();
+        let output = attached.output().unwrap();
+        let _host = pending.after_spawn();
+        assert!(output.status.success());
+        let observed = String::from_utf8(output.stdout).unwrap();
+        let parsed: i32 = observed
+            .parse()
+            .unwrap_or_else(|err| panic!("expected attached fd number, got {observed:?}: {err}"));
+        assert!(parsed > 2, "{parsed}");
     }
 }

@@ -12,6 +12,20 @@ pub fn unmanaged_checkout_prompt(name: &str, path: &Path) -> String {
     )
 }
 
+pub fn cross_repo_prompt(room_root: &Path, git_root: &Path) -> (String, &'static str) {
+    let details = format!(
+        "  room root: {}\n  current git root: {}\n  \
+         the worktree will be created under the current Git root's configured worktree directory\n  \
+         this room will not list, remove, or garbage-collect that cross-repo worktree",
+        room_root.display(),
+        git_root.display(),
+    );
+    (
+        details,
+        "Create the worktree at the current Git root and manage its cleanup from there?",
+    )
+}
+
 pub fn resolve_launch_checkout(
     workspace: &crate::ResolvedWorkspace,
     config: &crate::config::MachineConfig,
