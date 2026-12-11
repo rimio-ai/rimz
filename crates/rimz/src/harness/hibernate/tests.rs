@@ -1068,20 +1068,22 @@ fn producer_requires_unfocused_due_pane_and_paces_without_recording() {
         worktree_branch: None,
     });
     let spawned = |snapshot: &crate::store::snapshot::SidebarSnapshot| {
-        let mut requests = Vec::new();
+        let mut batches = Vec::new();
         hibernate_idle_agents_with(
             snapshot,
             paths,
             runtime,
             &config,
             &SeatPolicy::default(),
-            |request| {
-                requests.push(request.clone());
+            Some("build-1"),
+            |path| {
+                batches.push(HibernateBatchRequest::take_file(path).unwrap());
+                assert!(!path.exists(), "take_file must unlink the request file");
                 true
             },
             |_| {},
         );
-        requests
+        batches
     };
     assert!(
         spawned(&snapshot).is_empty(),
@@ -1110,31 +1112,18 @@ fn producer_requires_unfocused_due_pane_and_paces_without_recording() {
     )
     .unwrap();
     assert!(spawned(&snapshot).is_empty());
-    assert!(!verdict_record_path(runtime, &agent.kind, &agent.agent_id).exists());
+    assert!(!verdicts_path(runtime).exists());
     snapshot.now = jiff::Timestamp::from_second(1_184).unwrap();
     assert!(spawned(&snapshot).is_empty());
-    assert!(!verdict_record_path(runtime, &agent.kind, &agent.agent_id).exists());
+    assert!(!verdicts_path(runtime).exists());
     snapshot.now = jiff::Timestamp::from_second(1_185).unwrap();
-    assert_eq!(spawned(&snapshot).len(), 1);
-    crate::disk::atomic::write_temp_then_rename_cache(
-        &wake_stamp_path(runtime, Some(&pane)),
-        &serde_json::json!({"focus": "1970-01-01T00:19:50Z"}),
-    )
-    .unwrap();
-    snapshot.now = jiff::Timestamp::from_second(1_199).unwrap();
-    assert!(spawned(&snapshot).is_empty());
-    assert_eq!(
-        read_verdict_record(&verdict_record_path(runtime, &agent.kind, &agent.agent_id))
-            .fired_at
-            .unwrap()
-            .as_second(),
-        1_185
-    );
-    snapshot.now = jiff::Timestamp::from_second(1_200).unwrap();
-    assert_eq!(
-        spawned(&snapshot).len(),
-        1,
-        "a fire before a focus wake must not extend its grace"
+    let batches = spawned(&snapshot);
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].requests.len(), 1);
+    assert_eq!(batches[0].requests[0].stage, BatchStage::Freeze);
+    assert!(
+        !verdicts_path(runtime).exists(),
+        "producer must write no verdict file"
     );
     snapshot.now = jiff::Timestamp::from_second(1_230).unwrap();
     snapshot.focused_pane = Some(pane.clone());
@@ -1145,15 +1134,35 @@ fn producer_requires_unfocused_due_pane_and_paces_without_recording() {
         "leaving starts the focus grace"
     );
     snapshot.now = jiff::Timestamp::from_second(1_240).unwrap();
-    let requests = spawned(&snapshot);
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].pane_id, pane);
-    assert_eq!(requests[0].root_pid, 42);
-    assert_eq!(requests[0].idle_secs, 240);
-    assert!(spawned(&snapshot).is_empty());
-    snapshot.now = jiff::Timestamp::from_second(1_270).unwrap();
-    assert_eq!(spawned(&snapshot).len(), 1);
+    let batches = spawned(&snapshot);
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].requests.len(), 1);
+    assert_eq!(batches[0].requests[0].pane_id, pane);
+    assert_eq!(batches[0].requests[0].root_pid, 42);
+    assert_eq!(batches[0].requests[0].stage, BatchStage::Freeze);
+    let mut failed_path = None;
+    hibernate_idle_agents_with(
+        &snapshot,
+        paths,
+        runtime,
+        &config,
+        &SeatPolicy::default(),
+        Some("build-1"),
+        |request_path| {
+            failed_path = Some(request_path.to_path_buf());
+            false
+        },
+        |_| {},
+    );
+    assert!(
+        !failed_path.expect("spawn attempted").exists(),
+        "spawn failure must unlink the request file"
+    );
     assert!(crate::store::hibernate::read(paths).is_empty());
+    assert!(
+        !verdicts_path(runtime).exists(),
+        "producer must never write a verdict file"
+    );
     crate::store::hibernate::record(
         paths,
         crate::store::hibernate::Entry {
@@ -1175,17 +1184,19 @@ fn producer_requires_unfocused_due_pane_and_paces_without_recording() {
     )
     .unwrap();
     std::sync::Arc::make_mut(&mut snapshot.agents)[0].status = crate::agents::AgentStatus::Sleeping;
-    snapshot.now = jiff::Timestamp::from_second(3069).unwrap();
+    snapshot.now = jiff::Timestamp::from_second(3039).unwrap();
     assert!(spawned(&snapshot).is_empty());
-    snapshot.now = jiff::Timestamp::from_second(3070).unwrap();
+    snapshot.now = jiff::Timestamp::from_second(3040).unwrap();
+    let batches = spawned(&snapshot);
     assert_eq!(
-        spawned(&snapshot).len(),
+        batches.len(),
         1,
         "recorded agents deepen even with a sleeping status"
     );
+    assert_eq!(batches[0].requests[0].stage, BatchStage::Deepen);
     assert!(
-        spawned(&snapshot).is_empty(),
-        "deepening shares spawn pacing"
+        !verdicts_path(runtime).exists(),
+        "producer deepening pass must write no verdict file"
     );
 }
 
@@ -1259,6 +1270,7 @@ fn producer_repairs_lost_focus_events_and_focus_during_freeze() {
                 store.runtime_paths(),
                 &config,
                 &SeatPolicy::default(),
+                Some("build-1"),
                 |_| panic!("focused pane must not freeze"),
                 |pane| wakes.push(pane.clone()),
             );
@@ -1298,6 +1310,7 @@ fn producer_repairs_lost_focus_events_and_focus_during_freeze() {
             store.runtime_paths(),
             &config,
             &SeatPolicy::default(),
+            Some("build-1"),
             |_| panic!("disabled hibernation must not freeze"),
             |pane| wakes.push(pane.clone()),
         );
@@ -1314,6 +1327,7 @@ fn producer_repairs_lost_focus_events_and_focus_during_freeze() {
             store.runtime_paths(),
             &config,
             &SeatPolicy::default(),
+            Some("build-1"),
             |_| panic!("disabled"),
             |_| panic!("unfocused pane needs no wake"),
         );
@@ -1341,6 +1355,7 @@ fn producer_trails_departures_only_on_focus_changes_even_when_disabled() {
                 store.runtime_paths(),
                 &config,
                 &SeatPolicy::default(),
+                Some("build-1"),
                 |_| panic!("disabled"),
                 |_| {},
             );
@@ -2395,7 +2410,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
             false,
             &policy,
             &linux_swap,
-            runtime,
+            &RuntimeReads::new(runtime),
             &identity,
             t(1_799)
         ),
@@ -2410,7 +2425,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
             false,
             &policy,
             &linux_swap,
-            runtime,
+            &RuntimeReads::new(runtime),
             &identity,
             t(1_800)
         ),
@@ -2425,7 +2440,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
             false,
             &policy,
             &linux_swap,
-            runtime,
+            &RuntimeReads::new(runtime),
             &identity,
             t(3_600),
         ),
@@ -2440,7 +2455,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
             false,
             &policy,
             &linux_swap,
-            runtime,
+            &RuntimeReads::new(runtime),
             &identity,
             t(21_599),
         ),
@@ -2455,7 +2470,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
             false,
             &policy,
             &linux_swap,
-            runtime,
+            &RuntimeReads::new(runtime),
             &identity,
             t(21_600),
         ),
@@ -2470,7 +2485,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
             false,
             &policy,
             &linux_swap,
-            runtime,
+            &RuntimeReads::new(runtime),
             &identity,
             t(21_600)
         ),
@@ -2489,7 +2504,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
             false,
             &unload_first_policy,
             &linux_swap,
-            runtime,
+            &RuntimeReads::new(runtime),
             &identity,
             t(600),
         ),
@@ -2514,7 +2529,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
             false,
             &off_policy,
             &swap_only,
-            runtime,
+            &RuntimeReads::new(runtime),
             &identity,
             t(21_600)
         ),
@@ -2529,7 +2544,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
             false,
             &off_policy,
             &swap_only,
-            runtime,
+            &RuntimeReads::new(runtime),
             &identity,
             t(21_600),
         ),
@@ -2552,7 +2567,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
                 false,
                 &policy,
                 &unload_only,
-                runtime,
+                &RuntimeReads::new(runtime),
                 &identity,
                 t(1_800)
             ),
@@ -2568,7 +2583,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
                 false,
                 &policy,
                 &unload_only,
-                runtime,
+                &RuntimeReads::new(runtime),
                 &identity,
                 t(21_599)
             ),
@@ -2584,7 +2599,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
                 false,
                 &policy,
                 &unload_only,
-                runtime,
+                &RuntimeReads::new(runtime),
                 &identity,
                 t(21_600)
             ),
@@ -2605,7 +2620,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
             false,
             &policy,
             &linux_swap,
-            runtime,
+            &RuntimeReads::new(runtime),
             &identity,
             t(25_000),
         ),
@@ -2628,7 +2643,7 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
             false,
             &policy,
             &linux_swap,
-            runtime,
+            &RuntimeReads::new(runtime),
             &identity,
             jiff::Timestamp::now(),
         ),
@@ -2669,28 +2684,35 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
         worktree_branch: None,
     });
     let spawned = |snap: &crate::store::snapshot::SidebarSnapshot, cfg: &MachineConfig| {
-        let mut requests = Vec::new();
+        let mut batches = Vec::new();
         hibernate_idle_agents_with(
             snap,
             paths,
             runtime,
             cfg,
             &SeatPolicy::default(),
-            |request| {
-                requests.push(request.clone());
+            Some("build-1"),
+            |path| {
+                batches.push(HibernateBatchRequest::take_file(path).unwrap());
                 true
             },
             |_| {},
         );
-        requests
+        batches
     };
     let mut disabled = config.clone();
     disabled.agents.hibernate.enabled = Some(false);
     assert!(spawned(&snapshot, &disabled).is_empty());
-    assert_eq!(spawned(&snapshot, &config).len(), 1);
+    let batches = spawned(&snapshot, &config);
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].requests[0].stage, BatchStage::Unload);
+    let _batch_lock =
+        crate::disk::lock::WorkspaceLock::try_acquire(&paths.lock_path(BATCH_LOCK_NAME))
+            .unwrap()
+            .expect("batch lock free");
     assert!(
         spawned(&snapshot, &config).is_empty(),
-        "automatic unload shares spawn pacing"
+        "automatic unload skips spawning while a batch helper holds the lock"
     );
 }
 
@@ -2770,79 +2792,69 @@ fn automatic_unload_via_run_request_enforces_unload_after_and_appends_assist() {
     };
 
     let request = HibernateHelperRequest {
-        workspace_id: id.clone(),
         kind: AgentKind::new_unchecked("claude"),
         agent_id: "native-auto-unload".into(),
         pane_id: pane.clone(),
-        label: "@coder".into(),
         root_pid: std::process::id(),
-        idle_secs: 7 * 3600,
+        stage: BatchStage::Unload,
     };
+    let batch = single_batch(id.clone(), crate::build_id::current(), request.clone());
 
     let mut config = MachineConfig::default();
     config.agents.hibernate.after = "1m".into();
     config.agents.hibernate.deep_after = "2m".into();
     config.agents.hibernate.unload_after = "6h".into();
 
-    // Too recent for unload_after (even though past `after`): does not unload or append assist.
     let recent_agent = make_agent(rested_recent);
     let recent_snap = make_snapshot(&recent_agent);
     let mut assists = Vec::new();
-    execute::run_request_with(
+    execute::run_batch_with(
         &store,
         Some(&project),
-        &recent_snap,
-        &request,
+        &batch,
         &config,
-        None,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
         || Ok(recent_snap.clone()),
         |record| assists.push(record),
+        ScopeView::probe,
+        crate::proc::cgroup::reclaim,
     )
     .unwrap();
     assert!(assists.is_empty());
     assert!(crate::store::hibernate::read(&paths).is_empty());
     assert!(matches!(
-        read_verdict_record(&verdict_record_path(
-            &runtime,
-            &request.kind,
-            &request.agent_id
-        ))
-        .unload,
+        read_verdicts(&runtime)
+            .get(&request.kind, &request.agent_id)
+            .and_then(|record| record.unload.as_ref()),
         Some(StageVerdict {
             class: VerdictClass::Transient { .. },
             ..
         })
     ));
-    let _ = std::fs::remove_file(verdict_record_path(
-        &runtime,
-        &request.kind,
-        &request.agent_id,
-    ));
+    let _ = std::fs::remove_file(verdicts_path(&runtime));
 
     let mut off_cfg = config.clone();
     off_cfg.agents.hibernate.unload_after = "off".into();
     let due_agent = make_agent(rested_long);
     let due_snap = make_snapshot(&due_agent);
-    execute::run_request_with(
+    execute::run_batch_with(
         &store,
         Some(&project),
-        &due_snap,
-        &request,
+        &batch,
         &off_cfg,
-        None,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
         || Ok(due_snap.clone()),
         |record| assists.push(record),
+        ScopeView::probe,
+        crate::proc::cgroup::reclaim,
     )
     .unwrap();
     assert!(assists.is_empty());
     assert!(crate::store::hibernate::read(&paths).is_empty());
-    let _ = std::fs::remove_file(verdict_record_path(
-        &runtime,
-        &request.kind,
-        &request.agent_id,
-    ));
+    let _ = std::fs::remove_file(verdicts_path(&runtime));
 
-    // Seed a prior swap entry with 4096 bytes reclaimed so we verify delta reporting on transition.
     crate::store::hibernate::record(
         &paths,
         Entry {
@@ -2881,15 +2893,17 @@ fn automatic_unload_via_run_request_enforces_unload_after_and_appends_assist() {
         crate::store::hibernate::record(&responder_paths, entry).unwrap();
     });
 
-    execute::run_request_with(
+    execute::run_batch_with(
         &store,
         Some(&project),
-        &due_snap,
-        &request,
+        &batch,
         &config,
-        None,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
         || Ok(due_snap.clone()),
         |record| assists.push(record),
+        ScopeView::probe,
+        crate::proc::cgroup::reclaim,
     )
     .unwrap();
     responder.join().unwrap();
@@ -2974,30 +2988,34 @@ fn refused_automatic_unload_falls_through_to_swap_until_the_next_rest() {
         worktree_path: None,
         worktree_branch: None,
     });
-    let request = HibernateHelperRequest {
-        workspace_id: id.clone(),
-        kind: agent.kind.clone(),
-        agent_id: agent.agent_id.clone(),
-        pane_id: pane.clone(),
-        label: "@coder".into(),
-        root_pid: std::process::id(),
-        idle_secs: 7 * 3600,
-    };
+    let batch = single_batch(
+        id.clone(),
+        crate::build_id::current(),
+        HibernateHelperRequest {
+            kind: agent.kind.clone(),
+            agent_id: agent.agent_id.clone(),
+            pane_id: pane.clone(),
+            root_pid: std::process::id(),
+            stage: BatchStage::Unload,
+        },
+    );
     let mut config = MachineConfig::default();
     config.agents.hibernate.after = "1m".into();
     config.agents.hibernate.deep_after = "2m".into();
     config.agents.hibernate.unload_after = "6h".into();
 
     let mut assists = Vec::new();
-    execute::run_request_with(
+    execute::run_batch_with(
         &store,
         Some(&project),
-        &snapshot,
-        &request,
+        &batch,
         &config,
-        None,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
         || Ok(snapshot.clone()),
         |record| assists.push(record),
+        ScopeView::probe,
+        crate::proc::cgroup::reclaim,
     )
     .unwrap();
     let holds: Vec<_> = assists
@@ -3031,12 +3049,15 @@ fn refused_automatic_unload_falls_through_to_swap_until_the_next_rest() {
             false,
             &policy,
             &admission,
-            &runtime,
+            &RuntimeReads::new(&runtime),
             &identity,
             at,
         )
     };
-    let verdict = read_verdict_record(&verdict_record_path(&runtime, &agent.kind, &agent.agent_id));
+    let verdict = read_verdicts(&runtime)
+        .get(&agent.kind, &agent.agent_id)
+        .cloned()
+        .unwrap_or_default();
     assert!(matches!(
         verdict.unload,
         Some(StageVerdict {
@@ -3195,15 +3216,17 @@ fn open_session_run_refuses_automatic_unload_as_supervised_run_and_freezes_in_sa
                 worktree_branch: None,
             },
         );
-        let request = HibernateHelperRequest {
-            workspace_id: id,
-            kind: agent.kind.clone(),
-            agent_id: agent.agent_id.clone(),
-            pane_id: pane.clone(),
-            label: "@step".into(),
-            root_pid: std::process::id(),
-            idle_secs: 7 * 3600,
-        };
+        let batch = single_batch(
+            id,
+            crate::build_id::current(),
+            HibernateHelperRequest {
+                kind: agent.kind.clone(),
+                agent_id: agent.agent_id.clone(),
+                pane_id: pane.clone(),
+                root_pid: std::process::id(),
+                stage: BatchStage::Unload,
+            },
+        );
         let mut config = MachineConfig::default();
         config.agents.hibernate.after = "1m".into();
         config.agents.hibernate.deep_after = "2m".into();
@@ -3211,13 +3234,13 @@ fn open_session_run_refuses_automatic_unload_as_supervised_run_and_freezes_in_sa
 
         let probe_scope = scope.clone();
         let mut assists = Vec::new();
-        execute::run_request_with_swap(
+        execute::run_batch_with(
             &store,
             Some(&project),
-            &snapshot,
-            &request,
+            &batch,
             &config,
-            None,
+            std::time::Duration::from_secs(60),
+            |_, _| None,
             || Ok(snapshot.clone()),
             |record| assists.push(record),
             |_, _, _, focused| ScopeView {
@@ -3238,8 +3261,10 @@ fn open_session_run_refuses_automatic_unload_as_supervised_run_and_freezes_in_sa
 
         let frozen_flag = std::fs::read_to_string(scope.as_path().join("cgroup.freeze")).unwrap();
         let entries = crate::store::hibernate::read(&paths);
-        let verdict =
-            read_verdict_record(&verdict_record_path(&runtime, &agent.kind, &agent.agent_id));
+        let verdict = read_verdicts(&runtime)
+            .get(&agent.kind, &agent.agent_id)
+            .cloned()
+            .unwrap_or_default();
         let policy = Policy::lenient(&config, &SeatPolicy::default());
         let identity = StructuralIdentity::from_agent(
             &agent,
@@ -3255,7 +3280,7 @@ fn open_session_run_refuses_automatic_unload_as_supervised_run_and_freezes_in_sa
             false,
             &policy,
             &admission,
-            &runtime,
+            &RuntimeReads::new(&runtime),
             &identity,
             now + std::time::Duration::from_secs(60 * 60),
         );
@@ -3335,7 +3360,17 @@ fn open_session_run_refuses_automatic_unload_as_supervised_run_and_freezes_in_sa
         ),
         "open Turn run must record a transient verdict in unload slot: {turn_verdict:?}"
     );
-    assert_eq!(turn_verdict.swap, None);
+    assert!(
+        matches!(
+            turn_verdict.swap,
+            Some(StageVerdict {
+                ref reason,
+                class: VerdictClass::Transient { attempts: 1, .. },
+                ..
+            }) if reason == "OpenRun"
+        ),
+        "open Turn run must also settle transient OpenRun in swap slot: {turn_verdict:?}"
+    );
     assert_eq!(turn_frozen_flag, "0");
     assert!(turn_entries.is_empty(), "{turn_entries:?}");
 }
@@ -3451,15 +3486,17 @@ fn automatic_unload_honors_trusted_room_keep_warm_for_linked_worktree_and_refuse
         worktree_branch: None,
     });
 
-    let request = HibernateHelperRequest {
-        workspace_id: id.clone(),
-        kind: agent.kind.clone(),
-        agent_id: agent.agent_id.clone(),
-        pane_id: pane.clone(),
-        label: "@warm".into(),
-        root_pid: std::process::id(),
-        idle_secs: 600,
-    };
+    let batch = single_batch(
+        id.clone(),
+        crate::build_id::current(),
+        HibernateHelperRequest {
+            kind: agent.kind.clone(),
+            agent_id: agent.agent_id.clone(),
+            pane_id: pane.clone(),
+            root_pid: std::process::id(),
+            stage: BatchStage::Unload,
+        },
+    );
 
     let mut config =
         MachineConfig::parse_text(&home.join("config.toml"), "", &home).expect("parse machine cfg");
@@ -3504,15 +3541,17 @@ fn automatic_unload_honors_trusted_room_keep_warm_for_linked_worktree_and_refuse
     });
 
     let mut assists = Vec::new();
-    execute::run_request_with(
+    execute::run_batch_with(
         &store,
         None,
-        &snap,
-        &request,
+        &batch,
         &config,
-        None,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
         || Ok(snap.clone()),
         |record| assists.push(record),
+        ScopeView::probe,
+        crate::proc::cgroup::reclaim,
     )
     .unwrap();
     responder.join().unwrap();
@@ -3523,8 +3562,6 @@ fn automatic_unload_honors_trusted_room_keep_warm_for_linked_worktree_and_refuse
     );
     assert!(assists.is_empty());
 
-    // Without any workspace record (no room root), run_request_with refuses rather
-    // than falling back to agent.worktree_path or an empty path.
     std::fs::remove_file(&paths.workspace_record).unwrap();
     let mut no_warm_agent = agent.clone();
     no_warm_agent.profile = None;
@@ -3551,34 +3588,38 @@ fn automatic_unload_honors_trusted_room_keep_warm_for_linked_worktree_and_refuse
                 let _ = crate::store::hibernate::record(&responder_paths, entry);
             }
         });
-        execute::run_request_with(
+        execute::run_batch_with(
             &store,
             None,
-            &no_warm_snap,
-            &request,
+            &batch,
             &config,
-            None,
+            std::time::Duration::from_secs(60),
+            |_, _| None,
             || Ok(no_warm_snap.clone()),
             |record| assists.push(record),
+            ScopeView::probe,
+            crate::proc::cgroup::reclaim,
         )
         .unwrap();
         responder2.join().unwrap();
     } else {
-        execute::run_request_with(
+        execute::run_batch_with(
             &store,
             None,
-            &no_warm_snap,
-            &request,
+            &batch,
             &config,
-            None,
+            std::time::Duration::from_secs(60),
+            |_, _| None,
             || Ok(no_warm_snap.clone()),
             |record| assists.push(record),
+            ScopeView::probe,
+            crate::proc::cgroup::reclaim,
         )
         .unwrap();
     }
     assert!(
         crate::store::hibernate::read(&paths).is_empty(),
-        "run_request_with must refuse when no room project root is available"
+        "run_batch_with must refuse when no room project root is available"
     );
 }
 
@@ -3791,13 +3832,9 @@ fn verdict_classes_suppress_and_clear_by_identity_backoff_and_rest() {
         &agent.kind,
         &agent.agent_id,
         StageSlot::Swap,
-        StageVerdict {
-            reason: "NoScope".into(),
-            recorded_at: t(1_800),
-            class: VerdictClass::Structural {
-                identity: base_id.clone(),
-            },
-        },
+        "NoScope",
+        execute::VerdictInput::Structural(base_id.clone()),
+        t(1_800),
     );
     assert_eq!(
         plan_agent_action(
@@ -3808,7 +3845,7 @@ fn verdict_classes_suppress_and_clear_by_identity_backoff_and_rest() {
             false,
             &policy,
             &both,
-            runtime,
+            &RuntimeReads::new(runtime),
             &base_id,
             t(1_800),
         ),
@@ -3824,7 +3861,7 @@ fn verdict_classes_suppress_and_clear_by_identity_backoff_and_rest() {
             false,
             &policy,
             &both,
-            runtime,
+            &RuntimeReads::new(runtime),
             &base_id,
             t(21_600),
         ),
@@ -3845,7 +3882,7 @@ fn verdict_classes_suppress_and_clear_by_identity_backoff_and_rest() {
             false,
             &policy,
             &both,
-            runtime,
+            &RuntimeReads::new(runtime),
             &new_rest_id,
             t(3_800),
         ),
@@ -3920,7 +3957,7 @@ fn verdict_classes_suppress_and_clear_by_identity_backoff_and_rest() {
             false,
             &policy,
             &both,
-            runtime,
+            &RuntimeReads::new(runtime),
             mutated,
             t(1_800),
         );
@@ -3938,11 +3975,9 @@ fn verdict_classes_suppress_and_clear_by_identity_backoff_and_rest() {
         &agent.kind,
         &agent.agent_id,
         StageSlot::Unload,
-        StageVerdict {
-            reason: Hold::SupervisedRun.reason(),
-            recorded_at: t(21_600),
-            class: VerdictClass::RestScoped,
-        },
+        &Hold::SupervisedRun.reason(),
+        execute::VerdictInput::RestScoped,
+        t(21_600),
     );
     assert_eq!(
         plan_agent_action(
@@ -3953,7 +3988,7 @@ fn verdict_classes_suppress_and_clear_by_identity_backoff_and_rest() {
             false,
             &policy,
             &both,
-            runtime,
+            &RuntimeReads::new(runtime),
             &base_id,
             t(21_600),
         ),
@@ -3972,7 +4007,7 @@ fn verdict_classes_suppress_and_clear_by_identity_backoff_and_rest() {
             false,
             &policy,
             &both,
-            runtime,
+            &RuntimeReads::new(runtime),
             &base_id,
             t(43_201),
         ),
@@ -3985,13 +4020,15 @@ fn verdict_classes_suppress_and_clear_by_identity_backoff_and_rest() {
     let mut now = t(1_800);
     let mut observed = Vec::new();
     for (idx, &delay) in expected_delays.iter().enumerate() {
-        execute::record_transient_verdict(
+        execute::record_verdict_slot(
             runtime,
             &agent.kind,
             &agent.agent_id,
             StageSlot::Swap,
             "ForeignProcess",
-            Some(rested_at(&agent)),
+            execute::VerdictInput::Transient {
+                agent_rested_at: Some(rested_at(&agent)),
+            },
             now,
         );
         let before = plan_agent_action(
@@ -4002,7 +4039,7 @@ fn verdict_classes_suppress_and_clear_by_identity_backoff_and_rest() {
             false,
             &policy,
             &both,
-            runtime,
+            &RuntimeReads::new(runtime),
             &base_id,
             now + std::time::Duration::from_secs((delay - 1) as u64),
         );
@@ -4014,7 +4051,7 @@ fn verdict_classes_suppress_and_clear_by_identity_backoff_and_rest() {
             false,
             &policy,
             &both,
-            runtime,
+            &RuntimeReads::new(runtime),
             &base_id,
             now + std::time::Duration::from_secs(delay as u64),
         );
@@ -4039,27 +4076,28 @@ fn verdict_classes_suppress_and_clear_by_identity_backoff_and_rest() {
             false,
             &policy,
             &both,
-            runtime,
+            &RuntimeReads::new(runtime),
             &base_id,
             after_rest,
         ),
         Some(ProducerAction::Swap(SwapAction::Freeze)),
         "new rest voids transient verdict"
     );
-    execute::record_transient_verdict(
+    execute::record_verdict_slot(
         runtime,
         &reset_agent.kind,
         &reset_agent.agent_id,
         StageSlot::Swap,
         "ForeignProcess",
-        Some(rested_at(&reset_agent)),
+        execute::VerdictInput::Transient {
+            agent_rested_at: Some(rested_at(&reset_agent)),
+        },
         after_rest,
     );
-    let record = read_verdict_record(&verdict_record_path(
-        runtime,
-        &reset_agent.kind,
-        &reset_agent.agent_id,
-    ));
+    let record = read_verdicts(runtime)
+        .get(&reset_agent.kind, &reset_agent.agent_id)
+        .cloned()
+        .unwrap_or_default();
     assert!(
         matches!(
             record.swap,
@@ -4135,55 +4173,44 @@ fn helper_records_every_outcome_class_and_logs_only_allowed_holds() {
         snap
     };
     let request = HibernateHelperRequest {
-        workspace_id: id.clone(),
         kind: agent.kind.clone(),
         agent_id: agent.agent_id.clone(),
         pane_id: pane.clone(),
-        label: "@worker".into(),
         root_pid: 42,
-        idle_secs: 3_600,
+        stage: BatchStage::Freeze,
     };
+    let batch = single_batch(id.clone(), Some("build-1"), request.clone());
     let clear = || {
-        let _ = std::fs::remove_file(verdict_record_path(&runtime, &agent.kind, &agent.agent_id));
+        let _ = std::fs::remove_file(verdicts_path(&runtime));
+    };
+    let read_agent_verdict = || {
+        read_verdicts(&runtime)
+            .get(&agent.kind, &agent.agent_id)
+            .cloned()
+            .unwrap_or_default()
     };
 
-    let uid = nix::unistd::Uid::current().as_raw();
-    let scope = ScopePath::from_cgroup(
-        dir.path(),
-        &format!(
-            "0::/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{}verdict.scope",
-            scope_prefix(&id)
-        ),
-    )
-    .unwrap();
-    std::fs::create_dir_all(scope.as_path()).unwrap();
-    std::fs::write(scope.as_path().join("cgroup.freeze"), "0").unwrap();
-    std::fs::write(scope.as_path().join("cgroup.events"), "frozen 1\n").unwrap();
-    std::fs::write(
-        scope.as_path().join("memory.stat"),
-        "anon 600\nfile 20\nworkingset_refault_anon 0\nworkingset_refault_file 0\n",
-    )
-    .unwrap();
+    let scope = make_temp_scope(dir.path(), &id, "verdict");
 
     let mut summary = Vec::new();
 
     clear();
     let missing_snap = make_snap(vec![], None);
     let mut assists = Vec::new();
-    execute::run_request_with_swap(
+    execute::run_batch_with(
         &store,
         Some(&project),
-        &missing_snap,
-        &request,
+        &batch,
         &config,
-        None,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
         || Ok(missing_snap.clone()),
         |r| assists.push(r),
         |_, _, _, _| unreachable!(),
         |_, _| unreachable!(),
     )
     .unwrap();
-    let v = read_verdict_record(&verdict_record_path(&runtime, &agent.kind, &agent.agent_id));
+    let v = read_agent_verdict();
     summary.push((
         "agent_missing",
         matches!(
@@ -4199,20 +4226,20 @@ fn helper_records_every_outcome_class_and_logs_only_allowed_holds() {
     clear();
     let mismatch_snap = make_snap(vec![agent.clone()], Some(99));
     let mut assists = Vec::new();
-    execute::run_request_with_swap(
+    execute::run_batch_with(
         &store,
         Some(&project),
-        &mismatch_snap,
-        &request,
+        &batch,
         &config,
-        None,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
         || Ok(mismatch_snap.clone()),
         |r| assists.push(r),
         |_, _, _, _| unreachable!(),
         |_, _| unreachable!(),
     )
     .unwrap();
-    let v = read_verdict_record(&verdict_record_path(&runtime, &agent.kind, &agent.agent_id));
+    let v = read_agent_verdict();
     summary.push((
         "pane_mismatch",
         matches!(
@@ -4228,13 +4255,13 @@ fn helper_records_every_outcome_class_and_logs_only_allowed_holds() {
     clear();
     let snap = make_snap(vec![agent.clone()], Some(42));
     let mut assists = Vec::new();
-    execute::run_request_with_swap(
+    execute::run_batch_with(
         &store,
         Some(&project),
-        &snap,
-        &request,
+        &batch,
         &config,
-        None,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
         || Ok(snap.clone()),
         |r| assists.push(r),
         |_, _, _, focused| ScopeView {
@@ -4247,7 +4274,7 @@ fn helper_records_every_outcome_class_and_logs_only_allowed_holds() {
         |_, _| unreachable!(),
     )
     .unwrap();
-    let v = read_verdict_record(&verdict_record_path(&runtime, &agent.kind, &agent.agent_id));
+    let v = read_agent_verdict();
     summary.push((
         "no_scope",
         matches!(
@@ -4262,13 +4289,13 @@ fn helper_records_every_outcome_class_and_logs_only_allowed_holds() {
 
     clear();
     let mut assists = Vec::new();
-    execute::run_request_with_swap(
+    execute::run_batch_with(
         &store,
         Some(&project),
-        &snap,
-        &request,
+        &batch,
         &config,
-        None,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
         || Ok(snap.clone()),
         |r| assists.push(r),
         |_, _, _, focused| ScopeView {
@@ -4281,7 +4308,7 @@ fn helper_records_every_outcome_class_and_logs_only_allowed_holds() {
         |_, _| unreachable!(),
     )
     .unwrap();
-    let v = read_verdict_record(&verdict_record_path(&runtime, &agent.kind, &agent.agent_id));
+    let v = read_agent_verdict();
     summary.push((
         "foreign_process",
         matches!(
@@ -4298,14 +4325,22 @@ fn helper_records_every_outcome_class_and_logs_only_allowed_holds() {
     let mut focused_snap = snap.clone();
     focused_snap.focused_pane = Some(pane.clone());
     let mut assists = Vec::new();
-    execute::run_request_with_swap(
+    let mut refresh_calls = 0usize;
+    execute::run_batch_with(
         &store,
         Some(&project),
-        &snap,
-        &request,
+        &batch,
         &config,
-        None,
-        || Ok(focused_snap.clone()),
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || {
+            refresh_calls += 1;
+            if refresh_calls == 1 {
+                Ok(snap.clone())
+            } else {
+                Ok(focused_snap.clone())
+            }
+        },
         |r| assists.push(r),
         |_, _, _, focused| ScopeView {
             scope: Some(scope.clone()),
@@ -4317,7 +4352,7 @@ fn helper_records_every_outcome_class_and_logs_only_allowed_holds() {
         |_, _| unreachable!(),
     )
     .unwrap();
-    let v = read_verdict_record(&verdict_record_path(&runtime, &agent.kind, &agent.agent_id));
+    let v = read_agent_verdict();
     summary.push((
         "recheck_focused",
         matches!(
@@ -4332,13 +4367,13 @@ fn helper_records_every_outcome_class_and_logs_only_allowed_holds() {
 
     clear();
     let mut assists = Vec::new();
-    let err = execute::run_request_with_swap(
+    execute::run_batch_with(
         &store,
         Some(&project),
-        &snap,
-        &request,
+        &batch,
         &config,
-        None,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
         || Ok(snap.clone()),
         |r| assists.push(r),
         |_, _, _, focused| ScopeView {
@@ -4348,10 +4383,25 @@ fn helper_records_every_outcome_class_and_logs_only_allowed_holds() {
             parents: [(42, ("claude".into(), 1))].into(),
             focused,
         },
-        |_, _| Err(CgroupErr::FreezeTimeout),
+        |_, _| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            Err(CgroupErr::FreezeTimeout)
+        },
+    )
+    .unwrap();
+    let v = read_agent_verdict();
+    let retry_counts_from_settlement = matches!(
+        v.swap,
+        Some(StageVerdict {
+            recorded_at,
+            class: VerdictClass::Transient { retry_at, .. },
+            ..
+        }) if retry_at > recorded_at + std::time::Duration::from_secs(60)
     );
-    assert!(err.is_err());
-    let v = read_verdict_record(&verdict_record_path(&runtime, &agent.kind, &agent.agent_id));
+    assert!(
+        retry_counts_from_settlement,
+        "transient retry_at must count from settlement, not pre-attempt recorded_at: {v:?}"
+    );
     summary.push((
         "freeze_error",
         matches!(
@@ -4365,6 +4415,14 @@ fn helper_records_every_outcome_class_and_logs_only_allowed_holds() {
     ));
 
     clear();
+    let deepen_batch = single_batch(
+        id.clone(),
+        Some("build-1"),
+        HibernateHelperRequest {
+            stage: BatchStage::Deepen,
+            ..request.clone()
+        },
+    );
     crate::store::hibernate::record(
         &paths,
         crate::store::hibernate::Entry {
@@ -4386,13 +4444,13 @@ fn helper_records_every_outcome_class_and_logs_only_allowed_holds() {
     )
     .unwrap();
     let mut assists = Vec::new();
-    let err = execute::run_request_with_swap(
+    execute::run_batch_with(
         &store,
         Some(&project),
-        &snap,
-        &request,
+        &deepen_batch,
         &config,
-        None,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
         || Ok(snap.clone()),
         |r| assists.push(r),
         |_, _, _, _| unreachable!(),
@@ -4402,9 +4460,9 @@ fn helper_records_every_outcome_class_and_logs_only_allowed_holds() {
                 after: 50,
             })
         },
-    );
-    assert!(err.is_err());
-    let v = read_verdict_record(&verdict_record_path(&runtime, &agent.kind, &agent.agent_id));
+    )
+    .unwrap();
+    let v = read_agent_verdict();
     summary.push((
         "recorded_scope_err",
         matches!(
@@ -4418,6 +4476,7 @@ fn helper_records_every_outcome_class_and_logs_only_allowed_holds() {
     ));
 
     clear();
+    let uid = nix::unistd::Uid::current().as_raw();
     let valid_scope = ScopePath::from_cgroup(
         Path::new("/sys/fs/cgroup"),
         &format!(
@@ -4447,20 +4506,20 @@ fn helper_records_every_outcome_class_and_logs_only_allowed_holds() {
     )
     .unwrap();
     let mut assists = Vec::new();
-    execute::run_request_with_swap(
+    execute::run_batch_with(
         &store,
         Some(&project),
-        &snap,
-        &request,
+        &deepen_batch,
         &config,
-        None,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
         || Ok(snap.clone()),
         |r| assists.push(r),
         |_, _, _, _| unreachable!(),
         |_, _| unreachable!(),
     )
     .unwrap();
-    let v = read_verdict_record(&verdict_record_path(&runtime, &agent.kind, &agent.agent_id));
+    let v = read_agent_verdict();
     summary.push((
         "deepen_none",
         matches!(
@@ -4469,6 +4528,104 @@ fn helper_records_every_outcome_class_and_logs_only_allowed_holds() {
                 class: VerdictClass::Transient { .. },
                 ..
             })
+        ),
+        assists.len(),
+    ));
+
+    clear();
+    let mut unload_cfg = config.clone();
+    unload_cfg.agents.hibernate.unload_after = "1m".into();
+    Admission {
+        available: false,
+        reason: Some("no swap".into()),
+        unload_available: true,
+        unload_reason: None,
+    }
+    .publish(&runtime)
+    .unwrap();
+    let sock_path = runtime.wrapper_control_socket_path(&pane);
+    std::fs::create_dir_all(sock_path.parent().unwrap()).unwrap();
+    let _sock = std::os::unix::net::UnixDatagram::bind(&sock_path).unwrap();
+    let mut child = {
+        use std::io::BufRead as _;
+        use std::os::unix::process::CommandExt as _;
+        use std::process::{Command, Stdio};
+
+        let mut proc_child = Command::new("/bin/sh")
+            .arg0("rimz")
+            .args([
+                "-c",
+                "/bin/sh -c 'printf ready\\\\n; read x' pi --no-session; true",
+                "agents",
+                "exec",
+                "--",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn fake exec wrapper with pi --no-session child");
+        let mut ready = String::new();
+        std::io::BufReader::new(proc_child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert_eq!(ready.trim(), "ready");
+        proc_child
+    };
+    let wrapper_pid = child.id();
+    let mut pi_agent = agent.clone();
+    pi_agent.kind = AgentKind::new_unchecked("pi");
+    pi_agent.agent_id = "pi-no-session".into();
+    let mut pi_snap = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+        id.clone(),
+        vec![pi_agent.clone()],
+        now,
+    );
+    pi_snap.project_root = Some(project.clone());
+    std::sync::Arc::make_mut(&mut pi_snap.agent_panes).push(make_pane_agent(
+        &pi_agent,
+        &pane,
+        wrapper_pid,
+    ));
+    let pi_batch = single_batch(
+        id.clone(),
+        Some("build-1"),
+        HibernateHelperRequest {
+            kind: pi_agent.kind.clone(),
+            agent_id: pi_agent.agent_id.clone(),
+            pane_id: pane.clone(),
+            root_pid: wrapper_pid,
+            stage: BatchStage::Unload,
+        },
+    );
+    let mut assists = Vec::new();
+    execute::run_batch_with(
+        &store,
+        Some(&project),
+        &pi_batch,
+        &unload_cfg,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || Ok(pi_snap.clone()),
+        |r| assists.push(r),
+        |_, _, _, _| unreachable!(),
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    drop(child.stdin.take());
+    let _ = child.wait();
+    let pi_verdict = read_verdicts(&runtime)
+        .get(&pi_agent.kind, &pi_agent.agent_id)
+        .cloned()
+        .unwrap_or_default();
+    summary.push((
+        "session_persistence_disabled",
+        matches!(
+            pi_verdict.unload,
+            Some(StageVerdict {
+                ref reason,
+                class: VerdictClass::Structural { .. },
+                ..
+            }) if reason == &Hold::SessionPersistenceDisabled { flag: "--no-session".into() }.reason()
         ),
         assists.len(),
     ));
@@ -4484,6 +4641,2473 @@ fn helper_records_every_outcome_class_and_logs_only_allowed_holds() {
             ("freeze_error", true, 1),
             ("recorded_scope_err", true, 1),
             ("deepen_none", true, 0),
+            ("session_persistence_disabled", true, 1),
         ]
+    );
+}
+
+fn single_batch(
+    workspace_id: WorkspaceId,
+    build_id: Option<&str>,
+    request: HibernateHelperRequest,
+) -> HibernateBatchRequest {
+    HibernateBatchRequest {
+        workspace_id,
+        build_id: build_id.map(str::to_owned),
+        requests: vec![request],
+    }
+}
+
+fn make_pane_agent(
+    agent: &AgentState,
+    pane_id: &PaneId,
+    pane_pid: u32,
+) -> crate::store::snapshot::PaneAgent {
+    crate::store::snapshot::PaneAgent {
+        checkout: None,
+        root_lane: false,
+        lane: None,
+        kind: agent.kind.clone(),
+        kind_ordinal: None,
+        name: agent.name.clone(),
+        name_explicit: false,
+        profile: agent.profile.clone(),
+        role: None,
+        channel: None,
+        agent_id: Some(agent.agent_id.clone()),
+        pane_id: pane_id.clone(),
+        pane_pid: Some(pane_pid),
+        worktree_path: None,
+        worktree_branch: None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn make_temp_scope(root: &Path, id: &WorkspaceId, suffix: &str) -> ScopePath {
+    let uid = nix::unistd::Uid::current().as_raw();
+    let scope = ScopePath::from_cgroup(
+        root,
+        &format!(
+            "0::/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{}{suffix}.scope",
+            scope_prefix(id)
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(scope.as_path()).unwrap();
+    std::fs::write(scope.as_path().join("cgroup.freeze"), "0").unwrap();
+    std::fs::write(scope.as_path().join("cgroup.events"), "frozen 1\n").unwrap();
+    std::fs::write(
+        scope.as_path().join("memory.stat"),
+        "anon 600\nfile 20\nworkingset_refault_anon 0\nworkingset_refault_file 0\n",
+    )
+    .unwrap();
+    scope
+}
+
+fn live_batch_files(runtime: &crate::RuntimePaths) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(runtime.live_path("hibernate")) else {
+        return vec![];
+    };
+    let mut paths: Vec<_> = entries
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("batch-") && name.ends_with(".json"))
+        })
+        .collect();
+    paths.sort();
+    paths
+}
+
+fn batch_fixture(
+    due_count: usize,
+) -> (
+    tempfile::TempDir,
+    PathBuf,
+    Store,
+    MachineConfig,
+    crate::store::snapshot::SidebarSnapshot,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let id = WorkspaceId::from_project_root(&project);
+    let paths = crate::StatePaths::under(id.clone(), &dir.path().join("state")).unwrap();
+    let runtime = crate::RuntimePaths::under(id.clone(), &dir.path().join("rt")).unwrap();
+    let store = Store::open(paths, runtime.clone()).unwrap();
+    Admission {
+        available: true,
+        reason: None,
+        unload_available: true,
+        unload_reason: None,
+    }
+    .publish(&runtime)
+    .unwrap();
+    let mut config = MachineConfig::default();
+    config.agents.hibernate.enabled = Some(true);
+    config.agents.hibernate.after = "1m".into();
+    config.agents.hibernate.deep_after = "2m".into();
+    config.agents.hibernate.unload_after = "6h".into();
+
+    let now = jiff::Timestamp::now();
+    let rested = now - std::time::Duration::from_secs(600);
+    let mut agents = Vec::with_capacity(due_count);
+    let mut panes = Vec::with_capacity(due_count);
+    for idx in 0..due_count {
+        let pane: PaneId = format!("tmux:%{}", idx + 1).parse().unwrap();
+        let mut agent = AgentState::seed(
+            AgentKind::new_unchecked("claude"),
+            format!("fleet-{idx}").into(),
+            crate::agents::AgentStatus::Idle,
+            rested,
+        );
+        agent.turn_ended_at = Some(rested);
+        agent.epoch = 1;
+        agent.runtime_owner = Some(crate::pane::RuntimeOwner::new(
+            crate::pane::RuntimeOwnerKind::Agent,
+            format!("owner-{idx}"),
+            5_000 + idx as u32,
+            Some(format!("owner-{idx}")),
+        ));
+        let mut pane_ref = crate::pane::PaneRef::from_id(pane.clone());
+        pane_ref.pane_pid = Some(1_000 + idx as u32);
+        pane_ref.pane_process_start = Some(rested);
+        agent.pane = Some(pane_ref);
+        panes.push(make_pane_agent(&agent, &pane, 1_000 + idx as u32));
+        agents.push(agent);
+    }
+    let mut snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(id, agents, now);
+    snapshot.project_root = Some(project.clone());
+    *std::sync::Arc::make_mut(&mut snapshot.agent_panes) = panes;
+    (dir, project, store, config, snapshot)
+}
+
+#[test]
+fn producer_batches_due_agents_under_single_flight_lock_and_verdict_suppression() {
+    for count in [10usize, 200usize] {
+        let (_dir, project, store, config, mut snapshot) = batch_fixture(count);
+        let paths = store.paths();
+        let runtime = store.runtime_paths();
+        let focused_pane: PaneId = "tmux:%999".parse().unwrap();
+        crate::store::hibernate::record(
+            paths,
+            crate::store::hibernate::Entry {
+                kind: AgentKind::new_unchecked("claude"),
+                agent_id: "waking-pane".into(),
+                pane_id: focused_pane.clone(),
+                scope: PathBuf::from("/sys/fs/cgroup/rimz-wake.scope"),
+                provider_pid: 9_999,
+                frozen_at: snapshot.now - std::time::Duration::from_secs(600),
+                anon_at_freeze: 100,
+                step: 0,
+                wake_error: None,
+                reclaimed_bytes: 50,
+                stage: crate::store::hibernate::Stage::Swap,
+                unloaded_at: None,
+                wrapper_pid: None,
+                wrapper_start: None,
+            },
+        )
+        .unwrap();
+        snapshot.focused_pane = Some(focused_pane.clone());
+
+        let mut helper_spawns = Vec::new();
+        let mut wake_spawns = Vec::new();
+        hibernate_idle_agents_with(
+            &snapshot,
+            paths,
+            runtime,
+            &config,
+            &SeatPolicy::default(),
+            Some("build-1"),
+            |path| {
+                helper_spawns.push(path.to_path_buf());
+                true
+            },
+            |pane| wake_spawns.push(pane.clone()),
+        );
+        assert_eq!(wake_spawns, vec![focused_pane]);
+        assert_eq!(
+            helper_spawns.len(),
+            1,
+            "N={count}: pass 1 must spawn exactly one batch helper"
+        );
+        assert_eq!(
+            live_batch_files(runtime),
+            helper_spawns,
+            "N={count}: pass 1 must publish exactly one request file"
+        );
+        assert!(
+            !verdicts_path(runtime).exists(),
+            "N={count}: producer must write no verdict file"
+        );
+        assert_eq!(
+            crate::store::hibernate::read(paths).len(),
+            1,
+            "N={count}: producer must not write store entries"
+        );
+
+        let batch_lock =
+            crate::disk::lock::WorkspaceLock::try_acquire(&paths.lock_path(BATCH_LOCK_NAME))
+                .unwrap()
+                .expect("batch lock free after producer probe dropped");
+        let mut held_spawns = Vec::new();
+        hibernate_idle_agents_with(
+            &snapshot,
+            paths,
+            runtime,
+            &config,
+            &SeatPolicy::default(),
+            Some("build-1"),
+            |path| {
+                held_spawns.push(path.to_path_buf());
+                true
+            },
+            |_| {},
+        );
+        assert!(
+            held_spawns.is_empty(),
+            "N={count}: held batch lock must suppress spawning"
+        );
+        assert_eq!(
+            live_batch_files(runtime).len(),
+            1,
+            "N={count}: held batch lock must not write another request file"
+        );
+
+        drop(batch_lock);
+        let mut recovered_spawns = Vec::new();
+        hibernate_idle_agents_with(
+            &snapshot,
+            paths,
+            runtime,
+            &config,
+            &SeatPolicy::default(),
+            Some("build-1"),
+            |path| {
+                recovered_spawns.push(path.to_path_buf());
+                true
+            },
+            |_| {},
+        );
+        assert_eq!(
+            recovered_spawns.len(),
+            1,
+            "N={count}: lease drop with orphaned request file must allow the next pass to spawn"
+        );
+        assert_ne!(
+            recovered_spawns[0], helper_spawns[0],
+            "N={count}: each spawn must write a unique request file"
+        );
+        let _ = std::fs::remove_file(&helper_spawns[0]);
+
+        let batch = HibernateBatchRequest::take_file(&recovered_spawns[0]).unwrap();
+        assert!(!recovered_spawns[0].exists());
+        assert_eq!(batch.requests.len(), count);
+        execute::run_batch_with(
+            &store,
+            Some(&project),
+            &batch,
+            &config,
+            std::time::Duration::from_secs(60),
+            |_, _| panic!("swap-only batch must not call replay_refusal"),
+            || Ok(snapshot.clone()),
+            |_| {},
+            |_, _, _, focused| ScopeView {
+                scope: None,
+                provider_pid: 0,
+                members: vec![],
+                parents: Default::default(),
+                focused,
+            },
+            |_, _| unreachable!(),
+        )
+        .unwrap();
+
+        let mut pass2_spawns = Vec::new();
+        hibernate_idle_agents_with(
+            &snapshot,
+            paths,
+            runtime,
+            &config,
+            &SeatPolicy::default(),
+            Some("build-1"),
+            |path| {
+                pass2_spawns.push(path.to_path_buf());
+                true
+            },
+            |_| {},
+        );
+        assert!(
+            pass2_spawns.is_empty(),
+            "N={count}: pass 2 after structural NoScope on every agent must spawn zero helpers"
+        );
+        assert!(
+            live_batch_files(runtime).is_empty(),
+            "N={count}: pass 2 must write zero request files"
+        );
+    }
+}
+
+#[test]
+fn producer_refires_structural_verdict_only_when_identity_changes() {
+    let (_dir, project, store, config, snapshot) = batch_fixture(1);
+    let paths = store.paths();
+    let runtime = store.runtime_paths();
+    let spawn_once =
+        |snap: &crate::store::snapshot::SidebarSnapshot, build_id: Option<&str>| -> Vec<PathBuf> {
+            let mut spawned = Vec::new();
+            hibernate_idle_agents_with(
+                snap,
+                paths,
+                runtime,
+                &config,
+                &SeatPolicy::default(),
+                build_id,
+                |path| {
+                    spawned.push(path.to_path_buf());
+                    true
+                },
+                |_| {},
+            );
+            spawned
+        };
+
+    let first = spawn_once(&snapshot, Some("build-1"));
+    assert_eq!(first.len(), 1);
+    let batch = HibernateBatchRequest::take_file(&first[0]).unwrap();
+    assert_eq!(
+        batch.build_id.as_deref(),
+        Some("build-1"),
+        "batch request must carry the producer's build id"
+    );
+    execute::run_batch_with(
+        &store,
+        Some(&project),
+        &batch,
+        &config,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || Ok(snapshot.clone()),
+        |_| {},
+        |_, _, _, focused| ScopeView {
+            scope: None,
+            provider_pid: 0,
+            members: vec![],
+            parents: Default::default(),
+            focused,
+        },
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    let recorded_build_id = read_verdicts(runtime)
+        .get(&snapshot.agents[0].kind, &snapshot.agents[0].agent_id)
+        .and_then(|record| record.swap.as_ref())
+        .and_then(|verdict| match &verdict.class {
+            VerdictClass::Structural { identity } => identity.build_id.clone(),
+            _ => None,
+        });
+    assert_eq!(
+        recorded_build_id.as_deref(),
+        Some("build-1"),
+        "helper must key structural verdicts with the producer's build id from the batch request"
+    );
+
+    assert!(spawn_once(&snapshot, Some("build-1")).is_empty());
+
+    let mut new_rest = snapshot.clone();
+    let later_rest = snapshot.now + std::time::Duration::from_secs(10);
+    std::sync::Arc::make_mut(&mut new_rest.agents)[0].last_activity = later_rest;
+    std::sync::Arc::make_mut(&mut new_rest.agents)[0].turn_ended_at = Some(later_rest);
+    new_rest.now = later_rest + std::time::Duration::from_secs(600);
+    assert!(
+        spawn_once(&new_rest, Some("build-1")).is_empty(),
+        "new rest alone must not void a structural verdict"
+    );
+
+    type IdentityCase = (
+        &'static str,
+        fn(&mut crate::store::snapshot::SidebarSnapshot),
+        Option<&'static str>,
+    );
+    let cases: [IdentityCase; 6] = [
+        (
+            "pane_pid",
+            |snap| {
+                std::sync::Arc::make_mut(&mut snap.agent_panes)[0].pane_pid = Some(9_001);
+            },
+            Some("build-1"),
+        ),
+        (
+            "epoch",
+            |snap| {
+                std::sync::Arc::make_mut(&mut snap.agents)[0].epoch = 2;
+            },
+            Some("build-1"),
+        ),
+        (
+            "owner_pid",
+            |snap| {
+                std::sync::Arc::make_mut(&mut snap.agents)[0]
+                    .runtime_owner
+                    .as_mut()
+                    .unwrap()
+                    .pid = 9_002;
+            },
+            Some("build-1"),
+        ),
+        (
+            "owner_process_start",
+            |snap| {
+                std::sync::Arc::make_mut(&mut snap.agents)[0]
+                    .runtime_owner
+                    .as_mut()
+                    .unwrap()
+                    .process_start = Some("owner-new".into());
+            },
+            Some("build-1"),
+        ),
+        (
+            "pane_process_start",
+            |snap| {
+                std::sync::Arc::make_mut(&mut snap.agents)[0]
+                    .pane
+                    .as_mut()
+                    .unwrap()
+                    .pane_process_start = Some(jiff::Timestamp::from_second(99_999).unwrap());
+            },
+            Some("build-1"),
+        ),
+        ("build_id", |_| {}, Some("build-2")),
+    ];
+
+    for (label, mutate, build_id) in cases {
+        let mut mutated = snapshot.clone();
+        mutate(&mut mutated);
+        let spawned = spawn_once(&mutated, build_id);
+        assert_eq!(
+            spawned.len(),
+            1,
+            "{label} change must void structural verdict and trigger a batch spawn"
+        );
+        let _ = std::fs::remove_file(&spawned[0]);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn batch_helper_orders_swap_before_unload_isolates_errors_and_bounds_wall_time() {
+    use crate::harness::assist_log::Assist;
+    use crate::proc::cgroup::{CgroupErr, ReclaimReport};
+    use std::os::unix::net::UnixDatagram;
+
+    let (dir, project, store, config, mut snapshot) = batch_fixture(4);
+    let paths = store.paths();
+    let runtime = store.runtime_paths();
+    let now = snapshot.now;
+    let long_rest = now - std::time::Duration::from_secs(7 * 3600);
+    let transcript = dir.path().join("unload.jsonl");
+    std::fs::write(&transcript, "{\"type\":\"turn\"}\n").unwrap();
+
+    let agents = std::sync::Arc::make_mut(&mut snapshot.agents);
+    agents[0].agent_id = "deepen-err".into();
+    agents[1].agent_id = "freeze-err".into();
+    agents[2].agent_id = "freeze-ok".into();
+    agents[3].agent_id = "unload-fallthrough".into();
+    agents[3].last_activity = long_rest;
+    agents[3].turn_ended_at = Some(long_rest);
+    agents[3].transcript_path = Some(transcript.display().to_string());
+    let panes = std::sync::Arc::make_mut(&mut snapshot.agent_panes);
+    for (idx, pane) in panes.iter_mut().enumerate() {
+        pane.agent_id = Some(agents[idx].agent_id.clone());
+    }
+    let unload_pane = panes[3].pane_id.clone();
+    let sock_path = runtime.wrapper_control_socket_path(&unload_pane);
+    std::fs::create_dir_all(sock_path.parent().unwrap()).unwrap();
+    let _sock = UnixDatagram::bind(&sock_path).unwrap();
+
+    crate::store::hibernate::record(
+        paths,
+        crate::store::hibernate::Entry {
+            kind: agents[0].kind.clone(),
+            agent_id: agents[0].agent_id.clone(),
+            pane_id: panes[0].pane_id.clone(),
+            scope: PathBuf::from("/invalid/scope"),
+            provider_pid: 1_000,
+            frozen_at: long_rest,
+            anon_at_freeze: 600,
+            step: 0,
+            wake_error: None,
+            reclaimed_bytes: 300,
+            stage: crate::store::hibernate::Stage::Swap,
+            unloaded_at: None,
+            wrapper_pid: None,
+            wrapper_start: None,
+        },
+    )
+    .unwrap();
+
+    let scope_err = make_temp_scope(dir.path(), &paths.workspace_id, "freeze-err");
+    let scope_ok = make_temp_scope(dir.path(), &paths.workspace_id, "freeze-ok");
+    let scope_unload = make_temp_scope(dir.path(), &paths.workspace_id, "unload-ok");
+
+    let req = |idx: usize, stage: BatchStage| HibernateHelperRequest {
+        kind: snapshot.agents[idx].kind.clone(),
+        agent_id: snapshot.agents[idx].agent_id.clone(),
+        pane_id: snapshot.agent_panes[idx].pane_id.clone(),
+        root_pid: snapshot.agent_panes[idx].pane_pid.unwrap(),
+        stage,
+    };
+    let batch = HibernateBatchRequest {
+        workspace_id: paths.workspace_id.clone(),
+        build_id: Some("build-1".into()),
+        requests: vec![
+            req(3, BatchStage::Unload),
+            req(1, BatchStage::Freeze),
+            req(2, BatchStage::Freeze),
+            req(0, BatchStage::Deepen),
+        ],
+    };
+
+    let mut replay_checked = Vec::new();
+    let mut assists = Vec::new();
+    execute::run_batch_with(
+        &store,
+        Some(&project),
+        &batch,
+        &config,
+        std::time::Duration::from_secs(60),
+        |agent, _| {
+            replay_checked.push(agent.agent_id.as_str().to_owned());
+            Some("profile changed".into())
+        },
+        || Ok(snapshot.clone()),
+        |record| assists.push(record),
+        |_, _, root_pid, focused| {
+            let scope = match root_pid {
+                1_001 => scope_err.clone(),
+                1_002 => scope_ok.clone(),
+                1_003 => scope_unload.clone(),
+                other => panic!("unexpected probe pid {other}"),
+            };
+            ScopeView {
+                scope: Some(scope),
+                provider_pid: root_pid,
+                members: vec![root_pid],
+                parents: [(root_pid, ("claude".into(), 1))].into(),
+                focused,
+            }
+        },
+        |scope, _| {
+            if scope.as_path() == scope_err.as_path() {
+                Err(CgroupErr::FreezeTimeout)
+            } else {
+                Ok(ReclaimReport {
+                    before: 400,
+                    after: 100,
+                })
+            }
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        replay_checked,
+        vec!["unload-fallthrough"],
+        "replay_refusal must be evaluated lazily only for unload candidates"
+    );
+    let assist_order: Vec<(&str, bool, bool)> = assists
+        .iter()
+        .map(|record| match &record.assist {
+            Assist::Hibernate {
+                agent_id,
+                frozen,
+                error,
+                ..
+            } => (agent_id.as_str(), *frozen, error.is_some()),
+            other => panic!("unexpected assist {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        assist_order,
+        vec![
+            ("deepen-err", false, true),
+            ("freeze-err", false, true),
+            ("freeze-ok", true, false),
+            ("unload-fallthrough", false, false),
+            ("unload-fallthrough", true, false),
+        ],
+        "swap (deepen, freeze) must walk before unload, isolating errors while freezing later agents"
+    );
+    let recorded_verdicts = read_verdicts(runtime);
+    assert!(matches!(
+        recorded_verdicts
+            .get(&snapshot.agents[0].kind, &snapshot.agents[0].agent_id)
+            .and_then(|record| record.swap.as_ref()),
+        Some(StageVerdict {
+            class: VerdictClass::Transient { .. },
+            ..
+        })
+    ));
+    assert!(matches!(
+        recorded_verdicts
+            .get(&snapshot.agents[1].kind, &snapshot.agents[1].agent_id)
+            .and_then(|record| record.swap.as_ref()),
+        Some(StageVerdict {
+            class: VerdictClass::Transient { .. },
+            ..
+        })
+    ));
+    assert_eq!(
+        recorded_verdicts
+            .get(&snapshot.agents[2].kind, &snapshot.agents[2].agent_id)
+            .and_then(|record| record.swap.as_ref()),
+        None
+    );
+    assert!(
+        matches!(
+            recorded_verdicts
+                .get(&snapshot.agents[3].kind, &snapshot.agents[3].agent_id)
+                .and_then(|record| record.unload.as_ref()),
+            Some(StageVerdict {
+                reason,
+                class: VerdictClass::RestScoped,
+                ..
+            }) if *reason == Hold::ResumePreflight { reason: "profile changed".into() }.reason()
+        ),
+        "ResumePreflight on unload must record a RestScoped verdict in the unload slot: {recorded_verdicts:?}"
+    );
+    assert_eq!(
+        recorded_verdicts
+            .get(&snapshot.agents[3].kind, &snapshot.agents[3].agent_id)
+            .and_then(|record| record.swap.as_ref()),
+        None
+    );
+
+    let (_dir2, project2, store2, config2, snapshot2) = batch_fixture(3);
+    let mut wall_batch = HibernateBatchRequest {
+        workspace_id: store2.paths().workspace_id.clone(),
+        build_id: Some("build-1".into()),
+        requests: Vec::new(),
+    };
+    for idx in 0..3 {
+        wall_batch.requests.push(HibernateHelperRequest {
+            kind: snapshot2.agents[idx].kind.clone(),
+            agent_id: snapshot2.agents[idx].agent_id.clone(),
+            pane_id: snapshot2.agent_panes[idx].pane_id.clone(),
+            root_pid: snapshot2.agent_panes[idx].pane_pid.unwrap(),
+            stage: BatchStage::Freeze,
+        });
+    }
+    let mut probed = Vec::new();
+    execute::run_batch_with(
+        &store2,
+        Some(&project2),
+        &wall_batch,
+        &config2,
+        std::time::Duration::ZERO,
+        |_, _| None,
+        || Ok(snapshot2.clone()),
+        |_| {},
+        |_, _, root_pid, focused| {
+            probed.push(root_pid);
+            ScopeView {
+                scope: None,
+                provider_pid: 0,
+                members: vec![],
+                parents: Default::default(),
+                focused,
+            }
+        },
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    assert_eq!(
+        probed.len(),
+        1,
+        "wall-time bound must stop between agents, leaving remaining agents for the next pass"
+    );
+    let wall_verdicts = read_verdicts(store2.runtime_paths());
+    assert!(
+        matches!(
+            wall_verdicts
+                .get(&snapshot2.agents[0].kind, &snapshot2.agents[0].agent_id)
+                .and_then(|record| record.swap.as_ref()),
+            Some(StageVerdict {
+                class: VerdictClass::Structural { .. },
+                ..
+            })
+        ),
+        "a wall-bounded helper must persist settled verdicts before stopping"
+    );
+    assert!(
+        wall_verdicts
+            .get(&snapshot2.agents[1].kind, &snapshot2.agents[1].agent_id)
+            .is_none()
+            && wall_verdicts
+                .get(&snapshot2.agents[2].kind, &snapshot2.agents[2].agent_id)
+                .is_none()
+    );
+    let mut remaining_batch = Vec::new();
+    hibernate_idle_agents_with(
+        &snapshot2,
+        store2.paths(),
+        store2.runtime_paths(),
+        &config2,
+        &SeatPolicy::default(),
+        Some("build-1"),
+        |path| {
+            remaining_batch.push(HibernateBatchRequest::take_file(path).unwrap());
+            true
+        },
+        |_| {},
+    );
+    assert_eq!(remaining_batch.len(), 1);
+    assert_eq!(remaining_batch[0].requests.len(), 2);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn producer_and_helper_round_trips_keep_swap_and_unload_stages_independent() {
+    use crate::proc::cgroup::ReclaimReport;
+    use crate::store::hibernate::Stage;
+    use std::os::unix::net::UnixDatagram;
+
+    let (dir, project, store, config, mut snapshot) = batch_fixture(1);
+    let paths = store.paths();
+    let runtime = store.runtime_paths();
+    let now = snapshot.now;
+    let long_rest = now - std::time::Duration::from_secs(7 * 3600);
+    let transcript = dir.path().join("rt-a.jsonl");
+    std::fs::write(&transcript, "{\"type\":\"turn\"}\n").unwrap();
+    let agent_a = &mut std::sync::Arc::make_mut(&mut snapshot.agents)[0];
+    agent_a.last_activity = long_rest;
+    agent_a.turn_ended_at = Some(long_rest);
+    agent_a.transcript_path = Some(transcript.display().to_string());
+    let scope_a = make_temp_scope(dir.path(), &paths.workspace_id, "roundtrip-a");
+
+    let mut spawned = Vec::new();
+    hibernate_idle_agents_with(
+        &snapshot,
+        paths,
+        runtime,
+        &config,
+        &SeatPolicy::default(),
+        Some("build-1"),
+        |path| {
+            spawned.push(HibernateBatchRequest::take_file(path).unwrap());
+            true
+        },
+        |_| {},
+    );
+    assert_eq!(spawned.len(), 1);
+    assert_eq!(spawned[0].requests[0].stage, BatchStage::Unload);
+
+    execute::run_batch_with(
+        &store,
+        Some(&project),
+        &spawned[0],
+        &config,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || Ok(snapshot.clone()),
+        |_| {},
+        |_, _, root_pid, focused| ScopeView {
+            scope: Some(scope_a.clone()),
+            provider_pid: root_pid,
+            members: vec![root_pid],
+            parents: [(root_pid, ("claude".into(), 1))].into(),
+            focused,
+        },
+        |_, _| {
+            Ok(ReclaimReport {
+                before: 400,
+                after: 100,
+            })
+        },
+    )
+    .unwrap();
+    let entries = crate::store::hibernate::read(paths);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].stage(), Stage::Swap);
+
+    let mut deepen_snap = snapshot.clone();
+    deepen_snap.now = entries[0].frozen_at + std::time::Duration::from_secs(3_600);
+    let mut deepen_batches = Vec::new();
+    hibernate_idle_agents_with(
+        &deepen_snap,
+        paths,
+        runtime,
+        &config,
+        &SeatPolicy::default(),
+        Some("build-1"),
+        |path| {
+            deepen_batches.push(HibernateBatchRequest::take_file(path).unwrap());
+            true
+        },
+        |_| {},
+    );
+    assert_eq!(deepen_batches.len(), 1);
+    assert_eq!(
+        deepen_batches[0].requests[0].stage,
+        BatchStage::Deepen,
+        "after refused unload falls through to freeze, later passes deepen without retrying unload"
+    );
+
+    let (dir_b, project_b, store_b, config_b, mut snapshot_b) = batch_fixture(1);
+    let paths_b = store_b.paths();
+    let runtime_b = store_b.runtime_paths();
+    let transcript_b = dir_b.path().join("rt-b.jsonl");
+    std::fs::write(&transcript_b, "{\"type\":\"turn\"}\n").unwrap();
+    let pane_b = snapshot_b.agent_panes[0].pane_id.clone();
+    std::sync::Arc::make_mut(&mut snapshot_b.agents)[0].transcript_path =
+        Some(transcript_b.display().to_string());
+    let sock_path = runtime_b.wrapper_control_socket_path(&pane_b);
+    std::fs::create_dir_all(sock_path.parent().unwrap()).unwrap();
+    let sock = UnixDatagram::bind(&sock_path).unwrap();
+    sock.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+
+    let mut b_pass1 = Vec::new();
+    hibernate_idle_agents_with(
+        &snapshot_b,
+        paths_b,
+        runtime_b,
+        &config_b,
+        &SeatPolicy::default(),
+        Some("build-1"),
+        |path| {
+            b_pass1.push(HibernateBatchRequest::take_file(path).unwrap());
+            true
+        },
+        |_| {},
+    );
+    assert_eq!(b_pass1.len(), 1);
+    assert_eq!(b_pass1[0].requests[0].stage, BatchStage::Freeze);
+
+    execute::run_batch_with(
+        &store_b,
+        Some(&project_b),
+        &b_pass1[0],
+        &config_b,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || Ok(snapshot_b.clone()),
+        |_| {},
+        |_, _, _, focused| ScopeView {
+            scope: None,
+            provider_pid: 0,
+            members: vec![],
+            parents: Default::default(),
+            focused,
+        },
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+
+    let mut b_pass2 = Vec::new();
+    hibernate_idle_agents_with(
+        &snapshot_b,
+        paths_b,
+        runtime_b,
+        &config_b,
+        &SeatPolicy::default(),
+        Some("build-1"),
+        |path| {
+            b_pass2.push(HibernateBatchRequest::take_file(path).unwrap());
+            true
+        },
+        |_| {},
+    );
+    assert!(
+        b_pass2.is_empty(),
+        "NoScope swap verdict suppresses further spawns before unload_after"
+    );
+
+    let rested_unload = snapshot_b.now - std::time::Duration::from_secs(7 * 3600);
+    let agent_b = &mut std::sync::Arc::make_mut(&mut snapshot_b.agents)[0];
+    agent_b.last_activity = rested_unload;
+    agent_b.turn_ended_at = Some(rested_unload);
+    let mut b_pass3 = Vec::new();
+    hibernate_idle_agents_with(
+        &snapshot_b,
+        paths_b,
+        runtime_b,
+        &config_b,
+        &SeatPolicy::default(),
+        Some("build-1"),
+        |path| {
+            b_pass3.push(HibernateBatchRequest::take_file(path).unwrap());
+            true
+        },
+        |_| {},
+    );
+    assert_eq!(b_pass3.len(), 1);
+    assert_eq!(
+        b_pass3[0].requests[0].stage,
+        BatchStage::Unload,
+        "swap-refused NoScope agent must still unload once unload_after passes"
+    );
+
+    let responder_paths = paths_b.clone();
+    let responder = std::thread::spawn(move || {
+        let mut buf = [0u8; 4];
+        let (len, _) = sock.recv_from(&mut buf).unwrap();
+        assert_eq!(&buf[..len], b"u");
+        let mut entry = crate::store::hibernate::read(&responder_paths)
+            .into_iter()
+            .next()
+            .expect("unloading entry present");
+        entry.stage = Stage::Unloaded;
+        entry.unloaded_at = Some(jiff::Timestamp::now());
+        entry.wrapper_pid = Some(std::process::id());
+        crate::store::hibernate::record(&responder_paths, entry).unwrap();
+    });
+    let mut unload_assists = Vec::new();
+    execute::run_batch_with(
+        &store_b,
+        Some(&project_b),
+        &b_pass3[0],
+        &config_b,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || Ok(snapshot_b.clone()),
+        |record| unload_assists.push(record),
+        |_, _, _, _| unreachable!(),
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    responder.join().unwrap();
+    assert_eq!(unload_assists.len(), 1);
+    assert_eq!(
+        crate::store::hibernate::read(paths_b)[0].stage(),
+        Stage::Unloaded
+    );
+    let verdict_b = read_verdicts(runtime_b)
+        .get(&snapshot_b.agents[0].kind, &snapshot_b.agents[0].agent_id)
+        .cloned()
+        .unwrap_or_default();
+    assert!(matches!(
+        verdict_b.swap,
+        Some(StageVerdict {
+            class: VerdictClass::Structural { .. },
+            ..
+        })
+    ));
+    assert_eq!(verdict_b.unload, None);
+}
+
+#[test]
+fn batch_helper_exits_cleanly_when_lock_held_and_always_unlinks_request_file() {
+    let (_dir, project, store, config, snapshot) = batch_fixture(2);
+    let paths = store.paths();
+    let runtime = store.runtime_paths();
+    let batch = HibernateBatchRequest {
+        workspace_id: paths.workspace_id.clone(),
+        build_id: Some("build-1".into()),
+        requests: (0..2)
+            .map(|idx| HibernateHelperRequest {
+                kind: snapshot.agents[idx].kind.clone(),
+                agent_id: snapshot.agents[idx].agent_id.clone(),
+                pane_id: snapshot.agent_panes[idx].pane_id.clone(),
+                root_pid: snapshot.agent_panes[idx].pane_pid.unwrap(),
+                stage: BatchStage::Freeze,
+            })
+            .collect(),
+    };
+    let req_path = batch_request_path(runtime);
+    crate::disk::atomic::write_temp_then_rename_cache(&req_path, &batch).unwrap();
+    assert!(req_path.exists());
+
+    let _held = crate::disk::lock::WorkspaceLock::try_acquire(&paths.lock_path(BATCH_LOCK_NAME))
+        .unwrap()
+        .expect("lock free");
+    let decoded = HibernateBatchRequest::take_file(&req_path).unwrap();
+    assert!(
+        !req_path.exists(),
+        "request file must be unlinked even when the helper will exit on a held lock"
+    );
+    let mut assists = Vec::new();
+    execute::run_batch_with(
+        &store,
+        Some(&project),
+        &decoded,
+        &config,
+        std::time::Duration::from_secs(60),
+        |_, _| panic!("held lock must not evaluate replay_refusal"),
+        || panic!("held lock must not refresh snapshot or touch agents"),
+        |record| assists.push(record),
+        |_, _, _, _| panic!("held lock must not probe"),
+        |_, _| panic!("held lock must not reclaim"),
+    )
+    .unwrap();
+    assert!(assists.is_empty());
+    assert!(crate::store::hibernate::read(paths).is_empty());
+    assert!(!verdicts_path(runtime).exists());
+
+    let bad_path = batch_request_path(runtime);
+    std::fs::create_dir_all(bad_path.parent().unwrap()).unwrap();
+    std::fs::write(&bad_path, "{not json").unwrap();
+    let err = HibernateBatchRequest::take_file(&bad_path).unwrap_err();
+    assert!(matches!(err, HibernateErr::RequestParse { .. }));
+    assert!(
+        !bad_path.exists(),
+        "malformed request file must still be unlinked on parse error"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn verdicts_live_in_one_workspace_file_cached_once_per_pass_and_pruned_on_write() {
+    let (dir, project, store, config, snapshot) = batch_fixture(4);
+    let paths = store.paths();
+    let runtime = store.runtime_paths();
+    let batch = HibernateBatchRequest {
+        workspace_id: paths.workspace_id.clone(),
+        build_id: Some("build-1".into()),
+        requests: (0..2)
+            .map(|idx| HibernateHelperRequest {
+                kind: snapshot.agents[idx].kind.clone(),
+                agent_id: snapshot.agents[idx].agent_id.clone(),
+                pane_id: snapshot.agent_panes[idx].pane_id.clone(),
+                root_pid: snapshot.agent_panes[idx].pane_pid.unwrap(),
+                stage: BatchStage::Freeze,
+            })
+            .collect(),
+    };
+    fn no_scope(_: &AgentKind, _: &WorkspaceId, _: u32, focused: bool) -> ScopeView {
+        ScopeView {
+            scope: None,
+            provider_pid: 0,
+            members: vec![],
+            parents: Default::default(),
+            focused,
+        }
+    }
+    execute::run_batch_with(
+        &store,
+        Some(&project),
+        &batch,
+        &config,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || Ok(snapshot.clone()),
+        |_| {},
+        no_scope,
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+
+    let single_path = verdicts_path(runtime);
+    assert!(
+        single_path.is_file(),
+        "helper must write the single workspace verdict file at {}",
+        single_path.display()
+    );
+    for idx in 0..2 {
+        let legacy = runtime.live_path("hibernate").join(format!(
+            "{}.json",
+            verdict_key(&snapshot.agents[idx].kind, &snapshot.agents[idx].agent_id)
+        ));
+        assert!(
+            !legacy.exists(),
+            "per-agent verdict file must not be written: {}",
+            legacy.display()
+        );
+    }
+    let raw: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&single_path).unwrap()).unwrap();
+    let key0 = verdict_key(&snapshot.agents[0].kind, &snapshot.agents[0].agent_id);
+    let key1 = verdict_key(&snapshot.agents[1].kind, &snapshot.agents[1].agent_id);
+    assert!(raw.get(&key0).and_then(|v| v.get("swap")).is_some());
+    assert!(raw.get(&key1).and_then(|v| v.get("swap")).is_some());
+
+    let policy = Policy::lenient(&config, &SeatPolicy::default());
+    let admission = Admission::read(runtime);
+    let reads = RuntimeReads::new(runtime);
+    let id0 = StructuralIdentity::from_agent(
+        &snapshot.agents[0],
+        &snapshot.agent_panes[0].pane_id,
+        snapshot.agent_panes[0].pane_pid.unwrap(),
+        Some("build-1"),
+    );
+    let id1 = StructuralIdentity::from_agent(
+        &snapshot.agents[1],
+        &snapshot.agent_panes[1].pane_id,
+        snapshot.agent_panes[1].pane_pid.unwrap(),
+        Some("build-1"),
+    );
+    assert_eq!(
+        plan_agent_action(
+            &snapshot.agents[0],
+            &snapshot.agents,
+            None,
+            &snapshot.agent_panes[0].pane_id,
+            false,
+            &policy,
+            &admission,
+            &reads,
+            &id0,
+            snapshot.now,
+        ),
+        None
+    );
+    assert!(
+        reads.focus_anchor.get().is_none() && reads.workspace_wake_stamp.get().is_none(),
+        "verdict lookup must run before common_holds so suppressed agents skip per-pane and hold reads"
+    );
+
+    std::fs::remove_file(&single_path).unwrap();
+    assert_eq!(
+        plan_agent_action(
+            &snapshot.agents[1],
+            &snapshot.agents,
+            None,
+            &snapshot.agent_panes[1].pane_id,
+            false,
+            &policy,
+            &admission,
+            &reads,
+            &id1,
+            snapshot.now,
+        ),
+        None,
+        "RuntimeReads must reuse the verdict file read once per pass without re-reading disk"
+    );
+    assert_eq!(
+        plan_agent_action(
+            &snapshot.agents[1],
+            &snapshot.agents,
+            None,
+            &snapshot.agent_panes[1].pane_id,
+            false,
+            &policy,
+            &admission,
+            &RuntimeReads::new(runtime),
+            &id1,
+            snapshot.now,
+        ),
+        Some(ProducerAction::Swap(SwapAction::Freeze)),
+        "a fresh pass sees the deleted verdict file"
+    );
+
+    execute::run_batch_with(
+        &store,
+        Some(&project),
+        &batch,
+        &config,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || Ok(snapshot.clone()),
+        |_| {},
+        no_scope,
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    let req2 = HibernateHelperRequest {
+        kind: snapshot.agents[2].kind.clone(),
+        agent_id: snapshot.agents[2].agent_id.clone(),
+        pane_id: snapshot.agent_panes[2].pane_id.clone(),
+        root_pid: snapshot.agent_panes[2].pane_pid.unwrap(),
+        stage: BatchStage::Freeze,
+    };
+    let batch2 = single_batch(paths.workspace_id.clone(), Some("build-1"), req2);
+    execute::run_batch_with(
+        &store,
+        Some(&project),
+        &batch2,
+        &config,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || {
+            Err(crate::store::snapshot::SnapshotErr::Io {
+                path: PathBuf::from("snapshot"),
+                source: std::io::Error::other("transient snapshot read failure"),
+            })
+        },
+        |_| {},
+        no_scope,
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    let after_err = read_verdicts(runtime);
+    assert!(
+        after_err
+            .get(&snapshot.agents[0].kind, &snapshot.agents[0].agent_id)
+            .is_some()
+            && after_err
+                .get(&snapshot.agents[1].kind, &snapshot.agents[1].agent_id)
+                .is_some()
+            && after_err
+                .get(&snapshot.agents[2].kind, &snapshot.agents[2].agent_id)
+                .is_some(),
+        "a refresh failure with no snapshot must record the transient verdict without pruning existing entries"
+    );
+
+    let mut shrunk = snapshot.clone();
+    std::sync::Arc::make_mut(&mut shrunk.agents).remove(0);
+    std::sync::Arc::make_mut(&mut shrunk.agent_panes).remove(0);
+    let req3 = HibernateHelperRequest {
+        kind: snapshot.agents[3].kind.clone(),
+        agent_id: snapshot.agents[3].agent_id.clone(),
+        pane_id: snapshot.agent_panes[3].pane_id.clone(),
+        root_pid: snapshot.agent_panes[3].pane_pid.unwrap(),
+        stage: BatchStage::Freeze,
+    };
+    let batch3 = single_batch(paths.workspace_id.clone(), Some("build-1"), req3);
+    execute::run_batch_with(
+        &store,
+        Some(&project),
+        &batch3,
+        &config,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || Ok(shrunk.clone()),
+        |_| {},
+        no_scope,
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    let after_prune = read_verdicts(runtime);
+    assert!(
+        after_prune
+            .get(&snapshot.agents[0].kind, &snapshot.agents[0].agent_id)
+            .is_none(),
+        "entries for agents gone from the snapshot must be pruned on the next helper write"
+    );
+    assert!(
+        after_prune
+            .get(&snapshot.agents[1].kind, &snapshot.agents[1].agent_id)
+            .is_some(),
+        "live agents in the snapshot must keep their verdicts"
+    );
+    assert!(
+        after_prune
+            .get(&snapshot.agents[2].kind, &snapshot.agents[2].agent_id)
+            .is_some(),
+        "live agents with transient verdicts must stay in the snapshot"
+    );
+    assert!(
+        matches!(
+            after_prune
+                .get(&snapshot.agents[3].kind, &snapshot.agents[3].agent_id)
+                .and_then(|v| v.swap.as_ref()),
+            Some(StageVerdict {
+                class: VerdictClass::Structural { .. },
+                ..
+            })
+        ),
+        "newly settled live agent must have its verdict recorded"
+    );
+
+    let mut only_one = snapshot.clone();
+    only_one.agents = std::sync::Arc::new(vec![snapshot.agents[1].clone()]);
+    only_one.agent_panes = std::sync::Arc::new(vec![snapshot.agent_panes[1].clone()]);
+    let scope1 = make_temp_scope(dir.path(), &paths.workspace_id, "agent-1");
+    let root_pid1 = snapshot.agent_panes[1].pane_pid.unwrap();
+    let req1 = HibernateHelperRequest {
+        kind: snapshot.agents[1].kind.clone(),
+        agent_id: snapshot.agents[1].agent_id.clone(),
+        pane_id: snapshot.agent_panes[1].pane_id.clone(),
+        root_pid: root_pid1,
+        stage: BatchStage::Freeze,
+    };
+    execute::run_batch_with(
+        &store,
+        Some(&project),
+        &single_batch(paths.workspace_id.clone(), Some("build-2"), req1),
+        &config,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || Ok(only_one.clone()),
+        |_| {},
+        |_, _, root_pid, focused| ScopeView {
+            scope: Some(scope1.clone()),
+            provider_pid: root_pid,
+            members: vec![root_pid],
+            parents: [(root_pid, ("claude".into(), 1))].into(),
+            focused,
+        },
+        |_, _| {
+            Ok(crate::proc::cgroup::ReclaimReport {
+                before: 400,
+                after: 100,
+            })
+        },
+    )
+    .unwrap();
+    assert!(
+        !single_path.exists(),
+        "clearing the last remaining verdict after pruning gone agents must unlink verdicts.json"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn assist_dedupe_survives_routine_refusals_across_swap_and_unload() {
+    use crate::proc::cgroup::ReclaimReport;
+    use crate::store::run::{ReportTo, RunLifecycle, RunRecord, RunStatus};
+    use crate::store::workflow_run::Pin;
+    use std::os::unix::net::UnixDatagram;
+
+    let (dir, project, store, mut config, snapshot) = batch_fixture(1);
+    let paths = store.paths();
+    let runtime = store.runtime_paths();
+    config.agents.hibernate.unload_after = "off".into();
+    Admission {
+        available: true,
+        reason: None,
+        unload_available: false,
+        unload_reason: Some("off".into()),
+    }
+    .publish(runtime)
+    .unwrap();
+    let scope = make_temp_scope(dir.path(), &paths.workspace_id, "dedupe-swap");
+    let pane = snapshot.agent_panes[0].pane_id.clone();
+    let root_pid = snapshot.agent_panes[0].pane_pid.unwrap();
+    let batch = single_batch(
+        paths.workspace_id.clone(),
+        Some("build-1"),
+        HibernateHelperRequest {
+            kind: snapshot.agents[0].kind.clone(),
+            agent_id: snapshot.agents[0].agent_id.clone(),
+            pane_id: pane.clone(),
+            root_pid,
+            stage: BatchStage::Freeze,
+        },
+    );
+    let expire_transient_retry = |rt: &crate::RuntimePaths, slot: StageSlot| {
+        let mut verdicts = read_verdicts(rt);
+        let key = verdict_key(&snapshot.agents[0].kind, &snapshot.agents[0].agent_id);
+        let entry = verdicts.0.get_mut(&key).expect("verdict entry present");
+        let stage = entry.slot_mut(slot).as_mut().expect("slot verdict present");
+        if let VerdictClass::Transient { retry_at, .. } = &mut stage.class {
+            *retry_at = jiff::Timestamp::now() - std::time::Duration::from_secs(1);
+        }
+        crate::disk::atomic::write_temp_then_rename_cache(&verdicts_path(rt), &verdicts).unwrap();
+    };
+    let foreign_probe = |_: &AgentKind, _: &WorkspaceId, pid: u32, focused: bool| ScopeView {
+        scope: Some(scope.clone()),
+        provider_pid: pid,
+        members: vec![pid, 99],
+        parents: [(pid, ("claude".into(), 1)), (99, ("stray".into(), 1))].into(),
+        focused,
+    };
+    let clean_probe = |_: &AgentKind, _: &WorkspaceId, pid: u32, focused: bool| ScopeView {
+        scope: Some(scope.clone()),
+        provider_pid: pid,
+        members: vec![pid],
+        parents: [(pid, ("claude".into(), 1))].into(),
+        focused,
+    };
+
+    let mut swap_assists = Vec::new();
+    execute::run_batch_with(
+        &store,
+        Some(&project),
+        &batch,
+        &config,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || Ok(snapshot.clone()),
+        |record| swap_assists.push(record),
+        foreign_probe,
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    assert_eq!(swap_assists.len(), 1, "{swap_assists:?}");
+
+    expire_transient_retry(runtime, StageSlot::Swap);
+    let mut focused_snap = snapshot.clone();
+    focused_snap.focused_pane = Some(pane.clone());
+    let mut refresh_calls = 0usize;
+    execute::run_batch_with(
+        &store,
+        Some(&project),
+        &batch,
+        &config,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || {
+            refresh_calls += 1;
+            if refresh_calls == 1 {
+                Ok(snapshot.clone())
+            } else {
+                Ok(focused_snap.clone())
+            }
+        },
+        |record| swap_assists.push(record),
+        clean_probe,
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    assert_eq!(
+        swap_assists.len(),
+        1,
+        "routine Focused refusal must not append an assist: {swap_assists:?}"
+    );
+    let after_routine = read_verdicts(runtime)
+        .get(&snapshot.agents[0].kind, &snapshot.agents[0].agent_id)
+        .and_then(|record| record.swap.clone());
+    assert!(
+        matches!(
+            after_routine,
+            Some(StageVerdict {
+                class: VerdictClass::Transient { attempts: 2, .. },
+                ..
+            })
+        ),
+        "routine refusal must still advance transient attempts: {after_routine:?}"
+    );
+
+    expire_transient_retry(runtime, StageSlot::Swap);
+    execute::run_batch_with(
+        &store,
+        Some(&project),
+        &batch,
+        &config,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || Ok(snapshot.clone()),
+        |record| swap_assists.push(record),
+        foreign_probe,
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    assert_eq!(
+        swap_assists.len(),
+        1,
+        "ForeignProcess after routine refusal must not append a duplicate assist: {swap_assists:?}"
+    );
+
+    expire_transient_retry(runtime, StageSlot::Swap);
+    execute::run_batch_with(
+        &store,
+        Some(&project),
+        &batch,
+        &config,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || Ok(snapshot.clone()),
+        |record| swap_assists.push(record),
+        clean_probe,
+        |_, _| {
+            Ok(ReclaimReport {
+                before: 400,
+                after: 100,
+            })
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        swap_assists.len(),
+        2,
+        "successful freeze appends its assist and clears memory: {swap_assists:?}"
+    );
+    crate::store::hibernate::withdraw(
+        paths,
+        &snapshot.agents[0].kind,
+        &snapshot.agents[0].agent_id,
+    )
+    .unwrap();
+    execute::run_batch_with(
+        &store,
+        Some(&project),
+        &batch,
+        &config,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || Ok(snapshot.clone()),
+        |record| swap_assists.push(record),
+        foreign_probe,
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    assert_eq!(
+        swap_assists.len(),
+        3,
+        "after Entered cleared the slot, a later ForeignProcess appends an assist again: {swap_assists:?}"
+    );
+
+    let (dir_u, project_u, store_u, mut config_u, mut snap_u) = batch_fixture(1);
+    let paths_u = store_u.paths();
+    let runtime_u = store_u.runtime_paths();
+    config_u.agents.hibernate.unload_after = "1m".into();
+    Admission {
+        available: false,
+        reason: Some("no swap".into()),
+        unload_available: true,
+        unload_reason: None,
+    }
+    .publish(runtime_u)
+    .unwrap();
+    let transcript = dir_u.path().join("dedupe-unload.jsonl");
+    std::fs::write(&transcript, "{\"type\":\"turn\"}\n").unwrap();
+    let now_u = jiff::Timestamp::now();
+    let rested_1 = now_u - std::time::Duration::from_secs(600);
+    let agent_u = &mut std::sync::Arc::make_mut(&mut snap_u.agents)[0];
+    agent_u.name = Some("step".into());
+    agent_u.launch_id = Some("launch_dedupe".into());
+    agent_u.last_activity = rested_1;
+    agent_u.turn_ended_at = Some(rested_1);
+    agent_u.worktree_path = Some(project_u.display().to_string());
+    agent_u.transcript_path = Some(transcript.display().to_string());
+    let pane_u = snap_u.agent_panes[0].pane_id.clone();
+    let sock_path = runtime_u.wrapper_control_socket_path(&pane_u);
+    std::fs::create_dir_all(sock_path.parent().unwrap()).unwrap();
+    let _sock = UnixDatagram::bind(&sock_path).unwrap();
+    let mut run = RunRecord::new(
+        paths_u.workspace_id.clone(),
+        snap_u.agents[0].kind.clone(),
+        crate::agents::PermissionMode::Auto,
+        "work".into(),
+        project_u.clone(),
+    );
+    run.lifecycle = RunLifecycle::Session;
+    run.report_to = ReportTo::Nobody;
+    run.agent_name = Some("step".into());
+    run.launch_id = Some("launch_dedupe".into());
+    run.workflow_step = Some(Pin {
+        run: crate::ids::WorkflowRunId::new(),
+        step: 1,
+        attempt: 1,
+    });
+    run.status = RunStatus::Running;
+    crate::harness::run::create(paths_u, &run).unwrap();
+    let batch_u = single_batch(
+        paths_u.workspace_id.clone(),
+        Some("build-1"),
+        HibernateHelperRequest {
+            kind: snap_u.agents[0].kind.clone(),
+            agent_id: snap_u.agents[0].agent_id.clone(),
+            pane_id: pane_u.clone(),
+            root_pid: snap_u.agent_panes[0].pane_pid.unwrap(),
+            stage: BatchStage::Unload,
+        },
+    );
+
+    let mut unload_assists = Vec::new();
+    execute::run_batch_with(
+        &store_u,
+        Some(&project_u),
+        &batch_u,
+        &config_u,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || Ok(snap_u.clone()),
+        |record| unload_assists.push(record),
+        |_, _, _, _| unreachable!(),
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    assert_eq!(unload_assists.len(), 1, "{unload_assists:?}");
+
+    let mut verdicts_u = read_verdicts(runtime_u);
+    let key_u = verdict_key(&snap_u.agents[0].kind, &snap_u.agents[0].agent_id);
+    verdicts_u
+        .0
+        .get_mut(&key_u)
+        .unwrap()
+        .unload
+        .as_mut()
+        .unwrap()
+        .recorded_at = now_u - std::time::Duration::from_secs(300);
+    crate::disk::atomic::write_temp_then_rename_cache(&verdicts_path(runtime_u), &verdicts_u)
+        .unwrap();
+
+    let rested_2 = now_u - std::time::Duration::from_secs(120);
+    let agent_u = &mut std::sync::Arc::make_mut(&mut snap_u.agents)[0];
+    agent_u.last_activity = rested_2;
+    agent_u.turn_ended_at = Some(rested_2);
+    let mut focused_snap_u = snap_u.clone();
+    focused_snap_u.focused_pane = Some(pane_u.clone());
+    let mut u_refresh_calls = 0usize;
+    execute::run_batch_with(
+        &store_u,
+        Some(&project_u),
+        &batch_u,
+        &config_u,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || {
+            u_refresh_calls += 1;
+            if u_refresh_calls == 1 {
+                Ok(snap_u.clone())
+            } else {
+                Ok(focused_snap_u.clone())
+            }
+        },
+        |record| unload_assists.push(record),
+        |_, _, _, _| unreachable!(),
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    assert_eq!(unload_assists.len(), 1, "{unload_assists:?}");
+
+    let mut verdicts_u = read_verdicts(runtime_u);
+    if let VerdictClass::Transient { retry_at, .. } = &mut verdicts_u
+        .0
+        .get_mut(&key_u)
+        .unwrap()
+        .unload
+        .as_mut()
+        .unwrap()
+        .class
+    {
+        *retry_at = jiff::Timestamp::now() - std::time::Duration::from_secs(1);
+    }
+    crate::disk::atomic::write_temp_then_rename_cache(&verdicts_path(runtime_u), &verdicts_u)
+        .unwrap();
+
+    execute::run_batch_with(
+        &store_u,
+        Some(&project_u),
+        &batch_u,
+        &config_u,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || Ok(snap_u.clone()),
+        |record| unload_assists.push(record),
+        |_, _, _, _| unreachable!(),
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    assert_eq!(
+        unload_assists.len(),
+        1,
+        "SupervisedRun across a new rest and intervening routine refusal must not repeat its assist: {unload_assists:?}"
+    );
+    let final_unload = read_verdicts(runtime_u)
+        .get(&snap_u.agents[0].kind, &snap_u.agents[0].agent_id)
+        .and_then(|record| record.unload.clone());
+    assert!(
+        matches!(
+            final_unload,
+            Some(StageVerdict {
+                class: VerdictClass::RestScoped,
+                ..
+            })
+        ),
+        "final unload verdict must be RestScoped: {final_unload:?}"
+    );
+}
+
+#[test]
+fn pre_plan_early_returns_leave_standing_latches_unchanged() {
+    let (dir, project, store, mut config, snapshot) = batch_fixture(1);
+    let paths = store.paths();
+    let runtime = store.runtime_paths();
+    config.agents.hibernate.unload_after = "off".into();
+    Admission {
+        available: true,
+        reason: None,
+        unload_available: false,
+        unload_reason: Some("off".into()),
+    }
+    .publish(runtime)
+    .unwrap();
+    let pane = snapshot.agent_panes[0].pane_id.clone();
+    let live_pid = snapshot.agent_panes[0].pane_pid.unwrap();
+    let live_batch = single_batch(
+        paths.workspace_id.clone(),
+        Some("build-1"),
+        HibernateHelperRequest {
+            kind: snapshot.agents[0].kind.clone(),
+            agent_id: snapshot.agents[0].agent_id.clone(),
+            pane_id: pane.clone(),
+            root_pid: live_pid,
+            stage: BatchStage::Freeze,
+        },
+    );
+    execute::run_batch_with(
+        &store,
+        Some(&project),
+        &live_batch,
+        &config,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || Ok(snapshot.clone()),
+        |_| {},
+        |_, _, _, focused| ScopeView {
+            scope: None,
+            provider_pid: 0,
+            members: vec![],
+            parents: Default::default(),
+            focused,
+        },
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    let before_bytes = std::fs::read(verdicts_path(runtime)).unwrap();
+
+    execute::run_batch_with(
+        &store,
+        None,
+        &live_batch,
+        &config,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || unreachable!(),
+        |_| {},
+        |_, _, _, _| unreachable!(),
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read(verdicts_path(runtime)).unwrap(),
+        before_bytes,
+        "missing project root early return must leave structural verdicts.json byte-identical"
+    );
+
+    let stale_batch = single_batch(
+        paths.workspace_id.clone(),
+        Some("build-1"),
+        HibernateHelperRequest {
+            root_pid: live_pid + 99,
+            ..live_batch.requests[0].clone()
+        },
+    );
+    execute::run_batch_with(
+        &store,
+        Some(&project),
+        &stale_batch,
+        &config,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || Ok(snapshot.clone()),
+        |_| {},
+        |_, _, _, _| unreachable!(),
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read(verdicts_path(runtime)).unwrap(),
+        before_bytes,
+        "stale pane pid early return must leave structural verdicts.json byte-identical"
+    );
+
+    let mut empty_snap = snapshot.clone();
+    empty_snap.agents = std::sync::Arc::new(vec![]);
+    empty_snap.agent_panes = std::sync::Arc::new(vec![]);
+    execute::run_batch_with(
+        &store,
+        Some(&project),
+        &live_batch,
+        &config,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || Ok(empty_snap.clone()),
+        |_| {},
+        |_, _, _, _| unreachable!(),
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read(verdicts_path(runtime)).unwrap(),
+        before_bytes,
+        "missing agent early return must leave structural verdicts.json byte-identical"
+    );
+
+    execute::run_batch_with(
+        &store,
+        Some(&project),
+        &live_batch,
+        &config,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || {
+            Err(crate::store::snapshot::SnapshotErr::Io {
+                path: PathBuf::from("snapshot"),
+                source: std::io::Error::other("snapshot error"),
+            })
+        },
+        |_| {},
+        |_, _, _, _| unreachable!(),
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read(verdicts_path(runtime)).unwrap(),
+        before_bytes,
+        "refresh error early return must leave structural verdicts.json byte-identical"
+    );
+
+    let mut later_snap = snapshot.clone();
+    later_snap.now = snapshot.now + std::time::Duration::from_secs(3_600);
+    let mut spawned = Vec::new();
+    hibernate_idle_agents_with(
+        &later_snap,
+        paths,
+        runtime,
+        &config,
+        &SeatPolicy::default(),
+        Some("build-1"),
+        |path| {
+            spawned.push(path.to_path_buf());
+            true
+        },
+        |_| {},
+    );
+    assert!(
+        spawned.is_empty(),
+        "producer must keep suppressing structural swap verdict after stale early returns: {spawned:?}"
+    );
+
+    let mut unload_cfg = config.clone();
+    unload_cfg.agents.hibernate.unload_after = "1m".into();
+    Admission {
+        available: false,
+        reason: Some("no swap".into()),
+        unload_available: true,
+        unload_reason: None,
+    }
+    .publish(runtime)
+    .unwrap();
+    let transcript = dir.path().join("early-rest-scoped.jsonl");
+    std::fs::write(&transcript, "{\"type\":\"turn\"}\n").unwrap();
+    let mut unload_snap = snapshot.clone();
+    let now_u = jiff::Timestamp::now();
+    let rested_1 = now_u - std::time::Duration::from_secs(600);
+    let agent_u = &mut std::sync::Arc::make_mut(&mut unload_snap.agents)[0];
+    agent_u.last_activity = rested_1;
+    agent_u.turn_ended_at = Some(rested_1);
+    agent_u.worktree_path = Some(project.display().to_string());
+    agent_u.transcript_path = Some(transcript.display().to_string());
+    let sock_path = runtime.wrapper_control_socket_path(&pane);
+    std::fs::create_dir_all(sock_path.parent().unwrap()).unwrap();
+    let _sock = std::os::unix::net::UnixDatagram::bind(&sock_path).unwrap();
+    let unload_batch = single_batch(
+        paths.workspace_id.clone(),
+        Some("build-1"),
+        HibernateHelperRequest {
+            stage: BatchStage::Unload,
+            ..live_batch.requests[0].clone()
+        },
+    );
+    execute::run_batch_with(
+        &store,
+        Some(&project),
+        &unload_batch,
+        &unload_cfg,
+        std::time::Duration::from_secs(60),
+        |agent, peers| {
+            assert_eq!(peers.len(), unload_snap.agents.len());
+            assert!(peers.iter().any(|peer| {
+                peer.agent_id == agent.agent_id && peer.turn_ended_at == Some(rested_1)
+            }));
+            Some("profile changed".into())
+        },
+        || Ok(unload_snap.clone()),
+        |_| {},
+        |_, _, _, _| unreachable!(),
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    let before_rest_bytes = std::fs::read(verdicts_path(runtime)).unwrap();
+    let stale_unload_batch = single_batch(
+        paths.workspace_id.clone(),
+        Some("build-1"),
+        HibernateHelperRequest {
+            root_pid: live_pid + 99,
+            ..unload_batch.requests[0].clone()
+        },
+    );
+    execute::run_batch_with(
+        &store,
+        Some(&project),
+        &stale_unload_batch,
+        &unload_cfg,
+        std::time::Duration::from_secs(60),
+        |_, _| unreachable!(),
+        || Ok(unload_snap.clone()),
+        |_| {},
+        |_, _, _, _| unreachable!(),
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read(verdicts_path(runtime)).unwrap(),
+        before_rest_bytes,
+        "stale early return must leave RestScoped unload verdicts.json byte-identical"
+    );
+
+    let mut verdicts_u = read_verdicts(runtime);
+    let key_u = verdict_key(&unload_snap.agents[0].kind, &unload_snap.agents[0].agent_id);
+    verdicts_u
+        .0
+        .get_mut(&key_u)
+        .unwrap()
+        .unload
+        .as_mut()
+        .unwrap()
+        .recorded_at = now_u - std::time::Duration::from_secs(300);
+    crate::disk::atomic::write_temp_then_rename_cache(&verdicts_path(runtime), &verdicts_u)
+        .unwrap();
+    let mut focused_unload_snap = unload_snap.clone();
+    let rested_2 = now_u - std::time::Duration::from_secs(120);
+    let focused_agent = &mut std::sync::Arc::make_mut(&mut focused_unload_snap.agents)[0];
+    focused_agent.last_activity = rested_2;
+    focused_agent.turn_ended_at = Some(rested_2);
+    focused_unload_snap.focused_pane = Some(pane.clone());
+    execute::run_batch_with(
+        &store,
+        Some(&project),
+        &unload_batch,
+        &unload_cfg,
+        std::time::Duration::from_secs(60),
+        |_, _| unreachable!(),
+        || Ok(focused_unload_snap.clone()),
+        |_| {},
+        |_, _, _, _| unreachable!(),
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    let replanned = read_verdicts(runtime)
+        .get(&unload_snap.agents[0].kind, &unload_snap.agents[0].agent_id)
+        .and_then(|record| record.unload.clone());
+    assert!(
+        matches!(
+            replanned,
+            Some(StageVerdict {
+                ref reason,
+                assisted_reason: Some(ref assisted),
+                class: VerdictClass::Transient { attempts: 1, .. },
+                ..
+            }) if reason == "no longer due on re-plan"
+                && assisted == &Hold::ResumePreflight { reason: "profile changed".into() }.reason()
+        ),
+        "no longer due on re-plan must replace an expired RestScoped slot while preserving assisted_reason: {replanned:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn shared_debt_unload_refusal_settles_both_slots_in_one_helper_run() {
+    use std::os::unix::net::UnixDatagram;
+
+    let (dir, project, store, config, mut snapshot) = batch_fixture(1);
+    let paths = store.paths();
+    let runtime = store.runtime_paths();
+    let now = snapshot.now;
+    let long_rest = now - std::time::Duration::from_secs(7 * 3600);
+    let transcript = dir.path().join("debt.jsonl");
+    std::fs::write(&transcript, "{\"type\":\"turn\"}\n").unwrap();
+    let agent = &mut std::sync::Arc::make_mut(&mut snapshot.agents)[0];
+    agent.last_activity = long_rest;
+    agent.turn_ended_at = Some(long_rest);
+    agent.worktree_path = Some(project.display().to_string());
+    agent.transcript_path = Some(transcript.display().to_string());
+    let pane = snapshot.agent_panes[0].pane_id.clone();
+    let sock_path = runtime.wrapper_control_socket_path(&pane);
+    std::fs::create_dir_all(sock_path.parent().unwrap()).unwrap();
+    let _sock = UnixDatagram::bind(&sock_path).unwrap();
+    let scope = make_temp_scope(dir.path(), &paths.workspace_id, "shared-debt");
+
+    store
+        .queue_message(
+            &crate::store::message::MessageRecord::new(
+                paths.workspace_id.clone(),
+                &snapshot.agents[0],
+                "hold both stages".into(),
+                crate::store::message::DeliveryGate::Done,
+            ),
+            "rimz-test",
+        )
+        .unwrap();
+
+    let mut pass1 = Vec::new();
+    hibernate_idle_agents_with(
+        &snapshot,
+        paths,
+        runtime,
+        &config,
+        &SeatPolicy::default(),
+        Some("build-1"),
+        |path| {
+            pass1.push(HibernateBatchRequest::take_file(path).unwrap());
+            true
+        },
+        |_| {},
+    );
+    assert_eq!(pass1.len(), 1);
+    assert_eq!(pass1[0].requests[0].stage, BatchStage::Unload);
+
+    let mut assists = Vec::new();
+    execute::run_batch_with(
+        &store,
+        Some(&project),
+        &pass1[0],
+        &config,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || Ok(snapshot.clone()),
+        |record| assists.push(record),
+        |_, _, pid, focused| ScopeView {
+            scope: Some(scope.clone()),
+            provider_pid: pid,
+            members: vec![pid],
+            parents: [(pid, ("claude".into(), 1))].into(),
+            focused,
+        },
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    assert!(
+        assists.is_empty(),
+        "Message debt emits no assist: {assists:?}"
+    );
+    let verdict = read_verdicts(runtime)
+        .get(&snapshot.agents[0].kind, &snapshot.agents[0].agent_id)
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        matches!(
+            verdict.unload,
+            Some(StageVerdict {
+                ref reason,
+                class: VerdictClass::Transient { attempts: 1, .. },
+                ..
+            }) if reason == "Message"
+        ),
+        "unload slot must record transient Message verdict: {verdict:?}"
+    );
+    assert!(
+        matches!(
+            verdict.swap,
+            Some(StageVerdict {
+                ref reason,
+                class: VerdictClass::Transient { attempts: 1, .. },
+                ..
+            }) if reason == "Message"
+        ),
+        "swap slot must also settle transient Message verdict in the same helper run: {verdict:?}"
+    );
+
+    let mut pass2 = Vec::new();
+    hibernate_idle_agents_with(
+        &snapshot,
+        paths,
+        runtime,
+        &config,
+        &SeatPolicy::default(),
+        Some("build-1"),
+        |path| {
+            pass2.push(path.to_path_buf());
+            true
+        },
+        |_| {},
+    );
+    assert!(
+        pass2.is_empty(),
+        "next producer pass must queue nothing once both slots are settled: {pass2:?}"
+    );
+
+    let (dir_err, project_err, store_err, config_err, mut snap_err) = batch_fixture(1);
+    let paths_err = store_err.paths();
+    let runtime_err = store_err.runtime_paths();
+    let transcript_err = dir_err.path().join("err.jsonl");
+    std::fs::write(&transcript_err, "{\"type\":\"turn\"}\n").unwrap();
+    let agent_err = &mut std::sync::Arc::make_mut(&mut snap_err.agents)[0];
+    agent_err.last_activity = long_rest;
+    agent_err.turn_ended_at = Some(long_rest);
+    agent_err.worktree_path = Some(project_err.display().to_string());
+    agent_err.transcript_path = Some(transcript_err.display().to_string());
+    let pane_err = snap_err.agent_panes[0].pane_id.clone();
+    let sock_err = runtime_err.wrapper_control_socket_path(&pane_err);
+    std::fs::create_dir_all(sock_err.parent().unwrap()).unwrap();
+    let _sock_err = UnixDatagram::bind(&sock_err).unwrap();
+    std::fs::create_dir_all(&paths_err.hibernation).unwrap();
+    let batch_err = single_batch(
+        paths_err.workspace_id.clone(),
+        Some("build-1"),
+        HibernateHelperRequest {
+            kind: snap_err.agents[0].kind.clone(),
+            agent_id: snap_err.agents[0].agent_id.clone(),
+            pane_id: pane_err,
+            root_pid: snap_err.agent_panes[0].pane_pid.unwrap(),
+            stage: BatchStage::Unload,
+        },
+    );
+    let mut err_assists = Vec::new();
+    let mut probe_called = false;
+    execute::run_batch_with(
+        &store_err,
+        Some(&project_err),
+        &batch_err,
+        &config_err,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || Ok(snap_err.clone()),
+        |record| err_assists.push(record),
+        |_, _, _, _| {
+            probe_called = true;
+            unreachable!()
+        },
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    assert!(!probe_called, "unload Err must not fall through to swap");
+    assert_eq!(err_assists.len(), 1, "{err_assists:?}");
+    let err_verdict = read_verdicts(runtime_err)
+        .get(&snap_err.agents[0].kind, &snap_err.agents[0].agent_id)
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        matches!(
+            err_verdict.unload,
+            Some(StageVerdict {
+                class: VerdictClass::Transient { attempts: 1, .. },
+                ..
+            })
+        ),
+        "unload Err must record transient unload verdict: {err_verdict:?}"
+    );
+    assert_eq!(
+        err_verdict.swap, None,
+        "unload Err must leave the swap slot untouched"
+    );
+}
+
+#[test]
+fn swap_verdict_older_than_entry_does_not_block_deepening() {
+    let (_dir, store, agent, _policy, _scope) = decision_fixture();
+    let runtime = store.runtime_paths();
+    let pane: PaneId = "tmux:%3".parse().unwrap();
+    let mut config = MachineConfig::default();
+    config.agents.hibernate.after = "10s".into();
+    config.agents.hibernate.deep_after = "40s".into();
+    config.agents.hibernate.unload_after = "off".into();
+    let policy = Policy::new(&config, &SeatPolicy::default()).unwrap();
+    let admission = Admission {
+        available: true,
+        reason: None,
+        unload_available: false,
+        unload_reason: Some("off".into()),
+    };
+    let t = |secs: i64| jiff::Timestamp::from_second(10_000 + secs).unwrap();
+    let identity = StructuralIdentity::from_agent(&agent, &pane, 42, Some("build-1"));
+    let entry = crate::store::hibernate::Entry {
+        kind: agent.kind.clone(),
+        agent_id: agent.agent_id.clone(),
+        pane_id: pane.clone(),
+        scope: PathBuf::from("/sys/fs/cgroup/rimz-test.scope"),
+        provider_pid: 42,
+        frozen_at: t(2_000),
+        anon_at_freeze: 600,
+        step: 0,
+        wake_error: None,
+        reclaimed_bytes: 300,
+        stage: crate::store::hibernate::Stage::Swap,
+        unloaded_at: None,
+        wrapper_pid: None,
+        wrapper_start: None,
+    };
+
+    execute::record_verdict_slot(
+        runtime,
+        &agent.kind,
+        &agent.agent_id,
+        StageSlot::Swap,
+        "NoScope",
+        execute::VerdictInput::Structural(identity.clone()),
+        t(1_900),
+    );
+    assert_eq!(
+        plan_swap_action(
+            &agent,
+            &[],
+            Some(&entry),
+            &pane,
+            false,
+            &policy,
+            &admission,
+            &RuntimeReads::new(runtime),
+            &identity,
+            t(2_030),
+        ),
+        Some(SwapAction::Deepen { step: 1 }),
+        "an older structural swap verdict must not block deepening an existing entry"
+    );
+
+    execute::record_verdict_slot(
+        runtime,
+        &agent.kind,
+        &agent.agent_id,
+        StageSlot::Swap,
+        "NoScope",
+        execute::VerdictInput::Structural(identity.clone()),
+        t(2_000),
+    );
+    assert_eq!(
+        plan_swap_action(
+            &agent,
+            &[],
+            Some(&entry),
+            &pane,
+            false,
+            &policy,
+            &admission,
+            &RuntimeReads::new(runtime),
+            &identity,
+            t(2_030),
+        ),
+        None,
+        "a verdict recorded at entry.frozen_at must still suppress deepening"
+    );
+
+    execute::record_verdict_slot(
+        runtime,
+        &agent.kind,
+        &agent.agent_id,
+        StageSlot::Swap,
+        "deepen skipped",
+        execute::VerdictInput::Transient {
+            agent_rested_at: Some(rested_at(&agent)),
+        },
+        t(2_030),
+    );
+    assert_eq!(
+        plan_swap_action(
+            &agent,
+            &[],
+            Some(&entry),
+            &pane,
+            false,
+            &policy,
+            &admission,
+            &RuntimeReads::new(runtime),
+            &identity,
+            t(2_050),
+        ),
+        None,
+        "a transient verdict recorded after the entry must still suppress deepening"
+    );
+    assert_eq!(
+        plan_swap_action(
+            &agent,
+            &[],
+            Some(&entry),
+            &pane,
+            false,
+            &policy,
+            &admission,
+            &RuntimeReads::new(runtime),
+            &identity,
+            t(2_090),
+        ),
+        Some(SwapAction::Deepen { step: 1 }),
+        "deepening retries once the post-entry transient backoff elapses"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn under_lock_scope_mismatch_records_transient_verdict_without_assist() {
+    use std::os::unix::net::UnixDatagram;
+
+    let (dir, project, store, mut config, snapshot) = batch_fixture(1);
+    let paths = store.paths();
+    let runtime = store.runtime_paths();
+    config.agents.hibernate.unload_after = "off".into();
+    Admission {
+        available: true,
+        reason: None,
+        unload_available: false,
+        unload_reason: Some("off".into()),
+    }
+    .publish(runtime)
+    .unwrap();
+    let scope_a = make_temp_scope(dir.path(), &paths.workspace_id, "mismatch-a");
+    let scope_b = make_temp_scope(dir.path(), &paths.workspace_id, "mismatch-b");
+    let pane = snapshot.agent_panes[0].pane_id.clone();
+    let root_pid = snapshot.agent_panes[0].pane_pid.unwrap();
+    let batch = single_batch(
+        paths.workspace_id.clone(),
+        Some("build-1"),
+        HibernateHelperRequest {
+            kind: snapshot.agents[0].kind.clone(),
+            agent_id: snapshot.agents[0].agent_id.clone(),
+            pane_id: pane.clone(),
+            root_pid,
+            stage: BatchStage::Freeze,
+        },
+    );
+
+    let mut probe_calls = 0usize;
+    let mut assists = Vec::new();
+    execute::run_batch_with(
+        &store,
+        Some(&project),
+        &batch,
+        &config,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || Ok(snapshot.clone()),
+        |record| assists.push(record),
+        |_, _, pid, focused| {
+            probe_calls += 1;
+            if probe_calls == 1 {
+                ScopeView {
+                    scope: Some(scope_a.clone()),
+                    provider_pid: pid,
+                    members: vec![pid],
+                    parents: [(pid, ("claude".into(), 1))].into(),
+                    focused,
+                }
+            } else {
+                ScopeView {
+                    scope: Some(scope_b.clone()),
+                    provider_pid: pid + 1,
+                    members: vec![pid + 1],
+                    parents: [(pid + 1, ("claude".into(), 1))].into(),
+                    focused,
+                }
+            }
+        },
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    assert_eq!(probe_calls, 2);
+    assert!(
+        assists.is_empty(),
+        "under-lock scope mismatch must not append an assist: {assists:?}"
+    );
+    assert!(crate::store::hibernate::read(paths).is_empty());
+    let verdict = read_verdicts(runtime)
+        .get(&snapshot.agents[0].kind, &snapshot.agents[0].agent_id)
+        .and_then(|record| record.swap.clone());
+    assert!(
+        matches!(
+            verdict,
+            Some(StageVerdict {
+                ref reason,
+                class: VerdictClass::Transient { attempts: 1, .. },
+                ..
+            }) if reason == "ScopeChanged" && reason != "NoScope"
+        ),
+        "under-lock scope mismatch must record a transient verdict distinct from NoScope: {verdict:?}"
+    );
+
+    let _ = std::fs::remove_file(verdicts_path(runtime));
+    let mut pid_probe_calls = 0usize;
+    execute::run_batch_with(
+        &store,
+        Some(&project),
+        &batch,
+        &config,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || Ok(snapshot.clone()),
+        |record| assists.push(record),
+        |_, _, pid, focused| {
+            pid_probe_calls += 1;
+            let active_pid = if pid_probe_calls == 1 { pid } else { pid + 1 };
+            ScopeView {
+                scope: Some(scope_a.clone()),
+                provider_pid: active_pid,
+                members: vec![active_pid],
+                parents: [(active_pid, ("claude".into(), 1))].into(),
+                focused,
+            }
+        },
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    assert_eq!(pid_probe_calls, 2);
+    assert!(assists.is_empty());
+    let pid_verdict = read_verdicts(runtime)
+        .get(&snapshot.agents[0].kind, &snapshot.agents[0].agent_id)
+        .and_then(|record| record.swap.clone());
+    assert!(
+        matches!(
+            pid_verdict,
+            Some(StageVerdict {
+                ref reason,
+                class: VerdictClass::Transient { attempts: 1, .. },
+                ..
+            }) if reason == "ScopeChanged"
+        ),
+        "provider-pid-only mismatch must also record transient ScopeChanged: {pid_verdict:?}"
+    );
+
+    let (dir_u, project_u, store_u, mut config_u, mut snap_u) = batch_fixture(1);
+    let paths_u = store_u.paths();
+    let runtime_u = store_u.runtime_paths();
+    config_u.agents.hibernate.unload_after = "1m".into();
+    Admission {
+        available: false,
+        reason: Some("no swap".into()),
+        unload_available: true,
+        unload_reason: None,
+    }
+    .publish(runtime_u)
+    .unwrap();
+    let transcript_u = dir_u.path().join("nudge.jsonl");
+    std::fs::write(&transcript_u, "{\"type\":\"turn\"}\n").unwrap();
+    let agent_u = &mut std::sync::Arc::make_mut(&mut snap_u.agents)[0];
+    agent_u.worktree_path = Some(project_u.display().to_string());
+    agent_u.transcript_path = Some(transcript_u.display().to_string());
+    let pane_u = snap_u.agent_panes[0].pane_id.clone();
+    let sock_path = runtime_u.wrapper_control_socket_path(&pane_u);
+    std::fs::create_dir_all(sock_path.parent().unwrap()).unwrap();
+    let _receiver = UnixDatagram::bind(&sock_path).unwrap();
+    let filler = UnixDatagram::unbound().unwrap();
+    filler.set_nonblocking(true).unwrap();
+    let mut filled = false;
+    for _ in 0..8_192 {
+        if filler.send_to(&[0u8; 512], &sock_path).is_err() {
+            filled = true;
+            break;
+        }
+    }
+    assert!(filled, "datagram queue must saturate to test EAGAIN nudge");
+    assert!(
+        wrapper_control_socket_live(runtime_u, &pane_u),
+        "connect liveness probe must still succeed while datagram queue is full"
+    );
+    let unload_batch = single_batch(
+        paths_u.workspace_id.clone(),
+        Some("build-1"),
+        HibernateHelperRequest {
+            kind: snap_u.agents[0].kind.clone(),
+            agent_id: snap_u.agents[0].agent_id.clone(),
+            pane_id: pane_u,
+            root_pid: snap_u.agent_panes[0].pane_pid.unwrap(),
+            stage: BatchStage::Unload,
+        },
+    );
+    let mut nudge_assists = Vec::new();
+    execute::run_batch_with(
+        &store_u,
+        Some(&project_u),
+        &unload_batch,
+        &config_u,
+        std::time::Duration::from_secs(60),
+        |_, _| None,
+        || Ok(snap_u.clone()),
+        |record| nudge_assists.push(record),
+        |_, _, _, _| unreachable!(),
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    assert!(
+        nudge_assists.is_empty(),
+        "failed wrapper nudge on live socket must not append an assist: {nudge_assists:?}"
+    );
+    assert!(crate::store::hibernate::read(paths_u).is_empty());
+    let nudge_verdict = read_verdicts(runtime_u)
+        .get(&snap_u.agents[0].kind, &snap_u.agents[0].agent_id)
+        .and_then(|record| record.unload.clone());
+    assert!(
+        matches!(
+            nudge_verdict,
+            Some(StageVerdict {
+                ref reason,
+                class: VerdictClass::Transient { attempts: 1, .. },
+                ..
+            }) if reason == "WrapperNudgeFailed"
+        ),
+        "failed wrapper nudge must record transient WrapperNudgeFailed: {nudge_verdict:?}"
     );
 }

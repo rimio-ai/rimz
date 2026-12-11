@@ -1260,7 +1260,7 @@ fn wake_swap_pane_grants_wake_grace_against_immediate_refreeze() {
     );
     assert!(
         crate::harness::hibernate::wake_stamp_holds(
-            &runtime,
+            &crate::harness::hibernate::RuntimeReads::new(&runtime),
             Some(&swap_entry.pane_id),
             std::time::Duration::from_secs(180),
             jiff::Timestamp::now(),

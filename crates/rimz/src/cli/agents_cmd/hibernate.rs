@@ -1,11 +1,13 @@
 //! Public `rimz agents hibernate` command and hidden idle-producer helper.
 
 use std::io::Write as _;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use rimz::harness::hibernate::{
-    self, EnteredStage, HibernateHelperRequest, HibernateOutcome, HibernateTarget, RequestedStage,
+    self, EnteredStage, HibernateBatchRequest, HibernateOutcome, HibernateTarget, RequestedStage,
 };
 use rimz::sidebar::produce::hosting::{Hosting, read_hosting};
 
@@ -17,22 +19,17 @@ pub(super) struct HibernateArgs {
     /// Agent to hibernate: @handle, @handle#lane, pet name, or pane id (tmux:%12).
     #[arg(
         value_name = "TARGET",
-        required_unless_present = "request",
-        conflicts_with = "request",
+        required_unless_present = "request_file",
+        conflicts_with = "request_file",
         add = clap_complete::ArgValueCandidates::new(crate::cli::complete::agent_refs)
     )]
     pub(super) reference: Option<String>,
     /// Stop the provider and hold the pane until the agent wakes.
-    #[arg(long, conflicts_with = "request")]
+    #[arg(long, conflicts_with = "request_file")]
     pub(super) unload: bool,
-    /// Hidden helper payload spawned by the idle producer.
-    #[arg(
-        long,
-        hide = true,
-        value_name = "JSON",
-        value_parser = super::parse_helper_request::<HibernateHelperRequest>
-    )]
-    pub(super) request: Option<HibernateHelperRequest>,
+    /// Hidden batch request file path spawned by the idle producer.
+    #[arg(long, hide = true, value_name = "PATH")]
+    pub(super) request_file: Option<PathBuf>,
 }
 
 pub(super) fn wake(request: hibernate::WakeHelperRequest) -> Result<()> {
@@ -55,8 +52,8 @@ pub(super) fn wake(request: hibernate::WakeHelperRequest) -> Result<()> {
 }
 
 pub(super) fn dispatch(args: HibernateArgs, globals: &GlobalFlags) -> Result<()> {
-    if let Some(request) = args.request {
-        return run(request);
+    if let Some(request_file) = args.request_file {
+        return run(request_file);
     }
     let reference = args
         .reference
@@ -216,40 +213,31 @@ fn pane_is_focused(
         })
 }
 
-pub(super) fn run(request: HibernateHelperRequest) -> Result<()> {
-    let config = rimz::config::MachineConfig::load_lenient();
-    let ctx = super::Ctx::for_workspace(request.workspace_id.clone(), Some(request.pane_id.mux()))?;
+pub(super) fn run(request_file: PathBuf) -> Result<()> {
+    let batch = HibernateBatchRequest::take_file(&request_file)
+        .context("reading hibernation batch request")?;
+    if batch.mux().is_none() {
+        return Ok(());
+    }
+    let config = Arc::new(rimz::config::MachineConfig::load_lenient());
+    let ctx = super::Ctx::for_workspace(batch.workspace_id.clone(), batch.mux())?;
     let mut reader = rimz::sidebar::consumer::PublishedSnapshotReader::new(
         ctx.runtime().clone(),
         ctx.workspace.session_name.clone(),
         None,
     );
-    let snapshot = reader
-        .read(ctx.store.paths())
-        .context("reading hibernation snapshot")?;
-    let refusal = rimz::store::snapshot::find_agent(
-        &snapshot.agents,
-        request.kind.as_str(),
-        &request.agent_id,
-    )
-    .and_then(|agent| {
-        replay_refusal(
-            agent,
-            &snapshot.agents,
-            &ctx.workspace.project_root,
-            &config,
-        )
-    });
-    hibernate::run_request(
+    let project_root = ctx.workspace.project_root.clone();
+    let replay_config = Arc::clone(&config);
+    let refresh_config = Arc::clone(&config);
+    hibernate::run_batch(
         &ctx.store,
-        &ctx.workspace.project_root,
-        &snapshot,
-        &request,
+        &project_root,
+        &batch,
         &config,
-        refusal.as_deref(),
-        || reader.read(ctx.store.paths()),
+        |agent, peers| replay_refusal(agent, peers, &project_root, &replay_config),
+        || reader.read_with_config(ctx.store.paths(), Arc::clone(&refresh_config)),
     )
-    .context("hibernating idle agent")
+    .context("hibernating idle agents")
 }
 
 #[cfg(test)]
@@ -270,7 +258,7 @@ mod tests {
         };
         assert_eq!(args.reference.as_deref(), Some("@otter"));
         assert!(!args.unload);
-        assert!(args.request.is_none());
+        assert!(args.request_file.is_none());
 
         let cli =
             Cli::try_parse_from(["rimz", "agents", "hibernate", "@otter", "--unload"]).unwrap();
@@ -282,20 +270,16 @@ mod tests {
         };
         assert_eq!(args.reference.as_deref(), Some("@otter"));
         assert!(args.unload);
-        assert!(args.request.is_none());
+        assert!(args.request_file.is_none());
 
-        let payload = serde_json::json!({
-            "workspace_id": "ws_test",
-            "kind": "claude",
-            "agent_id": "sess-1",
-            "pane_id": "tmux:%1",
-            "label": "@otter",
-            "root_pid": 42,
-            "idle_secs": 600
-        })
-        .to_string();
-        let cli =
-            Cli::try_parse_from(["rimz", "agents", "hibernate", "--request", &payload]).unwrap();
+        let cli = Cli::try_parse_from([
+            "rimz",
+            "agents",
+            "hibernate",
+            "--request-file",
+            "/tmp/batch-01.json",
+        ])
+        .unwrap();
         let Subcmd::Agents(agents) = cli.subcommand.unwrap() else {
             panic!("expected agents");
         };
@@ -304,7 +288,10 @@ mod tests {
         };
         assert!(args.reference.is_none());
         assert!(!args.unload);
-        assert_eq!(args.request.unwrap().agent_id.as_str(), "sess-1");
+        assert_eq!(
+            args.request_file.as_deref(),
+            Some(std::path::Path::new("/tmp/batch-01.json"))
+        );
 
         assert!(Cli::try_parse_from(["rimz", "agents", "hibernate"]).is_err());
         assert!(
@@ -313,11 +300,23 @@ mod tests {
                 "agents",
                 "hibernate",
                 "@otter",
-                "--request",
-                &payload
+                "--request-file",
+                "/tmp/batch-01.json"
             ])
             .is_err()
         );
+        assert!(
+            Cli::try_parse_from([
+                "rimz",
+                "agents",
+                "hibernate",
+                "--unload",
+                "--request-file",
+                "/tmp/batch-01.json"
+            ])
+            .is_err()
+        );
+        assert!(Cli::try_parse_from(["rimz", "agents", "hibernate", "--request", "{}"]).is_err());
     }
     #[test]
     fn replay_refusal_carries_restarts_refusal_of_a_changed_provider() {

@@ -120,13 +120,11 @@ fn fixture() -> (
     )
     .unwrap();
     let request = HibernateHelperRequest {
-        workspace_id: id,
         kind: AgentKind::new_unchecked("claude"),
         agent_id: "session".into(),
         pane_id: "tmux:%3".parse().unwrap(),
-        label: "@coder".into(),
         root_pid: 10,
-        idle_secs: 600,
+        stage: BatchStage::Freeze,
     };
     let entry = Entry {
         kind: request.kind.clone(),
@@ -278,80 +276,192 @@ fn assists_for_holds_are_paced_by_changes_in_reason() {
         pane_process_start: None,
         build_id: Some("b1".into()),
     };
-    let swap_noscope = || StageVerdict {
-        reason: "NoScope".into(),
-        recorded_at: now,
-        class: VerdictClass::Structural {
-            identity: id.clone(),
-        },
-    };
-    let unload_nowrapper = || StageVerdict {
-        reason: Hold::NoWrapper.reason(),
-        recorded_at: now,
-        class: VerdictClass::Structural {
-            identity: id.clone(),
-        },
-    };
+    let swap_noscope = || VerdictInput::Structural(id.clone());
+    let unload_nowrapper = || VerdictInput::Structural(id.clone());
+    let unload_reason = Hold::NoWrapper.reason();
     assert!(record_verdict_slot(
         &runtime,
         &request.kind,
         &request.agent_id,
         StageSlot::Swap,
-        swap_noscope()
+        "NoScope",
+        swap_noscope(),
+        now,
     ));
     assert!(!record_verdict_slot(
         &runtime,
         &request.kind,
         &request.agent_id,
         StageSlot::Swap,
-        swap_noscope()
+        "NoScope",
+        swap_noscope(),
+        now,
     ));
     assert!(record_verdict_slot(
         &runtime,
         &request.kind,
         &request.agent_id,
         StageSlot::Unload,
-        unload_nowrapper()
+        &unload_reason,
+        unload_nowrapper(),
+        now,
     ));
     assert!(!record_verdict_slot(
         &runtime,
         &request.kind,
         &request.agent_id,
         StageSlot::Swap,
-        swap_noscope()
+        "NoScope",
+        swap_noscope(),
+        now,
     ));
     assert!(!record_verdict_slot(
         &runtime,
         &request.kind,
         &request.agent_id,
         StageSlot::Unload,
-        unload_nowrapper()
-    ));
-    assert!(record_transient_verdict(
-        &runtime,
-        &request.kind,
-        &request.agent_id,
-        StageSlot::Swap,
-        "ForeignProcess",
-        None,
-        now
-    ));
-    assert!(!record_transient_verdict(
-        &runtime,
-        &request.kind,
-        &request.agent_id,
-        StageSlot::Swap,
-        "ForeignProcess",
-        None,
-        now
+        &unload_reason,
+        unload_nowrapper(),
+        now,
     ));
     assert!(record_verdict_slot(
         &runtime,
         &request.kind,
         &request.agent_id,
         StageSlot::Swap,
-        swap_noscope()
+        "ForeignProcess",
+        VerdictInput::Transient {
+            agent_rested_at: None,
+        },
+        now,
     ));
+    assert!(!record_verdict_slot(
+        &runtime,
+        &request.kind,
+        &request.agent_id,
+        StageSlot::Swap,
+        "ForeignProcess",
+        VerdictInput::Transient {
+            agent_rested_at: None,
+        },
+        now,
+    ));
+    assert!(record_verdict_slot(
+        &runtime,
+        &request.kind,
+        &request.agent_id,
+        StageSlot::Swap,
+        "NoScope",
+        swap_noscope(),
+        now,
+    ));
+}
+
+#[test]
+fn repeated_transient_refusal_within_one_rest_raises_attempts_and_retry_at() {
+    let (_dir, _paths, runtime, _scope, _entry, request) = fixture();
+    let rested = jiff::Timestamp::from_second(1_000).unwrap();
+    let mut now = jiff::Timestamp::from_second(2_000).unwrap();
+    let mut assists = Vec::new();
+    let mut observed = Vec::new();
+    let expected = [
+        (1_u32, 60_i64),
+        (2, 120),
+        (3, 240),
+        (4, 480),
+        (5, 900),
+        (6, 900),
+    ];
+    let mut verdicts = read_verdicts(&runtime);
+    for &(_, delay) in &expected {
+        let settled = now + std::time::Duration::from_secs(30);
+        settle_batch_agent(
+            &runtime,
+            &mut verdicts,
+            None,
+            &request,
+            now,
+            settled,
+            BatchAgentOutcome::Attempted(Box::new(AttemptedOutcome {
+                label: "@coder".into(),
+                idle_secs: 1_000,
+                first: SlotDisposition::Refused {
+                    slot: StageSlot::Swap,
+                    reason: "ForeignProcess".into(),
+                    class: VerdictInput::Transient {
+                        agent_rested_at: Some(rested),
+                    },
+                    assist: RefusalAssist::Hold,
+                },
+                second: None,
+            })),
+            &mut |record| assists.push(record),
+        );
+        let verdict = read_verdicts(&runtime)
+            .get(&request.kind, &request.agent_id)
+            .cloned()
+            .unwrap_or_default();
+        let Some(StageVerdict {
+            recorded_at,
+            class: VerdictClass::Transient { attempts, retry_at },
+            ..
+        }) = verdict.swap
+        else {
+            panic!("expected transient swap verdict, got {verdict:?}");
+        };
+        assert_eq!(
+            recorded_at, now,
+            "recorded_at must keep the pre-attempt sample"
+        );
+        observed.push((attempts, retry_at.duration_since(settled).as_secs()));
+        now = settled + std::time::Duration::from_secs(delay as u64);
+    }
+    assert_eq!(observed, expected);
+    assert_eq!(
+        assists.len(),
+        1,
+        "repeated transient refusal with unchanged reason appends one assist: {assists:?}"
+    );
+    let next_rest = now + std::time::Duration::from_secs(1);
+    let next_now = next_rest + std::time::Duration::from_secs(600);
+    let next_settled = next_now + std::time::Duration::from_secs(45);
+    settle_batch_agent(
+        &runtime,
+        &mut verdicts,
+        None,
+        &request,
+        next_now,
+        next_settled,
+        BatchAgentOutcome::Attempted(Box::new(AttemptedOutcome {
+            label: "@coder".into(),
+            idle_secs: 600,
+            first: SlotDisposition::Refused {
+                slot: StageSlot::Swap,
+                reason: "ForeignProcess".into(),
+                class: VerdictInput::Transient {
+                    agent_rested_at: Some(next_rest),
+                },
+                assist: RefusalAssist::Hold,
+            },
+            second: None,
+        })),
+        &mut |record| assists.push(record),
+    );
+    let reset = read_verdicts(&runtime)
+        .get(&request.kind, &request.agent_id)
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        matches!(
+            reset.swap,
+            Some(StageVerdict {
+                recorded_at,
+                class: VerdictClass::Transient { attempts: 1, retry_at },
+                ..
+            }) if recorded_at == next_now && retry_at == next_settled + std::time::Duration::from_secs(60)
+        ),
+        "new rest resets settled transient attempts to 1 at 60s from settlement: {reset:?}"
+    );
 }
 
 #[test]

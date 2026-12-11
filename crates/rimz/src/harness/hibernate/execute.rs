@@ -106,7 +106,16 @@ pub fn hibernate_agent(
         && swap_admitted(store.runtime_paths(), &config.agents.hibernate);
     if use_swap {
         let schedule = config.agents.hibernate.swap_schedule()?;
-        hibernate_swap_agent(store, target, &policy, schedule, apply_clock, &mut recheck)
+        hibernate_swap_agent(
+            store,
+            target,
+            &policy,
+            schedule,
+            apply_clock,
+            &mut recheck,
+            &mut ScopeView::probe,
+            &mut cgroup::reclaim,
+        )
     } else {
         let clock = if apply_clock {
             let Some(unload_after) = config.agents.hibernate.unload_after()? else {
@@ -160,28 +169,8 @@ fn check_swap_holds(
     )?)
 }
 
-fn hibernate_swap_agent(
-    store: &Store,
-    target: &HibernateTarget<'_>,
-    policy: &Policy,
-    schedule: crate::config::Schedule,
-    apply_clock: bool,
-    recheck: &mut impl FnMut() -> Result<Option<(AgentState, bool)>, HibernateErr>,
-) -> Result<HibernateOutcome, HibernateErr> {
-    hibernate_swap_agent_with(
-        store,
-        target,
-        policy,
-        schedule,
-        apply_clock,
-        recheck,
-        &mut ScopeView::probe,
-        &mut cgroup::reclaim,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
-fn hibernate_swap_agent_with(
+fn hibernate_swap_agent(
     store: &Store,
     target: &HibernateTarget<'_>,
     policy: &Policy,
@@ -302,8 +291,9 @@ fn check_unload_holds(
         .snapshot_cached()
         .map(|snapshot| snapshot.agents)
         .unwrap_or_default();
+    let reads = RuntimeReads::new(store.runtime_paths());
     if let Some(hold) = common_holds(
-        store.runtime_paths(),
+        &reads,
         agent,
         &peers,
         Some(target.pane_id),
@@ -772,26 +762,29 @@ pub fn publish_unloaded_if_unloading(
     Ok(true)
 }
 
-pub fn run_request(
+const BATCH_WALL_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
+
+pub fn run_batch(
     store: &Store,
     project_root: &Path,
-    snapshot: &crate::store::snapshot::SidebarSnapshot,
-    request: &HibernateHelperRequest,
+    batch: &HibernateBatchRequest,
     config: &MachineConfig,
-    replay_refusal: Option<&str>,
+    replay_refusal: impl FnMut(&AgentState, &[AgentState]) -> Option<String>,
     refresh: impl FnMut() -> crate::store::snapshot::Result<crate::store::snapshot::SidebarSnapshot>,
 ) -> Result<(), HibernateErr> {
-    run_request_with(
+    run_batch_with(
         store,
         Some(project_root),
-        snapshot,
-        request,
+        batch,
         config,
+        BATCH_WALL_BOUND,
         replay_refusal,
         refresh,
         |record| {
             crate::harness::assist_log::append(&record);
         },
+        ScopeView::probe,
+        cgroup::reclaim,
     )
 }
 
@@ -809,138 +802,327 @@ fn resolve_room_project_root(explicit: Option<&Path>, store: &Store) -> Option<P
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn run_request_with(
+pub(super) fn run_batch_with(
     store: &Store,
     project_root: Option<&Path>,
-    snapshot: &crate::store::snapshot::SidebarSnapshot,
-    request: &HibernateHelperRequest,
+    batch: &HibernateBatchRequest,
     config: &MachineConfig,
-    replay_refusal: Option<&str>,
-    refresh: impl FnMut() -> crate::store::snapshot::Result<crate::store::snapshot::SidebarSnapshot>,
-    append_assist: impl FnMut(AssistRecord),
-) -> Result<(), HibernateErr> {
-    run_request_with_swap(
-        store,
-        project_root,
-        snapshot,
-        request,
-        config,
-        replay_refusal,
-        refresh,
-        append_assist,
-        ScopeView::probe,
-        cgroup::reclaim,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn run_request_with_swap(
-    store: &Store,
-    project_root: Option<&Path>,
-    snapshot: &crate::store::snapshot::SidebarSnapshot,
-    request: &HibernateHelperRequest,
-    config: &MachineConfig,
-    replay_refusal: Option<&str>,
+    wall_bound: std::time::Duration,
+    mut replay_refusal: impl FnMut(&AgentState, &[AgentState]) -> Option<String>,
     mut refresh: impl FnMut() -> crate::store::snapshot::Result<crate::store::snapshot::SidebarSnapshot>,
     mut append_assist: impl FnMut(AssistRecord),
     mut probe: impl FnMut(&AgentKind, &WorkspaceId, u32, bool) -> ScopeView,
     mut reclaim: impl FnMut(&ScopePath, u64) -> Result<ReclaimReport, CgroupErr>,
 ) -> Result<(), HibernateErr> {
+    if batch.requests.is_empty() {
+        return Ok(());
+    }
+    let Some(_batch_lock) =
+        crate::disk::lock::WorkspaceLock::try_acquire(&store.paths().lock_path(BATCH_LOCK_NAME))
+            .map_err(StoreErr::from)?
+    else {
+        return Ok(());
+    };
     let admission = Admission::read(store.runtime_paths());
     if !config.agents.hibernate.enabled() || !admission.any_available() {
         return Ok(());
     }
+    let mut verdicts = read_verdicts(store.runtime_paths());
     let Some(project_root) = resolve_room_project_root(project_root, store) else {
+        let now = jiff::Timestamp::now();
+        for request in &batch.requests {
+            settle_batch_agent(
+                store.runtime_paths(),
+                &mut verdicts,
+                None,
+                request,
+                now,
+                now,
+                BatchAgentOutcome::PrePlanRefused {
+                    slot: request.stage.slot(),
+                    reason: "room project root unavailable".into(),
+                    agent_rested_at: None,
+                    evaluated: false,
+                },
+                &mut append_assist,
+            );
+        }
         return Ok(());
     };
     let keep_warm = SeatPolicy::load(config, Some(&project_root));
     let policy = Policy::lenient(config, &keep_warm);
-    let default_slot = if admission.available {
-        StageSlot::Swap
-    } else {
-        StageSlot::Unload
+    let mut ordered: Vec<&HibernateHelperRequest> = batch.requests.iter().collect();
+    ordered.sort_by_key(|request| request.stage);
+    let started = std::time::Instant::now();
+    for (index, request) in ordered.into_iter().enumerate() {
+        if index > 0 && started.elapsed() >= wall_bound {
+            break;
+        }
+        run_batch_agent(
+            store,
+            &project_root,
+            &mut verdicts,
+            request,
+            config,
+            &policy,
+            &admission,
+            batch.build_id.as_deref(),
+            &mut replay_refusal,
+            &mut refresh,
+            &mut append_assist,
+            &mut probe,
+            &mut reclaim,
+        );
+    }
+    Ok(())
+}
+
+pub(super) enum VerdictInput {
+    Structural(StructuralIdentity),
+    RestScoped,
+    Transient {
+        agent_rested_at: Option<jiff::Timestamp>,
+    },
+}
+
+enum EnteredAssist {
+    None,
+    ClaimUnload { reclaimed_bytes: u64 },
+    Swap { frozen: bool, reclaimed_bytes: u64 },
+}
+
+enum RefusalAssist {
+    None,
+    Hold,
+    Error(String),
+}
+
+enum SlotDisposition {
+    Entered {
+        slot: StageSlot,
+        assist: EnteredAssist,
+    },
+    Refused {
+        slot: StageSlot,
+        reason: String,
+        class: VerdictInput,
+        assist: RefusalAssist,
+    },
+}
+
+struct AttemptedOutcome {
+    label: String,
+    idle_secs: u64,
+    first: SlotDisposition,
+    second: Option<SlotDisposition>,
+}
+
+enum BatchAgentOutcome {
+    AlreadySuppressed,
+    PrePlanRefused {
+        slot: StageSlot,
+        reason: String,
+        agent_rested_at: Option<jiff::Timestamp>,
+        evaluated: bool,
+    },
+    Attempted(Box<AttemptedOutcome>),
+}
+
+struct ClassifiedHold {
+    reason: String,
+    class: VerdictInput,
+    assist: RefusalAssist,
+}
+
+fn classify_hold(
+    slot: StageSlot,
+    hold: &Hold,
+    identity: &StructuralIdentity,
+    agent_rested_at: jiff::Timestamp,
+) -> ClassifiedHold {
+    match (slot, hold) {
+        (StageSlot::Unload, Hold::NoWrapper | Hold::SessionPersistenceDisabled { .. }) => {
+            ClassifiedHold {
+                reason: hold.reason(),
+                class: VerdictInput::Structural(identity.clone()),
+                assist: RefusalAssist::Hold,
+            }
+        }
+        (StageSlot::Unload, Hold::SupervisedRun | Hold::ResumePreflight { .. }) => ClassifiedHold {
+            reason: hold.reason(),
+            class: VerdictInput::RestScoped,
+            assist: RefusalAssist::Hold,
+        },
+        (StageSlot::Swap, Hold::NoScope) => ClassifiedHold {
+            reason: "NoScope".into(),
+            class: VerdictInput::Structural(identity.clone()),
+            assist: RefusalAssist::Hold,
+        },
+        (StageSlot::Swap, Hold::ForeignProcess { .. }) => ClassifiedHold {
+            reason: format!("{hold:?}"),
+            class: VerdictInput::Transient {
+                agent_rested_at: Some(agent_rested_at),
+            },
+            assist: RefusalAssist::Hold,
+        },
+        (_, hold) => ClassifiedHold {
+            reason: format!("{hold:?}"),
+            class: VerdictInput::Transient {
+                agent_rested_at: Some(agent_rested_at),
+            },
+            assist: RefusalAssist::None,
+        },
+    }
+}
+
+struct UnloadAttempt {
+    disposition: SlotDisposition,
+    fallthrough_to_swap: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_batch_agent(
+    store: &Store,
+    project_root: &Path,
+    verdicts: &mut Verdicts,
+    request: &HibernateHelperRequest,
+    config: &MachineConfig,
+    policy: &Policy,
+    admission: &Admission,
+    build_id: Option<&str>,
+    replay_refusal: &mut impl FnMut(&AgentState, &[AgentState]) -> Option<String>,
+    refresh: &mut impl FnMut()
+        -> crate::store::snapshot::Result<crate::store::snapshot::SidebarSnapshot>,
+    append_assist: &mut impl FnMut(AssistRecord),
+    probe: &mut impl FnMut(&AgentKind, &WorkspaceId, u32, bool) -> ScopeView,
+    reclaim: &mut impl FnMut(&ScopePath, u64) -> Result<ReclaimReport, CgroupErr>,
+) {
+    let recorded_at = jiff::Timestamp::now();
+    let (outcome, live_agents) = execute_batch_agent(
+        store,
+        project_root,
+        verdicts,
+        request,
+        config,
+        policy,
+        admission,
+        build_id,
+        recorded_at,
+        replay_refusal,
+        refresh,
+        probe,
+        reclaim,
+    );
+    let settled_at = jiff::Timestamp::now().max(recorded_at);
+    settle_batch_agent(
+        store.runtime_paths(),
+        verdicts,
+        live_agents.as_deref().map(Vec::as_slice),
+        request,
+        recorded_at,
+        settled_at,
+        outcome,
+        append_assist,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_batch_agent(
+    store: &Store,
+    project_root: &Path,
+    verdicts: &Verdicts,
+    request: &HibernateHelperRequest,
+    config: &MachineConfig,
+    policy: &Policy,
+    admission: &Admission,
+    build_id: Option<&str>,
+    now: jiff::Timestamp,
+    replay_refusal: &mut impl FnMut(&AgentState, &[AgentState]) -> Option<String>,
+    refresh: &mut impl FnMut()
+        -> crate::store::snapshot::Result<crate::store::snapshot::SidebarSnapshot>,
+    probe: &mut impl FnMut(&AgentKind, &WorkspaceId, u32, bool) -> ScopeView,
+    reclaim: &mut impl FnMut(&ScopePath, u64) -> Result<ReclaimReport, CgroupErr>,
+) -> (BatchAgentOutcome, Option<std::sync::Arc<Vec<AgentState>>>) {
+    let snapshot = match refresh() {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            return (
+                BatchAgentOutcome::PrePlanRefused {
+                    slot: request.stage.slot(),
+                    reason: error.to_string(),
+                    agent_rested_at: None,
+                    evaluated: false,
+                },
+                None,
+            );
+        }
     };
-    let now = jiff::Timestamp::now();
+    let live_agents = Some(std::sync::Arc::clone(&snapshot.agents));
     let Some(agent) =
         crate::store::snapshot::find_agent(&snapshot.agents, &request.kind, &request.agent_id)
     else {
-        record_transient_verdict(
-            store.runtime_paths(),
-            &request.kind,
-            &request.agent_id,
-            default_slot,
-            "agent missing from snapshot",
+        return (
+            BatchAgentOutcome::PrePlanRefused {
+                slot: request.stage.slot(),
+                reason: "agent missing from snapshot".into(),
+                agent_rested_at: None,
+                evaluated: false,
+            },
             None,
-            now,
         );
-        return Ok(());
     };
+    let agent_rested_at = rested_at(agent);
     if !snapshot.agent_panes.iter().any(|pane| {
         pane.kind == request.kind
             && pane.agent_id.as_ref() == Some(&request.agent_id)
             && pane.pane_id == request.pane_id
             && pane.pane_pid == Some(request.root_pid)
     }) {
-        record_transient_verdict(
-            store.runtime_paths(),
-            &request.kind,
-            &request.agent_id,
-            default_slot,
-            "pane or root pid changed",
-            Some(rested_at(agent)),
-            now,
+        return (
+            BatchAgentOutcome::PrePlanRefused {
+                slot: request.stage.slot(),
+                reason: "pane or root pid changed".into(),
+                agent_rested_at: Some(agent_rested_at),
+                evaluated: false,
+            },
+            live_agents,
         );
-        return Ok(());
     }
     let entries = crate::store::hibernate::read(store.paths());
     let entry = entries
         .iter()
         .find(|entry| entry.kind == request.kind && entry.agent_id == request.agent_id);
-    let focused = pane_focused(store.runtime_paths(), snapshot, &request.pane_id);
-    let identity = StructuralIdentity::from_agent(
-        agent,
-        &request.pane_id,
-        request.root_pid,
-        crate::build_id::current(),
-    );
+    let focused = pane_focused(store.runtime_paths(), &snapshot, &request.pane_id);
+    let identity =
+        StructuralIdentity::from_agent(agent, &request.pane_id, request.root_pid, build_id);
+    let reads = RuntimeReads::with_verdicts(store.runtime_paths(), verdicts);
     let Some(action) = plan_agent_action(
         agent,
         &snapshot.agents,
         entry,
         &request.pane_id,
         focused,
-        &policy,
-        &admission,
-        store.runtime_paths(),
+        policy,
+        admission,
+        &reads,
         &identity,
         now,
     ) else {
-        let existing = read_verdict_record(&verdict_record_path(
-            store.runtime_paths(),
-            &request.kind,
-            &request.agent_id,
-        ));
-        if !existing.suppresses(default_slot, &identity, rested_at(agent), now) {
-            record_transient_verdict(
-                store.runtime_paths(),
-                &request.kind,
-                &request.agent_id,
-                default_slot,
-                "no longer due on re-plan",
-                Some(rested_at(agent)),
-                now,
-            );
-        }
-        return Ok(());
-    };
-    let target = HibernateTarget {
-        agent,
-        pane_id: &request.pane_id,
-        root_pid: request.root_pid,
-        focused,
-        project_root: &project_root,
-        label: &request.label,
-        replay_refusal,
+        let outcome = if reads
+            .verdict(&request.kind, &request.agent_id)
+            .is_some_and(|existing| {
+                existing.suppresses(request.stage.slot(), &identity, agent_rested_at, now)
+            }) {
+            BatchAgentOutcome::AlreadySuppressed
+        } else {
+            BatchAgentOutcome::PrePlanRefused {
+                slot: request.stage.slot(),
+                reason: "no longer due on re-plan".into(),
+                agent_rested_at: Some(agent_rested_at),
+                evaluated: true,
+            }
+        };
+        return (outcome, live_agents);
     };
     let mut recheck = || {
         let fresh = refresh().map_err(StoreErr::from)?;
@@ -960,374 +1142,489 @@ pub(super) fn run_request_with_swap(
         let fresh_focused = pane_focused(store.runtime_paths(), &fresh, &request.pane_id);
         Ok(Some((fresh_agent.clone(), fresh_focused)))
     };
-    let agent_rested_at = rested_at(agent);
+    let peers = crate::address::addressable_agents(&snapshot);
+    let label = crate::address::agent_handle(agent, &peers, false);
     let idle_secs = now.duration_since(agent_rested_at).as_secs().max(0) as u64;
-    let swap = match action {
-        ProducerAction::Swap(swap) => swap,
-        ProducerAction::Unload => {
-            match hibernate_agent(
+    let (first, second) = match action {
+        ProducerAction::Swap(swap) => (
+            attempt_swap(
                 store,
-                &target,
-                config,
-                RequestedStage::Unload,
-                true,
+                project_root,
+                request,
+                agent,
+                &label,
+                focused,
+                policy,
+                &identity,
+                agent_rested_at,
+                swap,
                 &mut recheck,
-            ) {
-                Ok(HibernateOutcome::Entered(EnteredStage::Unloaded { reclaimed_bytes })) => {
-                    clear_verdict_slot(
-                        store.runtime_paths(),
-                        &request.kind,
-                        &request.agent_id,
-                        StageSlot::Unload,
-                    );
-                    if let Some(assist) = claim_unload_assist(
-                        store.runtime_paths(),
-                        &request.kind,
-                        &request.agent_id,
-                        reclaimed_bytes,
-                    ) {
-                        append_assist(assist);
-                    }
-                    return Ok(());
-                }
-                Ok(HibernateOutcome::Refused(
-                    hold @ (Hold::NoWrapper
-                    | Hold::SessionPersistenceDisabled { .. }
-                    | Hold::SupervisedRun
-                    | Hold::ResumePreflight { .. }),
-                )) => {
-                    let reason = hold.reason();
-                    let class = match hold {
-                        Hold::NoWrapper | Hold::SessionPersistenceDisabled { .. } => {
-                            VerdictClass::Structural {
-                                identity: identity.clone(),
-                            }
-                        }
-                        Hold::SupervisedRun | Hold::ResumePreflight { .. } => {
-                            VerdictClass::RestScoped
-                        }
-                        // Outer match arm restricts `hold` to these four variants.
-                        _ => unreachable!(),
-                    };
-                    if record_verdict_slot(
-                        store.runtime_paths(),
-                        &request.kind,
-                        &request.agent_id,
-                        StageSlot::Unload,
-                        StageVerdict {
-                            reason: reason.clone(),
-                            recorded_at: now,
-                            class,
-                        },
-                    ) {
-                        append_hold_assist(request, idle_secs, &reason, None, &mut append_assist);
-                    }
-                    let entries = crate::store::hibernate::read(store.paths());
-                    let entry = entries.iter().find(|entry| {
-                        entry.kind == request.kind && entry.agent_id == request.agent_id
-                    });
-                    let Some(swap) = plan_swap_action(
+                probe,
+                reclaim,
+            ),
+            None,
+        ),
+        ProducerAction::Unload => {
+            let refusal = replay_refusal(agent, &snapshot.agents);
+            let unload = attempt_unload(
+                store,
+                project_root,
+                request,
+                agent,
+                &label,
+                focused,
+                config,
+                &identity,
+                agent_rested_at,
+                refusal.as_deref(),
+                &mut recheck,
+            );
+            let second = if unload.fallthrough_to_swap {
+                let entries = crate::store::hibernate::read(store.paths());
+                let entry = entries
+                    .iter()
+                    .find(|entry| entry.kind == request.kind && entry.agent_id == request.agent_id);
+                let swap_reads = RuntimeReads::with_verdicts(store.runtime_paths(), verdicts);
+                plan_swap_action(
+                    agent,
+                    &snapshot.agents,
+                    entry,
+                    &request.pane_id,
+                    focused,
+                    policy,
+                    admission,
+                    &swap_reads,
+                    &identity,
+                    now,
+                )
+                .map(|swap| {
+                    attempt_swap(
+                        store,
+                        project_root,
+                        request,
                         agent,
-                        &snapshot.agents,
-                        entry,
-                        &request.pane_id,
+                        &label,
                         focused,
-                        &policy,
-                        &admission,
-                        store.runtime_paths(),
+                        policy,
                         &identity,
-                        now,
-                    ) else {
-                        return Ok(());
-                    };
-                    swap
-                }
-                Ok(HibernateOutcome::Entered(EnteredStage::Swap { .. })) => {
-                    clear_verdict_slot(
-                        store.runtime_paths(),
-                        &request.kind,
-                        &request.agent_id,
-                        StageSlot::Swap,
-                    );
-                    return Ok(());
-                }
-                Ok(HibernateOutcome::Refused(hold)) => {
-                    record_transient_verdict(
-                        store.runtime_paths(),
-                        &request.kind,
-                        &request.agent_id,
-                        StageSlot::Unload,
-                        &format!("{hold:?}"),
-                        Some(agent_rested_at),
-                        now,
-                    );
-                    return Ok(());
-                }
-                Err(error) => {
-                    let reason = error.to_string();
-                    if record_transient_verdict(
-                        store.runtime_paths(),
-                        &request.kind,
-                        &request.agent_id,
-                        StageSlot::Unload,
-                        &reason,
-                        Some(agent_rested_at),
-                        now,
-                    ) {
-                        append_hold_assist(
-                            request,
-                            idle_secs,
-                            &reason,
-                            Some(reason.clone()),
-                            &mut append_assist,
-                        );
-                    }
-                    return Err(error);
-                }
+                        agent_rested_at,
+                        swap,
+                        &mut recheck,
+                        probe,
+                        reclaim,
+                    )
+                })
+            } else {
+                None
+            };
+            (unload.disposition, second)
+        }
+    };
+    (
+        BatchAgentOutcome::Attempted(Box::new(AttemptedOutcome {
+            label,
+            idle_secs,
+            first,
+            second,
+        })),
+        live_agents,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn attempt_unload(
+    store: &Store,
+    project_root: &Path,
+    request: &HibernateHelperRequest,
+    agent: &AgentState,
+    label: &str,
+    focused: bool,
+    config: &MachineConfig,
+    identity: &StructuralIdentity,
+    agent_rested_at: jiff::Timestamp,
+    replay_refusal: Option<&str>,
+    recheck: &mut impl FnMut() -> Result<Option<(AgentState, bool)>, HibernateErr>,
+) -> UnloadAttempt {
+    let target = HibernateTarget {
+        agent,
+        pane_id: &request.pane_id,
+        root_pid: request.root_pid,
+        focused,
+        project_root,
+        label,
+        replay_refusal,
+    };
+    match hibernate_agent(
+        store,
+        &target,
+        config,
+        RequestedStage::Unload,
+        true,
+        recheck,
+    ) {
+        Ok(HibernateOutcome::Entered(EnteredStage::Unloaded { reclaimed_bytes })) => {
+            UnloadAttempt {
+                disposition: SlotDisposition::Entered {
+                    slot: StageSlot::Unload,
+                    assist: EnteredAssist::ClaimUnload { reclaimed_bytes },
+                },
+                fallthrough_to_swap: false,
             }
         }
+        Ok(HibernateOutcome::Entered(EnteredStage::Swap { .. })) => UnloadAttempt {
+            disposition: SlotDisposition::Entered {
+                slot: StageSlot::Swap,
+                assist: EnteredAssist::None,
+            },
+            fallthrough_to_swap: false,
+        },
+        Ok(HibernateOutcome::Refused(hold)) => {
+            let classified = classify_hold(StageSlot::Unload, &hold, identity, agent_rested_at);
+            UnloadAttempt {
+                disposition: SlotDisposition::Refused {
+                    slot: StageSlot::Unload,
+                    reason: classified.reason,
+                    class: classified.class,
+                    assist: classified.assist,
+                },
+                fallthrough_to_swap: true,
+            }
+        }
+        Err(error) => {
+            tracing::debug!(%error, agent_id = %request.agent_id, "hibernation unload failed");
+            let reason = error.to_string();
+            UnloadAttempt {
+                disposition: SlotDisposition::Refused {
+                    slot: StageSlot::Unload,
+                    reason: reason.clone(),
+                    class: VerdictInput::Transient {
+                        agent_rested_at: Some(agent_rested_at),
+                    },
+                    assist: RefusalAssist::Error(reason),
+                },
+                fallthrough_to_swap: false,
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn attempt_swap(
+    store: &Store,
+    project_root: &Path,
+    request: &HibernateHelperRequest,
+    agent: &AgentState,
+    label: &str,
+    focused: bool,
+    policy: &Policy,
+    identity: &StructuralIdentity,
+    agent_rested_at: jiff::Timestamp,
+    swap: SwapAction,
+    recheck: &mut impl FnMut() -> Result<Option<(AgentState, bool)>, HibernateErr>,
+    probe: &mut impl FnMut(&AgentKind, &WorkspaceId, u32, bool) -> ScopeView,
+    reclaim: &mut impl FnMut(&ScopePath, u64) -> Result<ReclaimReport, CgroupErr>,
+) -> SlotDisposition {
+    let Some(schedule) = policy.swap_schedule else {
+        return SlotDisposition::Refused {
+            slot: StageSlot::Swap,
+            reason: "swap schedule unavailable".into(),
+            class: VerdictInput::Transient {
+                agent_rested_at: Some(agent_rested_at),
+            },
+            assist: RefusalAssist::None,
+        };
     };
     match swap {
         SwapAction::Freeze => {
-            let Some(schedule) = policy.swap_schedule else {
-                record_transient_verdict(
-                    store.runtime_paths(),
-                    &request.kind,
-                    &request.agent_id,
-                    StageSlot::Swap,
-                    "swap schedule unavailable",
-                    Some(agent_rested_at),
-                    now,
-                );
-                return Ok(());
+            let target = HibernateTarget {
+                agent,
+                pane_id: &request.pane_id,
+                root_pid: request.root_pid,
+                focused,
+                project_root,
+                label,
+                replay_refusal: None,
             };
-            match hibernate_swap_agent_with(
-                store,
-                &target,
-                &policy,
-                schedule,
-                true,
-                &mut recheck,
-                &mut probe,
-                &mut reclaim,
+            match hibernate_swap_agent(
+                store, &target, policy, schedule, true, recheck, probe, reclaim,
             ) {
                 Ok(HibernateOutcome::Entered(EnteredStage::Swap { reclaimed_bytes })) => {
-                    clear_verdict_slot(
-                        store.runtime_paths(),
-                        &request.kind,
-                        &request.agent_id,
-                        StageSlot::Swap,
-                    );
-                    append_assist(AssistRecord {
-                        at: jiff::Timestamp::now(),
-                        assist: Assist::Hibernate {
-                            kind: request.kind.clone(),
-                            agent_id: request.agent_id.clone(),
-                            label: request.label.clone(),
-                            idle_secs,
+                    SlotDisposition::Entered {
+                        slot: StageSlot::Swap,
+                        assist: EnteredAssist::Swap {
                             frozen: true,
-                            unloaded: false,
-                            reclaimed_bytes: Some(reclaimed_bytes),
-                            hold: None,
-                            error: None,
+                            reclaimed_bytes,
                         },
-                    });
-                    Ok(())
+                    }
                 }
                 Ok(HibernateOutcome::Entered(EnteredStage::Unloaded { .. })) => {
-                    clear_verdict_slot(
-                        store.runtime_paths(),
-                        &request.kind,
-                        &request.agent_id,
-                        StageSlot::Unload,
-                    );
-                    Ok(())
-                }
-                Ok(HibernateOutcome::Refused(Hold::NoScope)) => {
-                    if record_verdict_slot(
-                        store.runtime_paths(),
-                        &request.kind,
-                        &request.agent_id,
-                        StageSlot::Swap,
-                        StageVerdict {
-                            reason: "NoScope".into(),
-                            recorded_at: now,
-                            class: VerdictClass::Structural { identity },
-                        },
-                    ) {
-                        append_hold_assist(request, idle_secs, "NoScope", None, &mut append_assist);
+                    SlotDisposition::Entered {
+                        slot: StageSlot::Unload,
+                        assist: EnteredAssist::None,
                     }
-                    Ok(())
-                }
-                Ok(HibernateOutcome::Refused(hold @ Hold::ForeignProcess { .. })) => {
-                    let reason = format!("{hold:?}");
-                    if record_transient_verdict(
-                        store.runtime_paths(),
-                        &request.kind,
-                        &request.agent_id,
-                        StageSlot::Swap,
-                        &reason,
-                        Some(agent_rested_at),
-                        now,
-                    ) {
-                        append_hold_assist(request, idle_secs, &reason, None, &mut append_assist);
-                    }
-                    Ok(())
                 }
                 Ok(HibernateOutcome::Refused(hold)) => {
-                    record_transient_verdict(
-                        store.runtime_paths(),
-                        &request.kind,
-                        &request.agent_id,
-                        StageSlot::Swap,
-                        &format!("{hold:?}"),
-                        Some(agent_rested_at),
-                        now,
-                    );
-                    Ok(())
+                    let classified =
+                        classify_hold(StageSlot::Swap, &hold, identity, agent_rested_at);
+                    SlotDisposition::Refused {
+                        slot: StageSlot::Swap,
+                        reason: classified.reason,
+                        class: classified.class,
+                        assist: classified.assist,
+                    }
                 }
                 Err(error) => {
-                    let reason = swap_error_reason(&error);
-                    if record_transient_verdict(
-                        store.runtime_paths(),
-                        &request.kind,
-                        &request.agent_id,
-                        StageSlot::Swap,
-                        &reason,
-                        Some(agent_rested_at),
-                        now,
-                    ) {
-                        append_hold_assist(
-                            request,
-                            idle_secs,
-                            &reason,
-                            Some(error.to_string()),
-                            &mut append_assist,
-                        );
-                    }
-                    Err(error)
+                    tracing::debug!(%error, agent_id = %request.agent_id, "hibernation freeze failed");
+                    swap_error_disposition(&error, agent_rested_at)
                 }
             }
         }
         SwapAction::Deepen { .. } => {
-            let Some(schedule) = policy.swap_schedule else {
-                record_transient_verdict(
-                    store.runtime_paths(),
-                    &request.kind,
-                    &request.agent_id,
-                    StageSlot::Swap,
-                    "swap schedule unavailable",
-                    Some(agent_rested_at),
-                    now,
-                );
-                return Ok(());
-            };
             let Some(entry) = crate::store::hibernate::read(store.paths())
                 .into_iter()
                 .find(|entry| entry.kind == request.kind && entry.agent_id == request.agent_id)
             else {
-                record_transient_verdict(
-                    store.runtime_paths(),
-                    &request.kind,
-                    &request.agent_id,
-                    StageSlot::Swap,
-                    "hibernation entry withdrawn",
-                    Some(agent_rested_at),
-                    now,
-                );
-                return Ok(());
+                return SlotDisposition::Refused {
+                    slot: StageSlot::Swap,
+                    reason: "hibernation entry withdrawn".into(),
+                    class: VerdictInput::Transient {
+                        agent_rested_at: Some(agent_rested_at),
+                    },
+                    assist: RefusalAssist::None,
+                };
             };
             let path = match super::wake::recorded_scope(Path::new("/sys/fs/cgroup"), &entry.scope)
             {
                 Ok(path) => path,
                 Err(error) => {
-                    let reason = swap_error_reason(&error);
-                    if record_transient_verdict(
-                        store.runtime_paths(),
-                        &request.kind,
-                        &request.agent_id,
-                        StageSlot::Swap,
-                        &reason,
-                        Some(agent_rested_at),
-                        now,
-                    ) {
-                        append_hold_assist(
-                            request,
-                            idle_secs,
-                            &reason,
-                            Some(error.to_string()),
-                            &mut append_assist,
-                        );
-                    }
-                    return Err(error);
+                    tracing::debug!(%error, agent_id = %request.agent_id, "hibernation recorded scope failed");
+                    return swap_error_disposition(&error, agent_rested_at);
                 }
             };
-            let result = deepen_and_record_with(
+            match deepen_and_record_with(
                 store.paths(),
                 &entry,
                 &path,
                 schedule,
                 jiff::Timestamp::now(),
                 |bytes| reclaim(&path, bytes),
-            );
-            match result {
-                Ok(None) => {
-                    record_transient_verdict(
-                        store.runtime_paths(),
-                        &request.kind,
-                        &request.agent_id,
-                        StageSlot::Swap,
-                        "deepen skipped",
-                        Some(agent_rested_at),
-                        now,
-                    );
-                    Ok(())
+            ) {
+                Ok(None) => SlotDisposition::Refused {
+                    slot: StageSlot::Swap,
+                    reason: "deepen skipped".into(),
+                    class: VerdictInput::Transient {
+                        agent_rested_at: Some(agent_rested_at),
+                    },
+                    assist: RefusalAssist::None,
+                },
+                Ok(Some(report)) => SlotDisposition::Entered {
+                    slot: StageSlot::Swap,
+                    assist: EnteredAssist::Swap {
+                        frozen: false,
+                        reclaimed_bytes: report.before.saturating_sub(report.after),
+                    },
+                },
+                Err(error) => {
+                    tracing::debug!(%error, agent_id = %request.agent_id, "hibernation deepen failed");
+                    swap_error_disposition(&error, agent_rested_at)
                 }
-                Ok(Some(report)) => {
-                    clear_verdict_slot(
-                        store.runtime_paths(),
+            }
+        }
+    }
+}
+
+fn swap_error_disposition(
+    error: &HibernateErr,
+    agent_rested_at: jiff::Timestamp,
+) -> SlotDisposition {
+    SlotDisposition::Refused {
+        slot: StageSlot::Swap,
+        reason: swap_error_reason(error),
+        class: VerdictInput::Transient {
+            agent_rested_at: Some(agent_rested_at),
+        },
+        assist: RefusalAssist::Error(error.to_string()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn settle_batch_agent(
+    runtime: &crate::RuntimePaths,
+    verdicts: &mut Verdicts,
+    live_agents: Option<&[AgentState]>,
+    request: &HibernateHelperRequest,
+    recorded_at: jiff::Timestamp,
+    settled_at: jiff::Timestamp,
+    outcome: BatchAgentOutcome,
+    append_assist: &mut impl FnMut(AssistRecord),
+) {
+    match outcome {
+        BatchAgentOutcome::AlreadySuppressed => {}
+        BatchAgentOutcome::PrePlanRefused {
+            slot,
+            reason,
+            agent_rested_at,
+            evaluated,
+        } => {
+            let latched = verdicts
+                .get(&request.kind, &request.agent_id)
+                .and_then(|record| record.slot(slot))
+                .is_some_and(|standing| !matches!(standing.class, VerdictClass::Transient { .. }));
+            if !evaluated && latched {
+                return;
+            }
+            settle_slot(
+                runtime,
+                verdicts,
+                live_agents,
+                request,
+                "",
+                0,
+                recorded_at,
+                settled_at,
+                SlotDisposition::Refused {
+                    slot,
+                    reason,
+                    class: VerdictInput::Transient { agent_rested_at },
+                    assist: RefusalAssist::None,
+                },
+                append_assist,
+            );
+        }
+        BatchAgentOutcome::Attempted(attempted) => {
+            let AttemptedOutcome {
+                label,
+                idle_secs,
+                first,
+                second,
+            } = *attempted;
+            settle_slot(
+                runtime,
+                verdicts,
+                live_agents,
+                request,
+                &label,
+                idle_secs,
+                recorded_at,
+                settled_at,
+                first,
+                append_assist,
+            );
+            if let Some(second) = second {
+                settle_slot(
+                    runtime,
+                    verdicts,
+                    live_agents,
+                    request,
+                    &label,
+                    idle_secs,
+                    recorded_at,
+                    settled_at,
+                    second,
+                    append_assist,
+                );
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn settle_slot(
+    runtime: &crate::RuntimePaths,
+    verdicts: &mut Verdicts,
+    live_agents: Option<&[AgentState]>,
+    request: &HibernateHelperRequest,
+    label: &str,
+    idle_secs: u64,
+    recorded_at: jiff::Timestamp,
+    settled_at: jiff::Timestamp,
+    disposition: SlotDisposition,
+    append_assist: &mut impl FnMut(AssistRecord),
+) {
+    match disposition {
+        SlotDisposition::Entered { slot, assist } => {
+            clear_verdict_in(
+                runtime,
+                verdicts,
+                live_agents,
+                &request.kind,
+                &request.agent_id,
+                slot,
+            );
+            match assist {
+                EnteredAssist::None => {}
+                EnteredAssist::ClaimUnload { reclaimed_bytes } => {
+                    if let Some(record) = claim_unload_assist(
+                        runtime,
                         &request.kind,
                         &request.agent_id,
-                        StageSlot::Swap,
-                    );
+                        reclaimed_bytes,
+                    ) {
+                        append_assist(record);
+                    }
+                }
+                EnteredAssist::Swap {
+                    frozen,
+                    reclaimed_bytes,
+                } => {
                     append_assist(AssistRecord {
                         at: jiff::Timestamp::now(),
                         assist: Assist::Hibernate {
                             kind: request.kind.clone(),
                             agent_id: request.agent_id.clone(),
-                            label: request.label.clone(),
+                            label: label.to_owned(),
                             idle_secs,
-                            frozen: false,
+                            frozen,
                             unloaded: false,
-                            reclaimed_bytes: Some(report.before.saturating_sub(report.after)),
+                            reclaimed_bytes: Some(reclaimed_bytes),
                             hold: None,
                             error: None,
                         },
                     });
-                    Ok(())
-                }
-                Err(error) => {
-                    let reason = swap_error_reason(&error);
-                    if record_transient_verdict(
-                        store.runtime_paths(),
-                        &request.kind,
-                        &request.agent_id,
-                        StageSlot::Swap,
-                        &reason,
-                        Some(agent_rested_at),
-                        now,
-                    ) {
-                        append_hold_assist(
-                            request,
-                            idle_secs,
-                            &reason,
-                            Some(error.to_string()),
-                            &mut append_assist,
-                        );
-                    }
-                    Err(error)
                 }
             }
+        }
+        SlotDisposition::Refused {
+            slot,
+            reason,
+            class,
+            assist,
+        } => {
+            let append = record_verdict_in(
+                runtime,
+                verdicts,
+                live_agents,
+                &request.kind,
+                &request.agent_id,
+                slot,
+                &reason,
+                class,
+                !matches!(assist, RefusalAssist::None),
+                recorded_at,
+                settled_at,
+            );
+            if !append {
+                return;
+            }
+            let error = match assist {
+                RefusalAssist::None => return,
+                RefusalAssist::Hold => None,
+                RefusalAssist::Error(error) => Some(error),
+            };
+            append_assist(AssistRecord {
+                at: jiff::Timestamp::now(),
+                assist: Assist::Hibernate {
+                    kind: request.kind.clone(),
+                    agent_id: request.agent_id.clone(),
+                    label: label.to_owned(),
+                    idle_secs,
+                    frozen: false,
+                    unloaded: false,
+                    reclaimed_bytes: None,
+                    hold: Some(reason),
+                    error,
+                },
+            });
         }
     }
 }
@@ -1340,78 +1637,149 @@ fn swap_error_reason(error: &HibernateErr) -> String {
     }
 }
 
+fn prune_verdicts(verdicts: &mut Verdicts, live_agents: Option<&[AgentState]>) {
+    let Some(agents) = live_agents else {
+        return;
+    };
+    if verdicts.0.is_empty() {
+        return;
+    }
+    let live_keys: std::collections::HashSet<String> = agents
+        .iter()
+        .map(|agent| verdict_key(&agent.kind, &agent.agent_id))
+        .collect();
+    verdicts.0.retain(|key, _| live_keys.contains(key));
+}
+
+fn write_verdicts(runtime: &crate::RuntimePaths, verdicts: &Verdicts) {
+    let path = verdicts_path(runtime);
+    if verdicts.is_empty() {
+        let _ = std::fs::remove_file(&path);
+    } else if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, verdicts) {
+        tracing::debug!(%error, "failed to record hibernation verdicts");
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_verdict_in(
+    runtime: &crate::RuntimePaths,
+    verdicts: &mut Verdicts,
+    live_agents: Option<&[AgentState]>,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    slot: StageSlot,
+    reason: &str,
+    input: VerdictInput,
+    assist_bearing: bool,
+    recorded_at: jiff::Timestamp,
+    settled_at: jiff::Timestamp,
+) -> bool {
+    let key = verdict_key(kind, agent_id);
+    let record = verdicts.0.entry(key).or_default();
+    let target = record.slot_mut(slot);
+    let previous_assisted = target
+        .as_ref()
+        .and_then(|prev| prev.assisted_reason.as_deref());
+    let should_append_assist = assist_bearing && previous_assisted != Some(reason);
+    let assisted_reason = if assist_bearing {
+        Some(reason.to_owned())
+    } else {
+        target
+            .as_ref()
+            .and_then(|prev| prev.assisted_reason.clone())
+    };
+    let class = match input {
+        VerdictInput::Structural(identity) => VerdictClass::Structural { identity },
+        VerdictInput::RestScoped => VerdictClass::RestScoped,
+        VerdictInput::Transient { agent_rested_at } => {
+            let attempts = match target.as_ref() {
+                Some(StageVerdict {
+                    recorded_at: prev_recorded_at,
+                    class: VerdictClass::Transient { attempts, .. },
+                    ..
+                }) if agent_rested_at.is_none_or(|rested| *prev_recorded_at >= rested) => {
+                    attempts.saturating_add(1)
+                }
+                _ => 1,
+            };
+            let retry_at = settled_at
+                .checked_add(transient_backoff(attempts))
+                .unwrap_or(jiff::Timestamp::MAX);
+            VerdictClass::Transient { attempts, retry_at }
+        }
+    };
+    let next = StageVerdict {
+        reason: reason.to_owned(),
+        assisted_reason,
+        recorded_at,
+        class,
+    };
+    if target.as_ref() != Some(&next) {
+        *target = Some(next);
+        prune_verdicts(verdicts, live_agents);
+        write_verdicts(runtime, verdicts);
+    }
+    should_append_assist
+}
+
+fn clear_verdict_in(
+    runtime: &crate::RuntimePaths,
+    verdicts: &mut Verdicts,
+    live_agents: Option<&[AgentState]>,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    slot: StageSlot,
+) {
+    let key = verdict_key(kind, agent_id);
+    let Some(record) = verdicts.0.get_mut(&key) else {
+        return;
+    };
+    if record.slot(slot).is_none() {
+        return;
+    }
+    *record.slot_mut(slot) = None;
+    if record.is_empty() {
+        verdicts.0.remove(&key);
+    }
+    prune_verdicts(verdicts, live_agents);
+    write_verdicts(runtime, verdicts);
+}
+
+#[cfg(test)]
 pub(super) fn record_verdict_slot(
     runtime: &crate::RuntimePaths,
     kind: &AgentKind,
     agent_id: &AgentSessionId,
     slot: StageSlot,
-    verdict: StageVerdict,
-) -> bool {
-    let path = verdict_record_path(runtime, kind, agent_id);
-    let mut record = read_verdict_record(&path);
-    let target = record.slot_mut(slot);
-    let changed = target.as_ref().map(|prev| prev.reason.as_str()) != Some(verdict.reason.as_str());
-    *target = Some(verdict);
-    if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, &record) {
-        tracing::debug!(%error, "failed to record hibernation verdict");
-    }
-    changed
-}
-
-pub(super) fn record_transient_verdict(
-    runtime: &crate::RuntimePaths,
-    kind: &AgentKind,
-    agent_id: &AgentSessionId,
-    slot: StageSlot,
     reason: &str,
-    agent_rested_at: Option<jiff::Timestamp>,
+    input: VerdictInput,
     now: jiff::Timestamp,
 ) -> bool {
-    let path = verdict_record_path(runtime, kind, agent_id);
-    let mut record = read_verdict_record(&path);
-    let target = record.slot_mut(slot);
-    let changed = target.as_ref().map(|prev| prev.reason.as_str()) != Some(reason);
-    let attempts = match target.as_ref() {
-        Some(StageVerdict {
-            recorded_at,
-            class: VerdictClass::Transient { attempts, .. },
-            ..
-        }) if agent_rested_at.is_none_or(|rested| *recorded_at >= rested) => {
-            attempts.saturating_add(1)
-        }
-        _ => 1,
-    };
-    let retry_at = now
-        .checked_add(transient_backoff(attempts))
-        .unwrap_or(jiff::Timestamp::MAX);
-    *target = Some(StageVerdict {
-        reason: reason.to_owned(),
-        recorded_at: now,
-        class: VerdictClass::Transient { attempts, retry_at },
-    });
-    if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, &record) {
-        tracing::debug!(%error, "failed to record hibernation verdict");
-    }
-    changed
+    let mut verdicts = read_verdicts(runtime);
+    record_verdict_in(
+        runtime,
+        &mut verdicts,
+        None,
+        kind,
+        agent_id,
+        slot,
+        reason,
+        input,
+        true,
+        now,
+        now,
+    )
 }
 
+#[cfg(test)]
 pub(super) fn clear_verdict_slot(
     runtime: &crate::RuntimePaths,
     kind: &AgentKind,
     agent_id: &AgentSessionId,
     slot: StageSlot,
 ) {
-    let path = verdict_record_path(runtime, kind, agent_id);
-    let mut record = read_verdict_record(&path);
-    if record.slot(slot).is_none() {
-        return;
-    }
-    *record.slot_mut(slot) = None;
-    if record.is_empty() {
-        let _ = std::fs::remove_file(&path);
-    } else if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, &record) {
-        tracing::debug!(%error, "failed to clear hibernation verdict");
-    }
+    let mut verdicts = read_verdicts(runtime);
+    clear_verdict_in(runtime, &mut verdicts, None, kind, agent_id, slot);
 }
 
 fn pane_focused(
@@ -1420,29 +1788,6 @@ fn pane_focused(
     pane: &PaneId,
 ) -> bool {
     snapshot.focused_pane.as_ref() == Some(pane) || pane_focus_anchor_active(runtime, pane)
-}
-
-fn append_hold_assist(
-    request: &HibernateHelperRequest,
-    idle_secs: u64,
-    reason: &str,
-    error: Option<String>,
-    append_assist: &mut impl FnMut(AssistRecord),
-) {
-    append_assist(AssistRecord {
-        at: jiff::Timestamp::now(),
-        assist: Assist::Hibernate {
-            kind: request.kind.clone(),
-            agent_id: request.agent_id.clone(),
-            label: request.label.clone(),
-            idle_secs,
-            frozen: false,
-            unloaded: false,
-            reclaimed_bytes: None,
-            hold: Some(reason.into()),
-            error,
-        },
-    });
 }
 
 fn freeze_and_record_with(
