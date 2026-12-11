@@ -12,7 +12,7 @@ This page maps Claude Code onto RimZ's internal types: which hook carries which 
 | `install.rs` | the `settings.json` hook and statusline integration |
 | `rimz_mod.rs`, `rimz_mod/` | the embedded RimZ mod (`plugin.json`, `hooks.json`, the `rimz.ts` hooks module), its folder writes, its drift check, and the parser of its report envelope |
 | `statusline.rs` | statusline parsing, the conversation parser, and the turn-death and turn-interruption scans |
-| `subagent_statusline.rs`, `subagent_cost.rs`, `subagents.rs` | child statusline enrichment, child cost cursors, and interrupted-child repair |
+| `subagent_cost.rs`, `subagents.rs` | child cost cursors and interrupted-child repair |
 | `local_context.rs` | the session-cumulative token fold |
 | `local_sessions.rs` | local session discovery |
 | `local_sessions/tests.rs`, `local_sessions/tests/pane.rs` | full-scan and per-pane discovery tests, account isolation, and filesystem work budgets |
