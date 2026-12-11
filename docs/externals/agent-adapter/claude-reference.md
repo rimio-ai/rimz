@@ -13,7 +13,7 @@ Coverage is depth on what RimZ wires and breadth as an index. The hook events, s
 | Surface | Source |
 | --- | --- |
 | Hooks: configuration, matchers, input, output, exit codes, every event | <https://code.claude.com/docs/en/hooks> |
-| Statusline JSON and `subagentStatusLine` | <https://code.claude.com/docs/en/statusline> |
+| Statusline JSON | <https://code.claude.com/docs/en/statusline> |
 | CLI flags | <https://code.claude.com/docs/en/cli-reference>, <https://code.claude.com/docs/en/cli-usage> |
 | Settings keys | <https://code.claude.com/docs/en/settings-reference>, <https://code.claude.com/docs/en/managed-settings> |
 | Environment variables | <https://code.claude.com/docs/en/env-vars> |
@@ -468,7 +468,9 @@ Timestamps are Unix epoch seconds ([prompt cache fields](https://code.claude.com
 
 ### `subagentStatusLine`
 
-`subagentStatusLine` takes `{ "type": "command", "command": "…" }` and renders the body of each subagent row in the agent panel ([subagent status lines](https://code.claude.com/docs/en/statusline#subagent-status-lines)). It runs once per refresh tick with every visible row in one JSON object: the base hook fields, `columns` (usable row width), and `tasks[]`.
+`subagentStatusLine` is deprecated upstream in favor of mods (`ui.render` `AgentRow`, introduced in Claude Code 2.1.326). Upstream removed the setting in 2.1.323 ([CHANGELOG](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md) under `2.1.323`: "Removed the `subagentStatusLine` setting: subagent rows always use the default look, and settings files that still hold the key load as before"; issue `anthropics/claude-code#109494` reports that 2.1.323 does not run the command while 2.1.322 does). Upstream restored it as deprecated in 2.1.326 without a changelog entry (issue evidence: maintainer comment on `anthropics/claude-code#109446` confirming the 2.1.326 fix and a 2.1.326 user report quoting the startup warning `"subagentStatusLine is deprecated in favor of mods and will stop working in a future release"`). String inspection of the installed Claude Code 2.1.345 binary (`claude --version`) still finds that deprecation warning and execution strings (`"subagentStatusLine exited"`, `"subagentStatusLine emitted invalid schema"`, `"subagentStatusLine tick failed"`, `"Skipping subagentStatusLine execution ..."`), not verified by a live runtime probe; no changelog entry through 2.1.345 records another removal, so the upstream changelog drifts from the shipped binary. The live statusline and settings reference pages omit `subagentStatusLine`. RimZ does not install or read `subagentStatusLine` ([child enrichment and cost](../../internals/agents/adapter_claude.md#child-enrichment-and-cost)); restoring a user-configured `subagentStatusLine` that an earlier RimZ install wrapped keeps Claude's deprecation warning for that user setting.
+
+Historical wire shape (checked at the 2.1.296 baseline): `subagentStatusLine` took `{ "type": "command", "command": "…" }` and rendered the body of each subagent row in the agent panel. It ran once per refresh tick with every visible row in one JSON object: the base hook fields, `columns` (usable row width), and `tasks[]`.
 
 | Task field | Meaning |
 | --- | --- |
