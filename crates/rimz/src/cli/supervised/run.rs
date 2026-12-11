@@ -367,7 +367,7 @@ pub(in crate::cli) fn run_supervised(
     globals: &GlobalFlags,
     termination: &mut Option<CheckSignalGuard>,
 ) -> Result<Option<SupervisedRunOutcome>> {
-    let mut interaction = crate::cli::launch_interaction::CliInteraction;
+    let mut interaction = crate::cli::launch_interaction::LaunchInteraction::take();
     let termination_slot = Arc::new(Mutex::new(None));
     let completion = if request.background {
         rimz::launcher::RunCompletion::Detached
@@ -395,47 +395,58 @@ pub(in crate::cli) fn run_supervised(
     };
     if request.background {
         use rimz::launcher::BackgroundLaunchOutcome;
-        return Ok(
-            match rimz::launcher::launch_background(
-                &request,
-                context,
-                history_origin,
-                &mut interaction,
-            )? {
-                BackgroundLaunchOutcome::Launched(launch) => {
-                    Some(SupervisedRunOutcome::Background {
-                        agent_name: launch.name,
-                        run_id: launch.run_id,
-                        response_path: launch.response_path,
-                        report_without_recipient: launch.report_without_recipient,
-                    })
-                }
-                BackgroundLaunchOutcome::BudgetExceeded { reason } => {
-                    Some(SupervisedRunOutcome::BudgetExceeded { reason })
-                }
-                BackgroundLaunchOutcome::Aborted => None,
-            },
-        );
+        let outcome =
+            rimz::launcher::launch_background(&request, context, history_origin, &mut interaction)
+                .inspect_err(|err| interaction.send_refusal_if_any(err))?;
+        return match outcome {
+            BackgroundLaunchOutcome::Launched(launch) => {
+                Ok(Some(SupervisedRunOutcome::Background {
+                    agent_name: launch.name,
+                    run_id: launch.run_id,
+                    response_path: launch.response_path,
+                    report_without_recipient: launch.report_without_recipient,
+                }))
+            }
+            BackgroundLaunchOutcome::BudgetExceeded { reason } => {
+                Ok(Some(SupervisedRunOutcome::BudgetExceeded { reason }))
+            }
+            BackgroundLaunchOutcome::Declined => {
+                Err(crate::cli::launch_interaction::declined_exit_error())
+            }
+            BackgroundLaunchOutcome::Aborted => Ok(None),
+        };
     }
     let preparation =
-        rimz::launcher::prepare_supervised(&request, context, history_origin, &mut interaction)?;
+        rimz::launcher::prepare_supervised(&request, context, history_origin, &mut interaction)
+            .inspect_err(|err| interaction.send_refusal_if_any(err))?;
     let mut next = match preparation {
         rimz::launcher::Preparation::Prepared(prepared) => *prepared,
+        rimz::launcher::Preparation::Handled(rimz::launcher::LaunchOutcome::Declined) => {
+            return Err(crate::cli::launch_interaction::declined_exit_error());
+        }
+        rimz::launcher::Preparation::Handled(rimz::launcher::LaunchOutcome::BudgetExceeded {
+            reason,
+        }) => {
+            return Ok(Some(SupervisedRunOutcome::BudgetExceeded { reason }));
+        }
         rimz::launcher::Preparation::Handled(_) => return Ok(None),
     };
     let retries = request.retries;
     let mut base_prompt = None;
     let mut attempt = 0;
     loop {
-        let opened = rimz::launcher::execute(next, &mut interaction);
+        let opened = rimz::launcher::execute(next, &mut interaction)
+            .inspect_err(|err| interaction.send_refusal_if_any(err));
         handoff_termination(termination, &termination_slot);
         let opened = match opened? {
             rimz::launcher::LaunchOutcome::Opened(opened) => opened,
             rimz::launcher::LaunchOutcome::BudgetExceeded { reason } => {
                 return Ok(Some(SupervisedRunOutcome::BudgetExceeded { reason }));
             }
-            rimz::launcher::LaunchOutcome::Declined
-            | rimz::launcher::LaunchOutcome::Existing { .. } => {
+            rimz::launcher::LaunchOutcome::Declined => {
+                return Err(crate::cli::launch_interaction::declined_exit_error());
+            }
+            rimz::launcher::LaunchOutcome::Existing { .. } => {
                 return Ok(None);
             }
         };

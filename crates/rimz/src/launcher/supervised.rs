@@ -86,7 +86,8 @@ pub enum BackgroundLaunchOutcome {
     BudgetExceeded {
         reason: String,
     },
-    /// Handled before its pane opened, declined, or found already open.
+    Declined,
+    /// Handled before its pane opened or found already open.
     Aborted,
 }
 
@@ -104,14 +105,23 @@ pub fn launch_background(
     context.completion = RunCompletion::Detached;
     let prepared = match prepare_supervised(request, context, history_origin, interaction)? {
         Preparation::Prepared(prepared) => *prepared,
-        Preparation::Handled(_) => return Ok(BackgroundLaunchOutcome::Aborted),
+        Preparation::Handled(LaunchOutcome::Declined) => {
+            return Ok(BackgroundLaunchOutcome::Declined);
+        }
+        Preparation::Handled(LaunchOutcome::BudgetExceeded { reason }) => {
+            return Ok(BackgroundLaunchOutcome::BudgetExceeded { reason });
+        }
+        Preparation::Handled(LaunchOutcome::Existing { .. } | LaunchOutcome::Opened(_)) => {
+            return Ok(BackgroundLaunchOutcome::Aborted);
+        }
     };
     let opened = match execute(prepared, interaction)? {
         LaunchOutcome::Opened(opened) => opened,
         LaunchOutcome::BudgetExceeded { reason } => {
             return Ok(BackgroundLaunchOutcome::BudgetExceeded { reason });
         }
-        LaunchOutcome::Declined | LaunchOutcome::Existing { .. } => {
+        LaunchOutcome::Declined => return Ok(BackgroundLaunchOutcome::Declined),
+        LaunchOutcome::Existing { .. } => {
             return Ok(BackgroundLaunchOutcome::Aborted);
         }
     };

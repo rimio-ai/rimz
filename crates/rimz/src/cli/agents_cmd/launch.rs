@@ -1,7 +1,7 @@
 //! CLI boundary for layout launches.
 
 use super::*;
-use crate::cli::launch_interaction::{CliInteraction, LayoutReceipt};
+use crate::cli::launch_interaction::{LaunchInteraction, LayoutReceipt, declined_exit_error};
 use crate::cli::{machine_config, render};
 
 pub(super) fn validate_resume_inputs(args: &AgentLaunchArgs) -> Result<()> {
@@ -147,11 +147,17 @@ pub(super) fn launch_layout(
         call,
         history_origin,
     };
-    let outcome =
-        rimz::launcher::launch_layout(&room, layout, allow_in_place, &mut CliInteraction)?;
-    if let rimz::launcher::LaunchOutcome::Opened(launched) = outcome {
-        launched.write_receipt(&mut render::out(), &room.store)?;
-        launched.write_report_without_recipient(&mut render::err())?;
+    let mut interaction = LaunchInteraction::take();
+    let outcome = rimz::launcher::launch_layout(&room, layout, allow_in_place, &mut interaction)
+        .inspect_err(|err| interaction.send_refusal_if_any(err))?;
+    match outcome {
+        rimz::launcher::LaunchOutcome::Opened(launched) => {
+            launched.write_receipt(&mut render::out(), &room.store)?;
+            launched.write_report_without_recipient(&mut render::err())?;
+        }
+        rimz::launcher::LaunchOutcome::Declined => return Err(declined_exit_error()),
+        rimz::launcher::LaunchOutcome::Existing { .. }
+        | rimz::launcher::LaunchOutcome::BudgetExceeded { .. } => {}
     }
     Ok(())
 }

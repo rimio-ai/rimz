@@ -10,6 +10,81 @@ use std::path::{Path, PathBuf};
 
 pub(super) struct CliInteraction;
 
+static ANSWER_CHANNEL: std::sync::Mutex<Option<launcher::answer_channel::AnswerChannel>> =
+    std::sync::Mutex::new(None);
+
+pub(super) fn install_answer_channel() {
+    let channel = launcher::answer_channel::AnswerChannel::adopt_from_env();
+    let mut slot = match ANSWER_CHANNEL.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    *slot = channel;
+}
+
+pub(super) enum LaunchInteraction {
+    Terminal(CliInteraction),
+    Channel(launcher::answer_channel::ChannelInteraction<CliInteraction>),
+}
+
+impl LaunchInteraction {
+    pub(super) fn take() -> Self {
+        let channel = match ANSWER_CHANNEL.lock() {
+            Ok(mut guard) => guard.take(),
+            Err(poisoned) => poisoned.into_inner().take(),
+        };
+        match channel {
+            Some(channel) => Self::Channel(launcher::answer_channel::ChannelInteraction::new(
+                channel,
+                CliInteraction,
+            )),
+            None => Self::Terminal(CliInteraction),
+        }
+    }
+
+    pub(super) fn send_refusal_if_any(&mut self, error: &anyhow::Error) {
+        let Self::Channel(channel) = self else {
+            return;
+        };
+        let Some(refusal) = error.downcast_ref::<launcher::EntryRefusal>() else {
+            return;
+        };
+        let _ = channel
+            .channel_mut()
+            .send_refusal(&launcher::answer_channel::LaunchRefusal::from(refusal));
+    }
+}
+
+impl Interaction for LaunchInteraction {
+    fn cross_repo(&mut self, workspace: &rimz::ResolvedWorkspace) -> Result<bool> {
+        match self {
+            Self::Terminal(inner) => inner.cross_repo(workspace),
+            Self::Channel(inner) => inner.cross_repo(workspace),
+        }
+    }
+
+    fn unmanaged_checkout(&mut self, name: &str, cwd: &Path) -> Result<bool> {
+        match self {
+            Self::Terminal(inner) => inner.unmanaged_checkout(name, cwd),
+            Self::Channel(inner) => inner.unmanaged_checkout(name, cwd),
+        }
+    }
+
+    fn notice(&mut self, notice: Notice<'_>) -> Result<()> {
+        match self {
+            Self::Terminal(inner) => inner.notice(notice),
+            Self::Channel(inner) => inner.notice(notice),
+        }
+    }
+}
+
+pub(super) fn declined_exit_error() -> anyhow::Error {
+    anyhow::Error::new(render::AlreadyReported).context(super::ExitCodeError {
+        code: i32::from(launcher::LaunchOutcome::DECLINED_EXIT_CODE),
+        message: "launch declined".to_owned(),
+    })
+}
+
 impl Interaction for CliInteraction {
     fn cross_repo(&mut self, workspace: &rimz::ResolvedWorkspace) -> Result<bool> {
         super::confirm_cross_repo_worktree_with(

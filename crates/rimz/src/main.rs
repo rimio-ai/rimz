@@ -217,6 +217,16 @@ mod tests {
             );
             assert_eq!(error_exit_code(&error), 3);
         }
+        let declined = anyhow::Error::new(cli::ExitCodeError {
+            code: i32::from(rimz::launcher::LaunchOutcome::DECLINED_EXIT_CODE),
+            message: "launch declined".to_owned(),
+        })
+        .context("launch");
+        assert_eq!(
+            error_exit_code(&declined),
+            rimz::launcher::LaunchOutcome::DECLINED_EXIT_CODE
+        );
+        assert_eq!(error_exit_code(&declined), 4);
         assert_eq!(error_exit_code(&anyhow::anyhow!("ordinary failure")), 1);
     }
 
