@@ -245,10 +245,10 @@ pub(super) fn render(
     frame: &mut Frame<'_>,
     state: &mut PaletteState,
     theme: &PaletteTheme,
-) -> Option<PreviewRequest> {
+) -> Vec<PreviewRequest> {
     let area = frame.area();
     if area.is_empty() {
-        return None;
+        return Vec::new();
     }
     let buf = frame.buffer_mut();
     let full_width_takeover = state
@@ -256,12 +256,16 @@ pub(super) fn render(
         .is_some_and(super::model::BodyTakeover::is_full_width);
     let Some(layout) = FrameLayout::compute_with_takeover(area, full_width_takeover) else {
         render_too_small(buf, area, theme);
-        return None;
+        return Vec::new();
     };
 
     let entries = state.entries();
     let (new_draft, picker_view) = state.resolve_new_draft_and_picker(&entries);
-    state.set_last_drawn_preview_key(new_draft.as_ref().and_then(|d| d.preview_key.clone()));
+    state.set_last_drawn_preview(new_draft.as_ref().and_then(|d| {
+        d.preview_key
+            .clone()
+            .map(|key| (key, d.expected_preview_seats))
+    }));
     let list_message = state.list_message_for(entries.is_empty(), picker_view.as_ref());
     let view = FrameView {
         entries: &entries,
@@ -396,7 +400,9 @@ pub(super) fn render(
         &view,
         theme,
     );
-    new_draft.and_then(|draft| draft.preview_needed)
+    new_draft
+        .map(|draft| draft.preview_needed)
+        .unwrap_or_default()
 }
 
 fn render_too_small(buf: &mut Buffer, area: Rect, theme: &PaletteTheme) {

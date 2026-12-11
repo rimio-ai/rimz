@@ -1,3 +1,4 @@
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -23,8 +24,8 @@ use unicode_width::UnicodeWidthStr;
 use crate::cli::agents_cmd::draft::{
     AccountLayer, DraftParse, DraftPlace, LaunchDraft, LexError, Pending, PreviewAccount,
     PreviewContext, PreviewError, PreviewFast, PreviewFastState, PreviewMode, PreviewWarning,
-    ResolutionPreview, Slot, SpannedWord, TeamDraft, TeamDraftParse, TeamDraftSlots, lex_spanned,
-    quote_word, set_flag,
+    ResolutionPreview, Slot, SpannedWord, TeamDraft, TeamDraftParse, TeamDraftSlots, TeamSlot,
+    lex_spanned, quote_word, set_flag, set_team_flag,
 };
 use crate::cli::render::render_harness_refusal;
 
@@ -103,6 +104,7 @@ impl PreviewOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PreviewResult {
     pub(super) key: PreviewKey,
+    pub(super) seat: Option<String>,
     pub(super) outcome: PreviewOutcome,
     pub(super) resolved_at: Instant,
 }
@@ -141,29 +143,90 @@ pub(super) struct StripWarning {
 #[derive(Clone, Debug, Default)]
 pub(super) struct PreviewState {
     pub(super) active_key: Option<PreviewKey>,
+    pub(super) expected_seats: usize,
     pub(super) result: Option<PreviewResult>,
     pub(super) last_resolved: Option<PreviewResult>,
+    pub(super) seat_results: HashMap<String, PreviewResult>,
+    pub(super) last_seat_resolved: Option<(String, HashMap<String, PreviewResult>)>,
     pub(super) resolving_since: Option<Instant>,
     pub(super) resolving_slow: bool,
 }
 
 impl PreviewState {
-    pub(super) fn sync_key(&mut self, key: Option<PreviewKey>, now: Instant) {
-        if self.active_key == key {
-            return;
-        }
+    fn save_previous_resolved(&mut self) {
         if let Some(prev) = self.result.take()
             && matches!(prev.outcome, PreviewOutcome::Resolved(_))
         {
             self.last_resolved = Some(prev);
         }
+        if !self.seat_results.is_empty()
+            && let Some(prev_key) = self.active_key.as_ref()
+        {
+            let resolved: HashMap<String, PreviewResult> = self
+                .seat_results
+                .drain()
+                .filter(|(_, res)| matches!(res.outcome, PreviewOutcome::Resolved(_)))
+                .collect();
+            if !resolved.is_empty() {
+                self.last_seat_resolved = Some((prev_key.row_id.clone(), resolved));
+            }
+        } else {
+            self.seat_results.clear();
+        }
+    }
+
+    pub(super) fn is_complete(&self) -> bool {
+        let Some(active) = self.active_key.as_ref() else {
+            return false;
+        };
+        if self.expected_seats == 0 {
+            self.result.as_ref().is_some_and(|res| &res.key == active)
+        } else {
+            self.seat_results.len() >= self.expected_seats
+                && self.seat_results.values().all(|res| &res.key == active)
+        }
+    }
+
+    pub(super) fn is_fresh(&self, key: &PreviewKey, expected_seats: usize, now: Instant) -> bool {
+        if expected_seats == 0 {
+            self.result.as_ref().is_some_and(|res| {
+                res.key == *key
+                    && matches!(res.outcome, PreviewOutcome::Resolved(_))
+                    && now.saturating_duration_since(res.resolved_at) < PREVIEW_FRESH_MAX_AGE
+            })
+        } else {
+            self.active_key.as_ref() == Some(key)
+                && self.seat_results.len() >= expected_seats
+                && self.seat_results.values().all(|res| {
+                    res.key == *key
+                        && matches!(res.outcome, PreviewOutcome::Resolved(_))
+                        && now.saturating_duration_since(res.resolved_at) < PREVIEW_FRESH_MAX_AGE
+                })
+        }
+    }
+
+    pub(super) fn sync_key(
+        &mut self,
+        key: Option<PreviewKey>,
+        expected_seats: usize,
+        now: Instant,
+    ) {
+        if self.active_key == key && self.expected_seats == expected_seats {
+            return;
+        }
+        self.save_previous_resolved();
         self.active_key = key;
+        self.expected_seats = if self.active_key.is_some() {
+            expected_seats
+        } else {
+            0
+        };
         self.resolving_since = self.active_key.as_ref().map(|_| now);
         self.resolving_slow = false;
     }
 
     pub(super) fn tick_resolving(&mut self, now: Instant) -> bool {
-        if self.active_key.is_none() || self.result.is_some() || self.resolving_slow {
+        if self.active_key.is_none() || self.is_complete() || self.resolving_slow {
             return false;
         }
         let Some(since) = self.resolving_since else {
@@ -177,7 +240,7 @@ impl PreviewState {
     }
 
     pub(super) fn resolving_deadline(&self, now: Instant) -> Option<Duration> {
-        if self.active_key.is_none() || self.result.is_some() || self.resolving_slow {
+        if self.active_key.is_none() || self.is_complete() || self.resolving_slow {
             return None;
         }
         let since = self.resolving_since?;
@@ -188,13 +251,44 @@ impl PreviewState {
     pub(super) fn apply_result(
         &mut self,
         result: PreviewResult,
-        current_key: Option<&PreviewKey>,
+        current: Option<(&PreviewKey, usize)>,
     ) -> bool {
-        let expected = current_key.or(self.active_key.as_ref());
-        if expected != Some(&result.key) {
+        let expected_key = current.map(|(k, _)| k).or(self.active_key.as_ref());
+        if expected_key != Some(&result.key) {
             return false;
         }
-        self.active_key = Some(result.key.clone());
+        let target_seats = current.map_or(self.expected_seats, |(_, seats)| seats);
+        if self.active_key.as_ref() != Some(&result.key) {
+            self.save_previous_resolved();
+            self.active_key = Some(result.key.clone());
+            self.expected_seats = target_seats;
+        } else if target_seats > 0 {
+            self.expected_seats = target_seats;
+        }
+        if let Some(role) = result.seat.clone() {
+            if self.expected_seats == 0 {
+                self.expected_seats = 1;
+            }
+            let changed = self.seat_results.get(&role) != Some(&result);
+            self.seat_results.insert(role, result);
+            if self.seat_results.len() >= self.expected_seats {
+                self.resolving_since = None;
+                self.resolving_slow = false;
+                if let Some(active) = self.active_key.as_ref() {
+                    let resolved: HashMap<String, PreviewResult> = self
+                        .seat_results
+                        .iter()
+                        .filter(|(_, res)| matches!(res.outcome, PreviewOutcome::Resolved(_)))
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect();
+                    if !resolved.is_empty() {
+                        self.last_seat_resolved = Some((active.row_id.clone(), resolved));
+                    }
+                }
+            }
+            return changed;
+        }
+        self.expected_seats = 0;
         self.resolving_since = None;
         self.resolving_slow = false;
         let changed = self.result.as_ref() != Some(&result);
@@ -207,7 +301,8 @@ impl PreviewState {
 }
 
 struct ScheduledPreview {
-    request: PreviewRequest,
+    key: PreviewKey,
+    requests: Vec<PreviewRequest>,
     due_at: Instant,
 }
 
@@ -215,6 +310,7 @@ struct ScheduledPreview {
 pub(super) struct PreviewRequest {
     pub(super) key: PreviewKey,
     pub(super) query: String,
+    pub(super) seat: Option<String>,
 }
 
 #[derive(Clone)]
@@ -228,9 +324,10 @@ pub(super) struct PreviewEnv {
 }
 
 struct PreviewShared {
-    pending: Option<PreviewRequest>,
+    pending: VecDeque<PreviewRequest>,
     in_flight_key: Option<PreviewKey>,
-    completed: Vec<(PreviewKey, PreviewOutcome)>,
+    in_flight_seat: Option<String>,
+    completed: Vec<(PreviewKey, Option<String>, PreviewOutcome)>,
     snapshot: Option<Arc<SidebarSnapshot>>,
     shutdown: bool,
 }
@@ -284,6 +381,37 @@ impl PreviewWorker {
                     };
                 }
             };
+            if let Some(role) = req.seat.as_deref() {
+                let TeamDraftParse::Ready(draft) = TeamDraft::parse(&req.query) else {
+                    return PreviewOutcome::Failed {
+                        reason: "draft did not parse".to_owned(),
+                        detail: None,
+                    };
+                };
+                let slots = draft.slots();
+                let lane = match slots.place.or(slots.lane) {
+                    Some(name) if !name.is_empty() => Some(rimz::ids::LaneName::dashed(name)),
+                    Some(_) => None,
+                    None => Some(rimz::ids::LaneName::dashed(slots.team)),
+                };
+                let ctx = PreviewContext {
+                    snapshot,
+                    machine: &env.machine,
+                    effective,
+                    room: Some((&env.runtime_paths, &env.state_paths)),
+                    lane: lane.as_ref(),
+                    cwd: &env.project_root,
+                    repo_root: env.repo_root.as_deref(),
+                    now: env.now,
+                };
+                return match draft.preview_seat(role, &ctx) {
+                    Ok(preview) => PreviewOutcome::Resolved(Box::new(preview)),
+                    Err(PreviewError::Refused(msg)) => PreviewOutcome::Refused(msg),
+                    Err(PreviewError::Failed { reason, detail }) => {
+                        PreviewOutcome::Failed { reason, detail }
+                    }
+                };
+            }
             let DraftParse::Ready(draft) = LaunchDraft::parse(&req.query) else {
                 return PreviewOutcome::Failed {
                     reason: "draft did not parse".to_owned(),
@@ -326,8 +454,9 @@ impl PreviewWorker {
     fn from_runner(runner: Option<PreviewRunner>) -> Self {
         let shared = Arc::new((
             Mutex::new(PreviewShared {
-                pending: None,
+                pending: VecDeque::new(),
                 in_flight_key: None,
+                in_flight_seat: None,
                 completed: Vec::new(),
                 snapshot: None,
                 shutdown: false,
@@ -368,8 +497,9 @@ impl PreviewWorker {
                             if guard.shutdown {
                                 return;
                             }
-                            if let Some(req) = guard.pending.take() {
+                            if let Some(req) = guard.pending.pop_front() {
                                 guard.in_flight_key = Some(req.key.clone());
+                                guard.in_flight_seat = req.seat.clone();
                                 break (req, guard.snapshot.clone());
                             }
                             guard = cvar.wait(guard).unwrap_or_else(|err| err.into_inner());
@@ -378,7 +508,8 @@ impl PreviewWorker {
                     let outcome = runner(&req, snapshot.as_deref());
                     let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
                     guard.in_flight_key = None;
-                    guard.completed.push((req.key, outcome));
+                    guard.in_flight_seat = None;
+                    guard.completed.push((req.key, req.seat, outcome));
                 }
             }) {
             Ok(handle) => {
@@ -392,25 +523,42 @@ impl PreviewWorker {
         }
     }
 
-    fn dispatch_now(&mut self, req: PreviewRequest) -> bool {
+    fn dispatch_batch_now(&mut self, requests: Vec<PreviewRequest>) -> bool {
+        let Some(key) = requests.first().map(|req| req.key.clone()) else {
+            return false;
+        };
         if !self.ensure_started() {
             return false;
         }
-        self.last_dispatched = Some(req.key.clone());
+        self.last_dispatched = Some(key);
         let (lock, cvar) = &*self.shared;
         let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
-        guard.pending = Some(req);
+        guard.pending.clear();
+        guard.pending.extend(requests);
         cvar.notify_one();
         true
     }
 
     #[cfg(test)]
     pub(super) fn request(&mut self, req: PreviewRequest) {
-        self.schedule(req, PreviewTrigger::Immediate, Instant::now());
+        self.schedule_batch(vec![req], PreviewTrigger::Immediate, Instant::now());
     }
 
+    #[cfg(test)]
     pub(super) fn schedule(&mut self, req: PreviewRequest, trigger: PreviewTrigger, now: Instant) {
-        if self.last_dispatched.as_ref() == Some(&req.key) {
+        self.schedule_batch(vec![req], trigger, now);
+    }
+
+    pub(super) fn schedule_batch(
+        &mut self,
+        requests: Vec<PreviewRequest>,
+        trigger: PreviewTrigger,
+        now: Instant,
+    ) {
+        let Some(key) = requests.first().map(|req| req.key.clone()) else {
+            return;
+        };
+        if self.last_dispatched.as_ref() == Some(&key) {
             self.scheduled = None;
             return;
         }
@@ -418,40 +566,58 @@ impl PreviewWorker {
         let delay = trigger.delay();
         if delay.is_zero() {
             self.scheduled = None;
-            self.dispatch_now(req);
+            self.dispatch_batch_now(requests);
             return;
         }
         let changed = self
             .scheduled
             .as_ref()
-            .is_none_or(|existing| existing.request.key != req.key);
+            .is_none_or(|existing| existing.key != key);
         if changed {
             let (lock, _) = &*self.shared;
             let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
-            if guard.pending.as_ref().is_some_and(|p| p.key != req.key) {
-                guard.pending = None;
-            }
+            guard.pending.retain(|p| p.key == key);
             self.scheduled = Some(ScheduledPreview {
-                request: req,
+                key,
+                requests,
                 due_at: now + delay,
             });
         }
     }
 
+    #[cfg(test)]
     pub(super) fn request_immediate(&mut self, req: PreviewRequest) -> bool {
+        self.request_immediate_batch(vec![req])
+    }
+
+    pub(super) fn request_immediate_batch(&mut self, requests: Vec<PreviewRequest>) -> bool {
         self.scheduled = None;
+        let Some(key) = requests.first().map(|req| req.key.clone()) else {
+            return false;
+        };
         if !self.ensure_started() {
             return false;
         }
         let (lock, cvar) = &*self.shared;
         let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
-        if guard.in_flight_key.as_ref() == Some(&req.key) && guard.pending.is_none() {
-            self.last_dispatched = Some(req.key);
-            return true;
+        guard.pending.retain(|p| p.key == key);
+        let mut pushed = false;
+        for req in requests {
+            let in_flight =
+                guard.in_flight_key.as_ref() == Some(&req.key) && guard.in_flight_seat == req.seat;
+            let already_pending = guard
+                .pending
+                .iter()
+                .any(|p| p.key == req.key && p.seat == req.seat);
+            if !in_flight && !already_pending {
+                guard.pending.push_back(req);
+                pushed = true;
+            }
         }
-        self.last_dispatched = Some(req.key.clone());
-        guard.pending = Some(req);
-        cvar.notify_one();
+        self.last_dispatched = Some(key);
+        if pushed {
+            cvar.notify_one();
+        }
         true
     }
 
@@ -460,7 +626,7 @@ impl PreviewWorker {
         self.last_dispatched = None;
         let (lock, _) = &*self.shared;
         let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
-        guard.pending = None;
+        guard.pending.clear();
     }
 
     pub(super) fn flush_due(&mut self, now: Instant) -> bool {
@@ -471,7 +637,7 @@ impl PreviewWorker {
             return false;
         }
         if let Some(scheduled) = self.scheduled.take() {
-            self.dispatch_now(scheduled.request);
+            self.dispatch_batch_now(scheduled.requests);
             return true;
         }
         false
@@ -506,9 +672,10 @@ impl PreviewWorker {
         };
         let mut changed = false;
         let mut launch = None;
-        for (key, outcome) in completed {
+        for (key, seat, outcome) in completed {
             match state.apply_preview_result_checked(PreviewResult {
                 key,
+                seat,
                 outcome,
                 resolved_at: now,
             }) {
@@ -526,7 +693,7 @@ impl PreviewWorker {
     pub(super) fn is_busy(&self) -> bool {
         let (lock, _) = &*self.shared;
         let guard = lock.lock().unwrap_or_else(|err| err.into_inner());
-        guard.in_flight_key.is_some() || guard.pending.is_some() || !guard.completed.is_empty()
+        guard.in_flight_key.is_some() || !guard.pending.is_empty() || !guard.completed.is_empty()
     }
 }
 
@@ -536,7 +703,7 @@ impl Drop for PreviewWorker {
         {
             let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
             guard.shutdown = true;
-            guard.pending = None;
+            guard.pending.clear();
             cvar.notify_all();
         }
         if let Some(handle) = self.handle.take() {
@@ -832,14 +999,15 @@ pub(super) struct NewDraftView {
     pub(super) warnings: PreviewWarningsView,
     pub(super) preview_state: PreviewViewState,
     pub(super) preview_key: Option<PreviewKey>,
+    pub(super) expected_preview_seats: usize,
     pub(super) footer: FooterCommand,
     pub(super) action: Option<Action>,
     pub(super) pin_key: Option<CombinationKey>,
     pub(super) block: Option<DraftBlock>,
     pub(super) warning: Option<String>,
     pub(super) preview_error_detail: Option<String>,
-    pub(super) preview_needed: Option<PreviewRequest>,
-    pub(super) preview_request: Option<PreviewRequest>,
+    pub(super) preview_needed: Vec<PreviewRequest>,
+    pub(super) preview_requests: Vec<PreviewRequest>,
     pub(super) launch_summary: LaunchingSummary,
     pub(super) summary: DraftSummary,
 }
@@ -972,6 +1140,24 @@ fn team_target_token(filter: &str, team_name: &str) -> String {
     }
 }
 
+fn team_argv_without_prompt(draft: &TeamDraft) -> Vec<String> {
+    if draft.slots().prompt.is_none() {
+        return draft.argv();
+    }
+    let without = set_team_flag(&draft.command_line(), TeamSlot::Prompt, None);
+    match TeamDraft::parse(&without) {
+        TeamDraftParse::Ready(clean) => clean.argv(),
+        TeamDraftParse::Pending(_) | TeamDraftParse::Error(_) => draft.argv(),
+    }
+}
+
+enum TeamAccountDisplay<'a> {
+    Placeholder,
+    ResolvingSlow,
+    CouldNotResolve,
+    Resolved(&'a HashMap<&'a str, &'a ResolutionPreview>),
+}
+
 fn resolve_team_draft(input: &ResolveInput<'_>, team: &Team) -> NewDraftView {
     let target_token = team_target_token(input.filter, &team.name);
     let rest_lex = lex_spanned(input.rest);
@@ -1010,48 +1196,397 @@ fn resolve_team_draft(input: &ResolveInput<'_>, team: &Team) -> NewDraftView {
                 args: draft.argv(),
                 effect: Effect::Launch,
             };
-            let mut footer = FooterCommand::from_action(&action, true);
-            let projected = project_team_form_and_strip(input, team, &fields);
-            if let Some(block) = validate_team_blocking(input, &fields) {
-                footer.enabled = false;
-                return NewDraftView {
-                    form: projected.form,
-                    strip: projected.strip,
-                    strip_warning: None,
-                    warnings: PreviewWarningsView::default(),
-                    preview_state: PreviewViewState::DraftNotReady,
-                    preview_key: None,
-                    footer,
-                    action: None,
-                    pin_key: None,
-                    block: Some(block),
-                    warning: None,
-                    preview_error_detail: None,
-                    preview_needed: None,
-                    preview_request: None,
-                    launch_summary: projected.launch_summary,
-                    summary: projected.summary,
-                };
-            }
-            NewDraftView {
+            let footer = FooterCommand::from_action(&action, true);
+            build_team_ready_view(input, team, &draft, &fields, action, footer)
+        }
+    }
+}
+
+fn build_team_ready_view(
+    input: &ResolveInput<'_>,
+    team: &Team,
+    draft: &TeamDraft,
+    fields: &TeamResolvedFields,
+    action: Action,
+    mut footer: FooterCommand,
+) -> NewDraftView {
+    let block = validate_team_blocking(input, fields);
+    let previewable_roles: Vec<&str> = team
+        .seats
+        .iter()
+        .filter(|seat| seat.previewable)
+        .map(|seat| seat.role.as_str())
+        .collect();
+    if previewable_roles.is_empty() {
+        let projected = project_team_form_and_strip(
+            input,
+            team,
+            fields,
+            None,
+            TeamAccountDisplay::Placeholder,
+            None,
+        );
+        if let Some(block) = block {
+            footer.enabled = false;
+            return NewDraftView {
                 form: projected.form,
                 strip: projected.strip,
                 strip_warning: None,
                 warnings: PreviewWarningsView::default(),
-                preview_state: PreviewViewState::Unresolved,
+                preview_state: PreviewViewState::DraftNotReady,
                 preview_key: None,
+                expected_preview_seats: 0,
                 footer,
-                action: Some(action),
+                action: None,
                 pin_key: None,
-                block: None,
+                block: Some(block),
                 warning: None,
                 preview_error_detail: None,
-                preview_needed: None,
-                preview_request: None,
+                preview_needed: Vec::new(),
+                preview_requests: Vec::new(),
                 launch_summary: projected.launch_summary,
                 summary: projected.summary,
-            }
+            };
         }
+        return NewDraftView {
+            form: projected.form,
+            strip: projected.strip,
+            strip_warning: None,
+            warnings: PreviewWarningsView::default(),
+            preview_state: PreviewViewState::Unresolved,
+            preview_key: None,
+            expected_preview_seats: 0,
+            footer,
+            action: Some(action),
+            pin_key: None,
+            block: None,
+            warning: None,
+            preview_error_detail: None,
+            preview_needed: Vec::new(),
+            preview_requests: Vec::new(),
+            launch_summary: projected.launch_summary,
+            summary: projected.summary,
+        };
+    }
+
+    let key = PreviewKey {
+        row_id: input.selected.row_id(),
+        argv: team_argv_without_prompt(draft),
+    };
+    let expected_seats = previewable_roles.len();
+    let matched_seats: HashMap<&str, &PreviewResult> =
+        if input.preview.active_key.as_ref() == Some(&key) {
+            previewable_roles
+                .iter()
+                .filter_map(|&role| {
+                    input
+                        .preview
+                        .seat_results
+                        .get(role)
+                        .filter(|res| res.key == key)
+                        .map(|res| (role, res))
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
+    let all_arrived = matched_seats.len() == expected_seats;
+
+    let resolved_seats: HashMap<&str, &ResolutionPreview> = matched_seats
+        .iter()
+        .filter_map(|(&role, res)| match &res.outcome {
+            PreviewOutcome::Resolved(preview) => Some((role, preview.as_ref())),
+            PreviewOutcome::Refused(_) | PreviewOutcome::Failed { .. } => None,
+        })
+        .collect();
+
+    if let Some(block) = block {
+        let (seat_map, acct_disp, warnings, preview_place) =
+            if all_arrived && resolved_seats.len() == expected_seats {
+                let place = previewable_roles
+                    .iter()
+                    .find_map(|role| resolved_seats.get(role).and_then(|p| p.place));
+                let (warnings, _) = build_team_preview_warnings(
+                    &previewable_roles,
+                    &resolved_seats,
+                    input.setup.now,
+                    false,
+                );
+                (
+                    Some(&resolved_seats),
+                    TeamAccountDisplay::Resolved(&resolved_seats),
+                    warnings,
+                    place,
+                )
+            } else {
+                (
+                    None,
+                    TeamAccountDisplay::Placeholder,
+                    PreviewWarningsView::default(),
+                    None,
+                )
+            };
+        let projected =
+            project_team_form_and_strip(input, team, fields, seat_map, acct_disp, preview_place);
+        footer.enabled = false;
+        return NewDraftView {
+            form: projected.form,
+            strip: projected.strip,
+            strip_warning: None,
+            warnings,
+            preview_state: PreviewViewState::DraftNotReady,
+            preview_key: None,
+            expected_preview_seats: 0,
+            footer,
+            action: None,
+            pin_key: None,
+            block: Some(block),
+            warning: None,
+            preview_error_detail: None,
+            preview_needed: Vec::new(),
+            preview_requests: Vec::new(),
+            launch_summary: projected.launch_summary,
+            summary: projected.summary,
+        };
+    }
+
+    let query = command_line(&key.argv);
+    let requests: Vec<PreviewRequest> = previewable_roles
+        .iter()
+        .map(|&role| PreviewRequest {
+            key: key.clone(),
+            query: query.clone(),
+            seat: Some(role.to_owned()),
+        })
+        .collect();
+
+    if let Some(reason) = previewable_roles.iter().find_map(|role| {
+        matched_seats.get(role).and_then(|res| match &res.outcome {
+            PreviewOutcome::Refused(msg) => Some(msg.as_str()),
+            PreviewOutcome::Resolved(_) | PreviewOutcome::Failed { .. } => None,
+        })
+    }) {
+        let projected = project_team_form_and_strip(
+            input,
+            team,
+            fields,
+            None,
+            TeamAccountDisplay::Placeholder,
+            None,
+        );
+        footer.enabled = false;
+        return NewDraftView {
+            form: projected.form,
+            strip: projected.strip,
+            strip_warning: None,
+            warnings: PreviewWarningsView::default(),
+            preview_state: PreviewViewState::Refused,
+            preview_key: Some(key),
+            expected_preview_seats: expected_seats,
+            footer,
+            action: None,
+            pin_key: None,
+            block: Some(DraftBlock::Error {
+                notice: reason.to_owned(),
+                hint: "fix the flag",
+            }),
+            warning: None,
+            preview_error_detail: None,
+            preview_needed: Vec::new(),
+            preview_requests: Vec::new(),
+            launch_summary: projected.launch_summary,
+            summary: projected.summary,
+        };
+    }
+
+    let preview_needed: Vec<PreviewRequest> = requests
+        .iter()
+        .filter(|req| {
+            req.seat
+                .as_deref()
+                .is_none_or(|role| !matched_seats.contains_key(role))
+        })
+        .cloned()
+        .collect();
+
+    if let Some((reason, detail)) = previewable_roles.iter().find_map(|role| {
+        matched_seats.get(role).and_then(|res| match &res.outcome {
+            PreviewOutcome::Failed { reason, detail } => Some((reason.as_str(), detail.as_deref())),
+            PreviewOutcome::Resolved(_) | PreviewOutcome::Refused(_) => None,
+        })
+    }) {
+        let projected = project_team_form_and_strip(
+            input,
+            team,
+            fields,
+            (!resolved_seats.is_empty()).then_some(&resolved_seats),
+            TeamAccountDisplay::CouldNotResolve,
+            None,
+        );
+        let preview_error_detail = detail
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned);
+        return NewDraftView {
+            form: projected.form,
+            strip: projected.strip,
+            strip_warning: None,
+            warnings: PreviewWarningsView::default(),
+            preview_state: PreviewViewState::Error,
+            preview_key: Some(key),
+            expected_preview_seats: expected_seats,
+            footer,
+            action: Some(action),
+            pin_key: None,
+            block: None,
+            warning: Some(format!("preview failed: {reason}{PREVIEW_FAILED_TAIL}")),
+            preview_error_detail,
+            preview_needed,
+            preview_requests: requests,
+            launch_summary: projected.launch_summary,
+            summary: projected.summary,
+        };
+    }
+
+    if all_arrived {
+        let preview_place = previewable_roles
+            .iter()
+            .find_map(|role| resolved_seats.get(role).and_then(|p| p.place));
+        let projected = project_team_form_and_strip(
+            input,
+            team,
+            fields,
+            Some(&resolved_seats),
+            TeamAccountDisplay::Resolved(&resolved_seats),
+            preview_place,
+        );
+        let (warnings, strip_warning) = build_team_preview_warnings(
+            &previewable_roles,
+            &resolved_seats,
+            input.setup.now,
+            false,
+        );
+        return NewDraftView {
+            form: projected.form,
+            strip: projected.strip,
+            strip_warning,
+            warnings,
+            preview_state: PreviewViewState::Fresh,
+            preview_key: Some(key),
+            expected_preview_seats: expected_seats,
+            footer,
+            action: Some(action),
+            pin_key: None,
+            block: None,
+            warning: None,
+            preview_error_detail: None,
+            preview_needed: Vec::new(),
+            preview_requests: requests,
+            launch_summary: projected.launch_summary,
+            summary: projected.summary,
+        };
+    }
+
+    let previous_map: Option<HashMap<&str, &ResolutionPreview>> = input
+        .preview
+        .last_seat_resolved
+        .as_ref()
+        .filter(|(row_id, _)| row_id == &key.row_id)
+        .map(|(_, map)| {
+            map.iter()
+                .filter_map(|(role, res)| match &res.outcome {
+                    PreviewOutcome::Resolved(preview) => Some((role.as_str(), preview.as_ref())),
+                    PreviewOutcome::Refused(_) | PreviewOutcome::Failed { .. } => None,
+                })
+                .collect()
+        });
+    let resolving_slow =
+        input.preview.active_key.as_ref() == Some(&key) && input.preview.resolving_slow;
+    let resolving = previous_map.is_some()
+        || input.preview.last_seat_resolved.is_some()
+        || input.preview.last_resolved.is_some()
+        || resolving_slow;
+
+    if resolving {
+        let preview_place = previous_map.as_ref().and_then(|map| {
+            previewable_roles
+                .iter()
+                .find_map(|role| map.get(role).and_then(|p| p.place))
+        });
+        let acct_disp = if resolving_slow {
+            TeamAccountDisplay::ResolvingSlow
+        } else if let Some(prev) = previous_map.as_ref() {
+            TeamAccountDisplay::Resolved(prev)
+        } else {
+            TeamAccountDisplay::Placeholder
+        };
+        let mut projected = project_team_form_and_strip(
+            input,
+            team,
+            fields,
+            previous_map.as_ref(),
+            acct_disp,
+            preview_place,
+        );
+        for row in &mut projected.form.rows {
+            for seg in &mut row.segments {
+                seg.tone = FormTone::Faint;
+            }
+            row.mark_faint = true;
+        }
+        let (warnings, strip_warning) = match previous_map.as_ref() {
+            Some(prev) => {
+                build_team_preview_warnings(&previewable_roles, prev, input.setup.now, true)
+            }
+            None => (PreviewWarningsView::default(), None),
+        };
+        return NewDraftView {
+            form: projected.form,
+            strip: projected.strip,
+            strip_warning,
+            warnings,
+            preview_state: PreviewViewState::Resolving,
+            preview_key: Some(key),
+            expected_preview_seats: expected_seats,
+            footer,
+            action: Some(action),
+            pin_key: None,
+            block: None,
+            warning: None,
+            preview_error_detail: None,
+            preview_needed,
+            preview_requests: requests,
+            launch_summary: projected.launch_summary,
+            summary: projected.summary,
+        };
+    }
+
+    let projected = project_team_form_and_strip(
+        input,
+        team,
+        fields,
+        None,
+        TeamAccountDisplay::Placeholder,
+        None,
+    );
+    NewDraftView {
+        form: projected.form,
+        strip: projected.strip,
+        strip_warning: None,
+        warnings: PreviewWarningsView::default(),
+        preview_state: PreviewViewState::Unresolved,
+        preview_key: Some(key),
+        expected_preview_seats: expected_seats,
+        footer,
+        action: Some(action),
+        pin_key: None,
+        block: None,
+        warning: None,
+        preview_error_detail: None,
+        preview_needed,
+        preview_requests: requests,
+        launch_summary: projected.launch_summary,
+        summary: projected.summary,
     }
 }
 
@@ -1088,7 +1623,14 @@ fn build_blocked_team_view(
     block: DraftBlock,
 ) -> NewDraftView {
     let fields = recover_blocked_team_fields(target_token, rest_trimmed);
-    let mut projected = project_team_form_and_strip(input, team, &fields);
+    let mut projected = project_team_form_and_strip(
+        input,
+        team,
+        &fields,
+        None,
+        TeamAccountDisplay::Placeholder,
+        None,
+    );
     dim_draft_not_ready(&mut projected.form);
     let cmd_tail = if rest_trimmed.is_empty() {
         quote_word(target_token)
@@ -1102,6 +1644,7 @@ fn build_blocked_team_view(
         warnings: PreviewWarningsView::default(),
         preview_state: PreviewViewState::DraftNotReady,
         preview_key: None,
+        expected_preview_seats: 0,
         footer: FooterCommand {
             text: format!("$ rimz teams launch {cmd_tail}"),
             prompt: None,
@@ -1112,8 +1655,8 @@ fn build_blocked_team_view(
         block: Some(block),
         warning: None,
         preview_error_detail: None,
-        preview_needed: None,
-        preview_request: None,
+        preview_needed: Vec::new(),
+        preview_requests: Vec::new(),
         launch_summary: projected.launch_summary,
         summary: projected.summary,
     }
@@ -1163,7 +1706,11 @@ fn validate_team_blocking(
     None
 }
 
-fn project_team_seat_rows(team: &Team, catalog: &ModelCatalog) -> Vec<FormRow> {
+fn project_team_seat_rows(
+    team: &Team,
+    catalog: &ModelCatalog,
+    resolved_seats: Option<&HashMap<&str, &ResolutionPreview>>,
+) -> Vec<FormRow> {
     if team.seats.is_empty() {
         return vec![FormRow {
             field: None,
@@ -1192,23 +1739,66 @@ fn project_team_seat_rows(team: &Team, catalog: &ModelCatalog) -> Vec<FormRow> {
                 segments.push(FormSegment::accent("★"));
             }
             segments.push(FormSegment::body(pad));
-            let model_label = if !seat.model.is_empty() {
-                fold_model_name(catalog, &seat.model).to_owned()
-            } else if let Some(tier) = seat.tier {
-                format!("tier {tier}")
-            } else {
-                String::new()
-            };
-            if !model_label.is_empty() {
-                segments.push(FormSegment::body(model_label));
-                if !seat.effort.is_empty() {
+            if let Some(preview) =
+                resolved_seats.and_then(|map| map.get(seat.role.as_str()).copied())
+            {
+                let model_label = preview
+                    .model
+                    .as_deref()
+                    .map(|m| fold_model_name(catalog, m).to_owned())
+                    .unwrap_or_default();
+                let effort = preview.effort.as_deref().filter(|e| !e.is_empty());
+                if !model_label.is_empty() {
+                    segments.push(FormSegment::body(model_label));
+                    if let Some(eff) = effort {
+                        segments.push(FormSegment::muted(" · "));
+                        segments.push(FormSegment::body(eff));
+                    }
+                } else if let Some(eff) = effort {
+                    segments.push(FormSegment::muted("provider default"));
                     segments.push(FormSegment::muted(" · "));
-                    segments.push(FormSegment::body(&seat.effort));
+                    segments.push(FormSegment::body(eff));
+                } else {
+                    segments.push(FormSegment::muted("provider default"));
                 }
-            } else if !seat.kind.is_empty() {
-                segments.push(FormSegment::muted(&seat.kind));
+                let has_seat_warn = preview.effort_asked.is_some()
+                    || preview
+                        .mode
+                        .as_ref()
+                        .is_some_and(|m| m.effective != m.requested)
+                    || preview.warnings.iter().any(|w| {
+                        matches!(
+                            w.row(),
+                            Some(
+                                WarningRow::Model
+                                    | WarningRow::Effort
+                                    | WarningRow::Mode
+                                    | WarningRow::Fast
+                            )
+                        )
+                    });
+                if has_seat_warn {
+                    segments.push(FormSegment::warn(" ⚠"));
+                }
             } else {
-                segments.push(FormSegment::muted("provider default"));
+                let model_label = if !seat.model.is_empty() {
+                    fold_model_name(catalog, &seat.model).to_owned()
+                } else if let Some(tier) = seat.tier {
+                    format!("tier {tier}")
+                } else {
+                    String::new()
+                };
+                if !model_label.is_empty() {
+                    segments.push(FormSegment::body(model_label));
+                    if !seat.effort.is_empty() {
+                        segments.push(FormSegment::muted(" · "));
+                        segments.push(FormSegment::body(&seat.effort));
+                    }
+                } else if !seat.kind.is_empty() {
+                    segments.push(FormSegment::muted(&seat.kind));
+                } else {
+                    segments.push(FormSegment::muted("provider default"));
+                }
             }
             FormRow {
                 field: None,
@@ -1225,11 +1815,155 @@ fn project_team_seat_rows(team: &Team, catalog: &ModelCatalog) -> Vec<FormRow> {
         .collect()
 }
 
+fn project_team_account_rows(team: &Team, account: TeamAccountDisplay<'_>) -> Vec<FormRow> {
+    match account {
+        TeamAccountDisplay::Placeholder => vec![FormRow {
+            field: None,
+            display: Some(DisplayRow::Account),
+            segments: vec![FormSegment::muted("—")],
+            mark: None,
+            mark_faint: false,
+        }],
+        TeamAccountDisplay::ResolvingSlow => vec![FormRow {
+            field: None,
+            display: Some(DisplayRow::Account),
+            segments: vec![FormSegment::faint("resolving…")],
+            mark: None,
+            mark_faint: true,
+        }],
+        TeamAccountDisplay::CouldNotResolve => vec![FormRow {
+            field: None,
+            display: Some(DisplayRow::Account),
+            segments: vec![FormSegment::muted("could not resolve")],
+            mark: None,
+            mark_faint: false,
+        }],
+        TeamAccountDisplay::Resolved(resolved) => {
+            let mut distinct: Vec<(String, &'static str, bool)> = Vec::new();
+            for seat in team.seats.iter().filter(|s| s.previewable) {
+                let Some(preview) = resolved.get(seat.role.as_str()).copied() else {
+                    continue;
+                };
+                let Some(acct) = preview.account.as_ref() else {
+                    continue;
+                };
+                let login = acct.login.to_string();
+                let layer = account_layer_label(acct.layer);
+                let warned = preview
+                    .warnings
+                    .iter()
+                    .any(|w| w.row() == Some(WarningRow::Account))
+                    || matches!(acct.status, CachedAccountStatus::Unavailable(_));
+                if let Some(entry) =
+                    distinct
+                        .iter_mut()
+                        .find(|(existing_login, existing_layer, _)| {
+                            *existing_login == login && *existing_layer == layer
+                        })
+                {
+                    entry.2 |= warned;
+                } else {
+                    distinct.push((login, layer, warned));
+                }
+            }
+            if distinct.is_empty() {
+                return vec![FormRow {
+                    field: None,
+                    display: Some(DisplayRow::Account),
+                    segments: vec![FormSegment::muted("—")],
+                    mark: None,
+                    mark_faint: false,
+                }];
+            }
+            distinct
+                .into_iter()
+                .enumerate()
+                .map(|(idx, (login, layer, warned))| {
+                    let mut segments = vec![FormSegment::body(login)];
+                    if warned {
+                        segments.push(FormSegment::warn(" ⚠"));
+                    }
+                    FormRow {
+                        field: None,
+                        display: Some(if idx == 0 {
+                            DisplayRow::Account
+                        } else {
+                            DisplayRow::Continuation
+                        }),
+                        segments,
+                        mark: Some(layer.to_owned()),
+                        mark_faint: false,
+                    }
+                })
+                .collect()
+        }
+    }
+}
+
+fn build_team_preview_warnings(
+    roles: &[&str],
+    resolved: &HashMap<&str, &ResolutionPreview>,
+    now: Timestamp,
+    faint: bool,
+) -> (PreviewWarningsView, Option<StripWarning>) {
+    let mut lines: Vec<String> = Vec::new();
+    let mut overflow_count = 0usize;
+    for &role in roles {
+        let Some(preview) = resolved.get(role).copied() else {
+            continue;
+        };
+        let mut seat_items: Vec<(WarningRow, usize, String)> = Vec::new();
+        for (idx, warning) in preview.warnings.iter().enumerate() {
+            match warning.row() {
+                Some(row) => {
+                    if let Some(text) = warning.short(now) {
+                        seat_items.push((row, idx, format!("@{role}: {text}")));
+                    }
+                }
+                None => {
+                    overflow_count += 1;
+                }
+            }
+        }
+        seat_items.sort_by_key(|(row, idx, _)| (*row, *idx));
+        lines.extend(seat_items.into_iter().map(|(_, _, text)| text));
+    }
+    let strip_warning = if let Some((first, rest)) = lines.split_first() {
+        Some(StripWarning {
+            text: first.clone(),
+            extra: rest.len() + overflow_count,
+            faint,
+        })
+    } else if overflow_count > 0 {
+        let noun = if overflow_count == 1 {
+            "warning"
+        } else {
+            "warnings"
+        };
+        Some(StripWarning {
+            text: format!("{overflow_count} {noun} in the plan · ^o"),
+            extra: 0,
+            faint,
+        })
+    } else {
+        None
+    };
+    (
+        PreviewWarningsView {
+            lines,
+            overflow_count,
+            faint,
+        },
+        strip_warning,
+    )
+}
+
 fn project_team_where(
     setup: &LaunchSetup,
     team: &Team,
     fields: &TeamResolvedFields,
     live_lanes: &[String],
+    preview_place: Option<WorktreeClass>,
 ) -> (Vec<FormSegment>, Option<String>, String, String, String) {
     let root_name = root_checkout_name(&setup.root);
     let mark_from_root = || Some(format!("← {root_name}"));
@@ -1292,7 +2026,22 @@ fn project_team_where(
                     place,
                     short_place,
                 )
-            } else if setup.tree_for(name).is_some() {
+            } else if preview_place == Some(WorktreeClass::Unmanaged) {
+                let (place, short_place) = worktree_launch_place_labels(name, false);
+                (
+                    vec![
+                        FormSegment::body(name),
+                        FormSegment::muted("  "),
+                        FormSegment::muted("not managed"),
+                    ],
+                    mark_from_root(),
+                    format!("{name}, not managed"),
+                    place,
+                    short_place,
+                )
+            } else if setup.tree_for(name).is_some()
+                || preview_place == Some(WorktreeClass::Managed)
+            {
                 let (place, short_place) = worktree_launch_place_labels(name, false);
                 (
                     vec![
@@ -1372,6 +2121,9 @@ fn project_team_form_and_strip(
     input: &ResolveInput<'_>,
     team: &Team,
     fields: &TeamResolvedFields,
+    resolved_seats: Option<&HashMap<&str, &ResolutionPreview>>,
+    account: TeamAccountDisplay<'_>,
+    preview_place: Option<WorktreeClass>,
 ) -> ProjectedForm {
     let has_channel_extra = extra_flag_value(&fields.extras, "--channel").is_some();
     let effective_wt = fields.effective_worktree();
@@ -1383,7 +2135,13 @@ fn project_team_form_and_strip(
         DefaultPlace::Root
     };
     let (where_segs, where_mark, where_strip, launch_place, launch_short_place) =
-        project_team_where(input.setup, team, fields, input.live_team_lanes);
+        project_team_where(
+            input.setup,
+            team,
+            fields,
+            input.live_team_lanes,
+            preview_place,
+        );
     let open_text = team_open_label(fields.bg);
     let open_mark = fields.bg.then(|| "← new tab".to_owned());
     let empty_prompt = match team.leader_role() {
@@ -1406,14 +2164,8 @@ fn project_team_form_and_strip(
         .filter(|tok| tok.starts_with('-'))
         .count();
 
-    let mut rows = project_team_seat_rows(team, &input.setup.catalog);
-    rows.push(FormRow {
-        field: None,
-        display: Some(DisplayRow::Account),
-        segments: vec![FormSegment::muted("—")],
-        mark: None,
-        mark_faint: false,
-    });
+    let mut rows = project_team_seat_rows(team, &input.setup.catalog, resolved_seats);
+    rows.extend(project_team_account_rows(team, account));
     rows.push(FormRow {
         field: Some(FormField::Where),
         display: None,
@@ -1925,6 +2677,7 @@ fn build_blocked_parse_view(
         warnings: PreviewWarningsView::default(),
         preview_state: PreviewViewState::DraftNotReady,
         preview_key: None,
+        expected_preview_seats: 0,
         footer: FooterCommand {
             text: format!(
                 "$ rimz agents launch {} {rest_trimmed}",
@@ -1938,8 +2691,8 @@ fn build_blocked_parse_view(
         block: Some(block),
         warning: None,
         preview_error_detail: None,
-        preview_needed: None,
-        preview_request: None,
+        preview_needed: Vec::new(),
+        preview_requests: Vec::new(),
         launch_summary: projected.launch_summary,
         summary: projected.summary,
     }
@@ -2007,14 +2760,15 @@ fn build_ready_view(
             warnings,
             preview_state: PreviewViewState::DraftNotReady,
             preview_key: None,
+            expected_preview_seats: 0,
             footer,
             action: None,
             pin_key: None,
             block: Some(block),
             warning: None,
             preview_error_detail: None,
-            preview_needed: None,
-            preview_request: None,
+            preview_needed: Vec::new(),
+            preview_requests: Vec::new(),
             launch_summary: projected.launch_summary,
             summary: projected.summary,
         };
@@ -2023,6 +2777,7 @@ fn build_ready_view(
     let request = PreviewRequest {
         key: key.clone(),
         query: command_line(&key.argv),
+        seat: None,
     };
     let pin_key = fields
         .combination_key(&profile.name)
@@ -2039,14 +2794,15 @@ fn build_ready_view(
                 warnings,
                 preview_state: PreviewViewState::Fresh,
                 preview_key: Some(key),
+                expected_preview_seats: 0,
                 footer,
                 action: Some(action),
                 pin_key,
                 block: None,
                 warning,
                 preview_error_detail: None,
-                preview_needed: None,
-                preview_request: Some(request),
+                preview_needed: Vec::new(),
+                preview_requests: vec![request],
                 launch_summary: projected.launch_summary,
                 summary: projected.summary,
             }
@@ -2066,6 +2822,7 @@ fn build_ready_view(
                 warnings: PreviewWarningsView::default(),
                 preview_state: PreviewViewState::Refused,
                 preview_key: Some(key),
+                expected_preview_seats: 0,
                 footer,
                 action: None,
                 pin_key: None,
@@ -2075,8 +2832,8 @@ fn build_ready_view(
                 }),
                 warning: None,
                 preview_error_detail: None,
-                preview_needed: None,
-                preview_request: None,
+                preview_needed: Vec::new(),
+                preview_requests: Vec::new(),
                 launch_summary: projected.launch_summary,
                 summary: projected.summary,
             }
@@ -2100,14 +2857,15 @@ fn build_ready_view(
                 warnings: PreviewWarningsView::default(),
                 preview_state: PreviewViewState::Error,
                 preview_key: Some(key),
+                expected_preview_seats: 0,
                 footer,
                 action: Some(action),
                 pin_key,
                 block: None,
                 warning: Some(format!("preview failed: {reason}{PREVIEW_FAILED_TAIL}")),
                 preview_error_detail,
-                preview_needed: None,
-                preview_request: Some(request),
+                preview_needed: Vec::new(),
+                preview_requests: vec![request],
                 launch_summary: projected.launch_summary,
                 summary: projected.summary,
             }
@@ -2164,14 +2922,15 @@ fn build_ready_view(
                 warnings,
                 preview_state,
                 preview_key: Some(key),
+                expected_preview_seats: 0,
                 footer,
                 action: Some(action),
                 pin_key,
                 block: None,
                 warning,
                 preview_error_detail: None,
-                preview_needed: Some(request.clone()),
-                preview_request: Some(request),
+                preview_needed: vec![request.clone()],
+                preview_requests: vec![request],
                 launch_summary: projected.launch_summary,
                 summary: projected.summary,
             }

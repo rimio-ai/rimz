@@ -4132,6 +4132,7 @@ fn ctrl_s_settles_pinned_effort_when_pending_preview_arrives() {
 
     assert!(state.apply_preview_result(super::new_draft::PreviewResult {
         key: req_neon.key,
+        seat: None,
         outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
             "antigravity",
             Some("neon"),
@@ -4175,6 +4176,7 @@ fn ctrl_s_settles_pinned_effort_when_pending_preview_arrives() {
     state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
     assert!(state.apply_preview_result(super::new_draft::PreviewResult {
         key: req_carbon.key,
+        seat: None,
         outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
             "antigravity",
             Some("carbon"),
@@ -4206,6 +4208,7 @@ fn ctrl_s_settles_pinned_effort_when_pending_preview_arrives() {
     state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
     assert!(state.apply_preview_result(super::new_draft::PreviewResult {
         key: req_opus.key,
+        seat: None,
         outcome: PreviewOutcome::Failed {
             reason: "preview failed".to_owned(),
             detail: None,
@@ -4235,6 +4238,7 @@ fn ctrl_s_settles_pinned_effort_when_pending_preview_arrives() {
     state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
     let _ = state.apply_preview_result(super::new_draft::PreviewResult {
         key: req_sonnet.key,
+        seat: None,
         outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
             "claude",
             Some("sonnet"),
@@ -4395,6 +4399,7 @@ fn effort_preview_runs_off_draw_path_at_most_one_in_flight_and_latest_wins() {
                     model.to_owned(),
                 ],
             },
+            seat: None,
             query: query.to_owned(),
         });
     }
@@ -6477,6 +6482,7 @@ fn effort_pick_writes_flag_until_preview_baseline_is_known() {
         .expect("switched model requests preview");
     failed.apply_preview_result(super::new_draft::PreviewResult {
         key: req.key,
+        seat: None,
         outcome: PreviewOutcome::Failed {
             reason: "cache unreadable".to_owned(),
             detail: None,
@@ -6500,6 +6506,7 @@ fn effort_pick_writes_flag_until_preview_baseline_is_known() {
         .expect("switched model requests preview");
     resolved.apply_preview_result(super::new_draft::PreviewResult {
         key: req.key,
+        seat: None,
         outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
             "antigravity",
             Some("neon"),
@@ -6531,6 +6538,7 @@ fn switched_model_keeps_effort_default_baseline_under_explicit_effort() {
     assert_eq!(req.query, "rimz agents launch brainstormer --model neon");
     cached.apply_preview_result(super::new_draft::PreviewResult {
         key: req.key,
+        seat: None,
         outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
             "antigravity",
             Some("neon"),
@@ -6568,6 +6576,7 @@ fn switched_model_keeps_effort_default_baseline_under_explicit_effort() {
     low_preview.effort_baseline = Some("high".to_owned());
     cached.apply_preview_result(super::new_draft::PreviewResult {
         key: req_low.key,
+        seat: None,
         outcome: PreviewOutcome::resolved(low_preview),
         resolved_at: std::time::Instant::now(),
     });
@@ -6599,6 +6608,7 @@ fn switched_model_keeps_effort_default_baseline_under_explicit_effort() {
     typed_preview.effort_baseline = Some("high".to_owned());
     typed.apply_preview_result(super::new_draft::PreviewResult {
         key: typed_req.key,
+        seat: None,
         outcome: PreviewOutcome::resolved(typed_preview),
         resolved_at: std::time::Instant::now(),
     });
@@ -6654,6 +6664,7 @@ fn empty_profile_effort_requests_preview_on_own_model() {
 
     state.apply_preview_result(super::new_draft::PreviewResult {
         key: req.key,
+        seat: None,
         outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
             "claude",
             Some("opus"),
@@ -6741,11 +6752,11 @@ fn loop_poll_timeout_uses_spinner_tick_while_launching() {
 fn render_returns_needed_preview_request_from_single_frame_resolve() {
     let mut state = picker_test_state(None, FoldedHistory::default());
     type_text(&mut state, "brain --model neon");
-    let expected = state.preview_request_needed();
-    assert!(expected.is_some());
+    let expected = state.preview_requests_needed();
+    assert_eq!(expected.len(), 1);
     let theme = PaletteTheme::resolve(&ThemeConfig::default(), true, true);
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
-    let mut returned = None;
+    let mut returned = Vec::new();
     terminal
         .draw(|frame| {
             returned = render(frame, &mut state, &theme);
@@ -10836,6 +10847,7 @@ fn preview_worker_debounces_per_trigger_and_dispatches_committed_pick_immediatel
                 "brainstormer".to_owned(),
             ],
         },
+        seat: None,
         query: "rimz agents launch brainstormer".to_owned(),
     };
     worker.schedule(
@@ -10861,6 +10873,7 @@ fn preview_worker_debounces_per_trigger_and_dispatches_committed_pick_immediatel
                 "neon".to_owned(),
             ],
         },
+        seat: None,
         query: "rimz agents launch brainstormer --model neon".to_owned(),
     };
     worker.schedule(
@@ -10883,6 +10896,7 @@ fn preview_worker_debounces_per_trigger_and_dispatches_committed_pick_immediatel
                 "low".to_owned(),
             ],
         },
+        seat: None,
         query: "rimz agents launch brainstormer --effort low".to_owned(),
     };
     worker.schedule(
@@ -10905,6 +10919,7 @@ fn preview_worker_debounces_per_trigger_and_dispatches_committed_pick_immediatel
                 "medium".to_owned(),
             ],
         },
+        seat: None,
         query: "rimz agents launch brainstormer --effort medium".to_owned(),
     };
     worker.schedule(
@@ -10987,6 +11002,7 @@ fn preview_worker_discards_stale_results_and_cancels_when_query_pending_or_error
 
     state.apply_preview_result(super::new_draft::PreviewResult {
         key: req_b.key.clone(),
+        seat: None,
         outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
             "antigravity",
             Some("carbon"),
@@ -11059,6 +11075,7 @@ fn preview_resolving_shows_faint_previous_values_and_resolving_after_150ms() {
     ));
     state.apply_preview_result(super::new_draft::PreviewResult {
         key: req1.key,
+        seat: None,
         outcome: PreviewOutcome::resolved(prev),
         resolved_at: t0,
     });
@@ -11181,6 +11198,7 @@ fn preview_form_renders_account_row_sources_warnings_and_skips_account_on_tab() 
     ];
     state.apply_preview_result(super::new_draft::PreviewResult {
         key: req.key,
+        seat: None,
         outcome: PreviewOutcome::resolved(preview),
         resolved_at: Instant::now(),
     });
@@ -11264,6 +11282,7 @@ fn preview_form_renders_account_row_sources_warnings_and_skips_account_on_tab() 
         });
         s2.apply_preview_result(super::new_draft::PreviewResult {
             key: r2.key,
+            seat: None,
             outcome: PreviewOutcome::resolved(p2),
             resolved_at: Instant::now(),
         });
@@ -11299,6 +11318,7 @@ fn preview_effort_may_refuse_follows_resolved_effort_from_profile_and_flag() {
     });
     state.apply_preview_result(super::new_draft::PreviewResult {
         key: req.key,
+        seat: None,
         outcome: PreviewOutcome::resolved(preview),
         resolved_at: Instant::now(),
     });
@@ -11337,6 +11357,7 @@ fn preview_where_unmanaged_worktree_shows_not_managed_and_drops_mark_at_100x30()
     preview.place = Some(WorktreeClass::Unmanaged);
     state.apply_preview_result(super::new_draft::PreviewResult {
         key: req.key,
+        seat: None,
         outcome: PreviewOutcome::resolved(preview),
         resolved_at: Instant::now(),
     });
@@ -11373,6 +11394,7 @@ fn preview_refused_blocks_enter_while_preview_error_allows_launch() {
     let req = refused.preview_request_needed().expect("req");
     refused.apply_preview_result(super::new_draft::PreviewResult {
         key: req.key,
+        seat: None,
         outcome: PreviewOutcome::Refused("claude cannot run codex model astra".to_owned()),
         resolved_at: Instant::now(),
     });
@@ -11392,6 +11414,7 @@ fn preview_refused_blocks_enter_while_preview_error_allows_launch() {
     let req_e = errored.preview_request_needed().expect("req_e");
     errored.apply_preview_result(super::new_draft::PreviewResult {
         key: req_e.key,
+        seat: None,
         outcome: PreviewOutcome::Failed {
             reason: "accounts cache unreadable".to_owned(),
             detail: None,
@@ -11497,6 +11520,7 @@ fn preview_narrow_strip_shows_first_warning_plus_count_and_yields_to_notice() {
     ];
     state.apply_preview_result(super::new_draft::PreviewResult {
         key: req.key,
+        seat: None,
         outcome: PreviewOutcome::resolved(preview),
         resolved_at: Instant::now(),
     });
@@ -11607,6 +11631,7 @@ fn enter_revalidation_fresh_preview_launches_without_check() {
     state.sync_preview_key(Some(req.key.clone()), t0);
     state.apply_preview_result(super::new_draft::PreviewResult {
         key: req.key,
+        seat: None,
         outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
             "antigravity",
             Some("neon"),
@@ -11699,13 +11724,14 @@ fn enter_revalidation_stale_same_or_fewer_warnings_launches() {
     ];
     state.apply_preview_result(super::new_draft::PreviewResult {
         key: req.key.clone(),
+        seat: None,
         outcome: PreviewOutcome::resolved(initial),
         resolved_at: t0,
     });
 
     let decision = state.request_launch(t0 + Duration::from_secs(30));
     let check_req = match decision {
-        RevalidationDecision::Check(req) => req,
+        RevalidationDecision::Check(mut reqs) => reqs.pop().expect("check request"),
         other => panic!("30s-old preview must trigger check, got {other:?}"),
     };
     assert!(state.is_checking());
@@ -11720,6 +11746,7 @@ fn enter_revalidation_stale_same_or_fewer_warnings_launches() {
     }];
     let outcome = state.apply_preview_result_checked(super::new_draft::PreviewResult {
         key: check_req.key,
+        seat: check_req.seat,
         outcome: PreviewOutcome::resolved(rechecked),
         resolved_at: t0 + Duration::from_secs(31),
     });
@@ -11747,6 +11774,7 @@ fn enter_revalidation_new_warning_stops_once_and_second_enter_launches() {
     state.sync_preview_key(Some(req.key.clone()), t0);
     state.apply_preview_result(super::new_draft::PreviewResult {
         key: req.key.clone(),
+        seat: None,
         outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
             "claude",
             Some("opus"),
@@ -11756,7 +11784,7 @@ fn enter_revalidation_new_warning_stops_once_and_second_enter_launches() {
     });
 
     let check_req = match state.request_launch(t0 + Duration::from_secs(35)) {
-        RevalidationDecision::Check(req) => req,
+        RevalidationDecision::Check(mut reqs) => reqs.pop().expect("check request"),
         other => panic!("stale preview must check, got {other:?}"),
     };
     let mut updated = fixtures::minimal_resolution_preview("claude", Some("opus"), Some("high"));
@@ -11767,6 +11795,7 @@ fn enter_revalidation_new_warning_stops_once_and_second_enter_launches() {
     });
     let outcome = state.apply_preview_result_checked(super::new_draft::PreviewResult {
         key: check_req.key,
+        seat: check_req.seat,
         outcome: PreviewOutcome::resolved(updated),
         resolved_at: t0 + Duration::from_secs(36),
     });
@@ -11822,11 +11851,12 @@ fn enter_revalidation_timeout_and_failure_launch() {
     assert!(!state.is_checking());
 
     let check_req = match state.request_launch(t0 + Duration::from_secs(4)) {
-        RevalidationDecision::Check(req) => req,
+        RevalidationDecision::Check(mut reqs) => reqs.pop().expect("check request"),
         other => panic!("unresolved draft must check, got {other:?}"),
     };
     let outcome = state.apply_preview_result_checked(super::new_draft::PreviewResult {
         key: check_req.key,
+        seat: check_req.seat,
         outcome: PreviewOutcome::Failed {
             reason: "cache unreadable".to_owned(),
             detail: None,
@@ -11885,11 +11915,12 @@ fn enter_revalidation_esc_cancels_keys_held_and_refusal_blocks() {
     assert!(!state.closed);
 
     let check_req = match state.request_launch(t0 + Duration::from_secs(1)) {
-        RevalidationDecision::Check(req) => req,
+        RevalidationDecision::Check(mut reqs) => reqs.pop().expect("check request"),
         other => panic!("must check after cancel, got {other:?}"),
     };
     let outcome = state.apply_preview_result_checked(super::new_draft::PreviewResult {
         key: check_req.key,
+        seat: check_req.seat,
         outcome: PreviewOutcome::Refused("model refused by resolver".to_owned()),
         resolved_at: t0 + Duration::from_secs(2),
     });
@@ -11935,11 +11966,11 @@ fn enter_revalidation_worker_runs_off_thread_even_for_same_key() {
     }
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-    let check_req = match state.request_launch(t0 + Duration::from_secs(31)) {
-        RevalidationDecision::Check(req) => req,
+    let check_reqs = match state.request_launch(t0 + Duration::from_secs(31)) {
+        RevalidationDecision::Check(reqs) => reqs,
         other => panic!("stale preview must re-check, got {other:?}"),
     };
-    assert!(worker.request_immediate(check_req));
+    assert!(worker.request_immediate_batch(check_reqs));
 
     let mut launched = None;
     let deadline2 = Instant::now() + Duration::from_secs(5);
@@ -12032,8 +12063,8 @@ fn plan_view_opens_from_list_form_and_picker_scrolls_and_esc_returns() {
     let t0 = Instant::now();
     let target = state.open_plan_view(t0).expect("plan target from list");
     assert_eq!(
-        target.explain_argv,
-        vec!["agents", "explain", "brainstormer"]
+        target.agent_explain_argv().expect("agent explain argv"),
+        ["agents", "explain", "brainstormer"]
     );
     assert!(state.plan_view().is_some());
 
@@ -13403,6 +13434,7 @@ fn preview_unset_mode_and_fast_show_faint_default_source() {
     });
     state.apply_preview_result(super::new_draft::PreviewResult {
         key: req.key.clone(),
+        seat: None,
         outcome: PreviewOutcome::resolved(preview),
         resolved_at: Instant::now(),
     });
@@ -13464,6 +13496,7 @@ fn preview_unset_mode_and_fast_show_faint_default_source() {
     });
     state.apply_preview_result(super::new_draft::PreviewResult {
         key: req.key.clone(),
+        seat: None,
         outcome: PreviewOutcome::resolved(preview_on),
         resolved_at: Instant::now(),
     });
@@ -13491,6 +13524,7 @@ fn preview_unset_mode_and_fast_show_faint_default_source() {
     });
     state.apply_preview_result(super::new_draft::PreviewResult {
         key: req.key,
+        seat: None,
         outcome: PreviewOutcome::resolved(preview_unsup),
         resolved_at: Instant::now(),
     });
@@ -13541,6 +13575,7 @@ fn preview_error_keeps_still_launches_tail_at_60_cols_and_shows_detail() {
     let req = long_err.preview_request_needed().expect("req");
     long_err.apply_preview_result(super::new_draft::PreviewResult {
         key: req.key,
+        seat: None,
         outcome: PreviewOutcome::Failed {
             reason: "account cache unreadable because the shared cache path failed decoding with an unexpected token"
                 .to_owned(),
@@ -13572,6 +13607,7 @@ fn preview_error_keeps_still_launches_tail_at_60_cols_and_shows_detail() {
     let req_err = err_state.preview_request_needed().expect("req_err");
     err_state.apply_preview_result(super::new_draft::PreviewResult {
         key: req_err.key,
+        seat: None,
         outcome: PreviewOutcome::Failed {
             reason: "account cache unreadable".to_owned(),
             detail: Some(
@@ -16557,4 +16593,668 @@ fn team_per_agent_flags_continue_invalid_worktree_over_cap_and_refusal_retry() {
     let outcome = state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
     assert_eq!(outcome, KeyOutcome::Activate);
     assert_eq!(state.query, "+forge -w stage-file --existing");
+}
+
+#[test]
+fn team_preview_resolves_per_seat_accounts_warnings_states_and_prompt_stability() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use rimz::agents::TierSkipReason;
+    use rimz::agents::definition::{PermissionMode, SkippedPresetField};
+    use rimz::harness::plan::{CachedAccountStatus, LaunchFinalizeWarning};
+    use rimz::ids::LoginKey;
+    use rimz::worktree::WorktreeClass;
+
+    use crate::cli::agents_cmd::draft::{AccountLayer, PreviewAccount, PreviewWarning};
+
+    let mut s = setup();
+    s.root = PathBuf::from("/workspace/main");
+    s.teams = vec![
+        forge_team_spec(),
+        super::launch::Team {
+            name: "peer".to_owned(),
+            layout: "agent,agent".to_owned(),
+            leader: None,
+            seats: vec![
+                super::launch::TeamSeatSpec {
+                    role: "agent".to_owned(),
+                    is_leader: false,
+                    kind: String::new(),
+                    model: String::new(),
+                    tier: None,
+                    effort: String::new(),
+                    previewable: false,
+                },
+                super::launch::TeamSeatSpec {
+                    role: "agent".to_owned(),
+                    is_leader: false,
+                    kind: String::new(),
+                    model: String::new(),
+                    tier: None,
+                    effort: String::new(),
+                    previewable: false,
+                },
+            ],
+            source: None,
+        },
+    ];
+    let mut state = PaletteState::new(Mode::New, None, "rimz-7552").with_launch(s);
+
+    press_text(&mut state, "peer");
+    assert!(
+        state.preview_requests_needed().is_empty(),
+        "layout-only team must not request per-seat previews"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL, 10),
+        KeyOutcome::Continue,
+        "^o must stay inert on layout-only team"
+    );
+    assert!(matches!(
+        state.request_launch(Instant::now()),
+        super::model::RevalidationDecision::Launch(_)
+    ));
+
+    state.set_query("+forge".to_owned());
+    let reqs = state.preview_requests_needed();
+    assert_eq!(reqs.len(), 3);
+    let seats: Vec<Option<&str>> = reqs.iter().map(|r| r.seat.as_deref()).collect();
+    assert_eq!(seats, vec![Some("coder"), Some("scout"), Some("reviewer")]);
+    assert!(reqs.iter().all(|r| r.key.row_id == "team:forge"));
+    assert!(reqs.iter().all(|r| r.query == "rimz teams launch forge"));
+
+    let t0 = Instant::now();
+    state.sync_preview_key(Some(reqs[0].key.clone()), t0);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_w = Arc::clone(&calls);
+    let mut worker = super::new_draft::PreviewWorker::with_runner(move |req| {
+        calls_w.fetch_add(1, Ordering::SeqCst);
+        let role = req.seat.as_deref().unwrap_or("");
+        let (kind, model, effort) = match role {
+            "coder" => ("claude", "fable", "high"),
+            "scout" => ("codex", "astra", "medium"),
+            _ => ("claude", "opus", "high"),
+        };
+        let mut p = fixtures::minimal_resolution_preview(kind, Some(model), Some(effort));
+        p.account = Some(PreviewAccount {
+            login: "claude@work".parse::<LoginKey>().unwrap(),
+            layer: AccountLayer::Machine,
+            status: CachedAccountStatus::Ready,
+            checked_at: None,
+        });
+        PreviewOutcome::resolved(p)
+    });
+    assert!(worker.request_immediate_batch(reqs.clone()));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while worker.is_busy() || !state.preview_requests_needed().is_empty() {
+        worker.poll(&mut state, t0 + Duration::from_millis(5));
+        assert!(Instant::now() < deadline, "team preview worker timed out");
+        std::thread::yield_now();
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+    let collapsed =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        collapsed.contains("account claude@work")
+            && collapsed.contains("machine")
+            && !collapsed.contains("coder   claude@work"),
+        "identical seat accounts must collapse onto one line:\n{collapsed}"
+    );
+    assert!(
+        collapsed.contains("scout     astra · medium"),
+        "resolved seat model and effort must replace static fallback:\n{collapsed}"
+    );
+    assert!(
+        collapsed.contains("^o plan"),
+        "fresh team preview must offer ^o plan:\n{collapsed}"
+    );
+
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    press_text(&mut state, "audit the cache");
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert!(
+        state.preview_requests_needed().is_empty(),
+        "prompt edits must keep fresh team previews valid"
+    );
+
+    state.set_query("+forge -w old-spike".to_owned());
+    let wt_reqs = state.preview_requests_needed();
+    assert_eq!(wt_reqs.len(), 3);
+    state.sync_preview_key(Some(wt_reqs[0].key.clone()), t0 + Duration::from_millis(10));
+    assert!(!state.tick_preview_resolving(t0 + Duration::from_millis(159)));
+    let resolving_early =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        resolving_early.contains("claude@work"),
+        "before 150ms resolving must keep prior faint account:\n{resolving_early}"
+    );
+    assert!(state.tick_preview_resolving(t0 + Duration::from_millis(160)));
+    let resolving_slow =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        resolving_slow.contains("account resolving…"),
+        "at 150ms resolving must show account resolving…:\n{resolving_slow}"
+    );
+
+    let mut coder_p = fixtures::minimal_resolution_preview("claude", Some("fable"), Some("high"));
+    coder_p.account = Some(PreviewAccount {
+        login: "claude@work".parse::<LoginKey>().unwrap(),
+        layer: AccountLayer::Machine,
+        status: CachedAccountStatus::Ready,
+        checked_at: None,
+    });
+    coder_p.place = Some(WorktreeClass::Unmanaged);
+    coder_p.warnings.push(PreviewWarning::ModelMayRefuseEffort {
+        model: "fable".to_owned(),
+        effort: "high".to_owned(),
+    });
+
+    let mut scout_p = fixtures::minimal_resolution_preview("codex", Some("astra"), Some("high"));
+    scout_p.account = Some(PreviewAccount {
+        login: "codex@rimio".parse::<LoginKey>().unwrap(),
+        layer: AccountLayer::Machine,
+        status: CachedAccountStatus::Unavailable(TierSkipReason::LoggedOut),
+        checked_at: None,
+    });
+    scout_p.place = Some(WorktreeClass::Unmanaged);
+    scout_p.warnings = vec![
+        PreviewWarning::AccountUnavailable {
+            login: "codex@rimio".parse::<LoginKey>().unwrap(),
+            reason: TierSkipReason::LoggedOut,
+            checked_at: None,
+        },
+        PreviewWarning::Finalize(LaunchFinalizeWarning::PermissionModeRemapped {
+            profile: "scout".to_owned(),
+            agent: "codex",
+            requested: PermissionMode::AutoApprove,
+            effective: PermissionMode::Auto,
+        }),
+    ];
+
+    let mut reviewer_p = fixtures::minimal_resolution_preview("claude", Some("opus"), Some("high"));
+    reviewer_p.account = Some(PreviewAccount {
+        login: "claude@work".parse::<LoginKey>().unwrap(),
+        layer: AccountLayer::Machine,
+        status: CachedAccountStatus::Ready,
+        checked_at: None,
+    });
+    reviewer_p.place = Some(WorktreeClass::Unmanaged);
+    reviewer_p.warnings.push(PreviewWarning::Finalize(
+        LaunchFinalizeWarning::SkippedField {
+            profile: "reviewer".to_owned(),
+            agent: "claude",
+            field: SkippedPresetField::CodeMode,
+        },
+    ));
+
+    for (req, preview) in [
+        (&wt_reqs[0], coder_p),
+        (&wt_reqs[1], scout_p),
+        (&wt_reqs[2], reviewer_p),
+    ] {
+        assert!(state.apply_preview_result(super::new_draft::PreviewResult {
+            key: req.key.clone(),
+            seat: req.seat.clone(),
+            outcome: PreviewOutcome::resolved(preview),
+            resolved_at: t0 + Duration::from_millis(200),
+        }));
+    }
+
+    let split_buf =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        split_buf.contains("account claude@work")
+            && split_buf.contains("codex@rimio ⚠")
+            && split_buf.matches("claude@work").count() == 1,
+        "distinct seat accounts must deduplicate matching accounts and list each distinct account:\n{split_buf}"
+    );
+    assert!(
+        split_buf.contains("coder ★   fable · high ⚠")
+            && split_buf.contains("scout     astra · high ⚠")
+            && split_buf.contains("reviewer  opus · high")
+            && !split_buf.contains("reviewer  opus · high ⚠"),
+        "only seats with row warnings must carry ⚠:\n{split_buf}"
+    );
+    assert!(
+        split_buf.contains("where   old-spike  not managed"),
+        "unmanaged worktree preview must render not managed:\n{split_buf}"
+    );
+    assert!(
+        split_buf.contains("⚠ @coder: fable may refuse effort high")
+            && split_buf.contains("⚠ @scout: codex@rimio is logged out")
+            && split_buf.contains("⚠ @scout: auto-approve is not on codex;")
+            && split_buf.contains("+1 more in the plan · ^o"),
+        "team warnings must be seat-prefixed in seat order with overflow:\n{split_buf}"
+    );
+
+    let narrow = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    let narrow_strip = narrow.lines().nth(14).expect("row 14 strip");
+    assert!(
+        narrow_strip.contains("⚠ @coder: fable may refuse effort high")
+            && narrow_strip.contains("+3"),
+        "narrow warning strip must show first seat-prefixed warning and +3:\n{narrow}"
+    );
+
+    state.set_query("+forge --budget 5".to_owned());
+    let ref_reqs = state.preview_requests_needed();
+    state.sync_preview_key(Some(ref_reqs[0].key.clone()), t0 + Duration::from_secs(1));
+    state.apply_preview_result(super::new_draft::PreviewResult {
+        key: ref_reqs[0].key.clone(),
+        seat: ref_reqs[0].seat.clone(),
+        outcome: PreviewOutcome::Refused("coder seat refused".to_owned()),
+        resolved_at: t0 + Duration::from_secs(1),
+    });
+    assert!(state.selected_action().is_none());
+    let ref_notice = state.active_notice().expect("seat refusal notice");
+    assert_eq!(ref_notice.tone, NoticeTone::Alarm);
+    assert_eq!(ref_notice.text, "coder seat refused");
+
+    state.set_query("+forge --budget 10".to_owned());
+    let err_reqs = state.preview_requests_needed();
+    state.sync_preview_key(Some(err_reqs[0].key.clone()), t0 + Duration::from_secs(2));
+    state.apply_preview_result(super::new_draft::PreviewResult {
+        key: err_reqs[0].key.clone(),
+        seat: err_reqs[0].seat.clone(),
+        outcome: PreviewOutcome::Failed {
+            reason: "accounts cache unreadable".to_owned(),
+            detail: None,
+        },
+        resolved_at: t0 + Duration::from_secs(2),
+    });
+    assert!(
+        state.selected_action().is_some(),
+        "seat preview error must still allow Enter to launch"
+    );
+    let err_notice = state.active_notice().expect("seat error notice");
+    assert_eq!(err_notice.tone, NoticeTone::Warn);
+    assert_eq!(
+        err_notice.text,
+        "preview failed: accounts cache unreadable · ⏎ still launches"
+    );
+}
+
+#[test]
+fn team_enter_revalidation_checks_all_seats_as_one_and_stops_once_on_new_warning() {
+    use std::time::{Duration, Instant};
+
+    use rimz::agents::TierSkipReason;
+    use rimz::ids::LoginKey;
+
+    use super::model::{PreviewApplyOutcome, RevalidationDecision, RevalidationTick};
+    use crate::cli::agents_cmd::draft::PreviewWarning;
+
+    let mut s = setup();
+    s.teams = vec![forge_team_spec()];
+    let mut state = PaletteState::new(Mode::New, None, "rimz-7552").with_launch(s);
+    press_text(&mut state, "forge");
+
+    let t0 = Instant::now();
+    let reqs = state.preview_requests_needed();
+    assert_eq!(reqs.len(), 3);
+    state.sync_preview_key(Some(reqs[0].key.clone()), t0);
+    for req in &reqs {
+        state.apply_preview_result(super::new_draft::PreviewResult {
+            key: req.key.clone(),
+            seat: req.seat.clone(),
+            outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+                "claude",
+                Some("opus"),
+                Some("high"),
+            )),
+            resolved_at: t0,
+        });
+    }
+
+    assert!(
+        matches!(
+            state.request_launch(t0 + Duration::from_secs(29)),
+            RevalidationDecision::Launch(_)
+        ),
+        "fresh preview on all 3 seats must launch directly"
+    );
+
+    let check_reqs = match state.request_launch(t0 + Duration::from_secs(30)) {
+        RevalidationDecision::Check(reqs) => reqs,
+        other => panic!("stale team preview must check all seats, got {other:?}"),
+    };
+    assert_eq!(check_reqs.len(), 3);
+    assert_eq!(
+        state
+            .checking_status()
+            .expect("checking status")
+            .footer_text(),
+        "checking forge…"
+    );
+
+    assert_eq!(
+        state.apply_preview_result_checked(super::new_draft::PreviewResult {
+            key: check_reqs[2].key.clone(),
+            seat: check_reqs[2].seat.clone(),
+            outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+                "claude",
+                Some("opus"),
+                Some("high"),
+            )),
+            resolved_at: t0 + Duration::from_secs(31),
+        }),
+        PreviewApplyOutcome::Updated
+    );
+    assert!(state.is_checking());
+    assert_eq!(
+        state.apply_preview_result_checked(super::new_draft::PreviewResult {
+            key: check_reqs[0].key.clone(),
+            seat: check_reqs[0].seat.clone(),
+            outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+                "claude",
+                Some("opus"),
+                Some("high"),
+            )),
+            resolved_at: t0 + Duration::from_secs(31),
+        }),
+        PreviewApplyOutcome::Updated
+    );
+    assert!(state.is_checking());
+    let final_ok = state.apply_preview_result_checked(super::new_draft::PreviewResult {
+        key: check_reqs[1].key.clone(),
+        seat: check_reqs[1].seat.clone(),
+        outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+            "claude",
+            Some("opus"),
+            Some("high"),
+        )),
+        resolved_at: t0 + Duration::from_secs(31),
+    });
+    assert!(
+        matches!(final_ok, PreviewApplyOutcome::Launch(_)),
+        "all seats returning cleanly out of order must launch: {final_ok:?}"
+    );
+    assert!(!state.is_checking());
+
+    let check_reqs2 = match state.request_launch(t0 + Duration::from_secs(70)) {
+        RevalidationDecision::Check(reqs) => reqs,
+        other => panic!("stale team preview must check again, got {other:?}"),
+    };
+    for req in [&check_reqs2[0], &check_reqs2[2]] {
+        assert_eq!(
+            state.apply_preview_result_checked(super::new_draft::PreviewResult {
+                key: req.key.clone(),
+                seat: req.seat.clone(),
+                outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+                    "claude",
+                    Some("opus"),
+                    Some("high"),
+                )),
+                resolved_at: t0 + Duration::from_secs(71),
+            }),
+            PreviewApplyOutcome::Updated
+        );
+    }
+    let mut warned_scout =
+        fixtures::minimal_resolution_preview("codex", Some("astra"), Some("high"));
+    warned_scout
+        .warnings
+        .push(PreviewWarning::AccountUnavailable {
+            login: "codex@rimio".parse::<LoginKey>().unwrap(),
+            reason: TierSkipReason::LoggedOut,
+            checked_at: None,
+        });
+    assert_eq!(
+        state.apply_preview_result_checked(super::new_draft::PreviewResult {
+            key: check_reqs2[1].key.clone(),
+            seat: check_reqs2[1].seat.clone(),
+            outcome: PreviewOutcome::resolved(warned_scout),
+            resolved_at: t0 + Duration::from_secs(71),
+        }),
+        PreviewApplyOutcome::Updated
+    );
+    assert!(!state.is_checking());
+    let notice = state.active_notice().expect("new team warning notice");
+    assert_eq!(notice.tone, NoticeTone::Warn);
+    assert_eq!(
+        notice.text,
+        "new since you looked: @scout: codex@rimio is logged out"
+    );
+    let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(
+        rendered.contains("⏎ launch anyway"),
+        "stopped team check must offer launch anyway:\n{rendered}"
+    );
+    assert!(
+        matches!(
+            state.request_launch(t0 + Duration::from_secs(72)),
+            RevalidationDecision::Launch(_)
+        ),
+        "second Enter must launch immediately"
+    );
+
+    let check_reqs3 = match state.request_launch(t0 + Duration::from_secs(110)) {
+        RevalidationDecision::Check(reqs) => reqs,
+        other => panic!("stale team preview must check, got {other:?}"),
+    };
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(!state.is_checking());
+
+    let _ = state.request_launch(t0 + Duration::from_secs(111));
+    assert!(matches!(
+        state.tick_revalidation(t0 + Duration::from_secs(114)),
+        RevalidationTick::TimedOut(_)
+    ));
+
+    let _ = state.request_launch(t0 + Duration::from_secs(115));
+    for req in [&check_reqs3[0], &check_reqs3[2]] {
+        let _ = state.apply_preview_result_checked(super::new_draft::PreviewResult {
+            key: req.key.clone(),
+            seat: req.seat.clone(),
+            outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+                "claude",
+                Some("opus"),
+                Some("high"),
+            )),
+            resolved_at: t0 + Duration::from_secs(116),
+        });
+    }
+    let refused = state.apply_preview_result_checked(super::new_draft::PreviewResult {
+        key: check_reqs3[1].key.clone(),
+        seat: check_reqs3[1].seat.clone(),
+        outcome: PreviewOutcome::Refused("scout seat refused".to_owned()),
+        resolved_at: t0 + Duration::from_secs(116),
+    });
+    assert_eq!(refused, PreviewApplyOutcome::Updated);
+    assert!(state.selected_action().is_none());
+    assert_eq!(
+        state.active_notice().map(|n| n.text),
+        Some("scout seat refused".to_owned())
+    );
+}
+
+#[test]
+fn team_plan_view_explains_every_seat_renders_blocks_and_launches() {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    use super::model::RevalidationDecision;
+    use super::plan::{ExplainChildOutcome, RunningExplain};
+
+    let mut s = setup();
+    s.teams = vec![forge_team_spec()];
+    let mut state = PaletteState::new(Mode::New, None, "rimz-7552").with_launch(s);
+    press_text(&mut state, "forge --isolation scoped --budget 5 'ship it'");
+
+    let t0 = Instant::now();
+    assert_eq!(
+        state.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL, 10),
+        KeyOutcome::OpenPlan,
+        "^o must open plan view on a role-backed team"
+    );
+    let target = state
+        .open_plan_view(t0)
+        .expect("team plan target must open");
+    assert_eq!(
+        target.explain_command_line(),
+        "$ rimz agents explain forge.<role> --isolation scoped --budget 5"
+    );
+    assert_eq!(
+        target.explain_json_argvs(),
+        vec![
+            vec![
+                "agents",
+                "explain",
+                "forge.coder",
+                "--isolation",
+                "scoped",
+                "--budget",
+                "5",
+                "--json",
+            ],
+            vec![
+                "agents",
+                "explain",
+                "forge.scout",
+                "--isolation",
+                "scoped",
+                "--budget",
+                "5",
+                "--json",
+            ],
+            vec![
+                "agents",
+                "explain",
+                "forge.reviewer",
+                "--isolation",
+                "scoped",
+                "--budget",
+                "5",
+                "--json",
+            ],
+        ]
+    );
+
+    let seat_json = |role: &str, kind: &str, model: &str, account: &str| {
+        serde_json::json!({
+            "isolation": "scoped",
+            "isolation_source": "flag --isolation",
+            "target": format!("forge.{role}"),
+            "kind": kind,
+            "account": account,
+            "cwd": "/workspace/main",
+            "mode": "auto",
+            "model": model,
+            "effort": "high",
+            "effort_source": "profile",
+            "budget": "5",
+            "program": kind,
+            "provider_argv": [kind, "--model", model],
+            "argv": [kind, "--model", model],
+            "prompt": {},
+            "warnings": [],
+        })
+        .to_string()
+    };
+    let ok_cmds: Vec<Command> = [
+        ("coder", "claude", "fable", "claude@work"),
+        ("scout", "codex", "astra", "codex@rimio"),
+        ("reviewer", "claude", "opus", "claude@work"),
+    ]
+    .into_iter()
+    .map(|(role, kind, model, account)| {
+        let json = seat_json(role, kind, model, account);
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "printf '%s' \"$1\"", "sh", &json]);
+        cmd
+    })
+    .collect();
+    let mut runner = RunningExplain::spawn_commands(ok_cmds).expect("spawn team explain");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let outcome = loop {
+        if let Some(done) = runner.poll() {
+            break done;
+        }
+        assert!(Instant::now() < deadline, "team explain runner timed out");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let loaded_plans = match outcome {
+        ExplainChildOutcome::LoadedTeam(p) => p,
+        other => panic!("expected LoadedTeam, got {other:?}"),
+    };
+    assert_eq!(loaded_plans.len(), 3);
+    assert_eq!(loaded_plans[1].target, "forge.scout");
+
+    let mut fail_cmd = Command::new("/bin/sh");
+    fail_cmd.args(["-c", "echo 'seat failed' >&2; exit 2"]);
+    let mut fail_runner =
+        RunningExplain::spawn_commands(vec![fail_cmd]).expect("spawn failing explain");
+    let fail_deadline = Instant::now() + Duration::from_secs(5);
+    let fail_outcome = loop {
+        if let Some(done) = fail_runner.poll() {
+            break done;
+        }
+        assert!(Instant::now() < fail_deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(matches!(fail_outcome, ExplainChildOutcome::Failed { .. }));
+
+    state.set_plan_loaded_team_for_test(loaded_plans, t0);
+    let top_buf = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        top_buf.contains("PLAN  forge (3 seats), as rimz agents explain resolves them now"),
+        "missing team plan intro:\n{top_buf}"
+    );
+    assert!(
+        top_buf.contains("@coder ★") && top_buf.contains("forge.coder"),
+        "missing leader block:\n{top_buf}"
+    );
+    assert!(
+        top_buf.contains("task prompt 7 B"),
+        "leader seat must carry task prompt bytes:\n{top_buf}"
+    );
+    assert!(
+        top_buf.contains("$ rimz agents explain forge.<role> --isolation scoped --budget 5"),
+        "missing team explain command footer:\n{top_buf}"
+    );
+    assert!(
+        top_buf.contains("esc back  ↑↓ scroll  ⏎ launch"),
+        "missing plan footer hints:\n{top_buf}"
+    );
+
+    let full_buf = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 90, true));
+    assert!(
+        full_buf.contains("@scout") && full_buf.contains("forge.scout"),
+        "missing scout block:\n{full_buf}"
+    );
+    assert!(
+        full_buf.contains("@reviewer") && full_buf.contains("forge.reviewer"),
+        "missing reviewer block:\n{full_buf}"
+    );
+    assert_eq!(
+        full_buf.matches("task prompt 7 B").count(),
+        1,
+        "only the leader seat may include the task prompt:\n{full_buf}"
+    );
+    assert!(
+        full_buf.contains("where, open and prompt do not change a plan"),
+        "missing team closing line:\n{full_buf}"
+    );
+
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate
+    );
+    assert!(
+        matches!(
+            state.request_launch(t0 + Duration::from_secs(10)),
+            RevalidationDecision::Launch(_)
+        ),
+        "fresh team plan must launch directly"
+    );
+    let stale_check = state.request_launch(t0 + Duration::from_secs(35));
+    match stale_check {
+        RevalidationDecision::Check(reqs) => assert_eq!(reqs.len(), 3),
+        other => panic!("stale team plan must revalidate all 3 seats, got {other:?}"),
+    }
 }
