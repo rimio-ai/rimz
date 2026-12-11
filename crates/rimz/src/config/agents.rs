@@ -59,19 +59,6 @@ impl From<&str> for PromptSource {
     }
 }
 
-fn deserialize_prompt_file<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<PromptSource>, D::Error> {
-    Option::<PathBuf>::deserialize(deserializer).map(|path| path.map(PromptSource::File))
-}
-
-fn deserialize_prompt_files<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Vec<PromptSource>, D::Error> {
-    Vec::<PathBuf>::deserialize(deserializer)
-        .map(|paths| paths.into_iter().map(PromptSource::File).collect())
-}
-
 /// Agent-launch preferences. Machine-team entries bind role names to profiles
 /// or registered agent kinds; inline launch specs resolve through the same
 /// profile/command rules in [`crate::harness::spec`].
@@ -1214,7 +1201,6 @@ pub struct Profile {
     #[serde(
         default,
         rename = "system-prompt-file",
-        deserialize_with = "deserialize_prompt_file",
         skip_serializing_if = "Option::is_none"
     )]
     pub system_prompt_file: Option<PromptSource>,
@@ -1222,7 +1208,6 @@ pub struct Profile {
     #[serde(
         default,
         rename = "append-system-prompt-files",
-        deserialize_with = "deserialize_prompt_files",
         skip_serializing_if = "Vec::is_empty"
     )]
     pub append_system_prompt_files: Vec<PromptSource>,
@@ -1272,7 +1257,6 @@ pub struct Team {
     #[serde(
         default,
         rename = "append-system-prompt-files",
-        deserialize_with = "deserialize_prompt_files",
         skip_serializing_if = "Vec::is_empty"
     )]
     pub append_system_prompt_files: Vec<PromptSource>,
@@ -1477,7 +1461,7 @@ pub struct RoleBinding {
     pub keep_warm: Option<super::KeepWarmPolicy>,
 }
 
-pub(crate) fn retired_project_agents_key(doc: &toml::Table) -> Option<String> {
+pub(crate) fn retired_agents_key(doc: &toml::Table) -> Option<String> {
     let agents = doc.get("agents").and_then(toml::Value::as_table)?;
     if agents.contains_key("git-reminder") {
         return Some(
