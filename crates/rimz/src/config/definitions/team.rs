@@ -630,6 +630,16 @@ fn roster(
             }
         }
         let handle = role.role.as_deref().unwrap_or(&role.profile);
+        if crate::harness::spec::invalid_role_name(handle) {
+            return Err(DefinitionErr::new(
+                path,
+                crate::harness::spec::LayoutErr::InvalidRoleName {
+                    team: name.to_owned(),
+                    name: handle.to_owned(),
+                }
+                .to_string(),
+            ));
+        }
         if !handles.insert(handle) {
             return Err(fail(format!("declares role handle '{handle}' twice")));
         }
@@ -647,7 +657,13 @@ fn roster(
             }
         }
         let seat_profile = if is_repo {
-            crate::config::repo_profile_key(&format!("{name}.{handle}"))
+            let seat = crate::config::repo_profile_key(&format!("{name}.{handle}"));
+            if crate::config::split_repo_profile(&seat).is_none() {
+                return Err(fail(format!(
+                    "role handle '{handle}' cannot be a repository seat key; use ASCII letters, digits, `_`, or `-`"
+                )));
+            }
+            seat
         } else {
             format!("{name}.{handle}")
         };

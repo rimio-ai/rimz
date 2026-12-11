@@ -338,7 +338,7 @@ RimZ writes a read-only copy of the shipped piece to `teams/consensus/reflect.md
 
 Every declared stage must have exactly one owner. Ownership of an undeclared stage or duplicate ownership fails. `Implement` and `Review`, when both present, must have different owners. `Done` is implicit and cannot appear in `stages` or `owns`. Stage names match exactly; declaration order is not an enforced transition order.
 
-The leader, when set, must name a declared handle (omitting `leader:` defaults to the first declared role in `layout:`, else the first declared role). Handles must satisfy the shared address grammar and cannot shadow broadcast (`all`), `@leader` (`leader`), reserved sender, kind, or kind-ordinal addresses. A layout must place every declared role exactly once. The pipeline, consensus pieces, and built-in consensus are scanned for `@` mentions beginning with an ASCII letter; each must name a declared role, `all`, `leader`, `rimz`, or a registered kind. See [addresses](./cli/agents.md#addressing-agents).
+The leader, when set, must name a declared handle (omitting `leader:` defaults to the first declared role in `layout:`, else the first declared role). Handles must satisfy the shared address grammar and cannot shadow broadcast (`all`), `@leader` (`leader`), reserved sender, kind, or kind-ordinal addresses. A repository team's handles use only ASCII letters, digits, `_`, and `-`. A layout must place every declared role exactly once. The pipeline, consensus pieces, and built-in consensus are scanned for `@` mentions beginning with an ASCII letter; each must name a declared role, `all`, `leader`, `rimz`, or a registered kind. See [addresses](./cli/agents.md#addressing-agents).
 
 ### Signals
 
