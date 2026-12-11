@@ -159,22 +159,11 @@ impl EditorCommand {
 }
 
 fn normalize_edited_text(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\r' {
-            if chars.peek() == Some(&'\n') {
-                chars.next();
-            }
-            out.push('\n');
-        } else {
-            out.push(ch);
-        }
+    let mut text = raw.replace("\r\n", "\n").replace('\r', "\n");
+    if text.ends_with('\n') {
+        text.pop();
     }
-    if out.ends_with('\n') {
-        out.pop();
-    }
-    out
+    text
 }
 
 pub fn display_name() -> String {
