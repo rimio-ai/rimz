@@ -21,6 +21,8 @@ Everything in the right column stays above `crates/rimz/src/mux/mod.rs::MuxBacke
 
 **Backends stay ignorant of agents.** `crates/rimz/src/mux/mod.rs::MuxBackend::open_tab` receives backend-neutral argv with agent resolution, prompts, and worktree cleanup already compiled in (`rimz agents exec ...`), so no backend knows what an agent kind or a worktree is ([the layout IR](./harness/fleet.md#the-layout-ir), [who triggers removal](./harness/worktrees.md#who-triggers-removal)).
 
+`mux` owns the path, schema, and freshness rules of every runtime file it writes or dispatches on, even where the writer sits elsewhere: another module publishes through the owning file's helpers and never spells the path. Every bound lives with the module whose behaviour it defines; `sidebar::timing` holds only the sidebar's own cadences.
+
 ## Choosing a backend
 
 `crates/rimz/src/mux/selection.rs::auto_detect_backend` settles on the `--mux` flag or the enclosing multiplexer's environment before it reads config, so a command run inside a live room always addresses that room.
@@ -39,6 +41,8 @@ Selection admits nothing: whether a birth may proceed is [room admission](#room-
 
 `crates/rimz/src/mux/width.rs::split_along_longer_edge` picks side-by-side or stacked for CLI-driven splits on both backends from a cell-count heuristic, while Zellij's native no-direction key path uses the terminal's real pixel ratio.
 
+Closing or killing panes in a view with a docked sidebar leaves a working sibling standing, replaces the view, or closes the whole view (`MuxBackend::close_tab_of_pane`): a sidebar that has seen a sibling and then reads none [closes itself](./sidebar/sidebar.md#self-close), taking a tmux window with it.
+
 ### Command discipline
 
 Every control command runs through `crates/rimz/src/mux/command.rs::CommandSpec` under a deadline, and at the bound the child is killed and the caller gets `MuxErr::Timeout`. A healthy command answers in milliseconds and most callers treat a mux failure as best-effort, so a bound degrades the caller instead of blocking it; the start path is the exception, where `rimz start` refuses instead.
@@ -48,6 +52,8 @@ Every control command runs through `crates/rimz/src/mux/command.rs::CommandSpec`
 Each bound is sized by what a stuck command costs. `crates/rimz/src/mux/command.rs::COMMAND_TIMEOUT` exists because a `zellij action` client whose server died can spin on EOF instead of exiting on releases before Zellij 0.46 (exact CPU use and the original observation's release tag are unpinned). `crates/rimz/src/mux/zellij.rs::SESSION_BIRTH_TIMEOUT` is the longest because a Zellij birth client forks and boots a server from a cold binary rather than answering from a live one. `crates/rimz/src/mux/mod.rs::TAB_RENAME_TIMEOUT` stays short (far below `COMMAND_TIMEOUT`) because tab status is disposable chrome, so a stuck backend drops the rename instead of holding a worker.
 
 Zellij adds two rules inside these bounds, a rerun of its pre-dispatch refusal and a socket check before trusting its session list ([session liveness and refusals](#session-liveness-and-refusals)).
+
+A runtime record whose lock other writers acquire with a short bound holds no mux subprocess or other I/O of unbounded latency: read first, then lock, reload, and apply.
 
 ## Identity
 
@@ -100,6 +106,8 @@ Each backend has one authoritative roster (Zellij `action list-panes`, tmux `lis
 `PaneListOptions.consistency` (`crates/rimz/src/mux/mod.rs::PaneReadConsistency`) says how far a caller trusts the push channel, and only `RequireAuthoritative` licenses a destructive decision from pane absence.
 
 **Absence in a cache is never proof.** A listed pane proves liveness, while a missing id or an unavailable cache only permits escalation to an authoritative read (`crates/rimz/src/mux/mod.rs::MuxBackend::cached_pane_roster`).
+
+Even a single authoritative listing (`PaneListing::authoritative`) may omit whole live tabs, so a pane missing from one listing is not proof it closed: a decision from absence needs a second signal, such as the owner process's liveness or a tab the listing names.
 
 On Zellij a `Cached` read returns the plugin's topology. Zellij 0.46+ unloads non-shared plugins when the last client detaches ([upstream](../externals/mux-adapter/zellij-reference.md#events)), so `crates/rimz/src/mux/zellij/session.rs::ZellijBackend::cached_topology` answers a live room with no client attached from the authoritative listing whenever the cache is absent, stale, or older than `crates/rimz/src/mux/zellij.rs::CLIENT_SCOPED_CACHED_CLIENTS_FRESH`. With a client attached, and on releases before 0.46 also while detached, a `Cached` read fails while the plugin is silent, and only an authoritative read reaches Zellij's own listing.
 
@@ -503,3 +511,4 @@ A dead or refused watch degrades to the producer's poll, and `crates/rimz/src/si
 - **Moving a leading background view keeps the user's focus.** `crates/rimz/src/mux/tmux/window.rs::TmuxBackend::lead_window` reads the active `@window_id` before `swap-window` and restores it best-effort afterward, so moving `dashboard` into the base slot keeps the user's focus.
 - **Resumed agents open as owned windows without retiling sidebars.** `crates/rimz/src/mux/tmux/window.rs::TmuxBackend::owned_window_names` reads `#{@rimz_tab_base}` directly in `list-windows -F`, relying on `@rimz_tab_base` being a RimZ-private option that RimZ writes only at window scope (`set-option -w`); as a `list-windows` format lookup it resolves the window's active pane first, so an external pane-local `@rimz_tab_base` override on that pane would shadow the window value. `crates/rimz/src/mux/tmux/window.rs::TmuxBackend::seed_resume_windows` splits the work area directly rather than calling `select-layout`, which would retile the fixed-width sidebar pane. Both `seed_resume_windows` and `crates/rimz/src/mux/tmux/backend.rs::TmuxBackend::confirm_resume_tabs` count only RimZ-owned windows (`@rimz_tab_base` set) per sanitized, glyph-stripped name so a pristine birth's unowned automatic shell window cannot suppress or falsely confirm a same-named resume tab, same-named tabs in one plan each open their own window, and a whole-plan replay opens none; the first opened window is selected so attach lands on it.
 - **A test that pairs a live server with `rimz` subprocesses builds both from one runtime root**, because the subprocess resolves its own endpoint instead of inheriting `$TMUX`.
+- **Fake `tmux` shims in tests step past the builders' three-word `-S <socket> -u` prefix by position**, so a change to it in [`tmux::managed_cmd`](../../crates/rimz/src/mux/tmux.rs) or `crates/rimz/src/mux/tmux.rs::TmuxBackend::cmd` moves every shim in the same commit.
