@@ -14,6 +14,7 @@ expression: buffer_text(&buffer)
                                                           │ ───────────────────────────────────────
                                                           │   model   opus
                                                           │ › effort  ultra                  ← high
+                                                          │   account —
                                                           │   where   main  current checkout
                                                           │   open    new tab
                                                           │   mode    profile default
@@ -23,7 +24,6 @@ expression: buffer_text(&buffer)
                                                           │ ───────────────────────────────────────
                                                           │ claude passes any level as typed; type
                                                           │ one that is not listed to use it
-                                                          │
                                                           │
                                                           │
                                                           │

@@ -14,13 +14,13 @@ expression: buffer_text(&buffer)
    claude          claude                                 │ ───────────────────────────────────────
    coder           claude · fable · high                  │   model   opus
    coder-slim      antigravity · neon · xhigh             │   effort  high
-   codex           codex                                  │   where   main  current checkout
-   conductor       antigravity · neon · high              │   open    new tab
-   debugger        claude · opus · high                   │   mode    profile default
-   deepseek-flash  opencode · deepseek-v4.1-flash         │   fast    profile default
-   documenter      claude · opus · high                   │   name    generated
-   fable           claude · fable · medium                │   prompt  none
-   haiku           claude · haiku · xhigh                 │
+   codex           codex                                  │   account —
+   conductor       antigravity · neon · high              │   where   main  current checkout
+   debugger        claude · opus · high                   │   open    new tab
+   deepseek-flash  opencode · deepseek-v4.1-flash         │   mode    profile default
+   documenter      claude · opus · high                   │   fast    profile default
+   fable           claude · fable · medium                │   name    generated
+   haiku           claude · haiku · xhigh                 │   prompt  none
    hydrogen        antigravity · hydrogen · xhigh         │
    luna            codex · luna · xhigh                   │
    neon            antigravity · neon · high              │

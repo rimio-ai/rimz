@@ -1,7 +1,8 @@
-use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
+use jiff::Timestamp;
 use rimz::agents::definition::PermissionMode;
 use rimz::agents::{EffortAuthority, ModelCatalog, ModelEntry};
 use rimz::config::tiers::ModelTier;
@@ -9,21 +10,26 @@ use rimz::config::{
     CombinationFields, CombinationKey, HarnessRefusal, HarnessTarget, HarnessTargetKind,
     HarnessTargetModel, MachineConfig,
 };
+use rimz::harness::plan::{CachedAccountStatus, WarningRow};
+use rimz::harness::spec::TuningSource;
 use rimz::launcher::placement::Placement;
 use rimz::store::snapshot::SidebarSnapshot;
 use rimz::utils::suggest::nearest_name;
+use rimz::worktree::WorktreeClass;
 use rimz::{RuntimePaths, StatePaths};
 
 use crate::cli::agents_cmd::draft::{
-    DraftParse, DraftPlace, LaunchDraft, Pending, PreviewContext, Slot, quote_word, set_flag,
+    AccountLayer, DraftParse, DraftPlace, LaunchDraft, Pending, PreviewAccount, PreviewContext,
+    PreviewError, PreviewFast, PreviewFastState, PreviewMode, PreviewWarning, ResolutionPreview,
+    Slot, quote_word, set_flag,
 };
 use crate::cli::render::render_harness_refusal;
 
 use super::launch::{
     LaunchSetup, Place, PlaceOption, Profile, canonicalize_pin_key, fast_flag, fold_model_name,
     launch_args_for_combination, mode_display, model_label_and_differs, open_tab_label, place_args,
-    place_flag_text, resolve_cwd_path, resolve_provider_and_fast, root_checkout_name, same_path,
-    split_new_query,
+    place_flag_text, provider_brand_key, resolve_cwd_path, resolve_provider_and_fast,
+    root_checkout_name, same_path, split_new_query,
 };
 use super::model::{Action, Effect, FooterCommand, PaletteState, SelectedNewRow, command_line};
 use super::picker::FormField;
@@ -40,14 +46,181 @@ pub(super) fn open_picker_no_pane_info() -> String {
 
 pub(super) type DraftParser = Arc<dyn Fn(&str) -> DraftParse + Send + Sync>;
 
+pub(super) type WarningShortFormatter =
+    Arc<dyn Fn(&PreviewWarning, Timestamp) -> Option<String> + Send + Sync>;
+
+pub(super) const PREVIEW_RESOLVING_SLOW_AFTER: Duration = Duration::from_millis(150);
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct PreviewKey {
+    pub(super) row_id: String,
+    pub(super) argv: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum PreviewTrigger {
+    #[default]
+    ListSelection,
+    PickerHighlight,
+    QueryIdle,
+    Immediate,
+}
+
+impl PreviewTrigger {
+    pub(super) const fn delay(self) -> Duration {
+        match self {
+            Self::ListSelection => Duration::from_millis(120),
+            Self::PickerHighlight => Duration::from_millis(200),
+            Self::QueryIdle => Duration::from_millis(250),
+            Self::Immediate => Duration::ZERO,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum PreviewOutcome {
-    Resolved(Option<String>),
-    Failed,
+    Resolved {
+        preview: Box<ResolutionPreview>,
+        effort_baseline: Option<String>,
+    },
+    Refused(String),
+    Failed(String),
+}
+
+impl PreviewOutcome {
+    pub(super) fn resolved(preview: ResolutionPreview) -> Self {
+        let effort_baseline = preview.effort.clone();
+        Self::Resolved {
+            preview: Box::new(preview),
+            effort_baseline,
+        }
+    }
+
+    pub(super) fn resolved_with_baseline(
+        preview: ResolutionPreview,
+        effort_baseline: Option<String>,
+    ) -> Self {
+        Self::Resolved {
+            preview: Box::new(preview),
+            effort_baseline,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PreviewResult {
+    pub(super) key: PreviewKey,
+    pub(super) outcome: PreviewOutcome,
+    pub(super) resolved_at: Instant,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum PreviewViewState {
+    #[default]
+    Unresolved,
+    Fresh,
+    Resolving,
+    DraftNotReady,
+    Refused,
+    Error,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct PreviewWarningsView {
+    pub(super) lines: Vec<String>,
+    pub(super) overflow_count: usize,
+    pub(super) faint: bool,
+}
+
+impl PreviewWarningsView {
+    pub(super) fn is_empty(&self) -> bool {
+        self.lines.is_empty() && self.overflow_count == 0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct StripWarning {
+    pub(super) text: String,
+    pub(super) extra: usize,
+    pub(super) faint: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct PreviewState {
+    pub(super) active_key: Option<PreviewKey>,
+    pub(super) result: Option<PreviewResult>,
+    pub(super) last_resolved: Option<PreviewResult>,
+    pub(super) resolving_since: Option<Instant>,
+    pub(super) resolving_slow: bool,
+}
+
+impl PreviewState {
+    pub(super) fn sync_key(&mut self, key: Option<PreviewKey>, now: Instant) {
+        if self.active_key == key {
+            return;
+        }
+        if let Some(prev) = self.result.take()
+            && matches!(prev.outcome, PreviewOutcome::Resolved { .. })
+        {
+            self.last_resolved = Some(prev);
+        }
+        self.active_key = key;
+        self.resolving_since = self.active_key.as_ref().map(|_| now);
+        self.resolving_slow = false;
+    }
+
+    pub(super) fn tick_resolving(&mut self, now: Instant) -> bool {
+        if self.active_key.is_none() || self.result.is_some() || self.resolving_slow {
+            return false;
+        }
+        let Some(since) = self.resolving_since else {
+            return false;
+        };
+        if now.saturating_duration_since(since) >= PREVIEW_RESOLVING_SLOW_AFTER {
+            self.resolving_slow = true;
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn resolving_deadline(&self, now: Instant) -> Option<Duration> {
+        if self.active_key.is_none() || self.result.is_some() || self.resolving_slow {
+            return None;
+        }
+        let since = self.resolving_since?;
+        let target = since + PREVIEW_RESOLVING_SLOW_AFTER;
+        Some(target.saturating_duration_since(now))
+    }
+
+    pub(super) fn apply_result(
+        &mut self,
+        result: PreviewResult,
+        current_key: Option<&PreviewKey>,
+    ) -> bool {
+        let expected = current_key.or(self.active_key.as_ref());
+        if expected != Some(&result.key) {
+            return false;
+        }
+        self.active_key = Some(result.key.clone());
+        self.resolving_since = None;
+        self.resolving_slow = false;
+        let changed = self.result.as_ref() != Some(&result);
+        if matches!(result.outcome, PreviewOutcome::Resolved { .. }) {
+            self.last_resolved = Some(result.clone());
+        }
+        self.result = Some(result);
+        changed
+    }
+}
+
+struct ScheduledPreview {
+    request: PreviewRequest,
+    due_at: Instant,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PreviewRequest {
+    pub(super) key: PreviewKey,
     pub(super) query: String,
 }
 
@@ -55,15 +228,15 @@ pub(super) struct PreviewRequest {
 pub(super) struct PreviewEnv {
     pub(super) machine: Arc<MachineConfig>,
     pub(super) project_root: PathBuf,
+    pub(super) repo_root: Option<PathBuf>,
     pub(super) runtime_paths: RuntimePaths,
     pub(super) state_paths: StatePaths,
 }
 
 struct PreviewShared {
     pending: Option<PreviewRequest>,
-    pin_queue: VecDeque<PreviewRequest>,
-    in_flight: Option<String>,
-    completed: Vec<(String, PreviewOutcome)>,
+    in_flight: bool,
+    completed: Vec<(PreviewKey, PreviewOutcome)>,
     snapshot: Option<Arc<SidebarSnapshot>>,
     shutdown: bool,
 }
@@ -74,7 +247,8 @@ type PreviewRunner =
 pub(super) struct PreviewWorker {
     shared: Arc<(Mutex<PreviewShared>, Condvar)>,
     runner: Option<PreviewRunner>,
-    last_requested: Option<String>,
+    scheduled: Option<ScheduledPreview>,
+    last_dispatched: Option<PreviewKey>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -87,16 +261,19 @@ impl PreviewWorker {
         if self.handle.is_some() || self.runner.is_some() {
             return;
         }
-        let mut effective_cache: Option<Option<rimz::config::effective::LaunchAgents>> = None;
+        let mut effective_cache: Option<Result<rimz::config::effective::LaunchAgents, String>> =
+            None;
         self.runner = Some(Box::new(move |req, snapshot| {
             let effective = effective_cache.get_or_insert_with(|| {
-                rimz::config::effective::load(&env.machine, &env.project_root).ok()
+                rimz::config::effective::load(&env.machine, &env.project_root)
+                    .map_err(|err| format!("{err:#}"))
             });
-            let Some(effective) = effective.as_ref() else {
-                return PreviewOutcome::Failed;
+            let effective = match effective {
+                Ok(effective) => effective,
+                Err(reason) => return PreviewOutcome::Failed(reason.clone()),
             };
             let DraftParse::Ready(draft) = LaunchDraft::parse(&req.query) else {
-                return PreviewOutcome::Failed;
+                return PreviewOutcome::Failed("draft did not parse".to_owned());
             };
             let lane = match draft.slots().place {
                 Some(DraftPlace::Worktree { name, .. }) if !name.is_empty() => {
@@ -111,12 +288,27 @@ impl PreviewWorker {
                 room: Some((&env.runtime_paths, &env.state_paths)),
                 lane: lane.as_ref(),
                 cwd: &env.project_root,
-                repo_root: None,
+                repo_root: env.repo_root.as_deref(),
                 now: jiff::Timestamp::now(),
             };
             match draft.preview(&ctx) {
-                Ok(preview) => PreviewOutcome::Resolved(preview.effort),
-                Err(_) => PreviewOutcome::Failed,
+                Ok(preview) => {
+                    let effort_baseline = if draft.slots().effort.is_some() {
+                        let baseline_query = set_flag(&req.query, Slot::Effort, None);
+                        match LaunchDraft::parse(&baseline_query) {
+                            DraftParse::Ready(baseline_draft) => baseline_draft
+                                .preview(&ctx)
+                                .ok()
+                                .and_then(|baseline| baseline.effort),
+                            DraftParse::Pending(_) | DraftParse::Error(_) => None,
+                        }
+                    } else {
+                        preview.effort.clone()
+                    };
+                    PreviewOutcome::resolved_with_baseline(preview, effort_baseline)
+                }
+                Err(PreviewError::Refused(msg)) => PreviewOutcome::Refused(msg),
+                Err(PreviewError::Failed(msg)) => PreviewOutcome::Failed(msg),
             }
         }));
     }
@@ -132,8 +324,7 @@ impl PreviewWorker {
         let shared = Arc::new((
             Mutex::new(PreviewShared {
                 pending: None,
-                pin_queue: VecDeque::new(),
-                in_flight: None,
+                in_flight: false,
                 completed: Vec::new(),
                 snapshot: None,
                 shutdown: false,
@@ -143,7 +334,8 @@ impl PreviewWorker {
         Self {
             shared,
             runner,
-            last_requested: None,
+            scheduled: None,
+            last_dispatched: None,
             handle: None,
         }
     }
@@ -173,10 +365,8 @@ impl PreviewWorker {
                             if guard.shutdown {
                                 return;
                             }
-                            if let Some(req) =
-                                guard.pending.take().or_else(|| guard.pin_queue.pop_front())
-                            {
-                                guard.in_flight = Some(req.query.clone());
+                            if let Some(req) = guard.pending.take() {
+                                guard.in_flight = true;
                                 break (req, guard.snapshot.clone());
                             }
                             guard = cvar.wait(guard).unwrap_or_else(|err| err.into_inner());
@@ -184,8 +374,8 @@ impl PreviewWorker {
                     };
                     let outcome = runner(&req, snapshot.as_deref());
                     let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
-                    guard.in_flight = None;
-                    guard.completed.push((req.query, outcome));
+                    guard.in_flight = false;
+                    guard.completed.push((req.key, outcome));
                 }
             }) {
             Ok(handle) => {
@@ -199,67 +389,112 @@ impl PreviewWorker {
         }
     }
 
-    pub(super) fn request(&mut self, req: PreviewRequest) {
-        if self.last_requested.as_deref() == Some(req.query.as_str()) {
-            return;
-        }
+    fn dispatch_now(&mut self, req: PreviewRequest) {
         if !self.ensure_started() {
             return;
         }
-        self.last_requested = Some(req.query.clone());
+        self.last_dispatched = Some(req.key.clone());
         let (lock, cvar) = &*self.shared;
         let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
-        guard.pin_queue.retain(|queued| queued.query != req.query);
         guard.pending = Some(req);
         cvar.notify_one();
     }
 
-    pub(super) fn poll(&mut self, state: &mut PaletteState) -> bool {
+    #[cfg(test)]
+    pub(super) fn request(&mut self, req: PreviewRequest) {
+        self.schedule(req, PreviewTrigger::Immediate, Instant::now());
+    }
+
+    pub(super) fn schedule(&mut self, req: PreviewRequest, trigger: PreviewTrigger, now: Instant) {
+        if self.last_dispatched.as_ref() == Some(&req.key) {
+            self.scheduled = None;
+            return;
+        }
+        self.last_dispatched = None;
+        let delay = trigger.delay();
+        if delay.is_zero() {
+            self.scheduled = None;
+            self.dispatch_now(req);
+            return;
+        }
+        let changed = self
+            .scheduled
+            .as_ref()
+            .is_none_or(|existing| existing.request.key != req.key);
+        if changed {
+            let (lock, _) = &*self.shared;
+            let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+            if guard.pending.as_ref().is_some_and(|p| p.key != req.key) {
+                guard.pending = None;
+            }
+            self.scheduled = Some(ScheduledPreview {
+                request: req,
+                due_at: now + delay,
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn request_immediate(&mut self, req: PreviewRequest) {
+        self.scheduled = None;
+        self.dispatch_now(req);
+    }
+
+    pub(super) fn cancel_pending(&mut self) {
+        self.scheduled = None;
+        self.last_dispatched = None;
+        let (lock, _) = &*self.shared;
+        let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+        guard.pending = None;
+    }
+
+    pub(super) fn flush_due(&mut self, now: Instant) -> bool {
+        let Some(scheduled) = &self.scheduled else {
+            return false;
+        };
+        if now < scheduled.due_at {
+            return false;
+        }
+        if let Some(scheduled) = self.scheduled.take() {
+            self.dispatch_now(scheduled.request);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn next_deadline(&self, now: Instant) -> Option<Duration> {
+        if self.is_busy() {
+            return Some(super::LAUNCH_POLL_INTERVAL);
+        }
+        self.scheduled
+            .as_ref()
+            .map(|scheduled| scheduled.due_at.saturating_duration_since(now))
+    }
+
+    pub(super) fn poll(&mut self, state: &mut PaletteState, now: Instant) -> bool {
         let completed = {
             let (lock, _) = &*self.shared;
             let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+            if guard.completed.is_empty() {
+                return false;
+            }
             std::mem::take(&mut guard.completed)
         };
         let mut changed = false;
-        for (query, outcome) in completed {
-            changed |= state.apply_preview_result(query, outcome);
+        for (key, outcome) in completed {
+            changed |= state.apply_preview_result(PreviewResult {
+                key,
+                outcome,
+                resolved_at: now,
+            });
         }
-        self.enqueue_pending_pins(state);
         changed
-    }
-
-    fn enqueue_pending_pins(&mut self, state: &PaletteState) {
-        let mut queries = state.pending_pin_queries().peekable();
-        if queries.peek().is_none() || !self.ensure_started() {
-            return;
-        }
-        let (lock, cvar) = &*self.shared;
-        let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
-        let mut pushed = false;
-        for query in queries {
-            let tracked = guard.in_flight.as_deref() == Some(query)
-                || guard.pending.as_ref().is_some_and(|req| req.query == query)
-                || guard.pin_queue.iter().any(|req| req.query == query)
-                || guard.completed.iter().any(|(done, _)| done == query);
-            if !tracked {
-                guard.pin_queue.push_back(PreviewRequest {
-                    query: query.to_owned(),
-                });
-                pushed = true;
-            }
-        }
-        if pushed {
-            cvar.notify_one();
-        }
     }
 
     pub(super) fn is_busy(&self) -> bool {
         let (lock, _) = &*self.shared;
         let guard = lock.lock().unwrap_or_else(|err| err.into_inner());
-        guard.in_flight.is_some()
-            || guard.pending.is_some()
-            || !guard.pin_queue.is_empty()
-            || !guard.completed.is_empty()
+        guard.in_flight || guard.pending.is_some() || !guard.completed.is_empty()
     }
 }
 
@@ -270,7 +505,6 @@ impl Drop for PreviewWorker {
             let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
             guard.shutdown = true;
             guard.pending = None;
-            guard.pin_queue.clear();
             cvar.notify_all();
         }
         if let Some(handle) = self.handle.take() {
@@ -298,6 +532,7 @@ impl DraftBlock {
 pub(super) enum FormTone {
     Body,
     Muted,
+    Faint,
     Warn,
     Brand(String),
 }
@@ -323,6 +558,13 @@ impl FormSegment {
         }
     }
 
+    fn faint(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            tone: FormTone::Faint,
+        }
+    }
+
     fn warn(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -338,18 +580,27 @@ impl FormSegment {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DisplayRow {
+    Account,
+    Also,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct FormRow {
     pub(super) field: Option<FormField>,
+    pub(super) display: Option<DisplayRow>,
     pub(super) segments: Vec<FormSegment>,
     pub(super) mark: Option<String>,
+    pub(super) mark_faint: bool,
 }
 
 impl FormRow {
     pub(super) const fn label(&self) -> &'static str {
-        match self.field {
-            Some(field) => field.label(),
-            None => "also",
+        match (self.field, self.display) {
+            (Some(field), _) => field.label(),
+            (None, Some(DisplayRow::Account)) => "account",
+            (None, Some(DisplayRow::Also) | None) => "also",
         }
     }
 }
@@ -484,6 +735,10 @@ impl DraftSummary {
 pub(super) struct NewDraftView {
     pub(super) form: NewFormView,
     pub(super) strip: String,
+    pub(super) strip_warning: Option<StripWarning>,
+    pub(super) warnings: PreviewWarningsView,
+    pub(super) preview_state: PreviewViewState,
+    pub(super) preview_key: Option<PreviewKey>,
     pub(super) footer: FooterCommand,
     pub(super) action: Option<Action>,
     pub(super) pin_key: Option<CombinationKey>,
@@ -583,8 +838,9 @@ pub(super) struct ResolveInput<'a> {
     pub(super) opener_place: &'a PlaceOption,
     pub(super) omit_opener_place: bool,
     pub(super) rest: &'a str,
-    pub(super) preview_cache: &'a HashMap<String, PreviewOutcome>,
+    pub(super) preview: &'a PreviewState,
     pub(super) parser: Option<&'a DraftParser>,
+    pub(super) warning_short: Option<&'a WarningShortFormatter>,
     pub(super) active_field: Option<FormField>,
 }
 
@@ -757,22 +1013,29 @@ fn extra_flag_value<'a>(extras: &'a [String], flag: &str) -> Option<&'a str> {
     None
 }
 
-fn extras_for_also(extras: &[String], omit_channel: bool) -> Vec<&str> {
-    if !omit_channel {
+fn extras_for_also(extras: &[String], omit_channel: bool, omit_account: bool) -> Vec<&str> {
+    if !omit_channel && !omit_account {
         return extras.iter().map(String::as_str).collect();
     }
     let mut kept = Vec::with_capacity(extras.len());
     let mut idx = 0;
     while idx < extras.len() {
         let tok = extras[idx].as_str();
-        if tok == "--channel" {
+        let omit_flag =
+            (omit_channel && tok == "--channel") || (omit_account && tok == "--account");
+        if omit_flag {
             idx += if idx + 1 < extras.len() { 2 } else { 1 };
             continue;
         }
-        if tok
-            .strip_prefix("--channel")
-            .is_some_and(|tail| tail.starts_with('='))
-        {
+        let omit_eq = (omit_channel
+            && tok
+                .strip_prefix("--channel")
+                .is_some_and(|tail| tail.starts_with('=')))
+            || (omit_account
+                && tok
+                    .strip_prefix("--account")
+                    .is_some_and(|tail| tail.starts_with('=')));
+        if omit_eq {
             idx += 1;
             continue;
         }
@@ -1136,10 +1399,16 @@ fn build_blocked_parse_view(
 ) -> NewDraftView {
     let (base_fields, query_slots) =
         recover_blocked_fields(input, profile, row_key, rest_trimmed, typed_fallback);
-    let projected = project_form_and_strip(input, profile, &base_fields, None, query_slots);
+    let mut projected =
+        project_form_and_strip(input, profile, &base_fields, None, None, query_slots);
+    dim_draft_not_ready(&mut projected.form);
     NewDraftView {
         form: projected.form,
         strip: projected.strip,
+        strip_warning: None,
+        warnings: PreviewWarningsView::default(),
+        preview_state: PreviewViewState::DraftNotReady,
+        preview_key: None,
         footer: FooterCommand {
             text: format!(
                 "$ rimz agents launch {} {rest_trimmed}",
@@ -1168,19 +1437,56 @@ fn build_ready_view(
     cmd_line: String,
 ) -> NewDraftView {
     let block = validate_blocking(input, fields, &action.args);
-    let preview_query = if fields.effort.is_some() {
-        set_flag(&cmd_line, Slot::Effort, None)
-    } else {
-        cmd_line
+    let key = PreviewKey {
+        row_id: input.selected.row_id(),
+        argv: action.args.clone(),
     };
-    let preview_outcome = input.preview_cache.get(&preview_query);
-    let projected = project_form_and_strip(input, profile, fields, preview_outcome, query_slots);
+    let matched_result = input.preview.result.as_ref().filter(|res| res.key == key);
+    let preview_outcome = matched_result.map(|res| &res.outcome);
+    let previous_entry = input
+        .preview
+        .last_resolved
+        .as_ref()
+        .filter(|prev| prev.key.row_id == key.row_id);
+    let previous_resolved = previous_entry.and_then(|prev| match &prev.outcome {
+        PreviewOutcome::Resolved { preview, .. } => Some(preview.as_ref()),
+        PreviewOutcome::Refused(_) | PreviewOutcome::Failed(_) => None,
+    });
+    let previous_effort_baseline = previous_entry
+        .filter(|prev| argv_without_effort(&prev.key.argv) == argv_without_effort(&key.argv))
+        .and_then(|prev| match &prev.outcome {
+            PreviewOutcome::Resolved {
+                effort_baseline, ..
+            } => effort_baseline.as_deref(),
+            PreviewOutcome::Refused(_) | PreviewOutcome::Failed(_) => None,
+        });
+    let resolving_slow =
+        input.preview.active_key.as_ref() == Some(&key) && input.preview.resolving_slow;
+    let resolving = matched_result.is_none()
+        && (previous_resolved.is_some() || input.preview.last_resolved.is_some() || resolving_slow);
+    let preview_place = match preview_outcome {
+        Some(PreviewOutcome::Resolved { preview, .. }) => preview.place,
+        None if resolving => previous_resolved.and_then(|prev| prev.place),
+        _ => None,
+    };
+    let mut projected = project_form_and_strip(
+        input,
+        profile,
+        fields,
+        preview_outcome,
+        preview_place,
+        query_slots,
+    );
 
     if let Some(block) = block {
         footer.enabled = false;
         return NewDraftView {
             form: projected.form,
             strip: projected.strip,
+            strip_warning: None,
+            warnings: PreviewWarningsView::default(),
+            preview_state: PreviewViewState::DraftNotReady,
+            preview_key: None,
             footer,
             action: None,
             pin_key: None,
@@ -1192,33 +1498,157 @@ fn build_ready_view(
         };
     }
 
-    let warning = compute_warning(
-        &input.setup.catalog,
-        fields,
-        &projected.summary.effective_model_label,
-        projected.summary.described_model.as_ref(),
-        &projected.summary.effective_provider,
-        projected.summary.supports_fast,
-    );
     let pin_key = fields
         .combination_key(&profile.name)
         .map(|key| canonicalize_pin_key(&key, profile, &input.setup.catalog));
-    let preview_needed =
-        (projected.needs_preview && preview_outcome.is_none()).then_some(PreviewRequest {
-            query: preview_query,
-        });
-
-    NewDraftView {
-        form: projected.form,
-        strip: projected.strip,
-        footer,
-        action: Some(action),
-        pin_key,
-        block: None,
-        warning,
-        preview_needed,
-        launch_summary: projected.launch_summary,
-        summary: projected.summary,
+    match preview_outcome {
+        Some(PreviewOutcome::Resolved {
+            preview,
+            effort_baseline,
+        }) => {
+            let (warnings, strip_warning) = apply_preview_fresh(
+                input,
+                profile,
+                fields,
+                preview,
+                effort_baseline.as_deref(),
+                &mut projected,
+            );
+            let warning = compute_unknown_model_warning(&input.setup.catalog, fields);
+            NewDraftView {
+                form: projected.form,
+                strip: projected.strip,
+                strip_warning,
+                warnings,
+                preview_state: PreviewViewState::Fresh,
+                preview_key: Some(key),
+                footer,
+                action: Some(action),
+                pin_key,
+                block: None,
+                warning,
+                preview_needed: None,
+                launch_summary: projected.launch_summary,
+                summary: projected.summary,
+            }
+        }
+        Some(PreviewOutcome::Refused(reason)) => {
+            set_account_row(
+                &mut projected.form,
+                vec![FormSegment::muted("—")],
+                None,
+                false,
+            );
+            footer.enabled = false;
+            NewDraftView {
+                form: projected.form,
+                strip: projected.strip,
+                strip_warning: None,
+                warnings: PreviewWarningsView::default(),
+                preview_state: PreviewViewState::Refused,
+                preview_key: Some(key),
+                footer,
+                action: None,
+                pin_key: None,
+                block: Some(DraftBlock::Error {
+                    notice: reason.clone(),
+                    hint: "fix the flag",
+                }),
+                warning: None,
+                preview_needed: None,
+                launch_summary: projected.launch_summary,
+                summary: projected.summary,
+            }
+        }
+        Some(PreviewOutcome::Failed(reason)) => {
+            set_account_row(
+                &mut projected.form,
+                vec![FormSegment::muted("could not resolve")],
+                None,
+                false,
+            );
+            NewDraftView {
+                form: projected.form,
+                strip: projected.strip,
+                strip_warning: None,
+                warnings: PreviewWarningsView::default(),
+                preview_state: PreviewViewState::Error,
+                preview_key: Some(key),
+                footer,
+                action: Some(action),
+                pin_key,
+                block: None,
+                warning: Some(format!("preview failed: {reason}; ⏎ still launches")),
+                preview_needed: None,
+                launch_summary: projected.launch_summary,
+                summary: projected.summary,
+            }
+        }
+        None => {
+            let (preview_state, warnings, strip_warning, warning) = if resolving {
+                let (warnings, strip_warning) = apply_preview_resolving(
+                    input,
+                    profile,
+                    fields,
+                    previous_resolved,
+                    previous_effort_baseline,
+                    resolving_slow,
+                    &mut projected,
+                );
+                let warning = if previous_resolved.is_some() {
+                    compute_unknown_model_warning(&input.setup.catalog, fields)
+                } else {
+                    compute_warning(
+                        &input.setup.catalog,
+                        fields,
+                        &projected.summary.effective_model_label,
+                        projected.summary.described_model.as_ref(),
+                        &projected.summary.effective_provider,
+                        projected.summary.supports_fast,
+                    )
+                };
+                (
+                    PreviewViewState::Resolving,
+                    warnings,
+                    strip_warning,
+                    warning,
+                )
+            } else {
+                let warning = compute_warning(
+                    &input.setup.catalog,
+                    fields,
+                    &projected.summary.effective_model_label,
+                    projected.summary.described_model.as_ref(),
+                    &projected.summary.effective_provider,
+                    projected.summary.supports_fast,
+                );
+                (
+                    PreviewViewState::Unresolved,
+                    PreviewWarningsView::default(),
+                    None,
+                    warning,
+                )
+            };
+            NewDraftView {
+                form: projected.form,
+                strip: projected.strip,
+                strip_warning,
+                warnings,
+                preview_state,
+                preview_key: Some(key.clone()),
+                footer,
+                action: Some(action),
+                pin_key,
+                block: None,
+                warning,
+                preview_needed: Some(PreviewRequest {
+                    key,
+                    query: cmd_line,
+                }),
+                launch_summary: projected.launch_summary,
+                summary: projected.summary,
+            }
+        }
     }
 }
 
@@ -1407,6 +1837,25 @@ fn validate_blocking(
     None
 }
 
+fn compute_unknown_model_warning(
+    catalog: &ModelCatalog,
+    fields: &ResolvedFields,
+) -> Option<String> {
+    let raw_model = fields.model.as_deref()?;
+    if catalog.entry_for(raw_model).is_some() {
+        return None;
+    }
+    let suggestion = nearest_catalog_model(catalog, raw_model);
+    Some(match suggestion {
+        Some(suggested) => format!(
+            "{raw_model} is not a model RimZ knows: did you mean {suggested}? Enter launches it as written"
+        ),
+        None => {
+            format!("{raw_model} is not a model RimZ knows; Enter launches it as written")
+        }
+    })
+}
+
 fn compute_warning(
     catalog: &ModelCatalog,
     fields: &ResolvedFields,
@@ -1415,18 +1864,8 @@ fn compute_warning(
     effective_provider: &str,
     supports_fast: bool,
 ) -> Option<String> {
-    if let Some(raw_model) = fields.model.as_deref()
-        && catalog.entry_for(raw_model).is_none()
-    {
-        let suggestion = nearest_catalog_model(catalog, raw_model);
-        return Some(match suggestion {
-            Some(suggested) => format!(
-                "{raw_model} is not a model RimZ knows: did you mean {suggested}? Enter launches it as written"
-            ),
-            None => {
-                format!("{raw_model} is not a model RimZ knows; Enter launches it as written")
-            }
-        });
+    if let Some(unknown) = compute_unknown_model_warning(catalog, fields) {
+        return Some(unknown);
     }
 
     if let Some(explicit_effort) = fields.effort.as_deref()
@@ -1492,7 +1931,10 @@ pub(super) fn nearest_catalog_model<'a>(catalog: &'a ModelCatalog, raw: &str) ->
 struct ProjectedForm {
     form: NewFormView,
     strip: String,
-    needs_preview: bool,
+    where_strip: String,
+    open_text: &'static str,
+    mode_strip: Option<&'static str>,
+    also_flag_count: usize,
     launch_summary: LaunchingSummary,
     summary: DraftSummary,
 }
@@ -1534,8 +1976,10 @@ fn project_effort(
     } else {
         needs_preview = true;
         match preview_outcome {
-            Some(PreviewOutcome::Resolved(opt)) => opt.clone(),
-            Some(PreviewOutcome::Failed) | None => None,
+            Some(PreviewOutcome::Resolved {
+                effort_baseline, ..
+            }) => effort_baseline.clone(),
+            Some(PreviewOutcome::Refused(_) | PreviewOutcome::Failed(_)) | None => None,
         }
     };
 
@@ -1570,18 +2014,20 @@ fn project_effort(
     } else {
         needs_preview = true;
         match preview_outcome {
-            Some(PreviewOutcome::Resolved(Some(resolved))) => {
-                let mark = (!model_is_profiles_own)
-                    .then(|| override_mark(resolved))
-                    .flatten();
-                (vec![FormSegment::body(resolved)], mark, resolved.clone())
-            }
-            Some(PreviewOutcome::Resolved(None)) => (
-                vec![FormSegment::muted("provider default")],
-                None,
-                String::new(),
-            ),
-            Some(PreviewOutcome::Failed) | None => {
+            Some(PreviewOutcome::Resolved { preview, .. }) => match preview.effort.as_deref() {
+                Some(resolved) => {
+                    let mark = (!model_is_profiles_own)
+                        .then(|| override_mark(resolved))
+                        .flatten();
+                    (vec![FormSegment::body(resolved)], mark, resolved.to_owned())
+                }
+                None => (
+                    vec![FormSegment::muted("provider default")],
+                    None,
+                    String::new(),
+                ),
+            },
+            Some(PreviewOutcome::Refused(_) | PreviewOutcome::Failed(_)) | None => {
                 let fallback = described_model.and_then(|d| d.effort.default.as_deref());
                 match fallback {
                     Some(default_effort) => (
@@ -1756,11 +2202,555 @@ fn project_strip(
     format!("⇥ {}", parts.join(" · "))
 }
 
+fn permission_mode_label(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::Auto => "auto",
+        PermissionMode::AutoApprove => "auto-approve",
+        PermissionMode::Ask => "ask",
+        PermissionMode::Yolo => "yolo",
+        PermissionMode::Plan => "plan",
+    }
+}
+
+fn account_layer_label(layer: AccountLayer) -> &'static str {
+    match layer {
+        AccountLayer::RoomPin => "room pin",
+        AccountLayer::Project => "project",
+        AccountLayer::Machine => "machine",
+        AccountLayer::Flag => "--account",
+        AccountLayer::ProviderDefault => "default",
+    }
+}
+
+fn format_tuning_source(
+    source: &TuningSource,
+    provider: &str,
+    resolved_model: Option<&str>,
+) -> Option<String> {
+    match source {
+        TuningSource::Profile(_) | TuningSource::Role(_) => Some("profile".to_owned()),
+        TuningSource::KindBase(kind) | TuningSource::BuiltInKindBase(kind) => {
+            Some(format!("{kind} default"))
+        }
+        TuningSource::BuiltIn => resolved_model
+            .filter(|m| !m.is_empty())
+            .map(|m| format!("{m} default"))
+            .or_else(|| (!provider.is_empty()).then(|| format!("{provider} default"))),
+        TuningSource::MachineDefault => Some("machine".to_owned()),
+        TuningSource::Target(_) => Some("target".to_owned()),
+        TuningSource::Recorded => Some("recorded".to_owned()),
+        TuningSource::Flag(_) => None,
+    }
+}
+
+fn set_form_row(
+    form: &mut NewFormView,
+    field: FormField,
+    segments: Vec<FormSegment>,
+    mark: Option<String>,
+) {
+    if let Some(row) = form.rows.iter_mut().find(|row| row.field == Some(field)) {
+        row.segments = segments;
+        row.mark = mark;
+    }
+}
+
+fn set_account_row(
+    form: &mut NewFormView,
+    segments: Vec<FormSegment>,
+    mark: Option<String>,
+    mark_faint: bool,
+) {
+    if let Some(row) = form
+        .rows
+        .iter_mut()
+        .find(|row| row.display == Some(DisplayRow::Account))
+    {
+        row.segments = segments;
+        row.mark = mark;
+        row.mark_faint = mark_faint;
+    }
+}
+
+fn dim_draft_not_ready(form: &mut NewFormView) {
+    for row in &mut form.rows {
+        if row.display == Some(DisplayRow::Account) {
+            row.segments = vec![FormSegment::faint("—")];
+        } else {
+            for seg in &mut row.segments {
+                seg.tone = FormTone::Faint;
+            }
+        }
+        row.mark = None;
+        row.mark_faint = true;
+    }
+}
+
+fn account_segments_and_mark(
+    account: Option<&PreviewAccount>,
+    has_account_warning: bool,
+) -> (Vec<FormSegment>, Option<String>) {
+    let Some(acct) = account else {
+        return (vec![FormSegment::muted("—")], None);
+    };
+    let mut segs = vec![FormSegment::body(acct.login.to_string())];
+    let warned = has_account_warning || matches!(acct.status, CachedAccountStatus::Unavailable(_));
+    if warned {
+        segs.push(FormSegment::warn(" ⚠"));
+    }
+    (segs, Some(account_layer_label(acct.layer).to_owned()))
+}
+
+fn build_preview_warnings(
+    warnings: &[PreviewWarning],
+    now: Timestamp,
+    formatter: Option<&WarningShortFormatter>,
+    faint: bool,
+) -> (PreviewWarningsView, Option<StripWarning>) {
+    let mut row_items: Vec<(WarningRow, usize, String)> = Vec::new();
+    let mut overflow_count = 0usize;
+    for (idx, warning) in warnings.iter().enumerate() {
+        match warning.row() {
+            Some(row) => {
+                let short = match formatter {
+                    Some(fmt) => fmt(warning, now),
+                    None => warning.short(now),
+                };
+                if let Some(text) = short {
+                    row_items.push((row, idx, text));
+                }
+            }
+            None => {
+                overflow_count += 1;
+            }
+        }
+    }
+    row_items.sort_by_key(|(row, idx, _)| (*row, *idx));
+    let lines: Vec<String> = row_items.into_iter().map(|(_, _, text)| text).collect();
+    let strip_warning = if let Some((first, rest)) = lines.split_first() {
+        Some(StripWarning {
+            text: first.clone(),
+            extra: rest.len() + overflow_count,
+            faint,
+        })
+    } else if overflow_count > 0 {
+        let noun = if overflow_count == 1 {
+            "warning"
+        } else {
+            "warnings"
+        };
+        Some(StripWarning {
+            text: format!("{overflow_count} {noun} in the plan · ^o"),
+            extra: 0,
+            faint,
+        })
+    } else {
+        None
+    };
+    (
+        PreviewWarningsView {
+            lines,
+            overflow_count,
+            faint,
+        },
+        strip_warning,
+    )
+}
+
+fn mode_segments_and_mark(
+    preview_mode: &PreviewMode,
+    fields: &ResolvedFields,
+    provider: &str,
+    has_mode_warning: bool,
+) -> (Vec<FormSegment>, Option<String>, &'static str) {
+    let eff_label = permission_mode_label(preview_mode.effective);
+    let remapped = preview_mode.effective != preview_mode.requested || has_mode_warning;
+    let base = if preview_mode.effective == PermissionMode::Yolo {
+        FormSegment::warn(eff_label)
+    } else {
+        FormSegment::body(eff_label)
+    };
+    let mut segs = vec![base];
+    if remapped {
+        segs.push(FormSegment::warn(" ⚠"));
+    }
+    let mark = if preview_mode.effective != preview_mode.requested {
+        Some(format!(
+            "← {}",
+            permission_mode_label(preview_mode.requested)
+        ))
+    } else if fields.mode.is_some() || matches!(preview_mode.source, Some(TuningSource::Flag(_))) {
+        Some("← default".to_owned())
+    } else {
+        preview_mode
+            .source
+            .as_ref()
+            .and_then(|src| format_tuning_source(src, provider, None))
+    };
+    (segs, mark, eff_label)
+}
+
+fn fast_segments_and_mark(
+    preview_fast: &PreviewFast,
+    profile: &Profile,
+    fields: &ResolvedFields,
+    provider: &str,
+) -> (Vec<FormSegment>, Option<String>, bool) {
+    match preview_fast.state {
+        PreviewFastState::Unsupported => {
+            let msg = if !provider.is_empty() && provider != "command" {
+                format!("not on {provider}")
+            } else {
+                "not supported".to_owned()
+            };
+            (vec![FormSegment::muted(msg)], None, false)
+        }
+        PreviewFastState::On => {
+            let mark = if fields.fast == Some(true)
+                || matches!(preview_fast.source, Some(TuningSource::Flag(_)))
+            {
+                (!profile.fast).then(|| "← default".to_owned())
+            } else {
+                preview_fast
+                    .source
+                    .as_ref()
+                    .and_then(|src| format_tuning_source(src, provider, None))
+            };
+            (vec![FormSegment::body("on")], mark, true)
+        }
+        PreviewFastState::Off => {
+            let mark = if fields.fast == Some(false)
+                || matches!(preview_fast.source, Some(TuningSource::Flag(_)))
+            {
+                profile.fast.then(|| "← default".to_owned())
+            } else {
+                preview_fast
+                    .source
+                    .as_ref()
+                    .and_then(|src| format_tuning_source(src, provider, None))
+            };
+            (vec![FormSegment::body("off")], mark, true)
+        }
+    }
+}
+
+fn apply_preview_fresh(
+    input: &ResolveInput<'_>,
+    profile: &Profile,
+    fields: &ResolvedFields,
+    preview: &ResolutionPreview,
+    effort_baseline: Option<&str>,
+    projected: &mut ProjectedForm,
+) -> (PreviewWarningsView, Option<StripWarning>) {
+    let catalog = &input.setup.catalog;
+    let profile_model = profile.display_model(catalog);
+    let profile_kind = profile.brand_key().unwrap_or(&profile.kind);
+
+    let preview_provider = preview.provider.as_str();
+    let effective_provider = if !preview_provider.is_empty() {
+        preview_provider.to_owned()
+    } else {
+        projected.summary.effective_provider.clone()
+    };
+    let brand_key = provider_brand_key(&effective_provider);
+    let switches_provider = !effective_provider.is_empty()
+        && !profile_kind.is_empty()
+        && effective_provider != profile_kind;
+
+    projected.summary.effective_provider = effective_provider.clone();
+    projected.summary.effective_brand_key = brand_key.clone();
+
+    let resolved_model_label = preview
+        .model
+        .as_deref()
+        .map(|m| fold_model_name(catalog, m).to_owned())
+        .unwrap_or_default();
+    let model_differs =
+        !resolved_model_label.is_empty() && resolved_model_label != profile_model.as_ref();
+
+    let mut model_segs = Vec::new();
+    if resolved_model_label.is_empty() {
+        model_segs.push(FormSegment::muted("provider default"));
+    } else {
+        model_segs.push(FormSegment::body(&resolved_model_label));
+    }
+    if switches_provider {
+        model_segs.push(FormSegment::muted("  "));
+        let arrow = format!("→ {effective_provider}");
+        if let Some(key) = brand_key.as_deref() {
+            model_segs.push(FormSegment::brand(arrow, key));
+        } else {
+            model_segs.push(FormSegment::muted(arrow));
+        }
+    }
+    let model_mark = if let Some(tier) = &preview.tier {
+        Some(format!("tier {}", tier.tier))
+    } else if fields.model.is_some() || matches!(preview.model_source, Some(TuningSource::Flag(_)))
+    {
+        model_differs.then(|| {
+            if profile_model.is_empty() {
+                "← default".to_owned()
+            } else {
+                format!("← {profile_model}")
+            }
+        })
+    } else {
+        preview
+            .model_source
+            .as_ref()
+            .and_then(|src| format_tuning_source(src, &effective_provider, None))
+    };
+    set_form_row(
+        &mut projected.form,
+        FormField::Model,
+        model_segs,
+        model_mark,
+    );
+    if !resolved_model_label.is_empty() {
+        projected.summary.described_model = Some(catalog.describe(&resolved_model_label));
+        projected.summary.effective_model_label = resolved_model_label.clone();
+        projected.launch_summary.model = model_differs.then(|| resolved_model_label.clone());
+    }
+
+    let effort_status = projected
+        .summary
+        .described_model
+        .as_ref()
+        .map_or(EffortAuthority::Unchecked, |d| d.effort.status);
+    projected.summary.effort_status = effort_status;
+
+    let has_effort_warn = preview.effort_asked.is_some()
+        || preview
+            .warnings
+            .iter()
+            .any(|w| w.row() == Some(WarningRow::Effort));
+    let (effort_segs, effort_mark, strip_effort_value) =
+        if effort_status == EffortAuthority::None && preview.effort.is_none() && !has_effort_warn {
+            (
+                vec![FormSegment::muted("takes no effort")],
+                None,
+                String::new(),
+            )
+        } else {
+            let mut segs = match preview.effort.as_deref() {
+                Some(eff) => vec![FormSegment::body(eff)],
+                None => vec![FormSegment::muted("provider default")],
+            };
+            if has_effort_warn {
+                segs.push(FormSegment::warn(" ⚠"));
+            }
+            let mark = if let Some(asked) = preview.effort_asked.as_deref() {
+                Some(format!("← {asked}"))
+            } else if fields.effort.is_some()
+                || matches!(preview.effort_source, Some(TuningSource::Flag(_)))
+            {
+                preview.effort.as_deref().and_then(|eff| {
+                    (eff != profile.effort).then(|| {
+                        if profile.effort.is_empty() {
+                            "← default".to_owned()
+                        } else {
+                            format!("← {}", profile.effort)
+                        }
+                    })
+                })
+            } else {
+                preview.effort_source.as_ref().and_then(|src| {
+                    format_tuning_source(
+                        src,
+                        &effective_provider,
+                        (!resolved_model_label.is_empty()).then_some(resolved_model_label.as_str()),
+                    )
+                })
+            };
+            let strip_val = preview.effort.clone().unwrap_or_default();
+            (segs, mark, strip_val)
+        };
+    set_form_row(
+        &mut projected.form,
+        FormField::Effort,
+        effort_segs,
+        effort_mark,
+    );
+    if effort_status == EffortAuthority::None {
+        projected.summary.effective_effort = None;
+        projected.summary.baseline_effort = None;
+    } else {
+        projected.summary.effective_effort = preview.effort.clone();
+        if projected.summary.baseline_effort.is_none() {
+            projected.summary.baseline_effort = effort_baseline.map(str::to_owned);
+        }
+    }
+
+    let has_account_warn = preview
+        .warnings
+        .iter()
+        .any(|w| w.row() == Some(WarningRow::Account));
+    let (acct_segs, acct_mark) =
+        account_segments_and_mark(preview.account.as_ref(), has_account_warn);
+    set_account_row(&mut projected.form, acct_segs, acct_mark, false);
+
+    let has_mode_warn = preview
+        .warnings
+        .iter()
+        .any(|w| w.row() == Some(WarningRow::Mode));
+    let mut mode_strip = projected.mode_strip;
+    if let Some(pm) = &preview.mode {
+        let (mode_segs, mode_mark, eff_label) =
+            mode_segments_and_mark(pm, fields, &effective_provider, has_mode_warn);
+        set_form_row(&mut projected.form, FormField::Mode, mode_segs, mode_mark);
+        if fields.mode.is_some() {
+            mode_strip = Some(eff_label);
+        }
+    }
+
+    if let Some(pf) = &preview.fast {
+        let (fast_segs, fast_mark, supports_fast) =
+            fast_segments_and_mark(pf, profile, fields, &effective_provider);
+        projected.summary.supports_fast = supports_fast;
+        set_form_row(&mut projected.form, FormField::Fast, fast_segs, fast_mark);
+    }
+
+    projected.strip = project_strip(
+        input.selected,
+        profile_model.as_ref(),
+        profile_kind,
+        fields,
+        &projected.summary.effective_model_label,
+        &effective_provider,
+        switches_provider,
+        projected.summary.effort_status,
+        &strip_effort_value,
+        projected.where_strip.clone(),
+        projected.open_text,
+        mode_strip,
+        projected.summary.supports_fast,
+        projected.also_flag_count,
+        input.active_field,
+    );
+
+    build_preview_warnings(
+        &preview.warnings,
+        input.setup.now,
+        input.warning_short,
+        false,
+    )
+}
+
+fn argv_without_effort(argv: &[String]) -> Vec<&str> {
+    let mut out = Vec::with_capacity(argv.len());
+    let mut idx = 0;
+    while idx < argv.len() {
+        let arg = argv[idx].as_str();
+        if arg == "--" {
+            out.extend(argv[idx..].iter().map(String::as_str));
+            break;
+        }
+        if arg == "--effort" {
+            idx += 2;
+            continue;
+        }
+        if arg.starts_with("--effort=") {
+            idx += 1;
+            continue;
+        }
+        out.push(arg);
+        idx += 1;
+    }
+    out
+}
+
+fn apply_preview_resolving(
+    input: &ResolveInput<'_>,
+    profile: &Profile,
+    fields: &ResolvedFields,
+    previous: Option<&ResolutionPreview>,
+    previous_effort_baseline: Option<&str>,
+    resolving_slow: bool,
+    projected: &mut ProjectedForm,
+) -> (PreviewWarningsView, Option<StripWarning>) {
+    let mut warnings_out = PreviewWarningsView::default();
+    let mut strip_warn_out = None;
+
+    if projected.summary.effort_status != EffortAuthority::None
+        && projected.summary.baseline_effort.is_none()
+        && let Some(baseline) = previous_effort_baseline
+    {
+        projected.summary.baseline_effort = Some(baseline.to_owned());
+    }
+
+    if let Some(prev) = previous {
+        let prev_provider = prev.provider.as_str();
+        if !prev_provider.is_empty()
+            && fields.model.is_none()
+            && fields.tier.is_none()
+            && fields.harness.is_none()
+        {
+            projected.summary.effective_provider = prev_provider.to_owned();
+            projected.summary.effective_brand_key = provider_brand_key(prev_provider);
+        }
+        let provider_for_format = if !prev_provider.is_empty() {
+            prev_provider
+        } else {
+            projected.summary.effective_provider.as_str()
+        };
+        if let Some(pm) = &prev.mode
+            && (fields.mode.is_none() || fields.mode == Some(pm.requested))
+        {
+            let has_mode_warn = prev
+                .warnings
+                .iter()
+                .any(|w| w.row() == Some(WarningRow::Mode));
+            let (mode_segs, mode_mark, _) =
+                mode_segments_and_mark(pm, fields, provider_for_format, has_mode_warn);
+            set_form_row(&mut projected.form, FormField::Mode, mode_segs, mode_mark);
+        }
+        if let Some(pf) = &prev.fast
+            && fields.fast.is_none()
+        {
+            let (fast_segs, fast_mark, _) =
+                fast_segments_and_mark(pf, profile, fields, provider_for_format);
+            set_form_row(&mut projected.form, FormField::Fast, fast_segs, fast_mark);
+        }
+        if !resolving_slow {
+            let has_acct_warn = prev
+                .warnings
+                .iter()
+                .any(|w| w.row() == Some(WarningRow::Account));
+            let (acct_segs, acct_mark) =
+                account_segments_and_mark(prev.account.as_ref(), has_acct_warn);
+            set_account_row(&mut projected.form, acct_segs, acct_mark, true);
+        }
+        let (warnings, strip_warn) =
+            build_preview_warnings(&prev.warnings, input.setup.now, input.warning_short, true);
+        warnings_out = warnings;
+        strip_warn_out = strip_warn;
+    }
+
+    for row in &mut projected.form.rows {
+        for seg in &mut row.segments {
+            seg.tone = FormTone::Faint;
+        }
+        row.mark_faint = true;
+    }
+
+    if resolving_slow {
+        set_account_row(
+            &mut projected.form,
+            vec![FormSegment::faint("resolving…")],
+            None,
+            true,
+        );
+    }
+
+    (warnings_out, strip_warn_out)
+}
+
 fn project_form_and_strip(
     input: &ResolveInput<'_>,
     profile: &Profile,
     fields: &ResolvedFields,
     preview_outcome: Option<&PreviewOutcome>,
+    preview_place: Option<WorktreeClass>,
     query_slots: QuerySlots,
 ) -> ProjectedForm {
     let catalog = &input.setup.catalog;
@@ -1835,6 +2825,7 @@ fn project_form_and_strip(
         baseline_where,
         fields.place.as_ref(),
         &fields.extras,
+        preview_place,
     );
 
     let (open_text, open_is_default) = match fields.placement {
@@ -1898,7 +2889,15 @@ fn project_form_and_strip(
         None => vec![FormSegment::muted("none")],
     };
 
-    let also_extras = extras_for_also(&fields.extras, default_place == DefaultPlace::Channel);
+    let account_in_form = matches!(
+        preview_outcome,
+        Some(PreviewOutcome::Resolved { preview, .. }) if preview.account.is_some()
+    );
+    let also_extras = extras_for_also(
+        &fields.extras,
+        default_place == DefaultPlace::Channel,
+        account_in_form,
+    );
     let mut also_tokens: Vec<String> = also_extras.iter().map(|tok| quote_word(tok)).collect();
     if !fields.passthrough.is_empty() {
         also_tokens.push("--".to_owned());
@@ -1913,50 +2912,75 @@ fn project_form_and_strip(
     let mut rows = vec![
         FormRow {
             field: Some(FormField::Model),
+            display: None,
             segments: model_segs,
             mark: model_mark,
+            mark_faint: false,
         },
         FormRow {
             field: Some(FormField::Effort),
+            display: None,
             segments: effort.segments,
             mark: effort.mark,
+            mark_faint: false,
+        },
+        FormRow {
+            field: None,
+            display: Some(DisplayRow::Account),
+            segments: vec![FormSegment::muted("—")],
+            mark: None,
+            mark_faint: false,
         },
         FormRow {
             field: Some(FormField::Where),
+            display: None,
             segments: where_segs,
             mark: where_mark,
+            mark_faint: false,
         },
         FormRow {
             field: Some(FormField::Open),
+            display: None,
             segments: vec![FormSegment::body(open_text)],
             mark: open_mark,
+            mark_faint: false,
         },
         FormRow {
             field: Some(FormField::Mode),
+            display: None,
             segments: mode_segs,
             mark: mode_mark,
+            mark_faint: false,
         },
         FormRow {
             field: Some(FormField::Fast),
+            display: None,
             segments: fast_segs,
             mark: fast_mark,
+            mark_faint: false,
         },
         FormRow {
             field: Some(FormField::Name),
+            display: None,
             segments: name_segs,
             mark: name_mark,
+            mark_faint: false,
         },
         FormRow {
             field: Some(FormField::Prompt),
+            display: None,
             segments: prompt_segs,
             mark: None,
+            mark_faint: false,
         },
     ];
     if !also_tokens.is_empty() {
         rows.push(FormRow {
             field: None,
+            display: Some(DisplayRow::Also),
             segments: vec![FormSegment::body(also_tokens.join(" "))],
             mark: None,
+            mark_faint: false,
         });
     }
 
@@ -1970,7 +2994,7 @@ fn project_form_and_strip(
         switches_provider,
         effort.status,
         &effort.strip_value,
-        where_strip,
+        where_strip.clone(),
         open_text,
         mode_strip,
         supports_fast,
@@ -1985,6 +3009,7 @@ fn project_form_and_strip(
         short_place: launch_short_place,
     };
 
+    let _ = effort.needs_preview;
     let effective_effort = (effort.status != EffortAuthority::None
         && !effort.strip_value.is_empty())
     .then_some(effort.strip_value);
@@ -2016,7 +3041,10 @@ fn project_form_and_strip(
     ProjectedForm {
         form: NewFormView { rows },
         strip,
-        needs_preview: effort.needs_preview,
+        where_strip,
+        open_text,
+        mode_strip,
+        also_flag_count,
         launch_summary,
         summary,
     }
@@ -2029,6 +3057,7 @@ fn project_where(
     baseline_where: &str,
     explicit: Option<&OwnedPlace>,
     extras: &[String],
+    preview_place: Option<WorktreeClass>,
 ) -> (Vec<FormSegment>, Option<String>, String, String, String) {
     let mark_if_differs = || Some(format!("← {baseline_where}"));
 
@@ -2104,9 +3133,42 @@ fn project_where(
                     place,
                     short_place,
                 )
+            } else if preview_place == Some(WorktreeClass::Unmanaged) {
+                let (place, short_place) = worktree_launch_place_labels(name, false);
+                (
+                    vec![
+                        FormSegment::body(name),
+                        FormSegment::muted("  "),
+                        FormSegment::muted("not managed"),
+                    ],
+                    mark_if_differs(),
+                    format!("{name}, not managed"),
+                    place,
+                    short_place,
+                )
             } else if let Some(existing) = setup.tree_for(name) {
                 let same_as_opener =
                     matches!(&opener_place.place, Place::Tree(open) if open == &existing.name);
+                let detail = if same_as_opener {
+                    "current checkout"
+                } else {
+                    "worktree"
+                };
+                let (place, short_place) = worktree_launch_place_labels(name, false);
+                (
+                    vec![
+                        FormSegment::body(name),
+                        FormSegment::muted("  "),
+                        FormSegment::muted(detail),
+                    ],
+                    (!same_as_opener).then(|| format!("← {baseline_where}")),
+                    name.clone(),
+                    place,
+                    short_place,
+                )
+            } else if preview_place == Some(WorktreeClass::Managed) {
+                let same_as_opener =
+                    matches!(&opener_place.place, Place::Tree(open) if open == name);
                 let detail = if same_as_opener {
                     "current checkout"
                 } else {

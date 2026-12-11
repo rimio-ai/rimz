@@ -4110,10 +4110,15 @@ fn ctrl_s_settles_pinned_effort_when_pending_preview_arrives() {
             .any(|row| row.key == key_neon)
     );
 
-    assert!(state.apply_preview_result(
-        req_neon.query,
-        PreviewOutcome::Resolved(Some("xhigh".to_owned()))
-    ));
+    assert!(state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req_neon.key,
+        outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+            "antigravity",
+            Some("neon"),
+            Some("xhigh"),
+        )),
+        resolved_at: std::time::Instant::now(),
+    }));
     assert_eq!(
         state
             .launch_setup()
@@ -4148,7 +4153,15 @@ fn ctrl_s_settles_pinned_effort_when_pending_preview_arrives() {
     })
     .unwrap();
     state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
-    assert!(state.apply_preview_result(req_carbon.query, PreviewOutcome::Resolved(None)));
+    assert!(state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req_carbon.key,
+        outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+            "antigravity",
+            Some("carbon"),
+            None,
+        )),
+        resolved_at: std::time::Instant::now(),
+    }));
     assert_eq!(
         state
             .launch_setup()
@@ -4171,7 +4184,11 @@ fn ctrl_s_settles_pinned_effort_when_pending_preview_arrives() {
     })
     .unwrap();
     state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
-    assert!(state.apply_preview_result(req_opus.query, PreviewOutcome::Failed));
+    assert!(state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req_opus.key,
+        outcome: PreviewOutcome::Failed("preview failed".to_owned()),
+        resolved_at: std::time::Instant::now(),
+    }));
     assert!(
         !state
             .launch_setup()
@@ -4193,10 +4210,15 @@ fn ctrl_s_settles_pinned_effort_when_pending_preview_arrives() {
     .unwrap();
     state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
     state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
-    let _ = state.apply_preview_result(
-        req_sonnet.query,
-        PreviewOutcome::Resolved(Some("medium".to_owned())),
-    );
+    let _ = state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req_sonnet.key,
+        outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+            "claude",
+            Some("sonnet"),
+            Some("medium"),
+        )),
+        resolved_at: std::time::Instant::now(),
+    });
     assert!(
         !state
             .launch_setup()
@@ -4322,7 +4344,11 @@ fn effort_preview_runs_off_draw_path_at_most_one_in_flight_and_latest_wins() {
                 .recv_timeout(Duration::from_secs(5));
         }
         in_flight_w.fetch_sub(1, Ordering::SeqCst);
-        PreviewOutcome::Resolved(Some("medium".to_owned()))
+        PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+            "claude",
+            Some("fable"),
+            Some("medium"),
+        ))
     });
 
     worker.request(first_req);
@@ -4330,12 +4356,22 @@ fn effort_preview_runs_off_draw_path_at_most_one_in_flight_and_latest_wins() {
         .recv_timeout(Duration::from_secs(5))
         .expect("worker enters first preview call");
 
-    for query in [
-        "rimz agents launch brainstormer --model carbon",
-        "rimz agents launch brainstormer --model astra",
-        "rimz agents launch brainstormer --model fable",
+    for (model, query) in [
+        ("carbon", "rimz agents launch brainstormer --model carbon"),
+        ("astra", "rimz agents launch brainstormer --model astra"),
+        ("fable", "rimz agents launch brainstormer --model fable"),
     ] {
         worker.request(super::new_draft::PreviewRequest {
+            key: super::new_draft::PreviewKey {
+                row_id: "profile:brainstormer".to_owned(),
+                argv: vec![
+                    "agents".to_owned(),
+                    "launch".to_owned(),
+                    "brainstormer".to_owned(),
+                    "--model".to_owned(),
+                    model.to_owned(),
+                ],
+            },
             query: query.to_owned(),
         });
     }
@@ -4344,7 +4380,7 @@ fn effort_preview_runs_off_draw_path_at_most_one_in_flight_and_latest_wins() {
     state.set_query("+brain --model fable".to_owned());
     let deadline = Instant::now() + Duration::from_secs(5);
     while worker.is_busy() || state.preview_request_needed().is_some() {
-        worker.poll(&mut state);
+        worker.poll(&mut state, Instant::now());
         if Instant::now() >= deadline {
             panic!("preview worker timed out");
         }
@@ -4375,131 +4411,6 @@ fn effort_preview_runs_off_draw_path_at_most_one_in_flight_and_latest_wins() {
         .find(|&x| buf_ready[(x, ready_row)].symbol() == "m" && x > 66)
         .expect("medium value column");
     assert_eq!(buf_ready[(med_x, ready_row)].fg, body);
-}
-
-#[test]
-fn pinned_effort_preview_survives_newer_query_while_earlier_request_is_in_flight() {
-    const CASE_ENV: &str = "RIMZ_TEST_PALETTE_PIN_SURVIVES_LATEST_WINS_CASE";
-    let test_name = std::any::type_name_of_val(
-        &pinned_effort_preview_survives_newer_query_while_earlier_request_is_in_flight,
-    )
-    .split_once("::")
-    .expect("crate prefix")
-    .1;
-
-    if std::env::var_os(CASE_ENV).is_none() {
-        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
-        return;
-    }
-
-    fixtures::assert_isolated_test_home();
-
-    use std::sync::{Arc, Mutex, mpsc};
-    use std::time::{Duration, Instant};
-
-    use rimz::config::{CombinationFields, CombinationKey};
-
-    let mut s = setup();
-    s.profiles = vec![Profile {
-        name: "hydrogen".to_owned(),
-        kind: "antigravity".to_owned(),
-        brand_kind: Some("antigravity".to_owned()),
-        model: "gemini-4-hydrogen".to_owned(),
-        tier: None,
-        effort: "xhigh".to_owned(),
-        fast: false,
-        description: "Hydrogen".to_owned(),
-    }];
-    s.history = FoldedHistory::default();
-    let mut state = launch_state(s, None);
-
-    let (a_entered_tx, a_entered_rx) = mpsc::channel();
-    let (release_a_tx, release_a_rx) = mpsc::channel();
-    let release_a_rx = Arc::new(Mutex::new(release_a_rx));
-    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
-
-    let seen_w = Arc::clone(&seen);
-    let release_w = Arc::clone(&release_a_rx);
-    let mut worker = super::new_draft::PreviewWorker::with_runner(move |req| {
-        let is_first = {
-            let mut log = seen_w.lock().unwrap();
-            log.push(req.query.clone());
-            log.len() == 1
-        };
-        if is_first {
-            let _ = a_entered_tx.send(());
-            let _ = release_w
-                .lock()
-                .unwrap()
-                .recv_timeout(Duration::from_secs(5));
-        }
-        if req.query.contains("carbon") {
-            PreviewOutcome::Resolved(Some("high".to_owned()))
-        } else {
-            PreviewOutcome::Resolved(Some("medium".to_owned()))
-        }
-    });
-
-    state.set_query("+hydrogen --model neon".to_owned());
-    let req_a = state
-        .preview_request_needed()
-        .expect("query A must need preview");
-    worker.request(req_a);
-    a_entered_rx
-        .recv_timeout(Duration::from_secs(5))
-        .expect("worker enters request A");
-
-    state.set_query("+hydrogen --model carbon".to_owned());
-    let req_b = state
-        .preview_request_needed()
-        .expect("query B must need preview");
-    worker.request(req_b);
-    let key_b = CombinationKey::new(CombinationFields {
-        profile: "hydrogen".to_owned(),
-        model: Some("carbon".to_owned()),
-        ..CombinationFields::default()
-    })
-    .unwrap();
-    state.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL, 10);
-    assert!(
-        state
-            .launch_setup()
-            .unwrap()
-            .history
-            .pins
-            .iter()
-            .any(|row| row.key == key_b),
-        "Ctrl-s must pin query B"
-    );
-
-    state.set_query("+hydrogen --model fable".to_owned());
-    let req_c = state
-        .preview_request_needed()
-        .expect("query C must need preview");
-    worker.request(req_c);
-
-    release_a_tx.send(()).unwrap();
-
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while worker.is_busy() || state.preview_request_needed().is_some() {
-        worker.poll(&mut state);
-        if Instant::now() >= deadline {
-            panic!("preview worker timed out");
-        }
-        std::thread::yield_now();
-    }
-
-    let executed = seen.lock().unwrap().clone();
-    assert_eq!(
-        state
-            .launch_setup()
-            .unwrap()
-            .resolved_efforts
-            .get(&key_b)
-            .map(String::as_str),
-        Some("high"),
-        "pinned query B must settle its resolved effort even after query C superseded pending; executed={executed:?}"
-    );
 }
 
 #[test]
@@ -6684,11 +6595,14 @@ fn effort_pick_writes_flag_until_preview_baseline_is_known() {
 
     let mut failed = picker_test_state(opener.clone(), FoldedHistory::default());
     press_text(&mut failed, "brain --model neon");
-    let query = failed
+    let req = failed
         .preview_request_needed()
-        .expect("switched model requests preview")
-        .query;
-    failed.apply_preview_result(query, PreviewOutcome::Failed);
+        .expect("switched model requests preview");
+    failed.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key,
+        outcome: PreviewOutcome::Failed("cache unreadable".to_owned()),
+        resolved_at: std::time::Instant::now(),
+    });
     assert_eq!(
         failed.preview_request_needed(),
         None,
@@ -6701,11 +6615,18 @@ fn effort_pick_writes_flag_until_preview_baseline_is_known() {
 
     let mut resolved = picker_test_state(opener, FoldedHistory::default());
     press_text(&mut resolved, "brain --model neon");
-    let query = resolved
+    let req = resolved
         .preview_request_needed()
-        .expect("switched model requests preview")
-        .query;
-    resolved.apply_preview_result(query, PreviewOutcome::Resolved(Some("high".to_owned())));
+        .expect("switched model requests preview");
+    resolved.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key,
+        outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+            "antigravity",
+            Some("neon"),
+            Some("high"),
+        )),
+        resolved_at: std::time::Instant::now(),
+    });
     resolved.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     resolved.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     let resolved_buf =
@@ -6728,18 +6649,49 @@ fn switched_model_keeps_effort_default_baseline_under_explicit_effort() {
         .preview_request_needed()
         .expect("switched model requests preview");
     assert_eq!(req.query, "rimz agents launch brainstormer --model neon");
-    cached.apply_preview_result(req.query, PreviewOutcome::Resolved(Some("high".to_owned())));
+    cached.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key,
+        outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+            "antigravity",
+            Some("neon"),
+            Some("high"),
+        )),
+        resolved_at: std::time::Instant::now(),
+    });
 
     cached.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     cached.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     press_text(&mut cached, "low");
     cached.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
     assert_eq!(cached.query, "+brain --model neon --effort low");
-    assert_eq!(
-        cached.preview_request_needed(),
-        None,
-        "explicit --effort must reuse the cached effort-free preview baseline"
+
+    cached.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    cached.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let resolving_buf =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut cached, 100, 30, true));
+    assert!(
+        resolving_buf.contains("high      default"),
+        "effort picker must keep default tag while explicit --effort preview resolves:\n{resolving_buf}"
     );
+    cached.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    cached.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    let req_low = cached
+        .preview_request_needed()
+        .expect("explicit --effort requests preview for full resolution");
+    assert_eq!(
+        req_low.query,
+        "rimz agents launch brainstormer --model neon --effort low"
+    );
+    cached.apply_preview_result(super::new_draft::PreviewResult {
+        key: req_low.key,
+        outcome: PreviewOutcome::resolved_with_baseline(
+            fixtures::minimal_resolution_preview("antigravity", Some("neon"), Some("low")),
+            Some("high".to_owned()),
+        ),
+        resolved_at: std::time::Instant::now(),
+    });
+    assert_eq!(cached.preview_request_needed(), None);
 
     cached.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     cached.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
@@ -6757,15 +6709,19 @@ fn switched_model_keeps_effort_default_baseline_under_explicit_effort() {
     press_text(&mut typed, "brain --model neon --effort low");
     let typed_req = typed
         .preview_request_needed()
-        .expect("explicit --effort on a switched model must request the baseline preview");
+        .expect("explicit --effort on a switched model must request preview");
     assert_eq!(
         typed_req.query,
-        "rimz agents launch brainstormer --model neon"
+        "rimz agents launch brainstormer --model neon --effort low"
     );
-    typed.apply_preview_result(
-        typed_req.query,
-        PreviewOutcome::Resolved(Some("high".to_owned())),
-    );
+    typed.apply_preview_result(super::new_draft::PreviewResult {
+        key: typed_req.key,
+        outcome: PreviewOutcome::resolved_with_baseline(
+            fixtures::minimal_resolution_preview("antigravity", Some("neon"), Some("low")),
+            Some("high".to_owned()),
+        ),
+        resolved_at: std::time::Instant::now(),
+    });
     assert_eq!(typed.preview_request_needed(), None);
 
     typed.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
@@ -6782,11 +6738,6 @@ fn switched_model_keeps_effort_default_baseline_under_explicit_effort() {
 
     let mut own = picker_test_state(opener, FoldedHistory::default());
     press_text(&mut own, "brain --effort low");
-    assert_eq!(
-        own.preview_request_needed(),
-        None,
-        "own-model profile with known profile effort needs no preview"
-    );
     own.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     own.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     let own_buf = fixtures::buffer_text(&fixtures::render_state_buffer(&mut own, 100, 30, true));
@@ -6821,10 +6772,15 @@ fn empty_profile_effort_requests_preview_on_own_model() {
         .expect("empty profile effort must request preview");
     assert_eq!(req.query, "rimz agents launch tier-senior");
 
-    state.apply_preview_result(
-        req.query,
-        PreviewOutcome::Resolved(Some("medium".to_owned())),
-    );
+    state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key,
+        outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+            "claude",
+            Some("opus"),
+            Some("medium"),
+        )),
+        resolved_at: std::time::Instant::now(),
+    });
     let entries = state.entries();
     let draft = state.resolve_new_draft(&entries).expect("ready draft");
     let effort_row = draft
@@ -7144,7 +7100,7 @@ fn launch_result_blocks_keep_tail_and_mark_top_cut_when_overflowing() {
         "60x16 notice must still show the real error:\n{small_failed}"
     );
 
-    let tight_buf = fixtures::render_state_buffer(&mut failed, 80, 18, true);
+    let tight_buf = fixtures::render_state_buffer(&mut failed, 80, 19, true);
     let tight_lines = detail_lines(&tight_buf);
     let tight_hdr = tight_lines
         .iter()
@@ -7165,7 +7121,7 @@ fn launch_result_blocks_keep_tail_and_mark_top_cut_when_overflowing() {
         Some(i32::from(rimz::launcher::UnattendedRefusal::EXIT_CODE)),
         tight_needs_stderr.to_owned(),
     ));
-    let tight_needs_buf = fixtures::render_state_buffer(&mut tight_needs, 80, 18, true);
+    let tight_needs_buf = fixtures::render_state_buffer(&mut tight_needs, 80, 19, true);
     let tight_needs_lines = detail_lines(&tight_needs_buf);
     let tight_needs_hdr = tight_needs_lines
         .iter()
@@ -10298,7 +10254,7 @@ fn channel_flag_shown_in_where_is_omitted_from_also_and_narrow_count_while_kept_
         "#review  channel"
     );
     assert!(
-        draft.form.rows.iter().all(|row| row.field.is_some()),
+        draft.form.rows.iter().all(|row| row.label() != "also"),
         "channel shown on where must not repeat in also: {:?}",
         draft.form.rows
     );
@@ -10321,7 +10277,7 @@ fn channel_flag_shown_in_where_is_omitted_from_also_and_narrow_count_while_kept_
         .form
         .rows
         .iter()
-        .find(|row| row.field.is_none())
+        .find(|row| row.label() == "also")
         .expect("also row for --budget");
     let also_text: String = also_row.segments.iter().map(|s| s.text.as_str()).collect();
     assert_eq!(also_text, "--budget 5");
@@ -10339,7 +10295,7 @@ fn channel_flag_shown_in_where_is_omitted_from_also_and_narrow_count_while_kept_
         .form
         .rows
         .iter()
-        .find(|row| row.field.is_none())
+        .find(|row| row.label() == "also")
         .expect("also row must keep --channel when --cwd occupies where");
     let also_text: String = also_row.segments.iter().map(|s| s.text.as_str()).collect();
     assert_eq!(also_text, "--channel review");
@@ -11078,5 +11034,813 @@ fn picker_choices_across_row_kinds_and_draft_states_parse_ready_and_preview_ok()
         checked_combinations >= 180 && previewed_commands.len() >= 80,
         "expected broad matrix coverage, checked {checked_combinations} combinations ({} unique previews)",
         previewed_commands.len()
+    );
+}
+
+#[test]
+fn preview_worker_debounces_per_trigger_and_dispatches_committed_pick_immediately() {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_w = Arc::clone(&seen);
+    let mut worker = super::new_draft::PreviewWorker::with_runner(move |req| {
+        seen_w.lock().unwrap().push(req.query.clone());
+        PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+            "claude",
+            Some("opus"),
+            Some("high"),
+        ))
+    });
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brain");
+    let t0 = Instant::now();
+
+    let wait_count = |worker: &mut super::new_draft::PreviewWorker,
+                      state: &mut PaletteState,
+                      now: Instant,
+                      expected: usize| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while seen.lock().unwrap().len() < expected || worker.is_busy() {
+            worker.poll(state, now);
+            if Instant::now() >= deadline {
+                panic!("timed out waiting for {expected} preview calls");
+            }
+            std::thread::yield_now();
+        }
+    };
+
+    let req_list = super::new_draft::PreviewRequest {
+        key: super::new_draft::PreviewKey {
+            row_id: "profile:brainstormer".to_owned(),
+            argv: vec![
+                "agents".to_owned(),
+                "launch".to_owned(),
+                "brainstormer".to_owned(),
+            ],
+        },
+        query: "rimz agents launch brainstormer".to_owned(),
+    };
+    worker.schedule(
+        req_list.clone(),
+        super::new_draft::PreviewTrigger::ListSelection,
+        t0,
+    );
+    assert!(!worker.flush_due(t0 + Duration::from_millis(119)));
+    assert!(worker.flush_due(t0 + Duration::from_millis(120)));
+    let t_list_done = t0 + Duration::from_millis(125);
+    wait_count(&mut worker, &mut state, t_list_done, 1);
+    let resolved = state.current_preview().expect("resolved preview stored");
+    assert_eq!(resolved.resolved_at, t_list_done);
+
+    let req_picker = super::new_draft::PreviewRequest {
+        key: super::new_draft::PreviewKey {
+            row_id: "profile:brainstormer".to_owned(),
+            argv: vec![
+                "agents".to_owned(),
+                "launch".to_owned(),
+                "brainstormer".to_owned(),
+                "--model".to_owned(),
+                "neon".to_owned(),
+            ],
+        },
+        query: "rimz agents launch brainstormer --model neon".to_owned(),
+    };
+    worker.schedule(
+        req_picker,
+        super::new_draft::PreviewTrigger::PickerHighlight,
+        t0 + Duration::from_millis(200),
+    );
+    assert!(!worker.flush_due(t0 + Duration::from_millis(399)));
+    assert!(worker.flush_due(t0 + Duration::from_millis(400)));
+    wait_count(&mut worker, &mut state, t0 + Duration::from_millis(405), 2);
+
+    let req_idle = super::new_draft::PreviewRequest {
+        key: super::new_draft::PreviewKey {
+            row_id: "profile:brainstormer".to_owned(),
+            argv: vec![
+                "agents".to_owned(),
+                "launch".to_owned(),
+                "brainstormer".to_owned(),
+                "--effort".to_owned(),
+                "low".to_owned(),
+            ],
+        },
+        query: "rimz agents launch brainstormer --effort low".to_owned(),
+    };
+    worker.schedule(
+        req_idle,
+        super::new_draft::PreviewTrigger::QueryIdle,
+        t0 + Duration::from_millis(500),
+    );
+    assert!(!worker.flush_due(t0 + Duration::from_millis(749)));
+    assert!(worker.flush_due(t0 + Duration::from_millis(750)));
+    wait_count(&mut worker, &mut state, t0 + Duration::from_millis(755), 3);
+
+    let req_pick = super::new_draft::PreviewRequest {
+        key: super::new_draft::PreviewKey {
+            row_id: "profile:brainstormer".to_owned(),
+            argv: vec![
+                "agents".to_owned(),
+                "launch".to_owned(),
+                "brainstormer".to_owned(),
+                "--effort".to_owned(),
+                "medium".to_owned(),
+            ],
+        },
+        query: "rimz agents launch brainstormer --effort medium".to_owned(),
+    };
+    worker.schedule(
+        req_pick,
+        super::new_draft::PreviewTrigger::Immediate,
+        t0 + Duration::from_millis(800),
+    );
+    wait_count(&mut worker, &mut state, t0 + Duration::from_millis(801), 4);
+
+    let t_recheck = t0 + Duration::from_secs(40);
+    worker.request_immediate(req_list);
+    wait_count(&mut worker, &mut state, t_recheck, 5);
+    assert_eq!(
+        state
+            .current_preview()
+            .expect("rechecked preview")
+            .resolved_at,
+        t_recheck
+    );
+}
+
+#[test]
+fn preview_worker_discards_stale_results_and_cancels_when_query_pending_or_error() {
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::{Duration, Instant};
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let release_w = Arc::clone(&release_rx);
+    let mut worker = super::new_draft::PreviewWorker::with_runner(move |req| {
+        if req.query.contains("neon") {
+            let _ = entered_tx.send(());
+            let _ = release_w
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5));
+        }
+        PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+            "antigravity",
+            Some("neon"),
+            Some("medium"),
+        ))
+    });
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brain --model neon");
+    let t0 = Instant::now();
+    let req_a = state.preview_request_needed().expect("req for neon");
+    state.sync_preview_key(Some(req_a.key.clone()), t0);
+    worker.schedule(
+        req_a.clone(),
+        super::new_draft::PreviewTrigger::Immediate,
+        t0,
+    );
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("worker entered req_a");
+
+    state.set_query("+brain --model carbon".to_owned());
+    let req_b = state.preview_request_needed().expect("req for carbon");
+    state.sync_preview_key(Some(req_b.key.clone()), t0 + Duration::from_millis(10));
+    release_tx.send(()).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while worker.is_busy() {
+        assert!(
+            !worker.poll(&mut state, t0 + Duration::from_millis(20)),
+            "stale result for req_a must be discarded"
+        );
+        if Instant::now() >= deadline {
+            panic!("worker did not finish req_a");
+        }
+        std::thread::yield_now();
+    }
+    assert!(
+        state.current_preview().is_none(),
+        "stale result must not populate current_preview"
+    );
+
+    state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req_b.key.clone(),
+        outcome: PreviewOutcome::resolved(fixtures::minimal_resolution_preview(
+            "antigravity",
+            Some("carbon"),
+            Some("high"),
+        )),
+        resolved_at: t0 + Duration::from_millis(30),
+    });
+    assert!(state.current_preview().is_some());
+
+    state.set_query("+brain --model neon".to_owned());
+    state.sync_preview_key(Some(req_a.key.clone()), t0 + Duration::from_millis(40));
+    state.set_query("+brain --model carbon".to_owned());
+    state.sync_preview_key(Some(req_b.key.clone()), t0 + Duration::from_millis(50));
+    assert!(
+        state.current_preview().is_none(),
+        "returning to a prior key must not reuse stale cached result"
+    );
+
+    state.set_query("+brain --model".to_owned());
+    assert_eq!(state.preview_request_needed(), None);
+    state.sync_preview_key(None, t0 + Duration::from_millis(60));
+    worker.cancel_pending();
+
+    state.set_query("+brain --modle neon".to_owned());
+    assert_eq!(state.preview_request_needed(), None);
+}
+
+#[test]
+fn preview_resolving_shows_faint_previous_values_and_resolving_after_150ms() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use rimz::agents::definition::PermissionMode;
+    use rimz::harness::plan::{CachedAccountStatus, LaunchFinalizeWarning};
+    use rimz::harness::spec::TuningSource;
+    use rimz::ids::LoginKey;
+
+    use crate::cli::agents_cmd::draft::{
+        AccountLayer, PreviewAccount, PreviewFast, PreviewFastState, PreviewMode, PreviewWarning,
+    };
+
+    let mut state = picker_test_state(None, FoldedHistory::default())
+        .with_warning_short_formatter(Arc::new(fixtures::fixture_warning_short));
+    press_text(&mut state, "brain --model neon");
+    let t0 = Instant::now();
+    let req1 = state.preview_request_needed().expect("req1");
+    state.sync_preview_key(Some(req1.key.clone()), t0);
+    let mut prev = fixtures::minimal_resolution_preview("antigravity", Some("neon"), Some("high"));
+    prev.effort_source = Some(TuningSource::Profile("brainstormer".to_owned()));
+    prev.account = Some(PreviewAccount {
+        login: "antigravity@psycho".parse::<LoginKey>().unwrap(),
+        layer: AccountLayer::Machine,
+        status: CachedAccountStatus::Ready,
+        checked_at: None,
+    });
+    prev.mode = Some(PreviewMode {
+        requested: PermissionMode::AutoApprove,
+        effective: PermissionMode::Auto,
+        source: Some(TuningSource::Profile("brainstormer".to_owned())),
+    });
+    prev.fast = Some(PreviewFast {
+        state: PreviewFastState::Unsupported,
+        source: None,
+    });
+    prev.warnings.push(PreviewWarning::Finalize(
+        LaunchFinalizeWarning::PermissionModeRemapped {
+            profile: "brainstormer".to_owned(),
+            agent: "antigravity",
+            requested: PermissionMode::AutoApprove,
+            effective: PermissionMode::Auto,
+        },
+    ));
+    state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req1.key,
+        outcome: PreviewOutcome::resolved(prev),
+        resolved_at: t0,
+    });
+
+    press_text(&mut state, " --effort xhigh");
+    let req2 = state.preview_request_needed().expect("req2");
+    let t1 = t0 + Duration::from_millis(10);
+    state.sync_preview_key(Some(req2.key), t1);
+
+    assert!(!state.tick_preview_resolving(t1 + Duration::from_millis(149)));
+    let entries = state.entries();
+    let draft_early = state.resolve_new_draft(&entries).expect("resolving draft");
+    assert_eq!(
+        draft_early.preview_state,
+        super::new_draft::PreviewViewState::Resolving
+    );
+    let acct_early = draft_early
+        .form
+        .rows
+        .iter()
+        .find(|r| r.label() == "account")
+        .expect("account row");
+    assert!(
+        acct_early
+            .segments
+            .iter()
+            .all(|s| s.tone == super::new_draft::FormTone::Faint)
+    );
+    assert_eq!(acct_early.segments[0].text, "antigravity@psycho");
+    assert!(draft_early.warnings.faint);
+    assert_eq!(draft_early.warnings.lines.len(), 1);
+
+    assert!(state.tick_preview_resolving(t1 + Duration::from_millis(150)));
+    let draft_slow = state.resolve_new_draft(&entries).expect("slow draft");
+    let acct_slow = draft_slow
+        .form
+        .rows
+        .iter()
+        .find(|r| r.label() == "account")
+        .expect("account row");
+    assert_eq!(acct_slow.segments[0].text, "resolving…");
+    assert_eq!(
+        acct_slow.segments[0].tone,
+        super::new_draft::FormTone::Faint
+    );
+    assert_eq!(acct_slow.mark, None);
+}
+
+#[test]
+fn preview_form_renders_account_row_sources_warnings_and_skips_account_on_tab() {
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use rimz::agents::definition::{PermissionMode, SkippedPresetField};
+    use rimz::agents::{TierSkip, TierSkipReason, TierStamp};
+    use rimz::config::tiers::ModelTier;
+    use rimz::harness::plan::{CachedAccountStatus, LaunchFinalizeWarning};
+    use rimz::harness::spec::TuningSource;
+    use rimz::ids::LoginKey;
+
+    use crate::cli::agents_cmd::draft::{
+        AccountLayer, PreviewAccount, PreviewFast, PreviewFastState, PreviewMode, PreviewWarning,
+    };
+
+    let mut state = picker_test_state(None, FoldedHistory::default())
+        .with_warning_short_formatter(Arc::new(fixtures::fixture_warning_short));
+    press_text(&mut state, "brain --tier junior");
+    let req = state.preview_request_needed().expect("req");
+    let mut preview = fixtures::minimal_resolution_preview("codex", Some("sol"), Some("high"));
+    preview.tier = Some(TierStamp {
+        tier: ModelTier::Junior,
+        model: "sol".to_owned(),
+        used_tier: None,
+        skipped: vec![TierSkip {
+            model: "sonnet".to_owned(),
+            reason: TierSkipReason::LoggedOut,
+        }],
+        unbuildable: Vec::new(),
+    });
+    preview.effort_source = Some(TuningSource::Profile("brainstormer".to_owned()));
+    preview.account = Some(PreviewAccount {
+        login: "codex@rimio".parse::<LoginKey>().unwrap(),
+        layer: AccountLayer::Machine,
+        status: CachedAccountStatus::Unavailable(TierSkipReason::LoggedOut),
+        checked_at: None,
+    });
+    preview.mode = Some(PreviewMode {
+        requested: PermissionMode::AutoApprove,
+        effective: PermissionMode::Auto,
+        source: Some(TuningSource::Profile("brainstormer".to_owned())),
+    });
+    preview.fast = Some(PreviewFast {
+        state: PreviewFastState::Off,
+        source: Some(TuningSource::Profile("brainstormer".to_owned())),
+    });
+    preview.warnings = vec![
+        PreviewWarning::Finalize(LaunchFinalizeWarning::PermissionModeRemapped {
+            profile: "brainstormer".to_owned(),
+            agent: "codex",
+            requested: PermissionMode::AutoApprove,
+            effective: PermissionMode::Auto,
+        }),
+        PreviewWarning::Finalize(LaunchFinalizeWarning::SkippedField {
+            profile: "brainstormer".to_owned(),
+            agent: "codex",
+            field: SkippedPresetField::CodeMode,
+        }),
+        PreviewWarning::AccountUnavailable {
+            login: "codex@rimio".parse::<LoginKey>().unwrap(),
+            reason: TierSkipReason::LoggedOut,
+            checked_at: None,
+        },
+        PreviewWarning::Finalize(LaunchFinalizeWarning::TierMoved {
+            profile: "brainstormer".to_owned(),
+            stamp: preview.tier.clone().unwrap(),
+        }),
+        PreviewWarning::Finalize(LaunchFinalizeWarning::SkippedField {
+            profile: "brainstormer".to_owned(),
+            agent: "codex",
+            field: SkippedPresetField::AutoCompact("100k".to_owned()),
+        }),
+    ];
+    state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key,
+        outcome: PreviewOutcome::resolved(preview),
+        resolved_at: Instant::now(),
+    });
+
+    let entries = state.entries();
+    let draft = state.resolve_new_draft(&entries).expect("draft");
+    assert_eq!(
+        draft.summary.title_provider(),
+        Some(("codex", Some("codex")))
+    );
+    let labels: Vec<&str> = draft.form.rows.iter().map(|r| r.label()).collect();
+    assert_eq!(&labels[..4], &["model", "effort", "account", "where"]);
+
+    let model_row = &draft.form.rows[0];
+    assert_eq!(model_row.mark.as_deref(), Some("tier junior"));
+    let acct_row = &draft.form.rows[2];
+    let acct_text: String = acct_row.segments.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(acct_text, "codex@rimio ⚠");
+    assert_eq!(acct_row.mark.as_deref(), Some("machine"));
+
+    let mode_row = draft
+        .form
+        .rows
+        .iter()
+        .find(|r| r.label() == "mode")
+        .expect("mode row");
+    let mode_text: String = mode_row.segments.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(mode_text, "auto ⚠");
+    assert_eq!(mode_row.mark.as_deref(), Some("← auto-approve"));
+
+    let fast_row = draft
+        .form
+        .rows
+        .iter()
+        .find(|r| r.label() == "fast")
+        .expect("fast row");
+    assert_eq!(fast_row.segments[0].text, "off");
+    assert_eq!(fast_row.mark.as_deref(), Some("profile"));
+
+    assert_eq!(
+        draft.warnings.lines,
+        vec![
+            "tier junior skipped sonnet: logged out".to_owned(),
+            "codex@rimio is logged out".to_owned(),
+            "auto-approve is not on codex; runs in auto mode".to_owned(),
+        ]
+    );
+    assert_eq!(draft.warnings.overflow_count, 2);
+
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(state.field.as_ref().map(|f| f.kind), Some(FormField::Model));
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.field.as_ref().map(|f| f.kind),
+        Some(FormField::Effort)
+    );
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(state.field.as_ref().map(|f| f.kind), Some(FormField::Where));
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    assert_eq!(
+        state.field.as_ref().map(|f| f.kind),
+        Some(FormField::Effort)
+    );
+
+    for (layer, expected_mark) in [
+        (AccountLayer::RoomPin, "room pin"),
+        (AccountLayer::Project, "project"),
+        (AccountLayer::Machine, "machine"),
+        (AccountLayer::Flag, "--account"),
+        (AccountLayer::ProviderDefault, "default"),
+    ] {
+        let mut s2 = picker_test_state(None, FoldedHistory::default());
+        press_text(&mut s2, "brain");
+        let r2 = s2.preview_request_needed().expect("r2");
+        let mut p2 = fixtures::minimal_resolution_preview("claude", Some("opus"), Some("high"));
+        p2.account = Some(PreviewAccount {
+            login: "claude@work".parse::<LoginKey>().unwrap(),
+            layer,
+            status: CachedAccountStatus::Ready,
+            checked_at: None,
+        });
+        s2.apply_preview_result(super::new_draft::PreviewResult {
+            key: r2.key,
+            outcome: PreviewOutcome::resolved(p2),
+            resolved_at: Instant::now(),
+        });
+        let e2 = s2.entries();
+        let d2 = s2.resolve_new_draft(&e2).expect("d2");
+        let a2 = d2
+            .form
+            .rows
+            .iter()
+            .find(|r| r.label() == "account")
+            .expect("account");
+        assert_eq!(a2.mark.as_deref(), Some(expected_mark));
+    }
+}
+
+#[test]
+fn preview_effort_may_refuse_follows_resolved_effort_from_profile_and_flag() {
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use rimz::harness::spec::TuningSource;
+
+    use crate::cli::agents_cmd::draft::PreviewWarning;
+
+    let mut state = picker_test_state(None, FoldedHistory::default())
+        .with_warning_short_formatter(Arc::new(fixtures::fixture_warning_short));
+    press_text(&mut state, "brain --model carbon");
+    let req = state.preview_request_needed().expect("req");
+    let mut preview =
+        fixtures::minimal_resolution_preview("antigravity", Some("carbon"), Some("xhigh"));
+    preview.effort_source = Some(TuningSource::Profile("brainstormer".to_owned()));
+    preview.warnings.push(PreviewWarning::ModelMayRefuseEffort {
+        model: "carbon".to_owned(),
+        effort: "xhigh".to_owned(),
+    });
+    state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key,
+        outcome: PreviewOutcome::resolved(preview),
+        resolved_at: Instant::now(),
+    });
+
+    let entries = state.entries();
+    let draft = state.resolve_new_draft(&entries).expect("draft");
+    let effort_row = draft
+        .form
+        .rows
+        .iter()
+        .find(|r| r.label() == "effort")
+        .expect("effort row");
+    let effort_text: String = effort_row
+        .segments
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(effort_text, "xhigh ⚠");
+    assert_eq!(effort_row.mark.as_deref(), Some("profile"));
+    assert_eq!(
+        draft.warnings.lines,
+        vec!["carbon may refuse effort xhigh".to_owned()]
+    );
+}
+
+#[test]
+fn preview_where_unmanaged_worktree_shows_not_managed_and_drops_mark_at_100x30() {
+    use std::time::Instant;
+
+    use rimz::worktree::WorktreeClass;
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brain -w old-spike");
+    let req = state.preview_request_needed().expect("req");
+    let mut preview = fixtures::minimal_resolution_preview("claude", Some("opus"), Some("high"));
+    preview.place = Some(WorktreeClass::Unmanaged);
+    state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key,
+        outcome: PreviewOutcome::resolved(preview),
+        resolved_at: Instant::now(),
+    });
+
+    let entries = state.entries();
+    let draft = state.resolve_new_draft(&entries).expect("draft");
+    assert_eq!(
+        form_field_text(&state, FormField::Where),
+        "old-spike  not managed"
+    );
+    assert!(
+        draft.strip.contains("old-spike, not managed"),
+        "strip must show not managed: {}",
+        draft.strip
+    );
+
+    let buf_100 = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    let where_line = buf_100
+        .lines()
+        .find(|line| line.contains("where") && line.contains("old-spike"))
+        .expect("where row in 100x30");
+    assert!(
+        where_line.contains("old-spike  not managed") && !where_line.contains("← main"),
+        "100x30 where row must drop ← main mark first: {where_line:?}"
+    );
+}
+
+#[test]
+fn preview_refused_blocks_enter_while_preview_error_allows_launch() {
+    use std::time::Instant;
+
+    let mut refused = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut refused, "brain --harness opencode");
+    let req = refused.preview_request_needed().expect("req");
+    refused.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key,
+        outcome: PreviewOutcome::Refused("--harness opencode needs --model or --tier".to_owned()),
+        resolved_at: Instant::now(),
+    });
+    assert!(refused.selected_action().is_none());
+    let notice = refused.active_notice().expect("refusal notice");
+    assert_eq!(notice.tone, NoticeTone::Alarm);
+    assert_eq!(notice.text, "--harness opencode needs --model or --tier");
+    let rendered =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut refused, 60, 16, true));
+    assert!(
+        rendered.contains("fix the flag"),
+        "refused footer must say fix the flag:\n{rendered}"
+    );
+
+    let mut errored = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut errored, "brain");
+    let req_e = errored.preview_request_needed().expect("req_e");
+    errored.apply_preview_result(super::new_draft::PreviewResult {
+        key: req_e.key,
+        outcome: PreviewOutcome::Failed("accounts cache unreadable".to_owned()),
+        resolved_at: Instant::now(),
+    });
+    assert!(
+        errored.selected_action().is_some(),
+        "preview error must still allow Enter to launch"
+    );
+    let err_notice = errored.active_notice().expect("error notice");
+    assert_eq!(err_notice.tone, NoticeTone::Warn);
+    assert_eq!(
+        err_notice.text,
+        "preview failed: accounts cache unreadable; ⏎ still launches"
+    );
+    let entries = errored.entries();
+    let draft = errored.resolve_new_draft(&entries).expect("draft");
+    let acct = draft
+        .form
+        .rows
+        .iter()
+        .find(|r| r.label() == "account")
+        .expect("account");
+    assert_eq!(acct.segments[0].text, "could not resolve");
+}
+
+#[test]
+fn preview_draft_not_ready_draws_faint_without_sources_and_hides_warnings() {
+    let mut pending = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut pending, "brain --model");
+    let entries = pending.entries();
+    let draft = pending.resolve_new_draft(&entries).expect("pending draft");
+    assert_eq!(
+        draft.preview_state,
+        super::new_draft::PreviewViewState::DraftNotReady
+    );
+    assert!(draft.warnings.is_empty());
+    assert!(draft.action.is_none());
+    for row in &draft.form.rows {
+        assert_eq!(
+            row.mark,
+            None,
+            "draft-not-ready row {} must have no source mark",
+            row.label()
+        );
+        assert!(
+            row.segments
+                .iter()
+                .all(|seg| seg.tone == super::new_draft::FormTone::Faint),
+            "draft-not-ready row {} must draw faint: {:?}",
+            row.label(),
+            row.segments
+        );
+    }
+    let acct = draft
+        .form
+        .rows
+        .iter()
+        .find(|r| r.label() == "account")
+        .expect("account row");
+    assert_eq!(acct.segments[0].text, "—");
+}
+
+#[test]
+fn preview_narrow_strip_shows_first_warning_plus_count_and_yields_to_notice() {
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use jiff::SignedDuration;
+    use rimz::agents::TierSkipReason;
+    use rimz::agents::definition::PermissionMode;
+    use rimz::harness::plan::{CachedAccountStatus, LaunchFinalizeWarning};
+    use rimz::ids::LoginKey;
+
+    use crate::cli::agents_cmd::draft::{AccountLayer, PreviewAccount, PreviewWarning};
+
+    let mut state = picker_test_state(None, FoldedHistory::default())
+        .with_warning_short_formatter(Arc::new(fixtures::fixture_warning_short));
+    press_text(&mut state, "brain --model neon --account default");
+    let req = state.preview_request_needed().expect("req");
+    let mut preview =
+        fixtures::minimal_resolution_preview("antigravity", Some("neon"), Some("high"));
+    let checked_3m = fixtures::fixture_now()
+        .checked_sub(SignedDuration::from_mins(3))
+        .unwrap();
+    preview.account = Some(PreviewAccount {
+        login: "antigravity@default".parse::<LoginKey>().unwrap(),
+        layer: AccountLayer::Flag,
+        status: CachedAccountStatus::Unavailable(TierSkipReason::LoggedOut),
+        checked_at: Some(checked_3m),
+    });
+    preview.warnings = vec![
+        PreviewWarning::Finalize(LaunchFinalizeWarning::PermissionModeRemapped {
+            profile: "brainstormer".to_owned(),
+            agent: "antigravity",
+            requested: PermissionMode::AutoApprove,
+            effective: PermissionMode::Auto,
+        }),
+        PreviewWarning::AccountUnavailable {
+            login: "antigravity@default".parse::<LoginKey>().unwrap(),
+            reason: TierSkipReason::LoggedOut,
+            checked_at: Some(checked_3m),
+        },
+    ];
+    state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key,
+        outcome: PreviewOutcome::resolved(preview),
+        resolved_at: Instant::now(),
+    });
+
+    let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    let strip_line = rendered.lines().nth(14).expect("row 14 strip");
+    assert!(
+        strip_line.contains("⚠ antigravity@default is logged out (checked 3m ago)  +1"),
+        "60-col strip must show first warning + count:\n{rendered}"
+    );
+
+    state.set_repeat_none_notice();
+    let with_notice =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    let notice_line = with_notice.lines().nth(14).expect("row 14 notice");
+    assert!(
+        notice_line.contains("no palette launch to repeat"),
+        "notice must win over 60-col warning strip:\n{with_notice}"
+    );
+}
+
+#[test]
+fn preview_worker_resolves_effort_baseline_under_explicit_effort() {
+    const CASE_ENV: &str = "RIMZ_PALETTE_WORKER_EFFORT_BASELINE";
+    let test_name =
+        "cli::palette::tests::preview_worker_resolves_effort_baseline_under_explicit_effort";
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use rimz::config::MachineConfig;
+    use rimz::ids::WorkspaceId;
+    use rimz::{RuntimePaths, StatePaths};
+
+    let rimz_home = PathBuf::from(std::env::var_os("RIMZ_HOME").expect("isolated RIMZ_HOME"));
+    let agents_dir = rimz_home.join("agents");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    std::fs::write(
+        agents_dir.join("brainstormer.md"),
+        "---\ndescription: Brainstormer.\nharness: claude\nmodel: opus\neffort: high\n---\nBody.\n",
+    )
+    .unwrap();
+    let machine = Arc::new(MachineConfig::load().expect("machine config"));
+    let dir = tempfile::tempdir().unwrap();
+    let ws = WorkspaceId::from_project_root(dir.path());
+    let runtime_paths = RuntimePaths::under(ws.clone(), dir.path()).unwrap();
+    let state_paths = StatePaths::under(ws, dir.path()).unwrap();
+
+    let mut worker = super::new_draft::PreviewWorker::new();
+    worker.set_env(Arc::new(super::new_draft::PreviewEnv {
+        machine,
+        project_root: dir.path().to_path_buf(),
+        repo_root: Some(dir.path().to_path_buf()),
+        runtime_paths,
+        state_paths,
+    }));
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brain --model astra --effort low");
+    let req = state.preview_request_needed().expect("req");
+    let t0 = Instant::now();
+    state.sync_preview_key(Some(req.key.clone()), t0);
+    worker.request_immediate(req);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while worker.is_busy() || state.current_preview().is_none() {
+        worker.poll(&mut state, t0 + Duration::from_millis(5));
+        if Instant::now() >= deadline {
+            panic!("preview worker timed out");
+        }
+        std::thread::yield_now();
+    }
+
+    let result = state.current_preview().expect("resolved preview");
+    match &result.outcome {
+        PreviewOutcome::Resolved {
+            preview,
+            effort_baseline,
+        } => {
+            assert_eq!(preview.effort.as_deref(), Some("low"));
+            assert_eq!(effort_baseline.as_deref(), Some("high"));
+        }
+        other => panic!("expected resolved preview, got {other:?}"),
+    }
+
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let buf = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        buf.contains("high      default"),
+        "effort picker must show model default baseline from worker job:\n{buf}"
     );
 }

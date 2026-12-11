@@ -579,6 +579,7 @@ fn run_terminal(
     // on profiles, overlapping the first snapshot read with the launch worker.
     let mut driver = LoopDriver::new(mode == Mode::New && !repeat, next_refresh);
     loop {
+        let now = Instant::now();
         driver.poll_launch(&mut running_launch, &last_launch, &mut state);
         if state.closed {
             return Ok(());
@@ -592,13 +593,11 @@ fn run_terminal(
                 &mut state,
             ));
         }
-        driver.mark_dirty(launch_loader.poll(
-            Instant::now(),
-            &mut state,
-            Some(&mut preview_worker),
-        ));
-        driver.mark_dirty(preview_worker.poll(&mut state));
-        if !driver.defer_first_refresh && Instant::now() >= driver.next_refresh {
+        driver.mark_dirty(launch_loader.poll(now, &mut state, Some(&mut preview_worker)));
+        driver.mark_dirty(state.tick_preview_resolving(now));
+        preview_worker.flush_due(now);
+        driver.mark_dirty(preview_worker.poll(&mut state, now));
+        if !driver.defer_first_refresh && now >= driver.next_refresh {
             let (changed, snapshot) = refresh(&mut state, &mut reader, ctx);
             driver.mark_dirty(changed);
             if let Some(snapshot) = snapshot {
@@ -606,7 +605,7 @@ fn run_terminal(
             }
             driver.next_refresh = Instant::now() + REFRESH_INTERVAL;
         }
-        let (_, preview_needed) = driver.draw_if_dirty(&mut terminal, &mut state, &theme)?;
+        let (drew, preview_needed) = driver.draw_if_dirty(&mut terminal, &mut state, &theme)?;
         if driver.defer_first_refresh {
             driver.defer_first_refresh = false;
             let (changed, snapshot) = refresh(&mut state, &mut reader, ctx);
@@ -624,16 +623,30 @@ fn run_terminal(
                 continue;
             }
         }
-        if !state.is_launching()
-            && let Some(req) = preview_needed
-        {
-            preview_worker.request(req);
+        if drew {
+            let sync_now = Instant::now();
+            let drawn_key = state.last_drawn_preview_key().cloned();
+            state.sync_preview_key(drawn_key.clone(), sync_now);
+            if state.is_launching() || drawn_key.is_none() {
+                preview_worker.cancel_pending();
+            } else if let Some(req) = preview_needed {
+                preview_worker.schedule(req, state.preview_trigger(), sync_now);
+            }
         }
-        let timeout = loop_poll_timeout(
+        let poll_now = Instant::now();
+        let mut timeout = loop_poll_timeout(
             &launch_loader,
             running_launch.is_some(),
             preview_worker.is_busy(),
         );
+        if !state.is_launching() {
+            if let Some(wait) = preview_worker.next_deadline(poll_now) {
+                timeout = timeout.min(wait);
+            }
+            if let Some(wait) = state.preview_resolving_deadline(poll_now) {
+                timeout = timeout.min(wait);
+            }
+        }
         let event = if event::poll(timeout)? {
             Some(event::read()?)
         } else {
@@ -740,9 +753,14 @@ fn load_launch(
                 state_paths,
                 Timestamp::now(),
             );
+            let repo_root = setup
+                .trees
+                .is_some()
+                .then(|| workspace.project_root.clone());
             let preview_env = Arc::new(PreviewEnv {
                 machine,
                 project_root: workspace.project_root.clone(),
+                repo_root,
                 runtime_paths: runtime_paths.clone(),
                 state_paths: state_paths.clone(),
             });

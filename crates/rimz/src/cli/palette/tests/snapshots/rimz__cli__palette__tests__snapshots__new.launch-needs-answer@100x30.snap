@@ -9,6 +9,7 @@ expression: buffer_text(&buffer)
 ▶  brainstormer    claude · opus · high                   │ ───────────────────────────────────────
                                                           │   model   opus
                                                           │   effort  high
+                                                          │   account —
                                                           │   where   old-spike  new         ← main
                                                           │   open    new tab
                                                           │   mode    profile default
@@ -22,7 +23,6 @@ expression: buffer_text(&buffer)
                                                           │ confirm entering it
                                                           │ Enter runs it in this terminal so you
                                                           │ can answer.
-                                                          │
                                                           │
                                                           │
                                                           │

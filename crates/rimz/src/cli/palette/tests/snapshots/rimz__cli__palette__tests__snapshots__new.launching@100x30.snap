@@ -14,6 +14,7 @@ expression: buffer_text(&buffer)
                                                           │ ───────────────────────────────────────
                                                           │   model   neon  → antigravity    ← opus
                                                           │   effort  high
+                                                          │   account —
                                                           │   where   palette-m  new, from trunk
                                                           │   open    new tab
                                                           │   mode    profile default
@@ -23,7 +24,6 @@ expression: buffer_text(&buffer)
                                                           │ ───────────────────────────────────────
                                                           │ 9 launches · 6 palette, 3 shell
                                                           │ last 2h ago
-                                                          │
                                                           │
                                                           │
                                                           │

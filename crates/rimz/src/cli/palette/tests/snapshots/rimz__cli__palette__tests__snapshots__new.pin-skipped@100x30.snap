@@ -14,17 +14,17 @@ expression: buffer_text(&buffer)
    brainstormer    claude · opus · high                   │ ───────────────────────────────────────
    carbon          antigravity · carbon · medium          │   model   fable
    claude          claude                                 │   effort  high
-   coder           claude · fable · high                  │   where   main  current checkout
-   coder-slim      antigravity · neon · xhigh             │   open    new tab
-   codex           codex                                  │   mode    profile default
-   conductor       antigravity · neon · high              │   fast    profile default
-   debugger        claude · opus · high                   │   name    generated
-   deepseek-flash  opencode · deepseek-v4.1-flash         │   prompt  none
-   documenter      claude · opus · high                   │ ───────────────────────────────────────
-   fable           claude · fable · medium                │ ★ pinned · ~/.rimz/config.toml
-   haiku           claude · haiku · xhigh                 │ 31 launches · 24 palette, 7 shell
-   hydrogen        antigravity · hydrogen · xhigh         │ last 1h ago
-   luna            codex · luna · xhigh                   │
+   coder           claude · fable · high                  │   account —
+   coder-slim      antigravity · neon · xhigh             │   where   main  current checkout
+   codex           codex                                  │   open    new tab
+   conductor       antigravity · neon · high              │   mode    profile default
+   debugger        claude · opus · high                   │   fast    profile default
+   deepseek-flash  opencode · deepseek-v4.1-flash         │   name    generated
+   documenter      claude · opus · high                   │   prompt  none
+   fable           claude · fable · medium                │ ───────────────────────────────────────
+   haiku           claude · haiku · xhigh                 │ ★ pinned · ~/.rimz/config.toml
+   hydrogen        antigravity · hydrogen · xhigh         │ 31 launches · 24 palette, 7 shell
+   luna            codex · luna · xhigh                   │ last 1h ago
    neon            antigravity · neon · high              │
    opencode        opencode                               │
    opus            claude · opus[1m] · medium             │

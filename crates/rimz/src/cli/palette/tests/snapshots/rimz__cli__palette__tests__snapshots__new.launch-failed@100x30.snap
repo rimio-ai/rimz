@@ -9,7 +9,8 @@ expression: buffer_text(&buffer)
 ▶  brainstormer · neon · high      antigravity   ×9   2h  │ ───────────────────────────────────────
    brainstormer · opus · high           claude   ×6   1d  │   model   neon  → antigravity    ← opus
  PROFILES                                              1  │   effort  high
-   brainstormer    claude · opus · high                   │   where   stage-file  worktree   ← main
+   brainstormer    claude · opus · high                   │   account —
+                                                          │   where   stage-file  worktree   ← main
                                                           │   open    new tab
                                                           │   mode    profile default
                                                           │   fast    not on antigravity
@@ -27,7 +28,6 @@ expression: buffer_text(&buffer)
                                                           │ has uncommitted changes
                                                           │ 2 modified files in
                                                           │ /workspace/rimz-worktrees/stage-file
-                                                          │
                                                           │
                                                           │
  ✗ launch failed: worktree `stage-file` has work in progress; launch fresh with `rimz agents brains…

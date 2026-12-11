@@ -14,6 +14,7 @@ expression: buffer_text(&buffer)
                                                           │ ───────────────────────────────────────
                                                           │ › model   neom                   ← opus
                                                           │   effort  provider default
+                                                          │   account —
                                                           │   where   main  current checkout
                                                           │   open    new tab
                                                           │   mode    profile default
@@ -23,7 +24,6 @@ expression: buffer_text(&buffer)
                                                           │ ───────────────────────────────────────
                                                           │ neom · not a model RimZ knows
                                                           │ runs on claude, the profile's provider
-                                                          │
                                                           │
                                                           │
                                                           │

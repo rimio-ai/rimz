@@ -14,6 +14,7 @@ expression: buffer_text(&buffer)
                                                           │ ───────────────────────────────────────
                                                           │   model   opus
                                                           │   effort  high
+                                                          │   account —
                                                           │   where   main  current checkout
                                                           │   open    new tab
                                                           │   mode    profile default
@@ -21,7 +22,6 @@ expression: buffer_text(&buffer)
                                                           │   name    generated
                                                           │   prompt  none
                                                           │   also    --budget 5 --existing
-                                                          │
                                                           │
                                                           │
                                                           │

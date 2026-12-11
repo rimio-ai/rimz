@@ -14,7 +14,8 @@ expression: buffer_text(&buffer)
                                                           │ ───────────────────────────────────────
                                                           │   model   opus
                                                           │   effort  high
-                                                          │   where   engine-dedup  worktree ← main
+                                                          │   account —
+                                                          │   where   engine-dedup  worktree
                                                           │   open    new tab
                                                           │   mode    profile default
                                                           │   fast    profile default
@@ -22,7 +23,6 @@ expression: buffer_text(&buffer)
                                                           │ › prompt  make the palette footer show
                                                           │           the exact launch command,
                                                           │           then check it against the CLI
-                                                          │
                                                           │
                                                           │
                                                           │
