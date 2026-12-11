@@ -1312,41 +1312,48 @@ mod preview {
         let missing_cases = [
             (
                 "lead --system-prompt-file prompts/missing.md",
-                format!(
-                    "reading --system-prompt-file `{}`",
-                    fixture.project.join("prompts/missing.md").display()
-                ),
+                "--system-prompt-file",
+                fixture.project.join("prompts/missing.md"),
             ),
             (
                 "lead --append-system-prompt-file prompts/missing.md",
-                format!(
-                    "reading --append-system-prompt-file `{}`",
-                    fixture.project.join("prompts/missing.md").display()
-                ),
+                "--append-system-prompt-file",
+                fixture.project.join("prompts/missing.md"),
             ),
             (
                 "lead --system-prompt-file Cargo.toml",
-                format!(
-                    "reading --system-prompt-file `{}`",
-                    fixture.project.join("Cargo.toml").display()
-                ),
+                "--system-prompt-file",
+                fixture.project.join("Cargo.toml"),
             ),
         ];
-        for (query, expected_reason) in &missing_cases {
+        for (query, flag, path) in &missing_cases {
+            let launch_err = rimz::launcher::resolve::resolve_launch_prompt_file(Some(path), flag)
+                .expect_err("real launch resolver must fail on missing prompt file");
+            let expected = crate::cli::render::error_line(&launch_err);
             let err = parse_ready(query)
                 .preview(&ctx)
-                .expect_err("missing relative prompt file must fail");
-            assert_eq!(err.to_string(), *expected_reason, "query={query}");
-            match err {
-                PreviewError::Failed { reason, detail } => {
-                    assert_eq!(reason, *expected_reason, "query={query}");
-                    assert!(
-                        detail.is_some(),
-                        "missing prompt file must carry underlying io cause detail for {query}"
-                    );
-                }
-                other => panic!("expected PreviewError::Failed for {query}, got {other:?}"),
+                .expect_err("missing relative prompt file must refuse");
+            assert_eq!(err, PreviewError::Refused(expected), "query={query}");
+        }
+
+        let not_dir_err = parse_ready("lead --system-prompt-file prompts/system.md/child.md")
+            .preview(&ctx)
+            .expect_err("non-NotFound I/O error on prompt path must fail preview");
+        match not_dir_err {
+            PreviewError::Failed { reason, detail } => {
+                assert_eq!(
+                    reason,
+                    format!(
+                        "reading --system-prompt-file `{}`",
+                        fixture.project.join("prompts/system.md/child.md").display()
+                    )
+                );
+                assert!(
+                    detail.is_some(),
+                    "non-NotFound I/O error must keep underlying cause detail"
+                );
             }
+            other => panic!("expected PreviewError::Failed for ENOTDIR, got {other:?}"),
         }
 
         let dir_err = parse_ready("lead --system-prompt-file prompts/dir")

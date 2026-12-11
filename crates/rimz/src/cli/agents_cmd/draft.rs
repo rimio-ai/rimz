@@ -432,7 +432,7 @@ impl LaunchDraft {
             let mut matches = match try_parse_draft_matches(cmd, tail) {
                 Ok(matches) => matches,
                 Err(err) => {
-                    return classify_clap_error(err, cmd, tail, pending_flag);
+                    return classify_clap_error(err, cmd, tail, pending_flag).into_draft_parse();
                 }
             };
             if let Some(flag) = pending_flag {
@@ -444,7 +444,7 @@ impl LaunchDraft {
             let parsed = match DraftLaunchCli::from_arg_matches_mut(&mut matches) {
                 Ok(parsed) => parsed,
                 Err(err) => {
-                    return classify_clap_error(err, cmd, tail, pending_flag);
+                    return classify_clap_error(err, cmd, tail, pending_flag).into_draft_parse();
                 }
             };
 
@@ -939,21 +939,21 @@ fn preview_single_agent(
 }
 
 fn classify_resolver_error(err: anyhow::Error) -> PreviewError {
-    if err.chain().any(|cause| cause.is::<std::io::Error>()) {
+    if err.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io_err| io_err.kind() != std::io::ErrorKind::NotFound)
+    }) {
         failed_preview_error(err)
     } else {
-        PreviewError::Refused(err.to_string())
+        PreviewError::Refused(crate::cli::render::error_line(&err))
     }
 }
 
 fn failed_preview_error(err: impl Into<anyhow::Error>) -> PreviewError {
     let err = err.into();
-    let mut chain = err.chain();
-    let reason = chain
-        .next()
-        .map(ToString::to_string)
-        .unwrap_or_else(|| err.to_string());
-    let rest: Vec<String> = chain.map(ToString::to_string).collect();
+    let reason = err.to_string();
+    let rest: Vec<String> = err.chain().skip(1).map(ToString::to_string).collect();
     let detail = (!rest.is_empty()).then(|| rest.join(": "));
     PreviewError::Failed { reason, detail }
 }
@@ -1646,14 +1646,35 @@ fn extract_unmodelled_flags(
     entries.into_iter().flat_map(|(_, words)| words).collect()
 }
 
+enum ClapErrorOutcome {
+    Pending(Pending),
+    Error(String),
+}
+
+impl ClapErrorOutcome {
+    fn into_draft_parse(self) -> DraftParse {
+        match self {
+            Self::Pending(pending) => DraftParse::Pending(pending),
+            Self::Error(message) => DraftParse::Error(message),
+        }
+    }
+
+    fn into_team_draft_parse(self) -> TeamDraftParse {
+        match self {
+            Self::Pending(pending) => TeamDraftParse::Pending(pending),
+            Self::Error(message) => TeamDraftParse::Error(message),
+        }
+    }
+}
+
 fn classify_clap_error(
     err: clap::Error,
     cmd: &mut clap::Command,
     tail: &[SpannedWord],
     pending_flag: Option<&str>,
-) -> DraftParse {
+) -> ClapErrorOutcome {
     match classify_clap_error_raw(err, cmd, tail, pending_flag) {
-        DraftParse::Error(message) => DraftParse::Error(escape_control_chars(&message)),
+        ClapErrorOutcome::Error(message) => ClapErrorOutcome::Error(escape_control_chars(&message)),
         other => other,
     }
 }
@@ -1676,11 +1697,7 @@ fn classify_team_clap_error(
     {
         return TeamDraftParse::Error(escape_control_chars(&message));
     }
-    match classify_clap_error(err, cmd, tail, pending_flag) {
-        DraftParse::Pending(pending) => TeamDraftParse::Pending(pending),
-        DraftParse::Error(message) => TeamDraftParse::Error(message),
-        DraftParse::Ready(_) => unreachable!("classify_clap_error never produces Ready"),
-    }
+    classify_clap_error(err, cmd, tail, pending_flag).into_team_draft_parse()
 }
 
 fn flag_display_token(invalid_arg: &str, arg: &clap::Arg) -> String {
@@ -1791,7 +1808,7 @@ fn classify_clap_error_raw(
     cmd: &mut clap::Command,
     tail: &[SpannedWord],
     pending_flag: Option<&str>,
-) -> DraftParse {
+) -> ClapErrorOutcome {
     use clap::error::{ContextKind, ContextValue, ErrorKind};
 
     match err.kind() {
@@ -1801,11 +1818,11 @@ fn classify_clap_error_raw(
             } else {
                 "--help"
             };
-            DraftParse::Error(format!("{token} is not a launch flag"))
+            ClapErrorOutcome::Error(format!("{token} is not a launch flag"))
         }
         ErrorKind::UnknownArgument => {
             let Some(ContextValue::String(invalid_arg)) = err.get(ContextKind::InvalidArg) else {
-                return DraftParse::Error(flatten_clap_error(&err));
+                return ClapErrorOutcome::Error(flatten_clap_error(&err));
             };
             if pending_flag == Some(invalid_arg.as_str())
                 && !matches!(
@@ -1818,19 +1835,16 @@ fn classify_clap_error_raw(
                             )
                 )
             {
-                return DraftParse::Pending(Pending::Flag(invalid_arg.clone()));
+                return ClapErrorOutcome::Pending(Pending::Flag(invalid_arg.clone()));
             }
-            // Hidden retired flags (`--from-pr`, `--fresh`, `--detach`) carry replacement tips
-            // through `UnknownArgumentValueParser::suggest`; clap populates `InvalidArg` with the
-            // arg's display label, whereas an unknown flag carries the user's raw token.
             let is_retired_hidden = cmd
                 .get_arguments()
                 .any(|arg| arg.is_hide_set() && arg.to_string() == *invalid_arg);
             if is_retired_hidden {
-                return DraftParse::Error(flatten_clap_error(&err));
+                return ClapErrorOutcome::Error(flatten_clap_error(&err));
             }
             if !invalid_arg.starts_with('-') {
-                return DraftParse::Error(
+                return ClapErrorOutcome::Error(
                     "quote a prompt of several words, or press ⇧⇥".to_owned(),
                 );
             }
@@ -1845,7 +1859,7 @@ fn classify_clap_error_raw(
                 }
                 None => format!("{invalid_arg} is not a launch flag"),
             };
-            DraftParse::Error(msg)
+            ClapErrorOutcome::Error(msg)
         }
         ErrorKind::ArgumentConflict => {
             if let Some(flag) = pending_flag
@@ -1854,30 +1868,29 @@ fn classify_clap_error_raw(
                     Some(Err(prefix_err)) if prefix_err.kind() == ErrorKind::ArgumentConflict
                 )
             {
-                return DraftParse::Pending(Pending::Flag(flag.to_owned()));
+                return ClapErrorOutcome::Pending(Pending::Flag(flag.to_owned()));
             }
             let invalid = context_arg_label(err.get(ContextKind::InvalidArg));
             let prior = context_arg_label(err.get(ContextKind::PriorArg));
             match (invalid, prior) {
                 (Some(invalid), Some(prior)) if invalid != prior => {
-                    DraftParse::Error(format!("{invalid} and {prior} conflict: keep one"))
+                    ClapErrorOutcome::Error(format!("{invalid} and {prior} conflict: keep one"))
                 }
-                _ => DraftParse::Error(flatten_clap_error(&err)),
+                _ => ClapErrorOutcome::Error(flatten_clap_error(&err)),
             }
         }
         ErrorKind::MissingRequiredArgument => {
             if let Some(flag) = pending_flag {
-                return DraftParse::Pending(Pending::Flag(flag.to_owned()));
+                return ClapErrorOutcome::Pending(Pending::Flag(flag.to_owned()));
             }
-            DraftParse::Error(flatten_clap_error(&err))
+            ClapErrorOutcome::Error(flatten_clap_error(&err))
         }
         ErrorKind::InvalidValue => {
-            // A missing value reads as an empty one, with or without a list of valid values.
             if let Some(flag) = missing_value_flag(&err) {
                 if let Some(typed) = trailing_flag_matching(cmd, flag, tail) {
-                    return DraftParse::Pending(Pending::Value(typed.to_owned()));
+                    return ClapErrorOutcome::Pending(Pending::Value(typed.to_owned()));
                 }
-                return DraftParse::Error(format!("{flag} needs a value"));
+                return ClapErrorOutcome::Error(format!("{flag} needs a value"));
             }
 
             let invalid_arg = match err.get(ContextKind::InvalidArg) {
@@ -1897,13 +1910,13 @@ fn classify_clap_error_raw(
                 (invalid_arg, invalid_val, valid_values)
             {
                 let flag = strip_value_placeholder(arg_label);
-                return DraftParse::Error(format!(
+                return ClapErrorOutcome::Error(format!(
                     "{flag}: '{val}' is not one of {}",
                     valid.join(", ")
                 ));
             }
 
-            DraftParse::Error(flatten_clap_error(&err))
+            ClapErrorOutcome::Error(flatten_clap_error(&err))
         }
         ErrorKind::ValueValidation => {
             let invalid_arg = match err.get(ContextKind::InvalidArg) {
@@ -1919,16 +1932,16 @@ fn classify_clap_error_raw(
             if let Some(flag) = invalid_arg
                 && is_hidden_arg(cmd, flag)
             {
-                return DraftParse::Error(reason.unwrap_or_else(|| flatten_clap_error(&err)));
+                return ClapErrorOutcome::Error(reason.unwrap_or_else(|| flatten_clap_error(&err)));
             }
             match (invalid_arg, invalid_val, reason) {
                 (Some(flag), Some(val), Some(reason)) if !reason.is_empty() => {
-                    DraftParse::Error(format!("{flag}: '{val}': {reason}"))
+                    ClapErrorOutcome::Error(format!("{flag}: '{val}': {reason}"))
                 }
-                _ => DraftParse::Error(flatten_clap_error(&err)),
+                _ => ClapErrorOutcome::Error(flatten_clap_error(&err)),
             }
         }
-        _ => DraftParse::Error(flatten_clap_error(&err)),
+        _ => ClapErrorOutcome::Error(flatten_clap_error(&err)),
     }
 }
 
