@@ -344,14 +344,22 @@ impl RemoteRepo {
     }
 
     pub(crate) fn origin_url(&self) -> String {
-        if let Ok(mut url) = url::Url::parse(&self.raw)
-            && matches!(url.scheme(), "http" | "https")
-        {
-            let _ = url.set_username("");
-            let _ = url.set_password(None);
-            return url.into();
+        let Ok(mut url) = url::Url::parse(&self.raw) else {
+            return self.raw.clone();
+        };
+        let http = matches!(url.scheme(), "http" | "https");
+        let ssh_alias = matches!(url.scheme(), "git+ssh" | "ssh+git");
+        if !http && !ssh_alias && url.password().is_none() {
+            return self.raw.clone();
         }
-        self.raw.clone()
+        if ssh_alias {
+            let _ = url.set_scheme("ssh");
+        }
+        if http {
+            let _ = url.set_username("");
+        }
+        let _ = url.set_password(None);
+        url.into()
     }
 
     pub(crate) fn forge(&self) -> Forge {
@@ -370,6 +378,7 @@ impl RemoteRepo {
             .iter()
             .any(|name| self.host.contains(name))
             .then_some(ForgeCli::Gt)
+            .filter(|_| self.repo_slug.is_some())
     }
 
     pub(crate) fn repo_key(&self, cli: ForgeCli) -> String {
