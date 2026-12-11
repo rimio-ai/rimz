@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                                                             rimz-7552
+ + forge › where: █                                                                             112
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+▶  + new worktree     name generated · from trunk         │ forge · team
+ ✓ main               room checkout, lane #forge          │ ~/.rimz/teams/forge.md
+ FORGE RUNS HERE                                          │ ───────────────────────────────────────
+   palette-seams      live · continues it                 │   seats   coder ★   fable · high
+   palette-launch     live · continues it                 │           scout     opus · high
+   engine-dedup       live · continues it                 │           reviewer  opus · high
+   ask-checks         live · continues it                 │   account claude@hooloovoo     room pin
+   figure-checks      live · continues it                 │ › where   new worktree, name generated
+ OTHER WORKTREES                                          │   open    new tab
+   account-facts                                          │   prompt  none · goes to coder
+   accounts-flake                                         │
+   adapter-model                                          │
+   add-comments                                           │
+   age-clock-glyph                                        │
+   age-clock-hour                                         │
+   agent-transcript                                       │
+   agents-root                                            │
+   agy-join                                               │
+   agy-limit-report                                       │
+   agy-rest                                               │
+   board-seats                                            │
+   cache-clocks                                           │
+   ci-test-archive                                        │
+   ci-testkit-split                                       │
+   claude-account-home                                   ↓│
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz teams launch forge -w                                  ⏎ pick  ⇥ next  ⇧⇥ back  esc for j/k

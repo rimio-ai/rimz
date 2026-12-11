@@ -45,11 +45,11 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 111);
+    assert_eq!(FIXTURES.len(), 116);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 111);
+    assert_eq!(unique.len(), 116);
     let total_renders: usize = FIXTURES.iter().map(|f| f.sizes.len()).sum();
-    assert_eq!(total_renders, 163);
+    assert_eq!(total_renders, 170);
 }
 
 #[test]
@@ -458,9 +458,9 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             let ref_notice_s = find_substring_x(&refused_s, 14, "✗");
             assert_eq!(refused_s[(ref_notice_s, 14)].fg, alarm);
             let resume_row_y = (2..refused_s.area.height)
-                .find(|&row| row_text(&refused_s, row).contains("resume brainstormer"))
-                .expect("refused_work_in_progress@60x16 must render resume row");
-            let resume_tag_x = find_substring_x(&refused_s, resume_row_y, "--continue");
+                .find(|&row| row_text(&refused_s, row).contains("resume forge#stage-file"))
+                .expect("refused_work_in_progress@60x16 must render team resume row");
+            let resume_tag_x = find_substring_x(&refused_s, resume_row_y, "teams resume");
             assert_eq!(refused_s[(resume_tag_x, resume_row_y)].fg, muted);
 
             let ans_notice = find_substring_x(&answered_no, 28, "launch aborted; nothing changed");
@@ -921,6 +921,96 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_eq!(not_wt[(not_wt_notice, 28)].fg, alarm);
             let not_wt_footer = find_substring_x(&not_wt, 29, "nothing to run");
             assert_eq!(not_wt[(not_wt_footer, 29)].fg, muted);
+        }
+    }
+
+    for no_color in [false, true] {
+        let team_row_l = render_fixture_buffer(fixture("team_row"), FixtureSize::L, no_color);
+        let team_row_s = render_fixture_buffer(fixture("team_row"), FixtureSize::S, no_color);
+        let team_form_l = render_fixture_buffer(fixture("team_form"), FixtureSize::L, no_color);
+        let team_form_s = render_fixture_buffer(fixture("team_form"), FixtureSize::S, no_color);
+        let team_where =
+            render_fixture_buffer(fixture("team_where_picker"), FixtureSize::L, no_color);
+        let team_flag =
+            render_fixture_buffer(fixture("team_per_agent_flag"), FixtureSize::S, no_color);
+        let team_plan = render_fixture_buffer(fixture("plan_view_team"), FixtureSize::L, no_color);
+        if no_color {
+            assert_all_reset(&team_row_l);
+            assert_all_reset(&team_row_s);
+            assert_all_reset(&team_form_l);
+            assert_all_reset(&team_form_s);
+            assert_all_reset(&team_where);
+            assert_all_reset(&team_flag);
+            assert_all_reset(&team_plan);
+        } else {
+            let teams_hdr_x = find_substring_x(&team_row_l, 3, "TEAMS");
+            assert!(
+                team_row_l[(teams_hdr_x, 3)]
+                    .modifier
+                    .contains(Modifier::BOLD)
+            );
+            assert_eq!(team_row_l[(teams_hdr_x, 3)].fg, muted);
+            let scout_match_x = find_substring_x(&team_row_l, 4, "scout");
+            assert!(
+                team_row_l[(scout_match_x, 4)]
+                    .modifier
+                    .contains(Modifier::BOLD)
+            );
+            assert_eq!(team_row_l[(scout_match_x, 4)].fg, accent);
+            let live_x = find_substring_x(&team_row_l, 4, "5 live");
+            assert_eq!(team_row_l[(live_x, 4)].fg, muted);
+            let row_s_footer_x = find_substring_x(&team_row_s, 15, "$ rimz teams launch forge");
+            assert_eq!(team_row_s[(row_s_footer_x, 15)].fg, accent);
+
+            let star_y = (3..team_form_l.area.height)
+                .find(|&row| row_text(&team_form_l, row).contains("coder ★"))
+                .expect("team_form@100x30 must render leader star");
+            let star_x = find_substring_x(&team_form_l, star_y, "★");
+            assert_eq!(team_form_l[(star_x, star_y)].fg, accent);
+            let pin_y = (3..team_form_l.area.height)
+                .find(|&row| row_text(&team_form_l, row).contains("claude@hooloovoo"))
+                .expect("team_form@100x30 must render resolved account");
+            let pin_x = find_substring_x(&team_form_l, pin_y, "room pin");
+            assert_eq!(team_form_l[(pin_x, pin_y)].fg, muted);
+            let form_footer_x = find_substring_x(&team_form_l, 29, "$ rimz teams launch forge");
+            assert_eq!(team_form_l[(form_footer_x, 29)].fg, accent);
+            let form_s_strip_x = find_substring_x(&team_form_s, 14, "⇥ 3 seats");
+            assert_eq!(team_form_s[(form_s_strip_x, 14)].fg, muted);
+
+            let runs_hdr_y = (3..team_where.area.height)
+                .find(|&row| row_text(&team_where, row).contains("FORGE RUNS HERE"))
+                .expect("team_where_picker must show FORGE RUNS HERE");
+            let runs_hdr_x = find_substring_x(&team_where, runs_hdr_y, "FORGE RUNS HERE");
+            assert!(
+                team_where[(runs_hdr_x, runs_hdr_y)]
+                    .modifier
+                    .contains(Modifier::BOLD)
+            );
+            assert_eq!(team_where[(runs_hdr_x, runs_hdr_y)].fg, muted);
+            let cont_y = runs_hdr_y + 1;
+            let cont_x = find_substring_x(&team_where, cont_y, "live · continues it");
+            assert_eq!(team_where[(cont_x, cont_y)].fg, muted);
+
+            let flag_notice_x = find_substring_x(&team_flag, 14, "✗");
+            assert_eq!(team_flag[(flag_notice_x, 14)].fg, alarm);
+            let flag_footer_x = find_substring_x(&team_flag, 15, "$ rimz teams launch forge");
+            assert_eq!(team_flag[(flag_footer_x, 15)].fg, muted);
+
+            let tplan_hdr_x = find_substring_x(&team_plan, 3, "PLAN");
+            assert!(
+                team_plan[(tplan_hdr_x, 3)]
+                    .modifier
+                    .contains(Modifier::BOLD)
+            );
+            assert_eq!(team_plan[(tplan_hdr_x, 3)].fg, muted);
+            let tplan_star_y = (3..team_plan.area.height)
+                .find(|&row| row_text(&team_plan, row).contains("@coder ★"))
+                .expect("plan_view_team must render @coder ★");
+            let tplan_star_x = find_substring_x(&team_plan, tplan_star_y, "★");
+            assert_eq!(team_plan[(tplan_star_x, tplan_star_y)].fg, accent);
+            let tplan_footer_x =
+                find_substring_x(&team_plan, 29, "$ rimz agents explain forge.<role>");
+            assert_eq!(team_plan[(tplan_footer_x, 29)].fg, accent);
         }
     }
 }

@@ -28,10 +28,13 @@ use rimz::{RuntimePaths, StatePaths};
 use serde::{Deserialize, Serialize};
 
 use crate::cli::agents_cmd::draft::{
-    DraftParse, LaunchDraft, PreviewContext, PreviewError, ResolutionPreview,
+    DraftParse, LaunchDraft, PreviewContext, PreviewError, ResolutionPreview, TeamDraft,
+    TeamDraftParse,
 };
 use crate::cli::palette::actions::{CardPlace, load_team_seats};
-use crate::cli::palette::launch::{FoldedHistory, LaunchDataState, LaunchSetup, Profile, Tree};
+use crate::cli::palette::launch::{
+    FoldedHistory, LaunchDataState, LaunchSetup, Profile, Team, Tree, load_teams,
+};
 use crate::cli::palette::model::{
     Candidate, ChildOutcome, InputMode, KeyOutcome, LaunchChildOutcome, PaletteState,
     PreviewApplyOutcome, RevalidationDecision, candidates,
@@ -781,6 +784,36 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         sizes: &[FixtureSize::L],
         isolated_home: true,
         build: build_plan_view_error,
+    },
+    PaletteFixture {
+        name: "plan_view_team",
+        sizes: &[FixtureSize::L],
+        isolated_home: true,
+        build: build_plan_view_team,
+    },
+    PaletteFixture {
+        name: "team_row",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: true,
+        build: build_team_row,
+    },
+    PaletteFixture {
+        name: "team_form",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: true,
+        build: build_team_form,
+    },
+    PaletteFixture {
+        name: "team_where_picker",
+        sizes: &[FixtureSize::L],
+        isolated_home: true,
+        build: build_team_where_picker,
+    },
+    PaletteFixture {
+        name: "team_per_agent_flag",
+        sizes: &[FixtureSize::S],
+        isolated_home: true,
+        build: build_team_per_agent_flag,
     },
     PaletteFixture {
         name: "editor_empty",
@@ -2841,6 +2874,64 @@ impl FixturePreviewEnv {
             }
         }
     }
+
+    fn add_forge_team(&mut self) -> Vec<Team> {
+        let rimz_home = PathBuf::from(std::env::var_os("RIMZ_HOME").expect("isolated RIMZ_HOME"));
+        let agents_dir = rimz_home.join("agents");
+        let teams_dir = rimz_home.join("teams");
+        std::fs::create_dir_all(&agents_dir).expect("create isolated agents dir");
+        std::fs::create_dir_all(&teams_dir).expect("create isolated teams dir");
+        std::fs::write(
+            agents_dir.join("coder.md"),
+            "---\ndescription: Coder fixture.\nharness: claude\nmodel: fable\neffort: high\nmode: auto\n---\nImplement the change.\n",
+        )
+        .expect("write coder.md");
+        std::fs::write(
+            agents_dir.join("scout.md"),
+            "---\ndescription: Scout fixture.\nharness: claude\nmodel: opus\neffort: high\nmode: auto\n---\nExplore the codebase.\n",
+        )
+        .expect("write scout.md");
+        std::fs::write(
+            agents_dir.join("reviewer.md"),
+            "---\ndescription: Reviewer fixture.\nharness: claude\nmodel: opus\neffort: high\nmode: auto\n---\nReview the diff.\n",
+        )
+        .expect("write reviewer.md");
+        std::fs::write(
+            teams_dir.join("forge.md"),
+            "---\ndescription: Forge fixture team.\nlayout: 'coder/scout,reviewer'\nleader: coder\nstages: [Build]\nroles:\n  - role: coder\n    profile: coder\n    owns: [Build]\n  - role: scout\n    profile: scout\n  - role: reviewer\n    profile: reviewer\n---\nForge team.\n",
+        )
+        .expect("write forge.md");
+        let (config, sources) =
+            MachineConfig::load_with_agent_spec_sources().expect("reload fixture config");
+        let effective = rimz::config::effective::load(&config, &self.project)
+            .expect("reload fixture effective");
+        self.config = config;
+        self.effective = effective;
+        load_teams(&self.config, &sources, Some(&self.effective), fixture_now())
+    }
+
+    fn preview_team_seat_outcome(&self, query: &str, role: &str, now: Timestamp) -> PreviewOutcome {
+        let TeamDraftParse::Ready(draft) = TeamDraft::parse(query) else {
+            panic!("fixture team preview query must parse: {query:?}");
+        };
+        let ctx = PreviewContext {
+            snapshot: None,
+            machine: &self.config,
+            effective: &self.effective,
+            room: Some((&self.runtime, &self.state_paths)),
+            lane: None,
+            cwd: &self.project,
+            repo_root: Some(&self.project),
+            now,
+        };
+        match draft.preview_seat(role, &ctx) {
+            Ok(preview) => PreviewOutcome::resolved(preview),
+            Err(PreviewError::Refused(msg)) => PreviewOutcome::Refused(msg),
+            Err(PreviewError::Failed { reason, detail }) => {
+                PreviewOutcome::Failed { reason, detail }
+            }
+        }
+    }
 }
 
 fn run_fixture_preview(state: &mut PaletteState, env: &FixturePreviewEnv) {
@@ -2858,6 +2949,30 @@ fn run_fixture_preview(state: &mut PaletteState, env: &FixturePreviewEnv) {
         outcome,
         resolved_at: Instant::now(),
     });
+}
+
+fn run_fixture_team_preview(state: &mut PaletteState, env: &FixturePreviewEnv) {
+    let reqs = state.preview_requests_needed();
+    assert!(
+        !reqs.is_empty(),
+        "fixture team state must produce per-seat preview requests"
+    );
+    let now = state
+        .launch_setup()
+        .expect("fixture state must have launch setup")
+        .now;
+    for req in reqs {
+        let outcome = match req.seat.as_deref() {
+            Some(role) => env.preview_team_seat_outcome(&req.query, role, now),
+            None => env.preview_outcome(&req.query, now),
+        };
+        state.apply_preview_result(PreviewResult {
+            key: req.key,
+            seat: req.seat,
+            outcome,
+            resolved_at: Instant::now(),
+        });
+    }
 }
 
 fn build_preview_fresh_mode_warning() -> PaletteState {
@@ -3156,7 +3271,7 @@ fn build_ask_cross_repo() -> PaletteState {
     state
 }
 
-fn build_refused_work_in_progress_with_resume(resume: Option<Vec<String>>) -> PaletteState {
+fn build_refused_work_in_progress() -> PaletteState {
     let mut state = ready_new_with(FoldedHistory::default());
     type_chars(&mut state, "brain -w stage-file");
     let env = FixturePreviewEnv::new(
@@ -3186,7 +3301,7 @@ fn build_refused_work_in_progress_with_resume(resume: Option<Vec<String>>) -> Pa
             "stage-file".to_owned(),
             "--existing".to_owned(),
         ],
-        resume,
+        resume: None,
     });
     state.finish_launch(LaunchChildOutcome::from_exit_with_refusal(
         Some(1),
@@ -3197,19 +3312,42 @@ fn build_refused_work_in_progress_with_resume(resume: Option<Vec<String>>) -> Pa
     state
 }
 
-fn build_refused_work_in_progress() -> PaletteState {
-    build_refused_work_in_progress_with_resume(None)
-}
-
 fn build_refused_work_in_progress_resume() -> PaletteState {
-    build_refused_work_in_progress_with_resume(Some(vec![
-        "rimz".to_owned(),
-        "agents".to_owned(),
-        "brainstormer".to_owned(),
-        "-w".to_owned(),
-        "stage-file".to_owned(),
-        "--continue".to_owned(),
-    ]))
+    let (mut state, env) = build_forge_team_state(false);
+    env.create_managed_worktree("stage-file");
+    type_chars(&mut state, "forge -w stage-file");
+    run_fixture_team_preview(&mut state, &env);
+    begin_fixture_launch(&mut state);
+    let refusal = replay_channel_refusal(LaunchRefusal::WorkInProgress {
+        name: "stage-file".to_owned(),
+        facts: vec![
+            "worktree `stage-file`: created 7d ago".to_owned(),
+            "last agent activity: 7d ago".to_owned(),
+            "2 uncommitted file(s); not landed (3 commits ahead of main)".to_owned(),
+        ],
+        existing: vec![
+            "rimz".to_owned(),
+            "teams".to_owned(),
+            "launch".to_owned(),
+            "forge".to_owned(),
+            "-w".to_owned(),
+            "stage-file".to_owned(),
+            "--existing".to_owned(),
+        ],
+        resume: Some(vec![
+            "rimz".to_owned(),
+            "teams".to_owned(),
+            "resume".to_owned(),
+            "forge#stage-file".to_owned(),
+        ]),
+    });
+    state.finish_launch(LaunchChildOutcome::from_exit_with_refusal(
+        Some(1),
+        String::new(),
+        Some(refusal),
+    ));
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    state
 }
 
 fn build_answered_no() -> PaletteState {
@@ -3663,5 +3801,164 @@ fn build_new_seeded_from_card() -> PaletteState {
     select_label(&mut state, "@coder");
     press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
     press_key(&mut state, KeyCode::Enter, KeyModifiers::NONE);
+    state
+}
+
+fn build_forge_live_lanes_snapshot() -> SidebarSnapshot {
+    let root = PathBuf::from("/workspace/main");
+    let root_lane: Lane = serde_json::from_value(serde_json::json!({
+        "home": "trunk",
+        "path": root.display().to_string(),
+    }))
+    .expect("fixture trunk lane");
+    let (opener, opener_row) =
+        fixture_snapshot_agent("root-1", "level-kernel", &root, &root_lane, None, None, 1);
+
+    let mut agents = vec![opener];
+    let mut groups = vec![fixture_actions_group(
+        "root",
+        "root",
+        "worktree",
+        &root,
+        None,
+        true,
+        vec![opener_row],
+    )];
+    let mut worktree_roots = vec![root.clone()];
+    let mut worktree_names = BTreeMap::new();
+
+    for (idx, lane_name) in [
+        "palette-seams",
+        "palette-launch",
+        "engine-dedup",
+        "ask-checks",
+        "figure-checks",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let wt = PathBuf::from(format!("/workspace/worktrees/{lane_name}"));
+        let lane: Lane = serde_json::from_value(serde_json::json!({
+            "home": "worktree",
+            "path": wt.display().to_string(),
+        }))
+        .expect("fixture forge worktree lane");
+        let (agent, row) = fixture_snapshot_agent(
+            &format!("forge-coder-{idx}"),
+            "coder",
+            &wt,
+            &lane,
+            Some("forge"),
+            Some("coder"),
+            10 + idx as u32,
+        );
+        agents.push(agent);
+        worktree_roots.push(wt.clone());
+        worktree_names.insert(wt.clone(), lane_name.to_owned());
+        groups.push(fixture_actions_group(
+            &format!("channel:{lane_name}"),
+            lane_name,
+            "channel",
+            &wt,
+            Some("forge"),
+            false,
+            vec![row],
+        ));
+    }
+
+    let mut snap = SidebarSnapshot::build_with_agents(
+        WorkspaceId::from_project_root(&root),
+        agents,
+        fixture_now(),
+    )
+    .with_project_root(Some(root))
+    .with_worktree_roots(worktree_roots, worktree_names);
+    snap.worktree_groups = groups.into();
+    snap
+}
+
+fn build_forge_team_state(many_trees: bool) -> (PaletteState, FixturePreviewEnv) {
+    let mut env = FixturePreviewEnv::new(
+        "auto",
+        &[("claude", "hooloovoo")],
+        &[],
+        &[("claude", "hooloovoo")],
+        None,
+    );
+    env.write_accounts_cache(&[("claude@hooloovoo", RecordedLogin::LoggedIn, None)]);
+    let teams = env.add_forge_team();
+    let mut setup = if many_trees {
+        places104(seed_history6())
+    } else {
+        places8(seed_history6())
+    };
+    setup.teams = teams;
+    if let Some(trees) = setup.trees.as_mut() {
+        for name in [
+            "palette-seams",
+            "palette-launch",
+            "engine-dedup",
+            "ask-checks",
+            "figure-checks",
+            "accounts-flake",
+            "adapter-model",
+            "age-clock-glyph",
+            "agents-root",
+        ] {
+            if !trees.iter().any(|tree| tree.name == name) {
+                trees.push(Tree {
+                    name: name.to_owned(),
+                    path: PathBuf::from(format!("/workspace/worktrees/{name}")),
+                    branch: name.to_owned(),
+                });
+            }
+        }
+    }
+    let snap = build_forge_live_lanes_snapshot();
+    let mut state = PaletteState::new(Mode::New, Some(pane(1)), SESSION).with_launch(setup);
+    state.refresh(candidates(&snap), true);
+    (state, env)
+}
+
+fn build_team_row() -> PaletteState {
+    let (mut state, env) = build_forge_team_state(false);
+    type_chars(&mut state, "scout");
+    run_fixture_team_preview(&mut state, &env);
+    state
+}
+
+fn build_team_form() -> PaletteState {
+    let (mut state, env) = build_forge_team_state(false);
+    type_chars(&mut state, "forge");
+    run_fixture_team_preview(&mut state, &env);
+    state
+}
+
+fn build_team_where_picker() -> PaletteState {
+    let (mut state, env) = build_forge_team_state(true);
+    type_chars(&mut state, "forge");
+    run_fixture_team_preview(&mut state, &env);
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    press_key(&mut state, KeyCode::Up, KeyModifiers::NONE);
+    run_fixture_team_preview(&mut state, &env);
+    state
+}
+
+fn build_team_per_agent_flag() -> PaletteState {
+    let (mut state, _env) = build_forge_team_state(false);
+    type_chars(&mut state, "forge --model neon");
+    state
+}
+
+fn build_plan_view_team() -> PaletteState {
+    let mut state = build_team_form();
+    let t0 = Instant::now();
+    let _ = state
+        .open_plan_view(t0)
+        .expect("plan_view_team must open plan view");
+    let plans: Vec<ExplainPlan> =
+        serde_json::from_str(include_str!("fixtures/plan_view_team_explain.json"))
+            .expect("plan_view_team explain JSON must deserialize");
+    state.set_plan_loaded_team_for_test(plans, t0);
     state
 }
