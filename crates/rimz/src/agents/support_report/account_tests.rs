@@ -18,8 +18,8 @@ use crate::agents::samples::{
     CapturedProbe, ChannelInput, Checkpoint, CheckpointAccountCapacity,
     CheckpointAccountEntitlement, CheckpointAccountExtraCredits, CheckpointAccountLogin,
     CheckpointAccountPlan, CheckpointAccountStatus, CheckpointAccountWindow,
-    CheckpointAccountWindowScope, CheckpointPromptCacheClock, FileRoot, InputStep, LoadedSample,
-    Provenance, Sample, Step, corpus, validate_sample,
+    CheckpointAccountWindowScope, CheckpointPromptCacheClock, FileContent, FileRoot, InputStep,
+    LoadedSample, Provenance, Sample, Step, corpus, parse_sample, validate_sample,
 };
 use crate::agents::support_report::collector::replay_sample;
 use crate::agents::support_report::{ElementOutcome, build_report, render_report_json};
@@ -345,14 +345,16 @@ fn codex_account_status_sample(clock_epoch: Timestamp) -> Sample {
                 channel: ChannelInput::File {
                     root: FileRoot::ProviderHome,
                     path: "auth.json".to_owned(),
-                    content: json!({
-                        "auth_mode": "chatgpt",
-                        "tokens": {
-                            "access_token": "tok-sample",
-                            "account_id": "acct-codex-1"
-                        }
-                    })
-                    .to_string(),
+                    content: FileContent::Text(
+                        json!({
+                            "auth_mode": "chatgpt",
+                            "tokens": {
+                                "access_token": "tok-sample",
+                                "account_id": "acct-codex-1"
+                            }
+                        })
+                        .to_string(),
+                    ),
                 },
             }),
             Step::Input(InputStep {
@@ -478,15 +480,17 @@ fn claude_account_status_sample(clock_epoch: Timestamp) -> Sample {
                 channel: ChannelInput::File {
                     root: FileRoot::ProviderHome,
                     path: ".credentials.json".to_owned(),
-                    content: json!({
-                        "claudeAiOauth": {
-                            "accessToken": "tok-claude-sample",
-                            "refreshToken": "ref-claude-sample",
-                            "scopes": ["user:profile"],
-                            "expiresAt": expires_at_ms
-                        }
-                    })
-                    .to_string(),
+                    content: FileContent::Text(
+                        json!({
+                            "claudeAiOauth": {
+                                "accessToken": "tok-claude-sample",
+                                "refreshToken": "ref-claude-sample",
+                                "scopes": ["user:profile"],
+                                "expiresAt": expires_at_ms
+                            }
+                        })
+                        .to_string(),
+                    ),
                 },
             }),
             Step::Input(InputStep {
@@ -601,7 +605,9 @@ fn antigravity_account_status_sample(clock_epoch: Timestamp) -> Sample {
                 channel: ChannelInput::File {
                     root: FileRoot::ProviderHome,
                     path: "antigravity-oauth-token".to_owned(),
-                    content: json!({ "id_token_email": "agy-sample-user" }).to_string(),
+                    content: FileContent::Text(
+                        json!({ "id_token_email": "agy-sample-user" }).to_string(),
+                    ),
                 },
             }),
             Step::Input(InputStep {
@@ -839,14 +845,16 @@ fn unmatched_account_probes_fail_offline_without_spawning_or_observing() {
                 channel: ChannelInput::File {
                     root: FileRoot::ProviderHome,
                     path: "auth.json".to_owned(),
-                    content: json!({
-                        "auth_mode": "chatgpt",
-                        "tokens": {
-                            "access_token": "tok-sample",
-                            "account_id": "acct-codex-1"
-                        }
-                    })
-                    .to_string(),
+                    content: FileContent::Text(
+                        json!({
+                            "auth_mode": "chatgpt",
+                            "tokens": {
+                                "access_token": "tok-sample",
+                                "account_id": "acct-codex-1"
+                            }
+                        })
+                        .to_string(),
+                    ),
                 },
             }),
             Step::Checkpoint(Box::new(Checkpoint {
@@ -895,7 +903,7 @@ fn unmatched_account_probes_fail_offline_without_spawning_or_observing() {
                 channel: ChannelInput::File {
                     root: FileRoot::ProviderHome,
                     path: ".credentials.json".to_owned(),
-                    content: "{}".to_owned(),
+                    content: FileContent::Text("{}".to_owned()),
                 },
             }),
             Step::Checkpoint(Box::new(Checkpoint {
@@ -950,7 +958,7 @@ fn ambient_env_adapters_are_refused_loudly_without_probing() {
                     channel: ChannelInput::File {
                         root: FileRoot::ProviderHome,
                         path: "marker.json".to_owned(),
-                        content: "{}".to_owned(),
+                        content: FileContent::Text("{}".to_owned()),
                     },
                 }),
                 Step::Checkpoint(Box::new(Checkpoint {
@@ -1199,15 +1207,17 @@ fn claude_credentials_file(refresh_token: &str, clock_epoch: Timestamp) -> Chann
     ChannelInput::File {
         root: FileRoot::ProviderHome,
         path: ".credentials.json".to_owned(),
-        content: json!({
-            "claudeAiOauth": {
-                "accessToken": format!("tok-{refresh_token}"),
-                "refreshToken": refresh_token,
-                "scopes": ["user:profile"],
-                "expiresAt": expires_at_ms
-            }
-        })
-        .to_string(),
+        content: FileContent::Text(
+            json!({
+                "claudeAiOauth": {
+                    "accessToken": format!("tok-{refresh_token}"),
+                    "refreshToken": refresh_token,
+                    "scopes": ["user:profile"],
+                    "expiresAt": expires_at_ms
+                }
+            })
+            .to_string(),
+        ),
     }
 }
 
@@ -1272,10 +1282,12 @@ fn codex_billing_mode_sample(clock_epoch: Timestamp) -> Sample {
                 channel: ChannelInput::File {
                     root: FileRoot::ProviderHome,
                     path: "auth.json".to_owned(),
-                    content: json!({
-                        "OPENAI_API_KEY": "api-key-sample-token"
-                    })
-                    .to_string(),
+                    content: FileContent::Text(
+                        json!({
+                            "OPENAI_API_KEY": "api-key-sample-token"
+                        })
+                        .to_string(),
+                    ),
                 },
             }),
             Step::Checkpoint(Box::new(Checkpoint {
@@ -1288,14 +1300,16 @@ fn codex_billing_mode_sample(clock_epoch: Timestamp) -> Sample {
                 channel: ChannelInput::File {
                     root: FileRoot::ProviderHome,
                     path: "auth.json".to_owned(),
-                    content: json!({
-                        "auth_mode": "chatgpt",
-                        "tokens": {
-                            "access_token": "tok-sample",
-                            "account_id": "acct-codex-1"
-                        }
-                    })
-                    .to_string(),
+                    content: FileContent::Text(
+                        json!({
+                            "auth_mode": "chatgpt",
+                            "tokens": {
+                                "access_token": "tok-sample",
+                                "account_id": "acct-codex-1"
+                            }
+                        })
+                        .to_string(),
+                    ),
                 },
             }),
             Step::Checkpoint(Box::new(Checkpoint {
@@ -1432,14 +1446,16 @@ fn codex_other_rate_window_sample(clock_epoch: Timestamp) -> Sample {
                 channel: ChannelInput::File {
                     root: FileRoot::ProviderHome,
                     path: "auth.json".to_owned(),
-                    content: json!({
-                        "auth_mode": "chatgpt",
-                        "tokens": {
-                            "access_token": "tok-sample",
-                            "account_id": "acct-codex-1"
-                        }
-                    })
-                    .to_string(),
+                    content: FileContent::Text(
+                        json!({
+                            "auth_mode": "chatgpt",
+                            "tokens": {
+                                "access_token": "tok-sample",
+                                "account_id": "acct-codex-1"
+                            }
+                        })
+                        .to_string(),
+                    ),
                 },
             }),
             Step::Input(InputStep {
@@ -1647,14 +1663,16 @@ fn codex_extra_credits_sample(clock_epoch: Timestamp) -> Sample {
                 channel: ChannelInput::File {
                     root: FileRoot::ProviderHome,
                     path: "auth.json".to_owned(),
-                    content: json!({
-                        "auth_mode": "chatgpt",
-                        "tokens": {
-                            "access_token": "tok-sample",
-                            "account_id": "acct-codex-1"
-                        }
-                    })
-                    .to_string(),
+                    content: FileContent::Text(
+                        json!({
+                            "auth_mode": "chatgpt",
+                            "tokens": {
+                                "access_token": "tok-sample",
+                                "account_id": "acct-codex-1"
+                            }
+                        })
+                        .to_string(),
+                    ),
                 },
             }),
             Step::Input(InputStep {
@@ -2056,14 +2074,16 @@ fn codex_credential_switch_drop_sample(clock_epoch: Timestamp) -> Sample {
                 channel: ChannelInput::File {
                     root: FileRoot::ProviderHome,
                     path: "auth.json".to_owned(),
-                    content: json!({
-                        "auth_mode": "chatgpt",
-                        "tokens": {
-                            "access_token": "tok-codex-a",
-                            "account_id": "acct-codex-a"
-                        }
-                    })
-                    .to_string(),
+                    content: FileContent::Text(
+                        json!({
+                            "auth_mode": "chatgpt",
+                            "tokens": {
+                                "access_token": "tok-codex-a",
+                                "account_id": "acct-codex-a"
+                            }
+                        })
+                        .to_string(),
+                    ),
                 },
             }),
             Step::Input(InputStep {
@@ -2115,14 +2135,16 @@ fn codex_credential_switch_drop_sample(clock_epoch: Timestamp) -> Sample {
                 channel: ChannelInput::File {
                     root: FileRoot::ProviderHome,
                     path: "auth.json".to_owned(),
-                    content: json!({
-                        "auth_mode": "chatgpt",
-                        "tokens": {
-                            "access_token": "tok-codex-b",
-                            "account_id": "acct-codex-b"
-                        }
-                    })
-                    .to_string(),
+                    content: FileContent::Text(
+                        json!({
+                            "auth_mode": "chatgpt",
+                            "tokens": {
+                                "access_token": "tok-codex-b",
+                                "account_id": "acct-codex-b"
+                            }
+                        })
+                        .to_string(),
+                    ),
                 },
             }),
             Step::Input(InputStep {
@@ -3610,5 +3632,225 @@ fn trait_default_probe_account_without_sign_out_step_does_not_observe_signed_out
         outcome_for(&report, "droid", "account.signed_out_status"),
         &ElementOutcome::Untested,
         "trait-default AccountProbe::LoggedOut with no sign-out step must not observe signed_out_status"
+    );
+}
+
+#[test]
+fn pi_parent_session_token_selects_parent_provider_in_account_replay() {
+    let epoch = "2026-10-09T12:00:00Z".parse::<Timestamp>().unwrap();
+    let expires_ms = epoch.as_millisecond() + 3_600_000;
+    let five_hour_reset = epoch + SignedDuration::from_millis(FIVE_HOUR_RESET_OFFSET_MS);
+    let weekly_reset = epoch + SignedDuration::from_millis(WEEKLY_RESET_OFFSET_MS);
+
+    let build_pi_sample = |parent_session: &str| {
+        let doc = json!({
+            "adapter": "pi",
+            "version": "1.8.0",
+            "scenario": "account_status",
+            "provenance": "synthetic",
+            "citation": "synthetic pi parentSession token replay fixture",
+            "clock_epoch": epoch.to_string(),
+            "workspace": "/workspace/sample",
+            "steps": [
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "file",
+                        "path": "auth.json",
+                        "content": json!({
+                            "anthropic": {
+                                "type": "oauth",
+                                "access": "tok-pi-anthropic",
+                                "refresh": "ref-pi-anthropic",
+                                "expires": expires_ms
+                            },
+                            "openai-codex": {
+                                "type": "oauth",
+                                "access": "tok-pi-codex",
+                                "refresh": "ref-pi-codex",
+                                "accountId": "acct-pi-codex",
+                                "expires": expires_ms
+                            }
+                        }).to_string()
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1_000,
+                    "channel": {
+                        "type": "session_file",
+                        "path": "sessions/--workspace-sample--/parent.jsonl",
+                        "rows": [
+                            {
+                                "type": "session",
+                                "version": 3,
+                                "id": "pi-parent-1",
+                                "cwd": "/workspace/sample"
+                            },
+                            {
+                                "type": "message",
+                                "message": {
+                                    "role": "assistant",
+                                    "provider": "anthropic"
+                                }
+                            }
+                        ]
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 2_000,
+                    "channel": {
+                        "type": "session_file",
+                        "path": "sessions/--workspace-sample--/child.jsonl",
+                        "rows": [
+                            {
+                                "type": "session",
+                                "version": 3,
+                                "id": "pi-child-1",
+                                "cwd": "/workspace/sample",
+                                "parentSession": parent_session
+                            },
+                            {
+                                "type": "message",
+                                "message": {
+                                    "role": "assistant",
+                                    "provider": "openai-codex"
+                                }
+                            }
+                        ]
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 2_500,
+                    "channel": {
+                        "type": "probe_response",
+                        "response": {
+                            "transport": "http",
+                            "url": "https://api.anthropic.com/api/oauth/usage?cedar_ember=1",
+                            "status": 200,
+                            "body": json!({
+                                "five_hour": {
+                                    "utilization": 34.0,
+                                    "resets_at": five_hour_reset.to_string()
+                                },
+                                "seven_day": {
+                                    "utilization": 62.0,
+                                    "resets_at": weekly_reset.to_string()
+                                }
+                            }).to_string()
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 2_600,
+                    "channel": {
+                        "type": "probe_response",
+                        "response": {
+                            "transport": "http",
+                            "url": "https://chatgpt.com/backend-api/wham/usage",
+                            "status": 200,
+                            "body": json!({
+                                "plan_type": "plus",
+                                "rate_limit": {
+                                    "primary_window": {
+                                        "used_percent": 88.0,
+                                        "reset_at": five_hour_reset.as_second(),
+                                        "limit_window_seconds": 18_000
+                                    },
+                                    "secondary_window": {
+                                        "used_percent": 91.0,
+                                        "reset_at": weekly_reset.as_second(),
+                                        "limit_window_seconds": 604_800
+                                    }
+                                }
+                            }).to_string()
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "offset_ms": 10_000,
+                    "account_plan": {
+                        "tier": "Anthropic OAuth",
+                        "label": "Anthropic OAuth"
+                    },
+                    "account_metered": true,
+                    "account_windows": [
+                        {
+                            "duration_mins": 300,
+                            "used_percentage": 34,
+                            "resets_at_offset_ms": FIVE_HOUR_RESET_OFFSET_MS
+                        },
+                        {
+                            "duration_mins": 10_080,
+                            "used_percentage": 62,
+                            "resets_at_offset_ms": WEEKLY_RESET_OFFSET_MS
+                        }
+                    ]
+                }
+            ]
+        });
+        parse_sample(&doc.to_string()).expect("pi parentSession sample parses")
+    };
+
+    let valid = loaded(build_pi_sample(
+        "{{provider_home}}/sessions/--workspace-sample--/parent.jsonl",
+    ));
+    let report = build_report(&[valid]).expect("pi parentSession sample replays");
+    let pi = report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "pi")
+        .unwrap();
+    assert!(
+        pi.versions[0].scenarios[0].unmet.is_empty(),
+        "pi parentSession checkpoint must match parent provider: {:#?}",
+        pi.versions[0].scenarios[0].unmet
+    );
+
+    let missing_parent = loaded(build_pi_sample(
+        "{{provider_home}}/sessions/--workspace-sample--/missing.jsonl",
+    ));
+    let missing_report =
+        build_report(&[missing_parent]).expect("missing parentSession sample replays");
+    let pi_missing = missing_report
+        .adapters
+        .iter()
+        .find(|entry| entry.summary.kind == "pi")
+        .unwrap();
+    assert_eq!(
+        pi_missing.versions[0].scenarios[0].unmet.len(),
+        1,
+        "missing parentSession file must make parent_session fall back to child provider"
+    );
+    let projected = &pi_missing.versions[0].scenarios[0].unmet[0].projected;
+    assert_eq!(projected.account_metered, Some(true));
+    assert_eq!(
+        projected
+            .account_plan
+            .as_ref()
+            .map(|plan| plan.tier.as_str()),
+        Some("OpenAI OAuth")
+    );
+    assert_eq!(
+        projected.account_windows,
+        Some(vec![
+            CheckpointAccountWindow {
+                duration_mins: Some(300),
+                scope: None,
+                used_percentage: Some(88),
+                resets_at_offset_ms: Some(FIVE_HOUR_RESET_OFFSET_MS),
+            },
+            CheckpointAccountWindow {
+                duration_mins: Some(10_080),
+                scope: None,
+                used_percentage: Some(91),
+                resets_at_offset_ms: Some(WEEKLY_RESET_OFFSET_MS),
+            },
+        ])
     );
 }

@@ -2,11 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
+use base64::Engine as _;
 use serde_json::{Value, json};
 
 use super::{
-    CapturedProbe, ChannelInput, HOME_TOKEN, PROVIDER_HOME_TOKEN, Provenance, Sample, Step,
-    WORKSPACE_TOKEN, corpus, corpus_from, load_sample, parse_sample, resolve_sample_tokens,
+    CapturedProbe, ChannelInput, FileContent, HOME_TOKEN, PROVIDER_HOME_TOKEN, Provenance, Sample,
+    Step, WORKSPACE_TOKEN, corpus, corpus_from, load_sample, parse_sample, resolve_sample_tokens,
 };
 use crate::agents::state::AgentStatus;
 use crate::agents::support_catalog;
@@ -47,14 +48,19 @@ fn parse_value(value: &Value) -> Result<Sample, String> {
     parse_sample(&value.to_string()).map_err(|err| err.to_string())
 }
 
-#[track_caller]
-fn assert_serde_reason(err: &str, expected: &str) {
+fn strip_serde_framing(err: &str) -> Result<&str, String> {
     let reason = err
         .strip_prefix("invalid sample: ")
-        .unwrap_or_else(|| panic!("expected `invalid sample: ` prefix, got: {err}"));
+        .ok_or_else(|| format!("expected `invalid sample: ` prefix, got: {err}"))?;
     let (head, _) = reason
         .split_once(" at line ")
-        .unwrap_or_else(|| panic!("expected serde line location suffix, got: {err}"));
+        .ok_or_else(|| format!("expected serde line location suffix, got: {err}"))?;
+    Ok(head)
+}
+
+#[track_caller]
+fn assert_serde_reason(err: &str, expected: &str) {
+    let head = strip_serde_framing(err).unwrap_or_else(|msg| panic!("{msg}"));
     assert_eq!(head, expected, "full error: {err}");
 }
 
@@ -1237,17 +1243,97 @@ fn checked_in_corpus_covers_target_adapters_and_core_scenarios() {
 }
 
 fn find_forbidden_marker(text: &str) -> Option<&'static str> {
-    const SUBSTRINGS: [&str; 6] = ["/home/", "/Users/", "C:\\", "@", "Bearer ", "ghp_"];
-    if let Some(marker) = SUBSTRINGS.into_iter().find(|marker| text.contains(marker)) {
+    if text.contains('@') {
+        return Some("@");
+    }
+    find_forbidden_marker_in_bytes(text.as_bytes())
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+fn is_email_local_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'%' | b'+' | b'-')
+}
+
+fn is_email_domain_label_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'-'
+}
+
+fn has_email_domain(after_at: &[u8]) -> bool {
+    let mut rest = after_at;
+    let mut label_count = 0usize;
+    loop {
+        let len = rest
+            .iter()
+            .take_while(|&&byte| is_email_domain_label_byte(byte))
+            .count();
+        if len == 0 {
+            return false;
+        }
+        let label = &rest[..len];
+        if !label[0].is_ascii_alphanumeric() || !label[len - 1].is_ascii_alphanumeric() {
+            return false;
+        }
+        label_count += 1;
+        if label_count >= 2
+            && label
+                .iter()
+                .take_while(|&&byte| byte.is_ascii_alphabetic())
+                .count()
+                >= 2
+        {
+            return true;
+        }
+        rest = &rest[len..];
+        let Some(next) = rest.strip_prefix(b".") else {
+            return false;
+        };
+        rest = next;
+    }
+}
+
+fn contains_email_address(bytes: &[u8]) -> bool {
+    for (at, &byte) in bytes.iter().enumerate() {
+        if byte != b'@' || at == 0 {
+            continue;
+        }
+        if !is_email_local_byte(bytes[at - 1]) || bytes[at - 1] == b'.' {
+            continue;
+        }
+        let mut local_start = at;
+        while local_start > 0 && is_email_local_byte(bytes[local_start - 1]) {
+            local_start -= 1;
+        }
+        if !bytes[local_start..at].iter().any(u8::is_ascii_alphanumeric) {
+            continue;
+        }
+        if has_email_domain(&bytes[at + 1..]) {
+            return true;
+        }
+    }
+    false
+}
+
+fn find_forbidden_marker_in_bytes(bytes: &[u8]) -> Option<&'static str> {
+    const MARKERS: [&str; 6] = ["/home/", "/Users/", "C:\\", "/tmp/", "Bearer ", "ghp_"];
+    if let Some(marker) = MARKERS
+        .into_iter()
+        .find(|marker| contains_bytes(bytes, marker.as_bytes()))
+    {
         return Some(marker);
     }
-    let has_sk_token = text.match_indices("sk-").any(|(idx, _)| {
-        text[..idx]
-            .chars()
-            .next_back()
-            .is_none_or(|ch| !ch.is_alphanumeric() && ch != '_')
+    let has_sk_token = bytes.windows(3).enumerate().any(|(idx, window)| {
+        window == b"sk-"
+            && (idx == 0 || (!bytes[idx - 1].is_ascii_alphanumeric() && bytes[idx - 1] != b'_'))
     });
-    has_sk_token.then_some("sk-")
+    if has_sk_token {
+        return Some("sk-");
+    }
+    contains_email_address(bytes).then_some("email")
 }
 
 #[test]
@@ -1260,68 +1346,666 @@ fn sanitization_scan_matches_sk_only_at_token_start() {
     assert_eq!(find_forbidden_marker("token sk-1"), Some("sk-"));
 }
 
-#[test]
-fn checked_in_corpus_payloads_contain_no_unsanitized_paths_emails_or_tokens() {
+fn check_sample_sanitization(sample: &Sample) -> Result<(), String> {
     fn walk_strings(value: &Value, visit: &mut impl FnMut(&str)) {
         match value {
             Value::String(text) => visit(text),
             Value::Array(items) => items.iter().for_each(|item| walk_strings(item, visit)),
-            Value::Object(map) => map.values().for_each(|item| walk_strings(item, visit)),
+            Value::Object(map) => {
+                for (key, item) in map {
+                    visit(key);
+                    walk_strings(item, visit);
+                }
+            }
             Value::Null | Value::Bool(_) | Value::Number(_) => {}
         }
     }
 
-    for entry in corpus().expect("checked-in sample corpus loads") {
-        for step in &entry.sample.steps {
-            let Step::Input(input) = step else {
-                continue;
-            };
-            let mut check_text = |text: &str| {
-                if let Some(marker) = find_forbidden_marker(text) {
-                    panic!(
-                        "{} payload contains forbidden marker {marker:?}: {text:?}",
-                        entry.path.display()
-                    );
-                }
-            };
-            match &input.channel {
-                ChannelInput::Hook { payload, .. }
-                | ChannelInput::Statusline { payload }
-                | ChannelInput::SubagentStatusline { payload } => {
-                    walk_strings(payload, &mut check_text);
-                }
-                ChannelInput::Transcript { rows, .. } | ChannelInput::SessionFile { rows, .. } => {
-                    for value in rows {
-                        walk_strings(value, &mut check_text);
-                    }
-                }
-                ChannelInput::File { path, content, .. } => {
-                    check_text(path);
-                    check_text(content);
-                }
-                ChannelInput::ProbeResponse { response } => match response {
-                    CapturedProbe::Subprocess {
-                        program,
-                        args,
-                        stdout,
-                        stderr,
-                        ..
-                    } => {
-                        check_text(program);
-                        for arg in args {
-                            check_text(arg);
-                        }
-                        check_text(stdout);
-                        check_text(stderr);
-                    }
-                    CapturedProbe::Http { url, body, .. } => {
-                        check_text(url);
-                        check_text(body);
-                    }
-                },
+    for step in &sample.steps {
+        let Step::Input(input) = step else {
+            continue;
+        };
+        let mut violation: Option<String> = None;
+        let mut check_text = |text: &str| {
+            if violation.is_none()
+                && let Some(marker) = find_forbidden_marker(text)
+            {
+                violation = Some(format!(
+                    "payload contains forbidden marker {marker:?}: {text:?}"
+                ));
             }
+        };
+        match &input.channel {
+            ChannelInput::Hook { payload, .. }
+            | ChannelInput::Statusline { payload }
+            | ChannelInput::SubagentStatusline { payload } => {
+                walk_strings(payload, &mut check_text);
+            }
+            ChannelInput::Transcript { rows, .. } | ChannelInput::SessionFile { rows, .. } => {
+                for value in rows {
+                    walk_strings(value, &mut check_text);
+                }
+            }
+            ChannelInput::File { path, content, .. } => {
+                check_text(path);
+                match content {
+                    FileContent::Text(text) => check_text(text),
+                    FileContent::Binary(bytes) => {
+                        if violation.is_none()
+                            && let Some(marker) = find_forbidden_marker_in_bytes(bytes)
+                        {
+                            violation = Some(format!(
+                                "binary file `{path}` contains forbidden marker {marker:?}"
+                            ));
+                        }
+                    }
+                }
+            }
+            ChannelInput::ProbeResponse { response } => match response {
+                CapturedProbe::Subprocess {
+                    program,
+                    args,
+                    stdout,
+                    stderr,
+                    ..
+                } => {
+                    check_text(program);
+                    for arg in args {
+                        check_text(arg);
+                    }
+                    check_text(stdout);
+                    check_text(stderr);
+                }
+                CapturedProbe::Http { url, body, .. } => {
+                    check_text(url);
+                    check_text(body);
+                }
+            },
+        }
+        if let Some(reason) = violation {
+            return Err(reason);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn checked_in_corpus_payloads_contain_no_unsanitized_paths_emails_or_tokens() {
+    for entry in corpus().expect("checked-in sample corpus loads") {
+        if let Err(reason) = check_sample_sanitization(&entry.sample) {
+            panic!("{} {reason}", entry.path.display());
+        }
+    }
+}
+
+#[test]
+fn file_channel_accepts_base64_and_rejects_invalid_content_shapes() {
+    let raw_bytes = b"\x00\xff{{provider_home}}{{home}}{{workspace}}ok\x80".to_vec();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&raw_bytes);
+
+    let mut valid_bin = valid_sample_json();
+    valid_bin["steps"] = json!([
+        {
+            "kind": "input",
+            "offset_ms": 0,
+            "channel": {
+                "type": "file",
+                "root": "home",
+                "path": ".local/share/opencode/opencode.db",
+                "content": { "base64": encoded }
+            }
+        },
+        {
+            "kind": "input",
+            "offset_ms": 100,
+            "channel": {
+                "type": "file",
+                "path": "empty.bin",
+                "content": { "base64": "" }
+            }
+        },
+        {
+            "kind": "input",
+            "offset_ms": 200,
+            "channel": {
+                "type": "file",
+                "path": "note.txt",
+                "content": "plain"
+            }
+        },
+        { "kind": "checkpoint", "status": "running" }
+    ]);
+    let sample = parse_value(&valid_bin).expect("binary and text file steps parse");
+    let contents: Vec<&FileContent> = sample
+        .steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Input(input) => match &input.channel {
+                ChannelInput::File { content, .. } => Some(content),
+                _ => None,
+            },
+            Step::Checkpoint(_) => None,
+        })
+        .collect();
+    assert_eq!(
+        contents,
+        vec![
+            &FileContent::Binary(raw_bytes),
+            &FileContent::Binary(Vec::new()),
+            &FileContent::Text("plain".to_owned()),
+        ]
+    );
+
+    let sample_with_content = |bad_content: &Value| {
+        let mut doc = valid_sample_json();
+        doc["steps"] = json!([
+            doc["steps"][0],
+            {
+                "kind": "input",
+                "offset_ms": 100,
+                "channel": {
+                    "type": "file",
+                    "path": "opencode.db",
+                    "content": bad_content
+                }
+            },
+            { "kind": "checkpoint", "status": "running" }
+        ]);
+        doc
+    };
+
+    const BASE64_ERR_PREFIX: &str = "invalid `content.base64` standard base64: ";
+    let bad_base64_cases = [
+        ("invalid base64 chars", json!({ "base64": "not!base64" })),
+        ("unpadded base64", json!({ "base64": "YQ" })),
+        ("url-safe base64", json!({ "base64": "ab-_" })),
+        ("whitespace in base64", json!({ "base64": "YWJj\n" })),
+    ];
+    let base64_actual: Vec<(&str, Result<&str, String>)> = bad_base64_cases
+        .iter()
+        .map(|(label, bad_content)| {
+            let outcome = match parse_value(&sample_with_content(bad_content)) {
+                Ok(_) => Err("unexpectedly parsed".to_owned()),
+                Err(err) => match strip_serde_framing(&err) {
+                    Ok(head) => match head.strip_prefix(BASE64_ERR_PREFIX) {
+                        Some(detail) if !detail.is_empty() => Ok(BASE64_ERR_PREFIX),
+                        _ => Err(err),
+                    },
+                    Err(framing_err) => Err(framing_err),
+                },
+            };
+            (*label, outcome)
+        })
+        .collect();
+    let base64_expected: Vec<(&str, Result<&str, String>)> = bad_base64_cases
+        .iter()
+        .map(|(label, _)| (*label, Ok(BASE64_ERR_PREFIX)))
+        .collect();
+    assert_eq!(base64_actual, base64_expected);
+
+    const EXPECTING_CONTENT: &str = r#"a UTF-8 string or `{"base64": "<standard base64>"}`"#;
+    let bad_shape_cases = [
+        (
+            "non-string base64",
+            json!({ "base64": 123 }),
+            "invalid type: integer `123`, expected a string".to_owned(),
+        ),
+        (
+            "extra key alongside base64",
+            json!({ "base64": "AQID", "extra": true }),
+            "unknown field `extra`, expected `base64`".to_owned(),
+        ),
+        (
+            "empty object",
+            json!({}),
+            "missing field `base64`".to_owned(),
+        ),
+        (
+            "unknown object key",
+            json!({ "hex": "0102" }),
+            "unknown field `hex`, expected `base64`".to_owned(),
+        ),
+        (
+            "integer content",
+            json!(42),
+            format!("invalid type: integer `42`, expected {EXPECTING_CONTENT}"),
+        ),
+        (
+            "null content",
+            json!(null),
+            format!("invalid type: null, expected {EXPECTING_CONTENT}"),
+        ),
+        (
+            "bool content",
+            json!(true),
+            format!("invalid type: boolean `true`, expected {EXPECTING_CONTENT}"),
+        ),
+        (
+            "array content",
+            json!([1, 2]),
+            format!("invalid type: sequence, expected {EXPECTING_CONTENT}"),
+        ),
+    ];
+    let shape_actual: Vec<(&str, Result<String, String>)> = bad_shape_cases
+        .iter()
+        .map(|(label, bad_content, _)| {
+            let outcome = match parse_value(&sample_with_content(bad_content)) {
+                Ok(_) => Err("unexpectedly parsed".to_owned()),
+                Err(err) => strip_serde_framing(&err).map(str::to_owned),
+            };
+            (*label, outcome)
+        })
+        .collect();
+    let shape_expected: Vec<(&str, Result<String, String>)> = bad_shape_cases
+        .iter()
+        .map(|(label, _, expected_reason)| (*label, Ok(expected_reason.clone())))
+        .collect();
+    assert_eq!(shape_actual, shape_expected);
+}
+
+#[test]
+fn sanitization_scan_checks_binary_opencode_dbs_and_tmp_paths() {
+    let build_db = |populate: &dyn Fn(&crate::testkit::opencode::OpenCodeDb)| -> Vec<u8> {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("opencode.db");
+        {
+            let db = crate::testkit::opencode::OpenCodeDb::new(&db_path, false, true);
+            populate(&db);
+        }
+        fs::read(&db_path).expect("read sqlite bytes")
+    };
+    let binary_sample = |bytes: &[u8]| -> Sample {
+        let mut doc = valid_sample_json();
+        doc["steps"] = json!([
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "file",
+                    "root": "home",
+                    "path": ".local/share/opencode/opencode.db",
+                    "content": {
+                        "base64": base64::engine::general_purpose::STANDARD.encode(bytes)
+                    }
+                }
+            },
+            { "kind": "checkpoint", "status": "running" }
+        ]);
+        parse_value(&doc).expect("binary sample parses")
+    };
+
+    let clean_db = build_db(&|db| {
+        db.session("ses-clean", Path::new("/workspace/sample"));
+        db.message(
+            "msg-1",
+            "ses-clean",
+            "assistant",
+            1_760_000_000_000,
+            r#"{"model":{"providerID":"anthropic","modelID":"claude-sonnet-4-6"},"text":"task-1 ok"}"#,
+        );
+        db.credential(
+            "cred-1",
+            "anthropic",
+            Some(true),
+            (1_760_000_000_000, 1_760_000_000_000),
+            r#"{"type":"oauth","access":"tok-sample-1"}"#,
+        );
+    });
+    let host_path_db = build_db(&|db| {
+        db.session("ses-host", Path::new("/home/alice/project"));
+    });
+    let tmp_path_db = build_db(&|db| {
+        db.session("ses-tmp", Path::new("/tmp/capture-home/project"));
+    });
+    let email_msg_db = build_db(&|db| {
+        db.session("ses-email", Path::new("/workspace/sample"));
+        db.message(
+            "msg-email",
+            "ses-email",
+            "user",
+            1_760_000_000_000,
+            r#"{"text":"contact alice@example.com"}"#,
+        );
+    });
+    let email_title_db = build_db(&|db| {
+        db.session("ses-title", Path::new("/workspace/sample"));
+        db.connection()
+            .execute(
+                "UPDATE session_v2 SET title = ?1 WHERE id = 'ses-title'",
+                ["owner alice@example.com"],
+            )
+            .expect("update title");
+    });
+    let bearer_db = build_db(&|db| {
+        db.session("ses-bearer", Path::new("/workspace/sample"));
+        db.credential(
+            "cred-bearer",
+            "anthropic",
+            Some(true),
+            (1_760_000_000_000, 1_760_000_000_000),
+            r#"{"type":"oauth","access":"Bearer live-secret-1"}"#,
+        );
+    });
+    let api_key_db = build_db(&|db| {
+        db.session("ses-sk", Path::new("/workspace/sample"));
+        db.credential(
+            "cred-sk",
+            "openai",
+            Some(true),
+            (1_760_000_000_000, 1_760_000_000_000),
+            r#"{"type":"api","key":"sk-live-123456"}"#,
+        );
+    });
+    let binary_noise = b"\x00\x40\x01\xff@\x00foo@bar\x00pkg@1.2.3\x00@scope/pkg\x00a@b.c";
+
+    let mut text_tmp = valid_sample_json();
+    text_tmp["steps"][0]["channel"]["payload"]["cwd"] = json!("/tmp/scratch-home/project");
+    let text_tmp_sample = parse_value(&text_tmp).expect("text tmp sample parses");
+
+    let cases: Vec<(&str, Option<&str>, Result<(), String>)> = vec![
+        (
+            "clean opencode db",
+            None,
+            check_sample_sanitization(&binary_sample(&clean_db)),
+        ),
+        (
+            "binary noise with bare @",
+            None,
+            check_sample_sanitization(&binary_sample(binary_noise)),
+        ),
+        (
+            "opencode db with /home/ path",
+            Some("/home/"),
+            check_sample_sanitization(&binary_sample(&host_path_db)),
+        ),
+        (
+            "opencode db with /tmp/ path",
+            Some("/tmp/"),
+            check_sample_sanitization(&binary_sample(&tmp_path_db)),
+        ),
+        (
+            "opencode db with email in message",
+            Some("email"),
+            check_sample_sanitization(&binary_sample(&email_msg_db)),
+        ),
+        (
+            "opencode db with email adjacent to version column",
+            Some("email"),
+            check_sample_sanitization(&binary_sample(&email_title_db)),
+        ),
+        (
+            "opencode db with Bearer token",
+            Some("Bearer "),
+            check_sample_sanitization(&binary_sample(&bearer_db)),
+        ),
+        (
+            "opencode db with sk- API key",
+            Some("sk-"),
+            check_sample_sanitization(&binary_sample(&api_key_db)),
+        ),
+        (
+            "text payload with /tmp/ path",
+            Some("/tmp/"),
+            check_sample_sanitization(&text_tmp_sample),
+        ),
+    ];
+
+    let outcomes: Vec<(&str, Result<(), String>)> = cases
+        .into_iter()
+        .map(
+            |(label, expected_marker, result)| match (expected_marker, result) {
+                (None, Ok(())) => (label, Ok(())),
+                (None, Err(err)) => (label, Err(format!("expected clean, got: {err}"))),
+                (Some(marker), Ok(())) => {
+                    (label, Err(format!("expected `{marker}` failure, got Ok")))
+                }
+                (Some(marker), Err(err)) if err.contains(marker) => (label, Ok(())),
+                (Some(marker), Err(err)) => (
+                    label,
+                    Err(format!("expected `{marker}` in error, got: {err}")),
+                ),
+            },
+        )
+        .collect();
+    let expected: Vec<(&str, Result<(), String>)> =
+        outcomes.iter().map(|(label, _)| (*label, Ok(()))).collect();
+    assert_eq!(outcomes, expected);
+}
+
+#[test]
+fn validate_sample_enforces_pi_parent_session_token_rule() {
+    let pi_row_sample = |channel_type: &str, row: Value| {
+        let mut doc = valid_sample_json();
+        doc["adapter"] = json!("pi");
+        doc["version"] = json!("1.8.0");
+        doc["steps"] = json!([
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": channel_type,
+                    "path": "sessions/--workspace-sample--/child.jsonl",
+                    "rows": [row]
+                }
+            },
+            { "kind": "checkpoint", "status": "running" }
+        ]);
+        doc
+    };
+
+    for channel_type in ["transcript", "session_file"] {
+        parse_value(&pi_row_sample(
+            channel_type,
+            json!({
+                "type": "session",
+                "version": 3,
+                "id": "pi-child-1",
+                "cwd": "/workspace/sample",
+                "parentSession": format!("{PROVIDER_HOME_TOKEN}/sessions/--workspace-sample--/parent.jsonl")
+            }),
+        ))
+        .expect("pi tokenized parentSession parses");
+
+        parse_value(&pi_row_sample(
+            channel_type,
+            json!({
+                "type": "session",
+                "version": 3,
+                "id": "pi-child-2",
+                "cwd": "/workspace/sample",
+                "parentSession": null
+            }),
+        ))
+        .expect("pi null parentSession parses");
+    }
+
+    let bad_pi_parents = [
+        (
+            "host home path",
+            "/home/alice/.pi/agent/sessions/parent.jsonl",
+            "invalid sample: step 0: row 0: `parentSession` must be under `{{provider_home}}/`, got `/home/alice/.pi/agent/sessions/parent.jsonl`",
+        ),
+        (
+            "tmp capture path",
+            "/tmp/pi-capture/sessions/parent.jsonl",
+            "invalid sample: step 0: row 0: `parentSession` must be under `{{provider_home}}/`, got `/tmp/pi-capture/sessions/parent.jsonl`",
+        ),
+        (
+            "relative path",
+            "sessions/parent.jsonl",
+            "invalid sample: step 0: row 0: `parentSession` must be under `{{provider_home}}/`, got `sessions/parent.jsonl`",
+        ),
+        (
+            "bare id",
+            "parent-uuid-1",
+            "invalid sample: step 0: row 0: `parentSession` must be under `{{provider_home}}/`, got `parent-uuid-1`",
+        ),
+        (
+            "empty string",
+            "",
+            "invalid sample: step 0: row 0: `parentSession` must be under `{{provider_home}}/`, got ``",
+        ),
+        (
+            "missing slash after token",
+            "{{provider_home}}sessions/parent.jsonl",
+            "invalid sample: step 0: row 0: `parentSession` placeholder must be followed by `/`",
+        ),
+        (
+            "empty path after token",
+            "{{provider_home}}/",
+            "invalid sample: step 0: row 0: `parentSession` staged file path `` must stay relative to provider home",
+        ),
+        (
+            "parent dir escape",
+            "{{provider_home}}/../escape.jsonl",
+            "invalid sample: step 0: row 0: `parentSession` staged file path `../escape.jsonl` must stay relative to provider home",
+        ),
+    ];
+    let mut actual_outcomes = Vec::new();
+    let mut expected_outcomes = Vec::new();
+    for channel_type in ["transcript", "session_file"] {
+        for (label, bad_parent, expected_err) in bad_pi_parents {
+            let doc = pi_row_sample(
+                channel_type,
+                json!({
+                    "type": "session",
+                    "version": 3,
+                    "id": "pi-child-bad",
+                    "parentSession": bad_parent
+                }),
+            );
+            let actual = match parse_value(&doc) {
+                Ok(_) => Ok(()),
+                Err(err) => Err(err),
+            };
+            actual_outcomes.push((channel_type, label, actual));
+            expected_outcomes.push((channel_type, label, Err(expected_err.to_owned())));
+        }
+    }
+    assert_eq!(actual_outcomes, expected_outcomes);
+
+    let file_step_sample =
+        |adapter: &str, version: &str, root: &str, path: &str, content: Value| {
+            let mut doc = valid_sample_json();
+            doc["adapter"] = json!(adapter);
+            doc["version"] = json!(version);
+            doc["steps"] = json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "file",
+                        "root": root,
+                        "path": path,
+                        "content": content
+                    }
+                },
+                { "kind": "checkpoint", "status": "running" }
+            ]);
+            doc
+        };
+
+    let raw_session =
+        r#"{"type":"session","version":3,"id":"pi-child","parentSession":"/var/pi/parent.jsonl"}"#;
+    let encoded_session = base64::engine::general_purpose::STANDARD.encode(raw_session.as_bytes());
+    let bad_pi_files = [
+        (
+            "pi text file under sessions/",
+            "sessions/--workspace-sample--/child.jsonl",
+            json!(raw_session),
+            "invalid sample: step 0: Pi `file` step `sessions/--workspace-sample--/child.jsonl` under `sessions/` is rejected; use `session_file` or `transcript` so `parentSession` validation runs",
+        ),
+        (
+            "pi base64 file under sessions/",
+            "sessions/--workspace-sample--/child.jsonl",
+            json!({ "base64": encoded_session }),
+            "invalid sample: step 0: Pi `file` step `sessions/--workspace-sample--/child.jsonl` under `sessions/` is rejected; use `session_file` or `transcript` so `parentSession` validation runs",
+        ),
+        (
+            "pi cur-dir sessions/ file",
+            "./sessions/child.jsonl",
+            json!(raw_session),
+            "invalid sample: step 0: Pi `file` step `./sessions/child.jsonl` under `sessions/` is rejected; use `session_file` or `transcript` so `parentSession` validation runs",
+        ),
+    ];
+    let file_actual: Vec<(&str, Result<(), String>)> = bad_pi_files
+        .iter()
+        .map(|(label, path, content, _)| {
+            let doc = file_step_sample("pi", "1.8.0", "provider_home", path, content.clone());
+            let outcome = parse_value(&doc).map(|_| ());
+            (*label, outcome)
+        })
+        .collect();
+    let file_expected: Vec<(&str, Result<(), String>)> = bad_pi_files
+        .iter()
+        .map(|(label, _, _, expected_err)| (*label, Err((*expected_err).to_owned())))
+        .collect();
+    assert_eq!(file_actual, file_expected);
+
+    parse_value(&file_step_sample(
+        "pi",
+        "1.8.0",
+        "provider_home",
+        "auth.json",
+        json!("{}"),
+    ))
+    .expect("pi file step outside sessions/ stays accepted");
+    parse_value(&file_step_sample(
+        "pi",
+        "1.8.0",
+        "provider_home",
+        "sessions_other/note.txt",
+        json!("ok"),
+    ))
+    .expect("pi file step under sibling sessions_other/ stays accepted");
+    parse_value(&file_step_sample(
+        "pi",
+        "1.8.0",
+        "home",
+        "sessions/child.jsonl",
+        json!(raw_session),
+    ))
+    .expect("pi file step under home root stays accepted");
+    parse_value(&file_step_sample(
+        "codex",
+        "0.163.0",
+        "provider_home",
+        "sessions/2026/10/15/rollout.jsonl",
+        json!("{}"),
+    ))
+    .expect("non-pi adapter file step under sessions/ stays accepted");
+
+    let mut deepseek_id = valid_sample_json();
+    deepseek_id["adapter"] = json!("deepseek");
+    deepseek_id["version"] = json!("0.2.2");
+    deepseek_id["steps"] = json!([
+        {
+            "kind": "input",
+            "offset_ms": 0,
+            "channel": {
+                "type": "session_file",
+                "path": "sessions/bucket/fork/session.v4.jsonl",
+                "rows": [{
+                    "type": "session",
+                    "version": 4,
+                    "id": "sess-fork",
+                    "parentSession": "00000000-0000-4000-8000-000000000001"
+                }]
+            }
+        },
+        { "kind": "checkpoint", "status": "running" }
+    ]);
+    parse_value(&deepseek_id).expect("deepseek uuid parentSession stays accepted");
+
+    let mut deepseek_abs = deepseek_id;
+    deepseek_abs["steps"][0]["channel"]["rows"][0]["parentSession"] =
+        json!("/tmp/host/parent.jsonl");
+    let err = parse_value(&deepseek_abs)
+        .expect_err("non-pi absolute parentSession path must be rejected");
+    assert_eq!(
+        err,
+        "invalid sample: step 0: row 0: `parentSession` must use `{{provider_home}}/` instead of an absolute path"
+    );
 }
 
 #[test]

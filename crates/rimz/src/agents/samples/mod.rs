@@ -32,23 +32,33 @@
 //! optional — `provider_home` [default], `home`, or `workspace` — `path`, `content`), and
 //! `probe_response` (`response`). `transcript` and `session_file` steps append JSONL `rows`
 //! relative to the staged temporary provider home, creating the file when absent; `file` writes
-//! one whole UTF-8 file relative to the chosen isolated temporary directory, replacing any
-//! earlier content and stamping its modified time to the step's timestamp. `probe_response`
-//! stages a captured external probe answer (`transport`: `subprocess` with bare `program`,
-//! `args`, `exit_code`, `stdout`, `stderr`, or `http` with `url`, `status`, `body`) keyed by
-//! `(program, args)` or `url`, with later responses superseding earlier ones. A staged response
-//! answers every matching request from its step onward, so a read that fails after an earlier
-//! answer is staged as the failing response; a request with no staged response fails as the
-//! transport does offline. Every root session lands on the one synthetic pane, where a second
+//! one whole file relative to the chosen isolated temporary directory, replacing any earlier
+//! content and stamping its modified time to the step's timestamp. `file.content` is either a
+//! UTF-8 JSON string (token-expanded) or `{"base64": "<standard base64>"}` (decoded and staged
+//! verbatim with no token expansion, for binary stores such as SQLite databases or compressed
+//! logs). `probe_response` stages a captured external probe answer (`transport`: `subprocess` with
+//! bare `program`, `args`, `exit_code`, `stdout`, `stderr`, or `http` with `url`, `status`,
+//! `body`) keyed by `(program, args)` or `url`, with later responses superseding earlier ones. A
+//! staged response answers every matching request from its step onward, so a read that fails after
+//! an earlier answer is staged as the failing response; a request with no staged response fails as
+//! the transport does offline. Every root session lands on the one synthetic pane, where a second
 //! session that starts fresh ends an earlier one holding no open turn; a sample that needs both
 //! alive starts the second as a resume.
-//! All channels and checkpoint expectations expand [`PROVIDER_HOME_TOKEN`] (`{{provider_home}}`),
-//! [`HOME_TOKEN`] (`{{home}}`), and [`WORKSPACE_TOKEN`] (`{{workspace}}`) in JSON string keys and
-//! values (via [`resolve_sample_tokens`] and [`resolve_sample_tokens_str`]). Hook, statusline, or
-//! subagent-statusline provider-file fields (`transcript_path`, `transcriptPath`,
+//! All JSON string keys and values across channels and checkpoint expectations, plus text `file`
+//! content, expand [`PROVIDER_HOME_TOKEN`] (`{{provider_home}}`), [`HOME_TOKEN`] (`{{home}}`), and
+//! [`WORKSPACE_TOKEN`] (`{{workspace}}`) via [`resolve_sample_tokens`] and
+//! [`resolve_sample_tokens_str`]; binary `file` content is never token-expanded. Hook, statusline,
+//! or subagent-statusline provider-file fields (`transcript_path`, `transcriptPath`,
 //! `agent_transcript_path`) referencing a staged file start with [`PROVIDER_HOME_TOKEN`]
 //! (`{{provider_home}}`) and must match a `transcript`, `session_file`, or `provider_home` `file`
-//! step in the same sample; literal absolute paths without that prefix are rejected.
+//! step in the same sample; literal absolute paths without that prefix are rejected. Pi
+//! `transcript` and `session_file` session header rows write `parentSession` as
+//! `{{provider_home}}/sessions/<file>` so row token expansion resolves it to the staged absolute
+//! path `pi::account::parent_session` reads; [`validate_sample`] rejects any Pi row whose
+//! top-level `parentSession` string is not under `{{provider_home}}/`, rejects Pi `file` steps at
+//! `root: "provider_home"` under `sessions/` (requiring `session_file` or `transcript` so
+//! `parentSession` validation runs), and rejects literal absolute `parentSession` paths on every
+//! adapter (adapters such as DeepSeek store a session id in `parentSession`).
 //!
 //! Checkpoints express expected displayed card outcomes at optional `offset_ms` (defaulting to
 //! the preceding step's `offset_ms`, or `0`) via at least one optional assertion field:
@@ -303,14 +313,31 @@
 //! # Sanitization
 //!
 //! Minimize payloads to what upstream emits and the scenario tests. Strip credentials, emails,
-//! real prompts, host home paths, and real session ids, replacing them with deterministic
-//! synthetic values while preserving cross-step joins, ordering, and clock offsets.
+//! real prompts, host home and scratch paths (`/home/`, `/Users/`, `C:\`, `/tmp/`), and real
+//! session ids, replacing them with deterministic synthetic values while preserving cross-step
+//! joins, ordering, and clock offsets.
+//!
+//! Binary `file` content (`{"base64": "<standard base64>"}`):
+//!
+//! - Tokens (`{{provider_home}}`, `{{home}}`, `{{workspace}}`) are not expanded inside binary
+//!   content. A workspace path stored in a blob (such as OpenCode `session.directory`) uses the
+//!   sample's literal `workspace` value (`/workspace/sample` across the corpus), which replay's
+//!   spend scope and pane binding match; a blob holds no path that has to exist in the staged tree.
+//! - The corpus sanitization scan decodes binary `file` content and rejects host or scratch paths
+//!   (`/home/`, `/Users/`, `C:\`, `/tmp/`), email addresses, and credential tokens (`Bearer `,
+//!   `ghp_`, token-start `sk-`).
+//! - A compressed store (such as a zstd-compressed session log) hides its contents from the byte
+//!   scan; sanitize it before compressing and base64-encoding.
+//!
+//! Pi session headers write `parentSession` as `{{provider_home}}/sessions/<file>` rather than a
+//! host or scratch path (see `# Schema` above).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use base64::Engine as _;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -389,6 +416,57 @@ pub(crate) enum FileRoot {
     Workspace,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FileContent {
+    Text(String),
+    Binary(Vec<u8>),
+}
+
+impl<'de> Deserialize<'de> for FileContent {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct FileContentVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for FileContentVisitor {
+            type Value = FileContent;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a UTF-8 string or `{\"base64\": \"<standard base64>\"}`")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(FileContent::Text(value.to_owned()))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Encoded {
+                    base64: String,
+                }
+
+                let Encoded { base64: encoded } =
+                    Encoded::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .map(FileContent::Binary)
+                    .map_err(|err| {
+                        serde::de::Error::custom(format!(
+                            "invalid `content.base64` standard base64: {err}"
+                        ))
+                    })
+            }
+        }
+
+        deserializer.deserialize_any(FileContentVisitor)
+    }
+}
+
 /// Transport channel and native payload for one [`InputStep`].
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -415,7 +493,7 @@ pub(crate) enum ChannelInput {
         #[serde(default)]
         root: FileRoot,
         path: String,
-        content: String,
+        content: FileContent,
     },
     ProbeResponse {
         response: CapturedProbe,
@@ -1418,6 +1496,14 @@ fn map_json_strings(value: &Value, transform: &impl Fn(&str) -> String) -> Value
     }
 }
 
+fn path_is_under_dir(rel: &Path, dir: &str) -> bool {
+    let mut normal = rel.components().filter_map(|component| match component {
+        Component::Normal(part) => Some(part),
+        _ => None,
+    });
+    normal.next() == Some(std::ffi::OsStr::new(dir)) && normal.next().is_some()
+}
+
 pub(crate) fn validate_relative_provider_path(relative_path: &str) -> Result<&Path, String> {
     let rel = Path::new(relative_path);
     let mut has_normal = false;
@@ -1515,18 +1601,48 @@ pub(super) fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
                             }
                         }
                     }
-                    ChannelInput::Transcript { path, .. }
-                    | ChannelInput::SessionFile { path, .. } => {
+                    ChannelInput::Transcript { path, rows }
+                    | ChannelInput::SessionFile { path, rows } => {
                         validate_relative_provider_path(path).map_err(|reason| {
                             SampleErr::Invalid(format!("step {index}: {reason}"))
                         })?;
+                        for (row_index, row) in rows.iter().enumerate() {
+                            let Some(raw) = row.get("parentSession").and_then(Value::as_str) else {
+                                continue;
+                            };
+                            if let Some(rest) = raw.strip_prefix(PROVIDER_HOME_TOKEN) {
+                                let rel = rest.strip_prefix('/').ok_or_else(|| {
+                                    SampleErr::Invalid(format!(
+                                        "step {index}: row {row_index}: `parentSession` placeholder must be followed by `/`"
+                                    ))
+                                })?;
+                                validate_relative_provider_path(rel).map_err(|reason| {
+                                    SampleErr::Invalid(format!(
+                                        "step {index}: row {row_index}: `parentSession` {reason}"
+                                    ))
+                                })?;
+                            } else if sample.adapter == "pi" {
+                                return Err(SampleErr::Invalid(format!(
+                                    "step {index}: row {row_index}: `parentSession` must be under `{PROVIDER_HOME_TOKEN}/`, got `{raw}`"
+                                )));
+                            } else if Path::new(raw.trim()).is_absolute() {
+                                return Err(SampleErr::Invalid(format!(
+                                    "step {index}: row {row_index}: `parentSession` must use `{PROVIDER_HOME_TOKEN}/` instead of an absolute path"
+                                )));
+                            }
+                        }
                         materialized.insert(path.as_str());
                     }
                     ChannelInput::File { root, path, .. } => {
-                        validate_relative_provider_path(path).map_err(|reason| {
+                        let rel = validate_relative_provider_path(path).map_err(|reason| {
                             SampleErr::Invalid(format!("step {index}: {reason}"))
                         })?;
                         if *root == FileRoot::ProviderHome {
+                            if sample.adapter == "pi" && path_is_under_dir(rel, "sessions") {
+                                return Err(SampleErr::Invalid(format!(
+                                    "step {index}: Pi `file` step `{path}` under `sessions/` is rejected; use `session_file` or `transcript` so `parentSession` validation runs"
+                                )));
+                            }
                             materialized.insert(path.as_str());
                         }
                     }
