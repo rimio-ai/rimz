@@ -2329,8 +2329,7 @@ impl PaletteState {
         setup: &LaunchSetup,
         selected: &SelectedNewRow<'_>,
         opener_place: &PlaceOption,
-        filter: &str,
-        rest: &str,
+        (filter, rest): (&str, &str),
         active_field: Option<FormField>,
         omit_opener_place: bool,
     ) -> NewDraftView {
@@ -2370,8 +2369,7 @@ impl PaletteState {
                 setup,
                 &selected,
                 &opener_place,
-                filter,
-                rest,
+                (filter, rest),
                 None,
                 self.omit_opener_place(),
             );
@@ -2472,8 +2470,7 @@ impl PaletteState {
             setup,
             &selected,
             &opener_place,
-            filter,
-            rest,
+            (filter, rest),
             None,
             self.omit_opener_place(),
         ))
@@ -2522,8 +2519,7 @@ impl PaletteState {
                 setup,
                 &selected,
                 &opener_place,
-                filter,
-                rest,
+                (filter, rest),
                 Some(FormField::Prompt),
                 base_omit,
             );
@@ -2544,8 +2540,7 @@ impl PaletteState {
                     setup,
                     &selected,
                     &opener_place,
-                    preview_filter,
-                    preview_rest,
+                    (preview_filter, preview_rest),
                     Some(FormField::Prompt),
                     preview_omit,
                 )
@@ -2561,8 +2556,7 @@ impl PaletteState {
                     setup,
                     &selected,
                     &opener_place,
-                    preview_filter,
-                    preview_rest,
+                    (preview_filter, preview_rest),
                     Some(FormField::Prompt),
                     base_omit,
                 );
@@ -2572,8 +2566,7 @@ impl PaletteState {
                 setup,
                 &selected,
                 &opener_place,
-                filter,
-                rest,
+                (filter, rest),
                 Some(FormField::Prompt),
                 base_omit,
             );
@@ -2584,8 +2577,7 @@ impl PaletteState {
             setup,
             &selected,
             &opener_place,
-            filter,
-            rest,
+            (filter, rest),
             active.map(|field| field.kind),
             base_omit,
         );
@@ -2629,8 +2621,7 @@ impl PaletteState {
                 setup,
                 &selected,
                 &opener_place,
-                preview_filter,
-                preview_rest,
+                (preview_filter, preview_rest),
                 Some(active.kind),
                 preview_omit,
             )
@@ -4926,8 +4917,7 @@ impl PaletteState {
                         setup,
                         &selected,
                         &opener_place,
-                        retry_filter,
-                        retry_rest,
+                        (retry_filter, retry_rest),
                         None,
                         false,
                     );

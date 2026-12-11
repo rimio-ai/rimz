@@ -720,7 +720,7 @@ pub(super) fn resolve_recent_efforts(
         if let Ok(finalized) = rimz::launcher::resolve::resolve_finalized_layout(
             None,
             machine,
-            &effective,
+            effective,
             rimz::config::effective::ProfileScope::Agents,
             Some(key.profile()),
             None,
