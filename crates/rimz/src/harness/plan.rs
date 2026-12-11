@@ -1625,7 +1625,7 @@ fn resolve_supervised_cell<'a>(
         Some(&request.prompt),
         effective.profiles_for(scope),
         commands,
-        &effective.teams,
+        &resolved.teams,
     )?;
     // An `agent` call's run refuses as the call's peer launch does, in the tool's terms; the CLI's
     // `--stay false` runs a team seat alone, as `-p --bg` did.
