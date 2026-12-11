@@ -211,7 +211,7 @@ Product durations have `testkit`-only overrides, each in milliseconds.
 
 - Set the hook overrides on the `Command` from `Env::hook_command` or `drain_command`, never on the test process, which the builders scrub.
 - A late reply is neutral by design, so a test that parses the hook's stdout after a drainer reply must set the reply wait.
-- Before deciding which tests need a test-only duration override, list every caller of the function that reads it (`rimz lsp callers <reader>`): one override can set the budget of several reads, and a test can need it shortened for a read its fake never answers while it caps another the fake does. `RIMZ_TEST_ZELLIJ_HEALTH_PROBE_MS` sets two (see [Multiplexer doubles and heartbeats](#multiplexer-doubles-and-heartbeats)), and `rimz lsp callers` on its reader, the free function `health_probe_timeout` in `mux/zellij.rs`, lists both.
+- Before deciding which tests need a test-only duration override, list every caller of the function that reads it (`rimz lsp callers <reader>`): one override can set the budget of several reads, and a test can need it shortened for a read its fake never answers while it caps another the fake does. `RIMZ_TEST_ZELLIJ_HEALTH_PROBE_MS` sets two (see [Multiplexer doubles and heartbeats](#multiplexer-doubles-and-heartbeats)): `rimz lsp callers` on its reader (`crates/rimz/src/mux/zellij.rs::health_probe_timeout`) reaches `crates/rimz/src/mux/zellij.rs::ZellijBackend::health_probe_timeout`, whose `rimz lsp callers` lists both (`live_session_health` and `open_sidebar`).
 
 ## Host capabilities
 
