@@ -1245,6 +1245,103 @@ fn checked_in_corpus_covers_target_adapters_and_core_scenarios() {
     }
 }
 
+const ANTIGRAVITY_STEP_COUNT_EXEMPTIONS: [(&str, &str); 3] = [
+    (
+        "conversation_rewind",
+        "a rewind truncates the transcript, so the count drops below the rows already staged",
+    ),
+    (
+        "same_pane_fork",
+        "a fork counts the parent's steps while its own transcript starts empty",
+    ),
+    (
+        "side_question",
+        "a side conversation counts the main conversation's steps",
+    ),
+];
+
+fn antigravity_step_count_mismatches(sample: &Sample) -> Vec<String> {
+    let mut staged: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
+    let mut mismatches = Vec::new();
+    for (index, step) in sample.steps.iter().enumerate() {
+        let Step::Input(input) = step else {
+            continue;
+        };
+        match &input.channel {
+            ChannelInput::Transcript { path, rows } => {
+                let indexes = staged.entry(path.as_str()).or_default();
+                indexes.extend(rows.iter().map(|row| {
+                    row.get("step_index")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(u64::MAX)
+                }));
+            }
+            ChannelInput::Hook { event, payload } if event == "PreInvocation" => {
+                let transcript = payload
+                    .get("transcriptPath")
+                    .and_then(Value::as_str)
+                    .and_then(|path| path.strip_prefix(PROVIDER_HOME_TOKEN))
+                    .map(|path| path.trim_start_matches('/'));
+                let expected = payload.get("initialNumSteps").and_then(Value::as_u64);
+                let (Some(transcript), Some(expected)) = (transcript, expected) else {
+                    mismatches.push(format!(
+                        "step {index}: PreInvocation lacks a provider-home transcriptPath or initialNumSteps"
+                    ));
+                    continue;
+                };
+                let indexes = staged
+                    .get(transcript)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                if !indexes.iter().copied().eq(0..expected) {
+                    mismatches.push(format!(
+                        "step {index}: initialNumSteps {expected}, staged step_index {indexes:?} in {transcript}"
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    mismatches
+}
+
+#[test]
+fn checked_in_antigravity_samples_stage_transcript_rows_by_initial_num_steps() {
+    let loaded = corpus().expect("checked-in sample corpus loads");
+    let exempt: BTreeSet<&str> = ANTIGRAVITY_STEP_COUNT_EXEMPTIONS
+        .iter()
+        .map(|(scenario, _)| *scenario)
+        .collect();
+    let mut failures = Vec::new();
+    for entry in loaded
+        .iter()
+        .filter(|entry| entry.sample.adapter == "antigravity")
+    {
+        let mismatches = antigravity_step_count_mismatches(&entry.sample);
+        let scenario = entry.sample.scenario.as_str();
+        let version = entry.sample.version.as_str();
+        if version == "1.5.29" && exempt.contains(scenario) {
+            if mismatches.is_empty() {
+                failures.push(format!(
+                    "{}: exempt as {scenario} but every PreInvocation matches; drop the exemption",
+                    entry.path.display()
+                ));
+            }
+        } else if !mismatches.is_empty() {
+            failures.push(format!(
+                "{}: {}",
+                entry.path.display(),
+                mismatches.join("; ")
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "each PreInvocation must see transcript rows 0..initialNumSteps staged:\n{}",
+        failures.join("\n")
+    );
+}
+
 fn find_forbidden_marker(text: &str) -> Option<&'static str> {
     if text.contains('@') {
         return Some("@");
