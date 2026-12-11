@@ -111,12 +111,30 @@ impl Default for FoldedHistory {
     }
 }
 
+fn fold_key_for_profiles(
+    key: &CombinationKey,
+    profiles: &[Profile],
+    catalog: &ModelCatalog,
+) -> CombinationKey {
+    match profiles
+        .iter()
+        .find(|profile| profile.name == key.profile())
+    {
+        Some(profile) => canonicalize_pin_key(key, profile, catalog),
+        None => fold_combination_key(key, catalog),
+    }
+}
+
 impl FoldedHistory {
-    pub(super) fn from_view(view: LaunchHistoryView, catalog: &ModelCatalog) -> Self {
+    pub(super) fn from_view(
+        view: LaunchHistoryView,
+        profiles: &[Profile],
+        catalog: &ModelCatalog,
+    ) -> Self {
         let config_path = machine_config_display_path();
         let mut pins: Vec<RecentRow> = Vec::new();
         for pin in view.pins {
-            let folded = fold_combination_key(&pin.key, catalog);
+            let folded = fold_key_for_profiles(&pin.key, profiles, catalog);
             if let Some(existing) = pins.iter_mut().find(|row| row.key == folded) {
                 push_unique_key(&mut existing.member_keys, pin.key);
                 merge_opt_stats(&mut existing.stats, pin.stats);
@@ -132,7 +150,7 @@ impl FoldedHistory {
 
         let mut recents: Vec<RecentRow> = Vec::new();
         for recent in view.recents {
-            let folded = fold_combination_key(&recent.key, catalog);
+            let folded = fold_key_for_profiles(&recent.key, profiles, catalog);
             if let Some(existing) = pins.iter_mut().find(|row| row.key == folded) {
                 push_unique_key(&mut existing.member_keys, recent.key);
                 merge_opt_stats(&mut existing.stats, Some(recent.stats));
@@ -166,16 +184,19 @@ impl FoldedHistory {
 
     pub(super) fn from_unreadable_history(
         palette: &PaletteConfig,
-        profile_exists: impl Fn(&str) -> bool,
+        profiles: &[Profile],
         catalog: &ModelCatalog,
     ) -> Self {
         let config_path = machine_config_display_path();
         let mut pins: Vec<RecentRow> = Vec::new();
         for (_, key) in palette.indexed_pins() {
-            if !profile_exists(key.profile()) {
+            let Some(profile) = profiles
+                .iter()
+                .find(|profile| profile.name == key.profile())
+            else {
                 continue;
-            }
-            let folded = fold_combination_key(key, catalog);
+            };
+            let folded = canonicalize_pin_key(key, profile, catalog);
             if let Some(existing) = pins.iter_mut().find(|row| row.key == folded) {
                 push_unique_key(&mut existing.member_keys, key.clone());
             } else {
@@ -396,6 +417,17 @@ impl RecentDisplay {
 
 pub(super) fn same_path(left: &Path, right: &Path) -> bool {
     normalize_path_lexical(left) == normalize_path_lexical(right)
+}
+
+pub(super) fn resolve_cwd_path(path: &Path, root: &Path) -> PathBuf {
+    if path.as_os_str().is_empty() {
+        return PathBuf::new();
+    }
+    if path.is_absolute() {
+        normalize_path_lexical(path)
+    } else {
+        normalize_path_lexical(&root.join(path))
+    }
 }
 
 pub(super) fn root_checkout_name(root: &Path) -> String {

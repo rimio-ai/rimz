@@ -1609,7 +1609,7 @@ fn seed_history6() -> FoldedHistory {
         profiles.iter().any(|profile| profile.name == name)
     })
     .expect("read seeded history6");
-    FoldedHistory::from_view(view, &catalog)
+    FoldedHistory::from_view(view, &profiles, &catalog)
 }
 
 fn seed_pins_bad() -> FoldedHistory {
@@ -1629,7 +1629,7 @@ fn seed_pins_bad() -> FoldedHistory {
         profiles.iter().any(|profile| profile.name == name)
     })
     .expect("read pins-bad history view");
-    FoldedHistory::from_view(view, &catalog)
+    FoldedHistory::from_view(view, &profiles, &catalog)
 }
 
 fn seed_history_unreadable() -> FoldedHistory {
@@ -1651,7 +1651,7 @@ fn seed_history_unreadable() -> FoldedHistory {
     let palette = MachineConfig::load()
         .expect("load isolated config for unreadable history")
         .palette;
-    FoldedHistory::from_unreadable_history(&palette, profile_exists, &catalog)
+    FoldedHistory::from_unreadable_history(&palette, &profiles, &catalog)
 }
 
 fn select_label(state: &mut PaletteState, label: &str) {
