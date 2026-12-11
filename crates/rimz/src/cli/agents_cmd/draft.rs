@@ -38,6 +38,8 @@ const MODELED_ARG_IDS: &[&str] = &[
     "passthrough",
 ];
 
+const TEAM_MODELED_ARG_IDS: &[&str] = &["name", "prompt", "worktree", "bg"];
+
 /// Parsed, palette-runnable `rimz agents launch` command, preserving absent vs explicit
 /// flags and unmodelled launch flags in typed order.
 #[derive(Debug, PartialEq)]
@@ -430,7 +432,7 @@ impl LaunchDraft {
                 return DraftParse::Pending(Pending::Flag(flag.to_owned()));
             }
 
-            let extras = extract_unmodelled_flags(cmd, &matches);
+            let extras = extract_unmodelled_flags(cmd, &matches, MODELED_ARG_IDS);
 
             let parsed = match DraftLaunchCli::from_arg_matches_mut(&mut matches) {
                 Ok(parsed) => parsed,
@@ -727,47 +729,85 @@ impl LaunchDraft {
             .filter(|_| !self.args.subagent_profile);
 
         let overrides = overrides_with_cwd(&self.args.overrides, ctx.cwd);
-        let finalized = launch_resolve::resolve_finalized_layout(
-            ctx.snapshot,
-            ctx.machine,
-            ctx.effective,
+        let worktree_name = match self.slots().place {
+            Some(DraftPlace::Worktree { name, .. }) => Some(name),
+            _ => None,
+        };
+        preview_single_agent(
+            ctx,
             scope,
-            Some(spec),
+            spec,
             self.args.prompt(),
             &overrides,
             self.args.cohort.budget,
             self.args.max_turns,
             lane,
             self.args.name.is_some(),
-            ctx.room,
-            rimz::harness::plan::EmbeddedAdmission::None,
+            worktree_name,
         )
-        .map_err(classify_resolver_error)?;
-        let cell =
-            explain::single_agent_cell(&finalized.resolved.layout, spec, "preview describes")
-                .map_err(|err| PreviewError::Failed(err.to_string()))?;
+    }
 
-        let explicit_login = cell
-            .launch
-            .login
-            .as_ref()
-            .map(|name| {
-                rimz::agents::session_login(&cell.kind, Some(name), &ctx.machine.accounts)
-                    .map_err(|err| PreviewError::Refused(err.to_string()))
-            })
-            .transpose()?;
+    fn spec(&self) -> &str {
+        self.args
+            .spec
+            .as_deref()
+            .expect("required launch-spec group guarantees a spec on every Ready draft")
+    }
+}
 
-        let model = cell.launch.model.clone();
-        let model_source = cell.tuning.model.clone().filter(|_| model.is_some());
-        let effort = cell.launch.effort.clone();
-        let effort_source = cell.tuning.effort.clone().filter(|_| effort.is_some());
-        let effort_asked = effort_asked_from_warnings(&finalized.warnings);
-        let effort_baseline = if rimz::harness::plan::normalized_preset_value(
-            overrides.effort.as_deref(),
-        )
-        .is_some()
-        {
-            let mut baseline_overrides = overrides.as_ref().clone();
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared single-agent preview inputs mirror resolve_finalized_layout"
+)]
+fn preview_single_agent(
+    ctx: &PreviewContext<'_>,
+    scope: rimz::config::effective::ProfileScope,
+    spec: &str,
+    prompt: Option<&str>,
+    overrides: &LaunchOverrideArgs,
+    budget: Option<rimz::harness::budget::BudgetSpec>,
+    max_turns: Option<u32>,
+    lane: Option<&rimz::ids::LaneName>,
+    enforce_name_cardinality: bool,
+    worktree_name: Option<&str>,
+) -> std::result::Result<ResolutionPreview, PreviewError> {
+    let finalized = launch_resolve::resolve_finalized_layout(
+        ctx.snapshot,
+        ctx.machine,
+        ctx.effective,
+        scope,
+        Some(spec),
+        prompt,
+        overrides,
+        budget,
+        max_turns,
+        lane,
+        enforce_name_cardinality,
+        ctx.room,
+        rimz::harness::plan::EmbeddedAdmission::None,
+    )
+    .map_err(classify_resolver_error)?;
+    let cell = explain::single_agent_cell(&finalized.resolved.layout, spec, "preview describes")
+        .map_err(|err| PreviewError::Failed(err.to_string()))?;
+
+    let explicit_login = cell
+        .launch
+        .login
+        .as_ref()
+        .map(|name| {
+            rimz::agents::session_login(&cell.kind, Some(name), &ctx.machine.accounts)
+                .map_err(|err| PreviewError::Refused(err.to_string()))
+        })
+        .transpose()?;
+
+    let model = cell.launch.model.clone();
+    let model_source = cell.tuning.model.clone().filter(|_| model.is_some());
+    let effort = cell.launch.effort.clone();
+    let effort_source = cell.tuning.effort.clone().filter(|_| effort.is_some());
+    let effort_asked = effort_asked_from_warnings(&finalized.warnings);
+    let effort_baseline =
+        if rimz::harness::plan::normalized_preset_value(overrides.effort.as_deref()).is_some() {
+            let mut baseline_overrides = overrides.clone();
             baseline_overrides.effort = None;
             launch_resolve::resolve_finalized_layout(
                 ctx.snapshot,
@@ -775,12 +815,12 @@ impl LaunchDraft {
                 ctx.effective,
                 scope,
                 Some(spec),
-                self.args.prompt(),
+                prompt,
                 &baseline_overrides,
-                self.args.cohort.budget,
-                self.args.max_turns,
+                budget,
+                max_turns,
                 lane,
-                self.args.name.is_some(),
+                enforce_name_cardinality,
                 ctx.room,
                 rimz::harness::plan::EmbeddedAdmission::None,
             )
@@ -794,111 +834,101 @@ impl LaunchDraft {
             effort.clone()
         };
 
-        let mode = preview_mode_for_cell(cell, &finalized.warnings);
-        let fast = preview_fast_for_cell(cell);
-        let mut warnings: Vec<PreviewWarning> = finalized
-            .warnings
-            .into_iter()
-            .map(PreviewWarning::Finalize)
-            .collect();
+    let mode = preview_mode_for_cell(cell, &finalized.warnings);
+    let fast = preview_fast_for_cell(cell);
+    let mut warnings: Vec<PreviewWarning> = finalized
+        .warnings
+        .into_iter()
+        .map(PreviewWarning::Finalize)
+        .collect();
 
-        let account = if let Some((runtime, state)) = ctx.room {
-            let (login, layer) = match explicit_login {
-                Some(login) => (login.key(), AccountLayer::Flag),
-                None => {
-                    let room = rimz::agents::room_accounts(
-                        &state.workspace_record,
-                        ctx.repo_root.or(Some(ctx.cwd)),
-                        ctx.machine,
-                    )
+    let account = if let Some((runtime, state)) = ctx.room {
+        let (login, layer) = match explicit_login {
+            Some(login) => (login.key(), AccountLayer::Flag),
+            None => {
+                let room = rimz::agents::room_accounts(
+                    &state.workspace_record,
+                    ctx.repo_root.or(Some(ctx.cwd)),
+                    ctx.machine,
+                )
+                .map_err(|err| PreviewError::Failed(err.to_string()))?;
+                let account = room
+                    .account(&cell.kind)
                     .map_err(|err| PreviewError::Failed(err.to_string()))?;
-                    let account = room
-                        .account(&cell.kind)
-                        .map_err(|err| PreviewError::Failed(err.to_string()))?;
-                    (
-                        rimz::ids::LoginKey {
-                            kind: cell.kind.clone(),
-                            name: account.name,
-                        },
-                        AccountLayer::from(account.source),
-                    )
-                }
-            };
-            let availability = rimz::harness::plan::LaunchAvailability::read_account(
-                runtime,
-                state,
-                ctx.machine,
-                login.clone(),
-                jiff::Timestamp::now(),
-            )
-            .map_err(|err| PreviewError::Failed(err.to_string()))?;
-            let check = availability.check_account(&login.kind, &login.name, model.as_deref());
-            if let rimz::harness::plan::CachedAccountStatus::Unavailable(reason) = &check.status {
-                warnings.push(PreviewWarning::AccountUnavailable {
-                    login: login.clone(),
-                    reason: reason.clone(),
-                    checked_at: check.checked_at,
-                });
+                (
+                    rimz::ids::LoginKey {
+                        kind: cell.kind.clone(),
+                        name: account.name,
+                    },
+                    AccountLayer::from(account.source),
+                )
             }
-            Some(PreviewAccount {
-                login,
-                layer,
-                status: check.status,
+        };
+        let availability = rimz::harness::plan::LaunchAvailability::read_account(
+            runtime,
+            state,
+            ctx.machine,
+            login.clone(),
+            jiff::Timestamp::now(),
+        )
+        .map_err(|err| PreviewError::Failed(err.to_string()))?;
+        let check = availability.check_account(&login.kind, &login.name, model.as_deref());
+        if let rimz::harness::plan::CachedAccountStatus::Unavailable(reason) = &check.status {
+            warnings.push(PreviewWarning::AccountUnavailable {
+                login: login.clone(),
+                reason: reason.clone(),
                 checked_at: check.checked_at,
-            })
-        } else {
-            None
-        };
-
-        if let (Some(model), Some(effort)) = (&model, &effort) {
-            let catalog_effort = rimz::agents::ModelCatalog::effort_for(
-                ctx.machine,
-                ctx.room.map(|(runtime, _)| runtime),
-                account.as_ref().map(|account| &account.login),
-                cell.kind.as_str(),
-                model,
-            );
-            if catalog_effort.may_refuse(effort) {
-                warnings.push(PreviewWarning::ModelMayRefuseEffort {
-                    model: model.clone(),
-                    effort: effort.clone(),
-                });
-            }
+            });
         }
-
-        let place = match (self.slots().place, ctx.repo_root) {
-            (Some(DraftPlace::Worktree { name, .. }), Some(repo_root))
-                if !name.trim().is_empty() =>
-            {
-                rimz::worktree::classify_named(repo_root, &ctx.machine.agents.worktree, name.trim())
-                    .ok()
-            }
-            _ => None,
-        };
-
-        Ok(ResolutionPreview {
-            provider: cell.kind.clone(),
-            model,
-            model_source,
-            tier: cell.launch.tier.as_deref().cloned(),
-            effort,
-            effort_source,
-            effort_asked,
-            effort_baseline,
-            account,
-            mode,
-            fast,
-            place,
-            warnings,
+        Some(PreviewAccount {
+            login,
+            layer,
+            status: check.status,
+            checked_at: check.checked_at,
         })
+    } else {
+        None
+    };
+
+    if let (Some(model), Some(effort)) = (&model, &effort) {
+        let catalog_effort = rimz::agents::ModelCatalog::effort_for(
+            ctx.machine,
+            ctx.room.map(|(runtime, _)| runtime),
+            account.as_ref().map(|account| &account.login),
+            cell.kind.as_str(),
+            model,
+        );
+        if catalog_effort.may_refuse(effort) {
+            warnings.push(PreviewWarning::ModelMayRefuseEffort {
+                model: model.clone(),
+                effort: effort.clone(),
+            });
+        }
     }
 
-    fn spec(&self) -> &str {
-        self.args
-            .spec
-            .as_deref()
-            .expect("required launch-spec group guarantees a spec on every Ready draft")
-    }
+    let place = match (worktree_name, ctx.repo_root) {
+        (Some(name), Some(repo_root)) if !name.trim().is_empty() => {
+            rimz::worktree::classify_named(repo_root, &ctx.machine.agents.worktree, name.trim())
+                .ok()
+        }
+        _ => None,
+    };
+
+    Ok(ResolutionPreview {
+        provider: cell.kind.clone(),
+        model,
+        model_source,
+        tier: cell.launch.tier.as_deref().cloned(),
+        effort,
+        effort_source,
+        effort_asked,
+        effort_baseline,
+        account,
+        mode,
+        fast,
+        place,
+        warnings,
+    })
 }
 
 fn classify_resolver_error(err: anyhow::Error) -> PreviewError {
@@ -990,6 +1020,11 @@ fn preview_fast_for_cell(cell: &rimz::harness::spec::AgentCell) -> Option<Previe
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TeamBudget(rimz::harness::budget::BudgetSpec);
+
+impl Eq for TeamBudget {}
+
 /// Parsed, palette-runnable `rimz teams launch` command, preserving absent vs explicit team flags
 /// and unmodelled cohort (`also`) flags in typed order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1000,6 +1035,9 @@ pub(in crate::cli) struct TeamDraft {
     bg: bool,
     prompt: Option<String>,
     extras: Vec<String>,
+    isolation: Option<rimz::config::Isolation>,
+    budget: Option<TeamBudget>,
+    channel: Option<String>,
 }
 
 /// Outcome of parsing a team launch query through the real `rimz teams launch` grammar.
@@ -1054,13 +1092,103 @@ pub(in crate::cli) struct TeamSeat {
     pub(in crate::cli) is_leader: bool,
 }
 
+impl TeamSlot {
+    fn from_arg_id(id: &str) -> Option<Self> {
+        match id {
+            "worktree" => Some(Self::Place),
+            "bg" => Some(Self::Background),
+            "prompt" => Some(Self::Prompt),
+            _ => None,
+        }
+    }
+}
+
 impl TeamDraft {
     /// Parse a team launch query (optionally prefixed with `rimz teams [launch]`) through the real
     /// `rimz teams launch` clap grammar. Global flags and `--continue` are refused as in
     /// [`LaunchDraft::parse`], and per-agent flags refuse with the team-specific explanation.
     pub(in crate::cli) fn parse(query: &str) -> TeamDraftParse {
-        let _ = query;
-        TeamDraftParse::Error("team draft parsing is not implemented yet".to_owned())
+        let lexed = lex_spanned(query);
+        if let Some(err) = lexed.error {
+            return match err {
+                LexError::UnclosedQuote => TeamDraftParse::Pending(Pending::Quote),
+                LexError::TrailingBackslash => {
+                    TeamDraftParse::Error("trailing backslash".to_owned())
+                }
+                LexError::InteriorNul => {
+                    TeamDraftParse::Error("NUL byte is not allowed".to_owned())
+                }
+            };
+        }
+        let words = lexed.words;
+        let tail = &words[team_prefix_len(&words)..];
+
+        with_draft_team_launch_command(|cmd| {
+            let scanned = scan_team_tokens(&words, false, cmd);
+            if has_mid_query_team_lone_hyphen(&words, &scanned) {
+                return TeamDraftParse::Error("- is not a launch flag".to_owned());
+            }
+            let pending_flag = trailing_strict_team_flag_prefix(&words, &scanned, cmd);
+
+            let matches = match cmd.try_get_matches_from_mut(tail.iter().map(AsRef::as_ref)) {
+                Ok(matches) => matches,
+                Err(err) => {
+                    return classify_team_clap_error(err, cmd, tail, pending_flag);
+                }
+            };
+            if let Some(flag) = pending_flag {
+                return TeamDraftParse::Pending(Pending::Flag(flag.to_owned()));
+            }
+
+            let global = match GlobalFlags::from_arg_matches(&matches) {
+                Ok(global) => global,
+                Err(err) => return classify_team_clap_error(err, cmd, tail, pending_flag),
+            };
+            if let Some(flag) = global.first_set_flag() {
+                return TeamDraftParse::Error(format!(
+                    "{flag} cannot run from the palette; run it in a shell"
+                ));
+            }
+            if matches.get_flag("continue_cohort") {
+                return TeamDraftParse::Error(
+                    "--continue cannot run from the palette; run it in a shell".to_owned(),
+                );
+            }
+
+            let raw_name = matches
+                .get_one::<String>("name")
+                .expect("required `teams launch` positional `name` is present on match");
+            let place = matches.get_one::<String>("worktree").cloned();
+            let channel = matches.get_one::<String>("channel").cloned();
+            let (team, lane) = match split_team_target(raw_name, place.is_some(), channel.is_some())
+            {
+                Ok(parts) => parts,
+                Err(message) => return TeamDraftParse::Error(escape_control_chars(&message)),
+            };
+
+            let bg = matches.get_flag("bg");
+            let prompt = matches.get_one::<String>("prompt").cloned();
+            let isolation = matches
+                .get_one::<rimz::config::Isolation>("isolation")
+                .copied();
+            let budget = matches
+                .get_one::<rimz::harness::budget::BudgetSpec>("budget")
+                .copied()
+                .map(TeamBudget);
+            let extras = extract_unmodelled_flags(cmd, &matches, TEAM_MODELED_ARG_IDS);
+
+            TeamDraftParse::Ready(Self {
+                team,
+                lane,
+                place,
+                bg,
+                prompt,
+                extras,
+                isolation,
+                budget,
+                channel,
+            })
+        })
     }
 
     /// Typed borrowed view of every modelled team slot and unmodelled extra (`also`) flags.
@@ -1077,7 +1205,54 @@ impl TeamDraft {
 
     /// Canonical argv starting at `teams` (`["teams", "launch", ...]`), unquoted.
     pub(in crate::cli) fn argv(&self) -> Vec<String> {
-        vec!["teams".to_owned(), "launch".to_owned(), self.team.clone()]
+        let mut argv = vec!["teams".to_owned(), "launch".to_owned()];
+        let target = match self.lane.as_deref() {
+            Some(lane) => format!("{}#{lane}", self.team),
+            None => self.team.clone(),
+        };
+        let target_starts_with_hyphen = target.starts_with('-');
+        if !target_starts_with_hyphen {
+            argv.push(target.clone());
+        }
+        let bare_worktree_before_prompt = self.place.as_deref() == Some("")
+            && !self.bg
+            && self.extras.is_empty()
+            && !target_starts_with_hyphen
+            && self
+                .prompt
+                .as_deref()
+                .is_some_and(|prompt| !prompt.starts_with('-'));
+        if let Some(name) = self.place.as_deref() {
+            if name.is_empty() {
+                if bare_worktree_before_prompt {
+                    argv.push("--worktree=".to_owned());
+                } else {
+                    argv.push("-w".to_owned());
+                }
+            } else if name.starts_with('-') {
+                argv.push(format!("--worktree={name}"));
+            } else {
+                argv.push("-w".to_owned());
+                argv.push(name.to_owned());
+            }
+        }
+        if self.bg {
+            argv.push("--bg".to_owned());
+        }
+        argv.extend(self.extras.iter().cloned());
+        if target_starts_with_hyphen {
+            argv.push("--".to_owned());
+            argv.push(target);
+            if let Some(prompt) = &self.prompt {
+                argv.push(prompt.clone());
+            }
+        } else if let Some(prompt) = &self.prompt {
+            if prompt.starts_with('-') {
+                argv.push("--".to_owned());
+            }
+            argv.push(prompt.clone());
+        }
+        argv
     }
 
     /// Copy-pasteable `rimz teams launch …` shell command line quoted for bash and zsh.
@@ -1093,8 +1268,16 @@ impl TeamDraft {
     /// Configured seats of this team in definition order, with the leader marked; reads only
     /// config from `ctx.effective.teams` without resolving layouts or performing I/O.
     pub(in crate::cli) fn seats(&self, ctx: &PreviewContext<'_>) -> Vec<TeamSeat> {
-        let _ = ctx;
-        Vec::new()
+        let Some(team) = ctx.effective.teams.0.get(&self.team) else {
+            return Vec::new();
+        };
+        team.roles
+            .iter()
+            .map(|binding| TeamSeat {
+                role: binding.role.clone(),
+                is_leader: team.leader.as_deref() == Some(binding.role.as_str()),
+            })
+            .collect()
     }
 
     /// Resolve one seat (`<team>.<role>`) through the shared single-agent preview pipeline.
@@ -1103,21 +1286,62 @@ impl TeamDraft {
         role: &str,
         ctx: &PreviewContext<'_>,
     ) -> std::result::Result<ResolutionPreview, PreviewError> {
-        let _ = (role, ctx);
-        Err(PreviewError::Failed(
-            "team seat preview is not implemented yet".to_owned(),
-        ))
+        if !ctx.effective.teams.0.contains_key(&self.team) {
+            let reason = ctx
+                .effective
+                .definition_failure_for(&self.team)
+                .unwrap_or_else(|| format!("unknown team `{}`", self.team));
+            return Err(PreviewError::Refused(reason));
+        }
+        if role.contains([',', '+']) {
+            return Err(PreviewError::Refused(format!(
+                "unknown role `{role}` in team `{}`",
+                self.team
+            )));
+        }
+        let spec = format!("{}.{role}", self.team);
+        let overrides = LaunchOverrideArgs {
+            isolation: self.isolation,
+            ..Default::default()
+        };
+        let channel_lane = self.channel.as_deref().map(rimz::ids::LaneName::dashed);
+        let lane = channel_lane.as_ref().or(ctx.lane);
+        let worktree_name = self.place.as_deref().or(self.lane.as_deref());
+        preview_single_agent(
+            ctx,
+            rimz::config::effective::ProfileScope::Agents,
+            &spec,
+            None,
+            &overrides,
+            self.budget.map(|budget| budget.0),
+            None,
+            lane,
+            false,
+            worktree_name,
+        )
     }
 
     /// Canonical argv starting at `agents` (`["agents", "explain", "<team>.<role>", ...]`),
     /// unquoted, for explaining one seat of this team with plan-relevant flags carried on this
     /// draft.
     pub(in crate::cli) fn seat_explain_argv(&self, role: &str) -> Vec<String> {
-        vec![
+        let mut argv = vec![
             "agents".to_owned(),
             "explain".to_owned(),
             format!("{}.{role}", self.team),
-        ]
+        ];
+        if let Some(isolation) = self.isolation {
+            argv.push("--isolation".to_owned());
+            argv.push(isolation.to_string());
+        }
+        if let Some(budget) = self.budget {
+            argv.push("--budget".to_owned());
+            match budget.0.window {
+                rimz::agents::BudgetWindow::Day => argv.push(format!("{}/day", budget.0.cap_usd)),
+                _ => argv.push(budget.0.cap_usd.to_string()),
+            }
+        }
+        argv
     }
 }
 
@@ -1125,8 +1349,17 @@ impl TeamDraft {
 /// byte outside `slot`'s own tokens, matching [`set_flag`]'s editing contract for
 /// `rimz teams launch`.
 pub(in crate::cli) fn set_team_flag(query: &str, slot: TeamSlot, value: Option<&str>) -> String {
-    let _ = (slot, value);
-    query.to_owned()
+    let lexed = lex_spanned(query);
+    let words = &lexed.words;
+    let scanned =
+        with_draft_team_launch_command(|cmd| scan_team_tokens(words, lexed.unterminated, cmd));
+
+    match slot {
+        TeamSlot::Prompt => set_team_prompt(query, words, &scanned, value),
+        TeamSlot::Place | TeamSlot::Background => {
+            set_team_flag_slot(query, words, &scanned, slot, value)
+        }
+    }
 }
 
 /// Resolve relative prompt-file paths against `cwd` before calling the layout resolver. Absolute
@@ -1187,6 +1420,72 @@ fn with_draft_launch_command<R>(f: impl FnOnce(&mut clap::Command) -> R) -> R {
         static CMD: RefCell<clap::Command> = RefCell::new(build_draft_launch_command());
     }
     CMD.with_borrow_mut(f)
+}
+
+fn build_draft_team_launch_command() -> clap::Command {
+    let mut cli = <crate::cli::Cli as CommandFactory>::command();
+    cli.build();
+    let mut cmd = cli
+        .find_subcommand("teams")
+        .and_then(|teams| teams.find_subcommand("launch"))
+        .expect("Cli defines `teams launch`")
+        .clone()
+        .bin_name("rimz teams launch")
+        .no_binary_name(true)
+        .color(clap::ColorChoice::Never);
+    cmd.build();
+    cmd
+}
+
+fn with_draft_team_launch_command<R>(f: impl FnOnce(&mut clap::Command) -> R) -> R {
+    thread_local! {
+        static CMD: RefCell<clap::Command> = RefCell::new(build_draft_team_launch_command());
+    }
+    CMD.with_borrow_mut(f)
+}
+
+fn team_prefix_len<T: AsRef<str>>(words: &[T]) -> usize {
+    match words {
+        [first, second, third, ..]
+            if first.as_ref() == "rimz"
+                && second.as_ref() == "teams"
+                && third.as_ref() == "launch" =>
+        {
+            3
+        }
+        [first, second, ..] if first.as_ref() == "rimz" && second.as_ref() == "teams" => 2,
+        _ => 0,
+    }
+}
+
+fn split_team_target(
+    raw_name: &str,
+    has_worktree: bool,
+    has_channel: bool,
+) -> std::result::Result<(String, Option<String>), String> {
+    if raw_name.trim().is_empty() {
+        return Err("expected a team name".to_owned());
+    }
+    let Some((team, lane)) = raw_name.split_once('#') else {
+        return Ok((raw_name.to_owned(), None));
+    };
+    if team.trim().is_empty() {
+        return Err(format!("expected a team name before `#` in `{raw_name}`"));
+    }
+    if lane.is_empty() {
+        return Err(format!(
+            "expected a worktree or lane after `#` in `{raw_name}`"
+        ));
+    }
+    if has_worktree {
+        return Err(
+            "worktree given twice; use either `team#worktree` or `-w/--worktree`".to_owned(),
+        );
+    }
+    if has_channel {
+        return Err("--channel cannot be used with team#worktree addressing".to_owned());
+    }
+    Ok((team.to_owned(), Some(lane.to_owned())))
 }
 
 fn try_parse_draft_matches(
@@ -1259,6 +1558,7 @@ fn format_flag_value(flag: &str, long_flag: &str, value: &str) -> String {
 fn extract_unmodelled_flags(
     launch_cmd: &clap::Command,
     launch_matches: &clap::ArgMatches,
+    modeled_ids: &[&str],
 ) -> Vec<String> {
     let mut entries: Vec<(usize, Vec<String>)> = Vec::new();
     for id in launch_matches.ids() {
@@ -1266,7 +1566,7 @@ fn extract_unmodelled_flags(
         {
             continue;
         }
-        if MODELED_ARG_IDS.contains(&id.as_str()) {
+        if modeled_ids.contains(&id.as_str()) {
             continue;
         }
         let Some(arg) = launch_cmd.get_arguments().find(|arg| arg.get_id() == id) else {
@@ -1337,6 +1637,134 @@ fn classify_clap_error(
         DraftParse::Error(message) => DraftParse::Error(escape_control_chars(&message)),
         other => other,
     }
+}
+
+fn classify_team_clap_error(
+    err: clap::Error,
+    cmd: &mut clap::Command,
+    tail: &[SpannedWord],
+    pending_flag: Option<&str>,
+) -> TeamDraftParse {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+
+    if err.kind() == ErrorKind::UnknownArgument
+        && let Some(ContextValue::String(invalid_arg)) = err.get(ContextKind::InvalidArg)
+        && pending_flag != Some(invalid_arg.as_str())
+        && !cmd
+            .get_arguments()
+            .any(|arg| arg.is_hide_set() && arg.to_string() == *invalid_arg)
+        && let Some(message) = per_agent_flag_refusal(invalid_arg, tail, cmd)
+    {
+        return TeamDraftParse::Error(escape_control_chars(&message));
+    }
+    match classify_clap_error(err, cmd, tail, pending_flag) {
+        DraftParse::Pending(pending) => TeamDraftParse::Pending(pending),
+        DraftParse::Error(message) => TeamDraftParse::Error(message),
+        DraftParse::Ready(_) => unreachable!("classify_clap_error never produces Ready"),
+    }
+}
+
+fn flag_display_token(invalid_arg: &str, arg: &clap::Arg) -> String {
+    if invalid_arg.starts_with("--") {
+        invalid_arg
+            .split_once('=')
+            .map_or(invalid_arg, |(flag, _)| flag)
+            .to_owned()
+    } else if let Some(short) = arg.get_short() {
+        format!("-{short}")
+    } else {
+        invalid_arg.to_owned()
+    }
+}
+
+fn per_agent_flag_thing(arg: &clap::Arg) -> &'static str {
+    match Slot::from_arg_id(arg.get_id().as_str()) {
+        Some(Slot::Model) => "models",
+        Some(Slot::Tier) => "tiers",
+        Some(Slot::Harness) => "harnesses",
+        Some(Slot::Effort) => "efforts",
+        Some(Slot::Fast) => "fast settings",
+        Some(Slot::Mode) => "modes",
+        Some(Slot::Name) => "names",
+        Some(Slot::Placement) => "panes",
+        Some(Slot::Prompt) => "prompts",
+        Some(Slot::Place | Slot::Background) | None => "settings",
+    }
+}
+
+fn extract_team_name_for_error<'a>(
+    tail: &'a [SpannedWord],
+    team_cmd: &clap::Command,
+    agent_cmd: &clap::Command,
+) -> Option<&'a str> {
+    let mut after_eoo = false;
+    let mut i = 0;
+    while i < tail.len() {
+        let token = &tail[i];
+        let word = token.word.as_str();
+        if !after_eoo {
+            if word == "--" {
+                after_eoo = true;
+                i += 1;
+                continue;
+            }
+            if word != "-" && word.starts_with('-') {
+                let matched =
+                    match_flag_token(team_cmd, word).or_else(|| match_flag_token(agent_cmd, word));
+                if let Some((arg, has_inline_value)) = matched {
+                    let (_, max_values) = arg_value_bounds(arg);
+                    let mut consumed = 0;
+                    if !has_inline_value && !arg.is_require_equals_set() {
+                        while consumed < max_values
+                            && i + 1 + consumed < tail.len()
+                            && !tail[i + 1 + consumed].standalone_backslash
+                            && (arg.is_allow_hyphen_values_set()
+                                || is_value_token(&tail[i + 1 + consumed].word))
+                        {
+                            consumed += 1;
+                        }
+                    }
+                    i += 1 + consumed;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        if token.standalone_backslash || (word == "-" && !token.quoted && !after_eoo) {
+            i += 1;
+            continue;
+        }
+        let team = word.split_once('#').map_or(word, |(team, _)| team);
+        return (!team.trim().is_empty()).then_some(team);
+    }
+    None
+}
+
+fn per_agent_flag_refusal(
+    invalid_arg: &str,
+    tail: &[SpannedWord],
+    team_cmd: &clap::Command,
+) -> Option<String> {
+    if !invalid_arg.starts_with('-') {
+        return None;
+    }
+    with_draft_launch_command(|agent_cmd| {
+        let (arg, _) = match_flag_token(agent_cmd, invalid_arg)?;
+        if !is_launch_flag_arg(arg) || arg.is_global_set() {
+            return None;
+        }
+        let flag = flag_display_token(invalid_arg, arg);
+        if find_arg_by_flag(team_cmd, &flag).is_some() {
+            return None;
+        }
+        let thing = per_agent_flag_thing(arg);
+        let team = extract_team_name_for_error(tail, team_cmd, agent_cmd);
+        Some(match team {
+            Some(team) => format!("{flag} is per agent; {team}'s seats keep their own {thing}"),
+            None => format!("{flag} is per agent; team seats keep their own {thing}"),
+        })
+    })
 }
 
 fn classify_clap_error_raw(
@@ -2332,6 +2760,555 @@ pub(in crate::cli) fn set_flag(query: &str, slot: Slot, value: Option<&str>) -> 
     }
     out.push_str(&query[cursor..]);
     out
+}
+
+struct ScannedTeamItem {
+    first_idx: usize,
+    last_idx: usize,
+    slot: Option<TeamSlot>,
+    dangling_value_flag: bool,
+    bare_worktree: bool,
+    unterminated: bool,
+    after_end_of_options: bool,
+}
+
+struct ScannedTeam {
+    items: Vec<ScannedTeamItem>,
+    team_idx: Option<usize>,
+    end_of_options_idx: Option<usize>,
+}
+
+fn scan_team_tokens(
+    words: &[SpannedWord],
+    has_lex_error: bool,
+    team_cmd: &clap::Command,
+) -> ScannedTeam {
+    let prefix_len = team_prefix_len(words);
+    let last_word_idx = words.len().saturating_sub(1);
+    let is_unterminated = |idx: usize| has_lex_error && idx == last_word_idx;
+
+    let mut items = Vec::new();
+    let mut team_idx = None;
+    let mut end_of_options_idx = None;
+    let mut after_end_of_options = false;
+    let mut i = prefix_len;
+
+    while i < words.len() {
+        let token = &words[i];
+        let word = token.word.as_str();
+
+        if !after_end_of_options {
+            if word == "--" {
+                end_of_options_idx = Some(i);
+                after_end_of_options = true;
+                i += 1;
+                continue;
+            }
+
+            if word == "-" && !token.quoted {
+                items.push(ScannedTeamItem {
+                    first_idx: i,
+                    last_idx: i,
+                    slot: None,
+                    dangling_value_flag: false,
+                    bare_worktree: false,
+                    unterminated: is_unterminated(i),
+                    after_end_of_options: false,
+                });
+                i += 1;
+                continue;
+            }
+
+            if word != "-" && word.starts_with('-') {
+                if let Some((arg, has_inline_value)) = match_flag_token(team_cmd, word) {
+                    let slot = TeamSlot::from_arg_id(arg.get_id().as_str());
+                    let (min_values, max_values) = arg_value_bounds(arg);
+                    let mut consumed = 0;
+                    if !has_inline_value && !arg.is_require_equals_set() {
+                        while consumed < max_values
+                            && i + 1 + consumed < words.len()
+                            && !words[i + 1 + consumed].standalone_backslash
+                            && (arg.is_allow_hyphen_values_set()
+                                || is_value_token(&words[i + 1 + consumed].word))
+                        {
+                            consumed += 1;
+                        }
+                    }
+                    let last_idx = i + consumed;
+                    let dangling_value_flag =
+                        !has_inline_value && consumed < min_values && !arg.is_require_equals_set();
+                    let bare_worktree = arg.get_id() == "worktree"
+                        && !has_inline_value
+                        && !arg.is_require_equals_set()
+                        && min_values == 0
+                        && consumed < max_values;
+                    items.push(ScannedTeamItem {
+                        first_idx: i,
+                        last_idx,
+                        slot,
+                        dangling_value_flag,
+                        bare_worktree,
+                        unterminated: is_unterminated(last_idx),
+                        after_end_of_options: false,
+                    });
+                    i = last_idx + 1;
+                } else {
+                    items.push(ScannedTeamItem {
+                        first_idx: i,
+                        last_idx: i,
+                        slot: None,
+                        dangling_value_flag: false,
+                        bare_worktree: false,
+                        unterminated: is_unterminated(i),
+                        after_end_of_options: false,
+                    });
+                    i += 1;
+                }
+                continue;
+            }
+        }
+
+        let slot = if token.standalone_backslash {
+            None
+        } else if team_idx.is_none() && (after_end_of_options || prefix_len > 0 || i == 0) {
+            team_idx = Some(i);
+            None
+        } else {
+            Some(TeamSlot::Prompt)
+        };
+        items.push(ScannedTeamItem {
+            first_idx: i,
+            last_idx: i,
+            slot,
+            dangling_value_flag: false,
+            bare_worktree: false,
+            unterminated: is_unterminated(i),
+            after_end_of_options,
+        });
+        i += 1;
+    }
+
+    ScannedTeam {
+        items,
+        team_idx,
+        end_of_options_idx,
+    }
+}
+
+fn has_mid_query_team_lone_hyphen(words: &[SpannedWord], scanned: &ScannedTeam) -> bool {
+    let Some(last_idx) = words.len().checked_sub(1) else {
+        return false;
+    };
+    scanned.items.iter().any(|item| {
+        !item.after_end_of_options
+            && item.first_idx == item.last_idx
+            && item.first_idx < last_idx
+            && words[item.first_idx].word == "-"
+            && !words[item.first_idx].quoted
+    })
+}
+
+fn trailing_strict_team_flag_prefix<'a>(
+    words: &'a [SpannedWord],
+    scanned: &ScannedTeam,
+    team_cmd: &clap::Command,
+) -> Option<&'a str> {
+    if words.len() <= team_prefix_len(words) {
+        return None;
+    }
+    let last_idx = words.len() - 1;
+    let last = &words[last_idx];
+    let last_word = last.word.as_str();
+    if last.quoted && last_word == "-" {
+        return None;
+    }
+    if !is_strict_flag_prefix(team_cmd, last_word) {
+        return None;
+    }
+    let in_flag_position = if scanned.end_of_options_idx == Some(last_idx) {
+        !scanned
+            .items
+            .last()
+            .is_some_and(|item| item.dangling_value_flag)
+    } else if scanned.end_of_options_idx.is_some() {
+        false
+    } else {
+        match scanned.items.as_slice() {
+            [.., prev, last] => {
+                last.first_idx == last_idx && last.last_idx == last_idx && !prev.dangling_value_flag
+            }
+            [last] => last.first_idx == last_idx && last.last_idx == last_idx,
+            [] => false,
+        }
+    };
+    in_flag_position.then_some(last_word)
+}
+
+fn strip_team_lane_edit(
+    query: &str,
+    words: &[SpannedWord],
+    team_idx: Option<usize>,
+) -> Option<(usize, usize, String)> {
+    let idx = team_idx?;
+    let token = &words[idx];
+    let (team, _) = token.word.split_once('#')?;
+    if !token.quoted && query.get(token.start..token.end) == Some(token.word.as_str()) {
+        Some((token.start + team.len(), token.end, String::new()))
+    } else if team.is_empty() {
+        Some((token.start, token.end, String::new()))
+    } else {
+        Some((token.start, token.end, quote_word(team)))
+    }
+}
+
+fn apply_edits(query: &str, mut edits: Vec<(usize, usize, String)>) -> String {
+    if edits.is_empty() {
+        return query.to_owned();
+    }
+    edits.sort_by_key(|&(start, end, _)| (start, end));
+    let mut out = String::with_capacity(query.len());
+    let mut cursor = 0;
+    for (start, end, text) in edits {
+        out.push_str(&query[cursor..start]);
+        out.push_str(&text);
+        cursor = end;
+    }
+    out.push_str(&query[cursor..]);
+    out
+}
+
+fn team_flag_insert_before(words: &[SpannedWord], scanned: &ScannedTeam) -> usize {
+    let mut item_end = scanned.items.len();
+    while item_end > 0
+        && (scanned.items[item_end - 1].after_end_of_options
+            || scanned.items[item_end - 1].unterminated
+            || scanned.items[item_end - 1].dangling_value_flag)
+    {
+        item_end -= 1;
+    }
+    if item_end < scanned.items.len() && !scanned.items[item_end].after_end_of_options {
+        scanned.items[item_end].first_idx
+    } else {
+        scanned.end_of_options_idx.unwrap_or(words.len())
+    }
+}
+
+fn push_insert_edit(
+    edits: &mut Vec<(usize, usize, String)>,
+    query: &str,
+    words: &[SpannedWord],
+    insert_before: usize,
+    text: String,
+) {
+    if insert_before > 0 {
+        let pos = words[insert_before - 1].end;
+        edits.push((pos, pos, format!(" {text}")));
+    } else if !words.is_empty() {
+        let pos = words[0].start;
+        edits.push((pos, pos, format!("{text} ")));
+    } else {
+        let pos = query.len();
+        edits.push((pos, pos, text));
+    }
+}
+
+fn cut_range_for_word_span(
+    words: &[SpannedWord],
+    survives: &[bool],
+    first_idx: usize,
+    last_idx: usize,
+) -> (usize, usize) {
+    let has_surviving_before = survives[..first_idx].iter().any(|&s| s);
+    if has_surviving_before {
+        (words[first_idx - 1].end, words[last_idx].end)
+    } else if last_idx + 1 < words.len() {
+        (words[first_idx].start, words[last_idx + 1].start)
+    } else {
+        (words[first_idx].start, words[last_idx].end)
+    }
+}
+
+fn set_team_flag_slot(
+    query: &str,
+    words: &[SpannedWord],
+    scanned: &ScannedTeam,
+    slot: TeamSlot,
+    value: Option<&str>,
+) -> String {
+    let replacement = value.and_then(|raw| {
+        let trimmed = raw.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    });
+    let matched: Vec<usize> = scanned
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, item)| (item.slot == Some(slot)).then_some(idx))
+        .collect();
+    let lane_edit = (slot == TeamSlot::Place)
+        .then(|| strip_team_lane_edit(query, words, scanned.team_idx))
+        .flatten();
+
+    if matched.is_empty() {
+        let mut edits = Vec::new();
+        if let Some(edit) = lane_edit {
+            edits.push(edit);
+        }
+        if let Some(mut text) = replacement {
+            let insert_before = team_flag_insert_before(words, scanned);
+            if slot == TeamSlot::Place
+                && insert_before < words.len()
+                && !words[insert_before].standalone_backslash
+                && is_value_token(&words[insert_before].word)
+            {
+                guard_bare_worktree(&mut text);
+            }
+            push_insert_edit(&mut edits, query, words, insert_before, text);
+        }
+        return apply_edits(query, edits);
+    }
+
+    let remove_start = usize::from(replacement.is_some());
+    let mut survives = vec![true; words.len()];
+    for &item_idx in &matched[remove_start..] {
+        let item = &scanned.items[item_idx];
+        for slot_survives in &mut survives[item.first_idx..=item.last_idx] {
+            *slot_survives = false;
+        }
+    }
+
+    let mut edits: Vec<(usize, usize, String)> = Vec::with_capacity(matched.len() + 1);
+    if let Some(edit) = lane_edit {
+        edits.push(edit);
+    }
+    let replaced_item_idx = replacement.as_ref().map(|_| matched[0]);
+    if let Some(mut text) = replacement {
+        let first = &scanned.items[matched[0]];
+        if slot == TeamSlot::Place
+            && let Some(next_idx) = ((first.last_idx + 1)..words.len()).find(|&idx| survives[idx])
+            && !words[next_idx].standalone_backslash
+            && is_value_token(&words[next_idx].word)
+        {
+            guard_bare_worktree(&mut text);
+        }
+        edits.push((
+            words[first.first_idx].start,
+            words[first.last_idx].end,
+            text,
+        ));
+    }
+
+    for (item_idx, item) in scanned.items.iter().enumerate() {
+        if replaced_item_idx == Some(item_idx) || !survives[item.first_idx] || !item.bare_worktree {
+            continue;
+        }
+        if let Some(next_idx) = ((item.last_idx + 1)..words.len()).find(|&idx| survives[idx])
+            && next_idx > item.last_idx + 1
+            && !words[next_idx].standalone_backslash
+            && is_value_token(&words[next_idx].word)
+        {
+            edits.push((
+                words[item.first_idx].start,
+                words[item.last_idx].end,
+                "--worktree=".to_owned(),
+            ));
+        }
+    }
+
+    for &item_idx in &matched[remove_start..] {
+        let item = &scanned.items[item_idx];
+        let (cut_start, cut_end) =
+            cut_range_for_word_span(words, &survives, item.first_idx, item.last_idx);
+        edits.push((cut_start, cut_end, String::new()));
+    }
+
+    apply_edits(query, edits)
+}
+
+fn set_team_prompt(
+    query: &str,
+    words: &[SpannedWord],
+    scanned: &ScannedTeam,
+    value: Option<&str>,
+) -> String {
+    let matched: Vec<usize> = scanned
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, item)| (item.slot == Some(TeamSlot::Prompt)).then_some(idx))
+        .collect();
+    let eoo_is_prompt_only = scanned.end_of_options_idx.is_some_and(|eoo| {
+        scanned.team_idx.is_some_and(|team_idx| team_idx < eoo)
+            && !matched.is_empty()
+            && ((eoo + 1)..words.len()).all(|word_idx| {
+                matched.iter().any(|&item_idx| {
+                    let item = &scanned.items[item_idx];
+                    item.first_idx <= word_idx && word_idx <= item.last_idx
+                })
+            })
+    });
+
+    if matched.is_empty() {
+        let Some(raw) = value else {
+            return query.to_owned();
+        };
+        let needs_separator = raw.starts_with('-');
+        let quoted = quote_word(raw);
+        let mut edits = Vec::new();
+
+        if let Some(eoo) = scanned.end_of_options_idx
+            && eoo + 1 < words.len()
+        {
+            push_insert_edit(&mut edits, query, words, words.len(), quoted);
+            return apply_edits(query, edits);
+        }
+
+        let insert_before = team_flag_insert_before(words, scanned);
+        if !needs_separator
+            && insert_before > 0
+            && let Some(prev_item) = scanned
+                .items
+                .iter()
+                .find(|item| item.last_idx == insert_before - 1)
+            && prev_item.bare_worktree
+        {
+            edits.push((
+                words[prev_item.first_idx].start,
+                words[prev_item.last_idx].end,
+                "--worktree=".to_owned(),
+            ));
+        }
+        let text = if needs_separator && scanned.end_of_options_idx.is_none() {
+            format!("-- {quoted}")
+        } else {
+            quoted
+        };
+        push_insert_edit(&mut edits, query, words, insert_before, text);
+        return apply_edits(query, edits);
+    }
+
+    let first = &scanned.items[matched[0]];
+    let mut survives = vec![true; words.len()];
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+
+    match value {
+        None => {
+            for &item_idx in &matched {
+                let item = &scanned.items[item_idx];
+                for s in &mut survives[item.first_idx..=item.last_idx] {
+                    *s = false;
+                }
+            }
+            if eoo_is_prompt_only && let Some(eoo) = scanned.end_of_options_idx {
+                survives[eoo] = false;
+                let last_idx =
+                    scanned.items[*matched.last().expect("matched is non-empty")].last_idx;
+                let (cut_start, cut_end) = cut_range_for_word_span(words, &survives, eoo, last_idx);
+                edits.push((cut_start, cut_end, String::new()));
+            } else {
+                for &item_idx in &matched {
+                    let item = &scanned.items[item_idx];
+                    let (cut_start, cut_end) =
+                        cut_range_for_word_span(words, &survives, item.first_idx, item.last_idx);
+                    edits.push((cut_start, cut_end, String::new()));
+                }
+            }
+        }
+        Some(raw) => {
+            let needs_separator = raw.starts_with('-');
+            let quoted = quote_word(raw);
+            let relocate_after_flags = !first.after_end_of_options
+                && needs_separator
+                && ((first.last_idx + 1)..words.len()).any(|idx| {
+                    !matched[1..].iter().any(|&item_idx| {
+                        let item = &scanned.items[item_idx];
+                        item.first_idx <= idx && idx <= item.last_idx
+                    })
+                });
+
+            if relocate_after_flags {
+                for &item_idx in &matched {
+                    let item = &scanned.items[item_idx];
+                    for s in &mut survives[item.first_idx..=item.last_idx] {
+                        *s = false;
+                    }
+                    let (cut_start, cut_end) =
+                        cut_range_for_word_span(words, &survives, item.first_idx, item.last_idx);
+                    edits.push((cut_start, cut_end, String::new()));
+                }
+                let insert_before = team_flag_insert_before(words, scanned);
+                let text = if scanned.end_of_options_idx.is_none() {
+                    format!("-- {quoted}")
+                } else {
+                    quoted
+                };
+                push_insert_edit(&mut edits, query, words, insert_before, text);
+            } else {
+                for &item_idx in &matched[1..] {
+                    let item = &scanned.items[item_idx];
+                    for s in &mut survives[item.first_idx..=item.last_idx] {
+                        *s = false;
+                    }
+                }
+                if first.after_end_of_options && !needs_separator && eoo_is_prompt_only {
+                    let eoo = scanned
+                        .end_of_options_idx
+                        .expect("after_end_of_options implies end_of_options_idx");
+                    survives[eoo] = false;
+                    if let Some(prev_item) = scanned
+                        .items
+                        .iter()
+                        .find(|item| survives[item.first_idx] && item.last_idx + 1 == eoo)
+                        && prev_item.bare_worktree
+                    {
+                        edits.push((
+                            words[prev_item.first_idx].start,
+                            words[prev_item.last_idx].end,
+                            "--worktree=".to_owned(),
+                        ));
+                    }
+                    edits.push((words[eoo].start, words[first.last_idx].end, quoted));
+                } else if !first.after_end_of_options && needs_separator {
+                    edits.push((
+                        words[first.first_idx].start,
+                        words[first.last_idx].end,
+                        format!("-- {quoted}"),
+                    ));
+                } else {
+                    edits.push((
+                        words[first.first_idx].start,
+                        words[first.last_idx].end,
+                        quoted,
+                    ));
+                }
+                for &item_idx in &matched[1..] {
+                    let item = &scanned.items[item_idx];
+                    let (cut_start, cut_end) =
+                        cut_range_for_word_span(words, &survives, item.first_idx, item.last_idx);
+                    edits.push((cut_start, cut_end, String::new()));
+                }
+            }
+        }
+    }
+
+    for item in &scanned.items {
+        if !survives[item.first_idx] || !item.bare_worktree {
+            continue;
+        }
+        if let Some(next_idx) = ((item.last_idx + 1)..words.len()).find(|&idx| survives[idx])
+            && next_idx > item.last_idx + 1
+            && !words[next_idx].standalone_backslash
+            && is_value_token(&words[next_idx].word)
+        {
+            edits.push((
+                words[item.first_idx].start,
+                words[item.last_idx].end,
+                "--worktree=".to_owned(),
+            ));
+        }
+    }
+
+    apply_edits(query, edits)
 }
 
 fn is_bare_byte(byte: u8) -> bool {
