@@ -3146,3 +3146,95 @@ fn machine_referrer_prompt_matching_repo_team_does_not_trip_spec_typo_check() {
         "{sup_doorway_err}"
     );
 }
+
+#[test]
+fn resolve_finalized_layout_effort_clamp_warns_once_and_preserves_explicit_effort() {
+    use crate::agents::definition::SkippedPresetField;
+    use crate::harness::plan::LaunchFinalizeWarning;
+
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    std::fs::write(
+        home.path().join("agents/agy_xhigh.md"),
+        "---\ndescription: Agy xhigh\nharness: antigravity\nmodel: neon\neffort: xhigh\ntools: [Read]\n---\nAgy xhigh.\n",
+    )
+    .unwrap();
+    let config_toml = "[models.antigravity]\nmy-carbon = \"gemini-4-carbon\"\n";
+    let machine = crate::config::MachineConfig::parse_text(
+        &home.path().join("config.toml"),
+        config_toml,
+        home.path(),
+    )
+    .unwrap();
+    let effective =
+        crate::config::effective::load_with_roots(&machine, project.path(), home.path()).unwrap();
+
+    let run = |model: &str, effort: Option<&str>| {
+        let overrides = LaunchOverrides {
+            preset: crate::agents::LaunchPreset {
+                model: Some(model.to_owned()),
+                effort: effort.map(str::to_owned),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        resolve::resolve_finalized_layout(
+            None,
+            &machine,
+            &effective,
+            crate::config::effective::ProfileScope::Agents,
+            Some("agy_xhigh"),
+            None,
+            &overrides,
+            None,
+            None,
+            None,
+            false,
+            None,
+            crate::harness::plan::EmbeddedAdmission::None,
+        )
+        .unwrap()
+    };
+
+    for model in ["carbon", "my-carbon"] {
+        let clamped = run(model, None);
+        let cell = clamped.resolved.layout.agent_cells().next().unwrap();
+        assert_eq!(cell.launch.effort.as_deref(), Some("high"), "model={model}");
+        assert!(
+            cell.args.windows(2).any(|w| w == ["--effort", "high"]),
+            "model={model}, args={:?}",
+            cell.args
+        );
+        assert_eq!(
+            clamped.warnings,
+            vec![LaunchFinalizeWarning::SkippedField {
+                profile: "agy_xhigh".to_owned(),
+                agent: "antigravity",
+                field: SkippedPresetField::EffortLowered {
+                    value: "xhigh".to_owned(),
+                    level: "high",
+                },
+            }],
+            "model={model}"
+        );
+
+        let explicit = run(model, Some("xhigh"));
+        let cell = explicit.resolved.layout.agent_cells().next().unwrap();
+        assert_eq!(
+            cell.launch.effort.as_deref(),
+            Some("xhigh"),
+            "explicit model={model}"
+        );
+        assert!(
+            cell.args.windows(2).any(|w| w == ["--effort", "xhigh"]),
+            "explicit model={model}, args={:?}",
+            cell.args
+        );
+        assert!(
+            explicit.warnings.is_empty(),
+            "explicit model={model}, warnings={:?}",
+            explicit.warnings
+        );
+    }
+}
