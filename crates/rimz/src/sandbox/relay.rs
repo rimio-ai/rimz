@@ -271,7 +271,8 @@ pub fn ambient_agent_handle() -> Option<String> {
 
 /// Build the host child's environment from the client's raw environment and wrapper facts
 /// per Contract 4:
-/// 1. Strip `RIMZ_SANDBOX_HOST_PATHS`, `RIMZ_HOST_RELAY`, `RIMZ_HOST_MNT_NS`.
+/// 1. Strip `RIMZ_SANDBOX_HOST_PATHS`, `RIMZ_HOST_RELAY`, `RIMZ_HOST_MNT_NS`, and
+///    `RIMZ_LAUNCH_ANSWERS`.
 /// 2. Translate every remaining absolute-path value through `context.caller_view`.
 /// 3. Restore the wrapper's own host temp keys (`TMPDIR`, provider temp keys, `RIMZ_USER_TMPDIR`,
 ///    `RIMZ_TEMP_ROOT_KEYS`).
