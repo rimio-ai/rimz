@@ -134,7 +134,7 @@ fn collect_claims_sweeps_only_direct_expired_heartbeats_and_keeps_live_dirs() {
     );
     assert!(
         nested_stale.exists(),
-        "nested file inside heartbeat/ is not walked"
+        "nested file inside heartbeat/ is kept"
     );
     assert!(verdicts.exists(), "aged hibernate verdicts.json is kept");
     assert!(batch.exists(), "aged hibernate batch request is kept");
