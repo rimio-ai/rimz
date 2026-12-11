@@ -2199,6 +2199,7 @@ pub(super) fn minimal_resolution_preview(
         effort: effort.map(str::to_owned),
         effort_source: None,
         effort_asked: None,
+        effort_baseline: effort.map(str::to_owned),
         account: None,
         mode: None,
         fast: None,
