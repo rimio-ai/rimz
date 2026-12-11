@@ -56,7 +56,7 @@ You rarely open these by hand: `rimz config set` writes to them for you, and `ri
 
 | File | What it holds |
 | --- | --- |
-| `config.toml` | room behavior, accounts, notifications, palette pins, agent launch preferences and commands, machine start limits, worktree defaults, attention timing, resume, compaction |
+| `config.toml` | room behavior, accounts, notifications, palette pins and prompt history, agent launch preferences and commands, machine start limits, worktree defaults, attention timing, resume, compaction |
 | `theme.toml` | sidebar appearance: palette, slots, glyphs, animations, provider styling, pets ([theme.md](./theme.md)) |
 | `loop.toml` | recurring loop task definitions and scheduled command checks |
 
@@ -446,7 +446,22 @@ Keep `archive_after_secs` above `inactive_after_secs`: a lower value is lifted t
 
 The stuck-stage `!` shows even when [`harness.stall_nudge`](#stalled-team-nudge) is `false`.
 
-### Palette pins
+### Palette
+
+#### Prompt history
+
+```toml
+[palette]
+prompt_history = true
+```
+
+`[palette] prompt_history` defaults to `true` and records prompts sent from the palette to `~/.rimz/launch-history/prompts.jsonl` so the prompt editor can recall and search earlier tasks. Each line is one JSON object carrying the prompt text, the profile or team name it went to, and the launch time in Unix seconds (`{"at": ..., "text": "...", "to": "..."}`), written at mode `0600` inside `~/.rimz/launch-history/` (mode `0700`). Recording an exact repeat of an earlier prompt moves it to the top with its new target and time instead of adding a line.
+
+Only palette launches that opened an agent record a prompt; declined, refused, or failed palette launches and direct CLI launches such as `rimz agents launch --prompt` record nothing. The file is capped at 200 entries or 2 MiB (oldest dropped first), and a prompt over 64 KiB is not recorded. Prompts stay local on the machine, never enter project config or [off-box error reporting](#off-box-error-reporting), and `rimz uninstall` keeps `launch-history/` unless `--state` is passed.
+
+Run `rimz config set palette.prompt_history false` to turn prompt history off (`rimz config unset palette.prompt_history` restores the default). With `prompt_history = false`, the palette stops reading and writing the file and deletes `prompts.jsonl` the next time it opens.
+
+#### Palette pins
 
 Each `[[palette.pins]]` table stores a pinned launch combination (a profile plus optional launch flags) in file order. Because each pin only names a profile and launch flags, pins live in per-machine `config.toml` and stay outside the project trust hash.
 
