@@ -1561,7 +1561,12 @@ mod slots_and_edit {
 
     #[test]
     fn modeled_arg_ids_exist_on_real_launch_command() {
-        let launch_cmd = launch_subcommand(cli_command());
+        let mut cli = <crate::cli::Cli as CommandFactory>::command();
+        cli.build();
+        let launch_cmd = cli
+            .find_subcommand("agents")
+            .and_then(|agents| agents.find_subcommand("launch"))
+            .expect("Cli defines `agents launch`");
         let missing: Vec<&str> = MODELED_ARG_IDS
             .iter()
             .copied()
@@ -1580,6 +1585,78 @@ mod slots_and_edit {
             unmapped.is_empty(),
             "MODELED_ARG_IDS contains slot ids unmapped by Slot::from_arg_id: {unmapped:?}"
         );
+
+        let signature = |cmd: &clap::Command| {
+            let mut args: Vec<_> = cmd
+                .get_arguments()
+                .map(|arg| {
+                    (
+                        arg.get_id().as_str().to_owned(),
+                        arg.get_long().map(str::to_owned),
+                        arg.get_short(),
+                        arg.get_visible_aliases()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>(),
+                        arg.is_hide_set(),
+                        arg.is_require_equals_set(),
+                        arg.is_allow_hyphen_values_set(),
+                        arg.is_last_set(),
+                        arg.is_global_set(),
+                        arg_value_bounds(arg),
+                    )
+                })
+                .collect();
+            args.sort();
+            let mut groups: Vec<_> = cmd
+                .get_groups()
+                .filter(|group| {
+                    !matches!(group.get_id().as_str(), "DraftLaunchCli" | "GlobalFlags")
+                })
+                .map(|group| {
+                    let mut members: Vec<_> =
+                        group.get_args().map(|id| id.as_str().to_owned()).collect();
+                    members.sort();
+                    (
+                        group.get_id().as_str().to_owned(),
+                        group.is_required_set(),
+                        members,
+                    )
+                })
+                .collect();
+            groups.sort();
+            (args, groups)
+        };
+        let draft_sig = with_draft_launch_command(|cmd| signature(cmd));
+        assert_eq!(
+            draft_sig,
+            signature(launch_cmd),
+            "DraftLaunchCli grammar drifted from `rimz agents launch`"
+        );
+    }
+
+    #[test]
+    fn parse_reuses_cached_command_across_errors_pending_and_ready_without_drift() {
+        let probes = [
+            "brainstormer --model opus --effort high -w feat --bg 'fix auth'",
+            "brainstormer --mod",
+            "brainstormer --modle opus",
+            "brainstormer --ask --yolo --mod",
+            "brainstormer --model",
+            "brainstormer --model --yolo",
+            "brainstormer --help",
+            "",
+            "brainstormer --from-pr=42",
+            "brainstormer --report=bogus",
+            "brainstormer --root /other",
+            "brainstormer -- 'trailing --flag'",
+        ];
+        let baseline: Vec<_> = probes.iter().map(|q| LaunchDraft::parse(q)).collect();
+        for _ in 0..5 {
+            let repeated: Vec<_> = probes.iter().map(|q| LaunchDraft::parse(q)).collect();
+            assert_eq!(repeated, baseline);
+        }
     }
 
     #[derive(Debug, PartialEq, Eq)]

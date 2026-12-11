@@ -294,14 +294,9 @@ where
 fn rewrite_passthrough_unknown_arg_tip(
     cmd: &clap::Command,
     args: &[OsString],
-    mut err: clap::Error,
+    err: clap::Error,
 ) -> clap::Error {
-    use std::fmt::Write as _;
-
-    use clap::builder::StyledStr;
-    use clap::error::{ContextKind, ContextValue, ErrorKind};
-
-    if err.kind() != ErrorKind::UnknownArgument {
+    if err.kind() != clap::error::ErrorKind::UnknownArgument {
         return err;
     }
     let Ok(matches) = <Cli as CommandFactory>::command()
@@ -319,7 +314,19 @@ fn rewrite_passthrough_unknown_arg_tip(
         target = sub_cmd;
         current_matches = sub_matches;
     }
-    if !is_passthrough_launch(target) {
+    rewrite_passthrough_unknown_arg_tip_for_target(target, err)
+}
+
+fn rewrite_passthrough_unknown_arg_tip_for_target(
+    target: &clap::Command,
+    mut err: clap::Error,
+) -> clap::Error {
+    use std::fmt::Write as _;
+
+    use clap::builder::StyledStr;
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+
+    if err.kind() != ErrorKind::UnknownArgument || !is_passthrough_launch(target) {
         return err;
     }
     let Some(ContextValue::String(invalid_arg)) = err.get(ContextKind::InvalidArg) else {

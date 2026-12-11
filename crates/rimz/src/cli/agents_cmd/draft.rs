@@ -4,14 +4,14 @@
 //! grammar (`cli/AGENTS.md`, "Command boundaries").
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::fmt::{self, Write as _};
 use std::path::Path;
-use std::sync::OnceLock;
 
 use clap::{ArgAction, CommandFactory, FromArgMatches};
 
-use super::{AgentLaunchArgs, AgentsSubcmd, LaunchOverrideArgs, explain, launch_resolve};
-use crate::cli::{Cli, Subcmd, try_parse_cli_matches_from};
+use super::{AgentLaunchArgs, LaunchOverrideArgs, explain, launch_resolve};
+use crate::cli::{GlobalFlags, rewrite_passthrough_unknown_arg_tip_for_target};
 
 /// Clap argument ids [`LaunchDraft::argv`] renders in fixed slots. Every other argument given
 /// on the command line is carried in typed order by `extras`.
@@ -380,59 +380,46 @@ impl LaunchDraft {
         }
         let words = lexed.words;
         let tail = &words[launch_prefix_len(&words)..];
-        let argv = ["rimz", "agents", "launch"]
-            .into_iter()
-            .chain(tail.iter().map(AsRef::as_ref));
 
-        let built = cli_command();
-        let launch_cmd = launch_subcommand(built);
-        let scanned = scan_launch_tokens(&words, false, launch_cmd);
-        if has_mid_query_lone_hyphen(&words, &scanned) {
-            return DraftParse::Error("- is not a launch flag".to_owned());
-        }
-        let pending_flag = trailing_strict_flag_prefix(&words, &scanned, launch_cmd);
-
-        let mut matches = match try_parse_cli_matches_from(built.clone(), argv) {
-            Ok(matches) => matches,
-            Err(err) => {
-                return classify_clap_error(err, built, launch_cmd, tail, pending_flag);
+        with_draft_launch_command(|cmd| {
+            let scanned = scan_launch_tokens(&words, false, cmd);
+            if has_mid_query_lone_hyphen(&words, &scanned) {
+                return DraftParse::Error("- is not a launch flag".to_owned());
             }
-        };
-        if let Some(flag) = pending_flag {
-            return DraftParse::Pending(Pending::Flag(flag.to_owned()));
-        }
+            let pending_flag = trailing_strict_flag_prefix(&words, &scanned, cmd);
 
-        let extras = matches
-            .subcommand_matches("agents")
-            .and_then(|agents| agents.subcommand_matches("launch"))
-            .map(|launch| extract_unmodelled_flags(launch_cmd, launch))
-            .unwrap_or_default();
-
-        let cli = match Cli::from_arg_matches_mut(&mut matches) {
-            Ok(cli) => cli,
-            Err(err) => {
-                return classify_clap_error(err, built, launch_cmd, tail, pending_flag);
+            let mut matches = match try_parse_draft_matches(cmd, tail) {
+                Ok(matches) => matches,
+                Err(err) => {
+                    return classify_clap_error(err, cmd, tail, pending_flag);
+                }
+            };
+            if let Some(flag) = pending_flag {
+                return DraftParse::Pending(Pending::Flag(flag.to_owned()));
             }
-        };
 
-        if let Some(flag) = cli.global.first_set_flag() {
-            return DraftParse::Error(format!(
-                "{flag} cannot run from the palette; run it in a shell"
-            ));
-        }
+            let extras = extract_unmodelled_flags(cmd, &matches);
 
-        let Some(Subcmd::Agents(agents)) = cli.subcommand else {
-            return DraftParse::Error("query did not parse as a launch".to_owned());
-        };
-        let Some(AgentsSubcmd::Launch(args)) = agents.command else {
-            return DraftParse::Error("query did not parse as a launch".to_owned());
-        };
+            let parsed = match DraftLaunchCli::from_arg_matches_mut(&mut matches) {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    return classify_clap_error(err, cmd, tail, pending_flag);
+                }
+            };
 
-        if let Some(refusal) = popup_refusal(&args) {
-            return DraftParse::Error(refusal.to_owned());
-        }
+            if let Some(flag) = parsed.global.first_set_flag() {
+                return DraftParse::Error(format!(
+                    "{flag} cannot run from the palette; run it in a shell"
+                ));
+            }
 
-        DraftParse::Ready(Self { args, extras })
+            let args = parsed.launch;
+            if let Some(refusal) = popup_refusal(&args) {
+                return DraftParse::Error(refusal.to_owned());
+            }
+
+            DraftParse::Ready(Self { args, extras })
+        })
     }
 
     /// Typed borrowed view of every modelled slot and the unmodelled extra flags.
@@ -857,19 +844,41 @@ fn overrides_with_cwd<'a>(
     Cow::Owned(resolved)
 }
 
-fn cli_command() -> &'static clap::Command {
-    static CMD: OnceLock<clap::Command> = OnceLock::new();
-    CMD.get_or_init(|| {
-        let mut cmd = <Cli as CommandFactory>::command().color(clap::ColorChoice::Never);
-        cmd.build();
-        cmd
-    })
+#[derive(Debug, clap::Parser)]
+#[command(
+    bin_name = "rimz agents launch",
+    no_binary_name = true,
+    color = clap::ColorChoice::Never,
+    group = clap::ArgGroup::new("launch-spec")
+        .required(true)
+        .args(["spec"])
+)]
+struct DraftLaunchCli {
+    #[command(flatten)]
+    launch: Box<AgentLaunchArgs>,
+    #[command(flatten)]
+    global: GlobalFlags,
 }
 
-fn launch_subcommand(cli: &clap::Command) -> &clap::Command {
-    cli.find_subcommand("agents")
-        .and_then(|agents| agents.find_subcommand("launch"))
-        .expect("Cli defines `agents launch`")
+fn build_draft_launch_command() -> clap::Command {
+    let mut cmd = <DraftLaunchCli as CommandFactory>::command();
+    cmd.build();
+    cmd
+}
+
+fn with_draft_launch_command<R>(f: impl FnOnce(&mut clap::Command) -> R) -> R {
+    thread_local! {
+        static CMD: RefCell<clap::Command> = RefCell::new(build_draft_launch_command());
+    }
+    CMD.with_borrow_mut(f)
+}
+
+fn try_parse_draft_matches(
+    cmd: &mut clap::Command,
+    tail: &[SpannedWord],
+) -> std::result::Result<clap::ArgMatches, clap::Error> {
+    cmd.try_get_matches_from_mut(tail.iter().map(AsRef::as_ref))
+        .map_err(|err| rewrite_passthrough_unknown_arg_tip_for_target(cmd, err))
 }
 
 fn launch_prefix_len<T: AsRef<str>>(words: &[T]) -> usize {
@@ -1004,12 +1013,11 @@ fn extract_unmodelled_flags(
 
 fn classify_clap_error(
     err: clap::Error,
-    built: &clap::Command,
-    launch_cmd: &clap::Command,
+    cmd: &mut clap::Command,
     tail: &[SpannedWord],
     pending_flag: Option<&str>,
 ) -> DraftParse {
-    match classify_clap_error_raw(err, built, launch_cmd, tail, pending_flag) {
+    match classify_clap_error_raw(err, cmd, tail, pending_flag) {
         DraftParse::Error(message) => DraftParse::Error(escape_control_chars(&message)),
         other => other,
     }
@@ -1017,8 +1025,7 @@ fn classify_clap_error(
 
 fn classify_clap_error_raw(
     err: clap::Error,
-    built: &clap::Command,
-    launch_cmd: &clap::Command,
+    cmd: &mut clap::Command,
     tail: &[SpannedWord],
     pending_flag: Option<&str>,
 ) -> DraftParse {
@@ -1039,7 +1046,7 @@ fn classify_clap_error_raw(
             };
             if pending_flag == Some(invalid_arg.as_str())
                 && !matches!(
-                    reparse_prefix(built, tail),
+                    reparse_prefix(cmd, tail),
                     Some(Err(prefix_err))
                         if prefix_err.kind() == ErrorKind::UnknownArgument
                             && matches!(
@@ -1053,7 +1060,7 @@ fn classify_clap_error_raw(
             // Hidden retired flags (`--from-pr`, `--fresh`, `--detach`) carry replacement tips
             // through `UnknownArgumentValueParser::suggest`; clap populates `InvalidArg` with the
             // arg's display label, whereas an unknown flag carries the user's raw token.
-            let is_retired_hidden = launch_cmd
+            let is_retired_hidden = cmd
                 .get_arguments()
                 .any(|arg| arg.is_hide_set() && arg.to_string() == *invalid_arg);
             if is_retired_hidden {
@@ -1080,7 +1087,7 @@ fn classify_clap_error_raw(
         ErrorKind::ArgumentConflict => {
             if let Some(flag) = pending_flag
                 && !matches!(
-                    reparse_prefix(built, tail),
+                    reparse_prefix(cmd, tail),
                     Some(Err(prefix_err)) if prefix_err.kind() == ErrorKind::ArgumentConflict
                 )
             {
@@ -1104,7 +1111,7 @@ fn classify_clap_error_raw(
         ErrorKind::InvalidValue => {
             // A missing value reads as an empty one, with or without a list of valid values.
             if let Some(flag) = missing_value_flag(&err) {
-                if let Some(typed) = trailing_flag_matching(built, launch_cmd, flag, tail) {
+                if let Some(typed) = trailing_flag_matching(cmd, flag, tail) {
                     return DraftParse::Pending(Pending::Value(typed.to_owned()));
                 }
                 return DraftParse::Error(format!("{flag} needs a value"));
@@ -1147,7 +1154,7 @@ fn classify_clap_error_raw(
             let reason =
                 std::error::Error::source(&err).map(|src| collapse_whitespace(&src.to_string()));
             if let Some(flag) = invalid_arg
-                && is_hidden_arg(launch_cmd, flag)
+                && is_hidden_arg(cmd, flag)
             {
                 return DraftParse::Error(reason.unwrap_or_else(|| flatten_clap_error(&err)));
             }
@@ -1302,36 +1309,30 @@ fn trailing_strict_flag_prefix<'a>(
 }
 
 fn reparse_prefix(
-    built: &clap::Command,
+    cmd: &mut clap::Command,
     tail: &[SpannedWord],
 ) -> Option<std::result::Result<clap::ArgMatches, clap::Error>> {
     let (_, prefix) = tail.split_last()?;
-    let prefix_argv = ["rimz", "agents", "launch"]
-        .into_iter()
-        .chain(prefix.iter().map(AsRef::as_ref));
-    Some(try_parse_cli_matches_from(built.clone(), prefix_argv))
+    Some(try_parse_draft_matches(cmd, prefix))
 }
 
 /// Return the final token of `tail` as typed when it is the token missing a value for
 /// `canonical_flag`: it spells that flag (bare or with a trailing `=`), and re-parsing without it
 /// no longer fails with a missing value for the same flag.
 fn trailing_flag_matching<'a>(
-    built: &clap::Command,
-    launch_cmd: &clap::Command,
+    cmd: &mut clap::Command,
     canonical_flag: &str,
     tail: &'a [SpannedWord],
 ) -> Option<&'a str> {
     let last = tail.last()?.word.as_str();
-    let expected = find_arg_by_flag(launch_cmd, canonical_flag)?;
+    let expected_id = find_arg_by_flag(cmd, canonical_flag)?.get_id().clone();
     let bare = last.strip_suffix('=').unwrap_or(last);
-    let actual = find_arg_by_flag(launch_cmd, bare)?;
-    if expected.get_id() != actual.get_id() {
+    if find_arg_by_flag(cmd, bare)?.get_id() != &expected_id {
         return None;
     }
-    if let Some(Err(err)) = reparse_prefix(built, tail)
+    if let Some(Err(err)) = reparse_prefix(cmd, tail)
         && let Some(prefix_flag) = missing_value_flag(&err)
-        && find_arg_by_flag(launch_cmd, prefix_flag).map(clap::Arg::get_id)
-            == Some(expected.get_id())
+        && find_arg_by_flag(cmd, prefix_flag).map(clap::Arg::get_id) == Some(&expected_id)
     {
         return None;
     }
@@ -1899,8 +1900,8 @@ fn guard_bare_worktree(text: &mut String) {
 pub(in crate::cli) fn set_flag(query: &str, slot: Slot, value: Option<&str>) -> String {
     let lexed = lex_spanned(query);
     let words = &lexed.words;
-    let launch_cmd = launch_subcommand(cli_command());
-    let scanned = scan_launch_tokens(words, lexed.unterminated, launch_cmd);
+    let scanned =
+        with_draft_launch_command(|cmd| scan_launch_tokens(words, lexed.unterminated, cmd));
 
     let replacement = value.and_then(|raw| slot.format_value(raw));
     let matched: Vec<usize> = scanned

@@ -9084,6 +9084,119 @@ fn idle_poll_ticks_skip_redraw_while_state_changes_and_events_redraw() {
 }
 
 #[test]
+fn picker_open_parses_each_distinct_query_once() {
+    use ratatui::crossterm::event::{Event, KeyEvent};
+    use std::sync::Mutex;
+
+    let recorded: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded_ref = Arc::clone(&recorded);
+    let parser: new_draft::DraftParser = Arc::new(move |input| {
+        recorded_ref.lock().unwrap().push(input.to_owned());
+        LaunchDraft::parse(input)
+    });
+
+    let mut state = picker_test_state(None, FoldedHistory::default()).with_draft_parser(parser);
+    press_text(&mut state, "brainstormer --model neon --effort high -w x");
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let theme = PaletteTheme::resolve(&ThemeConfig::default(), true, true);
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    let mut driver = LoopDriver::new(false, Instant::now());
+
+    recorded.lock().unwrap().clear();
+    let _ = driver
+        .draw_if_dirty(&mut terminal, &mut state, &theme)
+        .unwrap();
+    assert_eq!(
+        *recorded.lock().unwrap(),
+        vec!["brainstormer --model neon --effort high -w x".to_owned()],
+        "hovering the current model must parse the committed query once"
+    );
+
+    for ch in "neon".chars() {
+        recorded.lock().unwrap().clear();
+        driver.apply_event(
+            Some(Event::Key(KeyEvent::new(
+                KeyCode::Char(ch),
+                KeyModifiers::NONE,
+            ))),
+            &mut state,
+        );
+        let _ = driver
+            .draw_if_dirty(&mut terminal, &mut state, &theme)
+            .unwrap();
+        assert_eq!(
+            *recorded.lock().unwrap(),
+            vec!["brainstormer --model neon --effort high -w x".to_owned()],
+            "filtering on {ch} while hovering the current model must parse once"
+        );
+    }
+
+    driver.apply_event(
+        Some(Event::Key(KeyEvent::new(
+            KeyCode::Char('u'),
+            KeyModifiers::CONTROL,
+        ))),
+        &mut state,
+    );
+    for ch in "opus".chars() {
+        driver.apply_event(
+            Some(Event::Key(KeyEvent::new(
+                KeyCode::Char(ch),
+                KeyModifiers::NONE,
+            ))),
+            &mut state,
+        );
+    }
+    recorded.lock().unwrap().clear();
+    let _ = driver
+        .draw_if_dirty(&mut terminal, &mut state, &theme)
+        .unwrap();
+    let switched = recorded.lock().unwrap().clone();
+    assert_eq!(
+        switched.len(),
+        2,
+        "expected base and switched preview parse"
+    );
+    assert_ne!(
+        switched[0], switched[1],
+        "distinct base and preview queries must each parse once"
+    );
+
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    recorded.lock().unwrap().clear();
+    driver.apply_event(
+        Some(Event::Key(KeyEvent::new(
+            KeyCode::Char('z'),
+            KeyModifiers::NONE,
+        ))),
+        &mut state,
+    );
+    let _ = driver
+        .draw_if_dirty(&mut terminal, &mut state, &theme)
+        .unwrap();
+    assert_eq!(
+        *recorded.lock().unwrap(),
+        vec!["brainstormer --model neon --effort high -w x".to_owned()],
+        "zero-match effort picker filter must reuse the base parse"
+    );
+
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT, 10);
+    let entries = state.entries();
+    recorded.lock().unwrap().clear();
+    let _ = state.resolve_new_draft_and_picker(&entries);
+    assert_eq!(
+        *recorded.lock().unwrap(),
+        vec!["brainstormer --model neon --effort high -w x".to_owned()],
+        "untouched Prompt text field must reuse the base parse"
+    );
+}
+
+#[test]
 fn explicit_root_cwd_renders_as_root_checkout_in_form_and_summary() {
     let tree_opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%3"));
     let mut picked = picker_test_state(tree_opener.clone(), FoldedHistory::default());
