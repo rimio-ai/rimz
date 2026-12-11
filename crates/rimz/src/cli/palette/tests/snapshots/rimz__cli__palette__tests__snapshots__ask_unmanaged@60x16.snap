@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                     rimz-7552
+ + brain -w old-spike                                     1
+ THE LAUNCH ASKS
+ Worktree `old-spike` at
+ /workspace/rimz-worktrees/old-spike is not RimZ-managed.
+ Enter it without adopting it or enabling automatic
+ cleanup?
+
+▶  no, back to the form
+   yes, enter old-spike
+
+
+
+
+ ⚠ waiting on your answer; nothing has changed yet
+ $ rimz agents launch brainstormer -w old-spike    ⏎ choose

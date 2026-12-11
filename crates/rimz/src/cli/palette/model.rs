@@ -11,18 +11,21 @@ use rimz::address::{
 };
 use rimz::agents::{AgentState, CompactRequest, find_definition, single_line_description};
 use rimz::ids::PaneId;
+use rimz::launcher::answer_channel::{LaunchAsk, LaunchRefusal};
 use rimz::store::snapshot::{
     ProcessState, SidebarRow, SidebarSnapshot, SidebarSubAgent, SidebarWorktreeGroup,
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::cli::agents_cmd::draft::{DraftParse, LaunchDraft, quote_word};
+use crate::cli::agents_cmd::draft::{
+    DraftParse, LaunchDraft, Slot, lex_spanned, quote_word, set_flag,
+};
 
 use super::Mode;
 use super::launch::{
     LaunchDataState, LaunchSetup, Place, PlaceOption, Profile, RecentDisplay, RecentRow,
-    canonicalize_pin_key, opener_place, recent_display, recent_entry_id, resolve_cwd_path,
-    split_new_query,
+    canonicalize_pin_key, opener_place, place_flag_text, recent_display, recent_entry_id,
+    resolve_cwd_path, split_new_query,
 };
 use super::new_draft::{
     DefaultPlace, DraftBlock, DraftParser, DraftSummary, LaunchingSummary, NewDraftView,
@@ -234,7 +237,9 @@ pub(super) enum ChildOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum LaunchChildOutcome {
     Success,
-    NeedsAnswer {
+    Declined,
+    Refused {
+        refusal: LaunchRefusal,
         stderr: String,
     },
     Failed {
@@ -245,11 +250,24 @@ pub(super) enum LaunchChildOutcome {
 }
 
 impl LaunchChildOutcome {
+    #[cfg(test)]
     pub(super) fn from_exit(exit_code: Option<i32>, stderr: String) -> Self {
-        let refusal_code = i32::from(rimz::launcher::UnattendedRefusal::EXIT_CODE);
+        Self::from_exit_with_refusal(exit_code, stderr, None)
+    }
+
+    pub(super) fn from_exit_with_refusal(
+        exit_code: Option<i32>,
+        stderr: String,
+        refusal: Option<LaunchRefusal>,
+    ) -> Self {
+        let declined_code = i32::from(rimz::launcher::LaunchOutcome::DECLINED_EXIT_CODE);
         match exit_code {
             Some(0) => Self::Success,
-            Some(code) if code == refusal_code => Self::NeedsAnswer { stderr },
+            Some(code) if code == declined_code => Self::Declined,
+            Some(1) if refusal.is_some() => Self::Refused {
+                refusal: refusal.expect("refusal checked above"),
+                stderr,
+            },
             other => Self::Failed {
                 exit_code: other,
                 stderr,
@@ -316,19 +334,12 @@ pub(super) struct LaunchFailure {
     pub(super) detail: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct LaunchNeedsAnswer {
-    pub(super) notice: String,
-    pub(super) detail: String,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) enum LaunchExecState {
     #[default]
     Idle,
     Launching(LaunchingStatus),
     Failed(LaunchFailure),
-    NeedsAnswer(LaunchNeedsAnswer),
 }
 
 fn extract_error_line(stderr: &str) -> Option<String> {
@@ -842,25 +853,251 @@ pub(super) enum InputMode {
     Navigating,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum KeyOutcome {
     Continue,
     Close,
     Activate,
     OpenPlan,
+    AnswerLaunch(bool),
+    ResumeLaunch(Box<PendingLaunch>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LaunchAskState {
+    pub(super) ask: LaunchAsk,
+    pub(super) selected: usize,
+    pub(super) scroll: usize,
+    pub(super) profile: String,
+    pub(super) footer: FooterCommand,
+}
+
+impl LaunchAskState {
+    pub(super) const SHORT_NOTICE: &'static str = "waiting on your answer; nothing has changed yet";
+    pub(super) const ABORTED_NOTICE: &'static str = "launch aborted; nothing changed";
+
+    pub(super) fn text(&self) -> &str {
+        match &self.ask {
+            LaunchAsk::UnmanagedCheckout { text, .. } | LaunchAsk::CrossRepo { text, .. } => text,
+        }
+    }
+
+    pub(super) fn yes_label(&self) -> String {
+        match &self.ask {
+            LaunchAsk::UnmanagedCheckout { name, .. } => format!("yes, enter {name}"),
+            LaunchAsk::CrossRepo { .. } => "yes, create it at the Git root".to_owned(),
+        }
+    }
+
+    pub(super) fn notice(&self) -> Notice {
+        let text = if self.profile.is_empty() {
+            Self::SHORT_NOTICE.to_owned()
+        } else {
+            format!(
+                "{} is waiting on your answer; nothing has changed yet",
+                self.profile
+            )
+        };
+        Notice {
+            tone: NoticeTone::Warn,
+            text,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum RefusalOption {
+    Back,
+    Resume {
+        label: String,
+        target: String,
+        tag: &'static str,
+        args: Vec<String>,
+    },
+    RetryFresh {
+        name: String,
+        fallback_args: Vec<String>,
+    },
+}
+
+impl RefusalOption {
+    pub(super) fn label(&self) -> String {
+        match self {
+            Self::Back => "back to the form".to_owned(),
+            Self::Resume { label, .. } => label.clone(),
+            Self::RetryFresh { name, .. } => format!("launch fresh in {name} anyway"),
+        }
+    }
+
+    pub(super) const fn right_tag(&self) -> Option<&'static str> {
+        match self {
+            Self::Back => None,
+            Self::Resume { tag, .. } => Some(tag),
+            Self::RetryFresh { .. } => Some("--existing"),
+        }
+    }
+
+    pub(super) const fn enter_verb(&self) -> &'static str {
+        match self {
+            Self::Back => "back",
+            Self::Resume { .. } => "resume",
+            Self::RetryFresh { .. } => "launch fresh",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LaunchRefusedState {
+    pub(super) name: String,
+    pub(super) facts: Vec<String>,
+    pub(super) options: Vec<RefusalOption>,
+    pub(super) selected: usize,
+    pub(super) scroll: usize,
+}
+
+impl LaunchRefusedState {
+    pub(super) fn from_refusal(refusal: LaunchRefusal) -> Self {
+        match refusal {
+            LaunchRefusal::WorkInProgress {
+                name,
+                facts,
+                existing,
+                resume,
+            } => {
+                let mut options = vec![RefusalOption::Back];
+                if let Some(resume_argv) = resume {
+                    let args = strip_rimz_prefix(resume_argv);
+                    if !args.is_empty() {
+                        let (label, target, tag) = classify_resume_args(&args, &name);
+                        options.push(RefusalOption::Resume {
+                            label,
+                            target,
+                            tag,
+                            args,
+                        });
+                    }
+                }
+                options.push(RefusalOption::RetryFresh {
+                    name: name.clone(),
+                    fallback_args: strip_rimz_prefix(existing),
+                });
+                Self {
+                    name,
+                    facts,
+                    options,
+                    selected: 0,
+                    scroll: 0,
+                }
+            }
+        }
+    }
+
+    pub(super) fn selected_option(&self) -> Option<&RefusalOption> {
+        self.options.get(self.selected)
+    }
+
+    pub(super) fn notice(&self) -> Notice {
+        Notice {
+            tone: NoticeTone::Alarm,
+            text: format!("{} has work in progress; the launch refused", self.name),
+        }
+    }
+}
+
+fn strip_rimz_prefix(mut argv: Vec<String>) -> Vec<String> {
+    if argv.first().map(String::as_str) == Some("rimz") {
+        argv.remove(0);
+    }
+    argv
+}
+
+fn classify_resume_args(args: &[String], worktree_name: &str) -> (String, String, &'static str) {
+    let strs: Vec<&str> = args.iter().map(String::as_str).collect();
+    match strs.as_slice() {
+        ["teams", "resume", target, ..] => (
+            format!("resume {target}"),
+            (*target).to_owned(),
+            "teams resume",
+        ),
+        ["agents", "launch", spec, ..] | ["agents", spec, ..] => {
+            (format!("resume {spec}"), (*spec).to_owned(), "--continue")
+        }
+        _ => (
+            format!("resume {worktree_name}"),
+            worktree_name.to_owned(),
+            "resume",
+        ),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum BodyTakeover {
     Plan(Box<PlanViewState>),
+    LaunchAsk(Box<LaunchAskState>),
+    LaunchRefused(Box<LaunchRefusedState>),
 }
 
 impl BodyTakeover {
     pub(super) const fn is_full_width(&self) -> bool {
         match self {
             Self::Plan(_) => true,
+            Self::LaunchAsk(_) | Self::LaunchRefused(_) => false,
         }
     }
+}
+
+fn strip_existing_flag(raw: &str) -> String {
+    let lexed = lex_spanned(raw);
+    let words = &lexed.words;
+    let mut drop_ranges: Vec<(usize, usize)> = Vec::new();
+    let mut idx = 0;
+    while idx < words.len() {
+        let tok = &words[idx];
+        let unquoted = raw.get(tok.start..tok.end) == Some(tok.word.as_str());
+        if tok.word == "--" && unquoted {
+            break;
+        }
+        if unquoted
+            && matches!(
+                tok.word.as_str(),
+                "--prompt" | "-n" | "--name" | "--description"
+            )
+            && idx + 1 < words.len()
+        {
+            idx += 2;
+            continue;
+        }
+        if unquoted && tok.word == "--existing" {
+            drop_ranges.push((tok.start, tok.end));
+        }
+        idx += 1;
+    }
+    if drop_ranges.is_empty() {
+        return raw.to_owned();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut cursor = 0;
+    for (start, end) in drop_ranges {
+        let mut cut_start = start;
+        let mut cut_end = end;
+        if cut_start > cursor && raw.as_bytes()[cut_start - 1] == b' ' {
+            cut_start -= 1;
+        } else if cut_end < raw.len() && raw.as_bytes()[cut_end] == b' ' {
+            cut_end += 1;
+        }
+        out.push_str(&raw[cursor..cut_start]);
+        cursor = cut_end;
+    }
+    out.push_str(&raw[cursor..]);
+    out
+}
+
+pub(super) fn add_existing_to_query(raw: &str, name: &str) -> String {
+    let cleaned = strip_existing_flag(raw);
+    let place_flag = place_flag_text(&Place::Tree(name.to_owned()))
+        .unwrap_or_else(|| format!("-w {}", quote_word(name)));
+    let combined = format!("{place_flag} --existing");
+    set_flag(&cleaned, Slot::Place, Some(&combined))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -984,15 +1221,75 @@ impl PaletteState {
     pub(super) fn plan_view(&self) -> Option<&PlanViewState> {
         match self.takeover.as_ref() {
             Some(BodyTakeover::Plan(plan)) => Some(plan),
-            None => None,
+            _ => None,
         }
     }
 
     pub(super) fn plan_view_mut(&mut self) -> Option<&mut PlanViewState> {
         match self.takeover.as_mut() {
             Some(BodyTakeover::Plan(plan)) => Some(plan),
-            None => None,
+            _ => None,
         }
+    }
+
+    pub(super) fn launch_ask(&self) -> Option<&LaunchAskState> {
+        match self.takeover.as_ref() {
+            Some(BodyTakeover::LaunchAsk(ask)) => Some(ask),
+            _ => None,
+        }
+    }
+
+    pub(super) fn launch_ask_mut(&mut self) -> Option<&mut LaunchAskState> {
+        match self.takeover.as_mut() {
+            Some(BodyTakeover::LaunchAsk(ask)) => Some(ask),
+            _ => None,
+        }
+    }
+
+    pub(super) fn launch_refused(&self) -> Option<&LaunchRefusedState> {
+        match self.takeover.as_ref() {
+            Some(BodyTakeover::LaunchRefused(refused)) => Some(refused),
+            _ => None,
+        }
+    }
+
+    pub(super) fn launch_refused_mut(&mut self) -> Option<&mut LaunchRefusedState> {
+        match self.takeover.as_mut() {
+            Some(BodyTakeover::LaunchRefused(refused)) => Some(refused),
+            _ => None,
+        }
+    }
+
+    pub(super) fn has_launch_takeover(&self) -> bool {
+        self.launch_ask().is_some() || self.launch_refused().is_some()
+    }
+
+    pub(super) fn open_launch_ask(&mut self, ask: LaunchAsk, launch_args: &[String]) {
+        let profile = self
+            .launching_status()
+            .map(|status| status.summary.profile.clone())
+            .or_else(|| {
+                let entries = self.entries();
+                self.selected_new_row(&entries)
+                    .map(|row| row.profile().name.clone())
+            })
+            .unwrap_or_default();
+        let action = Action {
+            args: launch_args.to_vec(),
+            effect: Effect::Launch,
+        };
+        let footer = FooterCommand {
+            text: format!("$ {}", action.command_line()),
+            prompt: action.split_trailing_prompt(),
+            enabled: true,
+        };
+        self.takeover = Some(BodyTakeover::LaunchAsk(Box::new(LaunchAskState {
+            ask,
+            selected: 0,
+            scroll: 0,
+            profile,
+            footer,
+        })));
     }
 
     pub(super) fn close_takeover(&mut self) -> bool {
@@ -1337,18 +1634,8 @@ impl PaletteState {
         }
     }
 
-    pub(super) fn launch_needs_answer(&self) -> Option<&LaunchNeedsAnswer> {
-        match &self.launch_exec {
-            LaunchExecState::NeedsAnswer(needs) => Some(needs),
-            _ => None,
-        }
-    }
-
     fn has_launch_result(&self) -> bool {
-        matches!(
-            self.launch_exec,
-            LaunchExecState::Failed(_) | LaunchExecState::NeedsAnswer(_)
-        )
+        matches!(self.launch_exec, LaunchExecState::Failed(_))
     }
 
     #[cfg(test)]
@@ -1401,28 +1688,31 @@ impl PaletteState {
     pub(super) fn finish_launch(&mut self, outcome: LaunchChildOutcome) {
         match outcome {
             LaunchChildOutcome::Success => {
+                self.takeover = None;
                 self.launch_exec = LaunchExecState::Idle;
                 self.closed = true;
             }
-            LaunchChildOutcome::NeedsAnswer { stderr } => {
-                let sentence = extract_error_line(&stderr);
-                let notice = match &sentence {
-                    Some(text) => format!("this launch asks: {text}"),
-                    None => "this launch asks for confirmation in a terminal".to_owned(),
-                };
-                let trimmed = stderr.trim();
-                let detail = if trimmed.is_empty() {
-                    "Enter runs it in this terminal so you can answer.".to_owned()
-                } else {
-                    format!("{trimmed}\nEnter runs it in this terminal so you can answer.")
-                };
-                self.launch_exec =
-                    LaunchExecState::NeedsAnswer(LaunchNeedsAnswer { notice, detail });
+            LaunchChildOutcome::Declined => {
+                self.takeover = None;
+                self.launch_exec = LaunchExecState::Idle;
+                self.notice = Some(Notice {
+                    tone: NoticeTone::Muted,
+                    text: LaunchAskState::ABORTED_NOTICE.to_owned(),
+                });
+                self.history_load_notice = None;
+                self.closed = false;
+            }
+            LaunchChildOutcome::Refused { refusal, .. } => {
+                self.launch_exec = LaunchExecState::Idle;
+                self.takeover = Some(BodyTakeover::LaunchRefused(Box::new(
+                    LaunchRefusedState::from_refusal(refusal),
+                )));
                 self.notice = None;
                 self.history_load_notice = None;
                 self.closed = false;
             }
             LaunchChildOutcome::Failed { exit_code, stderr } => {
+                self.takeover = None;
                 let summary = extract_failure_notice(exit_code, &stderr);
                 let detail = reorder_failure_stderr(&stderr);
                 let detail = if detail.is_empty() {
@@ -1440,6 +1730,7 @@ impl PaletteState {
                 self.closed = false;
             }
             LaunchChildOutcome::SpawnError(err) => {
+                self.takeover = None;
                 let trimmed = err.trim();
                 let msg = if trimmed.is_empty() {
                     "could not start launch child"
@@ -1897,6 +2188,9 @@ impl PaletteState {
         modifiers: KeyModifiers,
         page_size: usize,
     ) -> KeyOutcome {
+        if matches!(self.takeover, Some(BodyTakeover::LaunchAsk(_))) {
+            return self.handle_ask_key(code, modifiers);
+        }
         if self.is_launching() {
             return match (code, modifiers) {
                 (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL) => {
@@ -1919,6 +2213,9 @@ impl PaletteState {
         }
         if matches!(self.takeover, Some(BodyTakeover::Plan(_))) {
             return self.handle_plan_key(code, modifiers, page_size);
+        }
+        if matches!(self.takeover, Some(BodyTakeover::LaunchRefused(_))) {
+            return self.handle_refused_key(code, modifiers);
         }
         if self.field.is_some() {
             return self.handle_field_key(code, modifiers, page_size);
@@ -2183,6 +2480,146 @@ impl PaletteState {
                     .is_some_and(|action| action.effect == Effect::Launch)
                 && view.preview_request.is_some()
         })
+    }
+
+    fn accept_launch_ask(&mut self) -> KeyOutcome {
+        self.takeover = None;
+        KeyOutcome::AnswerLaunch(true)
+    }
+
+    fn decline_launch_ask(&mut self) -> KeyOutcome {
+        self.takeover = None;
+        self.launch_exec = LaunchExecState::Idle;
+        self.notice = Some(Notice {
+            tone: NoticeTone::Muted,
+            text: LaunchAskState::ABORTED_NOTICE.to_owned(),
+        });
+        self.history_load_notice = None;
+        KeyOutcome::AnswerLaunch(false)
+    }
+
+    fn handle_ask_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> KeyOutcome {
+        match (code, modifiers) {
+            (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL) => KeyOutcome::Close,
+            (KeyCode::Esc, _) | (KeyCode::Char('n'), KeyModifiers::NONE) => {
+                self.decline_launch_ask()
+            }
+            (KeyCode::Char('y'), KeyModifiers::NONE) => self.accept_launch_ask(),
+            (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
+                if let Some(ask) = self.launch_ask_mut() {
+                    ask.selected = ask.selected.saturating_sub(1);
+                }
+                KeyOutcome::Continue
+            }
+            (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::NONE) => {
+                if let Some(ask) = self.launch_ask_mut() {
+                    ask.selected = (ask.selected + 1).min(1);
+                }
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('p' | 'k'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                if let Some(ask) = self.launch_ask_mut() {
+                    ask.selected = ask.selected.saturating_sub(1);
+                }
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('n' | 'j'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                if let Some(ask) = self.launch_ask_mut() {
+                    ask.selected = (ask.selected + 1).min(1);
+                }
+                KeyOutcome::Continue
+            }
+            (KeyCode::Enter, _) => {
+                if self.launch_ask().is_some_and(|ask| ask.selected == 1) {
+                    self.accept_launch_ask()
+                } else {
+                    self.decline_launch_ask()
+                }
+            }
+            _ => KeyOutcome::Continue,
+        }
+    }
+
+    fn handle_refused_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> KeyOutcome {
+        match (code, modifiers) {
+            (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL) => KeyOutcome::Close,
+            (KeyCode::Esc, _) => {
+                self.close_takeover();
+                KeyOutcome::Continue
+            }
+            (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
+                if let Some(refused) = self.launch_refused_mut() {
+                    refused.selected = refused.selected.saturating_sub(1);
+                }
+                KeyOutcome::Continue
+            }
+            (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::NONE) => {
+                if let Some(refused) = self.launch_refused_mut() {
+                    let max_idx = refused.options.len().saturating_sub(1);
+                    refused.selected = (refused.selected + 1).min(max_idx);
+                }
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('p' | 'k'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                if let Some(refused) = self.launch_refused_mut() {
+                    refused.selected = refused.selected.saturating_sub(1);
+                }
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('n' | 'j'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                if let Some(refused) = self.launch_refused_mut() {
+                    let max_idx = refused.options.len().saturating_sub(1);
+                    refused.selected = (refused.selected + 1).min(max_idx);
+                }
+                KeyOutcome::Continue
+            }
+            (KeyCode::Enter, _) => {
+                let chosen = self.launch_refused().and_then(|refused| {
+                    refused
+                        .selected_option()
+                        .cloned()
+                        .map(|opt| (refused.name.clone(), opt))
+                });
+                let Some((worktree_name, option)) = chosen else {
+                    return KeyOutcome::Continue;
+                };
+                match option {
+                    RefusalOption::Back => {
+                        self.close_takeover();
+                        KeyOutcome::Continue
+                    }
+                    RefusalOption::Resume {
+                        target, tag, args, ..
+                    } => {
+                        self.close_takeover();
+                        let place = if tag == "teams resume" {
+                            String::new()
+                        } else {
+                            format!("#{worktree_name}")
+                        };
+                        KeyOutcome::ResumeLaunch(Box::new(PendingLaunch {
+                            args,
+                            summary: LaunchingSummary::for_resume(target, place),
+                        }))
+                    }
+                    RefusalOption::RetryFresh { name, .. } => {
+                        if self.launch.is_loading() {
+                            return KeyOutcome::Continue;
+                        }
+                        let raw = self.query.strip_prefix('+').unwrap_or("").to_owned();
+                        let updated_raw = add_existing_to_query(&raw, &name);
+                        self.close_takeover();
+                        self.commit_raw_query(updated_raw, None);
+                        if self.selected_action().is_some() {
+                            KeyOutcome::Activate
+                        } else {
+                            KeyOutcome::Continue
+                        }
+                    }
+                }
+            }
+            _ => KeyOutcome::Continue,
+        }
     }
 
     fn handle_plan_key(
@@ -2750,8 +3187,14 @@ impl PaletteState {
         draft: Option<&NewDraftView>,
         picker: Option<&PickerView>,
     ) -> Option<Notice> {
+        if let Some(ask) = self.launch_ask() {
+            return Some(ask.notice());
+        }
         if self.is_launching() || self.is_checking() || self.plan_view().is_some() {
             return None;
+        }
+        if let Some(refused) = self.launch_refused() {
+            return Some(refused.notice());
         }
         if let Some(notice) = picker.and_then(|view| view.notice.as_ref()) {
             return Some(notice.clone());
@@ -2785,14 +3228,6 @@ impl PaletteState {
             return Some(Notice {
                 tone: NoticeTone::Alarm,
                 text: failure.notice.clone(),
-            });
-        }
-        if self.mode() == Mode::New
-            && let Some(needs) = self.launch_needs_answer()
-        {
-            return Some(Notice {
-                tone: NoticeTone::Warn,
-                text: needs.notice.clone(),
             });
         }
         if self.mode() == Mode::New
@@ -2961,11 +3396,72 @@ impl PaletteState {
         self.input_scroll = Self::clamp_scroll_for_text(editable_text, avail_width);
     }
 
+    fn refused_footer_command(
+        &self,
+        refused: &LaunchRefusedState,
+        entries: &[Entry],
+    ) -> FooterCommand {
+        match refused.selected_option() {
+            Some(RefusalOption::Back) | None => FooterCommand {
+                text: "nothing to run".to_owned(),
+                prompt: None,
+                enabled: false,
+            },
+            Some(RefusalOption::Resume { args, .. }) => {
+                let action = Action {
+                    args: args.clone(),
+                    effect: Effect::Launch,
+                };
+                FooterCommand {
+                    text: format!("$ {}", action.command_line()),
+                    prompt: action.split_trailing_prompt(),
+                    enabled: true,
+                }
+            }
+            Some(RefusalOption::RetryFresh {
+                name,
+                fallback_args,
+            }) => {
+                if let (Some(setup), Some(selected), Some(opener_place)) = (
+                    self.launch.ready(),
+                    self.selected_new_row(entries),
+                    self.opener_place_option(),
+                ) {
+                    let raw = self.query.strip_prefix('+').unwrap_or("");
+                    let retry_raw = add_existing_to_query(raw, name);
+                    let (_, retry_rest) = split_new_query(&retry_raw);
+                    let retry_draft = self.resolve_draft_for_row(
+                        setup,
+                        &selected,
+                        &opener_place,
+                        retry_rest,
+                        None,
+                        false,
+                    );
+                    if retry_draft.action.is_some() {
+                        return retry_draft.footer;
+                    }
+                }
+                FooterCommand {
+                    text: format!("$ {}", command_line(fallback_args)),
+                    prompt: None,
+                    enabled: true,
+                }
+            }
+        }
+    }
+
     pub(super) fn footer_display_with_draft(
         &self,
         entries: &[Entry],
         draft: Option<&NewDraftView>,
     ) -> FooterCommand {
+        if let Some(ask) = self.launch_ask() {
+            return ask.footer.clone();
+        }
+        if let Some(refused) = self.launch_refused() {
+            return self.refused_footer_command(refused, entries);
+        }
         if let Some(plan) = self.plan_view()
             && !plan.is_loading()
         {

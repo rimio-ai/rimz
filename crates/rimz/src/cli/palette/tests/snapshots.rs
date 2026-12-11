@@ -45,11 +45,11 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 96);
+    assert_eq!(FIXTURES.len(), 98);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 96);
+    assert_eq!(unique.len(), 98);
     let total_renders: usize = FIXTURES.iter().map(|f| f.sizes.len()).sum();
-    assert_eq!(total_renders, 138);
+    assert_eq!(total_renders, 142);
 }
 
 #[test]
@@ -359,13 +359,28 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
     for no_color in [false, true] {
         let launching = render_fixture_buffer(fixture("new.launching"), FixtureSize::L, no_color);
         let failed = render_fixture_buffer(fixture("new.launch-failed"), FixtureSize::L, no_color);
-        let needs_answer =
-            render_fixture_buffer(fixture("new.launch-needs-answer"), FixtureSize::L, no_color);
-        let root_differs =
-            render_fixture_buffer(fixture("new.launch-root-differs"), FixtureSize::L, no_color);
+        let ask_unmanaged_l =
+            render_fixture_buffer(fixture("ask_unmanaged"), FixtureSize::L, no_color);
+        let ask_unmanaged_s =
+            render_fixture_buffer(fixture("ask_unmanaged"), FixtureSize::S, no_color);
+        let ask_cross_repo =
+            render_fixture_buffer(fixture("ask_cross_repo"), FixtureSize::L, no_color);
+        let refused_l = render_fixture_buffer(
+            fixture("refused_work_in_progress"),
+            FixtureSize::L,
+            no_color,
+        );
+        let refused_s = render_fixture_buffer(
+            fixture("refused_work_in_progress"),
+            FixtureSize::S,
+            no_color,
+        );
+        let answered_no = render_fixture_buffer(fixture("answered_no"), FixtureSize::L, no_color);
         let repeat_none =
             render_fixture_buffer(fixture("new.repeat-none"), FixtureSize::S, no_color);
         assert!(!row_text(&launching, 1).contains('█'));
+        assert!(!row_text(&ask_unmanaged_l, 1).contains('█'));
+        assert!(!row_text(&refused_l, 1).contains('█'));
         let failed_hdr_y = (0..failed.area.height)
             .find(|&row| row_text(&failed, row).contains("LAUNCH FAILED · exit 1"))
             .expect("launch-failed details must show LAUNCH FAILED · exit 1");
@@ -375,20 +390,33 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
                 .modifier
                 .contains(Modifier::BOLD)
         );
-        let needs_hdr_y = (0..needs_answer.area.height)
-            .find(|&row| row_text(&needs_answer, row).contains("NEEDS AN ANSWER"))
-            .expect("launch-needs-answer details must show NEEDS AN ANSWER");
-        let needs_hdr_x = find_substring_x(&needs_answer, needs_hdr_y, "NEEDS AN ANSWER");
+        let ask_hdr_x = find_substring_x(&ask_unmanaged_l, 3, "THE LAUNCH ASKS");
         assert!(
-            needs_answer[(needs_hdr_x, needs_hdr_y)]
+            ask_unmanaged_l[(ask_hdr_x, 3)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+        let cross_hdr_x = find_substring_x(&ask_cross_repo, 3, "THE LAUNCH ASKS");
+        assert!(
+            ask_cross_repo[(cross_hdr_x, 3)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+        let refused_hdr_x = find_substring_x(&refused_l, 3, "THE LAUNCH REFUSED");
+        assert!(
+            refused_l[(refused_hdr_x, 3)]
                 .modifier
                 .contains(Modifier::BOLD)
         );
         if no_color {
             assert_all_reset(&launching);
             assert_all_reset(&failed);
-            assert_all_reset(&needs_answer);
-            assert_all_reset(&root_differs);
+            assert_all_reset(&ask_unmanaged_l);
+            assert_all_reset(&ask_unmanaged_s);
+            assert_all_reset(&ask_cross_repo);
+            assert_all_reset(&refused_l);
+            assert_all_reset(&refused_s);
+            assert_all_reset(&answered_no);
             assert_all_reset(&repeat_none);
         } else {
             let spin_x = find_substring_x(&launching, 29, &spinner_glyph);
@@ -402,17 +430,43 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             let fail_footer_x = find_substring_x(&failed, 29, "$ rimz");
             assert_eq!(failed[(fail_footer_x, 29)].fg, accent);
 
-            assert_eq!(needs_answer[(needs_hdr_x, needs_hdr_y)].fg, warn);
-            let needs_notice_x = find_substring_x(&needs_answer, 28, "⚠");
-            assert_eq!(needs_answer[(needs_notice_x, 28)].fg, warn);
-            let needs_footer_x = find_substring_x(&needs_answer, 29, "$ rimz");
-            assert_eq!(needs_answer[(needs_footer_x, 29)].fg, accent);
+            assert_eq!(ask_unmanaged_l[(ask_hdr_x, 3)].fg, warn);
+            let ask_notice_l = find_substring_x(&ask_unmanaged_l, 28, "⚠");
+            assert_eq!(ask_unmanaged_l[(ask_notice_l, 28)].fg, warn);
+            let ask_footer_l = find_substring_x(&ask_unmanaged_l, 29, "$ rimz");
+            assert_eq!(ask_unmanaged_l[(ask_footer_l, 29)].fg, accent);
+            let ask_notice_s = find_substring_x(&ask_unmanaged_s, 14, "⚠ waiting on your answer");
+            assert_eq!(ask_unmanaged_s[(ask_notice_s, 14)].fg, warn);
 
-            let root_hdr_y = (0..root_differs.area.height)
-                .find(|&row| row_text(&root_differs, row).contains("NEEDS AN ANSWER"))
-                .expect("launch-root-differs details must show NEEDS AN ANSWER");
-            let root_hdr_x = find_substring_x(&root_differs, root_hdr_y, "NEEDS AN ANSWER");
-            assert_eq!(root_differs[(root_hdr_x, root_hdr_y)].fg, warn);
+            assert_eq!(ask_cross_repo[(cross_hdr_x, 3)].fg, warn);
+            let cross_notice = find_substring_x(&ask_cross_repo, 28, "⚠");
+            assert_eq!(ask_cross_repo[(cross_notice, 28)].fg, warn);
+
+            assert_eq!(refused_l[(refused_hdr_x, 3)].fg, alarm);
+            let ref_notice_l = find_substring_x(&refused_l, 28, "✗");
+            assert_eq!(refused_l[(ref_notice_l, 28)].fg, alarm);
+            let ref_footer_l = find_substring_x(&refused_l, 29, "--existing");
+            assert_eq!(refused_l[(ref_footer_l, 29)].fg, accent);
+            let existing_row_y = (3..refused_l.area.height)
+                .find(|&row| {
+                    row_text(&refused_l, row).contains("launch fresh in stage-file anyway")
+                })
+                .expect("refused_work_in_progress@100x30 must render retry row");
+            let existing_tag_x = find_substring_x(&refused_l, existing_row_y, "--existing");
+            assert_eq!(refused_l[(existing_tag_x, existing_row_y)].fg, muted);
+
+            let ref_notice_s = find_substring_x(&refused_s, 14, "✗");
+            assert_eq!(refused_s[(ref_notice_s, 14)].fg, alarm);
+            let resume_row_y = (2..refused_s.area.height)
+                .find(|&row| row_text(&refused_s, row).contains("resume brainstormer"))
+                .expect("refused_work_in_progress@60x16 must render resume row");
+            let resume_tag_x = find_substring_x(&refused_s, resume_row_y, "--continue");
+            assert_eq!(refused_s[(resume_tag_x, resume_row_y)].fg, muted);
+
+            let ans_notice = find_substring_x(&answered_no, 28, "launch aborted; nothing changed");
+            assert_eq!(answered_no[(ans_notice, 28)].fg, muted);
+            let ans_footer = find_substring_x(&answered_no, 29, "$ rimz");
+            assert_eq!(answered_no[(ans_footer, 29)].fg, accent);
 
             let rep_notice_x = find_substring_x(&repeat_none, 14, "⚠");
             assert_eq!(repeat_none[(rep_notice_x, 14)].fg, warn);

@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                                                             rimz-7552
+ + brain -w old-spike                                                                             1
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ THE LAUNCH ASKS                                          │ brainstormer · claude
+ Worktree `old-spike` at                                  │ Talks a fuzzy problem, hunch, or
+ /workspace/rimz-worktrees/old-spike is not               │ direction through with the user,
+ RimZ-managed. Enter it without adopting it or enabling   │ arguing its own view, until they can
+ automatic cleanup?                                       │ say what they want and what to do next.
+                                                          │ For a question not yet a defined…
+▶  no, back to the form                                   │ ───────────────────────────────────────
+   yes, enter old-spike                                   │   model   opus                  profile
+                                                          │   effort  high                  profile
+                                                          │   account claude@hooloovoo     room pin
+                                                          │   where   old-spike  not managed
+                                                          │   open    new tab
+                                                          │   mode    auto                  profile
+                                                          │   fast    off
+                                                          │   name    generated
+                                                          │   prompt  none
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+ ⚠ brainstormer is waiting on your answer; nothing has changed yet
+ $ rimz agents launch brainstormer -w old-spike                               ⏎ choose  y yes  n no

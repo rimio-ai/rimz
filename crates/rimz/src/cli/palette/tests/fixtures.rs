@@ -16,6 +16,11 @@ use rimz::agents::account::{AccountsCache, ProviderRecord, RecordedLogin};
 use rimz::config::{CombinationFields, CombinationKey, MachineConfig, ThemeConfig};
 use rimz::ids::{AgentKind, LoginKey, PaneId, WorkspaceId};
 use rimz::launch_history::{self, LaunchOrigin};
+use rimz::launcher::answer_channel::{
+    ChannelInteraction, ChildMessage, LaunchAsk, LaunchRefusal, RecvStatus,
+};
+use rimz::launcher::{Interaction, Notice as LauncherNotice};
+use rimz::workspace::{ResolvedWorkspace, RootClass};
 use rimz::{RuntimePaths, StatePaths};
 use serde::{Deserialize, Serialize};
 
@@ -173,6 +178,15 @@ pub(crate) struct PaletteFixture {
     pub(crate) sizes: &'static [FixtureSize],
     pub(crate) isolated_home: bool,
     pub(crate) build: fn() -> PaletteState,
+}
+
+impl PaletteFixture {
+    pub(crate) fn build_for(&self, size: FixtureSize) -> PaletteState {
+        match (self.name, size) {
+            ("refused_work_in_progress", FixtureSize::S) => build_refused_work_in_progress_resume(),
+            _ => (self.build)(),
+        }
+    }
 }
 
 pub(crate) const FIXTURES: &[PaletteFixture] = &[
@@ -651,16 +665,28 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_new_launch_name_taken,
     },
     PaletteFixture {
-        name: "new.launch-needs-answer",
-        sizes: &[FixtureSize::L],
-        isolated_home: false,
-        build: build_new_launch_needs_answer,
+        name: "ask_unmanaged",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: true,
+        build: build_ask_unmanaged,
     },
     PaletteFixture {
-        name: "new.launch-root-differs",
+        name: "ask_cross_repo",
         sizes: &[FixtureSize::L],
         isolated_home: true,
-        build: build_new_launch_root_differs,
+        build: build_ask_cross_repo,
+    },
+    PaletteFixture {
+        name: "refused_work_in_progress",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: true,
+        build: build_refused_work_in_progress,
+    },
+    PaletteFixture {
+        name: "answered_no",
+        sizes: &[FixtureSize::L],
+        isolated_home: true,
+        build: build_answered_no,
     },
     PaletteFixture {
         name: "new.repeat-none",
@@ -888,7 +914,7 @@ pub(crate) fn render_fixture_buffer(
     if fixture.isolated_home && std::env::var_os(ISOLATED_HOME_MARKER_ENV).is_none() {
         return render_isolated_fixture_buffer(fixture, size, no_color);
     }
-    let mut state = (fixture.build)();
+    let mut state = fixture.build_for(size);
     let (width, height) = size.dimensions();
     render_state_buffer(&mut state, width, height, no_color)
 }
@@ -945,7 +971,7 @@ fn buffer_codec_and_isolated_fixture_worker() {
         let size = FixtureSize::from_label(&std::env::var(ISOLATED_SIZE_ENV).expect("size env"));
         let no_color = std::env::var(ISOLATED_NO_COLOR_ENV).as_deref() == Ok("1");
         let out_path = PathBuf::from(std::env::var_os(ISOLATED_OUT_ENV).expect("out path env"));
-        let mut state = (fixture.build)();
+        let mut state = fixture.build_for(size);
         let (width, height) = size.dimensions();
         let buffer = render_state_buffer(&mut state, width, height, no_color);
         let bytes = serde_json::to_vec(&WireBuffer::from_buffer(&buffer)).expect("encode buffer");
@@ -2376,19 +2402,6 @@ error: agent name `level-kernel` is already in use
   pick another name with `-n <name>` or omit `-n` to generate one
 ";
 
-const EXIT_UNMANAGED_STDERR: &str = "\
-error: worktree `old-spike` is not RimZ-managed; rerun in a terminal to confirm entering it
-";
-
-const EXIT_ROOT_DIFFERS_STDERR: &str = "\
-rimz: warning: the room root and current Git root differ
-  room root: /workspace/rimz
-  current git root: /workspace/other-repo
-  the worktree will be created under the current Git root's configured worktree directory
-  this room will not list, remove, or garbage-collect that cross-repo worktree
-error: room root /workspace/rimz differs from current Git root /workspace/other-repo; pass --root /workspace/other-repo (or run from the room's checkout) for a non-interactive launch
-";
-
 fn build_new_launching() -> PaletteState {
     let mut state = build_new_recents();
     type_chars(&mut state, "brain -w palette-m --from-trunk");
@@ -2436,42 +2449,6 @@ fn build_new_launch_name_taken() -> PaletteState {
     state.finish_launch(LaunchChildOutcome::from_exit(
         Some(1),
         EXIT_NAME_TAKEN_STDERR.to_owned(),
-    ));
-    state
-}
-
-fn build_new_launch_needs_answer() -> PaletteState {
-    let mut state = ready_new_with(FoldedHistory::default());
-    type_chars(&mut state, "brain -w old-spike");
-    assert_eq!(
-        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
-        KeyOutcome::Activate
-    );
-    let summary = state
-        .current_launch_summary()
-        .expect("launch-needs-answer fixture summary");
-    state.begin_launch(summary);
-    state.finish_launch(LaunchChildOutcome::from_exit(
-        Some(i32::from(rimz::launcher::UnattendedRefusal::EXIT_CODE)),
-        EXIT_UNMANAGED_STDERR.to_owned(),
-    ));
-    state
-}
-
-fn build_new_launch_root_differs() -> PaletteState {
-    let mut state = build_new_recents();
-    type_chars(&mut state, "brain");
-    assert_eq!(
-        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
-        KeyOutcome::Activate
-    );
-    let summary = state
-        .current_launch_summary()
-        .expect("launch-root-differs fixture summary");
-    state.begin_launch(summary);
-    state.finish_launch(LaunchChildOutcome::from_exit(
-        Some(i32::from(rimz::launcher::UnattendedRefusal::EXIT_CODE)),
-        EXIT_ROOT_DIFFERS_STDERR.to_owned(),
     ));
     state
 }
@@ -2641,36 +2618,41 @@ impl FixturePreviewEnv {
             .expect("write corrupt fixture accounts cache");
     }
 
-    fn create_unmanaged_worktree(&self, name: &str) {
-        let run_git = |args: &[&str]| {
-            let out = Command::new("git")
-                .current_dir(&self.project)
-                .args(args)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_SYSTEM", "/dev/null")
-                .env("GIT_AUTHOR_NAME", "Fixture")
-                .env("GIT_AUTHOR_EMAIL", "fixture@example.com")
-                .env("GIT_COMMITTER_NAME", "Fixture")
-                .env("GIT_COMMITTER_EMAIL", "fixture@example.com")
-                .output()
-                .expect("run git for fixture worktree");
-            assert!(
-                out.status.success(),
-                "git {:?} failed: {}",
-                args,
-                String::from_utf8_lossy(&out.stderr)
-            );
-        };
-        run_git(&["init", "-q", "-b", "main"]);
+    fn run_git(&self, args: &[&str]) {
+        let out = Command::new("git")
+            .current_dir(&self.project)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "Fixture")
+            .env("GIT_AUTHOR_EMAIL", "fixture@example.com")
+            .env("GIT_COMMITTER_NAME", "Fixture")
+            .env("GIT_COMMITTER_EMAIL", "fixture@example.com")
+            .output()
+            .expect("run git for fixture worktree");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn init_git_repo(&self) {
+        self.run_git(&["init", "-q", "-b", "main"]);
         std::fs::write(self.project.join("README.md"), "fixture\n").expect("write fixture README");
-        run_git(&["add", "README.md"]);
-        run_git(&["commit", "-q", "-m", "init"]);
+        self.run_git(&["add", "README.md"]);
+        self.run_git(&["commit", "-q", "-m", "init"]);
+    }
+
+    fn create_unmanaged_worktree(&self, name: &str) {
+        self.init_git_repo();
         let unmanaged_path =
             rimz::worktree::worktree_path(&self.project, &self.config.agents.worktree, name)
                 .expect("compute fixture unmanaged worktree path");
         std::fs::create_dir_all(unmanaged_path.parent().expect("worktree parent"))
             .expect("create fixture worktree parent");
-        run_git(&[
+        self.run_git(&[
             "worktree",
             "add",
             "-q",
@@ -2678,6 +2660,20 @@ impl FixturePreviewEnv {
             name,
             unmanaged_path.to_str().expect("utf8 worktree path"),
         ]);
+    }
+
+    fn create_managed_worktree(&self, name: &str) {
+        self.init_git_repo();
+        rimz::worktree::create(
+            &self.project,
+            &self.config.agents.worktree,
+            Some(name),
+            None,
+            None,
+            false,
+            rimz::worktree::LaunchBase::Configured,
+        )
+        .expect("create managed fixture worktree");
     }
 
     fn preview_outcome(&self, query: &str) -> PreviewOutcome {
@@ -2870,5 +2866,188 @@ fn build_plan_view() -> PaletteState {
 fn build_plan_view_error() -> PaletteState {
     let mut state = build_plan_view_loading();
     state.set_plan_error_for_test("cannot read accounts cache: permission denied".to_owned());
+    state
+}
+
+struct FixtureSilentNotices;
+
+impl Interaction for FixtureSilentNotices {
+    fn cross_repo(&mut self, _: &ResolvedWorkspace) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+
+    fn unmanaged_checkout(&mut self, _: &str, _: &Path) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+
+    fn notice(&mut self, _: LauncherNotice<'_>) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+fn replay_channel_ask(
+    send: impl FnOnce(&mut ChannelInteraction<FixtureSilentNotices>) -> bool + Send + 'static,
+) -> LaunchAsk {
+    let (mut host, channel) = rimz::launcher::answer_channel::pair()
+        .expect("answer_channel::pair for fixture ask replay");
+    let worker = std::thread::spawn(move || {
+        let mut interaction = ChannelInteraction::new(channel, FixtureSilentNotices);
+        send(&mut interaction)
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let received = loop {
+        match host.try_recv() {
+            RecvStatus::Message(ChildMessage::Ask(ask)) => break ask,
+            RecvStatus::Pending if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            other => panic!("unexpected fixture ask channel status: {other:?}"),
+        }
+    };
+    drop(host);
+    assert!(
+        !worker.join().expect("fixture ask sender thread"),
+        "dropping host must decline the fixture ask"
+    );
+    received
+}
+
+fn replay_channel_refusal(refusal: LaunchRefusal) -> LaunchRefusal {
+    let (mut host, mut channel) = rimz::launcher::answer_channel::pair()
+        .expect("answer_channel::pair for fixture refusal replay");
+    channel
+        .send_refusal(&refusal)
+        .expect("send fixture refusal");
+    drop(channel);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match host.try_recv() {
+            RecvStatus::Message(ChildMessage::Refused(received)) => return received,
+            RecvStatus::Pending if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            other => panic!("unexpected fixture refusal channel status: {other:?}"),
+        }
+    }
+}
+
+fn begin_fixture_launch(state: &mut PaletteState) -> Vec<String> {
+    let RevalidationDecision::Launch(pending) = state.request_launch(Instant::now()) else {
+        panic!("fixture state must be ready to launch");
+    };
+    state.begin_launch(pending.summary);
+    pending.args
+}
+
+fn build_ask_unmanaged() -> PaletteState {
+    let mut state = build_new_where_not_managed();
+    let args = begin_fixture_launch(&mut state);
+    let ask = replay_channel_ask(|interaction| {
+        interaction
+            .unmanaged_checkout(
+                "old-spike",
+                Path::new("/workspace/rimz-worktrees/old-spike"),
+            )
+            .expect("unmanaged checkout ask")
+    });
+    state.open_launch_ask(ask, &args);
+    state
+}
+
+fn build_ask_cross_repo() -> PaletteState {
+    let mut state = ready_new_with(FoldedHistory::default());
+    type_chars(&mut state, "brain -w docs-pass");
+    let env = FixturePreviewEnv::new(
+        "auto",
+        &[("claude", "hooloovoo")],
+        &[],
+        &[("claude", "hooloovoo")],
+        None,
+    );
+    env.write_accounts_cache(&[("claude@hooloovoo", RecordedLogin::LoggedIn, None)]);
+    run_fixture_preview(&mut state, &env);
+    let args = begin_fixture_launch(&mut state);
+    let ask = replay_channel_ask(|interaction| {
+        let project_root = PathBuf::from("/workspace/rimz");
+        let git_root = PathBuf::from("/workspace/rimz-docs");
+        let workspace = ResolvedWorkspace {
+            workspace_id: WorkspaceId::from_project_root(&project_root),
+            session_name: SESSION.to_owned(),
+            project_root,
+            worktree_root: git_root.clone(),
+            cwd_project_root: Some(git_root),
+            root_class: RootClass::Repo,
+            worktree_branch: Some("main".to_owned()),
+            mux_hint: None,
+        };
+        interaction.cross_repo(&workspace).expect("cross-repo ask")
+    });
+    state.open_launch_ask(ask, &args);
+    state
+}
+
+fn build_refused_work_in_progress_with_resume(resume: Option<Vec<String>>) -> PaletteState {
+    let mut state = ready_new_with(FoldedHistory::default());
+    type_chars(&mut state, "brain -w stage-file");
+    let env = FixturePreviewEnv::new(
+        "auto",
+        &[("claude", "hooloovoo")],
+        &[],
+        &[("claude", "hooloovoo")],
+        None,
+    );
+    env.write_accounts_cache(&[("claude@hooloovoo", RecordedLogin::LoggedIn, None)]);
+    env.create_managed_worktree("stage-file");
+    run_fixture_preview(&mut state, &env);
+    begin_fixture_launch(&mut state);
+    let refusal = replay_channel_refusal(LaunchRefusal::WorkInProgress {
+        name: "stage-file".to_owned(),
+        facts: vec![
+            "worktree `stage-file`: created 7d ago".to_owned(),
+            "last agent activity: 7d ago".to_owned(),
+            "2 uncommitted file(s); not landed (3 commits ahead of main)".to_owned(),
+        ],
+        existing: vec![
+            "rimz".to_owned(),
+            "agents".to_owned(),
+            "launch".to_owned(),
+            "brainstormer".to_owned(),
+            "-w".to_owned(),
+            "stage-file".to_owned(),
+            "--existing".to_owned(),
+        ],
+        resume,
+    });
+    state.finish_launch(LaunchChildOutcome::from_exit_with_refusal(
+        Some(1),
+        String::new(),
+        Some(refusal),
+    ));
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    state
+}
+
+fn build_refused_work_in_progress() -> PaletteState {
+    build_refused_work_in_progress_with_resume(None)
+}
+
+fn build_refused_work_in_progress_resume() -> PaletteState {
+    build_refused_work_in_progress_with_resume(Some(vec![
+        "rimz".to_owned(),
+        "agents".to_owned(),
+        "brainstormer".to_owned(),
+        "-w".to_owned(),
+        "stage-file".to_owned(),
+        "--continue".to_owned(),
+    ]))
+}
+
+fn build_answered_no() -> PaletteState {
+    let mut state = build_ask_unmanaged();
+    assert_eq!(
+        state.handle_key(KeyCode::Char('n'), KeyModifiers::NONE, 10),
+        KeyOutcome::AnswerLaunch(false)
+    );
+    state.finish_launch(LaunchChildOutcome::Declined);
     state
 }

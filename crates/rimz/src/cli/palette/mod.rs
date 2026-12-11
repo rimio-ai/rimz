@@ -32,6 +32,9 @@ use rimz::agents::ModelCatalog;
 use rimz::agents::login::RoomLoginSet;
 use rimz::config::{MachineConfig, ThemeConfig, ThemeMode};
 use rimz::ids::{MuxClientId, MuxName, PaneId};
+use rimz::launcher::answer_channel::{
+    AnswerHost, ChildMessage, LAUNCH_ANSWERS_ENV, LaunchAsk, LaunchRefusal, RecvStatus,
+};
 use rimz::mux::{ClientFocusOptions, ClientView, PopupRequest};
 use rimz::sidebar::consumer::{PublishedSnapshotReader, published_frame_exists};
 use rimz::store::snapshot::SidebarSnapshot;
@@ -410,12 +413,14 @@ fn spawn_launch_in_frame(
     state: &mut PaletteState,
     summary: LaunchingSummary,
     args: Vec<String>,
+    record_last_launch: bool,
 ) -> Option<RunningLaunch> {
     state.begin_launch(summary);
     match std::env::current_exe()
         .map_err(|err| err.to_string())
-        .and_then(|program| RunningLaunch::spawn(&program, &ctx.workspace, args))
-    {
+        .and_then(|program| {
+            RunningLaunch::spawn(&program, &ctx.workspace, args, record_last_launch)
+        }) {
         Ok(running) => Some(running),
         Err(error) => {
             state.finish_launch(LaunchChildOutcome::SpawnError(error));
@@ -465,12 +470,26 @@ impl LoopDriver {
         let Some(running) = running_launch.as_mut() else {
             return;
         };
-        if let Some(outcome) = running.poll() {
-            let launched_args = running.args.clone();
-            *running_launch = None;
-            record_last_launch_if_succeeded(last_launch, &launched_args, &outcome);
-            self.apply_launch_outcome(state, outcome);
-        } else {
+        if let Some(event) = running.poll() {
+            match event {
+                LaunchPollEvent::Ask(ask) => {
+                    state.open_launch_ask(ask, &running.args);
+                    self.dirty = true;
+                }
+                LaunchPollEvent::Exited(outcome) => {
+                    let launched_args = running.args.clone();
+                    let should_record = running.record_last_launch && !running.declining;
+                    let was_declining = running.declining;
+                    *running_launch = None;
+                    if should_record {
+                        record_last_launch_if_succeeded(last_launch, &launched_args, &outcome);
+                    }
+                    if !(was_declining && matches!(outcome, LaunchChildOutcome::Declined)) {
+                        self.apply_launch_outcome(state, outcome);
+                    }
+                }
+            }
+        } else if !running.declining && state.launch_ask().is_none() {
             let elapsed = running.started.elapsed();
             let tick_nanos = crate::cli::spinner::SPINNER_TICK.as_nanos().max(1);
             let frame = (elapsed.as_nanos() / tick_nanos) as usize;
@@ -571,7 +590,7 @@ fn run_terminal(
             Some(replay) => {
                 state.set_repeat_query(replay.query, replay.args.clone());
                 running_launch =
-                    spawn_launch_in_frame(ctx, &mut state, replay.summary, replay.args);
+                    spawn_launch_in_frame(ctx, &mut state, replay.summary, replay.args, true);
             }
             None => state.set_repeat_none_notice(),
         }
@@ -614,7 +633,7 @@ fn run_terminal(
             RevalidationTick::TimedOut(launch) => {
                 preview_worker.cancel_pending();
                 running_launch =
-                    spawn_launch_in_frame(ctx, &mut state, launch.summary, launch.args);
+                    spawn_launch_in_frame(ctx, &mut state, launch.summary, launch.args, true);
                 driver.mark_dirty(true);
             }
         }
@@ -623,7 +642,8 @@ fn run_terminal(
         driver.mark_dirty(preview_changed);
         if let Some(launch) = checked_launch {
             preview_worker.cancel_pending();
-            running_launch = spawn_launch_in_frame(ctx, &mut state, launch.summary, launch.args);
+            running_launch =
+                spawn_launch_in_frame(ctx, &mut state, launch.summary, launch.args, true);
             driver.mark_dirty(true);
         }
         if !driver.defer_first_refresh && now >= driver.next_refresh {
@@ -692,6 +712,20 @@ fn run_terminal(
         match outcome {
             KeyOutcome::Continue => {}
             KeyOutcome::Close => return Ok(()),
+            KeyOutcome::AnswerLaunch(answer) => {
+                if let Some(running) = running_launch.as_mut() {
+                    if !answer {
+                        running.mark_declining();
+                    }
+                    let _ = running.send_answer(answer);
+                }
+            }
+            KeyOutcome::ResumeLaunch(pending) => {
+                preview_worker.cancel_pending();
+                running_launch =
+                    spawn_launch_in_frame(ctx, &mut state, pending.summary, pending.args, false);
+                driver.mark_dirty(true);
+            }
             KeyOutcome::OpenPlan => {
                 let open_now = Instant::now();
                 if let Some(target) = state.open_plan_view(open_now) {
@@ -718,53 +752,34 @@ fn run_terminal(
                 };
                 match action.effect {
                     Effect::Launch => {
-                        if state.launch_needs_answer().is_some() {
-                            state.close_takeover();
-                            drop(guard.take());
-                            let outcome = run_launch_in_terminal(ctx, &action.args);
-                            record_last_launch_if_succeeded(&last_launch, &action.args, &outcome);
-                            driver.apply_launch_outcome(&mut state, outcome);
-                            if state.closed {
-                                return Ok(());
+                        let check_now = Instant::now();
+                        match state.request_launch(check_now) {
+                            RevalidationDecision::Launch(launch) => {
+                                preview_worker.cancel_pending();
+                                running_launch = spawn_launch_in_frame(
+                                    ctx,
+                                    &mut state,
+                                    launch.summary,
+                                    launch.args,
+                                    true,
+                                );
+                                driver.mark_dirty(true);
                             }
-                            guard = Some(TerminalModeGuard::enable(
-                                MouseCapture::Off,
-                                Screen::Alternate,
-                            )?);
-                            execute!(
-                                io::stdout(),
-                                terminal::Clear(ClearType::All),
-                                cursor::MoveTo(0, 0)
-                            )?;
-                            terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-                        } else {
-                            let check_now = Instant::now();
-                            match state.request_launch(check_now) {
-                                RevalidationDecision::Launch(launch) => {
-                                    preview_worker.cancel_pending();
+                            RevalidationDecision::Check(req) => {
+                                if !preview_worker.request_immediate(req)
+                                    && let Some(launch) = state.fail_revalidation_to_launch()
+                                {
                                     running_launch = spawn_launch_in_frame(
                                         ctx,
                                         &mut state,
                                         launch.summary,
                                         launch.args,
+                                        true,
                                     );
-                                    driver.mark_dirty(true);
                                 }
-                                RevalidationDecision::Check(req) => {
-                                    if !preview_worker.request_immediate(req)
-                                        && let Some(launch) = state.fail_revalidation_to_launch()
-                                    {
-                                        running_launch = spawn_launch_in_frame(
-                                            ctx,
-                                            &mut state,
-                                            launch.summary,
-                                            launch.args,
-                                        );
-                                    }
-                                    driver.mark_dirty(true);
-                                }
-                                RevalidationDecision::Blocked => {}
+                                driver.mark_dirty(true);
                             }
+                            RevalidationDecision::Blocked => {}
                         }
                     }
                     Effect::Show => {
@@ -934,6 +949,7 @@ pub(super) fn child_command(
     command
         .args(args)
         .current_dir(&workspace.project_root)
+        .env_remove(LAUNCH_ANSWERS_ENV)
         .envs(rimz::workspace::pin_env(
             &workspace.workspace_id,
             &workspace.project_root,
@@ -989,11 +1005,20 @@ fn prepare_repeat(
     })
 }
 
+enum LaunchPollEvent {
+    Ask(LaunchAsk),
+    Exited(LaunchChildOutcome),
+}
+
 struct RunningLaunch {
     args: Vec<String>,
+    record_last_launch: bool,
+    declining: bool,
     started: Instant,
     child: std::process::Child,
     stderr: std::fs::File,
+    answer_host: Option<AnswerHost>,
+    pending_refusal: Option<LaunchRefusal>,
 }
 
 pub(super) fn create_capture_file(tag: &str) -> io::Result<std::fs::File> {
@@ -1041,14 +1066,29 @@ impl RunningLaunch {
         program: &Path,
         workspace: &ResolvedWorkspace,
         args: Vec<String>,
+        record_last_launch: bool,
     ) -> std::result::Result<Self, String> {
         let command = launch_command(program, workspace, &args);
-        Self::spawn_command(command, args)
+        Self::spawn_command_with_record(command, args, record_last_launch)
     }
 
-    fn spawn_command(mut command: Command, args: Vec<String>) -> std::result::Result<Self, String> {
+    #[cfg(test)]
+    fn spawn_command(command: Command, args: Vec<String>) -> std::result::Result<Self, String> {
+        Self::spawn_command_with_record(command, args, true)
+    }
+
+    fn spawn_command_with_record(
+        mut command: Command,
+        args: Vec<String>,
+        record_last_launch: bool,
+    ) -> std::result::Result<Self, String> {
         let stderr = create_stderr_capture_file().map_err(|err| err.to_string())?;
         let stderr_stdio = stderr.try_clone().map_err(|err| err.to_string())?;
+        let pending_host = match AnswerHost::attach(&mut command) {
+            Ok(host) => Some(host),
+            Err(err) if err.kind() == io::ErrorKind::Unsupported => None,
+            Err(err) => return Err(err.to_string()),
+        };
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -1059,79 +1099,73 @@ impl RunningLaunch {
             command.process_group(0);
         }
         let child = command.spawn().map_err(|err| err.to_string())?;
+        let answer_host =
+            pending_host.map(rimz::launcher::answer_channel::PendingAnswerHost::after_spawn);
         Ok(Self {
             args,
+            record_last_launch,
+            declining: false,
             started: Instant::now(),
             child,
             stderr,
+            answer_host,
+            pending_refusal: None,
         })
     }
 
-    fn poll(&mut self) -> Option<LaunchChildOutcome> {
+    fn send_answer(&mut self, answer: bool) -> io::Result<()> {
+        match self.answer_host.as_mut() {
+            Some(host) => host.send_answer(answer),
+            None => Ok(()),
+        }
+    }
+
+    fn mark_declining(&mut self) {
+        self.declining = true;
+    }
+
+    fn drain_channel(&mut self) -> Option<LaunchAsk> {
+        let host = self.answer_host.as_mut()?;
+        loop {
+            match host.try_recv() {
+                RecvStatus::Message(ChildMessage::Ask(ask)) => {
+                    if !self.declining {
+                        return Some(ask);
+                    }
+                }
+                RecvStatus::Message(ChildMessage::Refused(refusal)) => {
+                    self.pending_refusal = Some(refusal);
+                }
+                RecvStatus::Pending | RecvStatus::Closed => return None,
+            }
+        }
+    }
+
+    fn poll(&mut self) -> Option<LaunchPollEvent> {
+        if let Some(ask) = self.drain_channel() {
+            return Some(LaunchPollEvent::Ask(ask));
+        }
         match self.child.try_wait() {
             Ok(Some(status)) => {
+                let _ = self.drain_channel();
                 let stderr = if status.success() {
                     String::new()
                 } else {
                     read_captured_stderr(&mut self.stderr)
                 };
-                Some(LaunchChildOutcome::from_exit(status.code(), stderr))
+                Some(LaunchPollEvent::Exited(
+                    LaunchChildOutcome::from_exit_with_refusal(
+                        status.code(),
+                        stderr,
+                        self.pending_refusal.take(),
+                    ),
+                ))
             }
             Ok(None) => None,
-            Err(error) => Some(LaunchChildOutcome::SpawnError(error.to_string())),
+            Err(error) => Some(LaunchPollEvent::Exited(LaunchChildOutcome::SpawnError(
+                error.to_string(),
+            ))),
         }
-    }
-}
-
-fn run_launch_in_terminal(ctx: &Ctx, args: &[String]) -> LaunchChildOutcome {
-    match std::env::current_exe() {
-        Ok(program) => {
-            let command = launch_command(&program, &ctx.workspace, args);
-            run_launch_in_terminal_command(command, io::stderr())
-        }
-        Err(error) => LaunchChildOutcome::SpawnError(error.to_string()),
-    }
-}
-
-fn run_launch_in_terminal_command(
-    mut command: Command,
-    mut mirror: impl Write,
-) -> LaunchChildOutcome {
-    use std::io::Read;
-
-    command.stderr(Stdio::piped());
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => return LaunchChildOutcome::SpawnError(error.to_string()),
-    };
-    let mut captured = Vec::new();
-    if let Some(mut child_stderr) = child.stderr.take() {
-        let mut buf = [0u8; 512];
-        loop {
-            match child_stderr.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    let chunk = &buf[..n];
-                    let _ = mirror.write_all(chunk);
-                    let _ = mirror.flush();
-                    captured.extend_from_slice(chunk);
-                }
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
-            }
-        }
-    }
-    match child.wait() {
-        Ok(status) if status.success() => LaunchChildOutcome::Success,
-        Ok(status) => {
-            let raw = String::from_utf8_lossy(&captured);
-            let stderr = anstream::adapter::strip_str(&raw).to_string();
-            LaunchChildOutcome::Failed {
-                exit_code: status.code(),
-                stderr,
-            }
-        }
-        Err(error) => LaunchChildOutcome::SpawnError(error.to_string()),
     }
 }
 
