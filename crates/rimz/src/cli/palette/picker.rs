@@ -14,7 +14,7 @@ use super::launch::{
     root_checkout_name, same_path, switched_provider,
 };
 use super::model::{Candidate, InputMode, Notice, NoticeTone, SelectedNewRow};
-use super::new_draft::{DraftSummary, OwnedPlace, nearest_catalog_model};
+use super::new_draft::{DefaultPlace, DraftSummary, OwnedPlace, nearest_catalog_model};
 use super::score::{
     ModelField, OptionField, WhereField, fuzzy_match, score_model, score_option, score_where,
 };
@@ -705,11 +705,13 @@ fn agent_count_for_tree(cards: &[Candidate], tree: &super::launch::Tree) -> usiz
 
 fn is_checked_where(ctx: &PickerContext<'_>, choice: &PickerChoice) -> bool {
     match &ctx.summary.place {
-        None if ctx.summary.opener_place_omitted => false,
-        None => match (&ctx.opener_place.place, choice) {
-            (Place::Root, PickerChoice::WhereRoot) => true,
-            (Place::Tree(a), PickerChoice::WhereTree(b)) => a == b,
-            (Place::Cwd(a), PickerChoice::WhereCwd(b)) => same_path(a, b),
+        None => match (ctx.summary.default_place, &ctx.opener_place.place, choice) {
+            (DefaultPlace::Channel, _, _) => false,
+            (DefaultPlace::Root, _, PickerChoice::WhereRoot) => true,
+            (DefaultPlace::Root, _, _) => false,
+            (DefaultPlace::Opener, Place::Root, PickerChoice::WhereRoot) => true,
+            (DefaultPlace::Opener, Place::Tree(a), PickerChoice::WhereTree(b)) => a == b,
+            (DefaultPlace::Opener, Place::Cwd(a), PickerChoice::WhereCwd(b)) => same_path(a, b),
             _ => false,
         },
         Some(OwnedPlace::Worktree { name, from_trunk }) => {

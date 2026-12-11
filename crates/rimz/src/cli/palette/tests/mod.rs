@@ -5674,6 +5674,407 @@ fn repeat_launch_selects_matching_row_when_data_lands() {
 }
 
 #[test]
+fn repeat_retry_keeps_channel_record_verbatim_from_unmanaged_opener() {
+    use rimz::config::{CombinationFields, CombinationKey};
+
+    let brain_neon = CombinationKey::new(CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("neon".to_owned()),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    let brain_plain = CombinationKey::for_profile("brainstormer").unwrap();
+    let history = FoldedHistory {
+        pins: Vec::new(),
+        recents: vec![
+            RecentRow {
+                key: brain_neon.clone(),
+                member_keys: vec![brain_neon],
+                pinned: false,
+                stats: None,
+            },
+            RecentRow {
+                key: brain_plain.clone(),
+                member_keys: vec![brain_plain.clone()],
+                pinned: false,
+                stats: None,
+            },
+        ],
+        load_notice: None,
+        config_path: "~/.rimz/config.toml".to_owned(),
+    };
+    let setup = picker_test_state(None, history)
+        .launch_setup()
+        .cloned()
+        .expect("ready setup");
+
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%9"));
+    let mut state = PaletteState::new(Mode::New, opener, "room");
+    state.refresh(
+        vec![Candidate {
+            id: "c9".to_owned(),
+            pane: Some(PaneId::from_parts(rimz::MuxName::Tmux, "%9")),
+            target: "@other#ext".to_owned(),
+            agent: true,
+            compact: true,
+            label: "@other".to_owned(),
+            name: String::new(),
+            kind: "claude".to_owned(),
+            status: "running".to_owned(),
+            description: String::new(),
+            worktree: "ext".to_owned(),
+            branch: "main".to_owned(),
+            pr: None,
+            group_key: "/tmp/other".to_owned(),
+            checkout: Some(PathBuf::from("/tmp/other")),
+        }],
+        true,
+    );
+
+    let recorded: Vec<String> = ["agents", "launch", "brainstormer", "--channel", "review"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let replay = prepare_repeat(
+        &recorded,
+        Path::new("/workspace/main"),
+        state.current_checkout().as_deref(),
+    )
+    .expect("valid channel repeat");
+    assert_eq!(replay.args, recorded);
+    assert_eq!(replay.query, "+brainstormer --channel review");
+
+    state.set_repeat_query(replay.query.clone(), replay.args.clone());
+    state.begin_launch(replay.summary.clone());
+    state.set_launch_state(LaunchDataState::Loading { slow: false });
+    state.set_launch_state(LaunchDataState::Ready(Box::new(setup)));
+    state.finish_launch(LaunchChildOutcome::from_exit(
+        Some(1),
+        "error: launch failed".to_owned(),
+    ));
+
+    assert_eq!(
+        state.selected_action().map(|a| a.args),
+        Some(replay.args),
+        "channel repeat retry from unmanaged checkout must run exact replayed argv"
+    );
+    assert_eq!(
+        state.footer_command(),
+        (
+            "$ rimz agents launch brainstormer --channel review".to_owned(),
+            true
+        )
+    );
+    let entries = state.entries();
+    assert_eq!(
+        state
+            .selected_new_row(&entries)
+            .and_then(|row| row.row_key().cloned()),
+        Some(brain_plain),
+        "channel repeat must select matching plain row, not top neon recent"
+    );
+    let draft = state.resolve_new_draft(&entries).expect("ready draft");
+    let where_row = draft
+        .form
+        .rows
+        .iter()
+        .find(|row| row.field == Some(FormField::Where))
+        .expect("where row");
+    let where_text: String = where_row.segments.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(where_text, "#review  channel");
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate
+    );
+}
+
+#[test]
+fn repeat_retry_keeps_root_record_when_opener_card_lands_after_prepare_repeat() {
+    use rimz::config::{CombinationFields, CombinationKey};
+
+    let make_setup = || {
+        let brain_neon = CombinationKey::new(CombinationFields {
+            profile: "brainstormer".to_owned(),
+            model: Some("neon".to_owned()),
+            ..CombinationFields::default()
+        })
+        .unwrap();
+        let brain_plain = CombinationKey::for_profile("brainstormer").unwrap();
+        let history = FoldedHistory {
+            pins: Vec::new(),
+            recents: vec![
+                RecentRow {
+                    key: brain_neon.clone(),
+                    member_keys: vec![brain_neon],
+                    pinned: false,
+                    stats: None,
+                },
+                RecentRow {
+                    key: brain_plain.clone(),
+                    member_keys: vec![brain_plain],
+                    pinned: false,
+                    stats: None,
+                },
+            ],
+            load_notice: None,
+            config_path: "~/.rimz/config.toml".to_owned(),
+        };
+        picker_test_state(None, history)
+            .launch_setup()
+            .cloned()
+            .expect("ready setup")
+    };
+
+    let opener_card = Candidate {
+        id: "c3".to_owned(),
+        pane: Some(PaneId::from_parts(rimz::MuxName::Tmux, "%3")),
+        target: "@a-one#engine-dedup".to_owned(),
+        agent: true,
+        compact: true,
+        label: "@a-one".to_owned(),
+        name: String::new(),
+        kind: "claude".to_owned(),
+        status: "running".to_owned(),
+        description: String::new(),
+        worktree: "engine-dedup".to_owned(),
+        branch: "engine-dedup".to_owned(),
+        pr: None,
+        group_key: "channel:engine-dedup".to_owned(),
+        checkout: Some(PathBuf::from("/workspace/worktrees/engine-dedup")),
+    };
+
+    let recorded_plain: Vec<String> = ["agents", "launch", "brainstormer"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let replay_plain = prepare_repeat(&recorded_plain, Path::new("/workspace/main"), None)
+        .expect("valid root repeat");
+    let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%3"));
+    let mut state = PaletteState::new(Mode::New, opener.clone(), "room");
+    assert_eq!(state.current_checkout(), None);
+    state.set_repeat_query(replay_plain.query.clone(), replay_plain.args.clone());
+    state.begin_launch(replay_plain.summary.clone());
+    state.set_launch_state(LaunchDataState::Loading { slow: false });
+    state.set_launch_state(LaunchDataState::Ready(Box::new(make_setup())));
+    state.refresh(vec![opener_card.clone()], true);
+    state.finish_launch(LaunchChildOutcome::from_exit(
+        Some(1),
+        "error: launch failed".to_owned(),
+    ));
+
+    assert_eq!(
+        state.selected_action().map(|a| a.args),
+        Some(replay_plain.args),
+        "late opener card must not inject -w engine-dedup into repeat retry"
+    );
+    assert_eq!(
+        state.footer_command(),
+        ("$ rimz agents launch brainstormer".to_owned(), true)
+    );
+    let entries = state.entries();
+    let draft = state.resolve_new_draft(&entries).expect("ready draft");
+    let where_row = draft
+        .form
+        .rows
+        .iter()
+        .find(|row| row.field == Some(FormField::Where))
+        .expect("where row");
+    let where_text: String = where_row.segments.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(where_text, "main  root checkout");
+    assert_eq!(where_row.mark.as_deref(), Some("← engine-dedup"));
+    assert_eq!(draft.launch_summary.place, "main");
+
+    let recorded_yolo: Vec<String> = ["agents", "launch", "brainstormer", "--yolo"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let replay_yolo = prepare_repeat(&recorded_yolo, Path::new("/workspace/main"), None)
+        .expect("valid yolo repeat");
+    let mut before_loader = PaletteState::new(Mode::New, opener, "room");
+    before_loader.set_repeat_query(replay_yolo.query.clone(), replay_yolo.args.clone());
+    before_loader.begin_launch(replay_yolo.summary.clone());
+    before_loader.refresh(vec![opener_card], true);
+    before_loader.set_launch_state(LaunchDataState::Loading { slow: false });
+    before_loader.set_launch_state(LaunchDataState::Ready(Box::new(make_setup())));
+    before_loader.finish_launch(LaunchChildOutcome::from_exit(
+        Some(1),
+        "error: launch failed".to_owned(),
+    ));
+
+    assert_eq!(
+        before_loader.selected_action().map(|a| a.args),
+        Some(replay_yolo.args),
+        "late opener card arriving before loader must not inject -w engine-dedup into retry"
+    );
+    assert_eq!(
+        before_loader.footer_command(),
+        ("$ rimz agents launch brainstormer --yolo".to_owned(), true)
+    );
+    let entries_b = before_loader.entries();
+    let draft_b = before_loader
+        .resolve_new_draft(&entries_b)
+        .expect("ready draft");
+    let where_b = draft_b
+        .form
+        .rows
+        .iter()
+        .find(|row| row.field == Some(FormField::Where))
+        .expect("where row");
+    let where_b_text: String = where_b.segments.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(where_b_text, "main  root checkout");
+    assert_eq!(where_b.mark.as_deref(), Some("← engine-dedup"));
+}
+
+#[test]
+fn repeat_pin_drops_on_query_edit_and_row_move_returning_to_normal_resolution() {
+    use rimz::config::{CombinationFields, CombinationKey};
+
+    let make_setup = || {
+        let brain_neon = CombinationKey::new(CombinationFields {
+            profile: "brainstormer".to_owned(),
+            model: Some("neon".to_owned()),
+            ..CombinationFields::default()
+        })
+        .unwrap();
+        let brain_plain = CombinationKey::for_profile("brainstormer").unwrap();
+        let history = FoldedHistory {
+            pins: Vec::new(),
+            recents: vec![
+                RecentRow {
+                    key: brain_neon.clone(),
+                    member_keys: vec![brain_neon],
+                    pinned: false,
+                    stats: None,
+                },
+                RecentRow {
+                    key: brain_plain.clone(),
+                    member_keys: vec![brain_plain],
+                    pinned: false,
+                    stats: None,
+                },
+            ],
+            load_notice: None,
+            config_path: "~/.rimz/config.toml".to_owned(),
+        };
+        picker_test_state(None, history)
+            .launch_setup()
+            .cloned()
+            .expect("ready setup")
+    };
+
+    let make_late_tree_repeat = || {
+        let recorded: Vec<String> = ["agents", "launch", "brainstormer"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let replay = prepare_repeat(&recorded, Path::new("/workspace/main"), None)
+            .expect("valid root repeat");
+        let opener = Some(PaneId::from_parts(rimz::MuxName::Tmux, "%3"));
+        let mut state = PaletteState::new(Mode::New, opener, "room");
+        state.set_repeat_query(replay.query, replay.args);
+        state.begin_launch(replay.summary);
+        state.set_launch_state(LaunchDataState::Ready(Box::new(make_setup())));
+        state.refresh(
+            vec![Candidate {
+                id: "c3".to_owned(),
+                pane: Some(PaneId::from_parts(rimz::MuxName::Tmux, "%3")),
+                target: "@a-one#engine-dedup".to_owned(),
+                agent: true,
+                compact: true,
+                label: "@a-one".to_owned(),
+                name: String::new(),
+                kind: "claude".to_owned(),
+                status: "running".to_owned(),
+                description: String::new(),
+                worktree: "engine-dedup".to_owned(),
+                branch: "engine-dedup".to_owned(),
+                pr: None,
+                group_key: "channel:engine-dedup".to_owned(),
+                checkout: Some(PathBuf::from("/workspace/worktrees/engine-dedup")),
+            }],
+            true,
+        );
+        state.finish_launch(LaunchChildOutcome::from_exit(
+            Some(1),
+            "error: launch failed".to_owned(),
+        ));
+        state
+    };
+
+    let mut edited = make_late_tree_repeat();
+    edited.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    edited.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    edited.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        edited.selected_action().map(|a| a.args),
+        Some(vec![
+            "agents".to_owned(),
+            "launch".to_owned(),
+            "brainstormer".to_owned(),
+        ]),
+        "cancelling picker without editing must keep repeat pin"
+    );
+    edited.handle_key(KeyCode::Char('/'), KeyModifiers::NONE, 10);
+    press_text(&mut edited, " --bg");
+    assert_eq!(
+        edited.selected_action().map(|a| a.args),
+        Some(vec![
+            "agents".to_owned(),
+            "launch".to_owned(),
+            "brainstormer".to_owned(),
+            "-w".to_owned(),
+            "engine-dedup".to_owned(),
+            "--bg".to_owned(),
+        ]),
+        "editing the query must return draft resolution to opener checkout"
+    );
+    let edited_entries = edited.entries();
+    let edited_draft = edited
+        .resolve_new_draft(&edited_entries)
+        .expect("ready draft");
+    let edited_where = edited_draft
+        .form
+        .rows
+        .iter()
+        .find(|row| row.field == Some(FormField::Where))
+        .expect("where row");
+    let edited_where_text: String = edited_where
+        .segments
+        .iter()
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(edited_where_text, "engine-dedup  current checkout");
+
+    let mut moved = make_late_tree_repeat();
+    moved.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    assert_eq!(
+        moved.selected_action().map(|a| a.args),
+        Some(vec![
+            "agents".to_owned(),
+            "launch".to_owned(),
+            "brainstormer".to_owned(),
+            "--model".to_owned(),
+            "neon".to_owned(),
+            "-w".to_owned(),
+            "engine-dedup".to_owned(),
+        ]),
+        "moving selection must return draft resolution to opener checkout"
+    );
+    moved.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(
+        moved.selected_action().map(|a| a.args),
+        Some(vec![
+            "agents".to_owned(),
+            "launch".to_owned(),
+            "brainstormer".to_owned(),
+            "-w".to_owned(),
+            "engine-dedup".to_owned(),
+        ]),
+        "moving back after dropping repeat pin must stay on normal opener resolution"
+    );
+}
+
+#[test]
 fn clearing_new_worktree_seed_during_loading_is_not_undone_when_data_lands() {
     let mut state = PaletteState::new(Mode::New, None, "room");
     state.seed_new_worktree();

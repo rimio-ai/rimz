@@ -802,7 +802,7 @@ pub(super) struct PaletteState {
     room_state: RoomState,
     launch: LaunchDataState,
     launch_exec: LaunchExecState,
-    pending_repeat_args: Option<Vec<String>>,
+    repeat_args: Option<Vec<String>>,
     draft_parser: Option<DraftParser>,
     preview_results: HashMap<String, PreviewOutcome>,
 }
@@ -828,7 +828,7 @@ impl PaletteState {
             room_state: RoomState::Unpublished,
             launch: LaunchDataState::default(),
             launch_exec: LaunchExecState::Idle,
-            pending_repeat_args: None,
+            repeat_args: None,
             draft_parser: None,
             preview_results: HashMap::new(),
         }
@@ -1019,9 +1019,9 @@ impl PaletteState {
         }
         if self.mode() == Mode::New {
             self.selected = if matches!(self.launch, LaunchDataState::Ready(_))
-                && let Some(replayed_args) = self.pending_repeat_args.take()
+                && let Some(replayed_args) = self.repeat_args.as_deref()
             {
-                self.select_repeat_row(&replayed_args)
+                self.select_repeat_row(replayed_args)
             } else {
                 0
             };
@@ -1033,6 +1033,31 @@ impl PaletteState {
         if self.is_direct_esc_close() {
             self.input_mode = InputMode::Typing;
         }
+    }
+
+    fn omit_opener_place(&self) -> bool {
+        self.repeat_args.is_some()
+    }
+
+    fn resolve_draft_for_row(
+        &self,
+        setup: &LaunchSetup,
+        selected: &SelectedNewRow<'_>,
+        opener_place: &PlaceOption,
+        rest: &str,
+        active_field: Option<FormField>,
+        omit_opener_place: bool,
+    ) -> NewDraftView {
+        resolve_new_draft(&ResolveInput {
+            setup,
+            selected,
+            opener_place,
+            omit_opener_place,
+            rest,
+            preview_cache: &self.preview_results,
+            parser: self.draft_parser.as_ref(),
+            active_field,
+        })
     }
 
     fn select_repeat_row(&self, replayed_args: &[String]) -> usize {
@@ -1049,15 +1074,14 @@ impl PaletteState {
             let Some(selected) = self.new_row_for_entry(setup, entry) else {
                 continue;
             };
-            let draft = resolve_new_draft(&ResolveInput {
+            let draft = self.resolve_draft_for_row(
                 setup,
-                selected: &selected,
-                opener_place: &opener_place,
+                &selected,
+                &opener_place,
                 rest,
-                preview_cache: &self.preview_results,
-                parser: self.draft_parser.as_ref(),
-                active_field: None,
-            });
+                None,
+                self.omit_opener_place(),
+            );
             if draft.action.as_ref().map(|a| a.args.as_slice()) == Some(replayed_args) {
                 return idx;
             }
@@ -1136,15 +1160,14 @@ impl PaletteState {
         let opener_place = self.opener_place_option()?;
         let raw = self.query.strip_prefix('+').unwrap_or("");
         let (_, rest) = split_new_query(raw);
-        Some(resolve_new_draft(&ResolveInput {
+        Some(self.resolve_draft_for_row(
             setup,
-            selected: &selected,
-            opener_place: &opener_place,
+            &selected,
+            &opener_place,
             rest,
-            preview_cache: &self.preview_results,
-            parser: self.draft_parser.as_ref(),
-            active_field: None,
-        }))
+            None,
+            self.omit_opener_place(),
+        ))
     }
 
     fn with_picker_context<R>(
@@ -1191,15 +1214,14 @@ impl PaletteState {
                 raw.to_owned()
             };
             let (_, preview_rest) = split_new_query(&preview_raw);
-            let mut preview = resolve_new_draft(&ResolveInput {
-                setup: ctx.setup,
-                selected: ctx.selected_row,
-                opener_place: ctx.opener_place,
-                rest: preview_rest,
-                preview_cache: &self.preview_results,
-                parser: self.draft_parser.as_ref(),
-                active_field: Some(active.kind),
-            });
+            let mut preview = self.resolve_draft_for_row(
+                ctx.setup,
+                ctx.selected_row,
+                ctx.opener_place,
+                preview_rest,
+                Some(active.kind),
+                self.omit_opener_place() && !active.touched,
+            );
             if !active.kind.is_text() && picker.selectable_count() == 0 {
                 preview.footer.enabled = false;
             }
@@ -1795,7 +1817,8 @@ impl PaletteState {
         let Some(row_ref) = entry.new_row else {
             return;
         };
-        let prev_result_row = self.has_launch_result().then(|| Some(entry.id.clone()));
+        let prev_row_id = entry.id.clone();
+        let prev_result_row = self.has_launch_result().then(|| Some(prev_row_id.clone()));
         let Some(draft) = self.resolve_new_draft(&entries) else {
             return;
         };
@@ -1857,6 +1880,9 @@ impl PaletteState {
                 .position(|item| item.id == kept_id)
                 .unwrap_or_else(|| self.selected.min(updated.len().saturating_sub(1)));
             self.clear_launch_result_if_row_changed(prev_result_row);
+            if self.selected_entry_id().as_deref() != Some(prev_row_id.as_str()) {
+                self.repeat_args = None;
+            }
             self.notice = Some(Notice {
                 tone: NoticeTone::Muted,
                 text: format!("unpinned {combo}"),
@@ -1916,6 +1942,9 @@ impl PaletteState {
             .position(|item| item.id == kept_id)
             .unwrap_or_else(|| self.selected.min(updated.len().saturating_sub(1)));
         self.clear_launch_result_if_row_changed(prev_result_row);
+        if self.selected_entry_id().as_deref() != Some(prev_row_id.as_str()) {
+            self.repeat_args = None;
+        }
         self.notice = Some(Notice {
             tone: NoticeTone::Muted,
             text: format!("pinned {combo}"),
@@ -1983,6 +2012,7 @@ impl PaletteState {
         }
         let updated_len = self.entries().len();
         self.selected = self.selected.min(updated_len.saturating_sub(1));
+        self.repeat_args = None;
         if self.has_launch_result() {
             self.launch_exec = LaunchExecState::Idle;
         }
@@ -2298,7 +2328,7 @@ impl PaletteState {
         }
         self.input_scroll = 0;
         self.notice = None;
-        self.pending_repeat_args = None;
+        self.repeat_args = None;
         self.clear_launch_result_if_row_changed(prev_result_row);
     }
 
@@ -2472,13 +2502,13 @@ impl PaletteState {
         self.scroll = 0;
         self.input_scroll = 0;
         self.notice = None;
-        self.pending_repeat_args = None;
+        self.repeat_args = None;
         self.clear_launch_result_if_row_changed(prev_result_row);
     }
 
     pub(super) fn set_repeat_query(&mut self, query: String, args: Vec<String>) {
         self.set_query(query);
-        self.pending_repeat_args = Some(args);
+        self.repeat_args = Some(args);
     }
 
     pub(super) fn refresh(&mut self, cards: Vec<Candidate>, published: bool) -> bool {
@@ -2611,6 +2641,7 @@ impl PaletteState {
         if next != self.selected {
             self.selected = next;
             self.notice = None;
+            self.repeat_args = None;
             if self.has_launch_result() {
                 self.launch_exec = LaunchExecState::Idle;
             }

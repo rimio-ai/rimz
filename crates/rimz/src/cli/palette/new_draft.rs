@@ -392,6 +392,13 @@ pub(super) struct QuerySlots {
     pub(super) overrides_model: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DefaultPlace {
+    Opener,
+    Root,
+    Channel,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct DraftSummary {
     pub(super) effective_model_label: String,
@@ -406,7 +413,7 @@ pub(super) struct DraftSummary {
     pub(super) fast: Option<bool>,
     pub(super) mode: Option<PermissionMode>,
     pub(super) place: Option<OwnedPlace>,
-    pub(super) opener_place_omitted: bool,
+    pub(super) default_place: DefaultPlace,
     pub(super) placement: Option<Placement>,
     pub(super) bg: bool,
     pub(super) name: Option<String>,
@@ -515,6 +522,7 @@ pub(super) struct ResolveInput<'a> {
     pub(super) setup: &'a LaunchSetup,
     pub(super) selected: &'a SelectedNewRow<'a>,
     pub(super) opener_place: &'a PlaceOption,
+    pub(super) omit_opener_place: bool,
     pub(super) rest: &'a str,
     pub(super) preview_cache: &'a HashMap<String, PreviewOutcome>,
     pub(super) parser: Option<&'a DraftParser>,
@@ -528,7 +536,12 @@ pub(super) fn resolve_new_draft(input: &ResolveInput<'_>) -> NewDraftView {
     let rest_trimmed = input.rest.trim_end();
 
     if rest_trimmed.is_empty() {
-        let base_args = launch_args_for_row(profile, row_key, &input.opener_place.place);
+        let base_place = if input.omit_opener_place {
+            &Place::Root
+        } else {
+            &input.opener_place.place
+        };
+        let base_args = launch_args_for_row(profile, row_key, base_place);
         let base_cmd = command_line(&base_args);
         let fields = ResolvedFields::from_row(row_key);
         let action = Action {
@@ -589,6 +602,7 @@ pub(super) fn resolve_new_draft(input: &ResolveInput<'_>) -> NewDraftView {
                 &parse_input,
                 row_key,
                 &input.opener_place.place,
+                input.omit_opener_place,
                 input.parser,
             ) {
                 DraftParse::Pending(pending) => build_blocked_parse_view(
@@ -791,6 +805,7 @@ fn merge_with_row_and_opener(
     parse_input: &str,
     row_key: Option<&CombinationKey>,
     opener_place: &Place,
+    omit_opener_place: bool,
     parser: Option<&DraftParser>,
 ) -> DraftParse {
     let slots = typed.slots();
@@ -833,7 +848,8 @@ fn merge_with_row_and_opener(
             dirty = true;
         }
     }
-    if slots.place.is_none()
+    if !omit_opener_place
+        && slots.place.is_none()
         && !place_conflicts_with_extras(opener_place, slots.extras)
         && let Some(place_flag) = place_flag_text(opener_place)
     {
@@ -1302,12 +1318,21 @@ fn project_form_and_strip(
     );
 
     let baseline_where = input.opener_place.label.as_str();
-    let opener_place_omitted = fields.place.is_none()
-        && (extra_flag_value(&fields.extras, "--channel").is_some()
-            || place_conflicts_with_extras(&input.opener_place.place, &fields.extras));
+    let default_place = if fields.place.is_some() {
+        DefaultPlace::Opener
+    } else if extra_flag_value(&fields.extras, "--channel").is_some() {
+        DefaultPlace::Channel
+    } else if (input.omit_opener_place && input.opener_place.place != Place::Root)
+        || place_conflicts_with_extras(&input.opener_place.place, &fields.extras)
+    {
+        DefaultPlace::Root
+    } else {
+        DefaultPlace::Opener
+    };
     let (where_segs, where_mark, where_strip, launch_place, launch_short_place) = project_where(
         input.setup,
         input.opener_place,
+        default_place,
         baseline_where,
         fields.place.as_ref(),
         &fields.extras,
@@ -1478,7 +1503,7 @@ fn project_form_and_strip(
         fast: fields.fast,
         mode: fields.mode,
         place: fields.place.clone(),
-        opener_place_omitted,
+        default_place,
         placement: fields.placement,
         bg: fields.bg,
         name: fields.name.clone(),
@@ -1499,6 +1524,7 @@ fn project_form_and_strip(
 fn project_where(
     setup: &LaunchSetup,
     opener_place: &PlaceOption,
+    default_place: DefaultPlace,
     baseline_where: &str,
     explicit: Option<&OwnedPlace>,
     extras: &[String],
@@ -1522,7 +1548,7 @@ fn project_where(
                     label,
                 );
             }
-            if place_conflicts_with_extras(&opener_place.place, extras) {
+            if default_place == DefaultPlace::Root {
                 let root_name = root_checkout_name(&setup.root);
                 return (
                     vec![
