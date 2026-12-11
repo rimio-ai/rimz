@@ -136,13 +136,6 @@ pub trait ManagedIntegration: Sync {
         None
     }
 
-    fn wrapped_subagent_status_line_command(
-        &self,
-        _login_env: &BTreeMap<String, String>,
-    ) -> Option<String> {
-        None
-    }
-
     fn untrusted_installed_hooks(&self, _login_env: &BTreeMap<String, String>) -> Vec<String> {
         Vec::new()
     }
@@ -234,14 +227,11 @@ impl ManagedSource {
         &self,
         login_env: &BTreeMap<String, String>,
     ) -> Option<String> {
-        self.wrapped_status_line_command_at(0, login_env)
-    }
-
-    pub fn wrapped_subagent_status_line_command(
-        &self,
-        login_env: &BTreeMap<String, String>,
-    ) -> Option<String> {
-        self.wrapped_status_line_command_at(1, login_env)
+        let path = (self.path)(login_env).ok()?;
+        match &self.backend {
+            ManagedSourceBackend::WholeFile { .. } => None,
+            ManagedSourceBackend::JsonHooks(spec) => spec.wrapped_status_line_command(&path),
+        }
     }
 
     /// Install is whole-file ownership: the embedded source overwrites the path
@@ -332,20 +322,6 @@ impl ManagedSource {
         match &self.backend {
             ManagedSourceBackend::WholeFile { .. } => self.installed_at(path),
             ManagedSourceBackend::JsonHooks(spec) => spec.managed_artifacts_at(path),
-        }
-    }
-
-    fn wrapped_status_line_command_at(
-        &self,
-        index: usize,
-        login_env: &BTreeMap<String, String>,
-    ) -> Option<String> {
-        let path = (self.path)(login_env).ok()?;
-        match &self.backend {
-            ManagedSourceBackend::WholeFile { .. } => None,
-            ManagedSourceBackend::JsonHooks(spec) => {
-                spec.wrapped_status_line_command_at(&path, index)
-            }
         }
     }
 
@@ -441,13 +417,6 @@ impl ManagedIntegration for ManagedSource {
 
     fn wrapped_status_line_command(&self, login_env: &BTreeMap<String, String>) -> Option<String> {
         ManagedSource::wrapped_status_line_command(self, login_env)
-    }
-
-    fn wrapped_subagent_status_line_command(
-        &self,
-        login_env: &BTreeMap<String, String>,
-    ) -> Option<String> {
-        ManagedSource::wrapped_subagent_status_line_command(self, login_env)
     }
 }
 

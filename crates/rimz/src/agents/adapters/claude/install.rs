@@ -148,13 +148,6 @@ impl ManagedIntegration for ClaudeManagedIntegration {
     fn wrapped_status_line_command(&self, login_env: &BTreeMap<String, String>) -> Option<String> {
         MANAGED_SOURCE.wrapped_status_line_command(login_env)
     }
-
-    fn wrapped_subagent_status_line_command(
-        &self,
-        login_env: &BTreeMap<String, String>,
-    ) -> Option<String> {
-        MANAGED_SOURCE.wrapped_subagent_status_line_command(login_env)
-    }
 }
 
 pub(super) fn claude_settings_path(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {

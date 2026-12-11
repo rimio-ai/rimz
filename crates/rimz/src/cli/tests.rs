@@ -41,7 +41,6 @@ fn hot_cli_preserves_values_and_defers_help_and_errors() {
             "feed",
             "--source",
             "claude",
-            "--subagent",
             "--color",
             "never",
         ],

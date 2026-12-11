@@ -648,16 +648,6 @@ impl Env {
             .expect("wait statusline feed")
     }
 
-    /// `rimz statusline feed --source <source> --subagent`, mirroring how
-    /// Claude's installed `subagentStatusLine` command invokes it.
-    pub fn run_subagent_statusline_feed(&self, source: &str, payload: &str) -> Output {
-        let mut cmd = self.statusline_feed_command(source);
-        cmd.arg("--subagent");
-        self.spawn_payload(cmd, payload)
-            .wait_with_output()
-            .expect("wait subagent statusline feed")
-    }
-
     /// `rimz mod feed --source <source>`, as the RimZ mod's `$.process.run`
     /// invokes it, with `envelope` on stdin.
     pub fn run_mod_feed(&self, source: &str, envelope: &str) -> Output {
