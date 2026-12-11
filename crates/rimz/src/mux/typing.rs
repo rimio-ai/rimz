@@ -22,9 +22,6 @@ use crate::pane::ClientPaneView;
 // (crossing an 8-second aligned block) and zeroes nanoseconds, so an observed
 // atime can lag behind a real keypress by up to 8 seconds.
 const STEP_MS: u64 = 8_000;
-// Non-Linux client clocks carry whole-second precision (tmux `client_activity`
-// in seconds, Zellij plugin `UserAction` 1-second publish floor).
-const CLIENT_CLOCK_GRANULARITY_MS: u64 = 1_000;
 // Allow the plugin's one-second publish floor plus its wake.
 const CORROBORATION_GRACE_MS: u64 = 2_000;
 
@@ -40,17 +37,7 @@ struct PaneInput {
     atime_s: Option<u64>,
     viewers: BTreeSet<MuxClientId>,
     quiet_until_ms: u64,
-    /// Quiet window raised only by RimZ's own pane sends/popups (`sent`),
-    /// never by viewer arrival, so `unexcluded_input_ms` excludes RimZ writes
-    /// without swallowing a user keypress right after arrival.
-    #[serde(default)]
-    sent_quiet_until_ms: u64,
     input_ms: Option<u64>,
-    /// Latest tty `atime` (Unix ms) not excluded by `sent_quiet_until_ms`,
-    /// recorded regardless of live viewer presence or corroboration grace so a
-    /// brief user visit with a keypress is still caught after departure.
-    #[serde(default)]
-    unexcluded_input_ms: Option<u64>,
 }
 
 pub(crate) struct TtySample {
@@ -87,34 +74,6 @@ pub(crate) enum InputSource<'a> {
         clients: &'a [ClientPaneView],
         input_ms: &'a BTreeMap<MuxClientId, u64>,
     },
-}
-
-/// Pane input timing sampled by [`InputSource::observe_input`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ObservedInput {
-    /// Latest corroborated human typing instant (Unix ms) for `typing_hold`.
-    typing_ms: Option<u64>,
-    /// Latest pane input instant (Unix ms) not excluded as a RimZ send.
-    pane_input_ms: Option<u64>,
-    /// Granularity margin (ms) by which `pane_input_ms` can lag behind an
-    /// actual keypress on this platform's input source.
-    granularity_ms: u64,
-}
-
-impl ObservedInput {
-    pub(crate) fn deadline(self, hold: Option<Duration>) -> Option<u64> {
-        let hold_ms = u64::try_from(hold?.as_millis()).unwrap_or(u64::MAX);
-        Some(self.typing_ms?.saturating_add(hold_ms))
-    }
-
-    /// Whether observed pane input could have landed at or after `since_ms`
-    /// (Unix ms), widened by [`Self::granularity_ms`] so an advance whose
-    /// coarse stamp straddles `since_ms` fails safe toward holding.
-    pub(crate) fn input_at_or_after(self, since_ms: i64) -> bool {
-        self.pane_input_ms.is_some_and(|input_ms| {
-            i128::from(input_ms) + i128::from(self.granularity_ms) >= i128::from(since_ms)
-        })
-    }
 }
 
 /// Errors from reading or updating a pane's typing-hold state.
@@ -191,7 +150,6 @@ impl TypingRecord {
             *entry = PaneInput {
                 tty: Some(tty),
                 quiet_until_ms: entry.quiet_until_ms,
-                sent_quiet_until_ms: entry.sent_quiet_until_ms,
                 ..Default::default()
             };
         }
@@ -255,14 +213,6 @@ impl TypingRecord {
         if entry.atime_s.is_none() {
             entry.atime_s = Some(sample.atime_s);
             entry.viewers = viewers;
-            let sample_ms = sample.atime_s.saturating_mul(1_000);
-            if sample_ms >= entry.sent_quiet_until_ms {
-                entry.unexcluded_input_ms = Some(
-                    entry
-                        .unexcluded_input_ms
-                        .map_or(sample_ms, |prev| prev.max(sample_ms)),
-                );
-            }
             return false;
         }
         if !viewers.is_subset(&entry.viewers) {
@@ -273,13 +223,6 @@ impl TypingRecord {
             return false;
         }
         let input_ms = sample.atime_s.saturating_mul(1_000);
-        if input_ms >= entry.sent_quiet_until_ms {
-            entry.unexcluded_input_ms = Some(
-                entry
-                    .unexcluded_input_ms
-                    .map_or(input_ms, |prev| prev.max(input_ms)),
-            );
-        }
         if view_started_at.is_none_or(|started| started < sample.taken_at) {
             return true;
         }
@@ -311,27 +254,12 @@ impl TypingRecord {
         let entry = self.panes.entry(pane.clone()).or_default();
         let until = now_ms.saturating_add(STEP_MS);
         entry.quiet_until_ms = entry.quiet_until_ms.max(until);
-        entry.sent_quiet_until_ms = entry.sent_quiet_until_ms.max(until);
     }
 }
 
 fn tty_deadline(entry: &PaneInput, hold: Option<Duration>) -> Option<u64> {
     let hold_ms = u64::try_from(hold?.as_millis()).unwrap_or(u64::MAX);
     Some(entry.input_ms?.saturating_add(hold_ms))
-}
-
-fn tty_observed_input(entry: Option<&PaneInput>) -> ObservedInput {
-    let typing_ms = entry.and_then(|entry| entry.input_ms);
-    let pane_input_ms = entry.and_then(|entry| match (entry.input_ms, entry.unexcluded_input_ms) {
-        (Some(a), Some(b)) => Some(a.max(b)),
-        (Some(a), None) | (None, Some(a)) => Some(a),
-        (None, None) => None,
-    });
-    ObservedInput {
-        typing_ms,
-        pane_input_ms,
-        granularity_ms: STEP_MS,
-    }
 }
 
 impl<'a> InputSource<'a> {
@@ -361,61 +289,6 @@ impl<'a> InputSource<'a> {
     }
 
     /// Sample any recorded tty for `pane`, observe it against `read_view` when a
-    /// live client view is needed, and return both the corroborated typing
-    /// instant (for `typing_hold`) and the latest non-RimZ-send pane input
-    /// instant with its platform granularity margin.
-    ///
-    /// On Linux (`Self::uses_tty()`), the recorded `/dev/pts/N` tty is sampled
-    /// before `read_view` so `TypingRecord::observe` sees
-    /// `view_started_at >= sample.taken_at`. Because the pty inode's `atime`
-    /// outlives a brief visit, Linux catches user input even after the viewer
-    /// leaves or when `typing_hold` is off, while excluding RimZ's own writes
-    /// via `sent_quiet_until_ms` and widening comparisons by `STEP_MS` (8 s)
-    /// for Linux's `tty_update_time` granularity. When `pane` has no recorded
-    /// tty (including a missing `typing.json`), `read_view` is skipped and any
-    /// previously recorded instants in `typing.json` are returned directly.
-    ///
-    /// Outside Linux (`!Self::uses_tty()`), no per-pane tty `atime` is sampled:
-    /// this reads attached-client activity clocks (tmux `client_activity`,
-    /// Zellij plugin `UserAction`, 1 s granularity) for clients currently
-    /// viewing `pane`. It therefore observes live viewers' input, and cannot
-    /// detect input sent to `pane` after the viewer has already left or
-    /// detached.
-    pub(crate) fn observe_input(
-        runtime: &RuntimePaths,
-        pane: &PaneId,
-        now_ms: u64,
-        read_view: impl FnOnce() -> Result<super::ClientView, super::MuxErr>,
-    ) -> Result<ObservedInput, TypingDeadlineErr> {
-        if Self::uses_tty() {
-            let record = TypingRecord::load_strict(runtime).map_err(TypingDeadlineErr::Record)?;
-            if !record.has_tty(pane) {
-                return Ok(tty_observed_input(record.panes.get(pane)));
-            }
-            let sample = record.sample(pane).map_err(TypingDeadlineErr::Sample)?;
-            let started_at = Instant::now();
-            let view = read_view().map_err(TypingDeadlineErr::View)?;
-            let clients = view.typing_clients();
-            let typing_view =
-                TypingView::for_mux(pane.mux(), &clients, &view.presence.client_input_ms);
-            TypingRecord::update(runtime, |record| {
-                record.observe(pane, &sample, &typing_view, Some(started_at), now_ms);
-                tty_observed_input(record.panes.get(pane))
-            })
-            .map_err(TypingDeadlineErr::Update)
-        } else {
-            let view = read_view().map_err(TypingDeadlineErr::View)?;
-            let input_ms =
-                crate::pane::attended_input_ms(&view.clients, &view.presence.client_input_ms, pane);
-            Ok(ObservedInput {
-                typing_ms: input_ms,
-                pane_input_ms: input_ms,
-                granularity_ms: CLIENT_CLOCK_GRANULARITY_MS,
-            })
-        }
-    }
-
-    /// Sample any recorded tty for `pane`, observe it against `read_view` when a
     /// live client view is needed, and return the pane's typing-hold deadline in
     /// Unix milliseconds.
     pub(crate) fn observe_deadline(
@@ -425,8 +298,37 @@ impl<'a> InputSource<'a> {
         now_ms: u64,
         read_view: impl FnOnce() -> Result<super::ClientView, super::MuxErr>,
     ) -> Result<Option<u64>, TypingDeadlineErr> {
-        Self::observe_input(runtime, pane, now_ms, read_view)
-            .map(|observed| observed.deadline(Some(hold)))
+        if Self::uses_tty() {
+            let record = TypingRecord::load_strict(runtime).map_err(TypingDeadlineErr::Record)?;
+            if !record.has_tty(pane) {
+                return Ok(record
+                    .panes
+                    .get(pane)
+                    .and_then(|entry| tty_deadline(entry, Some(hold))));
+            }
+            let sample = record.sample(pane).map_err(TypingDeadlineErr::Sample)?;
+            let started_at = Instant::now();
+            let view = read_view().map_err(TypingDeadlineErr::View)?;
+            let clients = view.typing_clients();
+            let typing_view =
+                TypingView::for_mux(pane.mux(), &clients, &view.presence.client_input_ms);
+            TypingRecord::update(runtime, |record| {
+                record.observe(pane, &sample, &typing_view, Some(started_at), now_ms);
+                record
+                    .panes
+                    .get(pane)
+                    .and_then(|entry| tty_deadline(entry, Some(hold)))
+            })
+            .map_err(TypingDeadlineErr::Update)
+        } else {
+            let view = read_view().map_err(TypingDeadlineErr::View)?;
+            Ok(crate::pane::attended_until(
+                &view.clients,
+                &view.presence.client_input_ms,
+                pane,
+                hold,
+            ))
+        }
     }
 }
 
@@ -870,41 +772,30 @@ mod tests {
     }
 
     #[test]
-    fn unexcluded_input_tracks_unviewed_and_arrival_advances_while_excluding_rimz_sends() {
-        // Departure / unviewed advance records unexcluded_input_ms without counting typing hold.
-        let mut rec = record();
-        observe(&mut rec, 20, &[], 20_000);
-        let entry = &rec.panes[&pane()];
-        assert_eq!(entry.input_ms, None);
-        assert_eq!(entry.unexcluded_input_ms, Some(20_000));
-
-        // Arrival quiet window suppresses `input_ms`, NOT `unexcluded_input_ms`.
-        let mut arrived = record();
-        arrived.panes.get_mut(&pane()).unwrap().viewers.clear();
-        observe(&mut arrived, 20, &clients(), 20_000);
-        assert_eq!(arrived.panes[&pane()].input_ms, None);
-        assert_eq!(arrived.panes[&pane()].unexcluded_input_ms, Some(20_000));
-
-        // RimZ's own `sent()` excludes both `input_ms` and `unexcluded_input_ms`.
-        let mut sent = record();
-        sent.sent(&pane(), 20_000);
-        observe(&mut sent, 27, &clients(), 27_000);
-        assert_eq!(sent.panes[&pane()].input_ms, None);
-        assert_eq!(sent.panes[&pane()].unexcluded_input_ms, None);
-        observe(&mut sent, 28, &[], 28_000);
-        assert_eq!(sent.panes[&pane()].unexcluded_input_ms, Some(28_000));
-    }
-
-    #[test]
-    fn observed_input_widens_ask_since_comparison_by_granularity_margin() {
-        let observed = ObservedInput {
-            typing_ms: None,
-            pane_input_ms: Some(100_000),
-            granularity_ms: STEP_MS,
-        };
-        assert!(observed.input_at_or_after(100_000));
-        assert!(observed.input_at_or_after(107_999));
-        assert!(observed.input_at_or_after(108_000));
-        assert!(!observed.input_at_or_after(108_001));
+    fn typing_json_with_legacy_auto_approve_fields_still_loads() {
+        let raw = serde_json::json!({
+            "panes": {
+                pane().to_string(): {
+                    "tty": "/dev/pts/1",
+                    "atime_s": 20,
+                    "viewers": [clients()[0].client_id],
+                    "quiet_until_ms": 28_000,
+                    "sent_quiet_until_ms": 28_000,
+                    "input_ms": 20_000,
+                    "unexcluded_input_ms": 20_000
+                }
+            }
+        });
+        let loaded: TypingRecord = serde_json::from_value(raw).expect("legacy typing.json loads");
+        assert_eq!(
+            loaded.panes.get(&pane()),
+            Some(&PaneInput {
+                tty: Some(PathBuf::from("/dev/pts/1")),
+                atime_s: Some(20),
+                viewers: BTreeSet::from([clients()[0].client_id.clone()]),
+                quiet_until_ms: 28_000,
+                input_ms: Some(20_000),
+            })
+        );
     }
 }
