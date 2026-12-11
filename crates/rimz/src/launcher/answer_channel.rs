@@ -389,15 +389,11 @@ impl<N: Interaction> Interaction for ChannelInteraction<N> {
     }
 
     fn unmanaged_checkout(&mut self, name: &str, cwd: &Path) -> anyhow::Result<bool> {
-        let path = crate::utils::path::normalize_path_lexical(cwd)
-            .display()
-            .to_string();
+        let normalized = crate::utils::path::normalize_path_lexical(cwd);
         let question = LaunchAsk::UnmanagedCheckout {
-            text: format!(
-                "Worktree `{name}` at {path} is not RimZ-managed. Enter it without adopting it or enabling automatic cleanup?"
-            ),
+            text: super::checkout::unmanaged_checkout_prompt(name, &normalized),
             name: name.to_owned(),
-            path,
+            path: normalized.display().to_string(),
         };
         Ok(self.channel.ask(&question))
     }
