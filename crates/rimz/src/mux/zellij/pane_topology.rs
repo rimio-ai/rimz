@@ -458,6 +458,10 @@ impl ZellijPaneId {
         }
     }
 
+    pub(super) fn terminal_id_of(pane: &PaneId) -> Option<u64> {
+        Self::try_from(pane).ok().and_then(Self::terminal_id)
+    }
+
     /// Native target syntax accepted by Zellij actions.
     pub(super) fn action_target(self) -> String {
         match self {

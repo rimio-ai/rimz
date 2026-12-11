@@ -427,12 +427,9 @@ impl ZellijBackend {
         pane: &PaneId,
         timeout: Duration,
     ) -> Result<(u64, Option<String>, Vec<RawListedPane>)> {
-        let pane_id = ZellijPaneId::try_from(pane)
-            .ok()
-            .and_then(ZellijPaneId::terminal_id)
-            .ok_or_else(|| {
-                output_error(format!("target pane `{pane}` has no numeric Zellij id"))
-            })?;
+        let pane_id = ZellijPaneId::terminal_id_of(pane).ok_or_else(|| {
+            output_error(format!("target pane `{pane}` has no numeric Zellij id"))
+        })?;
         let listed = self.raw_listed_panes(session_name, timeout)?;
         listed
             .iter()
@@ -628,8 +625,9 @@ impl ZellijBackend {
                 .collect(),
         };
         panes.iter().find_map(|candidate| {
-            (candidate.is_live_terminal() && parse_zellij_raw(pane) == Some(candidate.id))
-                .then_some(pane.clone())
+            (candidate.is_live_terminal()
+                && ZellijPaneId::terminal_id_of(pane) == Some(candidate.id))
+            .then_some(pane.clone())
         })
     }
 
@@ -639,7 +637,7 @@ impl ZellijBackend {
         workspace_id: &WorkspaceId,
         restore: &PaneId,
     ) -> Result<()> {
-        let pane_id = parse_zellij_raw(restore).ok_or_else(|| {
+        let pane_id = ZellijPaneId::terminal_id_of(restore).ok_or_else(|| {
             output_error(format!("focus restore pane `{restore}` has no terminal id"))
         })?;
         let tab_position = self
@@ -685,7 +683,7 @@ impl ZellijBackend {
             .into_iter()
             .map(Into::into)
             .collect();
-        let anchor_id = parse_zellij_raw(anchor)
+        let anchor_id = ZellijPaneId::terminal_id_of(anchor)
             .ok_or_else(|| output_error(format!("tab anchor `{anchor}` has no terminal id")))?;
         let anchor_position = panes
             .iter()
@@ -1046,9 +1044,7 @@ impl MuxBackend for ZellijBackend {
         timeout: Duration,
     ) -> Result<Option<crate::mux::PaneContentSize>> {
         ensure_pane_backend(pane, MuxName::Zellij)?;
-        let id = ZellijPaneId::try_from(pane)
-            .ok()
-            .and_then(ZellijPaneId::terminal_id)
+        let id = ZellijPaneId::terminal_id_of(pane)
             .ok_or_else(|| output_error(format!("pane `{pane}` is not a terminal pane")))?;
         let session = self.resolve_session(session)?;
         let Some(listed) = self
@@ -1741,7 +1737,7 @@ impl MuxBackend for ZellijBackend {
                 let added = self.add_sidebar_to_tab(opts, tab_id, replacing, &viewed_tabs)?;
                 if let MountProof::Unproven { cleanup } =
                     prove_sidebar_mount(opts, MuxName::Zellij, &added.pane, &build, || {
-                        parse_zellij_raw(&added.pane)
+                        ZellijPaneId::terminal_id_of(&added.pane)
                             .map_or(Ok(()), |raw_id| self.cleanup_failed_add(opts, raw_id))
                     })
                 {
@@ -1791,7 +1787,7 @@ impl MuxBackend for ZellijBackend {
                 report.misdocked += 1;
                 continue;
             }
-            let Some(raw_id) = parse_zellij_raw(&pane) else {
+            let Some(raw_id) = ZellijPaneId::terminal_id_of(&pane) else {
                 continue;
             };
             if let Err(error) =
@@ -2258,7 +2254,10 @@ pub(super) fn off_spec_sidebars(
     width_target: Option<crate::mux::SidebarTarget>,
     max_percent: u16,
 ) -> Vec<(u64, u64)> {
-    let closing: HashSet<u64> = closing.iter().filter_map(parse_zellij_raw).collect();
+    let closing: HashSet<u64> = closing
+        .iter()
+        .filter_map(ZellijPaneId::terminal_id_of)
+        .collect();
     panes
         .iter()
         .filter(|pane| pane.is_live_terminal() && is_sidebar_pane(pane))
@@ -2267,12 +2266,6 @@ pub(super) fn off_spec_sidebars(
         .filter(|pane| sidebar_geometry_off_spec(pane, panes, &closing, width_target, max_percent))
         .filter_map(|pane| Some((pane.stable_tab_id?, pane.id)))
         .collect()
-}
-
-fn parse_zellij_raw(pane: &PaneId) -> Option<u64> {
-    ZellijPaneId::try_from(pane)
-        .ok()
-        .and_then(ZellijPaneId::terminal_id)
 }
 
 fn repair_sidebar_geometry(
@@ -2310,7 +2303,7 @@ fn client_restoration_target(
     let mut viewed = view
         .viewed_panes
         .iter()
-        .filter_map(parse_zellij_raw)
+        .filter_map(ZellijPaneId::terminal_id_of)
         .collect::<Vec<_>>();
     viewed.sort_unstable();
     viewed.dedup();
